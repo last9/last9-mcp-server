@@ -16,8 +16,6 @@ var numericGatedFunctions = map[string]struct{}{
 
 var parseNamedCapture = regexp.MustCompile(`\(\?P<([^>]+)>`)
 
-// IsStringBackedField reports whether a field reference reads a string map
-// value (attributes['k'] / resources['k']) rather than a typed column.
 func IsStringBackedField(field string) bool {
 	return strings.HasPrefix(field, "attributes['") || strings.HasPrefix(field, "resources['")
 }
