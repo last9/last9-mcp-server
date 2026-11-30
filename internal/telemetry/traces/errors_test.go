@@ -91,14 +91,19 @@ func TestTraceUpstreamStatusGuidance(t *testing.T) {
 }
 
 func TestGetTracesHandler_ConfigurationFailureNamesCodeAndRegion(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+			t.Errorf("request region = %q, want eu-west-1", got)
+		}
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
 	}))
 	t.Cleanup(server.Close)
 
 	result, _, err := NewGetTracesHandler(server.Client(), testChunkTracesConfig(server.URL))(
-		context.Background(), &mcp.CallToolRequest{}, oneChunkTracesArgs(),
+		context.Background(), &mcp.CallToolRequest{}, GetTracesArgs{
+			TracejsonQuery: oneChunkTracesArgs().TracejsonQuery, LookbackMinutes: 1, Region: "eu-west-1",
+		},
 	)
 	if err != nil {
 		t.Fatalf("handler returned a bare error: %v", err)
@@ -107,13 +112,16 @@ func TestGetTracesHandler_ConfigurationFailureNamesCodeAndRegion(t *testing.T) {
 		t.Errorf("meta = %v, want the system_error tag kept", result.Meta)
 	}
 	text := utils.GetTextContent(t, result)
-	for _, want := range []string{"ERR_S3_CONFIG_MISSING", "ap-south-1", "configuration error", "retrying will not help", "pass `region`"} {
+	for _, want := range []string{"ERR_S3_CONFIG_MISSING", "eu-west-1", "configuration error", "retrying will not help", "pass `region`"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("error %q missing %q", text, want)
 		}
 	}
 	if strings.Contains(text, "temporarily unavailable") {
 		t.Errorf("configuration error advises retry: %s", text)
+	}
+	if _, ok := GetTracesInputSchema()["properties"].(map[string]interface{})["region"]; !ok {
+		t.Fatal("configuration guidance recommends region, but get_traces schema does not accept it")
 	}
 }
 

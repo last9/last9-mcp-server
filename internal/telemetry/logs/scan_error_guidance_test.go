@@ -2,6 +2,7 @@ package logs
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,9 +39,20 @@ func statusLogServerWithBody(t *testing.T, status int, body string) *httptest.Se
 }
 
 func TestGetLogsHandler_ConfigurationFailureNamesCodeAndRegionWithoutScanGuidance(t *testing.T) {
-	srv := statusLogServerWithBody(t, http.StatusInternalServerError, `{"error":"ERR_S3_CONFIG_MISSING"}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if got := body["region"]; got != "eu-west-1" {
+			t.Errorf("request region = %v, want eu-west-1", got)
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
+	}))
+	t.Cleanup(srv.Close)
 	result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
-		LogjsonQuery: wideParsePipeline, LookbackMinutes: 60,
+		LogjsonQuery: wideParsePipeline, LookbackMinutes: 60, Region: "eu-west-1",
 	})
 	if err != nil {
 		t.Fatalf("handler returned a bare error: %v", err)
@@ -49,13 +61,16 @@ func TestGetLogsHandler_ConfigurationFailureNamesCodeAndRegionWithoutScanGuidanc
 		t.Errorf("meta = %v, want the system_error tag kept", result.Meta)
 	}
 	text := utils.GetTextContent(t, result)
-	for _, want := range []string{"ERR_S3_CONFIG_MISSING", "us-east-1", "configuration error", "retrying will not help", "pass `region`"} {
+	for _, want := range []string{"ERR_S3_CONFIG_MISSING", "eu-west-1", "configuration error", "retrying will not help", "pass `region`"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("error %q missing %q", text, want)
 		}
 	}
 	if strings.Contains(text, scanCauseFailed) || strings.Contains(text, "shorten the window") {
 		t.Errorf("configuration error has scan guidance: %s", text)
+	}
+	if _, ok := GetLogsInputSchema()["properties"].(map[string]interface{})["region"]; !ok {
+		t.Fatal("configuration guidance recommends region, but get_logs schema does not accept it")
 	}
 }
 
