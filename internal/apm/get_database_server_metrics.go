@@ -315,15 +315,19 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 				mWg.Wait()
 				sort.Strings(missing)
 
-				resultsMu.Lock()
-				results = append(results, dbResult{
+				result := dbResult{
 					DBSystem:       pr.dbSys,
 					DisplayName:    pr.exporterCfg.DisplayName,
 					Available:      true,
 					Metrics:        metrics,
 					MissingMetrics: missing,
 					Variant:        pr.variant.Name,
-				})
+				}
+				if pr.probeError != nil {
+					result.ProbeError = "metric prefix probe failed: " + pr.probeError.Error()
+				}
+				resultsMu.Lock()
+				results = append(results, result)
 				resultsMu.Unlock()
 			}(pr)
 		}

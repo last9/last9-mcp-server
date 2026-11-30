@@ -211,6 +211,38 @@ func TestGetDatabaseServerMetricsHandler_ProbeFailureIsNotAbsence(t *testing.T) 
 	}
 }
 
+func TestGetDatabaseServerMetricsHandler_ReportsPreferredProbeFailureAfterFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			if strings.Contains(strings.Join(body.Matches, ""), "amazonaws_com_AWS_ES_") {
+				json.NewEncoder(w).Encode([]string{"amazonaws_com_AWS_ES_CPUUtilization"})
+				return
+			}
+			http.Error(w, "exporter probe unavailable", http.StatusBadGateway)
+			return
+		}
+		json.NewEncoder(w).Encode([]map[string]any{{
+			"metric": map[string]string{"DomainName": "orders"},
+			"value":  []any{1700000000, "42"},
+		}})
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "elasticsearch")
+	if !db.Available || db.Variant != "aws_cloudwatch" {
+		t.Errorf("available = %v, variant = %q; want true, aws_cloudwatch", db.Available, db.Variant)
+	}
+	if !strings.Contains(db.ProbeError, "exporter") {
+		t.Errorf("probe_error = %q, want exporter failure diagnostic", db.ProbeError)
+	}
+}
+
 type databaseMetricsTestResult struct {
 	Available      bool           `json:"available"`
 	Variant        string         `json:"variant"`
