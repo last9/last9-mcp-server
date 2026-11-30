@@ -158,8 +158,11 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 	for _, attr := range matches {
 		query := append(cloneLogJSONQuery(validatedPipeline), parseStagesFromAttributeHint(attr)...)
 		result, queryErr := executeLogJSONQuery(ctx, client, cfg, outcomeAggregatePipeline(query, attr.FilterField), startSec*1000, endSec*1000, 100, index)
+		if queryErr != nil {
+			return "", nil, fmt.Errorf("failed to fetch service logs: %w", queryErr)
+		}
 		counts := outcomeCounts(result)
-		if queryErr != nil || !allHTTPStatusCodes(counts) {
+		if !allHTTPStatusCodes(counts) {
 			rejected = append(rejected, fmt.Sprintf("%s (non-HTTP-status values or no verifiable values)", attr.FilterField))
 			continue
 		}

@@ -313,6 +313,34 @@ func TestGetServiceLogs_AutoSelectedStatusFieldEmptyResultHasOverrideHint(t *tes
 	}
 }
 
+func TestGetServiceLogsStatusVerificationPreservesUpstreamError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, constants.EndpointLogsSeries) {
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"status_code":"503"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"temporarily unavailable"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	_, _, err := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))(
+		context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+			ServiceName: "checkout", LookbackMinutes: 5, HTTPStatusClass: "5xx",
+		},
+	)
+	if err == nil {
+		t.Fatal("expected the upstream query failure")
+	}
+	if strings.Contains(err.Error(), "no HTTP status field found") {
+		t.Fatalf("verification failure was misreported as an invalid field: %v", err)
+	}
+	if !strings.Contains(err.Error(), "failed to fetch service logs") {
+		t.Fatalf("expected the normal upstream fetch error, got: %v", err)
+	}
+}
+
 func httpStatusDiscoveryServer(t *testing.T, series string, outcomes map[string][]string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
