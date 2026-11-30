@@ -41,7 +41,7 @@ type apiPromRangeResp []struct {
 type GetChangeEventsArgs struct {
 	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
 	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
-	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1)"`
+	LookbackMinutes *int   `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1)"`
 	ServiceName     string `json:"service_name,omitempty" jsonschema:"Service name filter (optional)"`
 	Env             string `json:"env,omitempty" jsonschema:"Environment filter (optional)"`
 	EventName       string `json:"event_name,omitempty" jsonschema:"Exact event name filter (optional). Use available_event_names from a previous call."`
@@ -49,9 +49,12 @@ type GetChangeEventsArgs struct {
 
 func NewGetChangeEventsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetChangeEventsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetChangeEventsArgs) (*mcp.CallToolResult, any, error) {
+		if args.LookbackMinutes != nil && *args.LookbackMinutes < 1 {
+			return nil, nil, fmt.Errorf("lookback_minutes must be at least 1, got %d", *args.LookbackMinutes)
+		}
 		timeParams := map[string]interface{}{}
-		if args.LookbackMinutes > 0 {
-			timeParams["lookback_minutes"] = args.LookbackMinutes
+		if args.LookbackMinutes != nil {
+			timeParams["lookback_minutes"] = *args.LookbackMinutes
 		}
 		if args.StartTimeISO != "" {
 			timeParams["start_time_iso"] = args.StartTimeISO
@@ -115,6 +118,12 @@ func NewGetChangeEventsHandler(client *http.Client, cfg models.Config) func(cont
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal result: %w", err)
 		}
+		if len(resultJSON) > maxChangeEventsResponseBytes {
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(
+				"Change events matched %d series and exceed the %d-byte response limit; narrow the time range or add service_name, env, or event_name. Do not retry the same request unchanged.",
+				len(changeEvents), maxChangeEventsResponseBytes,
+			)}}}, nil, nil
+		}
 
 		// The dashboard has no page that lists change events for a time range
 		// (changeboards need a board id), so link the exact query in the
@@ -130,6 +139,8 @@ func NewGetChangeEventsHandler(client *http.Client, cfg models.Config) func(cont
 		}, nil, nil
 	}
 }
+
+const maxChangeEventsResponseBytes = 30000
 
 func eventNames(events []TimeSeries) []string {
 	names := make(map[string]struct{})

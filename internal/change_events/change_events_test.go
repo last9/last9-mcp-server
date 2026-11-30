@@ -14,6 +14,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func intPtr(value int) *int { return &value }
+
 // jsonParam reports whether a struct exposes a JSON property `name`.
 func jsonParam(rt reflect.Type, name string) (present bool) {
 	for i := 0; i < rt.NumField(); i++ {
@@ -37,20 +39,20 @@ func TestGetChangeEventsHandler_Integration(t *testing.T) {
 		{
 			name: "Get change events with default parameters",
 			args: GetChangeEventsArgs{
-				LookbackMinutes: 60,
+				LookbackMinutes: intPtr(60),
 			},
 		},
 		{
 			name: "Get change events with service filter",
 			args: GetChangeEventsArgs{
-				LookbackMinutes: 30,
+				LookbackMinutes: intPtr(30),
 				ServiceName:     "test-service",
 			},
 		},
 		{
 			name: "Get change events with environment filter",
 			args: GetChangeEventsArgs{
-				LookbackMinutes: 60,
+				LookbackMinutes: intPtr(60),
 				Env:             "prod",
 			},
 		},

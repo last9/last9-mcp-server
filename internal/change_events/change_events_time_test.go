@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,60 @@ func TestGetChangeEventsHandler_InvalidTimeOrder(t *testing.T) {
 	}
 }
 
+func TestGetChangeEventsHandler_RejectsNonPositiveLookbackBeforeRequest(t *testing.T) {
+	for _, lookback := range []int{0, -5} {
+		t.Run(strconv.Itoa(lookback), func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+
+			cfg := models.Config{APIBaseURL: server.URL, TokenManager: &auth.TokenManager{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)}}
+			_, _, err := NewGetChangeEventsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetChangeEventsArgs{LookbackMinutes: intPtr(lookback)})
+			if err == nil || !strings.Contains(err.Error(), "lookback_minutes must be at least 1") {
+				t.Fatalf("error = %v, want minimum validation", err)
+			}
+			if requests != 0 {
+				t.Fatalf("upstream requests = %d, want 0", requests)
+			}
+		})
+	}
+}
+
+func TestGetChangeEventsHandler_BoundsLargeResponses(t *testing.T) {
+	const maxResponseBytes = 30000
+	values := make([][]any, 0, 5000)
+	for i := 0; i < 5000; i++ {
+		values = append(values, []any{float64(1770649445 + i), "1"})
+	}
+	upstream, err := json.Marshal(apiPromRangeResp{{Metric: map[string]string{"event_name": "deployment", "service_name": "checkout"}, Values: values}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(constants.HeaderContentType, constants.HeaderContentTypeJSON)
+		_, _ = w.Write(upstream)
+	}))
+	defer server.Close()
+
+	cfg := models.Config{APIBaseURL: server.URL, TokenManager: &auth.TokenManager{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)}}
+	result, _, err := NewGetChangeEventsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetChangeEventsArgs{
+		StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T17:00:00Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := utils.GetTextContent(t, result)
+	if len(text) > maxResponseBytes {
+		t.Fatalf("response = %d bytes, want at most %d", len(text), maxResponseBytes)
+	}
+	if !result.IsError || !strings.Contains(text, "narrow") || !strings.Contains(text, "service_name") {
+		t.Fatalf("oversized response = %#v, want narrowing error", result)
+	}
+}
+
 func TestGetChangeEventsHandler_ExplicitRangePrecedence(t *testing.T) {
 	type promReq struct {
 		Timestamp int64  `json:"timestamp"`
@@ -92,7 +147,7 @@ func TestGetChangeEventsHandler_ExplicitRangePrecedence(t *testing.T) {
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetChangeEventsArgs{
 		StartTimeISO:    "2026-02-09T15:04:05Z",
 		EndTimeISO:      "2026-02-09T16:04:05Z",
-		LookbackMinutes: 5,
+		LookbackMinutes: intPtr(5),
 	})
 	if err != nil {
 		t.Fatalf("handler returned error: %v", err)
@@ -240,7 +295,7 @@ func TestGetChangeEventsHandler_FiltersUseStoredMetricLabels(t *testing.T) {
 		ServiceName:     "checkout",
 		Env:             "prod",
 		EventName:       "deployment",
-		LookbackMinutes: 30,
+		LookbackMinutes: intPtr(30),
 	})
 	if err != nil {
 		t.Fatalf("handler error: %v", err)
