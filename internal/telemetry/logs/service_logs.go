@@ -280,6 +280,7 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummarySco
 		endMs:             scope.bounds.end.UnixMilli(),
 		truncated:         logs.mayMissLines(scope.limit),
 		matchedTermCounts: scope.matchedTermCounts,
+		rawResultBytes:    len(formatJSON(logs)),
 	}
 	return summarizeLogEntries(retained, logs.Logs, summaryScope)
 }
