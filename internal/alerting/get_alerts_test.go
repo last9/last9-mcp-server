@@ -15,6 +15,7 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -385,12 +386,16 @@ func TestGetAlertsHandler_FutureSnapshot(t *testing.T) {
 }
 
 func TestGetAlertsInputSchemaDocumentsSnapshotTimes(t *testing.T) {
+	const allowance = "up to 5 seconds of clock skew"
 	schema := GetAlertsInputSchema()
 	for _, name := range []string{"time_iso", "timestamp"} {
 		description := schema.Properties[name].Description
-		if !strings.Contains(description, "at or before now") || !strings.Contains(description, "omit") {
+		if !strings.Contains(description, allowance) || !strings.Contains(description, "omit") {
 			t.Errorf("%s description does not explain the upper bound and default: %q", name, description)
 		}
+	}
+	if !strings.Contains(prompts.GetAlertsDescription, allowance) {
+		t.Errorf("tool description does not explain the clock-skew allowance")
 	}
 }
 
