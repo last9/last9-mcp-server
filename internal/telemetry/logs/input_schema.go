@@ -41,6 +41,10 @@ func GetLogsInputSchema() map[string]interface{} {
 				"type":        []string{"string", "null"},
 				"description": `"summary" (default; over 20 lines, ≤4000 chars); "raw" only for exact text, max 32000 bytes (truncates/errors). Aggregates unchanged.`,
 			},
+			"region": map[string]interface{}{
+				"type":        []string{"string", "null"},
+				"description": "Optional region override; defaults to the configured datasource region.",
+			},
 		},
 		"required":             []string{"logjson_query"},
 		"additionalProperties": false,
