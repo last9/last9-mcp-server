@@ -121,7 +121,7 @@ func TestBoundRawResultPreservesSmallAndRejectsOversizedMetadata(t *testing.T) {
 	}
 }
 
-func TestDefaultSmallRawResponsesAreBounded(t *testing.T) {
+func TestDefaultSmallOversizedResponsesAreSummarized(t *testing.T) {
 	lines := repeatedLines(2, "ERROR", func(int) string { return strings.Repeat("x", 20000) })
 	srv, _ := streamSearchServer(t, lines)
 	result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
@@ -136,8 +136,9 @@ func TestDefaultSmallRawResponsesAreBounded(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out["logs_truncated"] != true {
-		t.Fatal("missing truncation marker")
+	summary, ok := out["summary"].(map[string]any)
+	if !ok || summary["lines_summarized"] != float64(2) {
+		t.Fatalf("missing two-line summary: %v", out)
 	}
 }
 
@@ -200,27 +201,56 @@ func TestRawStreamPrefixPreservesTotals(t *testing.T) {
 	}
 }
 
-func TestServiceLogsSmallSummaryModeBounded(t *testing.T) {
-	for _, mode := range []string{"", "summary"} {
-		t.Run(mode, func(t *testing.T) {
-			lines := repeatedLines(2, "ERROR", func(int) string { return strings.Repeat("x", 20000) })
-			srv, _ := streamSearchServer(t, lines)
-			result, _, err := NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", ResponseMode: mode, StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
-			if err != nil {
-				t.Fatal(err)
+func TestSmallSummaryResponsesOverRawBudgetAreSummarized(t *testing.T) {
+	cases := []struct {
+		name      string
+		lines     []summaryTestLine
+		summarize bool
+	}{
+		{name: "small", lines: repeatedLines(4, "ERROR", func(int) string { return "request failed" })},
+		{name: "oversized", summarize: true, lines: repeatedLines(4, "ERROR", func(int) string { return strings.Repeat("x", 40000) })},
+		{name: "mixed", summarize: true, lines: repeatedLines(4, "ERROR", func(i int) string {
+			if i == 2 {
+				return strings.Repeat("x", 40000)
 			}
-			encoded, err := json.Marshal(result)
-			if err != nil || len(encoded) > maxRawResultBytes || result.IsError {
-				t.Fatalf("invalid result: %d bytes, %v", len(encoded), err)
+			return "request failed"
+		})},
+	}
+	for _, tc := range cases {
+		for _, service := range []bool{false, true} {
+			tool := "get_logs"
+			if service {
+				tool = "get_service_logs"
 			}
-			var out map[string]any
-			if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
-				t.Fatal(err)
-			}
-			if out["logs_truncated"] != true || out["count"] != float64(1) {
-				t.Fatalf("incorrect truncation/count: %v", out["count"])
-			}
-		})
+			t.Run(tool+"/"+tc.name, func(t *testing.T) {
+				srv, _ := streamSearchServer(t, tc.lines)
+				var result *mcp.CallToolResult
+				var err error
+				if service {
+					result, _, err = NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", Limit: 4, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+				} else {
+					result, _, err = NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, Limit: 4, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				encoded, err := json.Marshal(result)
+				if err != nil || len(encoded) > maxRawResultBytes || result.IsError {
+					t.Fatalf("invalid summary result: %d bytes, %v", len(encoded), err)
+				}
+				var out map[string]any
+				if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+					t.Fatal(err)
+				}
+				summary, ok := out["summary"].(map[string]any)
+				if tc.summarize && (!ok || summary["lines_summarized"] != float64(4)) {
+					t.Fatalf("missing four-line summary: %v", out)
+				}
+				if !tc.summarize && (ok || len(out["rows"].([]any)) != 4) {
+					t.Fatalf("small response did not pass through as four raw rows: %v", out)
+				}
+			})
+		}
 	}
 }
 
