@@ -335,13 +335,17 @@ func TestResolveHTTPStatusFieldBoundsCandidateVerificationRequests(t *testing.T)
 	}
 }
 
-func TestResolveHTTPStatusFieldChecksGenericCandidateAfterRejectedHTTPNames(t *testing.T) {
+func TestResolveHTTPStatusFieldDoesNotSelectGenericCandidateBeforeCheckingHTTPNames(t *testing.T) {
 	fields := map[string]string{"status": "503"}
 	outcomes := map[string][]string{"status": {"503"}}
 	for i := 0; i < maxHTTPStatusCandidates; i++ {
 		name := "http_status_" + strconv.Itoa(i)
-		fields[name] = "ok"
-		outcomes[name] = []string{"ok"}
+		value := "ok"
+		if i == maxHTTPStatusCandidates-1 {
+			value = "503"
+		}
+		fields[name] = value
+		outcomes[name] = []string{value}
 	}
 	seriesJSON, err := json.Marshal(map[string]any{"status": "success", "data": []map[string]string{fields}})
 	if err != nil {
@@ -352,11 +356,11 @@ func TestResolveHTTPStatusFieldChecksGenericCandidateAfterRejectedHTTPNames(t *t
 
 	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	field, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "checkout"}, end.Add(-5*time.Minute), end, "")
-	if err != nil {
-		t.Fatalf("resolveHTTPStatusField: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "candidate verification limit") {
+		t.Fatalf("expected cap-exhausted ambiguity, got field=%q err=%v", field, err)
 	}
-	if field != "attributes['status']" {
-		t.Fatalf("field = %q, want attributes['status']", field)
+	if field == "attributes['status']" {
+		t.Fatalf("selected lower-ranked field %q before checking every HTTP-specific candidate", field)
 	}
 }
 
