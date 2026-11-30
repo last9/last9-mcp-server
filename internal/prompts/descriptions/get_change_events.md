@@ -2,9 +2,11 @@ Change events from the `last9_change_events` Prometheus metric (deployments, con
 
 Response: `available_event_names` (valid filter values), `change_events` (timeseries with metric labels + timestamp/value pairs), `count`, `time_range`.
 
-Each series has `metric` (labels: service_name or legacy service, deployment_environment, event_name, …) and `values` (original sample timestamps in Unix seconds, plus values). `count` counts series. Filter with the tool's own param names (`service_name`, `env`, `event_name`) — the server maps them onto the labels the events are stored with.
+Each series has `metric` (labels: service_name or legacy service, deployment_environment, event_name, …) and `values` (original sample timestamps in Unix seconds, plus values). Fractional Unix timestamps are preserved. `count` counts series. The `service_name` filter matches stored labels with `service_name` first; legacy `service` only when `service_name` is absent.
 
 Workflow: first call without `event_name` to read `available_event_names`, then filter with the exact name from that list. Combine with service_name, env, and time filters as needed.
+
+Narrow broad reads with a shorter window or `service_name`, `env`, or `event_name`; results over 30,000 bytes are refused with narrowing guidance.
 
 Parameters:
 - `lookback_minutes`: (Optional) Minutes to look back. Default 60.
