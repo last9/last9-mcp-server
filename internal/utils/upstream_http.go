@@ -126,7 +126,7 @@ func NewUpstreamHTTPError(resp *http.Response, op string, hint ...string) error 
 	}
 	message := fmt.Sprintf("%s failed with HTTP %d. %s", op, status, upstreamStatusAdvice(status))
 	if errorCode != "" {
-		message = fmt.Sprintf("%s failed with HTTP %d. %s", op, status, UpstreamConfigurationErrorMessage(errorCode, ""))
+		message = fmt.Sprintf("%s failed with HTTP %d. The backend reported %s. This is a configuration error; retrying will not help.", op, status, errorCode)
 	}
 	return &UpstreamHTTPError{StatusCode: status, Body: body, ErrorCode: errorCode, message: message}
 }
