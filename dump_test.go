@@ -404,6 +404,7 @@ func TestDumpTools(t *testing.T) {
 		"plus `-<env>` only when `env` is not given",
 		"summed from trace-derived exception counters",
 		"first and last query step inside the window",
+		"60m1s window may use a 1s final step",
 	} {
 		if !strings.Contains(excDesc, phrase) {
 			t.Fatalf("get_exceptions must document its row identity and time semantics: missing %q", phrase)
