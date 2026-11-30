@@ -73,18 +73,22 @@ func traceUpstreamStatusMessage(statusCode int) string {
 }
 
 func newTraceHTTPError(response *http.Response) error {
-	return newTraceHTTPErrorWithHint(response, "", "")
+	return newTraceHTTPErrorWithHint(response, "", "", false)
+}
+
+func newTraceHTTPErrorForRegion(response *http.Response, region string) error {
+	return newTraceHTTPErrorWithHint(response, "", region, true)
 }
 
 func newTracePipelineHTTPError(response *http.Response) error {
-	return newTraceHTTPErrorWithHint(response, tracePipelineSchemaHint, "")
+	return newTraceHTTPErrorWithHint(response, tracePipelineSchemaHint, "", false)
 }
 
 func newTracePipelineHTTPErrorForRegion(response *http.Response, region string) error {
-	return newTraceHTTPErrorWithHint(response, tracePipelineSchemaHint, region)
+	return newTraceHTTPErrorWithHint(response, tracePipelineSchemaHint, region, true)
 }
 
-func newTraceHTTPErrorWithHint(response *http.Response, hint, region string) error {
+func newTraceHTTPErrorWithHint(response *http.Response, hint, region string, acceptsRegion bool) error {
 	status := response.StatusCode
 	err := &traceUpstreamError{
 		statusCode: status,
@@ -100,7 +104,10 @@ func newTraceHTTPErrorWithHint(response *http.Response, hint, region string) err
 	}
 	if status >= http.StatusInternalServerError {
 		if code := utils.ReadUpstreamConfigurationCode(response.Body); code != "" {
-			err.message = utils.UpstreamConfigurationErrorMessage(code, region)
+			err.message = fmt.Sprintf("The backend reported %s. This is a configuration error; retrying will not help.", code)
+			if acceptsRegion {
+				err.message = utils.UpstreamConfigurationErrorMessage(code, region)
+			}
 			return err
 		}
 	} else {

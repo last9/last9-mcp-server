@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -144,6 +145,51 @@ func TestGetExceptionsConfigurationErrorDoesNotRecommendUnsupportedRegion(t *tes
 	}
 	if !strings.Contains(text, "ERR_S3_CONFIG_MISSING") || !strings.Contains(text, "retrying will not help") {
 		t.Fatalf("configuration guidance lost the recognized failure: %s", text)
+	}
+}
+
+func TestTraceConfigurationRecoveryMatchesToolSchema(t *testing.T) {
+	configurationResponse := func() *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(`{"error":"ERR_S3_CONFIG_MISSING"}`)),
+		}
+	}
+	hasRegionField := func(args any) bool {
+		typeOfArgs := reflect.TypeOf(args)
+		for index := 0; index < typeOfArgs.NumField(); index++ {
+			if strings.Split(typeOfArgs.Field(index).Tag.Get("json"), ",")[0] == "region" {
+				return true
+			}
+		}
+		return false
+	}
+	getTracesHasRegion := func() bool {
+		_, ok := GetTracesInputSchema()["properties"].(map[string]interface{})["region"]
+		return ok
+	}
+
+	tests := []struct {
+		name            string
+		schemaHasRegion bool
+		format          func(*http.Response) error
+	}{
+		{name: "get_exceptions", schemaHasRegion: hasRegionField(GetExceptionsArgs{}), format: newTraceHTTPError},
+		{name: "get_service_traces", schemaHasRegion: hasRegionField(GetServiceTracesArgs{}), format: newTraceHTTPError},
+		{name: "get_trace_attribute_deviations", schemaHasRegion: hasRegionField(GetTraceAttributeDeviationsArgs{}), format: newTraceHTTPError},
+		{name: "get_trace_attributes", schemaHasRegion: hasRegionField(GetTraceAttributesArgs{}), format: func(response *http.Response) error { return newTraceHTTPErrorForRegion(response, "eu-west-1") }},
+		{name: "get_trace_attributes_for_pipeline", schemaHasRegion: hasRegionField(GetTraceAttributesForPipelineArgs{}), format: func(response *http.Response) error { return newTracePipelineHTTPErrorForRegion(response, "eu-west-1") }},
+		{name: "get_trace_attribute_values", schemaHasRegion: hasRegionField(GetTraceAttributeValuesArgs{}), format: func(response *http.Response) error { return newTraceHTTPErrorForRegion(response, "eu-west-1") }},
+		{name: "get_traces", schemaHasRegion: getTracesHasRegion(), format: func(response *http.Response) error { return newTracePipelineHTTPErrorForRegion(response, "eu-west-1") }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			message := test.format(configurationResponse()).Error()
+			if got := strings.Contains(message, "pass `region`"); got != test.schemaHasRegion {
+				t.Fatalf("region recovery = %v, schema accepts region = %v: %s", got, test.schemaHasRegion, message)
+			}
+		})
 	}
 }
 
