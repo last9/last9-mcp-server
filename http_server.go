@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
@@ -81,11 +82,32 @@ func (h *HTTPServer) Handler() http.Handler {
 
 	// Register handlers on both root and /mcp paths for maximum client flexibility
 	mux := http.NewServeMux()
-	sessions := withRequestLifetime(withClientSessions(mcpHandler))
+	sessions := withRequestLifetime(withClientSessions(withValidTelemetryHeaders(mcpHandler)))
 	mux.Handle("/", sessions)    // Root endpoint for standard MCP clients
 	mux.Handle("/mcp", sessions) // /mcp endpoint for explicit MCP usage
 	mux.HandleFunc("/health", h.handleHealth)
 	return mux
+}
+
+func withValidTelemetryHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, name := range []string{"User-Agent", "X-Last9-Source", "X-Last9-User", "X-Last9-Token-Kind"} {
+			values := r.Header.Values(name)
+			valid := true
+			for _, value := range values {
+				valid = valid && utf8.ValidString(value)
+			}
+			if valid {
+				continue
+			}
+			r = r.Clone(r.Context())
+			r.Header.Del(name)
+			for _, value := range values {
+				r.Header.Add(name, strings.ToValidUTF8(value, "�"))
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // reject drains the body before answering: an unread body makes net/http

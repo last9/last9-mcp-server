@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- In `--http` mode, tool-call spans record the caller's `User-Agent` (`user_agent.original`), `X-Last9-Source` (`mcp.source`), `X-Last9-User` (`user.id`) and `X-Last9-Token-Kind` (`token.kind`) headers, replacing malformed UTF-8 before OTLP export, and use `User-Agent` as `mcp.client.name` when the client sends no name. User emails are never recorded (#698).
 - `get_alert_config` accepts `alert_group_id` to return rules belonging to one exact group, including when several groups share a name (#661).
 - `get_alerts` accepts a positive `limit` across alert instances after state filtering, preserving rule and instance order and reporting how many matches were shown (#641).
 - `get_alerts` accepts an optional `state` of `firing` or `normal` to return only matching instances within the requested window, grouped by rule (#635).
@@ -24,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - More tools now return a Last9 dashboard deep link in `_meta.reference_url`: Metrics for `prometheus_range_query`, `prometheus_instant_query`, `get_metric_status` and `get_change_events`; Logs for `get_log_attributes`; Traces for `get_trace_attributes`, `get_trace_attribute_values` and `get_trace_attribute_deviations`; Discover Services for `get_service_environments`, `get_service_profile` and `describe_alert_chart`; Discover Databases for `get_database_server_metrics`; Alert Groups for `get_alert_rule_state`; Profiles for `get_profile_services`, `get_profile_summary`, `get_flamegraph` and `get_top_functions`; and Grafana for `grafana_search_dashboards`, `grafana_list_folders`, `grafana_list_folder_dashboards` and `grafana_get_dashboard`. Metrics links use the cluster of the datasource the query ran on (#572).
 
 ### Fixed
+- When a fetched log entry alone exceeds the response byte limit, `get_logs` and `get_service_logs` now report that cause and the fetched count, omit ineffective window-narrowing advice, suggest summary mode only for raw requests, and point to a field-selecting or aggregating `get_logs` pipeline (#701).
+- Summary-mode `get_logs` and `get_service_logs` responses now summarize twenty or fewer fetched entries when their raw representation exceeds 32000 bytes, instead of truncating them or returning zero entries (#702).
 - `get_change_events` returns original sample timestamps for sparse events, derives available names from precisely bounded samples, and matches the `service_name` label with a fallback to `service` when absent. `analyze_change_impact` accepts either label on those series (#681).
 - `prometheus_label_values` now explains how to retry unsupported `label_name` and `matches` arguments using `label` and a single `match_query` selector string (#646).
 - `get_service_logs` now identifies which of multiple OR-combined `body_filters` each raw row matched and reports per-term counts over returned lines in summaries, so results for one term are not mistaken for matches of every requested term (#697).
@@ -60,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_alert_rule_state` rejects a range whose last scheduled sample (`start_time + n·step`) is after the current time before making any upstream call, naming that sample and the current time and asking for an earlier `end_time` (and an earlier `start_time` when it is not before now); it used to fetch the earlier samples and then fail on the upstream's future-timestamp error. An `end_time` past now is still accepted when no sample lands after now (#598).
 
 ### Changed
+- Bumped `github.com/last9/mcp-go-sdk` 0.1.6 → 0.1.7 (#698).
 - `get_logs` and `get_service_logs` now return raw entries under `rows` instead of `data.result` and `logs`, with readable UTC times and optional local times from `_meta.last9/client-timezone`; summaries rename `first_timestamp` and `last_timestamp` to `first_time` and `last_time`, and pattern samples are now `{time, text}` objects. Responses also distinguish consistent clocks embedded in messages and include bounded full-window outcome counts when a recognized status field is present (#693).
 - Database discovery now explains which fields to pass to slow-query tools, why its host must not be reused as a trace host filter, and how to use resolved labels to scope metric queries to one instance (#626).
 - The `get_logs` description's free-text rule now matches its Filter line and the logjson manual: search a word or identifier, even a service-like one, in `Body` with `$containsWords`, use `$contains` only for a true substring, and scope by `ServiceName` and a narrow window first when the service is known or can be found. It used to send clients without a service to `$contains` on `Body` (#618).

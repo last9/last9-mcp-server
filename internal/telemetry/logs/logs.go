@@ -191,24 +191,6 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	if defaultWindow {
 		setDefaultWindowEmptyGuidance(result, "logs", defaultGetLogsLookbackMinutes)
 	}
-	serialized := result
-	if args.ResponseMode != logResponseModeRaw {
-		processed := summarizeLogResult(result, startTime, endTime, truncated)
-		if _, summarized := processed["summary"]; summarized {
-			result, serialized = processed, processed
-			projectSummaryTimes(req, serialized)
-		} else {
-			serialized = mapsClone(result)
-			projectLogTimes(req, serialized)
-		}
-	} else {
-		serialized = mapsClone(result)
-		projectLogTimes(req, serialized)
-	}
-	text := formatJSON(serialized)
-	endProcess(nil)
-
-	// Build deep link URL
 	endLink := utils.StartToolPhase(ctx, "get_logs", "deep_link")
 	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
 	dashboardIndex := ""
@@ -220,8 +202,40 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	if !hasExplicitIndex || dashboardIndex != "" {
 		meta = deeplink.ToMeta(dashboardURL)
 	}
-
 	endLink(nil)
+
+	serialized := result
+	summarized := false
+	if args.ResponseMode != logResponseModeRaw {
+		kind, items, extractErr := extractResultItems(result)
+		rawResultOverBudget := false
+		var rawSerialized map[string]interface{}
+		if extractErr == nil && summaryModeNeedsRawSize(kind, countLogEntriesInResultItems(items)) {
+			rawSerialized = mapsClone(result)
+			projectLogTimes(req, rawSerialized)
+			rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(rawSerialized)}}}
+			rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
+			rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
+		}
+		processed := summarizeLogResultForWire(result, logSummaryScope{
+			startMs: startTime, endMs: endTime, truncated: truncated, rawResultOverBudget: rawResultOverBudget,
+		})
+		if _, ok := processed["summary"]; ok {
+			result, serialized = processed, processed
+			projectSummaryTimes(req, serialized)
+			summarized = true
+		} else if rawSerialized != nil {
+			serialized = rawSerialized
+		} else {
+			serialized = mapsClone(result)
+			projectLogTimes(req, serialized)
+		}
+	} else {
+		serialized = mapsClone(result)
+		projectLogTimes(req, serialized)
+	}
+	text := formatJSON(serialized)
+	endProcess(nil)
 
 	// Return the result in MCP format with deep link
 	full := &mcp.CallToolResult{
@@ -232,12 +246,16 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 			},
 		},
 	}
+	if summarized {
+		return boundResult(full, cfg.MCPServerInfo)
+	}
 	kind, items, err := extractResultItems(result)
 	if err != nil || kind != "streams" {
 		return full, nil
 	}
 	count := countLogEntriesInResultItems(items)
-	return boundRawResult(full, count, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
+	budget := rawResultBudget{count: count, responseMode: args.ResponseMode}
+	return boundRawResult(full, budget, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
 		limited := mapsClone(result)
 		data := mapsClone(result["data"].(map[string]interface{}))
 		data["result"] = truncateResultItemsByEntryLimit(items, n)
