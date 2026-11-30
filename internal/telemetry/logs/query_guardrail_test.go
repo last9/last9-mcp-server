@@ -77,7 +77,7 @@ func TestGetLogsGuardrailEnforceRejectNeverQueries(t *testing.T) {
 		reason   string
 	}{
 		{"unscoped window over the cap", `{"data":{"bytes":10}}`,
-			GetLogsArgs{LogjsonQuery: rawErrorFilter, LookbackMinutes: twoDaysMinutes}, guardrail.ReasonRangeTooWide},
+			GetLogsArgs{LogjsonQuery: aggregatePipeline(rawErrorFilter), LookbackMinutes: twoDaysMinutes}, guardrail.ReasonRangeTooWide},
 		{"unscoped scan over the scope threshold", `{"data":{"bytes":1001}}`,
 			GetLogsArgs{LogjsonQuery: rawErrorFilter, LookbackMinutes: 60}, guardrail.ReasonUnscopedQuery},
 		{"scoped scan over the budget", `{"data":{"bytes":5001}}`,
@@ -125,6 +125,25 @@ func TestGetLogsGuardrailAllowedQueryRunsWithoutHints(t *testing.T) {
 	}
 	if h := guardrailtest.EnvelopeHint(t, result, "query_guardrail"); h != "" {
 		t.Fatalf("allowed query carries a guardrail hint: %q", h)
+	}
+}
+
+func TestGetLogsChunkLimitRejectsBeforeGuardrailAdmission(t *testing.T) {
+	s := newGuardrailServer(t, http.StatusOK, `{"data":{"bytes":900,"scoped":true}}`)
+	cfg := guardrailConfig(s.URL, guardrail.ModeEnforce)
+	cfg.QueryGuardrail.SessionBudgetBytes = 1000
+	handler := NewGetLogsHandler(s.Client(), cfg)
+
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+		LogjsonQuery:    serviceErrorFilter,
+		LookbackMinutes: 25 * 60,
+		Limit:           1,
+	})
+	if err == nil || result != nil {
+		t.Fatalf("want chunk-limit refusal, got result=%v err=%v", result, err)
+	}
+	if s.EstimateCalls.Load() != 0 || s.QueryCalls.Load() != 0 {
+		t.Fatalf("refused plan made estimates=%d queries=%d; want zero", s.EstimateCalls.Load(), s.QueryCalls.Load())
 	}
 }
 
