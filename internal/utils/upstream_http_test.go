@@ -128,6 +128,20 @@ func TestReadUpstreamConfigurationCodeAllowlistsMachineCodes(t *testing.T) {
 	}
 }
 
+func TestNewUpstreamHTTPErrorDoesNotRecommendUnsupportedRegionArgument(t *testing.T) {
+	err := NewUpstreamHTTPError(&http.Response{
+		StatusCode: http.StatusInternalServerError,
+		Body:       io.NopCloser(strings.NewReader(`{"error":"ERR_S3_CONFIG_MISSING"}`)),
+	}, "alerts")
+	got := err.Error()
+	if !strings.Contains(got, "ERR_S3_CONFIG_MISSING") {
+		t.Fatalf("configuration code missing from error: %s", got)
+	}
+	if strings.Contains(got, "region") {
+		t.Fatalf("generic upstream error recommends an unsupported argument: %s", got)
+	}
+}
+
 func TestNewUpstreamHTTPErrorTimeoutAndRateLimitGuideRetry(t *testing.T) {
 	tests := []struct {
 		name   string
