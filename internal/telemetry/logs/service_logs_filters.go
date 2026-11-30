@@ -168,9 +168,7 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 	sort.SliceStable(matches, func(i, j int) bool {
 		return httpStatusAttributeRank(matches[i]) < httpStatusAttributeRank(matches[j])
 	})
-	if len(matches) > maxHTTPStatusCandidates {
-		matches = matches[:maxHTTPStatusCandidates]
-	}
+	matches = boundHTTPStatusCandidates(matches, maxHTTPStatusCandidates)
 
 	verified := make([]LogAttribute, 0, len(matches))
 	rejected := make([]string, 0, len(matches))
@@ -214,6 +212,33 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 	}
 
 	return best[0].FilterField, parseStagesFromAttributeHint(best[0]), nil
+}
+
+func boundHTTPStatusCandidates(matches []LogAttribute, limit int) []LogAttribute {
+	if len(matches) <= limit {
+		return matches
+	}
+	selected := append([]LogAttribute(nil), matches[:limit]...)
+	rankCounts := make(map[int]int, limit)
+	for _, attr := range selected {
+		rankCounts[httpStatusAttributeRank(attr)]++
+	}
+	for _, attr := range matches[limit:] {
+		rank := httpStatusAttributeRank(attr)
+		if rankCounts[rank] > 0 {
+			continue
+		}
+		for i := len(selected) - 1; i >= 0; i-- {
+			replacedRank := httpStatusAttributeRank(selected[i])
+			if rankCounts[replacedRank] > 1 {
+				selected[i] = attr
+				rankCounts[replacedRank]--
+				rankCounts[rank]++
+				break
+			}
+		}
+	}
+	return selected
 }
 
 func allHTTPStatusCodes(counts map[string]int64) bool {
