@@ -22,6 +22,12 @@ var (
 
 const maxHTTPStatusCandidates = 8
 
+type httpStatusDiscoveryWindow struct {
+	requestedStart time.Time
+	startSec       int64
+	endSec         int64
+}
+
 func compileServiceLogsStructuredFilters(ctx context.Context, client *http.Client, cfg models.Config, args GetServiceLogsArgs, startTime, endTime time.Time, index string) ([]map[string]interface{}, []map[string]interface{}, string, error) {
 	extra := make([]map[string]interface{}, 0, len(args.AttributeFilters)+1)
 	for i, filter := range args.AttributeFilters {
@@ -153,7 +159,11 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 	}
 
 	if len(matches) == 0 {
-		return "", nil, noHTTPStatusFieldError(startTime, startSec, endSec, nil)
+		return "", nil, noHTTPStatusFieldError(httpStatusDiscoveryWindow{
+			requestedStart: startTime,
+			startSec:       startSec,
+			endSec:         endSec,
+		}, nil)
 	}
 	sort.SliceStable(matches, func(i, j int) bool {
 		return httpStatusAttributeRank(matches[i]) < httpStatusAttributeRank(matches[j])
@@ -178,7 +188,11 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 		verified = append(verified, attr)
 	}
 	if len(verified) == 0 {
-		return "", nil, noHTTPStatusFieldError(startTime, startSec, endSec, rejected)
+		return "", nil, noHTTPStatusFieldError(httpStatusDiscoveryWindow{
+			requestedStart: startTime,
+			startSec:       startSec,
+			endSec:         endSec,
+		}, rejected)
 	}
 
 	bestRank := httpStatusAttributeRank(verified[0])
@@ -222,9 +236,9 @@ func httpStatusAttributeRank(attr LogAttribute) int {
 	return 1
 }
 
-func noHTTPStatusFieldError(startTime time.Time, startSec, endSec int64, rejected []string) error {
+func noHTTPStatusFieldError(window httpStatusDiscoveryWindow, rejected []string) error {
 	coverage := ""
-	if startSec > startTime.Unix() {
+	if window.startSec > window.requestedStart.Unix() {
 		coverage = " Earlier logs in the requested window were not checked."
 	}
 	rejection := ""
@@ -232,7 +246,7 @@ func noHTTPStatusFieldError(startTime time.Time, startSec, endSec int64, rejecte
 		rejection = " Rejected candidates: " + strings.Join(rejected, ", ") + "."
 	}
 	return fmt.Errorf("no HTTP status field found during discovery from %s to %s.%s%s If you know the structured field, pass http_status_field. Otherwise inspect a small raw sample from the relevant interval with the same service, environment and index, then parse the status from Body if present",
-		time.Unix(startSec, 0).UTC().Format(time.RFC3339), time.Unix(endSec, 0).UTC().Format(time.RFC3339), coverage, rejection)
+		time.Unix(window.startSec, 0).UTC().Format(time.RFC3339), time.Unix(window.endSec, 0).UTC().Format(time.RFC3339), coverage, rejection)
 }
 
 func isHTTPStatusLikeAttribute(attr LogAttribute) bool {
