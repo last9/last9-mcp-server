@@ -77,20 +77,15 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 				StartMs: startTime, EndMs: endTime, Index: args.Index,
 			})
 		}
-		outcomeField := ""
-		if args.ResponseMode == logResponseModeRaw && !utils.PipelineHasAggregateStage(sanitizedQuery) && guardrailModeActive(cfg.QueryGuardrail.Mode) {
-			outcomeField = plannedOutcomeField("")
-			queries = append(queries, guardrail.Query{
-				Tool: "get_logs", Signal: guardrail.Logs, Pipeline: outcomeAggregatePipeline(sanitizedQuery, outcomeField),
-				StartMs: startTime, EndMs: endTime, Index: args.Index,
-			})
-		}
 		verdict := guard.CheckAll(ctx, req, queries)
 		if verdict.Blocked {
 			return verdict.RejectionResult(), nil, nil
 		}
 
-		result, err := handleLogJSONQuery(ctx, client, cfg, getLogsQuery{req, args, startTime, endTime, outcomeField, verdict})
+		result, err := handleLogJSONQuery(ctx, client, cfg, getLogsQuery{
+			req: req, args: args, startTime: startTime, endTime: endTime,
+			includeOutcomeSummary: !guardrailModeActive(cfg.QueryGuardrail.Mode), guardrailVerdict: verdict,
+		})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -145,12 +140,12 @@ func conditionHasFieldOperator(value any, field string, operators map[string]str
 // getLogsQuery is a validated get_logs call: sanitized args, resolved window
 // and the guardrail verdict whose hints the result carries.
 type getLogsQuery struct {
-	req              *mcp.CallToolRequest
-	args             GetLogsArgs
-	startTime        int64
-	endTime          int64
-	outcomeField     string
-	guardrailVerdict guardrail.Verdict
+	req                   *mcp.CallToolRequest
+	args                  GetLogsArgs
+	startTime             int64
+	endTime               int64
+	includeOutcomeSummary bool
+	guardrailVerdict      guardrail.Verdict
 }
 
 func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, q getLogsQuery) (*mcp.CallToolResult, error) {
@@ -194,10 +189,8 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 	scope := parseCheckScope{client: client, cfg: cfg, startMs: startTime, endMs: endTime, index: args.Index}
 	appendParseCheck(ctx, scope, args.LogjsonQuery, result)
 	endParseCheck(nil)
-	if args.ResponseMode == logResponseModeRaw {
-		if !utils.PipelineHasAggregateStage(args.LogjsonQuery) {
-			appendOutcomeSummary(ctx, client, cfg, outcomeSummaryRequest{query: args.LogjsonQuery, field: q.outcomeField, index: args.Index, startMs: startTime, endMs: endTime, result: result, requireDiscoveredMatch: q.outcomeField != ""})
-		}
+	if args.ResponseMode == logResponseModeRaw && q.includeOutcomeSummary && !utils.PipelineHasAggregateStage(args.LogjsonQuery) {
+		appendOutcomeSummary(ctx, client, cfg, outcomeSummaryRequest{query: args.LogjsonQuery, index: args.Index, startMs: startTime, endMs: endTime, result: result})
 	}
 	endProcess := utils.StartToolPhase(ctx, "get_logs", "post_process")
 	q.guardrailVerdict.AddHints(&env)

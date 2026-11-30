@@ -220,17 +220,17 @@ func TestGetLogsGuardrailAccountsForActualCountRequestPlan(t *testing.T) {
 
 func TestRawLogGuardrailAccountsForOutcomeSummaryPlan(t *testing.T) {
 	for _, tt := range []struct {
-		name    string
-		mode    string
-		service bool
-		want    int
+		name                     string
+		mode                     string
+		service                  bool
+		wantEstimates, wantScans int
 	}{
-		{"get logs off", guardrail.ModeOff, false, 0},
-		{"get logs shadow", guardrail.ModeShadow, false, 2},
-		{"get logs enforce", guardrail.ModeEnforce, false, 2},
-		{"service logs off", guardrail.ModeOff, true, 0},
-		{"service logs shadow", guardrail.ModeShadow, true, 2},
-		{"service logs enforce", guardrail.ModeEnforce, true, 2},
+		{"get logs off", guardrail.ModeOff, false, 0, 2},
+		{"get logs shadow", guardrail.ModeShadow, false, 1, 1},
+		{"get logs enforce", guardrail.ModeEnforce, false, 1, 1},
+		{"service logs off", guardrail.ModeOff, true, 0, 2},
+		{"service logs shadow", guardrail.ModeShadow, true, 2, 2},
+		{"service logs enforce", guardrail.ModeEnforce, true, 2, 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var estimates, scans [][]map[string]interface{}
@@ -255,7 +255,7 @@ func TestRawLogGuardrailAccountsForOutcomeSummaryPlan(t *testing.T) {
 
 			cfg := guardrailConfig(srv.URL, tt.mode)
 			cfg.UseLogSearchAPI = true
-			cfg.QueryGuardrail.SessionBudgetBytes = 20
+			cfg.QueryGuardrail.SessionBudgetBytes = 12
 			req := &mcp.CallToolRequest{Extra: &mcp.RequestExtra{Header: http.Header{"Mcp-Session-Id": []string{tt.name}}}}
 			var result *mcp.CallToolResult
 			var err error
@@ -271,8 +271,8 @@ func TestRawLogGuardrailAccountsForOutcomeSummaryPlan(t *testing.T) {
 			if err != nil || result.IsError {
 				t.Fatalf("handler failed: err=%v isError=%v", err, result.IsError)
 			}
-			if len(estimates) != tt.want || len(scans) != 2 {
-				t.Fatalf("estimates=%d scans=%d, want %d and 2", len(estimates), len(scans), tt.want)
+			if len(estimates) != tt.wantEstimates || len(scans) != tt.wantScans {
+				t.Fatalf("estimates=%d scans=%d, want %d and %d", len(estimates), len(scans), tt.wantEstimates, tt.wantScans)
 			}
 			for i := range estimates {
 				if !reflect.DeepEqual(estimates[i], scans[i]) {
@@ -287,39 +287,29 @@ func TestRawLogGuardrailAccountsForOutcomeSummaryPlan(t *testing.T) {
 	}
 }
 
-func TestRawLogGuardrailRejectsOutcomeSummaryBeforeScanning(t *testing.T) {
-	for _, service := range []bool{false, true} {
-		t.Run(map[bool]string{false: "get logs", true: "service logs"}[service], func(t *testing.T) {
-			var estimates, scans int
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/estimate") {
-					estimates++
-					if estimates == 2 {
-						_, _ = w.Write([]byte(`{"data":{"bytes":5001}}`))
-					} else {
-						_, _ = w.Write([]byte(`{"data":{"bytes":10}}`))
-					}
-					return
-				}
-				scans++
-			}))
-			defer srv.Close()
-			cfg := guardrailConfig(srv.URL, guardrail.ModeEnforce)
-			var result *mcp.CallToolResult
-			var err error
-			if service {
-				result, _, err = NewGetServiceLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
-					ServiceName: "api", ResponseMode: logResponseModeRaw, HTTPStatusCode: "500", HTTPStatusField: "attributes['status_code']", LookbackMinutes: 60,
-				})
+func TestServiceLogsGuardrailRejectsOutcomeSummaryBeforeScanning(t *testing.T) {
+	var estimates, scans int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/estimate") {
+			estimates++
+			if estimates == 2 {
+				_, _ = w.Write([]byte(`{"data":{"bytes":5001}}`))
 			} else {
-				result, _, err = NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
-					LogjsonQuery: serviceErrorFilter, ResponseMode: logResponseModeRaw, LookbackMinutes: 60,
-				})
+				_, _ = w.Write([]byte(`{"data":{"bytes":10}}`))
 			}
-			if err != nil || !result.IsError || estimates != 2 || scans != 0 {
-				t.Fatalf("err=%v isError=%v estimates=%d scans=%d", err, result.IsError, estimates, scans)
-			}
-		})
+			return
+		}
+		scans++
+	}))
+	defer srv.Close()
+	cfg := guardrailConfig(srv.URL, guardrail.ModeEnforce)
+	var result *mcp.CallToolResult
+	var err error
+	result, _, err = NewGetServiceLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+		ServiceName: "api", ResponseMode: logResponseModeRaw, HTTPStatusCode: "500", HTTPStatusField: "attributes['status_code']", LookbackMinutes: 60,
+	})
+	if err != nil || !result.IsError || estimates != 2 || scans != 0 {
+		t.Fatalf("err=%v isError=%v estimates=%d scans=%d", err, result.IsError, estimates, scans)
 	}
 }
 
