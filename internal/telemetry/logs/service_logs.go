@@ -166,7 +166,8 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		bounds := serviceLogsScope{startTime, endTime, normalizedIndex}
 		var response any = logs
 		if args.ResponseMode != logResponseModeRaw {
-			if summarized, ok := summarizeServiceLogs(logs, bounds, limit, matchedTermCounts); ok {
+			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, matchedTermCounts: matchedTermCounts}
+			if summarized, ok := summarizeServiceLogs(logs, scope); ok {
 				response = summarized
 				projectSummaryTimes(req, summarized)
 			}
@@ -256,7 +257,13 @@ type serviceLogsScope struct {
 	index      string
 }
 
-func summarizeServiceLogs(logs *ServiceLogsResponse, bounds serviceLogsScope, limit int, matchedTermCounts map[string]int) (map[string]any, bool) {
+type serviceLogsSummaryScope struct {
+	bounds            serviceLogsScope
+	limit             int
+	matchedTermCounts map[string]int
+}
+
+func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummaryScope) (map[string]any, bool) {
 	encoded, err := json.Marshal(logs)
 	if err != nil {
 		return nil, false
@@ -268,13 +275,13 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, bounds serviceLogsScope, li
 	// The top-level hint counts returned lines; summary.hint says what a summary covers.
 	delete(retained, "logs")
 	delete(retained, "hint")
-	scope := logSummaryScope{
-		startMs:           bounds.start.UnixMilli(),
-		endMs:             bounds.end.UnixMilli(),
-		truncated:         logs.mayMissLines(limit),
-		matchedTermCounts: matchedTermCounts,
+	summaryScope := logSummaryScope{
+		startMs:           scope.bounds.start.UnixMilli(),
+		endMs:             scope.bounds.end.UnixMilli(),
+		truncated:         logs.mayMissLines(scope.limit),
+		matchedTermCounts: scope.matchedTermCounts,
 	}
-	return summarizeLogEntries(retained, logs.Logs, scope)
+	return summarizeLogEntries(retained, logs.Logs, summaryScope)
 }
 
 func annotateBodyFilterMatches(entries []LogEntry, terms []string) map[string]int {

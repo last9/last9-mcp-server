@@ -124,6 +124,11 @@ func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, sc
 			return summarized, true
 		}
 		if topN == 1 && samples == 0 {
+			if base.MatchedTermCounts != nil {
+				base.MatchedTermCounts = nil
+				base.DroppedFields = append(base.DroppedFields, "matched_term_counts")
+				continue
+			}
 			return dropLargestMetadata(summarized, summary), true
 		}
 		if samples > 1 || topN == 1 {

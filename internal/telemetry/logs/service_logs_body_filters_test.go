@@ -72,7 +72,16 @@ func TestGetServiceLogs_NormalizesBodyFiltersBeforeAnnotatingRows(t *testing.T) 
 	if got := row["matched_terms"]; !reflect.DeepEqual(got, want) {
 		t.Errorf("matched_terms = %v, want %v", got, want)
 	}
-	wantPipeline := buildServiceLogsQuery("api", nil, []string{"timeout", "failed"})
+	wantPipeline := []map[string]any{{
+		"type": "filter",
+		"query": map[string]any{"$and": []any{
+			map[string]any{"$eq": []any{"ServiceName", "api"}},
+			map[string]any{"$or": []any{
+				map[string]any{"$icontains": []any{"Body", "timeout"}},
+				map[string]any{"$icontains": []any{"Body", "failed"}},
+			}},
+		}},
+	}}
 	if got := requestBody["pipeline"]; !reflect.DeepEqual(got, jsonRoundTrip(t, wantPipeline)) {
 		t.Errorf("pipeline = %#v, want normalized filters %#v", got, wantPipeline)
 	}
