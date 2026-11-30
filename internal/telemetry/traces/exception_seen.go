@@ -35,6 +35,7 @@ type exceptionSeenRangePlan struct {
 	End        time.Time
 	Window     time.Duration
 	Step       time.Duration
+	Bucket     time.Duration
 }
 
 // exceptionSeriesKey identifies a series by the labels get_exceptions groups by, raw, so range
@@ -87,7 +88,8 @@ func fetchExceptionSeen(ctx context.Context, client *http.Client, cfg models.Con
 			Config:     cfg,
 			BaseFilter: q.BaseFilter,
 			End:        q.End,
-			Step:       tail,
+			Step:       time.Second,
+			Bucket:     tail,
 		}))
 	}
 
@@ -121,13 +123,17 @@ func normalizeExceptionSeenQuery(q exceptionSeenQuery) exceptionSeenQuery {
 }
 
 func exceptionSeenRangeRequest(plan exceptionSeenRangePlan) prom.QueryInput {
+	bucket := plan.Bucket
+	if bucket == 0 {
+		bucket = plan.Step
+	}
 	return prom.QueryInput{
 		Datasource: prom.Datasource{
 			ReadURL:  plan.Config.PrometheusReadURL,
 			Username: plan.Config.PrometheusUsername,
 			Password: plan.Config.PrometheusPassword,
 		},
-		Query:     buildExceptionsPromQL(plan.BaseFilter, prometheusDuration(plan.Step)),
+		Query:     buildExceptionsPromQL(plan.BaseFilter, prometheusDuration(bucket)),
 		Timestamp: unixSeconds(plan.End),
 		Window:    float64(plan.Window) / float64(time.Second),
 		Step:      int64(plan.Step / time.Second),
