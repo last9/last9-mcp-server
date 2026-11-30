@@ -196,7 +196,7 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 	endParseCheck(nil)
 	if args.ResponseMode == logResponseModeRaw {
 		if !utils.PipelineHasAggregateStage(args.LogjsonQuery) {
-			appendOutcomeSummary(ctx, client, cfg, outcomeSummaryRequest{query: args.LogjsonQuery, field: q.outcomeField, index: args.Index, startMs: startTime, endMs: endTime, result: result})
+			appendOutcomeSummary(ctx, client, cfg, outcomeSummaryRequest{query: args.LogjsonQuery, field: q.outcomeField, index: args.Index, startMs: startTime, endMs: endTime, result: result, requireDiscoveredMatch: q.outcomeField != ""})
 		}
 	}
 	endProcess := utils.StartToolPhase(ctx, "get_logs", "post_process")

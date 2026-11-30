@@ -79,15 +79,23 @@ func outcomeCounts(result map[string]interface{}) map[string]int64 {
 }
 
 type outcomeSummaryRequest struct {
-	query          []map[string]interface{}
-	field, index   string
-	startMs, endMs int64
-	result         map[string]interface{}
+	query                  []map[string]interface{}
+	field, index           string
+	startMs, endMs         int64
+	result                 map[string]interface{}
+	requireDiscoveredMatch bool
 }
 
 func appendOutcomeSummary(ctx context.Context, client *http.Client, cfg models.Config, request outcomeSummaryRequest) {
-	if request.field == "" {
-		request.field = recognizedOutcomeField(request.result)
+	discoveredField := recognizedOutcomeField(request.result)
+	if request.requireDiscoveredMatch && discoveredField == "" {
+		return
+	}
+	if request.field != "" && discoveredField != "" && plannedOutcomeField(request.field) != plannedOutcomeField(discoveredField) {
+		return
+	}
+	if discoveredField != "" {
+		request.field = discoveredField
 	}
 	if request.field == "" {
 		return
