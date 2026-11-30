@@ -32,6 +32,25 @@ func guardrailConfig(url, mode string) models.Config {
 	return cfg
 }
 
+func TestGuardrailModeActive(t *testing.T) {
+	tests := []struct {
+		mode string
+		want bool
+	}{
+		{mode: "", want: false},
+		{mode: guardrail.ModeOff, want: false},
+		{mode: guardrail.ModeShadow, want: true},
+		{mode: guardrail.ModeEnforce, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.mode, func(t *testing.T) {
+			if got := guardrailModeActive(tt.mode); got != tt.want {
+				t.Fatalf("guardrailModeActive(%q) = %t, want %t", tt.mode, got, tt.want)
+			}
+		})
+	}
+}
+
 var serviceErrorFilter = []map[string]interface{}{
 	{"type": "filter", "query": map[string]interface{}{"$and": []interface{}{
 		map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}},

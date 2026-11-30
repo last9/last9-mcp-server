@@ -99,7 +99,7 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 }
 
 func guardrailModeActive(mode string) bool {
-	return mode != guardrail.DefaultMode && mode != guardrail.ModeOff
+	return mode != "" && mode != guardrail.ModeOff
 }
 
 func hasExplicitLogWindow(startTimeISO string, lookbackMinutes int) bool {
