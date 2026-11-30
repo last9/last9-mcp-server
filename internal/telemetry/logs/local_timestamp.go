@@ -14,11 +14,12 @@ const clientTimezoneMetaKey = "last9/client-timezone"
 var leadingBodyClock = regexp.MustCompile(`^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:\s|$)`)
 
 type logTimeRow struct {
-	Time     string                 `json:"time,omitempty"`
-	TimeUTC  string                 `json:"time_utc"`
-	Labels   map[string]interface{} `json:"labels,omitempty"`
-	Severity string                 `json:"severity,omitempty"`
-	Message  string                 `json:"message"`
+	Time         string                 `json:"time,omitempty"`
+	TimeUTC      string                 `json:"time_utc"`
+	Labels       map[string]interface{} `json:"labels,omitempty"`
+	Severity     string                 `json:"severity,omitempty"`
+	Message      string                 `json:"message"`
+	MatchedTerms []string               `json:"matched_terms,omitempty"`
 }
 
 type logTimeMetadata struct {
@@ -103,7 +104,12 @@ func projectEntries(req *mcp.CallToolRequest, entries []LogEntry) ([]logTimeRow,
 		if err != nil {
 			continue
 		}
-		row := logTimeRow{TimeUTC: ts.UTC().Format(time.RFC3339Nano), Severity: entry.Severity, Message: entry.Message}
+		row := logTimeRow{
+			TimeUTC:      ts.UTC().Format(time.RFC3339Nano),
+			Severity:     entry.Severity,
+			Message:      entry.Message,
+			MatchedTerms: entry.MatchedTerms,
+		}
 		if loc != nil {
 			row.Time = ts.In(loc).Format("2006-01-02 15:04:05 MST")
 		}

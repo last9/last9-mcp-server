@@ -10,9 +10,9 @@ Use this tool to fetch log entries for a single service using structured filters
 
 ## HTTP status
 
-Pass `http_status_class` (`2xx`/`3xx`/`4xx`/`5xx`) or `http_status_code` (`500`, `401`). The server discovers the status field for this service/env/window via the same path as `get_log_attributes_for_pipeline`.
+Pass `http_status_class` (`2xx`/`3xx`/`4xx`/`5xx`) or `http_status_code` (`500`, `401`). The server discovers the status field in at most the final hour of the requested window via the same path as `get_log_attributes_for_pipeline`.
 
-If discovery finds no status-like field, or more than one, the tool errors and asks you to pass `http_status_field` with the exact logjson field (e.g. `attributes['http.status_code']`). Do not guess a field name.
+If you know the exact status field, pass `http_status_field`. If discovery finds none, inspect a small raw sample for the same service, environment and index in the interval of interest. If the status is in the body, parse its token with `get_logs`. If discovery finds several candidates, choose the intended field from the list.
 
 `http_status_code` takes precedence over `http_status_class` when both are set.
 
@@ -28,6 +28,8 @@ Do not invent org-specific attribute names. Discover fields with `get_log_attrib
 
 `body_filters` is a last resort for plaintext that is not stored as a structured attribute.
 
+Multiple `body_filters` match ANY term, not ALL terms. Raw rows include `matched_terms`, and summaries include `matched_term_counts`, so check which terms the returned lines contain. Counts cover the returned lines only, not every line in the requested window. To require ALL terms in each row, use `get_logs` with an `$and` of `$containsWords` filters on `Body`. `$containsWords` uses word matching; `body_filters` use substring matching, so the results can differ.
+
 ## Parameters
 
 - `service_name` (required): Service name to query.
@@ -39,7 +41,7 @@ Do not invent org-specific attribute names. Discover fields with `get_log_attrib
 - `http_status_code` (optional): Exact 3-digit HTTP status such as `500` or `401`.
 - `http_status_field` (optional): Explicit logjson field when discovery is ambiguous or empty.
 - `attribute_filters` (optional): Array of `{field, value}` equality filters.
-- `body_filters` (optional): Array of substrings that should appear in the log body. Last resort only.
+- `body_filters` (optional): Array of substrings; a row matches when its body contains ANY term, case-insensitively. Last resort only.
 - `env` (optional): Deployment environment string.
 - `index` (optional): Explicit log index in the form `physical_index:<name>` or `rehydration_index:<block_name>`.
 - `response_mode` (optional): `summary` (default) or `raw`. Over 20 lines, `summary` replaces `rows` with a `summary` object: `lines_summarized`, `severity_counts`, `first_time`/`last_time`, a 10-bucket `histogram`, and the top `patterns` (`template`, `count`, up to two `{time, text}` samples), at most 4000 characters; `truncated: true` when the limit cut the result. `raw` returns `rows`; 20 lines or fewer also return `rows` in summary mode. Entry responses are capped at 32000 serialized MCP-result bytes, including metadata. `logs_truncated` and the hint identify omitted entries. If no whole entry fits, the tool returns an error; narrow the query or use summary mode.
