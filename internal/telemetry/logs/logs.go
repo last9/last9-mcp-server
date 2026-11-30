@@ -207,15 +207,23 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	serialized := result
 	summarized := false
 	if args.ResponseMode != logResponseModeRaw {
-		rawSerialized := mapsClone(result)
-		projectLogTimes(req, rawSerialized)
-		rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(rawSerialized)}}}
-		rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
-		processed := summarizeLogResultForWire(result, startTime, endTime, truncated, sizeErr != nil || rawSize > maxRawResultBytes)
+		kind, items, extractErr := extractResultItems(result)
+		rawResultOverBudget := false
+		var rawSerialized map[string]interface{}
+		if extractErr == nil && summaryModeNeedsRawSize(kind, countLogEntriesInResultItems(items)) {
+			rawSerialized = mapsClone(result)
+			projectLogTimes(req, rawSerialized)
+			rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(rawSerialized)}}}
+			rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
+			rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
+		}
+		processed := summarizeLogResultForWire(result, startTime, endTime, truncated, rawResultOverBudget)
 		if _, ok := processed["summary"]; ok {
 			result, serialized = processed, processed
 			projectSummaryTimes(req, serialized)
 			summarized = true
+		} else if rawSerialized != nil {
+			serialized = rawSerialized
 		} else {
 			serialized = mapsClone(result)
 			projectLogTimes(req, serialized)
