@@ -19,13 +19,13 @@ func TestGetServiceLogs_MultipleBodyFiltersAnnotateRawRows(t *testing.T) {
 		ResponseMode: "raw",
 	})
 
-	logs := out["logs"].([]any)
+	rows := out["rows"].([]any)
 	want := map[string][]any{
 		`transaction TXN-0001 failed`: {"TXN-0001"},
 		`status TRANSACTION_EXPIRED`:  {"EXPIRED"},
 		`txn-0001 is expired`:         {"TXN-0001", "EXPIRED"},
 	}
-	for _, entry := range logs {
+	for _, entry := range rows {
 		row := entry.(map[string]any)
 		got, expected := row["matched_terms"], want[row["message"].(string)]
 		if !reflect.DeepEqual(got, expected) {
@@ -40,7 +40,7 @@ func TestGetServiceLogs_NormalizesBodyFiltersBeforeAnnotatingRows(t *testing.T) 
 		ResponseMode: "raw",
 	})
 
-	row := out["logs"].([]any)[0].(map[string]any)
+	row := out["rows"].([]any)[0].(map[string]any)
 	want := []any{"timeout", "failed"}
 	if got := row["matched_terms"]; !reflect.DeepEqual(got, want) {
 		t.Errorf("matched_terms = %v, want %v", got, want)
@@ -52,7 +52,7 @@ func TestGetServiceLogs_OneBodyFilterDoesNotAnnotateRows(t *testing.T) {
 		BodyFilters:  []string{"timeout"},
 		ResponseMode: "raw",
 	})
-	if _, ok := out["logs"].([]any)[0].(map[string]any)["matched_terms"]; ok {
+	if _, ok := out["rows"].([]any)[0].(map[string]any)["matched_terms"]; ok {
 		t.Error("one body filter added matched_terms")
 	}
 }
