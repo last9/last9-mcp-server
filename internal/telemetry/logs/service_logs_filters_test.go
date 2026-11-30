@@ -335,6 +335,31 @@ func TestResolveHTTPStatusFieldBoundsCandidateVerificationRequests(t *testing.T)
 	}
 }
 
+func TestResolveHTTPStatusFieldChecksGenericCandidateAfterRejectedHTTPNames(t *testing.T) {
+	fields := map[string]string{"status": "503"}
+	outcomes := map[string][]string{"status": {"503"}}
+	for i := 0; i < maxHTTPStatusCandidates; i++ {
+		name := "http_status_" + strconv.Itoa(i)
+		fields[name] = "ok"
+		outcomes[name] = []string{"ok"}
+	}
+	seriesJSON, err := json.Marshal(map[string]any{"status": "success", "data": []map[string]string{fields}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httpStatusDiscoveryServer(t, string(seriesJSON), outcomes)
+	defer server.Close()
+
+	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	field, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "checkout"}, end.Add(-5*time.Minute), end, "")
+	if err != nil {
+		t.Fatalf("resolveHTTPStatusField: %v", err)
+	}
+	if field != "attributes['status']" {
+		t.Fatalf("field = %q, want attributes['status']", field)
+	}
+}
+
 func TestGetServiceLogs_AutoSelectedStatusFieldEmptyResultHasOverrideHint(t *testing.T) {
 	server := httpStatusDiscoveryServer(t, `{"status":"success","data":[{"http.status_code":"503"}]}`, map[string][]string{"http.status_code": {"503"}})
 	defer server.Close()
