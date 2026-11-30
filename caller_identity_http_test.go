@@ -25,6 +25,12 @@ func TestCallerIdentityHeadersReachToolCallSpans(t *testing.T) {
 		"X-Last9-User-Email": "person@example.com",
 	}
 	identityAttrs := []string{"mcp.source", "user.id", "token.kind", "user_agent.original"}
+	invalidIdentity := map[string]string{
+		"User-Agent":         "agent-\xff",
+		"X-Last9-Source":     "source-\xff",
+		"X-Last9-User":       "user-\xff",
+		"X-Last9-Token-Kind": "kind-\xff",
+	}
 
 	for _, tc := range []struct {
 		name     string
@@ -39,6 +45,10 @@ func TestCallerIdentityHeadersReachToolCallSpans(t *testing.T) {
 		{"narrowed toolsets", identity, "logs", map[string]string{
 			"mcp.source": "Last9 AI", "user.id": "user-123", "token.kind": "oauth",
 			"user_agent.original": "Last9 AI", "mcp.client.name": "Last9 AI",
+		}},
+		{"invalid UTF-8", invalidIdentity, "", map[string]string{
+			"mcp.source": "source-�", "user.id": "user-�", "token.kind": "kind-�",
+			"user_agent.original": "agent-�", "mcp.client.name": "agent-�",
 		}},
 		{"no identity headers", map[string]string{"User-Agent": ""}, "", nil},
 	} {
