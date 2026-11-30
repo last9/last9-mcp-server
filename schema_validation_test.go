@@ -71,6 +71,30 @@ func TestSchemaValidationSurfacesAsToolError(t *testing.T) {
 			wantText:  `validating "arguments": validating root: unexpected additional properties ["query"]. To search by group name, pass alert_group_name. For team or tier, use team or tier.`,
 		},
 		{
+			name:      "label values label name",
+			tool:      "prometheus_label_values",
+			arguments: map[string]any{"label_name": "job", "match_query": "up"},
+			wantText:  "unexpected additional properties [\"label_name\"]. Use label for the label name.",
+		},
+		{
+			name:      "label values selector",
+			tool:      "prometheus_label_values",
+			arguments: map[string]any{"label": "job", "matches": []string{"up"}},
+			wantText:  "unexpected additional properties [\"matches\"]. Use match_query for a single PromQL selector string.",
+		},
+		{
+			name:      "label values both keys",
+			tool:      "prometheus_label_values",
+			arguments: map[string]any{"label_name": "job", "matches": "up"},
+			wantText:  "Use label for the label name. Use match_query for a single PromQL selector string.",
+		},
+		{
+			name:      "label values hints preserve other unknown keys",
+			tool:      "prometheus_label_values",
+			arguments: map[string]any{"label_name": "job", "matches": "up", "foo": true},
+			wantText:  `unexpected additional properties ["foo" "label_name" "matches"]`,
+		},
+		{
 			name:      "service trace span name correction",
 			tool:      "get_service_traces",
 			arguments: map[string]any{"service_name": "example", "span_name": "example-operation"},
