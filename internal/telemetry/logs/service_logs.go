@@ -42,10 +42,11 @@ type ServiceLogsResponse struct {
 
 // LogEntry represents a single log entry
 type LogEntry struct {
-	Timestamp   string `json:"timestamp"`
-	Message     string `json:"message"`
-	Severity    string `json:"severity"`
-	ServiceName string `json:"service_name"`
+	Timestamp    string   `json:"timestamp"`
+	Message      string   `json:"message"`
+	Severity     string   `json:"severity"`
+	ServiceName  string   `json:"service_name"`
+	MatchedTerms []string `json:"matched_terms,omitempty"`
 }
 
 // A summary stays within maxSummaryChars whatever its line count, so summary
@@ -148,6 +149,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("failed to fetch service logs: %w", err)
 		}
 		logs.HTTPStatusField = statusField
+		matchedTermCounts := annotateBodyFilterMatches(logs.Logs, args.BodyFilters)
 		if args.ResponseMode == logResponseModeRaw && statusField != "" {
 			outcome := map[string]interface{}{}
 			appendOutcomeSummary(ctx, client, cfg, outcomeSummaryRequest{query: logjsonQuery, field: statusField, index: normalizedIndex, startMs: startTime.UnixMilli(), endMs: endTime.UnixMilli(), result: outcome})
@@ -164,7 +166,8 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		bounds := serviceLogsScope{startTime, endTime, normalizedIndex}
 		var response any = logs
 		if args.ResponseMode != logResponseModeRaw {
-			if summarized, ok := summarizeServiceLogs(logs, bounds, limit); ok {
+			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, matchedTermCounts: matchedTermCounts}
+			if summarized, ok := summarizeServiceLogs(logs, scope); ok {
 				response = summarized
 				projectSummaryTimes(req, summarized)
 			}
@@ -254,7 +257,13 @@ type serviceLogsScope struct {
 	index      string
 }
 
-func summarizeServiceLogs(logs *ServiceLogsResponse, bounds serviceLogsScope, limit int) (map[string]any, bool) {
+type serviceLogsSummaryScope struct {
+	bounds            serviceLogsScope
+	limit             int
+	matchedTermCounts map[string]int
+}
+
+func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummaryScope) (map[string]any, bool) {
 	encoded, err := json.Marshal(logs)
 	if err != nil {
 		return nil, false
@@ -266,8 +275,52 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, bounds serviceLogsScope, li
 	// The top-level hint counts returned lines; summary.hint says what a summary covers.
 	delete(retained, "logs")
 	delete(retained, "hint")
-	scope := logSummaryScope{bounds.start.UnixMilli(), bounds.end.UnixMilli(), logs.mayMissLines(limit)}
-	return summarizeLogEntries(retained, logs.Logs, scope)
+	summaryScope := logSummaryScope{
+		startMs:           scope.bounds.start.UnixMilli(),
+		endMs:             scope.bounds.end.UnixMilli(),
+		truncated:         logs.mayMissLines(scope.limit),
+		matchedTermCounts: scope.matchedTermCounts,
+	}
+	return summarizeLogEntries(retained, logs.Logs, summaryScope)
+}
+
+func annotateBodyFilterMatches(entries []LogEntry, terms []string) map[string]int {
+	terms = normalizeServiceLogsFilters(terms)
+	if len(terms) < 2 {
+		return nil
+	}
+	counts := make(map[string]int, len(terms))
+	for _, term := range terms {
+		counts[term] = 0
+	}
+	for i := range entries {
+		body := strings.ToLower(entries[i].Message)
+		for _, term := range terms {
+			if strings.Contains(body, strings.ToLower(term)) {
+				entries[i].MatchedTerms = append(entries[i].MatchedTerms, term)
+				counts[term]++
+			}
+		}
+	}
+	return counts
+}
+
+func normalizeServiceLogsFilters(filters []string) []string {
+	normalized := make([]string, 0, len(filters))
+	seen := make(map[string]struct{}, len(filters))
+	for _, filter := range filters {
+		filter = strings.TrimSpace(filter)
+		if filter == "" {
+			continue
+		}
+		key := strings.ToLower(filter)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		normalized = append(normalized, filter)
+	}
+	return normalized
 }
 
 type serviceLogsSearch struct {
@@ -380,14 +433,11 @@ func buildServiceLogsQuery(service string, severityFilters []string, bodyFilters
 }
 
 func buildServiceLogsORCondition(field string, filters []string, operator string) map[string]interface{} {
+	filters = normalizeServiceLogsFilters(filters)
 	conditions := make([]interface{}, 0, len(filters))
 	for _, filter := range filters {
-		trimmed := strings.TrimSpace(filter)
-		if trimmed == "" {
-			continue
-		}
 		conditions = append(conditions, map[string]interface{}{
-			operator: []interface{}{field, trimmed},
+			operator: []interface{}{field, filter},
 		})
 	}
 
