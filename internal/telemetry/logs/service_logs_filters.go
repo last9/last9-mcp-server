@@ -198,7 +198,7 @@ func allHTTPStatusCodes(counts map[string]int64) bool {
 		return false
 	}
 	for value := range counts {
-		if !httpStatusCodePattern.MatchString(strings.TrimSpace(value)) {
+		if !httpStatusCodePattern.MatchString(value) {
 			return false
 		}
 	}
