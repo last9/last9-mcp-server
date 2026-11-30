@@ -260,6 +260,12 @@ func TestResolveHTTPStatusFieldVerifiesObservedValues(t *testing.T) {
 			wantReject: "attributes['status']",
 		},
 		{
+			name:       "rejects padded status codes",
+			series:     `{"status":"success","data":[{"status":" 503"}]}`,
+			outcomes:   map[string][]string{"status": {" 503"}},
+			wantReject: "attributes['status']",
+		},
+		{
 			name:      "accepts status codes",
 			series:    `{"status":"success","data":[{"status":"200"},{"status":"503"}]}`,
 			outcomes:  map[string][]string{"status": {"200", "503"}},
