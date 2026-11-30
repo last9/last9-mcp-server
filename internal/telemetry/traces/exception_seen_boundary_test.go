@@ -2,6 +2,7 @@ package traces
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -109,5 +110,43 @@ func TestExceptionSeenKeepsBucketsInsideRequestedWindow(t *testing.T) {
 				t.Fatalf("occurrence at %s: seen = %#v, want present = %t", tc.occurrence, seen, tc.wantSeen)
 			}
 		})
+	}
+}
+
+func TestExceptionSeenTailEvaluatesAtWindowEnd(t *testing.T) {
+	start := time.Date(2026, 11, 30, 20, 0, 1, 0, time.UTC)
+	end := time.Date(2026, 11, 30, 21, 0, 0, 0, time.UTC)
+	key := exceptionSeriesKey(map[string]string{
+		"exception_type": "RuntimeError", "service_name": "api", "span_name": "dispatch.alert",
+		"span_kind": "SPAN_KIND_INTERNAL", "env": "prod",
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, ok := decodeRangeRequest(t, w, r)
+		if !ok {
+			return
+		}
+		values := [][2]any{}
+		if request.Window == 0 {
+			step := float64(request.Step)
+			at := math.Floor(request.Timestamp/step) * step
+			values = append(values, [2]any{at, "1"})
+		}
+		_ = json.NewEncoder(w).Encode([]any{map[string]any{
+			"metric": map[string]string{
+				"exception_type": "RuntimeError", "service_name": "api", "span_name": "dispatch.alert",
+				"span_kind": "SPAN_KIND_INTERNAL", "env": "prod",
+			},
+			"values": values,
+		}})
+	}))
+	defer srv.Close()
+
+	seen, err := fetchExceptionSeen(t.Context(), srv.Client(), exceptionTestConfig(srv.URL), exceptionSeenQuery{Start: start, End: end})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := seen[key].Last; !got.Equal(end) {
+		t.Fatalf("last seen = %s, want tail evaluated at window end %s", got, end)
 	}
 }
