@@ -27,8 +27,18 @@ func callGetServiceLogsEnvelope(t *testing.T, server *httptest.Server, cfg func(
 func decodeServiceLogs(t *testing.T, result *mcp.CallToolResult) ServiceLogsResponse {
 	t.Helper()
 	var response ServiceLogsResponse
-	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &response); err != nil {
+	raw := []byte(result.Content[0].(*mcp.TextContent).Text)
+	if err := json.Unmarshal(raw, &response); err != nil {
 		t.Fatalf("decode payload: %v", err)
+	}
+	if response.Logs == nil {
+		var projected struct {
+			Rows []json.RawMessage `json:"rows"`
+		}
+		if err := json.Unmarshal(raw, &projected); err != nil {
+			t.Fatalf("decode projected rows: %v", err)
+		}
+		response.Logs = make([]LogEntry, len(projected.Rows))
 	}
 	return response
 }

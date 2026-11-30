@@ -82,7 +82,7 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 			return verdict.RejectionResult(), nil, nil
 		}
 
-		result, err := handleLogJSONQuery(ctx, client, cfg, getLogsQuery{args, startTime, endTime, verdict})
+		result, err := handleLogJSONQuery(ctx, client, cfg, getLogsQuery{req, args, startTime, endTime, verdict})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -133,6 +133,7 @@ func conditionHasFieldOperator(value any, field string, operators map[string]str
 // getLogsQuery is a validated get_logs call: sanitized args, resolved window
 // and the guardrail verdict whose hints the result carries.
 type getLogsQuery struct {
+	req              *mcp.CallToolRequest
 	args             GetLogsArgs
 	startTime        int64
 	endTime          int64
@@ -140,7 +141,7 @@ type getLogsQuery struct {
 }
 
 func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, q getLogsQuery) (*mcp.CallToolResult, error) {
-	args, startTime, endTime := q.args, q.startTime, q.endTime
+	req, args, startTime, endTime := q.req, q.args, q.startTime, q.endTime
 	normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
 	if err != nil {
 		return nil, err
@@ -180,6 +181,11 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 	scope := parseCheckScope{client: client, cfg: cfg, startMs: startTime, endMs: endTime, index: args.Index}
 	appendParseCheck(ctx, scope, args.LogjsonQuery, result)
 	endParseCheck(nil)
+	if args.ResponseMode == logResponseModeRaw {
+		if !utils.PipelineHasAggregateStage(args.LogjsonQuery) {
+			appendOutcomeSummary(ctx, client, cfg, outcomeSummaryRequest{query: args.LogjsonQuery, index: args.Index, startMs: startTime, endMs: endTime, result: result})
+		}
+	}
 	endProcess := utils.StartToolPhase(ctx, "get_logs", "post_process")
 	q.guardrailVerdict.AddHints(&env)
 	addGetLogsHints(cfg, args, result, &env)
@@ -197,10 +203,21 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 	if defaultWindow {
 		setDefaultWindowEmptyGuidance(result, "logs", defaultGetLogsLookbackMinutes)
 	}
+	serialized := result
 	if args.ResponseMode != logResponseModeRaw {
-		result = summarizeLogResult(result, startTime, endTime, truncated)
+		processed := summarizeLogResult(result, startTime, endTime, truncated)
+		if _, summarized := processed["summary"]; summarized {
+			result, serialized = processed, processed
+			projectSummaryTimes(req, serialized)
+		} else {
+			serialized = mapsClone(result)
+			projectLogTimes(req, serialized)
+		}
+	} else {
+		serialized = mapsClone(result)
+		projectLogTimes(req, serialized)
 	}
-	text := formatJSON(result)
+	text := formatJSON(serialized)
 	endProcess(nil)
 
 	// Build deep link URL
@@ -234,6 +251,7 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 		limited["l9_guidance"] = map[string]any{"message": rawLimitHint(n, count, effectiveGetLogsResultLimit(cfg, args.Limit))}
 		limitedEnv := env
 		limitedEnv.Trim(count-n, maxRawResultBytes)
+		projectLogTimes(req, limited)
 		limitedResult := utils.EnvelopeToolResult(formatJSON(limited), limitedEnv)
 		limitedResult.Meta = meta
 		return limitedResult, nil

@@ -38,11 +38,16 @@ func TestRawLogsPreserveLinesWhenOneStreamExceedsBudget(t *testing.T) {
 			if env.TrimmedItems != tc.count-got {
 				t.Fatalf("trimmed_items = %d, want %d omitted lines", env.TrimmedItems, tc.count-got)
 			}
-			_, items, err := extractResultItems(payload)
-			if err != nil {
-				t.Fatal(err)
+			var stream map[string]any
+			if rows, ok := payload["rows"].([]any); ok {
+				stream = rows[0].(map[string]any)["labels"].(map[string]any)
+			} else {
+				_, items, err := extractResultItems(payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stream = items[0].(map[string]any)["stream"].(map[string]any)
 			}
-			stream := items[0].(map[string]any)["stream"].(map[string]any)
 			if stream["severity"] != "error" {
 				t.Fatalf("lost stream labels: %v", stream)
 			}

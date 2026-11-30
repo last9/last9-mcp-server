@@ -97,6 +97,9 @@ func rawCapacityCount(t *testing.T, tool string, result *mcp.CallToolResult) int
 	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &payload); err != nil {
 		t.Fatal(err)
 	}
+	if rows, ok := payload["rows"].([]any); ok {
+		return len(rows)
+	}
 	_, items, err := extractResultItems(payload)
 	if err != nil {
 		t.Fatal(err)

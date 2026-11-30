@@ -4,8 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"sort"
+	"strings"
 
 	"last9-mcp/internal/alerting"
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/dashboards"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/utils"
@@ -16,7 +22,9 @@ import (
 // argumentChecks run before the SDK validates a tool's arguments against its schema,
 // which stops at the first violation; each check names every problem it finds.
 var argumentChecks = map[string]argumentCheck{
+	"get_metric_status":        checkMetricStatusArguments,
 	"get_service_environments": withoutToolContext(checkServiceEnvironmentArguments),
+	"get_traces":               withoutToolContext(checkGetTracesArguments),
 	"get_service_traces":       withoutToolContext(checkServiceTraceArguments),
 	"get_alert_config":         withoutToolContext(alerting.PrepareAlertConfigArguments),
 	"did_you_mean":             withoutToolContext(suggest.PrepareArguments),
@@ -25,7 +33,43 @@ var argumentChecks = map[string]argumentCheck{
 	"update_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
 	"get_entity_kpis":          checkEntityNameArguments("get_entity_kpis"),
 	"get_entity_alert_rules":   checkEntityNameArguments("get_entity_alert_rules"),
+	"prometheus_label_values":  withoutToolContext(checkLabelValueArguments),
 	"describe_alert_chart":     checkDescribeAlertChartArguments,
+}
+
+func checkLabelValueArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	unknown := make([]string, 0, len(fields))
+	argsType := reflect.TypeFor[apm.PromqlLabelValuesArgs]()
+	for name := range fields {
+		known := false
+		for i := range argsType.NumField() {
+			field := argsType.Field(i)
+			jsonName, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if jsonName == name {
+				known = true
+				break
+			}
+		}
+		if !known {
+			unknown = append(unknown, name)
+		}
+	}
+	slices.Sort(unknown)
+	const labelHint = "Use label for the label name."
+	const selectorHint = "Use match_query for a single PromQL selector string."
+	switch {
+	case fields["label_name"] != nil && fields["matches"] != nil:
+		return nil, fmt.Errorf("unexpected additional properties %q. %s %s", unknown, labelHint, selectorHint)
+	case fields["label_name"] != nil:
+		return nil, fmt.Errorf("unexpected additional properties %q. %s", unknown, labelHint)
+	case fields["matches"] != nil:
+		return nil, fmt.Errorf("unexpected additional properties %q. %s", unknown, selectorHint)
+	}
+	return raw, nil
 }
 
 func checkDescribeAlertChartArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
@@ -50,12 +94,71 @@ func checkServiceTraceArguments(raw json.RawMessage) (json.RawMessage, error) {
 	return raw, nil
 }
 
+func checkGetTracesArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil && fields["response_mode"] != nil {
+		return nil, errors.New("response_mode is not supported by get_traces. Do not infer which result was intended: to retrieve matching span rows, omit response_mode and preserve the existing tracejson_query stages and time bounds; to obtain a count or percentile, append an aggregate stage and preserve the existing filters and time bounds.")
+	}
+	return raw, nil
+}
+
+func checkMetricStatusArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil && fields["metric_name_pattern"] != nil {
+		hint := `Unknown argument metric_name_pattern. To check status across matching series, put your regex in a PromQL selector in metric (for example {__name__=~"example_.+"}) and supply window_minutes. Use a narrower selector or smaller window if the query is too broad.`
+		if served("prometheus_label_values") {
+			hint += ` To list matching metric names, call prometheus_label_values with label "__name__" and the selector in match_query.`
+		}
+		return nil, errors.New(hint)
+	}
+	return raw, nil
+}
+
 func checkServiceEnvironmentArguments(raw json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) == nil && fields["service"] != nil {
 		return nil, errors.New("unknown argument \"service\". Use service_name to filter environments by service.")
 	}
 	return raw, nil
+}
+
+func logPatternArgumentCheck(properties map[string]any) argumentCheck {
+	return withoutToolContext(func(raw json.RawMessage) (json.RawMessage, error) {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			return raw, nil
+		}
+		hasAlias := false
+		for key := range fields {
+			hasAlias = hasAlias || strings.EqualFold(key, "service") || strings.EqualFold(key, "body")
+		}
+		if !hasAlias {
+			return raw, nil
+		}
+		var problems []string
+		for key := range fields {
+			switch strings.ToLower(key) {
+			case "service":
+				if fields["service_name"] != nil {
+					problems = append(problems, fmt.Sprintf(`Unknown argument %q. service_name is already set; remove %s.`, key, key))
+				} else {
+					problems = append(problems, fmt.Sprintf(`Unknown argument %q. Use service_name to select the service.`, key))
+				}
+			case "body":
+				if fields["body_filters"] != nil {
+					problems = append(problems, fmt.Sprintf(`Unknown argument %q. body_filters is already set; remove %s.`, key, key))
+				} else {
+					problems = append(problems, fmt.Sprintf(`Unknown argument %q. Use body_filters with an array of message substrings, for example ["timeout"].`, key))
+				}
+			default:
+				if _, known := properties[key]; !known {
+					problems = append(problems, fmt.Sprintf("Unknown argument %q.", key))
+				}
+			}
+		}
+		sort.Strings(problems)
+		return nil, errors.New(strings.Join(problems, " "))
+	})
 }
 
 type argumentCheck func(json.RawMessage, func(string) bool) (json.RawMessage, error)
