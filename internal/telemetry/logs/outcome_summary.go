@@ -47,6 +47,16 @@ func outcomeAggregatePipeline(query []map[string]interface{}, field string) []ma
 	})
 }
 
+func plannedOutcomeField(field string) string {
+	if field == "" {
+		field = "status_code"
+	}
+	if !strings.Contains(field, "['") {
+		field = logFieldFilterField(field)
+	}
+	return field
+}
+
 func outcomeCounts(result map[string]interface{}) map[string]int64 {
 	_, items, err := extractResultItems(result)
 	if err != nil {
@@ -69,22 +79,28 @@ func outcomeCounts(result map[string]interface{}) map[string]int64 {
 }
 
 type outcomeSummaryRequest struct {
-	query          []map[string]interface{}
-	field, index   string
-	startMs, endMs int64
-	result         map[string]interface{}
+	query                  []map[string]interface{}
+	field, index           string
+	startMs, endMs         int64
+	result                 map[string]interface{}
+	requireDiscoveredMatch bool
 }
 
 func appendOutcomeSummary(ctx context.Context, client *http.Client, cfg models.Config, request outcomeSummaryRequest) {
-	if request.field == "" {
-		request.field = recognizedOutcomeField(request.result)
+	discoveredField := recognizedOutcomeField(request.result)
+	if request.requireDiscoveredMatch && discoveredField == "" {
+		return
+	}
+	if request.field != "" && discoveredField != "" && plannedOutcomeField(request.field) != plannedOutcomeField(discoveredField) {
+		return
+	}
+	if discoveredField != "" {
+		request.field = discoveredField
 	}
 	if request.field == "" {
 		return
 	}
-	if !strings.Contains(request.field, "['") {
-		request.field = logFieldFilterField(request.field)
-	}
+	request.field = plannedOutcomeField(request.field)
 	aggregate, err := executeLogJSONQuery(ctx, client, cfg, outcomeAggregatePipeline(request.query, request.field), request.startMs, request.endMs, 100, request.index)
 	if err != nil {
 		return

@@ -16,6 +16,10 @@ Fetch log lines for one service (`service_name`, optional `severity_filters`, `b
 
 **Time/index:** `lookback_minutes` default 60, min 1; `body_filters` requires explicit `lookback_minutes` or `start_time_iso`. Use `start_time_iso`+`end_time_iso` (RFC3339) for absolute windows. Use a named `index` (`physical_index:<name>` / `rehydration_index:<block>`) or one from `get_service_profile`. Match env via `log_index_envs`; query matching indexes separately. Omit `index` for `default` or unknown.
 
+**Envelope:** `truncated`, `trimmed_items`, `partial`: disclose; follow `hints`.
+
+**Guardrail (server-configured):** `off` (default), `shadow` (hint), `enforce` (reject). Follow reason-coded `hints`; narrow the window rather than retrying unchanged. `estimate_unavailable` alone never rejects.
+
 Full service-logs reference: `last9://reference/service_logs`. Logjson: `last9://reference/logjson`
 
 ## When to use
