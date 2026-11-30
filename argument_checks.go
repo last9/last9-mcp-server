@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sort"
+	"strings"
 
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/dashboards"
@@ -16,14 +19,17 @@ import (
 // argumentChecks run before the SDK validates a tool's arguments against its schema,
 // which stops at the first violation; each check names every problem it finds.
 var argumentChecks = map[string]argumentCheck{
+	"get_metric_status":        checkMetricStatusArguments,
 	"get_service_environments": withoutToolContext(checkServiceEnvironmentArguments),
+	"get_traces":               withoutToolContext(checkGetTracesArguments),
 	"get_service_traces":       withoutToolContext(checkServiceTraceArguments),
 	"get_alert_config":         withoutToolContext(alerting.PrepareAlertConfigArguments),
 	"did_you_mean":             withoutToolContext(suggest.PrepareArguments),
 	"get_dashboard":            withoutToolContext(dashboards.PrepareGetDashboardArguments),
 	"create_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
 	"update_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
-	"get_entity_kpis":          checkEntityKPIArguments,
+	"get_entity_kpis":          checkEntityNameArguments("get_entity_kpis"),
+	"get_entity_alert_rules":   checkEntityNameArguments("get_entity_alert_rules"),
 	"describe_alert_chart":     checkDescribeAlertChartArguments,
 }
 
@@ -49,12 +55,71 @@ func checkServiceTraceArguments(raw json.RawMessage) (json.RawMessage, error) {
 	return raw, nil
 }
 
+func checkGetTracesArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil && fields["response_mode"] != nil {
+		return nil, errors.New("response_mode is not supported by get_traces. Do not infer which result was intended: to retrieve matching span rows, omit response_mode and preserve the existing tracejson_query stages and time bounds; to obtain a count or percentile, append an aggregate stage and preserve the existing filters and time bounds.")
+	}
+	return raw, nil
+}
+
+func checkMetricStatusArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil && fields["metric_name_pattern"] != nil {
+		hint := `Unknown argument metric_name_pattern. To check status across matching series, put your regex in a PromQL selector in metric (for example {__name__=~"example_.+"}) and supply window_minutes. Use a narrower selector or smaller window if the query is too broad.`
+		if served("prometheus_label_values") {
+			hint += ` To list matching metric names, call prometheus_label_values with label "__name__" and the selector in match_query.`
+		}
+		return nil, errors.New(hint)
+	}
+	return raw, nil
+}
+
 func checkServiceEnvironmentArguments(raw json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) == nil && fields["service"] != nil {
 		return nil, errors.New("unknown argument \"service\". Use service_name to filter environments by service.")
 	}
 	return raw, nil
+}
+
+func logPatternArgumentCheck(properties map[string]any) argumentCheck {
+	return withoutToolContext(func(raw json.RawMessage) (json.RawMessage, error) {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			return raw, nil
+		}
+		hasAlias := false
+		for key := range fields {
+			hasAlias = hasAlias || strings.EqualFold(key, "service") || strings.EqualFold(key, "body")
+		}
+		if !hasAlias {
+			return raw, nil
+		}
+		var problems []string
+		for key := range fields {
+			switch strings.ToLower(key) {
+			case "service":
+				if fields["service_name"] != nil {
+					problems = append(problems, fmt.Sprintf(`Unknown argument %q. service_name is already set; remove %s.`, key, key))
+				} else {
+					problems = append(problems, fmt.Sprintf(`Unknown argument %q. Use service_name to select the service.`, key))
+				}
+			case "body":
+				if fields["body_filters"] != nil {
+					problems = append(problems, fmt.Sprintf(`Unknown argument %q. body_filters is already set; remove %s.`, key, key))
+				} else {
+					problems = append(problems, fmt.Sprintf(`Unknown argument %q. Use body_filters with an array of message substrings, for example ["timeout"].`, key))
+				}
+			default:
+				if _, known := properties[key]; !known {
+					problems = append(problems, fmt.Sprintf("Unknown argument %q.", key))
+				}
+			}
+		}
+		sort.Strings(problems)
+		return nil, errors.New(strings.Join(problems, " "))
+	})
 }
 
 type argumentCheck func(json.RawMessage, func(string) bool) (json.RawMessage, error)
@@ -65,15 +130,17 @@ func withoutToolContext(check func(json.RawMessage) (json.RawMessage, error)) ar
 	}
 }
 
-func checkEntityKPIArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil && fields["entity_name"] != nil {
-		if served("get_alert_groups") {
-			return nil, errors.New("Unknown argument entity_name. Call get_alert_groups with alert_group_name, select the intended group, then pass its id as entity_id to get_entity_kpis.")
+func checkEntityNameArguments(tool string) argumentCheck {
+	return func(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) == nil && fields["entity_name"] != nil {
+			if served("get_alert_groups") {
+				return nil, errors.New("Unknown argument entity_name. Call get_alert_groups with alert_group_name, select the intended group, then pass its id as entity_id to " + tool + ".")
+			}
+			return nil, errors.New("Unknown argument entity_name. Ask for the alert group ID, then pass it as entity_id to " + tool + ".")
 		}
-		return nil, errors.New("Unknown argument entity_name. Ask for the alert group ID, then pass it as entity_id to get_entity_kpis.")
+		return raw, nil
 	}
-	return raw, nil
 }
 
 func argumentCheckMiddleware(tool string, check argumentCheck, served func(string) bool) mcp.Middleware {
