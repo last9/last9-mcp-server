@@ -26,6 +26,11 @@ type traceUpstreamError struct {
 	system     bool
 }
 
+type traceHTTPErrorOptions struct {
+	hint           string
+	recoveryRegion *string
+}
+
 func (e *traceUpstreamError) SystemError() bool {
 	return e.system || utils.IsSystemStatus(e.statusCode)
 }
@@ -73,22 +78,22 @@ func traceUpstreamStatusMessage(statusCode int) string {
 }
 
 func newTraceHTTPError(response *http.Response) error {
-	return newTraceHTTPErrorWithHint(response, "", "", false)
+	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{})
 }
 
 func newTraceHTTPErrorForRegion(response *http.Response, region string) error {
-	return newTraceHTTPErrorWithHint(response, "", region, true)
+	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{recoveryRegion: &region})
 }
 
 func newTracePipelineHTTPError(response *http.Response) error {
-	return newTraceHTTPErrorWithHint(response, tracePipelineSchemaHint, "", false)
+	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{hint: tracePipelineSchemaHint})
 }
 
 func newTracePipelineHTTPErrorForRegion(response *http.Response, region string) error {
-	return newTraceHTTPErrorWithHint(response, tracePipelineSchemaHint, region, true)
+	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{hint: tracePipelineSchemaHint, recoveryRegion: &region})
 }
 
-func newTraceHTTPErrorWithHint(response *http.Response, hint, region string, acceptsRegion bool) error {
+func newTraceHTTPErrorWithOptions(response *http.Response, options traceHTTPErrorOptions) error {
 	status := response.StatusCode
 	err := &traceUpstreamError{
 		statusCode: status,
@@ -97,16 +102,16 @@ func newTraceHTTPErrorWithHint(response *http.Response, hint, region string, acc
 	if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
 		body := utils.ReadLimitedResponseBody(response.Body, 4<<10)
 		err.message = fmt.Sprintf("Review the tool arguments and retry. Upstream response: %s", body)
-		if hint != "" {
-			err.message += "\n\n" + hint
+		if options.hint != "" {
+			err.message += "\n\n" + options.hint
 		}
 		return err
 	}
 	if status >= http.StatusInternalServerError {
 		if code := utils.ReadUpstreamConfigurationCode(response.Body); code != "" {
 			err.message = fmt.Sprintf("The backend reported %s. This is a configuration error; retrying will not help.", code)
-			if acceptsRegion {
-				err.message = utils.UpstreamConfigurationErrorMessage(code, region)
+			if options.recoveryRegion != nil {
+				err.message = utils.UpstreamConfigurationErrorMessage(code, *options.recoveryRegion)
 			}
 			return err
 		}
