@@ -241,6 +241,97 @@ func TestGetServiceLogs_AmbiguousStatusFieldsMakeZeroQueryRange(t *testing.T) {
 	}
 }
 
+func TestResolveHTTPStatusFieldVerifiesObservedValues(t *testing.T) {
+	tests := []struct {
+		name       string
+		series     string
+		outcomes   map[string][]string
+		wantField  string
+		wantReject string
+	}{
+		{
+			name:       "rejects non-status values",
+			series:     `{"status":"success","data":[{"status":"ok"},{"status":"error"}]}`,
+			outcomes:   map[string][]string{"status": {"ok", "error"}},
+			wantReject: "attributes['status']",
+		},
+		{
+			name:      "accepts status codes",
+			series:    `{"status":"success","data":[{"status":"200"},{"status":"503"}]}`,
+			outcomes:  map[string][]string{"status": {"200", "503"}},
+			wantField: "attributes['status']",
+		},
+		{
+			name:      "chooses verified http field",
+			series:    `{"status":"success","data":[{"status":"ok","http.status_code":"503"}]}`,
+			outcomes:  map[string][]string{"status": {"ok"}, "http.status_code": {"503"}},
+			wantField: "attributes['http.status_code']",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httpStatusDiscoveryServer(t, tt.series, tt.outcomes)
+			defer server.Close()
+			end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+			field, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "checkout"}, end.Add(-5*time.Minute), end, "")
+			if tt.wantReject != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantReject) || !strings.Contains(err.Error(), "non-HTTP-status values") {
+					t.Fatalf("expected rejected candidate diagnostic, got field=%q err=%v", field, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveHTTPStatusField: %v", err)
+			}
+			if field != tt.wantField {
+				t.Fatalf("field = %q, want %q", field, tt.wantField)
+			}
+		})
+	}
+}
+
+func TestGetServiceLogs_AutoSelectedStatusFieldEmptyResultHasOverrideHint(t *testing.T) {
+	server := httpStatusDiscoveryServer(t, `{"status":"success","data":[{"http.status_code":"503"}]}`, map[string][]string{"http.status_code": {"503"}})
+	defer server.Close()
+
+	result, _, err := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+		ServiceName: "checkout", LookbackMinutes: 5, HTTPStatusClass: "5xx",
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	payload := parseServiceLogsToolResult(t, result)
+	hint, _ := payload["hint"].(string)
+	for _, want := range []string{"auto-selected", "http_status_field", "get_logs", "parse"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("hint %q missing %q", hint, want)
+		}
+	}
+}
+
+func httpStatusDiscoveryServer(t *testing.T, series string, outcomes map[string][]string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, constants.EndpointLogsSeries) {
+			_, _ = io.WriteString(w, series)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		for field, values := range outcomes {
+			if strings.Contains(string(raw), `"groupby":{"attributes['`+field+`']":"outcome"}`) {
+				rows := make([]string, 0, len(values))
+				for _, value := range values {
+					rows = append(rows, `{"metric":{"outcome":`+strconv.Quote(value)+`,"count":"1"}}`)
+				}
+				_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[`+strings.Join(rows, ",")+`]}}`)
+				return
+			}
+		}
+		_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"streams","result":[]}}`)
+	}))
+}
+
 func TestServiceLogsKeepsResourceBodyStatusAmbiguity(t *testing.T) {
 	server := bodySamplingServer(t, `{"status":"success","data":[{"service":"checkout","resource_http_status_code":"200"}]}`, []string{`{"resource_http_status_code":500}`}, nil)
 	defer server.Close()
