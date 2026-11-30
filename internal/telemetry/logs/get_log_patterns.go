@@ -79,7 +79,7 @@ func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			cancelLink()
 			<-metaCh
-			if scanResult := scanErrorResult(err, logPatternsScanSteps); scanResult != nil {
+			if scanResult := scanErrorResult(err, logPatternsScanSteps, cfg.Region); scanResult != nil {
 				return scanResult, nil, nil
 			}
 			return nil, nil, err

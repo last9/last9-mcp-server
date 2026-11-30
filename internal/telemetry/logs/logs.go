@@ -158,7 +158,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 				return rangeResult, nil
 			}
 		}
-		if scanResult := scanErrorResult(err, getLogsScanSteps); scanResult != nil {
+		if scanResult := scanErrorResult(err, getLogsScanSteps, cfg.Region); scanResult != nil {
 			return scanResult, nil
 		}
 		return nil, err

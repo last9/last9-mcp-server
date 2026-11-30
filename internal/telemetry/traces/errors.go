@@ -73,14 +73,18 @@ func traceUpstreamStatusMessage(statusCode int) string {
 }
 
 func newTraceHTTPError(response *http.Response) error {
-	return newTraceHTTPErrorWithHint(response, "")
+	return newTraceHTTPErrorWithHint(response, "", "")
 }
 
 func newTracePipelineHTTPError(response *http.Response) error {
-	return newTraceHTTPErrorWithHint(response, tracePipelineSchemaHint)
+	return newTraceHTTPErrorWithHint(response, tracePipelineSchemaHint, "")
 }
 
-func newTraceHTTPErrorWithHint(response *http.Response, hint string) error {
+func newTracePipelineHTTPErrorForRegion(response *http.Response, region string) error {
+	return newTraceHTTPErrorWithHint(response, tracePipelineSchemaHint, region)
+}
+
+func newTraceHTTPErrorWithHint(response *http.Response, hint, region string) error {
 	status := response.StatusCode
 	err := &traceUpstreamError{
 		statusCode: status,
@@ -94,7 +98,14 @@ func newTraceHTTPErrorWithHint(response *http.Response, hint string) error {
 		}
 		return err
 	}
-	utils.DrainResponseBody(response.Body)
+	if status >= http.StatusInternalServerError {
+		if code := utils.ReadUpstreamConfigurationCode(response.Body); code != "" {
+			err.message = utils.UpstreamConfigurationErrorMessage(code, region)
+			return err
+		}
+	} else {
+		utils.DrainResponseBody(response.Body)
+	}
 	return err
 }
 

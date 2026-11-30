@@ -369,7 +369,7 @@ func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, newTracePipelineHTTPError(resp)
+		return nil, newTracePipelineHTTPErrorForRegion(resp, cfg.Region)
 	}
 
 	result, err := decodeTraceQueryResponse(resp.Body)

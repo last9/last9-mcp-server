@@ -24,6 +24,7 @@ var (
 	upstreamBodyURLPattern    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
 	upstreamBodyBearerPattern = regexp.MustCompile(`(?i)\bbearer\s+[^\s"',}]+`)
 	upstreamBodySecretPattern = regexp.MustCompile(`(?i)\b(` + CredentialKeyAlternation + `)\b"?\s*[:=]\s*"?[^"',}\s]+`)
+	upstreamConfigCodePattern = regexp.MustCompile(`^ERR_[A-Z0-9_]{1,48}$`)
 )
 
 // CredentialKeyAlternation is shared with the log sample-body sanitizer, which
@@ -59,6 +60,7 @@ func SanitizeUpstreamBody(raw string) string {
 type UpstreamHTTPError struct {
 	StatusCode int
 	Body       string
+	ErrorCode  string
 	message    string
 }
 
@@ -114,13 +116,50 @@ func NewUpstreamHTTPError(resp *http.Response, op string, hint ...string) error 
 		}
 		return upstreamErr
 	}
-	var body string
+	var body, errorCode string
 	if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
 		body = ReadLimitedResponseBody(resp.Body, 4<<10)
+	} else if status >= http.StatusInternalServerError {
+		errorCode = ReadUpstreamConfigurationCode(resp.Body)
 	} else {
 		DrainResponseBody(resp.Body)
 	}
-	return &UpstreamHTTPError{StatusCode: status, Body: body, message: fmt.Sprintf("%s failed with HTTP %d. %s", op, status, upstreamStatusAdvice(status))}
+	message := fmt.Sprintf("%s failed with HTTP %d. %s", op, status, upstreamStatusAdvice(status))
+	if errorCode != "" {
+		message = fmt.Sprintf("%s failed with HTTP %d. %s", op, status, UpstreamConfigurationErrorMessage(errorCode, ""))
+	}
+	return &UpstreamHTTPError{StatusCode: status, Body: body, ErrorCode: errorCode, message: message}
+}
+
+func ReadUpstreamConfigurationCode(body io.Reader) string {
+	raw := ReadLimitedResponseBody(body, 4<<10)
+	var envelope struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(raw), &envelope) != nil || !upstreamConfigCodePattern.MatchString(envelope.Error) {
+		return ""
+	}
+	return envelope.Error
+}
+
+func UpstreamConfigurationErrorMessage(code, region string) string {
+	location := ""
+	if region = strings.TrimSpace(region); region != "" {
+		location = " for region " + region
+	}
+	return fmt.Sprintf("The backend reported %s%s. This is a configuration error; retrying will not help. If this data is in another region, pass `region`.", code, location)
+}
+
+func UpstreamConfigurationError(err error, region string) (error, bool) {
+	var upstream *UpstreamHTTPError
+	if !errors.As(err, &upstream) || upstream.ErrorCode == "" {
+		return nil, false
+	}
+	return &UpstreamHTTPError{
+		StatusCode: upstream.StatusCode,
+		ErrorCode:  upstream.ErrorCode,
+		message:    UpstreamConfigurationErrorMessage(upstream.ErrorCode, region),
+	}, true
 }
 
 func upstreamErrorCode(body string) string {

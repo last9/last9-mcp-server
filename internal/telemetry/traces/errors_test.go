@@ -103,6 +103,9 @@ func TestGetTracesHandler_ConfigurationFailureNamesCodeAndRegion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler returned a bare error: %v", err)
 	}
+	if result.Meta[utils.ErrorTypeMetaKey] != utils.SystemErrorType {
+		t.Errorf("meta = %v, want the system_error tag kept", result.Meta)
+	}
 	text := utils.GetTextContent(t, result)
 	for _, want := range []string{"ERR_S3_CONFIG_MISSING", "ap-south-1", "configuration error", "retrying will not help", "pass `region`"} {
 		if !strings.Contains(text, want) {
