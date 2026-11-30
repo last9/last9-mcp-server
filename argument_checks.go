@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/dashboards"
@@ -59,13 +60,21 @@ func checkServiceTraceArguments(raw json.RawMessage) (json.RawMessage, error) {
 func checkAlertsRangeArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) == nil && (fields["start_time"] != nil || fields["end_time"] != nil) {
-		hint := "get_alerts takes a snapshot. For alert instances, set time_iso to end_time in RFC3339 and window to the interval length in seconds (1-3600). Explain the one-hour limit for longer intervals instead of shortening them."
-		if served("get_alert_rule_state") {
-			hint += " For sampled firing history, call get_alert_rule_state with the original start_time, end_time and any rule_name, plus a step in seconds."
-		}
-		return nil, errors.New(hint)
+		return nil, errors.New(alertsRangeGuidance(alerting.MaxAlertsMonitorWindowSeconds, served("get_alert_rule_state")))
 	}
 	return raw, nil
+}
+
+func alertsRangeGuidance(maxWindowSeconds int64, historyToolServed bool) string {
+	limit := fmt.Sprintf("%d-second limit", maxWindowSeconds)
+	if maxWindowSeconds == int64(time.Hour/time.Second) {
+		limit += " (one hour)"
+	}
+	hint := fmt.Sprintf("get_alerts takes a snapshot. For alert instances, set time_iso to end_time in RFC3339 and window to the interval length in seconds (1-%d). Explain the %s for longer intervals instead of shortening them.", maxWindowSeconds, limit)
+	if historyToolServed {
+		hint += " For sampled firing history, call get_alert_rule_state with the original start_time and end_time, a step in seconds, and rule_name as an optional filter."
+	}
+	return hint
 }
 
 func checkGetTracesArguments(raw json.RawMessage) (json.RawMessage, error) {
