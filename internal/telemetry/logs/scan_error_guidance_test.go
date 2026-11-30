@@ -171,6 +171,24 @@ func TestGetLogPatterns_ScanFailureCarriesGuidance(t *testing.T) {
 	assertScanGuidance(t, result, err, "scan_failed", "`body_filters`", "shorten the window", "`sample_size`")
 }
 
+func TestGetLogPatternsConfigurationGuidanceUsesAcceptedRegionArgument(t *testing.T) {
+	srv := statusLogServerWithBody(t, http.StatusInternalServerError, `{"error":"ERR_S3_CONFIG_MISSING"}`)
+	cfg := apiModeCfg(srv.URL)
+	result, _, err := NewGetLogPatternsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
+		LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "checkout", LookbackMinutes: 60},
+	})
+	if err != nil {
+		t.Fatalf("handler returned a bare error: %v", err)
+	}
+	text := utils.GetTextContent(t, result)
+	if !strings.Contains(text, "pass `region`") {
+		t.Fatalf("configuration guidance does not recommend region: %s", text)
+	}
+	if _, ok := GetLogPatternsInputSchema().Properties["region"]; !ok {
+		t.Fatal("configuration guidance recommends region, but get_log_patterns schema does not accept it")
+	}
+}
+
 func TestGetLogPatterns_ScanTimeoutCarriesGuidance(t *testing.T) {
 	srv := statusLogServer(t, http.StatusGatewayTimeout)
 	result, _, err := NewGetLogPatternsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
