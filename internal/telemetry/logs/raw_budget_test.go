@@ -271,6 +271,34 @@ func TestRawHandlerOversizedMetadataReturnsError(t *testing.T) {
 	}
 }
 
+func TestSummaryModeStillBoundsOversizedMetadata(t *testing.T) {
+	for _, service := range []bool{false, true} {
+		tool := "get_logs"
+		if service {
+			tool = "get_service_logs"
+		}
+		t.Run(tool, func(t *testing.T) {
+			srv, _ := streamSearchServer(t, timeoutLines(1))
+			cfg := apiModeCfg(srv.URL)
+			cfg.OrgSlug = strings.Repeat("x", 40000)
+			var result *mcp.CallToolResult
+			var err error
+			if service {
+				result, _, err = NewGetServiceLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			} else {
+				result, _, err = NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(result)
+			if err != nil || !result.IsError || result.Meta != nil || len(encoded) > maxRawResultBytes {
+				t.Fatalf("oversized summary metadata must return a compact error: %d bytes, %v", len(encoded), err)
+			}
+		})
+	}
+}
+
 func TestAggregateResultIsNotRawBudgeted(t *testing.T) {
 	body, err := json.Marshal(map[string]any{"query_result": map[string]any{"data": map[string]any{"resultType": "matrix", "result": []any{map[string]any{"metric": map[string]any{"label": strings.Repeat("x", 40000)}, "values": []any{}}}}}})
 	if err != nil {
