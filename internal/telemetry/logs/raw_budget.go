@@ -18,18 +18,18 @@ type rawResultBudget struct {
 }
 
 func boundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.Implementation, prefix func(int) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
-	size := func(result *mcp.CallToolResult) (int, error) {
+	size := func(result *mcp.CallToolResult, serverInfo *mcp.Implementation) (int, error) {
 		projected := *result
-		if info != nil {
+		if serverInfo != nil {
 			projected.Meta = mapsClone(result.Meta)
 			if _, ok := projected.Meta[mcp.MetaKeyServerInfo]; !ok {
-				projected.Meta[mcp.MetaKeyServerInfo] = info
+				projected.Meta[mcp.MetaKeyServerInfo] = serverInfo
 			}
 		}
 		encoded, err := json.Marshal(&projected)
 		return len(encoded) + sdkResultTypeBytes, err
 	}
-	n, err := size(full)
+	n, err := size(full, info)
 	if err != nil {
 		return nil, err
 	}
@@ -37,13 +37,17 @@ func boundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.
 		return full, nil
 	}
 	var best *mcp.CallToolResult
+	first := full
 	for low, high := 1, budget.count; low <= high; {
 		mid := low + (high-low)/2
 		candidate, err := prefix(mid)
 		if err != nil {
 			return nil, err
 		}
-		n, err := size(candidate)
+		if mid == 1 {
+			first = candidate
+		}
+		n, err := size(candidate, info)
 		if err != nil {
 			return nil, err
 		}
@@ -57,13 +61,22 @@ func boundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.
 	if best != nil {
 		return best, nil
 	}
-	message := fmt.Sprintf("No log entries returned because a single fetched log entry is larger than the 32000-byte response limit (fetched entries: %d). ", budget.count)
-	if budget.responseMode == logResponseModeRaw {
-		message += `Retry with response_mode: "summary". `
+	contentOnly := *first
+	contentOnly.Meta = nil
+	contentSize, err := size(&contentOnly, nil)
+	if err != nil {
+		return nil, err
 	}
-	message += "To avoid returning whole log bodies, use get_logs with a pipeline that parses and aggregates or selects specific fields. You can also open logs in the UI."
+	message := "No log entries returned because response metadata exceeds the 32000-byte response limit. Open logs in the UI."
+	if contentSize > maxRawResultBytes {
+		message = fmt.Sprintf("No log entries returned because a single fetched log entry is larger than the 32000-byte response limit (fetched entries: %d). ", budget.count)
+		if budget.responseMode == logResponseModeRaw {
+			message += `Retry with response_mode: "summary". `
+		}
+		message += "To avoid returning whole log bodies, use get_logs with a pipeline that parses and aggregates or selects specific fields. You can also open logs in the UI."
+	}
 	fallback := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
-	n, err = size(fallback)
+	n, err = size(fallback, info)
 	if err != nil {
 		return nil, err
 	}

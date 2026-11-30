@@ -274,14 +274,17 @@ func TestServiceLogsSmallSummaryModeBounded(t *testing.T) {
 func TestRawHandlerOversizedMetadataReturnsError(t *testing.T) {
 	srv, _ := streamSearchServer(t, timeoutLines(1))
 	cfg := apiModeCfg(srv.URL)
-	cfg.OrgSlug = strings.Repeat("x", 40000)
-	result, _, err := NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, ResponseMode: "raw", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+	result, _, err := NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", strings.Repeat("x", 40000)}}}}, ResponseMode: "raw", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	encoded, err := json.Marshal(result)
 	if err != nil || !result.IsError || result.Meta != nil || len(encoded) > maxRawResultBytes {
 		t.Fatal("oversized metadata must return a compact error")
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(text, "single fetched log entry") || strings.Contains(text, `response_mode: "summary"`) || strings.Contains(text, "pipeline") {
+		t.Fatalf("metadata overflow returned entry-specific recovery guidance: %q", text)
 	}
 }
 
