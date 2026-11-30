@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,6 +114,7 @@ func TestGetDatabaseServerMetricsHandler_NotAvailable(t *testing.T) {
 
 func TestGetDatabaseServerMetricsHandler_ElasticsearchCloudWatchVariant(t *testing.T) {
 	var queries []string
+	var queriesMu sync.Mutex
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Matches []string `json:"matches"`
@@ -129,7 +131,9 @@ func TestGetDatabaseServerMetricsHandler_ElasticsearchCloudWatchVariant(t *testi
 			json.NewEncoder(w).Encode([]string{})
 			return
 		}
+		queriesMu.Lock()
 		queries = append(queries, body.Query)
+		queriesMu.Unlock()
 		json.NewEncoder(w).Encode([]map[string]any{{
 			"metric": map[string]string{"DomainName": "orders"},
 			"value":  []any{1700000000, "42"},

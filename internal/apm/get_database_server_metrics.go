@@ -3,6 +3,7 @@ package apm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -10,8 +11,9 @@ import (
 	"sync"
 
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/last9api"
+	"last9-mcp/internal/last9api/prom"
 	"last9-mcp/internal/models"
-	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -27,6 +29,13 @@ type GetDatabaseServerMetricsArgs struct {
 type dbExporterConfig struct {
 	DisplayName    string
 	MetricPrefixes []string // prefixes to probe for existence
+	KeyMetrics     []dbKeyMetric
+	Variants       []dbMetricVariant
+}
+
+type dbMetricVariant struct {
+	Name           string
+	MetricPrefixes []string
 	KeyMetrics     []dbKeyMetric
 }
 
@@ -165,6 +174,19 @@ var dbExporterConfigs = map[string]dbExporterConfig{
 			{Name: "search_rate_per_sec", Query: "sum(rate(elasticsearch_indices_search_query_total[5m]))"},
 			{Name: "store_size_bytes", Query: "sum(elasticsearch_indices_store_size_bytes_total)"},
 		},
+		Variants: []dbMetricVariant{{
+			Name:           "aws_cloudwatch",
+			MetricPrefixes: []string{"amazonaws_com_AWS_ES_"},
+			KeyMetrics: []dbKeyMetric{
+				{Name: "cpu_utilization_pct", Query: "max by (DomainName) (amazonaws_com_AWS_ES_CPUUtilization)", ByLabel: "DomainName"},
+				{Name: "jvm_memory_pressure_pct", Query: "max by (DomainName) (amazonaws_com_AWS_ES_JVMMemoryPressure)", ByLabel: "DomainName"},
+				{Name: "search_threadpool_queue", Query: "max by (DomainName) (amazonaws_com_AWS_ES_ThreadpoolSearchQueue)", ByLabel: "DomainName"},
+				{Name: "search_latency_ms", Query: "max by (DomainName) (amazonaws_com_AWS_ES_SearchLatency)", ByLabel: "DomainName"},
+				{Name: "cluster_status_green", Query: "max by (DomainName) (amazonaws_com_AWS_ES_ClusterStatus_green)", ByLabel: "DomainName"},
+				{Name: "cluster_status_yellow", Query: "max by (DomainName) (amazonaws_com_AWS_ES_ClusterStatus_yellow)", ByLabel: "DomainName"},
+				{Name: "cluster_status_red", Query: "max by (DomainName) (amazonaws_com_AWS_ES_ClusterStatus_red)", ByLabel: "DomainName"},
+			},
+		}},
 	},
 }
 
@@ -200,13 +222,18 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 			Available      bool           `json:"available"`
 			Metrics        map[string]any `json:"metrics,omitempty"`
 			MissingMetrics []string       `json:"missing_metrics,omitempty"`
+			Variant        string         `json:"variant,omitempty"`
+			ProbedPrefixes []string       `json:"probed_prefixes,omitempty"`
+			ProbeError     string         `json:"probe_error,omitempty"`
 		}
 
 		// Probe all database types in parallel
 		type probeResult struct {
 			dbSys       string
 			exporterCfg dbExporterConfig
-			available   bool
+			variant     dbMetricVariant
+			probeError  error
+			prefixes    []string
 		}
 		probeResults := make([]probeResult, 0, len(configsToCheck))
 		var probeMu sync.Mutex
@@ -216,9 +243,27 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 			probeWg.Add(1)
 			go func(dbSys string, exporterCfg dbExporterConfig) {
 				defer probeWg.Done()
-				available := probeMetricPrefix(ctx, client, cfg, exporterCfg.MetricPrefixes, startTime, endTime)
+				variants := metricVariants(exporterCfg)
+				var selected dbMetricVariant
+				var probeErrors []error
+				var prefixes []string
+				for _, variant := range variants {
+					prefixes = append(prefixes, variant.MetricPrefixes...)
+					available, err := probeMetricPrefix(ctx, client, cfg, variant.MetricPrefixes, startTime, endTime)
+					if err != nil {
+						probeErrors = append(probeErrors, fmt.Errorf("%s: %w", variant.Name, err))
+						continue
+					}
+					if available {
+						selected = variant
+						break
+					}
+				}
 				probeMu.Lock()
-				probeResults = append(probeResults, probeResult{dbSys, exporterCfg, available})
+				probeResults = append(probeResults, probeResult{
+					dbSys: dbSys, exporterCfg: exporterCfg, variant: selected,
+					probeError: errors.Join(probeErrors...), prefixes: prefixes,
+				})
 				probeMu.Unlock()
 			}(dbSys, exporterCfg)
 		}
@@ -230,13 +275,18 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 		var metricsWg sync.WaitGroup
 
 		for _, pr := range probeResults {
-			if !pr.available {
-				if args.DBSystem != "" {
-					results = append(results, dbResult{
-						DBSystem:    pr.dbSys,
-						DisplayName: pr.exporterCfg.DisplayName,
-						Available:   false,
-					})
+			if pr.variant.Name == "" {
+				if args.DBSystem != "" || pr.probeError != nil {
+					result := dbResult{
+						DBSystem:       pr.dbSys,
+						DisplayName:    pr.exporterCfg.DisplayName,
+						Available:      false,
+						ProbedPrefixes: pr.prefixes,
+					}
+					if pr.probeError != nil {
+						result.ProbeError = "metric prefix probe failed: " + pr.probeError.Error()
+					}
+					results = append(results, result)
 				}
 				continue
 			}
@@ -244,12 +294,12 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 			metricsWg.Add(1)
 			go func(pr probeResult) {
 				defer metricsWg.Done()
-				metrics := make(map[string]any, len(pr.exporterCfg.KeyMetrics))
+				metrics := make(map[string]any, len(pr.variant.KeyMetrics))
 				var missing []string
 				var metricMu sync.Mutex
 				var mWg sync.WaitGroup
 
-				for _, km := range pr.exporterCfg.KeyMetrics {
+				for _, km := range pr.variant.KeyMetrics {
 					mWg.Add(1)
 					go func(km dbKeyMetric) {
 						defer mWg.Done()
@@ -272,6 +322,7 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 					Available:      true,
 					Metrics:        metrics,
 					MissingMetrics: missing,
+					Variant:        pr.variant.Name,
 				})
 				resultsMu.Unlock()
 			}(pr)
@@ -326,47 +377,50 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 	}
 }
 
+func metricVariants(cfg dbExporterConfig) []dbMetricVariant {
+	variants := []dbMetricVariant{{Name: "exporter", MetricPrefixes: cfg.MetricPrefixes, KeyMetrics: cfg.KeyMetrics}}
+	return append(variants, cfg.Variants...)
+}
+
 // probeMetricPrefix checks if any metrics with the given prefixes exist in Prometheus.
-func probeMetricPrefix(ctx context.Context, client *http.Client, cfg models.Config, prefixes []string, startTime, endTime int64) bool {
-	// Build a regex that matches any of the prefixes
+func probeMetricPrefix(ctx context.Context, client *http.Client, cfg models.Config, prefixes []string, startTime, endTime int64) (bool, error) {
 	prefixRegex := strings.Join(prefixes, "|")
 	matchFilter := fmt.Sprintf(`{__name__=~"(%s).*"}`, prefixRegex)
-
-	resp, err := utils.MakePromLabelValuesAPIQuery(ctx, client, "__name__", matchFilter, startTime, endTime, cfg)
+	values, err := prom.GetLabelValues(ctx, last9api.NewClient(client, cfg), prom.GetLabelValuesInput{
+		Datasource: prom.Datasource{
+			ReadURL:  cfg.PrometheusReadURL,
+			Username: cfg.PrometheusUsername,
+			Password: cfg.PrometheusPassword,
+		},
+		Label: "__name__", Matches: []string{matchFilter}, Timestamp: endTime, Window: endTime - startTime,
+	})
 	if err != nil {
-		return false
+		return false, err
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return false
-	}
-
-	var values []string
-	if err := json.NewDecoder(resp.Body).Decode(&values); err != nil {
-		return false
-	}
-
-	return len(values) > 0
+	return len(values) > 0, nil
 }
 
 // queryPromInstantSeries runs a PromQL instant query and returns its series, or nil on any failure.
 func queryPromInstantSeries(ctx context.Context, client *http.Client, cfg models.Config, query string, endTime int64) apiPromInstantResp {
-	resp, err := utils.MakePromInstantAPIQuery(ctx, client, query, endTime, cfg)
+	series, err := prom.QueryInstant(ctx, last9api.NewClient(client, cfg), prom.QueryInstantInput{
+		Datasource: prom.Datasource{
+			ReadURL:  cfg.PrometheusReadURL,
+			Username: cfg.PrometheusUsername,
+			Password: cfg.PrometheusPassword,
+		},
+		Query: query, Timestamp: endTime,
+	})
 	if err != nil {
 		return nil
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil
+	result := make(apiPromInstantResp, 0, len(series))
+	for _, item := range series {
+		result = append(result, struct {
+			Metric map[string]string `json:"metric"`
+			Value  []any             `json:"value"`
+		}{Metric: item.Metric, Value: item.Value})
 	}
-
-	var series apiPromInstantResp
-	if err := json.NewDecoder(resp.Body).Decode(&series); err != nil {
-		return nil
-	}
-	return series
+	return result
 }
 
 // keyMetricValue returns nil when no series has a finite sample: JSON cannot
