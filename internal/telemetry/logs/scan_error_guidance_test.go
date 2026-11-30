@@ -24,12 +24,36 @@ var wideParsePipeline = []map[string]interface{}{
 }
 
 func statusLogServer(t *testing.T, status int) *httptest.Server {
+	return statusLogServerWithBody(t, status, `{"error":"internal"}`)
+}
+
+func statusLogServerWithBody(t *testing.T, status int, body string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, `{"error":"internal"}`, status)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func TestGetLogsHandler_ConfigurationFailureNamesCodeAndRegionWithoutScanGuidance(t *testing.T) {
+	srv := statusLogServerWithBody(t, http.StatusInternalServerError, `{"error":"ERR_S3_CONFIG_MISSING"}`)
+	result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+		LogjsonQuery: wideParsePipeline, LookbackMinutes: 60,
+	})
+	if err != nil {
+		t.Fatalf("handler returned a bare error: %v", err)
+	}
+	text := utils.GetTextContent(t, result)
+	for _, want := range []string{"ERR_S3_CONFIG_MISSING", "us-east-1", "configuration error", "retrying will not help", "pass `region`"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("error %q missing %q", text, want)
+		}
+	}
+	if strings.Contains(text, scanCauseFailed) || strings.Contains(text, "shorten the window") {
+		t.Errorf("configuration error has scan guidance: %s", text)
+	}
 }
 
 func hangingLogServer(t *testing.T) *httptest.Server {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -86,6 +87,30 @@ func TestTraceUpstreamStatusGuidance(t *testing.T) {
 				t.Fatalf("unexpected guidance for %d: %s", test.status, message)
 			}
 		})
+	}
+}
+
+func TestGetTracesHandler_ConfigurationFailureNamesCodeAndRegion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	result, _, err := NewGetTracesHandler(server.Client(), testChunkTracesConfig(server.URL))(
+		context.Background(), &mcp.CallToolRequest{}, oneChunkTracesArgs(),
+	)
+	if err != nil {
+		t.Fatalf("handler returned a bare error: %v", err)
+	}
+	text := utils.GetTextContent(t, result)
+	for _, want := range []string{"ERR_S3_CONFIG_MISSING", "ap-south-1", "configuration error", "retrying will not help", "pass `region`"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("error %q missing %q", text, want)
+		}
+	}
+	if strings.Contains(text, "temporarily unavailable") {
+		t.Errorf("configuration error advises retry: %s", text)
 	}
 }
 
