@@ -36,11 +36,13 @@ func FetchAlertsMonitor(ctx context.Context, client *http.Client, cfg models.Con
 // DefaultAlertsWindow is get_alerts' window when the caller sets none.
 const DefaultAlertsWindow = 15 * time.Minute
 
+const alertSnapshotClockSkew = 5 * time.Second
+
 type GetAlertsArgs struct {
 	Limit           *int    `json:"limit,omitempty" jsonschema:"Positive maximum number of alert instances to show across all rules after state filtering. Omit for all matches."`
 	State           string  `json:"state,omitempty" jsonschema:"Filter alert instances by firing or normal. For both states omit the state key entirely. Never send null or all."`
-	TimeISO         string  `json:"time_iso,omitempty" jsonschema:"Evaluation time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	Timestamp       float64 `json:"timestamp,omitempty" jsonschema:"Unix timestamp for query time (deprecated alias; defaults to current time)"`
+	TimeISO         string  `json:"time_iso,omitempty" jsonschema:"RFC3339 snapshot time, at or before now; up to 5 seconds of clock skew allowed. Preferred over timestamp; omit both for now."`
+	Timestamp       float64 `json:"timestamp,omitempty" jsonschema:"Unix seconds snapshot time, at or before now; up to 5 seconds of clock skew allowed. Deprecated alias; omit both for now."`
 	Window          float64 `json:"window,omitempty" jsonschema:"Time window in seconds (default: 900, range: 1-3600)"`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Time window in minutes (default: 15, range: 1-60). Used only when window is omitted."`
 }
@@ -94,7 +96,8 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 			defaultLookbackMinutes = 1
 		}
 
-		_, endTime, err := utils.GetTimeRange(timeParams, defaultLookbackMinutes)
+		now := utils.Now()
+		_, endTime, err := utils.GetTimeRangeAt(timeParams, defaultLookbackMinutes, now)
 		if err != nil {
 			if args.TimeISO != "" {
 				return nil, nil, fmt.Errorf("invalid time_iso format: %w", err)
@@ -102,6 +105,9 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 			return nil, nil, err
 		}
 		timestamp := endTime.Unix()
+		if timestamp > now.Add(alertSnapshotClockSkew).Unix() {
+			return nil, nil, fmt.Errorf("alert snapshot time is in the future. Omit time_iso and timestamp for a snapshot as of now, or supply a past time for a historical snapshot.")
+		}
 
 		alertsResp, err := FetchAlertsMonitor(ctx, client, cfg, AlertsMonitorQuery{Timestamp: timestamp, Window: window, State: args.State})
 		if err != nil {
