@@ -67,6 +67,9 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to parse time range: %v", err)
 		}
+		if err := validateGetLogsChunkBudget(cfg, sanitizedQuery, startTime, endTime); err != nil {
+			return nil, nil, err
+		}
 		queries := []guardrail.Query{{
 			Tool: "get_logs", Signal: guardrail.Logs, Pipeline: sanitizedQuery,
 			StartMs: startTime, EndMs: endTime, Index: args.Index,
@@ -339,11 +342,8 @@ func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Conf
 		EndMs:    endTime,
 		Pipeline: args.LogjsonQuery,
 	})
-	if endTime > startTime {
-		chunkCount := 1 + (endTime-startTime-1)/adaptiveCfg.ChunkSizeMs
-		if chunkCount > maxGetLogsChunks {
-			return nil, env, fmt.Errorf("get_logs requires %d chunks (maximum %d); no log queries were sent. Reduce lookback_minutes to 1440 or less, or narrow start_time_iso/end_time_iso to at most 24 hours. Do not retry unchanged", chunkCount, maxGetLogsChunks)
-		}
+	if err := validateGetLogsChunkBudget(cfg, logjsonQuery, startTime, endTime); err != nil {
+		return nil, env, err
 	}
 	chunks := utils.GetAdaptiveChunks(startTime, endTime, adaptiveCfg)
 	if len(chunks) == 0 {
@@ -518,6 +518,21 @@ func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Conf
 	}
 
 	return baseResponse, env, nil
+}
+
+func validateGetLogsChunkBudget(cfg models.Config, query interface{}, startTime, endTime int64) error {
+	if cfg.UseLogSearchAPI || !shouldChunkGetLogsQuery(query) || endTime <= startTime {
+		return nil
+	}
+	stages := query.([]map[string]interface{})
+	adaptiveCfg := utils.GetAdaptiveLoadingConfig(utils.AdaptiveLoadingInput{
+		StartMs: startTime, EndMs: endTime, Pipeline: stages,
+	})
+	chunkCount := 1 + (endTime-startTime-1)/adaptiveCfg.ChunkSizeMs
+	if chunkCount <= maxGetLogsChunks {
+		return nil
+	}
+	return fmt.Errorf("get_logs requires %d chunks (maximum %d); no log queries were sent. Reduce lookback_minutes to 1440 or less, or narrow start_time_iso/end_time_iso to at most 24 hours. Do not retry unchanged", chunkCount, maxGetLogsChunks)
 }
 
 func countSanityEnabled(cfg models.Config) bool {
