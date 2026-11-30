@@ -208,6 +208,7 @@ func TestSmallSummaryResponsesOverRawBudgetAreSummarized(t *testing.T) {
 		summarize bool
 	}{
 		{name: "small", lines: repeatedLines(4, "ERROR", func(int) string { return "request failed" })},
+		{name: "wire-oversized", summarize: true, lines: repeatedLines(1, "ERROR", func(int) string { return strings.Repeat("x", 31300) })},
 		{name: "oversized", summarize: true, lines: repeatedLines(4, "ERROR", func(int) string { return strings.Repeat("x", 40000) })},
 		{name: "mixed", summarize: true, lines: repeatedLines(4, "ERROR", func(i int) string {
 			if i == 2 {
@@ -243,8 +244,8 @@ func TestSmallSummaryResponsesOverRawBudgetAreSummarized(t *testing.T) {
 					t.Fatal(err)
 				}
 				summary, ok := out["summary"].(map[string]any)
-				if tc.summarize && (!ok || summary["lines_summarized"] != float64(4)) {
-					t.Fatalf("missing four-line summary: %v", out)
+				if tc.summarize && (!ok || summary["lines_summarized"] != float64(len(tc.lines))) {
+					t.Fatalf("missing %d-line summary: %v", len(tc.lines), out)
 				}
 				if !tc.summarize && (ok || len(out["rows"].([]any)) != 4) {
 					t.Fatalf("small response did not pass through as four raw rows: %v", out)
