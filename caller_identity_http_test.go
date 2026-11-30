@@ -49,7 +49,10 @@ func TestCallerIdentityHeadersReachToolCallSpans(t *testing.T) {
 				_ = provider.Shutdown(context.Background())
 			})
 
-			ts, _ := newToolsetHTTPServer(t, "all")
+			cfg := testToolRegistrationConfig()
+			cfg.HTTPMode = true
+			cfg.UserTokenFallback = true
+			ts, _ := newToolsetHTTPServerFor(t, cfg, "all")
 			body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_current_time","arguments":{}}}`
 			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", bytes.NewBufferString(body))
 			req.Header.Set("Content-Type", "application/json")
