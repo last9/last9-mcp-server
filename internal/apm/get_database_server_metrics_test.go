@@ -211,6 +211,21 @@ func TestGetDatabaseServerMetricsHandler_ProbeFailureIsNotAbsence(t *testing.T) 
 	}
 }
 
+func TestGetDatabaseServerMetricsHandler_EmptyProbeBodyIsFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "elasticsearch")
+	if db.ProbeError == "" {
+		t.Fatal("expected probe_error for empty probe response")
+	}
+	if db.Hint != "" {
+		t.Errorf("hint = %q, want no missing-exporter advice after an empty probe response", db.Hint)
+	}
+}
+
 func TestGetDatabaseServerMetricsHandler_ReportsPreferredProbeFailureAfterFallback(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
