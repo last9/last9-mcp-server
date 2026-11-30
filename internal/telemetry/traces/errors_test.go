@@ -125,6 +125,28 @@ func TestGetTracesHandler_ConfigurationFailureNamesCodeAndRegion(t *testing.T) {
 	}
 }
 
+func TestGetExceptionsConfigurationErrorDoesNotRecommendUnsupportedRegion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	result, _, err := NewGetExceptionsHandler(server.Client(), traceGuidanceConfig(server.URL))(
+		context.Background(), &mcp.CallToolRequest{}, GetExceptionsArgs{LookbackMinutes: 1},
+	)
+	if err != nil {
+		t.Fatalf("handler returned a bare error: %v", err)
+	}
+	text := utils.GetTextContent(t, result)
+	if strings.Contains(text, "`region`") {
+		t.Fatalf("get_exceptions cannot accept the recommended region argument: %s", text)
+	}
+	if !strings.Contains(text, "ERR_S3_CONFIG_MISSING") || !strings.Contains(text, "retrying will not help") {
+		t.Fatalf("configuration guidance lost the recognized failure: %s", text)
+	}
+}
+
 func TestNewTracePipelineHTTPError400IncludesSchemaHint(t *testing.T) {
 	response := &http.Response{
 		StatusCode: http.StatusBadRequest,
