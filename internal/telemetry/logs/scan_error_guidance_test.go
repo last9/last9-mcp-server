@@ -172,10 +172,22 @@ func TestGetLogPatterns_ScanFailureCarriesGuidance(t *testing.T) {
 }
 
 func TestGetLogPatternsConfigurationGuidanceUsesAcceptedRegionArgument(t *testing.T) {
-	srv := statusLogServerWithBody(t, http.StatusInternalServerError, `{"error":"ERR_S3_CONFIG_MISSING"}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if got := body["region"]; got != "eu-west-1" {
+			t.Errorf("request region = %v, want eu-west-1", got)
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
+	}))
+	t.Cleanup(srv.Close)
 	cfg := apiModeCfg(srv.URL)
 	result, _, err := NewGetLogPatternsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
 		LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "checkout", LookbackMinutes: 60},
+		Region:              "eu-west-1",
 	})
 	if err != nil {
 		t.Fatalf("handler returned a bare error: %v", err)
@@ -183,6 +195,9 @@ func TestGetLogPatternsConfigurationGuidanceUsesAcceptedRegionArgument(t *testin
 	text := utils.GetTextContent(t, result)
 	if !strings.Contains(text, "pass `region`") {
 		t.Fatalf("configuration guidance does not recommend region: %s", text)
+	}
+	if !strings.Contains(text, "eu-west-1") {
+		t.Fatalf("configuration guidance does not name the attempted region: %s", text)
 	}
 	if _, ok := GetLogPatternsInputSchema().Properties["region"]; !ok {
 		t.Fatal("configuration guidance recommends region, but get_log_patterns schema does not accept it")
