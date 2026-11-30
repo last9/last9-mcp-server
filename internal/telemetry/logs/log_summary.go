@@ -82,6 +82,10 @@ func validateLogResponseMode(mode string) error {
 	}
 }
 
+func summaryModeNeedsRawSize(kind string, lines int) bool {
+	return kind == "streams" && lines <= maxRawLinesInSummaryMode
+}
+
 func summarizeLogResult(result map[string]interface{}, startMs, endMs int64, truncated bool) map[string]interface{} {
 	return summarizeLogResultForWire(result, startMs, endMs, truncated, false)
 }

@@ -370,3 +370,47 @@ func TestRawBudgetIncludesSDKWireResultType(t *testing.T) {
 		t.Fatal("test did not exercise the latest protocol resultType")
 	}
 }
+
+func BenchmarkSummaryModeLargeResults(b *testing.B) {
+	lines := repeatedLines(100, "ERROR", func(int) string { return strings.Repeat("x", 100000) })
+	streamBody, err := json.Marshal(map[string]any{"query_result": streamsResult(lines)})
+	if err != nil {
+		b.Fatal(err)
+	}
+	aggregateBody, err := json.Marshal(map[string]any{"query_result": map[string]any{"data": map[string]any{"resultType": "matrix", "result": []any{map[string]any{"metric": map[string]any{"label": strings.Repeat("x", 10000000)}, "values": []any{}}}}}})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		body []byte
+		call func(*httptest.Server) error
+	}{
+		{name: "get_logs", body: streamBody, call: func(srv *httptest.Server) error {
+			_, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			return err
+		}},
+		{name: "get_service_logs", body: streamBody, call: func(srv *httptest.Server) error {
+			_, _, err := NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			return err
+		}},
+		{name: "get_logs_aggregate", body: aggregateBody, call: func(srv *httptest.Server) error {
+			_, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "aggregate", "aggregates": []any{map[string]any{"function": map[string]any{"$count": []any{}}, "as": "count"}}}}, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			return err
+		}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(tc.body) }))
+			defer srv.Close()
+			b.ReportAllocs()
+			b.SetBytes(int64(len(tc.body)))
+			b.ResetTimer()
+			for range b.N {
+				if err := tc.call(srv); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
