@@ -114,6 +114,10 @@ func TestGetServiceLogs_HTTP5xxUsesDiscoveredField(t *testing.T) {
 			_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"checkout","status_code":"500"}]}`))
 		case r.URL.Path == constants.EndpointLogsQueryRange:
 			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), `"groupby"`) {
+				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"outcome":"500","count":"1"}}]}}`))
+				return
+			}
 			if strings.Contains(string(raw), `"$regex"`) {
 				queryRangeHits.Add(1)
 				capturedPipeline = string(raw)
@@ -333,7 +337,19 @@ func httpStatusDiscoveryServer(t *testing.T, series string, outcomes map[string]
 }
 
 func TestServiceLogsKeepsResourceBodyStatusAmbiguity(t *testing.T) {
-	server := bodySamplingServer(t, `{"status":"success","data":[{"service":"checkout","resource_http_status_code":"200"}]}`, []string{`{"resource_http_status_code":500}`}, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, constants.EndpointLogsSeries) {
+			_, _ = io.WriteString(w, `{"status":"success","data":[{"service":"checkout","resource_http_status_code":"200"}]}`)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), `"groupby"`) {
+			_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"outcome":"500","count":"1"}}]}}`)
+			return
+		}
+		_, _ = io.WriteString(w, streamsAPIResponse([]logValue{{Timestamp: "1", Message: `{"resource_http_status_code":500}`}}))
+	}))
 	defer server.Close()
 
 	result, _, err := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{

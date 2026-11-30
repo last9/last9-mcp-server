@@ -150,22 +150,77 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 	}
 
 	if len(matches) == 0 {
-		coverage := ""
-		if startSec > startTime.Unix() {
-			coverage = " Earlier logs in the requested window were not checked."
-		}
-		return "", nil, fmt.Errorf("no HTTP status field found during discovery from %s to %s.%s If you know the structured field, pass http_status_field. Otherwise inspect a small raw sample from the relevant interval with the same service, environment and index, then parse the status from Body if present",
-			time.Unix(startSec, 0).UTC().Format(time.RFC3339), time.Unix(endSec, 0).UTC().Format(time.RFC3339), coverage)
+		return "", nil, noHTTPStatusFieldError(startTime, startSec, endSec, nil)
 	}
-	if len(matches) > 1 {
+
+	verified := make([]LogAttribute, 0, len(matches))
+	rejected := make([]string, 0, len(matches))
+	for _, attr := range matches {
+		query := append(cloneLogJSONQuery(validatedPipeline), parseStagesFromAttributeHint(attr)...)
+		result, queryErr := executeLogJSONQuery(ctx, client, cfg, outcomeAggregatePipeline(query, attr.FilterField), startSec*1000, endSec*1000, 100, index)
+		counts := outcomeCounts(result)
+		if queryErr != nil || !allHTTPStatusCodes(counts) {
+			rejected = append(rejected, fmt.Sprintf("%s (non-HTTP-status values or no verifiable values)", attr.FilterField))
+			continue
+		}
+		verified = append(verified, attr)
+	}
+	if len(verified) == 0 {
+		return "", nil, noHTTPStatusFieldError(startTime, startSec, endSec, rejected)
+	}
+
+	bestRank := httpStatusAttributeRank(verified[0])
+	best := []LogAttribute{verified[0]}
+	for _, attr := range verified[1:] {
+		rank := httpStatusAttributeRank(attr)
+		if rank < bestRank {
+			bestRank, best = rank, []LogAttribute{attr}
+		} else if rank == bestRank {
+			best = append(best, attr)
+		}
+	}
+	if len(best) > 1 {
 		names := make([]string, 0, len(matches))
-		for _, attr := range matches {
+		for _, attr := range best {
 			names = append(names, attr.FilterField)
 		}
 		return "", nil, fmt.Errorf("multiple HTTP status fields found (%s); pass http_status_field with the filter_field to use", strings.Join(names, ", "))
 	}
 
-	return matches[0].FilterField, parseStagesFromAttributeHint(matches[0]), nil
+	return best[0].FilterField, parseStagesFromAttributeHint(best[0]), nil
+}
+
+func allHTTPStatusCodes(counts map[string]int64) bool {
+	if len(counts) == 0 {
+		return false
+	}
+	for value := range counts {
+		if !httpStatusCodePattern.MatchString(strings.TrimSpace(value)) {
+			return false
+		}
+	}
+	return true
+}
+
+func httpStatusAttributeRank(attr LogAttribute) int {
+	combined := strings.ToLower(attr.Name + " " + attr.FilterField)
+	if strings.Contains(combined, "http") && strings.Contains(combined, "status") {
+		return 0
+	}
+	return 1
+}
+
+func noHTTPStatusFieldError(startTime time.Time, startSec, endSec int64, rejected []string) error {
+	coverage := ""
+	if startSec > startTime.Unix() {
+		coverage = " Earlier logs in the requested window were not checked."
+	}
+	rejection := ""
+	if len(rejected) > 0 {
+		rejection = " Rejected candidates: " + strings.Join(rejected, ", ") + "."
+	}
+	return fmt.Errorf("no HTTP status field found during discovery from %s to %s.%s%s If you know the structured field, pass http_status_field. Otherwise inspect a small raw sample from the relevant interval with the same service, environment and index, then parse the status from Body if present",
+		time.Unix(startSec, 0).UTC().Format(time.RFC3339), time.Unix(endSec, 0).UTC().Format(time.RFC3339), coverage, rejection)
 }
 
 func isHTTPStatusLikeAttribute(attr LogAttribute) bool {
