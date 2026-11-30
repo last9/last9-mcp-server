@@ -216,7 +216,8 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			},
 		}
 		if summarized {
-			return full, nil, nil
+			bounded, err := boundResult(full, cfg.MCPServerInfo)
+			return bounded, nil, err
 		}
 		count := len(logs.Logs)
 		bounded, err := boundRawResult(full, count, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {

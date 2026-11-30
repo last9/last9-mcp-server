@@ -205,15 +205,17 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	endLink(nil)
 
 	serialized := result
+	summarized := false
 	if args.ResponseMode != logResponseModeRaw {
 		rawSerialized := mapsClone(result)
 		projectLogTimes(req, rawSerialized)
 		rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(rawSerialized)}}}
 		rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
 		processed := summarizeLogResultForWire(result, startTime, endTime, truncated, sizeErr != nil || rawSize > maxRawResultBytes)
-		if _, summarized := processed["summary"]; summarized {
+		if _, ok := processed["summary"]; ok {
 			result, serialized = processed, processed
 			projectSummaryTimes(req, serialized)
+			summarized = true
 		} else {
 			serialized = mapsClone(result)
 			projectLogTimes(req, serialized)
@@ -233,6 +235,9 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 				Text: text,
 			},
 		},
+	}
+	if summarized {
+		return boundResult(full, cfg.MCPServerInfo)
 	}
 	kind, items, err := extractResultItems(result)
 	if err != nil || kind != "streams" {

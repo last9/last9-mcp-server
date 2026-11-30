@@ -12,6 +12,10 @@ const maxRawResultBytes = 32000
 // The SDK adds resultType after the handler for protocol 2026-07-28 and later.
 const sdkResultTypeBytes = len(`,"resultType":"complete"`)
 
+func boundResult(full *mcp.CallToolResult, info *mcp.Implementation) (*mcp.CallToolResult, error) {
+	return boundRawResult(full, 0, info, nil)
+}
+
 func boundRawResult(full *mcp.CallToolResult, count int, info *mcp.Implementation, prefix func(int) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
 	n, err := rawResultSize(full, info)
 	if err != nil {
