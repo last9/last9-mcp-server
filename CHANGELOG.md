@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- In `--http` mode, tool-call spans record the caller's `User-Agent` (`user_agent.original`), `X-Last9-Source` (`mcp.source`), `X-Last9-User` (`user.id`) and `X-Last9-Token-Kind` (`token.kind`) headers, and use `User-Agent` as `mcp.client.name` when the client sends no name. User emails are never recorded (#PRNUM).
+- In `--http` mode, tool-call spans record the caller's `User-Agent` (`user_agent.original`), `X-Last9-Source` (`mcp.source`), `X-Last9-User` (`user.id`) and `X-Last9-Token-Kind` (`token.kind`) headers, and use `User-Agent` as `mcp.client.name` when the client sends no name. User emails are never recorded (#698).
 - `get_alerts` accepts a positive `limit` across alert instances after state filtering, preserving rule and instance order and reporting how many matches were shown (#641).
 - `get_alerts` accepts an optional `state` of `firing` or `normal` to return only matching instances within the requested window, grouped by rule (#635).
 - Alert rule tools now expose the per-rule `on_no_data` setting: create and chart-create can enable it, full updates preserve it when omitted or clear it explicitly, and both alert read tools show when it is enabled. `patch_alert` points callers to `update_alert` until the partial-update API supports the field (#577).
@@ -56,7 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_alert_rule_state` rejects a range whose last scheduled sample (`start_time + n·step`) is after the current time before making any upstream call, naming that sample and the current time and asking for an earlier `end_time` (and an earlier `start_time` when it is not before now); it used to fetch the earlier samples and then fail on the upstream's future-timestamp error. An `end_time` past now is still accepted when no sample lands after now (#598).
 
 ### Changed
-- Bumped `github.com/last9/mcp-go-sdk` 0.1.6 → 0.1.7 (#PRNUM).
+- Bumped `github.com/last9/mcp-go-sdk` 0.1.6 → 0.1.7 (#698).
 - `get_logs` and `get_service_logs` now return raw entries under `rows` instead of `data.result` and `logs`, with readable UTC times and optional local times from `_meta.last9/client-timezone`; summaries rename `first_timestamp` and `last_timestamp` to `first_time` and `last_time`, and pattern samples are now `{time, text}` objects. Responses also distinguish consistent clocks embedded in messages and include bounded full-window outcome counts when a recognized status field is present (#693).
 - Database discovery now explains which fields to pass to slow-query tools, why its host must not be reused as a trace host filter, and how to use resolved labels to scope metric queries to one instance (#626).
 - The `get_logs` description's free-text rule now matches its Filter line and the logjson manual: search a word or identifier, even a service-like one, in `Body` with `$containsWords`, use `$contains` only for a true substring, and scope by `ServiceName` and a narrow window first when the service is known or can be found. It used to send clients without a service to `$contains` on `Body` (#618).
