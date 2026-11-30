@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ var (
 	httpStatusClassPattern = regexp.MustCompile(`(?i)^([1-5])xx$`)
 	httpStatusCodePattern  = regexp.MustCompile(`^[1-5][0-9]{2}$`)
 )
+
+const maxHTTPStatusCandidates = 8
 
 func compileServiceLogsStructuredFilters(ctx context.Context, client *http.Client, cfg models.Config, args GetServiceLogsArgs, startTime, endTime time.Time, index string) ([]map[string]interface{}, []map[string]interface{}, string, error) {
 	extra := make([]map[string]interface{}, 0, len(args.AttributeFilters)+1)
@@ -151,6 +154,12 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 
 	if len(matches) == 0 {
 		return "", nil, noHTTPStatusFieldError(startTime, startSec, endSec, nil)
+	}
+	sort.SliceStable(matches, func(i, j int) bool {
+		return httpStatusAttributeRank(matches[i]) < httpStatusAttributeRank(matches[j])
+	})
+	if len(matches) > maxHTTPStatusCandidates {
+		matches = matches[:maxHTTPStatusCandidates]
 	}
 
 	verified := make([]LogAttribute, 0, len(matches))

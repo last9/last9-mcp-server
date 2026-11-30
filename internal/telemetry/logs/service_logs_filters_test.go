@@ -300,6 +300,41 @@ func TestResolveHTTPStatusFieldVerifiesObservedValues(t *testing.T) {
 	}
 }
 
+func TestResolveHTTPStatusFieldBoundsCandidateVerificationRequests(t *testing.T) {
+	const candidateCount = 64
+	fields := make(map[string]string, candidateCount)
+	for i := 0; i < candidateCount; i++ {
+		fields["http_status_"+strconv.Itoa(i)] = "500"
+	}
+	seriesJSON, err := json.Marshal(map[string]any{"status": "success", "data": []map[string]string{fields}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var aggregateCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, constants.EndpointLogsSeries) {
+			_, _ = w.Write(seriesJSON)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), `"groupby"`) {
+			aggregateCalls.Add(1)
+			_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"outcome":"500","count":"1"}}]}}`)
+		}
+	}))
+	defer server.Close()
+
+	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	_, _, err = resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "checkout"}, end.Add(-5*time.Minute), end, "")
+	if err == nil || !strings.Contains(err.Error(), "multiple HTTP status fields") {
+		t.Fatalf("expected ambiguity error, got %v", err)
+	}
+	if got := aggregateCalls.Load(); got > 8 {
+		t.Fatalf("verified %d candidates for one request; want at most 8", got)
+	}
+}
+
 func TestGetServiceLogs_AutoSelectedStatusFieldEmptyResultHasOverrideHint(t *testing.T) {
 	server := httpStatusDiscoveryServer(t, `{"status":"success","data":[{"http.status_code":"503"}]}`, map[string][]string{"http.status_code": {"503"}})
 	defer server.Close()
