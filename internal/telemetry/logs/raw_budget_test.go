@@ -94,6 +94,50 @@ func TestRawLogResponseByteBudget(t *testing.T) {
 	}
 }
 
+func TestOversizedFirstLogEntryGuidance(t *testing.T) {
+	for _, service := range []bool{false, true} {
+		for _, count := range []int{1, 4} {
+			name := fmt.Sprintf("get_logs/%d_fetched", count)
+			if service {
+				name = fmt.Sprintf("get_service_logs/%d_fetched", count)
+			}
+			t.Run(name, func(t *testing.T) {
+				lines := repeatedLines(count, "ERROR", func(int) string { return strings.Repeat("x", 50000) })
+				srv, _ := streamSearchServer(t, lines)
+				var result *mcp.CallToolResult
+				var err error
+				if service {
+					result, _, err = NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", Limit: 4, ResponseMode: logResponseModeRaw, StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+				} else {
+					result, _, err = NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, Limit: 4, ResponseMode: logResponseModeRaw, StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !result.IsError {
+					t.Fatal("oversized first entry must return an explicit error")
+				}
+				text := result.Content[0].(*mcp.TextContent).Text
+				for _, want := range []string{"single", fmt.Sprintf("fetched entries: %d", count), "get_logs", "parses and aggregates", "selects specific fields"} {
+					if !strings.Contains(text, want) {
+						t.Errorf("guidance %q missing %q", text, want)
+					}
+				}
+				if strings.Contains(strings.ToLower(text), "narrow") {
+					t.Errorf("guidance cannot be fixed by narrowing: %q", text)
+				}
+				if !strings.Contains(text, `response_mode: "summary"`) {
+					t.Errorf("raw-mode guidance missing summary recovery: %q", text)
+				}
+				encoded, err := json.Marshal(result)
+				if err != nil || len(encoded) > maxRawResultBytes {
+					t.Fatalf("serialized fallback is %d bytes: %v", len(encoded), err)
+				}
+			})
+		}
+	}
+}
+
 func TestRawLimitHintPreservesFetchLimitGuidance(t *testing.T) {
 	hint := rawLimitHint(20, 5000, 5000)
 	for _, want := range []string{"returned 20 of 5000 fetched", "lower limit", "more results may match"} {
@@ -110,18 +154,18 @@ func TestRawLimitHintPreservesFetchLimitGuidance(t *testing.T) {
 
 func TestBoundRawResultPreservesSmallAndRejectsOversizedMetadata(t *testing.T) {
 	small := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "small"}}}
-	got, err := boundRawResult(small, 1, nil, func(int) (*mcp.CallToolResult, error) { t.Fatal("small result changed"); return nil, nil })
+	got, err := boundRawResult(small, rawResultBudget{count: 1}, nil, func(int) (*mcp.CallToolResult, error) { t.Fatal("small result changed"); return nil, nil })
 	if err != nil || got != small {
 		t.Fatalf("small result changed: %v", err)
 	}
 	huge := &mcp.CallToolResult{Meta: mcp.Meta{"key": strings.Repeat("x", 40000)}, Content: small.Content}
-	got, err = boundRawResult(huge, 1, nil, func(int) (*mcp.CallToolResult, error) { return huge, nil })
+	got, err = boundRawResult(huge, rawResultBudget{count: 1}, nil, func(int) (*mcp.CallToolResult, error) { return huge, nil })
 	if err != nil || !got.IsError || got.Meta != nil {
 		t.Fatal("oversized metadata must produce compact error")
 	}
 }
 
-func TestDefaultSmallRawResponsesAreBounded(t *testing.T) {
+func TestDefaultSmallOversizedResponsesAreSummarized(t *testing.T) {
 	lines := repeatedLines(2, "ERROR", func(int) string { return strings.Repeat("x", 20000) })
 	srv, _ := streamSearchServer(t, lines)
 	result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
@@ -136,8 +180,9 @@ func TestDefaultSmallRawResponsesAreBounded(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out["logs_truncated"] != true {
-		t.Fatal("missing truncation marker")
+	summary, ok := out["summary"].(map[string]any)
+	if !ok || summary["lines_summarized"] != float64(2) {
+		t.Fatalf("missing two-line summary: %v", out)
 	}
 }
 
@@ -200,41 +245,104 @@ func TestRawStreamPrefixPreservesTotals(t *testing.T) {
 	}
 }
 
-func TestServiceLogsSmallSummaryModeBounded(t *testing.T) {
-	for _, mode := range []string{"", "summary"} {
-		t.Run(mode, func(t *testing.T) {
-			lines := repeatedLines(2, "ERROR", func(int) string { return strings.Repeat("x", 20000) })
-			srv, _ := streamSearchServer(t, lines)
-			result, _, err := NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", ResponseMode: mode, StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
-			if err != nil {
-				t.Fatal(err)
+func TestSmallSummaryResponsesOverRawBudgetAreSummarized(t *testing.T) {
+	cases := []struct {
+		name      string
+		lines     []summaryTestLine
+		summarize bool
+	}{
+		{name: "small", lines: repeatedLines(4, "ERROR", func(int) string { return "request failed" })},
+		{name: "wire-oversized", summarize: true, lines: repeatedLines(1, "ERROR", func(int) string { return strings.Repeat("x", 31300) })},
+		{name: "oversized", summarize: true, lines: repeatedLines(4, "ERROR", func(int) string { return strings.Repeat("x", 40000) })},
+		{name: "mixed", summarize: true, lines: repeatedLines(4, "ERROR", func(i int) string {
+			if i == 2 {
+				return strings.Repeat("x", 40000)
 			}
-			encoded, err := json.Marshal(result)
-			if err != nil || len(encoded) > maxRawResultBytes || result.IsError {
-				t.Fatalf("invalid result: %d bytes, %v", len(encoded), err)
+			return "request failed"
+		})},
+	}
+	for _, tc := range cases {
+		for _, service := range []bool{false, true} {
+			tool := "get_logs"
+			if service {
+				tool = "get_service_logs"
 			}
-			var out map[string]any
-			if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
-				t.Fatal(err)
-			}
-			if out["logs_truncated"] != true || out["count"] != float64(1) {
-				t.Fatalf("incorrect truncation/count: %v", out["count"])
-			}
-		})
+			t.Run(tool+"/"+tc.name, func(t *testing.T) {
+				srv, _ := streamSearchServer(t, tc.lines)
+				cfg := apiModeCfg(srv.URL)
+				cfg.MCPServerInfo = &mcp.Implementation{Name: "last9-mcp", Version: strings.Repeat("v", 300)}
+				var result *mcp.CallToolResult
+				var err error
+				if service {
+					result, _, err = NewGetServiceLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", Limit: 4, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+				} else {
+					result, _, err = NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, Limit: 4, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				encoded, err := json.Marshal(result)
+				if err != nil || len(encoded) > maxRawResultBytes || result.IsError {
+					t.Fatalf("invalid summary result: %d bytes, %v", len(encoded), err)
+				}
+				var out map[string]any
+				if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+					t.Fatal(err)
+				}
+				summary, ok := out["summary"].(map[string]any)
+				if tc.summarize && (!ok || summary["lines_summarized"] != float64(len(tc.lines))) {
+					t.Fatalf("missing %d-line summary in %d-byte result", len(tc.lines), len(encoded))
+				}
+				if !tc.summarize && (ok || len(out["rows"].([]any)) != 4) {
+					t.Fatalf("small response did not pass through as four raw rows: %v", out)
+				}
+			})
+		}
 	}
 }
 
 func TestRawHandlerOversizedMetadataReturnsError(t *testing.T) {
 	srv, _ := streamSearchServer(t, timeoutLines(1))
 	cfg := apiModeCfg(srv.URL)
-	cfg.OrgSlug = strings.Repeat("x", 40000)
-	result, _, err := NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, ResponseMode: "raw", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+	result, _, err := NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", strings.Repeat("x", 40000)}}}}, ResponseMode: "raw", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	encoded, err := json.Marshal(result)
 	if err != nil || !result.IsError || result.Meta != nil || len(encoded) > maxRawResultBytes {
 		t.Fatal("oversized metadata must return a compact error")
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(text, "single fetched log entry") || strings.Contains(text, `response_mode: "summary"`) || strings.Contains(text, "pipeline") {
+		t.Fatalf("metadata overflow returned entry-specific recovery guidance: %q", text)
+	}
+}
+
+func TestSummaryModeStillBoundsOversizedMetadata(t *testing.T) {
+	for _, service := range []bool{false, true} {
+		tool := "get_logs"
+		if service {
+			tool = "get_service_logs"
+		}
+		t.Run(tool, func(t *testing.T) {
+			srv, _ := streamSearchServer(t, timeoutLines(1))
+			cfg := apiModeCfg(srv.URL)
+			cfg.OrgSlug = strings.Repeat("x", 40000)
+			var result *mcp.CallToolResult
+			var err error
+			if service {
+				result, _, err = NewGetServiceLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			} else {
+				result, _, err = NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(result)
+			if err != nil || !result.IsError || result.Meta != nil || len(encoded) > maxRawResultBytes {
+				t.Fatalf("oversized summary metadata must return a compact error: %d bytes, %v", len(encoded), err)
+			}
+		})
 	}
 }
 
@@ -269,7 +377,7 @@ func TestRawBudgetIncludesSDKWireResultType(t *testing.T) {
 	info := &mcp.Implementation{Name: "last9-mcp", Version: "v1.123.456-long-\"build\\version"}
 	server := mcp.NewServer(info, nil)
 	mcp.AddTool(server, &mcp.Tool{Name: "bounded"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
-		bounded, err := boundRawResult(full, 1, info, func(int) (*mcp.CallToolResult, error) {
+		bounded, err := boundRawResult(full, rawResultBudget{count: 1}, info, func(int) (*mcp.CallToolResult, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "truncated"}}}, nil
 		})
 		return bounded, nil, err
@@ -307,5 +415,49 @@ func TestRawBudgetIncludesSDKWireResultType(t *testing.T) {
 	}
 	if !strings.Contains(string(encoded), `"resultType":"complete"`) {
 		t.Fatal("test did not exercise the latest protocol resultType")
+	}
+}
+
+func BenchmarkSummaryModeLargeResults(b *testing.B) {
+	lines := repeatedLines(100, "ERROR", func(int) string { return strings.Repeat("x", 100000) })
+	streamBody, err := json.Marshal(map[string]any{"query_result": streamsResult(lines)})
+	if err != nil {
+		b.Fatal(err)
+	}
+	aggregateBody, err := json.Marshal(map[string]any{"query_result": map[string]any{"data": map[string]any{"resultType": "matrix", "result": []any{map[string]any{"metric": map[string]any{"label": strings.Repeat("x", 10000000)}, "values": []any{}}}}}})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		body []byte
+		call func(*httptest.Server) error
+	}{
+		{name: "get_logs", body: streamBody, call: func(srv *httptest.Server) error {
+			_, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			return err
+		}},
+		{name: "get_service_logs", body: streamBody, call: func(srv *httptest.Server) error {
+			_, _, err := NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			return err
+		}},
+		{name: "get_logs_aggregate", body: aggregateBody, call: func(srv *httptest.Server) error {
+			_, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "aggregate", "aggregates": []any{map[string]any{"function": map[string]any{"$count": []any{}}, "as": "count"}}}}, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			return err
+		}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(tc.body) }))
+			defer srv.Close()
+			b.ReportAllocs()
+			b.SetBytes(int64(len(tc.body)))
+			b.ResetTimer()
+			for range b.N {
+				if err := tc.call(srv); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

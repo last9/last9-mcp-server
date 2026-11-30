@@ -15,7 +15,7 @@ func TestRawLogsPreserveLinesWhenOneStreamExceedsBudget(t *testing.T) {
 		count, bytes int
 		mode         string
 	}{
-		{2, 4000, "raw"}, {40, 4000, "raw"}, {20, 6000, ""},
+		{2, 4000, "raw"}, {40, 4000, "raw"}, {20, 6000, "raw"},
 	} {
 		t.Run(fmt.Sprintf("lines_%d", tc.count), func(t *testing.T) {
 			server := streamsServer(t, nLogValues(tc.count, strings.Repeat("x", tc.bytes)), nil)
