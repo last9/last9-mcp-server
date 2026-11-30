@@ -83,6 +83,10 @@ func validateLogResponseMode(mode string) error {
 }
 
 func summarizeLogResult(result map[string]interface{}, startMs, endMs int64, truncated bool) map[string]interface{} {
+	return summarizeLogResultForWire(result, startMs, endMs, truncated, false)
+}
+
+func summarizeLogResultForWire(result map[string]interface{}, startMs, endMs int64, truncated, rawResultOverBudget bool) map[string]interface{} {
 	kind, _, err := extractResultItems(result)
 	if err != nil || kind != "streams" {
 		return result
@@ -95,7 +99,7 @@ func summarizeLogResult(result map[string]interface{}, startMs, endMs int64, tru
 		}
 	}
 	if summarized, ok := summarizeLogEntries(retained, entries, logSummaryScope{
-		startMs: startMs, endMs: endMs, truncated: truncated, rawResultBytes: len(formatJSON(result)),
+		startMs: startMs, endMs: endMs, truncated: truncated, rawResultOverBudget: rawResultOverBudget,
 	}); ok {
 		return summarized
 	}
@@ -103,14 +107,14 @@ func summarizeLogResult(result map[string]interface{}, startMs, endMs int64, tru
 }
 
 type logSummaryScope struct {
-	startMs, endMs    int64
-	truncated         bool
-	matchedTermCounts map[string]int
-	rawResultBytes    int
+	startMs, endMs      int64
+	truncated           bool
+	matchedTermCounts   map[string]int
+	rawResultOverBudget bool
 }
 
 func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, scope logSummaryScope) (map[string]interface{}, bool) {
-	if len(entries) <= maxRawLinesInSummaryMode && scope.rawResultBytes <= maxRawResultBytes {
+	if len(entries) <= maxRawLinesInSummaryMode && !scope.rawResultOverBudget {
 		return nil, false
 	}
 	patterns, err := mineLogPatterns(entries)

@@ -164,43 +164,47 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		addServiceLogsGuidance(logs, args, limit)
 
 		bounds := serviceLogsScope{startTime, endTime, normalizedIndex}
-		var response any = logs
-		if args.ResponseMode != logResponseModeRaw {
-			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, matchedTermCounts: matchedTermCounts}
-			if summarized, ok := summarizeServiceLogs(logs, scope); ok {
-				response = summarized
-				projectSummaryTimes(req, summarized)
-			}
-		}
-		summarized := response != logs
-
-		// Format response as JSON for better readability
-		if response == logs {
-			encoded, marshalErr := json.Marshal(logs)
-			if marshalErr == nil {
-				var projected map[string]any
-				if json.Unmarshal(encoded, &projected) == nil {
-					rows, metadata := projectEntries(req, logs.Logs)
-					delete(projected, "logs")
-					projected["rows"] = rows
-					if metadata != nil {
-						projected["l9_time"] = metadata
-					}
-					response = projected
+		var rawResponse any = logs
+		encoded, marshalErr := json.Marshal(logs)
+		if marshalErr == nil {
+			var projected map[string]any
+			if json.Unmarshal(encoded, &projected) == nil {
+				rows, metadata := projectEntries(req, logs.Logs)
+				delete(projected, "logs")
+				projected["rows"] = rows
+				if metadata != nil {
+					projected["l9_time"] = metadata
 				}
+				rawResponse = projected
 			}
 		}
-		responseJSON, err := json.MarshalIndent(response, "", "  ")
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to format response: %w", err)
-		}
-
 		meta := serviceLogsDeepLink(ctx, client, cfg, serviceLogsSearch{logjsonQuery, bounds})
 		if coverage := serviceLogsCoverage(logs, logjsonQuery, bounds); coverage != nil {
 			if meta == nil {
 				meta = mcp.Meta{}
 			}
 			meta["last9/coverage"] = coverage
+		}
+		rawJSON, err := json.MarshalIndent(rawResponse, "", "  ")
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to format response: %w", err)
+		}
+		rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: string(rawJSON)}}}
+		rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
+
+		response := rawResponse
+		summarized := false
+		if args.ResponseMode != logResponseModeRaw {
+			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, matchedTermCounts: matchedTermCounts, rawResultOverBudget: sizeErr != nil || rawSize > maxRawResultBytes}
+			if summary, ok := summarizeServiceLogs(logs, scope); ok {
+				response = summary
+				projectSummaryTimes(req, summary)
+				summarized = true
+			}
+		}
+		responseJSON, err := json.MarshalIndent(response, "", "  ")
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to format response: %w", err)
 		}
 
 		full := &mcp.CallToolResult{
@@ -258,9 +262,10 @@ type serviceLogsScope struct {
 }
 
 type serviceLogsSummaryScope struct {
-	bounds            serviceLogsScope
-	limit             int
-	matchedTermCounts map[string]int
+	bounds              serviceLogsScope
+	limit               int
+	matchedTermCounts   map[string]int
+	rawResultOverBudget bool
 }
 
 func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummaryScope) (map[string]any, bool) {
@@ -276,11 +281,11 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummarySco
 	delete(retained, "logs")
 	delete(retained, "hint")
 	summaryScope := logSummaryScope{
-		startMs:           scope.bounds.start.UnixMilli(),
-		endMs:             scope.bounds.end.UnixMilli(),
-		truncated:         logs.mayMissLines(scope.limit),
-		matchedTermCounts: scope.matchedTermCounts,
-		rawResultBytes:    len(formatJSON(logs)),
+		startMs:             scope.bounds.start.UnixMilli(),
+		endMs:               scope.bounds.end.UnixMilli(),
+		truncated:           logs.mayMissLines(scope.limit),
+		matchedTermCounts:   scope.matchedTermCounts,
+		rawResultOverBudget: scope.rawResultOverBudget,
 	}
 	return summarizeLogEntries(retained, logs.Logs, summaryScope)
 }

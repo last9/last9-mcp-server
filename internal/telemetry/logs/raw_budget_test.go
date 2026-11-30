@@ -225,12 +225,14 @@ func TestSmallSummaryResponsesOverRawBudgetAreSummarized(t *testing.T) {
 			}
 			t.Run(tool+"/"+tc.name, func(t *testing.T) {
 				srv, _ := streamSearchServer(t, tc.lines)
+				cfg := apiModeCfg(srv.URL)
+				cfg.MCPServerInfo = &mcp.Implementation{Name: "last9-mcp", Version: strings.Repeat("v", 300)}
 				var result *mcp.CallToolResult
 				var err error
 				if service {
-					result, _, err = NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", Limit: 4, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+					result, _, err = NewGetServiceLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", Limit: 4, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
 				} else {
-					result, _, err = NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, Limit: 4, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+					result, _, err = NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, Limit: 4, ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -245,7 +247,7 @@ func TestSmallSummaryResponsesOverRawBudgetAreSummarized(t *testing.T) {
 				}
 				summary, ok := out["summary"].(map[string]any)
 				if tc.summarize && (!ok || summary["lines_summarized"] != float64(len(tc.lines))) {
-					t.Fatalf("missing %d-line summary: %v", len(tc.lines), out)
+					t.Fatalf("missing %d-line summary in %d-byte result", len(tc.lines), len(encoded))
 				}
 				if !tc.summarize && (ok || len(out["rows"].([]any)) != 4) {
 					t.Fatalf("small response did not pass through as four raw rows: %v", out)

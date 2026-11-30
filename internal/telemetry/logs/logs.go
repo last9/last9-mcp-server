@@ -191,9 +191,26 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	if defaultWindow {
 		setDefaultWindowEmptyGuidance(result, "logs", defaultGetLogsLookbackMinutes)
 	}
+	endLink := utils.StartToolPhase(ctx, "get_logs", "deep_link")
+	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dashboardIndex := ""
+	if hasExplicitIndex {
+		dashboardIndex = <-resolvedIndexCh
+	}
+	dashboardURL := dlBuilder.BuildLogsLink(startTime, endTime, logjsonQuery, dashboardIndex)
+	var meta mcp.Meta
+	if !hasExplicitIndex || dashboardIndex != "" {
+		meta = deeplink.ToMeta(dashboardURL)
+	}
+	endLink(nil)
+
 	serialized := result
 	if args.ResponseMode != logResponseModeRaw {
-		processed := summarizeLogResult(result, startTime, endTime, truncated)
+		rawSerialized := mapsClone(result)
+		projectLogTimes(req, rawSerialized)
+		rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(rawSerialized)}}}
+		rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
+		processed := summarizeLogResultForWire(result, startTime, endTime, truncated, sizeErr != nil || rawSize > maxRawResultBytes)
 		if _, summarized := processed["summary"]; summarized {
 			result, serialized = processed, processed
 			projectSummaryTimes(req, serialized)
@@ -207,21 +224,6 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	}
 	text := formatJSON(serialized)
 	endProcess(nil)
-
-	// Build deep link URL
-	endLink := utils.StartToolPhase(ctx, "get_logs", "deep_link")
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-	dashboardIndex := ""
-	if hasExplicitIndex {
-		dashboardIndex = <-resolvedIndexCh
-	}
-	dashboardURL := dlBuilder.BuildLogsLink(startTime, endTime, logjsonQuery, dashboardIndex)
-	var meta mcp.Meta
-	if !hasExplicitIndex || dashboardIndex != "" {
-		meta = deeplink.ToMeta(dashboardURL)
-	}
-
-	endLink(nil)
 
 	// Return the result in MCP format with deep link
 	full := &mcp.CallToolResult{
