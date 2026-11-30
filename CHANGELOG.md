@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_database_server_metrics` recognizes AWS OpenSearch and Elasticsearch domains whose metrics arrive through CloudWatch, reports their CPU, JVM memory pressure, search queue, search latency and cluster-status metrics per `DomainName`, and identifies whether exporter or CloudWatch naming was selected. Unavailable results now list every probed prefix, while failed probes are reported separately from an empty metric family (#712).
+- `get_alerts` rejects future snapshot times before querying and explains how to request a current or historical snapshot (#667).
 - When a fetched log entry alone exceeds the response byte limit, `get_logs` and `get_service_logs` now report that cause and the fetched count, omit ineffective window-narrowing advice, suggest summary mode only for raw requests, and point to a field-selecting or aggregating `get_logs` pipeline (#701).
 - Summary-mode `get_logs` and `get_service_logs` responses now summarize twenty or fewer fetched entries when their raw representation exceeds 32000 bytes, instead of truncating them or returning zero entries (#702).
 - `prometheus_label_values` now explains how to retry unsupported `label_name` and `matches` arguments using `label` and a single `match_query` selector string (#646).
