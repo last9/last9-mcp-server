@@ -349,20 +349,23 @@ func TestGetAlertsHandler_FutureSnapshot(t *testing.T) {
 	pinAlertRuleStateClock(t, now)
 	future := now.Add(time.Second)
 	for _, tc := range []struct {
-		name   string
-		args   GetAlertsArgs
-		reject bool
+		name              string
+		args              GetAlertsArgs
+		expectedTimestamp int64
+		reject            bool
 	}{
-		{"future ISO", GetAlertsArgs{TimeISO: future.Format(time.RFC3339), Timestamp: float64(now.Unix())}, true},
-		{"future Unix", GetAlertsArgs{Timestamp: float64(future.Unix())}, true},
-		{"current second ISO wins", GetAlertsArgs{TimeISO: now.Add(900 * time.Millisecond).Format(time.RFC3339Nano), Timestamp: float64(future.Unix())}, false},
-		{"current second Unix", GetAlertsArgs{Timestamp: float64(now.Unix())}, false},
+		{"future ISO beyond clock skew", GetAlertsArgs{TimeISO: now.Add(6 * time.Second).Format(time.RFC3339), Timestamp: float64(now.Unix())}, 0, true},
+		{"future Unix beyond clock skew", GetAlertsArgs{Timestamp: float64(now.Add(6 * time.Second).Unix())}, 0, true},
+		{"future ISO within clock skew", GetAlertsArgs{TimeISO: future.Format(time.RFC3339)}, future.Unix(), false},
+		{"future Unix within clock skew", GetAlertsArgs{Timestamp: float64(future.Unix())}, future.Unix(), false},
+		{"current second ISO wins", GetAlertsArgs{TimeISO: now.Add(900 * time.Millisecond).Format(time.RFC3339Nano), Timestamp: float64(future.Unix())}, now.Unix(), false},
+		{"current second Unix", GetAlertsArgs{Timestamp: float64(now.Unix())}, now.Unix(), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				if r.URL.Query().Get("timestamp") != strconv.FormatInt(now.Unix(), 10) {
+				if r.URL.Query().Get("timestamp") != strconv.FormatInt(tc.expectedTimestamp, 10) {
 					t.Errorf("unexpected upstream timestamp %s", r.URL.Query().Get("timestamp"))
 				}
 				_, _ = io.WriteString(w, `{"alert_rules":[]}`)
@@ -378,6 +381,16 @@ func TestGetAlertsHandler_FutureSnapshot(t *testing.T) {
 				t.Fatalf("expected current-second snapshot, got %v and %d calls", err, calls.Load())
 			}
 		})
+	}
+}
+
+func TestGetAlertsInputSchemaDocumentsSnapshotTimes(t *testing.T) {
+	schema := GetAlertsInputSchema()
+	for _, name := range []string{"time_iso", "timestamp"} {
+		description := schema.Properties[name].Description
+		if !strings.Contains(description, "at or before now") || !strings.Contains(description, "omit") {
+			t.Errorf("%s description does not explain the upper bound and default: %q", name, description)
+		}
 	}
 }
 
