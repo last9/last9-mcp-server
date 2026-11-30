@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `get_alert_config` accepts `alert_group_id` to return rules belonging to one exact group, including when several groups share a name (#661).
 - `get_alerts` accepts a positive `limit` across alert instances after state filtering, preserving rule and instance order and reporting how many matches were shown (#641).
 - `get_alerts` accepts an optional `state` of `firing` or `normal` to return only matching instances within the requested window, grouped by rule (#635).
 - Alert rule tools now expose the per-rule `on_no_data` setting: create and chart-create can enable it, full updates preserve it when omitted or clear it explicitly, and both alert read tools show when it is enabled. `patch_alert` points callers to `update_alert` until the partial-update API supports the field (#577).
@@ -24,10 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_alerts` rejects future snapshot times before querying and explains how to request a current or historical snapshot (#667).
+- `prometheus_label_values` now explains how to retry unsupported `label_name` and `matches` arguments using `label` and a single `match_query` selector string (#646).
 - `get_service_logs` now identifies which of multiple OR-combined `body_filters` each raw row matched and reports per-term counts over returned lines in summaries, so results for one term are not mistaken for matches of every requested term (#697).
 - JSON parse stages accept backtick-quoted source keys that begin with `@`, such as `` `@timestamp` ``, while preserving the requested output alias; an unquoted leading-`@` key is rejected with the quoted correction before any upstream call (#684).
 - `validate_dashboard` flags a failed saved-dashboard fetch as an MCP tool error and preserves the structured failure details (#682).
 - `get_traces` now intercepts the unsupported `response_mode` argument before strict schema validation and explains both neutral recovery paths: preserve the existing query stages and time bounds while omitting it for matching span rows, or append an aggregate stage for a count or percentile (#675).
+- `get_service_logs` reports the interval checked when HTTP status field discovery finds no match and flags earlier logs outside its one-hour discovery limit (#672).
 - `get_exceptions` deep links preserve exact `service_name` and `env` filters, including names with regex metacharacters, so opening a result no longer broadens the Exceptions page; links are omitted when a requested value is unsafe for its quoted filter syntax (#676).
 - Dashboard preview and validation now execute log queries against the physical or rehydration index selected by `index_type` and `index_name`. Dashboard tools reject a misplaced query-level `index` before it can silently select the default (#671).
 - When `get_metric_status` rejects `metric_name_pattern`, its error shows how to check matching series with a selector and how to list metric names when discovery is available (#665).
