@@ -145,10 +145,17 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, err
 		}
 
-		verdict := guard.Check(ctx, req, guardrail.Query{
+		queries := []guardrail.Query{{
 			Tool: "get_service_logs", Signal: guardrail.Logs, Pipeline: logjsonQuery,
 			StartMs: startTime.UnixMilli(), EndMs: endTime.UnixMilli(), Index: normalizedIndex,
-		})
+		}}
+		if args.ResponseMode == logResponseModeRaw && statusField != "" && guardrailModeActive(cfg.QueryGuardrail.Mode) {
+			queries = append(queries, guardrail.Query{
+				Tool: "get_service_logs", Signal: guardrail.Logs, Pipeline: outcomeAggregatePipeline(logjsonQuery, plannedOutcomeField(statusField)),
+				StartMs: startTime.UnixMilli(), EndMs: endTime.UnixMilli(), Index: normalizedIndex,
+			})
+		}
+		verdict := guard.CheckAll(ctx, req, queries)
 		if verdict.Blocked {
 			return verdict.RejectionResult(), nil, nil
 		}

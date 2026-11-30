@@ -77,17 +77,29 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 				StartMs: startTime, EndMs: endTime, Index: args.Index,
 			})
 		}
+		outcomeField := ""
+		if args.ResponseMode == logResponseModeRaw && !utils.PipelineHasAggregateStage(sanitizedQuery) && guardrailModeActive(cfg.QueryGuardrail.Mode) {
+			outcomeField = plannedOutcomeField("")
+			queries = append(queries, guardrail.Query{
+				Tool: "get_logs", Signal: guardrail.Logs, Pipeline: outcomeAggregatePipeline(sanitizedQuery, outcomeField),
+				StartMs: startTime, EndMs: endTime, Index: args.Index,
+			})
+		}
 		verdict := guard.CheckAll(ctx, req, queries)
 		if verdict.Blocked {
 			return verdict.RejectionResult(), nil, nil
 		}
 
-		result, err := handleLogJSONQuery(ctx, client, cfg, getLogsQuery{req, args, startTime, endTime, verdict})
+		result, err := handleLogJSONQuery(ctx, client, cfg, getLogsQuery{req, args, startTime, endTime, outcomeField, verdict})
 		if err != nil {
 			return nil, nil, err
 		}
 		return result, nil, nil
 	}
+}
+
+func guardrailModeActive(mode string) bool {
+	return mode != guardrail.DefaultMode && mode != guardrail.ModeOff
 }
 
 func hasExplicitLogWindow(startTimeISO string, lookbackMinutes int) bool {
@@ -137,6 +149,7 @@ type getLogsQuery struct {
 	args             GetLogsArgs
 	startTime        int64
 	endTime          int64
+	outcomeField     string
 	guardrailVerdict guardrail.Verdict
 }
 
@@ -183,7 +196,7 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 	endParseCheck(nil)
 	if args.ResponseMode == logResponseModeRaw {
 		if !utils.PipelineHasAggregateStage(args.LogjsonQuery) {
-			appendOutcomeSummary(ctx, client, cfg, outcomeSummaryRequest{query: args.LogjsonQuery, index: args.Index, startMs: startTime, endMs: endTime, result: result})
+			appendOutcomeSummary(ctx, client, cfg, outcomeSummaryRequest{query: args.LogjsonQuery, field: q.outcomeField, index: args.Index, startMs: startTime, endMs: endTime, result: result})
 		}
 	}
 	endProcess := utils.StartToolPhase(ctx, "get_logs", "post_process")

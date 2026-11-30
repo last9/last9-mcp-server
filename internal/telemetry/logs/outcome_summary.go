@@ -47,6 +47,16 @@ func outcomeAggregatePipeline(query []map[string]interface{}, field string) []ma
 	})
 }
 
+func plannedOutcomeField(field string) string {
+	if field == "" {
+		field = "status_code"
+	}
+	if !strings.Contains(field, "['") {
+		field = logFieldFilterField(field)
+	}
+	return field
+}
+
 func outcomeCounts(result map[string]interface{}) map[string]int64 {
 	_, items, err := extractResultItems(result)
 	if err != nil {
@@ -82,9 +92,7 @@ func appendOutcomeSummary(ctx context.Context, client *http.Client, cfg models.C
 	if request.field == "" {
 		return
 	}
-	if !strings.Contains(request.field, "['") {
-		request.field = logFieldFilterField(request.field)
-	}
+	request.field = plannedOutcomeField(request.field)
 	aggregate, err := executeLogJSONQuery(ctx, client, cfg, outcomeAggregatePipeline(request.query, request.field), request.startMs, request.endMs, 100, request.index)
 	if err != nil {
 		return
