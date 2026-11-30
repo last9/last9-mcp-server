@@ -87,10 +87,12 @@ func summaryModeNeedsRawSize(kind string, lines int) bool {
 }
 
 func summarizeLogResult(result map[string]interface{}, startMs, endMs int64, truncated bool) map[string]interface{} {
-	return summarizeLogResultForWire(result, startMs, endMs, truncated, false)
+	return summarizeLogResultForWire(result, logSummaryScope{
+		startMs: startMs, endMs: endMs, truncated: truncated,
+	})
 }
 
-func summarizeLogResultForWire(result map[string]interface{}, startMs, endMs int64, truncated, rawResultOverBudget bool) map[string]interface{} {
+func summarizeLogResultForWire(result map[string]interface{}, scope logSummaryScope) map[string]interface{} {
 	kind, _, err := extractResultItems(result)
 	if err != nil || kind != "streams" {
 		return result
@@ -102,9 +104,7 @@ func summarizeLogResultForWire(result map[string]interface{}, startMs, endMs int
 			retained[key] = value
 		}
 	}
-	if summarized, ok := summarizeLogEntries(retained, entries, logSummaryScope{
-		startMs: startMs, endMs: endMs, truncated: truncated, rawResultOverBudget: rawResultOverBudget,
-	}); ok {
+	if summarized, ok := summarizeLogEntries(retained, entries, scope); ok {
 		return summarized
 	}
 	return result

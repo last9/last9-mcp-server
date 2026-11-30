@@ -217,7 +217,9 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 			rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
 			rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
 		}
-		processed := summarizeLogResultForWire(result, startTime, endTime, truncated, rawResultOverBudget)
+		processed := summarizeLogResultForWire(result, logSummaryScope{
+			startMs: startTime, endMs: endTime, truncated: truncated, rawResultOverBudget: rawResultOverBudget,
+		})
 		if _, ok := processed["summary"]; ok {
 			result, serialized = processed, processed
 			projectSummaryTimes(req, serialized)
