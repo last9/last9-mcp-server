@@ -12,7 +12,12 @@ const maxRawResultBytes = 32000
 // The SDK adds resultType after the handler for protocol 2026-07-28 and later.
 const sdkResultTypeBytes = len(`,"resultType":"complete"`)
 
-func boundRawResult(full *mcp.CallToolResult, count int, info *mcp.Implementation, prefix func(int) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
+type rawResultBudget struct {
+	count        int
+	responseMode string
+}
+
+func boundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.Implementation, prefix func(int) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
 	size := func(result *mcp.CallToolResult) (int, error) {
 		projected := *result
 		if info != nil {
@@ -32,7 +37,7 @@ func boundRawResult(full *mcp.CallToolResult, count int, info *mcp.Implementatio
 		return full, nil
 	}
 	var best *mcp.CallToolResult
-	for low, high := 1, count; low <= high; {
+	for low, high := 1, budget.count; low <= high; {
 		mid := low + (high-low)/2
 		candidate, err := prefix(mid)
 		if err != nil {
@@ -52,7 +57,12 @@ func boundRawResult(full *mcp.CallToolResult, count int, info *mcp.Implementatio
 	if best != nil {
 		return best, nil
 	}
-	fallback := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "No log entries returned: the response exceeds the 32000-byte limit. Narrow the filters or time range, use summary mode, or open logs in the UI."}}}
+	message := fmt.Sprintf("No log entries returned because a single fetched log entry is larger than the 32000-byte response limit (fetched entries: %d). ", budget.count)
+	if budget.responseMode == logResponseModeRaw {
+		message += `Retry with response_mode: "summary". `
+	}
+	message += "To avoid returning whole log bodies, use get_logs with a pipeline that parses and aggregates or selects specific fields. You can also open logs in the UI."
+	fallback := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
 	n, err = size(fallback)
 	if err != nil {
 		return nil, err

@@ -237,7 +237,8 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		return full, nil
 	}
 	count := countLogEntriesInResultItems(items)
-	return boundRawResult(full, count, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
+	budget := rawResultBudget{count: count, responseMode: args.ResponseMode}
+	return boundRawResult(full, budget, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
 		limited := mapsClone(result)
 		data := mapsClone(result["data"].(map[string]interface{}))
 		data["result"] = truncateResultItemsByEntryLimit(items, n)

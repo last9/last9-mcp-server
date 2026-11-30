@@ -157,12 +157,12 @@ func TestRawLimitHintPreservesFetchLimitGuidance(t *testing.T) {
 
 func TestBoundRawResultPreservesSmallAndRejectsOversizedMetadata(t *testing.T) {
 	small := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "small"}}}
-	got, err := boundRawResult(small, 1, nil, func(int) (*mcp.CallToolResult, error) { t.Fatal("small result changed"); return nil, nil })
+	got, err := boundRawResult(small, rawResultBudget{count: 1}, nil, func(int) (*mcp.CallToolResult, error) { t.Fatal("small result changed"); return nil, nil })
 	if err != nil || got != small {
 		t.Fatalf("small result changed: %v", err)
 	}
 	huge := &mcp.CallToolResult{Meta: mcp.Meta{"key": strings.Repeat("x", 40000)}, Content: small.Content}
-	got, err = boundRawResult(huge, 1, nil, func(int) (*mcp.CallToolResult, error) { return huge, nil })
+	got, err = boundRawResult(huge, rawResultBudget{count: 1}, nil, func(int) (*mcp.CallToolResult, error) { return huge, nil })
 	if err != nil || !got.IsError || got.Meta != nil {
 		t.Fatal("oversized metadata must produce compact error")
 	}
@@ -316,7 +316,7 @@ func TestRawBudgetIncludesSDKWireResultType(t *testing.T) {
 	info := &mcp.Implementation{Name: "last9-mcp", Version: "v1.123.456-long-\"build\\version"}
 	server := mcp.NewServer(info, nil)
 	mcp.AddTool(server, &mcp.Tool{Name: "bounded"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
-		bounded, err := boundRawResult(full, 1, info, func(int) (*mcp.CallToolResult, error) {
+		bounded, err := boundRawResult(full, rawResultBudget{count: 1}, info, func(int) (*mcp.CallToolResult, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "truncated"}}}, nil
 		})
 		return bounded, nil, err
