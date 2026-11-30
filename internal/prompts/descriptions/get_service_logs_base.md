@@ -18,7 +18,7 @@ Fetch log lines for one service (`service_name`, optional `severity_filters`, `b
 
 **Envelope:** `truncated`, `trimmed_items`, `partial`: disclose; follow `hints`.
 
-**Guardrail:** modes: `off` (default), `shadow` (hint), `enforce` (reject). Follow reason-coded `hints`; narrow blocked queries rather than retrying unchanged. `estimate_unavailable` alone never rejects.
+**Guardrail (server-configured):** `off` (default), `shadow` (hint), `enforce` (reject). Follow reason-coded `hints`; narrow the window rather than retrying unchanged. `estimate_unavailable` alone never rejects.
 
 Full service-logs reference: `last9://reference/service_logs`. Logjson: `last9://reference/logjson`
 
