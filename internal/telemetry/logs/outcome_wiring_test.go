@@ -83,10 +83,10 @@ func TestGetLogsRawOutcomeFieldMatchesAdmittedPlan(t *testing.T) {
 	}{
 		{name: "off bare", mode: guardrail.ModeOff, returnedField: "status_code", wantField: "attributes['status_code']", wantAggregates: 1},
 		{name: "off dotted", mode: guardrail.ModeOff, returnedField: "http.response.status_code", wantField: "attributes['http.response.status_code']", wantAggregates: 1},
-		{name: "shadow bare", mode: guardrail.ModeShadow, returnedField: "status_code", wantField: "attributes['status_code']", wantEstimates: 2, wantAggregates: 1},
-		{name: "shadow dotted", mode: guardrail.ModeShadow, returnedField: "http.response.status_code", wantEstimates: 2},
-		{name: "enforce bare", mode: guardrail.ModeEnforce, returnedField: "status_code", wantField: "attributes['status_code']", wantEstimates: 2, wantAggregates: 1},
-		{name: "enforce dotted", mode: guardrail.ModeEnforce, returnedField: "http.response.status_code", wantEstimates: 2},
+		{name: "shadow bare", mode: guardrail.ModeShadow, returnedField: "status_code", wantEstimates: 1},
+		{name: "shadow dotted", mode: guardrail.ModeShadow, returnedField: "http.response.status_code", wantEstimates: 1},
+		{name: "enforce bare", mode: guardrail.ModeEnforce, returnedField: "status_code", wantEstimates: 1},
+		{name: "enforce dotted", mode: guardrail.ModeEnforce, returnedField: "http.response.status_code", wantEstimates: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var estimateFields, aggregateFields []string
@@ -149,6 +149,47 @@ func TestGetLogsRawOutcomeFieldMatchesAdmittedPlan(t *testing.T) {
 				t.Fatalf("aggregate fields=%v outcome summary=%#v", aggregateFields, summary)
 			}
 		})
+	}
+}
+
+func TestGetLogsGuardrailDoesNotAdmitSkippedOutcomeScan(t *testing.T) {
+	var estimates, scans atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/estimate") {
+			n := estimates.Add(1)
+			bytes := int64(10)
+			if n > 1 {
+				bytes = 1 << 30
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"bytes": bytes}})
+			return
+		}
+		scans.Add(1)
+		rows := streamsResult([]summaryTestLine{{severity: "INFO", message: "served"}})
+		items := rows["data"].(map[string]interface{})["result"].([]interface{})
+		items[0].(map[string]interface{})["stream"].(map[string]interface{})["http.response.status_code"] = "200"
+		_ = json.NewEncoder(w).Encode(map[string]any{"query_result": rows})
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := apiModeCfg(srv.URL)
+	cfg.QueryGuardrail = guardrailtest.Limits(guardrail.ModeEnforce)
+	cfg.QueryGuardrail.QueryBudgetBytes = 100
+	result, _, err := NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+		LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
+		ResponseMode: logResponseModeRaw, StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := estimates.Load(); got != 1 {
+		t.Fatalf("estimate requests = %d, want only the primary scan", got)
+	}
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("scan requests = %d, want only the primary scan", got)
+	}
+	if _, ok := parseToolJSONResult(t, result)["l9_outcome_summary"]; ok {
+		t.Fatal("guarded raw response has l9_outcome_summary")
 	}
 }
 
