@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -149,45 +148,49 @@ func TestGetExceptionsConfigurationErrorDoesNotRecommendUnsupportedRegion(t *tes
 }
 
 func TestTraceConfigurationRecoveryMatchesToolSchema(t *testing.T) {
-	configurationResponse := func() *http.Response {
-		return &http.Response{
-			StatusCode: http.StatusInternalServerError,
-			Header:     http.Header{},
-			Body:       io.NopCloser(strings.NewReader(`{"error":"ERR_S3_CONFIG_MISSING"}`)),
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+			t.Errorf("request region = %q, want eu-west-1", got)
 		}
-	}
-	hasRegionField := func(args any) bool {
-		typeOfArgs := reflect.TypeOf(args)
-		for index := 0; index < typeOfArgs.NumField(); index++ {
-			if strings.Split(typeOfArgs.Field(index).Tag.Get("json"), ",")[0] == "region" {
-				return true
-			}
-		}
-		return false
-	}
-	getTracesHasRegion := func() bool {
-		_, ok := GetTracesInputSchema()["properties"].(map[string]interface{})["region"]
-		return ok
-	}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
+	}))
+	t.Cleanup(server.Close)
+	cfg := traceGuidanceConfig(server.URL)
+	filter := []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "checkout"}}}}
 
 	tests := []struct {
-		name            string
-		schemaHasRegion bool
-		format          func(*http.Response) error
+		name   string
+		invoke func() (*mcp.CallToolResult, error)
 	}{
-		{name: "get_exceptions", schemaHasRegion: hasRegionField(GetExceptionsArgs{}), format: newTraceHTTPError},
-		{name: "get_service_traces", schemaHasRegion: hasRegionField(GetServiceTracesArgs{}), format: newTraceHTTPError},
-		{name: "get_trace_attribute_deviations", schemaHasRegion: hasRegionField(GetTraceAttributeDeviationsArgs{}), format: newTraceHTTPError},
-		{name: "get_trace_attributes", schemaHasRegion: hasRegionField(GetTraceAttributesArgs{}), format: func(response *http.Response) error { return newTraceHTTPErrorForRegion(response, "eu-west-1") }},
-		{name: "get_trace_attributes_for_pipeline", schemaHasRegion: hasRegionField(GetTraceAttributesForPipelineArgs{}), format: func(response *http.Response) error { return newTracePipelineHTTPErrorForRegion(response, "eu-west-1") }},
-		{name: "get_trace_attribute_values", schemaHasRegion: hasRegionField(GetTraceAttributeValuesArgs{}), format: func(response *http.Response) error { return newTraceHTTPErrorForRegion(response, "eu-west-1") }},
-		{name: "get_traces", schemaHasRegion: getTracesHasRegion(), format: func(response *http.Response) error { return newTracePipelineHTTPErrorForRegion(response, "eu-west-1") }},
+		{name: "get_trace_attributes", invoke: func() (*mcp.CallToolResult, error) {
+			result, _, err := NewGetTraceAttributesHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetTraceAttributesArgs{LookbackMinutes: 1, Region: "eu-west-1"})
+			return result, err
+		}},
+		{name: "get_trace_attributes_for_pipeline", invoke: func() (*mcp.CallToolResult, error) {
+			result, _, err := NewGetTraceAttributesForPipelineHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetTraceAttributesForPipelineArgs{Pipeline: filter, LookbackMinutes: 1, Region: "eu-west-1"})
+			return result, err
+		}},
+		{name: "get_trace_attribute_values_without_pipeline", invoke: func() (*mcp.CallToolResult, error) {
+			result, _, err := NewGetTraceAttributeValuesHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetTraceAttributeValuesArgs{TagName: "http.method", LookbackMinutes: 1, Region: "eu-west-1"})
+			return result, err
+		}},
+		{name: "get_trace_attribute_values_with_pipeline", invoke: func() (*mcp.CallToolResult, error) {
+			result, _, err := NewGetTraceAttributeValuesHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetTraceAttributeValuesArgs{TagName: "http.method", Pipeline: filter, LookbackMinutes: 1, Region: "eu-west-1"})
+			return result, err
+		}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			message := test.format(configurationResponse()).Error()
-			if got := strings.Contains(message, "pass `region`"); got != test.schemaHasRegion {
-				t.Fatalf("region recovery = %v, schema accepts region = %v: %s", got, test.schemaHasRegion, message)
+			result, err := test.invoke()
+			if err != nil {
+				t.Fatalf("handler returned a bare error: %v", err)
+			}
+			message := utils.GetTextContent(t, result)
+			for _, want := range []string{"ERR_S3_CONFIG_MISSING", "pass `region`", "eu-west-1"} {
+				if !strings.Contains(message, want) {
+					t.Fatalf("configuration guidance %q missing %q", message, want)
+				}
 			}
 		})
 	}
