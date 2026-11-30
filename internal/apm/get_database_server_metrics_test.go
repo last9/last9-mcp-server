@@ -111,6 +111,128 @@ func TestGetDatabaseServerMetricsHandler_NotAvailable(t *testing.T) {
 	}
 }
 
+func TestGetDatabaseServerMetricsHandler_ElasticsearchCloudWatchVariant(t *testing.T) {
+	var queries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+			Query   string   `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			if strings.Contains(strings.Join(body.Matches, ""), "amazonaws_com_AWS_ES_") {
+				json.NewEncoder(w).Encode([]string{"amazonaws_com_AWS_ES_CPUUtilization"})
+				return
+			}
+			json.NewEncoder(w).Encode([]string{})
+			return
+		}
+		queries = append(queries, body.Query)
+		json.NewEncoder(w).Encode([]map[string]any{{
+			"metric": map[string]string{"DomainName": "orders"},
+			"value":  []any{1700000000, "42"},
+		}})
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "elasticsearch")
+	if !db.Available {
+		t.Fatal("expected CloudWatch Elasticsearch metrics to be available")
+	}
+	if db.Variant != "aws_cloudwatch" {
+		t.Errorf("variant = %q, want aws_cloudwatch", db.Variant)
+	}
+	if got := db.Metrics["cpu_utilization_pct"].(map[string]any)["orders"]; got != float64(42) {
+		t.Errorf("cpu_utilization_pct[orders] = %v, want 42", got)
+	}
+	if len(queries) == 0 {
+		t.Fatal("expected CloudWatch key metric queries")
+	}
+	for _, query := range queries {
+		if !strings.Contains(query, " by (DomainName)") {
+			t.Errorf("CloudWatch query is not grouped by DomainName: %s", query)
+		}
+	}
+}
+
+func TestGetDatabaseServerMetricsHandler_ElasticsearchExporterVariant(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			json.NewEncoder(w).Encode([]string{"elasticsearch_cluster_health_status"})
+			return
+		}
+		json.NewEncoder(w).Encode([]map[string]any{{"metric": map[string]string{}, "value": []any{1700000000, "1"}}})
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "elasticsearch")
+	if !db.Available || db.Variant != "exporter" {
+		t.Errorf("available = %v, variant = %q; want true, exporter", db.Available, db.Variant)
+	}
+	if _, ok := db.Metrics["active_shards"]; !ok {
+		t.Error("exporter metrics changed: active_shards is missing")
+	}
+}
+
+func TestGetDatabaseServerMetricsHandler_ElasticsearchUnavailableListsProbedPrefixes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode([]string{})
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "elasticsearch")
+	want := []string{"elasticsearch_", "es_", "amazonaws_com_AWS_ES_"}
+	if db.Available || !slices.Equal(db.ProbedPrefixes, want) {
+		t.Errorf("available = %v, probed_prefixes = %v; want false, %v", db.Available, db.ProbedPrefixes, want)
+	}
+}
+
+func TestGetDatabaseServerMetricsHandler_ProbeFailureIsNotAbsence(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream unavailable", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "elasticsearch")
+	if db.ProbeError == "" {
+		t.Fatal("expected probe_error for failed probes")
+	}
+	if !strings.Contains(db.ProbeError, "probe failed") {
+		t.Errorf("probe_error = %q, want probe failed diagnostic", db.ProbeError)
+	}
+}
+
+type databaseMetricsTestResult struct {
+	Available      bool           `json:"available"`
+	Variant        string         `json:"variant"`
+	Metrics        map[string]any `json:"metrics"`
+	ProbedPrefixes []string       `json:"probed_prefixes"`
+	ProbeError     string         `json:"probe_error"`
+}
+
+func runDatabaseMetrics(t *testing.T, server *httptest.Server, dbSystem string) databaseMetricsTestResult {
+	t.Helper()
+	result, _, err := NewGetDatabaseServerMetricsHandler(server.Client(), testDBConfig(server.URL))(
+		context.Background(), &mcp.CallToolRequest{}, GetDatabaseServerMetricsArgs{DBSystem: dbSystem, LookbackMinutes: 60},
+	)
+	if err != nil {
+		t.Fatalf("handler returned error: %v", err)
+	}
+	var response struct {
+		Databases []databaseMetricsTestResult `json:"databases"`
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	if err := json.Unmarshal([]byte(text), &response); err != nil {
+		t.Fatalf("unmarshal %s: %v", text, err)
+	}
+	if len(response.Databases) != 1 {
+		t.Fatalf("got %d databases, want 1: %s", len(response.Databases), text)
+	}
+	return response.Databases[0]
+}
+
 func TestGetDatabaseServerMetricsHandler_KeepsKeysWithNoSeries(t *testing.T) {
 	keyMetrics := dbExporterConfigs["oracle"].KeyMetrics
 	answered := keyMetrics[0]
