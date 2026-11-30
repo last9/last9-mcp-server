@@ -206,6 +206,9 @@ func TestGetDatabaseServerMetricsHandler_ProbeFailureIsNotAbsence(t *testing.T) 
 	if !strings.Contains(db.ProbeError, "probe failed") {
 		t.Errorf("probe_error = %q, want probe failed diagnostic", db.ProbeError)
 	}
+	if db.Hint != "" {
+		t.Errorf("hint = %q, want no missing-exporter advice after a failed probe", db.Hint)
+	}
 }
 
 type databaseMetricsTestResult struct {
@@ -214,6 +217,7 @@ type databaseMetricsTestResult struct {
 	Metrics        map[string]any `json:"metrics"`
 	ProbedPrefixes []string       `json:"probed_prefixes"`
 	ProbeError     string         `json:"probe_error"`
+	Hint           string         `json:"-"`
 }
 
 func runDatabaseMetrics(t *testing.T, server *httptest.Server, dbSystem string) databaseMetricsTestResult {
@@ -226,6 +230,7 @@ func runDatabaseMetrics(t *testing.T, server *httptest.Server, dbSystem string) 
 	}
 	var response struct {
 		Databases []databaseMetricsTestResult `json:"databases"`
+		Hint      string                      `json:"hint"`
 	}
 	text := result.Content[0].(*mcp.TextContent).Text
 	if err := json.Unmarshal([]byte(text), &response); err != nil {
@@ -234,7 +239,9 @@ func runDatabaseMetrics(t *testing.T, server *httptest.Server, dbSystem string) 
 	if len(response.Databases) != 1 {
 		t.Fatalf("got %d databases, want 1: %s", len(response.Databases), text)
 	}
-	return response.Databases[0]
+	db := response.Databases[0]
+	db.Hint = response.Hint
+	return db
 }
 
 func TestGetDatabaseServerMetricsHandler_KeepsKeysWithNoSeries(t *testing.T) {

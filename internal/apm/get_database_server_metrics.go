@@ -349,13 +349,14 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 			"databases": results,
 		}
 		allUnavailable := len(results) > 0
+		probeFailed := false
 		for _, result := range results {
 			if result.Available {
 				allUnavailable = false
-				break
 			}
+			probeFailed = probeFailed || result.ProbeError != ""
 		}
-		if allUnavailable {
+		if allUnavailable && !probeFailed {
 			response["hint"] = apmEmptyAdvice(
 				"database server-side metrics",
 				apmGuidanceArgs{dbSystem: args.DBSystem, startUnix: startTime, endUnix: endTime},
