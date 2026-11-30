@@ -168,7 +168,7 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 	sort.SliceStable(matches, func(i, j int) bool {
 		return httpStatusAttributeRank(matches[i]) < httpStatusAttributeRank(matches[j])
 	})
-	matches = boundHTTPStatusCandidates(matches, maxHTTPStatusCandidates)
+	matches, uncheckedRanks := boundHTTPStatusCandidates(matches, maxHTTPStatusCandidates)
 
 	verified := make([]LogAttribute, 0, len(matches))
 	rejected := make([]string, 0, len(matches))
@@ -186,6 +186,9 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 		verified = append(verified, attr)
 	}
 	if len(verified) == 0 {
+		if len(uncheckedRanks) > 0 {
+			return "", nil, httpStatusCandidateLimitError(uncheckedRanks)
+		}
 		return "", nil, noHTTPStatusFieldError(httpStatusDiscoveryWindow{
 			requestedStart: startTime,
 			startSec:       startSec,
@@ -203,6 +206,11 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 			best = append(best, attr)
 		}
 	}
+	for rank := range uncheckedRanks {
+		if rank <= bestRank {
+			return "", nil, httpStatusCandidateLimitError(uncheckedRanks)
+		}
+	}
 	if len(best) > 1 {
 		names := make([]string, 0, len(matches))
 		for _, attr := range best {
@@ -214,9 +222,9 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 	return best[0].FilterField, parseStagesFromAttributeHint(best[0]), nil
 }
 
-func boundHTTPStatusCandidates(matches []LogAttribute, limit int) []LogAttribute {
+func boundHTTPStatusCandidates(matches []LogAttribute, limit int) ([]LogAttribute, map[int]int) {
 	if len(matches) <= limit {
-		return matches
+		return matches, nil
 	}
 	selected := append([]LogAttribute(nil), matches[:limit]...)
 	rankCounts := make(map[int]int, limit)
@@ -238,7 +246,27 @@ func boundHTTPStatusCandidates(matches []LogAttribute, limit int) []LogAttribute
 			}
 		}
 	}
-	return selected
+	selectedFields := make(map[string]int, len(selected))
+	for _, attr := range selected {
+		selectedFields[attr.FilterField]++
+	}
+	uncheckedRanks := make(map[int]int)
+	for _, attr := range matches {
+		if selectedFields[attr.FilterField] > 0 {
+			selectedFields[attr.FilterField]--
+			continue
+		}
+		uncheckedRanks[httpStatusAttributeRank(attr)]++
+	}
+	return selected, uncheckedRanks
+}
+
+func httpStatusCandidateLimitError(uncheckedRanks map[int]int) error {
+	unchecked := 0
+	for _, count := range uncheckedRanks {
+		unchecked += count
+	}
+	return fmt.Errorf("HTTP status field discovery reached the %d-candidate verification limit with %d candidate(s) unchecked; pass http_status_field with the filter_field to use", maxHTTPStatusCandidates, unchecked)
 }
 
 func allHTTPStatusCodes(counts map[string]int64) bool {
