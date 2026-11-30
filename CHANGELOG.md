@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_logs`, `get_traces` and `get_log_patterns` now surface allowlisted machine-readable configuration codes from backend 5xx responses, naming the queried region and explaining that retrying cannot fix the configuration; all three accept a `region` override, and `get_logs` no longer adds scan-narrowing guidance for these errors. Other 5xx bodies remain hidden (#711).
+- `get_alerts` rejects future snapshot times before querying and explains how to request a current or historical snapshot (#667).
 - When a fetched log entry alone exceeds the response byte limit, `get_logs` and `get_service_logs` now report that cause and the fetched count, omit ineffective window-narrowing advice, suggest summary mode only for raw requests, and point to a field-selecting or aggregating `get_logs` pipeline (#701).
 - Summary-mode `get_logs` and `get_service_logs` responses now summarize twenty or fewer fetched entries when their raw representation exceeds 32000 bytes, instead of truncating them or returning zero entries (#702).
 - `prometheus_label_values` now explains how to retry unsupported `label_name` and `matches` arguments using `label` and a single `match_query` selector string (#646).
