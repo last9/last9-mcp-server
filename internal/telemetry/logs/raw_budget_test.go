@@ -94,6 +94,53 @@ func TestRawLogResponseByteBudget(t *testing.T) {
 	}
 }
 
+func TestOversizedFirstLogEntryGuidance(t *testing.T) {
+	for _, service := range []bool{false, true} {
+		for _, mode := range []string{logResponseModeRaw, logResponseModeSummary} {
+			for _, count := range []int{1, 4} {
+				name := fmt.Sprintf("get_logs/%s/%d_fetched", mode, count)
+				if service {
+					name = fmt.Sprintf("get_service_logs/%s/%d_fetched", mode, count)
+				}
+				t.Run(name, func(t *testing.T) {
+					lines := repeatedLines(count, "ERROR", func(int) string { return strings.Repeat("x", 50000) })
+					srv, _ := streamSearchServer(t, lines)
+					var result *mcp.CallToolResult
+					var err error
+					if service {
+						result, _, err = NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", Limit: 4, ResponseMode: mode, StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+					} else {
+						result, _, err = NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, Limit: 4, ResponseMode: mode, StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !result.IsError {
+						t.Fatal("oversized first entry must return an explicit error")
+					}
+					text := result.Content[0].(*mcp.TextContent).Text
+					for _, want := range []string{"single", fmt.Sprintf("fetched entries: %d", count), "get_logs", "parses and aggregates", "selects specific fields"} {
+						if !strings.Contains(text, want) {
+							t.Errorf("guidance %q missing %q", text, want)
+						}
+					}
+					if strings.Contains(strings.ToLower(text), "narrow") {
+						t.Errorf("guidance cannot be fixed by narrowing: %q", text)
+					}
+					mentionsSummary := strings.Contains(text, `response_mode: "summary"`)
+					if mentionsSummary != (mode == logResponseModeRaw) {
+						t.Errorf("summary guidance for mode %q: %q", mode, text)
+					}
+					encoded, err := json.Marshal(result)
+					if err != nil || len(encoded) > maxRawResultBytes {
+						t.Fatalf("serialized fallback is %d bytes: %v", len(encoded), err)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestRawLimitHintPreservesFetchLimitGuidance(t *testing.T) {
 	hint := rawLimitHint(20, 5000, 5000)
 	for _, want := range []string{"returned 20 of 5000 fetched", "lower limit", "more results may match"} {
