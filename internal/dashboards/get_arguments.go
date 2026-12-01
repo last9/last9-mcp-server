@@ -47,14 +47,14 @@ func PrepareGetDashboardArguments(raw json.RawMessage) (json.RawMessage, error) 
 	if err := json.Unmarshal(alias, &id); err != nil || id == nil {
 		return nil, errors.New("dashboard_id must be a string")
 	}
-	if *id == "" {
-		return nil, errors.New("id or dashboard_id is required")
-	}
 	if canonical, exists := fields["id"]; exists {
 		var other *string
 		if err := json.Unmarshal(canonical, &other); err != nil || other == nil || *other != *id {
 			return nil, errors.New("conflicting id and dashboard_id: supply one dashboard UUID")
 		}
+	}
+	if *id == "" {
+		return nil, errors.New("id or dashboard_id is required")
 	}
 	fields["id"] = alias
 	delete(fields, "dashboard_id")
