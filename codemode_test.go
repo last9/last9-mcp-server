@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,63 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+type codeModeValidationArgs struct {
+	Name   string `json:"name"`
+	Mode   string `json:"mode,omitempty"`
+	Nested struct {
+		Count int `json:"count"`
+	} `json:"nested,omitempty"`
+}
+
+func TestCodeModeValidatesInnerToolArgumentsBeforeCallingHandler(t *testing.T) {
+	var calls atomic.Int64
+	handler := func(context.Context, *mcp.CallToolRequest, codeModeValidationArgs) (*mcp.CallToolResult, any, error) {
+		calls.Add(1)
+		return &mcp.CallToolResult{}, nil, nil
+	}
+	tool := &mcp.Tool{
+		Name: "get_example",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name": map[string]any{"type": "string"},
+				"mode": map[string]any{"type": "string", "enum": []any{"brief", "full"}},
+				"nested": map[string]any{
+					"type":                 "object",
+					"properties":           map[string]any{"count": map[string]any{"type": "integer"}},
+					"additionalProperties": false,
+				},
+			},
+			"required":             []any{"name"},
+			"additionalProperties": false,
+		},
+	}
+	entry, err := buildCodeModeEntry(tool, handler, func(string) bool { return true })
+	if err != nil {
+		t.Fatalf("buildCodeModeEntry: %v", err)
+	}
+
+	invalid := []map[string]any{
+		{"stat": "firing"},
+		{"mode": "brief"},
+		{"name": "example", "mode": "unknown"},
+		{"name": "example", "nested": map[string]any{"count": "many"}},
+		{"name": "example", "nested": map[string]any{"count": 1, "extra": true}},
+	}
+	for _, args := range invalid {
+		result, callErr := entry.Call(context.Background(), args)
+		if callErr != nil {
+			t.Fatalf("Call(%v): %v", args, callErr)
+		}
+		if result == nil || !result.IsError {
+			t.Errorf("Call(%v) result = %+v, want tool error", args, result)
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("handler calls = %d, want 0", got)
+	}
+}
 
 func TestCodeModeDumpToolsSurface(t *testing.T) {
 	var stdBuf, codeBuf, roCodeBuf bytes.Buffer
