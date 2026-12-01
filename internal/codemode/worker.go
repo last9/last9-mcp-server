@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -125,9 +126,6 @@ func RunWorker(in io.Reader, out io.Writer) error {
 	if init.Type != "run" {
 		return fmt.Errorf("expected run message")
 	}
-	if err := applyWorkerMemoryLimit(init.Limits.MaxMemoryBytes); err != nil {
-		return err
-	}
 	entries := make([]ToolEntry, 0, len(init.Names))
 	var nextID atomic.Int64
 	var pendingMu sync.Mutex
@@ -178,6 +176,13 @@ func RunWorker(in io.Reader, out io.Writer) error {
 		}})
 	}
 	executor := NewExecutor(NewRegistry(entries), init.Limits)
+	if _, err := executor.runInProcess(context.Background(), "return null;"); err != nil {
+		return fmt.Errorf("initialize script runtime: %w", err)
+	}
+	runtime.GC()
+	if err := applyWorkerMemoryLimit(init.Limits.MaxMemoryBytes); err != nil {
+		return err
+	}
 	run, err := executor.runInProcess(context.Background(), init.Code)
 	done := workerMessage{Type: "done", Run: run}
 	if err != nil {
