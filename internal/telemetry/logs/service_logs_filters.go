@@ -181,7 +181,7 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 		}
 		counts := outcomeCounts(result)
 		if !predominantlyHTTPStatusCodes(counts) {
-			rejected = append(rejected, fmt.Sprintf("%s (HTTP status codes were not a majority; sentinel or non-HTTP-status values may be present)", attr.FilterField))
+			rejected = append(rejected, fmt.Sprintf("%s (values matching the exact three-digit 100-599 HTTP status shape were not a majority; sentinel or other values may be present)", attr.FilterField))
 			continue
 		}
 		verified = append(verified, attr)

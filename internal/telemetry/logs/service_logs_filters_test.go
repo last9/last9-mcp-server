@@ -298,7 +298,7 @@ func TestResolveHTTPStatusFieldVerifiesObservedValues(t *testing.T) {
 			end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 			field, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "checkout"}, end.Add(-5*time.Minute), end, "")
 			if tt.wantReject != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantReject) || !strings.Contains(err.Error(), "non-HTTP-status values") {
+				if err == nil || !strings.Contains(err.Error(), tt.wantReject) {
 					t.Fatalf("expected rejected candidate diagnostic, got field=%q err=%v", field, err)
 				}
 				for _, want := range []string{"exact three-digit 100-599", "Sentinel values", "bypass value verification"} {
