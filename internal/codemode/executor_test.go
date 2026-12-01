@@ -137,6 +137,26 @@ func TestExecutorRunSyncAndAwait(t *testing.T) {
 	}
 }
 
+func TestWorkerPreservesPlainTextToolResults(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{
+		{
+			Name: "recommend_alert_config",
+			Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+				return textResult("first line\nsecond line"), nil
+			},
+		},
+	})
+	exec := NewExecutor(reg, Limits{})
+
+	res, err := exec.Run(context.Background(), `return last9.recommend_alert_config({});`)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if res.Output != "first line\nsecond line" {
+		t.Fatalf("output = %q, want original plain text", res.Output)
+	}
+}
+
 func TestExecutorParallel(t *testing.T) {
 	var inFlight atomic.Int32
 	var maxInFlight atomic.Int32
