@@ -1,9 +1,11 @@
 package codemode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -194,6 +196,11 @@ func TestExecutorRunSyncAndAwait(t *testing.T) {
 }
 
 func TestExecutorContainsInnerToolPanics(t *testing.T) {
+	var logs bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
 	reg := NewRegistry([]ToolEntry{{
 		Name:        "panicking_tool",
 		InputSchema: map[string]any{"type": "object"},
@@ -206,6 +213,15 @@ func TestExecutorContainsInnerToolPanics(t *testing.T) {
 	_, err := exec.Run(context.Background(), `return last9.panicking_tool({});`)
 	if err == nil || !strings.Contains(err.Error(), `panicking_tool failed unexpectedly`) {
 		t.Fatalf("Run error = %v, want contained inner-tool panic", err)
+	}
+	logOutput := logs.String()
+	for _, want := range []string{`"msg":"code mode inner tool panicked"`, `"tool":"panicking_tool"`, `"panic_type":"string"`, `"stack":`} {
+		if !strings.Contains(logOutput, want) {
+			t.Errorf("panic log = %q, want %q", logOutput, want)
+		}
+	}
+	if strings.Contains(logOutput, "handler exploded") {
+		t.Errorf("panic log exposed panic value: %q", logOutput)
 	}
 
 	reg = NewRegistry([]ToolEntry{{
