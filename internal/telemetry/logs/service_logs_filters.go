@@ -276,6 +276,9 @@ func predominantlyHTTPStatusCodes(counts map[string]int64) bool {
 		if count <= 0 {
 			return false
 		}
+		if value == "" {
+			continue
+		}
 		if httpStatusCodePattern.MatchString(value) {
 			if valid > math.MaxInt64-count {
 				return false
