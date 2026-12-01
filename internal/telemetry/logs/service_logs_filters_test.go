@@ -246,6 +246,13 @@ func TestGetServiceLogs_AmbiguousStatusFieldsMakeZeroQueryRange(t *testing.T) {
 }
 
 func TestResolveHTTPStatusFieldVerifiesObservedValues(t *testing.T) {
+	mixedStatusValues := make([]string, 0, 43)
+	for code := 100; code < 135; code++ {
+		mixedStatusValues = append(mixedStatusValues, strconv.Itoa(code))
+	}
+	for sentinel := 0; sentinel < 8; sentinel++ {
+		mixedStatusValues = append(mixedStatusValues, strconv.Itoa(sentinel))
+	}
 	tests := []struct {
 		name       string
 		series     string
@@ -269,6 +276,12 @@ func TestResolveHTTPStatusFieldVerifiesObservedValues(t *testing.T) {
 			name:      "accepts status codes",
 			series:    `{"status":"success","data":[{"status":"200"},{"status":"503"}]}`,
 			outcomes:  map[string][]string{"status": {"200", "503"}},
+			wantField: "attributes['status']",
+		},
+		{
+			name:      "accepts status codes with minority sentinel values",
+			series:    `{"status":"success","data":[{"status":"404"},{"status":"0"}]}`,
+			outcomes:  map[string][]string{"status": mixedStatusValues},
 			wantField: "attributes['status']",
 		},
 		{
