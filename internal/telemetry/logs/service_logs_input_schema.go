@@ -22,8 +22,9 @@ func GetServiceLogsInputSchema() map[string]interface{} {
 					"value": map[string]interface{}{"type": "string", "description": "(Required) exact value matched with $eq."},
 				},
 			}},
-			"env":   map[string]interface{}{"type": []string{"string", "null"}, "description": "Environment to filter by; omit when unknown."},
-			"index": map[string]interface{}{"type": []string{"string", "null"}, "description": "Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."},
+			"env":    map[string]interface{}{"type": []string{"string", "null"}, "description": "Environment to filter by; omit when unknown."},
+			"index":  map[string]interface{}{"type": []string{"string", "null"}, "description": "Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."},
+			"region": map[string]interface{}{"type": []string{"string", "null"}, "description": "Region to query; defaults to the configured region."},
 			// No schema enum: a nullable enum fails as an opaque anyOf, so
 			// validateLogResponseMode rejects unknown values, quoting them.
 			"response_mode": map[string]interface{}{"type": []string{"string", "null"}, "description": `"summary" (default; over 20 lines, ≤4000 chars); "raw" only for exact text, max 32000 bytes (truncates/errors).`},
