@@ -89,24 +89,14 @@ func (r *Registry) Search(query string, limit int, includeSchema bool) []SearchR
 		}
 		out := make([]SearchResult, 0, len(entries))
 		for _, e := range entries {
-			out = append(out, SearchResult{
-				Name:      e.Name,
-				Signature: FormatSignature(e),
-				Summary:   firstLine(e.Description),
-			})
+			out = append(out, searchResult(e, includeSchema))
 		}
 		return out
 	}
 
 	// Exact tool name match returns full details immediately.
 	if e, ok := r.byName[trimmed]; ok {
-		return []SearchResult{{
-			Name:        e.Name,
-			Signature:   FormatSignature(e),
-			Summary:     firstLine(e.Description),
-			Description: e.Description,
-			InputSchema: e.InputSchema,
-		}}
+		return []SearchResult{searchResult(e, true)}
 	}
 
 	tokens := tokenize(trimmed)
@@ -132,18 +122,22 @@ func (r *Registry) Search(query string, limit int, includeSchema bool) []SearchR
 	}
 	out := make([]SearchResult, 0, len(matches))
 	for _, m := range matches {
-		res := SearchResult{
-			Name:      m.entry.Name,
-			Signature: FormatSignature(m.entry),
-			Summary:   firstLine(m.entry.Description),
-		}
-		if includeSchema {
-			res.Description = m.entry.Description
-			res.InputSchema = m.entry.InputSchema
-		}
-		out = append(out, res)
+		out = append(out, searchResult(m.entry, includeSchema))
 	}
 	return out
+}
+
+func searchResult(entry ToolEntry, includeSchema bool) SearchResult {
+	result := SearchResult{
+		Name:      entry.Name,
+		Signature: FormatSignature(entry),
+		Summary:   firstLine(entry.Description),
+	}
+	if includeSchema {
+		result.Description = entry.Description
+		result.InputSchema = entry.InputSchema
+	}
+	return result
 }
 
 func scoreEntry(e ToolEntry, queryLower string, tokens []string) int {
