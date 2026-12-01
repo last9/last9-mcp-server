@@ -2,11 +2,46 @@ package logs
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestResourceProjectionUsesRawResourceLabel(t *testing.T) {
+	body := `{"query_result":{"status":"success","data":{"resultType":"streams","result":[{"stream":{"resource_k8s.container.name":"checkout","msg":"attribute message"},"values":[["1700000000000000000","fallback body"]]}]}}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+
+	result, _, err := NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+		ServiceName:       "api",
+		StartTimeISO:      "2023-11-14T22:13:20Z",
+		EndTimeISO:        "2023-11-14T22:23:20Z",
+		ResponseMode:      "raw",
+		MessageField:      `resources['k8s.container.name']`,
+		IncludeAttributes: []string{`resources['k8s.container.name']`, `attributes['msg']`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Rows []LogEntry `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &response); err != nil {
+		t.Fatal(err)
+	}
+	if got := response.Rows[0].Message; got != "checkout" {
+		t.Fatalf("resource message = %q", got)
+	}
+	if got := response.Rows[0].Attributes; got["resource_k8s.container.name"] != "checkout" || got["msg"] != "attribute message" {
+		t.Fatalf("attributes = %#v", got)
+	}
+}
 
 func TestParseServiceLogEntriesProjectsMessageAndAttributes(t *testing.T) {
 	response := map[string]any{"data": map[string]any{"resultType": "streams", "result": []any{
