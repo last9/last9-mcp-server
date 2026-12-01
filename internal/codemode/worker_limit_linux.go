@@ -20,6 +20,6 @@ func applyWorkerMemoryLimit(headroom int64) error {
 	if err != nil {
 		return fmt.Errorf("parse worker memory usage: %w", err)
 	}
-	limit := pages*uint64(os.Getpagesize()) + uint64(headroom)
+	limit := pages*uint64(os.Getpagesize()) + uint64(headroom) + uint64(workerRuntimeReserve)
 	return unix.Prlimit(0, unix.RLIMIT_AS, &unix.Rlimit{Cur: limit, Max: limit}, nil)
 }
