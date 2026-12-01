@@ -155,6 +155,8 @@ On `update_alert`, omit `on_no_data` to preserve the current policy or send an e
 
 Viewer-role users may change only `mute_until` on its own with `patch_alert`. All other patches require editor access, including pausing a rule, changing its properties, or setting, clearing, or pausing a recurring mute schedule; unauthorized calls return a 403 tool error.
 
+An entity-level snooze can prevent rule-level mute changes. A recurring mute schedule contains an IANA timezone and 1-20 weekly windows, each with weekdays and local `HH:MM` start and end times; an end at or before the start means the next day. The whole recurring schedule is replaced, so send every window to keep. Clearing removes it; setting `enabled:false` only pauses the schedule but keeps its windows stored. Read the change back with `get_entity_alert_rules`, which shows `mute_until`, `recurring_mute_schedule`, and responder properties.
+
 ## Lifecycle
 
 1. Find the alert group: `get_alert_groups` (or `get_alert_config` for an existing rule's `entity_id`).
