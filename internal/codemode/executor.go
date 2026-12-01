@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dop251/goja"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -174,7 +175,11 @@ func boundOutput(output string, maxBytes int, label string) (string, bool) {
 	if len(marker) >= maxBytes {
 		return marker[:maxBytes], true
 	}
-	return output[:maxBytes-len(marker)] + marker, true
+	cut := maxBytes - len(marker)
+	for cut > 0 && !utf8.ValidString(output[:cut]) {
+		cut--
+	}
+	return output[:cut] + marker, true
 }
 
 func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
