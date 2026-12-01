@@ -134,6 +134,20 @@ func (g *toolGate) registerAdmitted() error {
 	return nil
 }
 
+func (g *toolGate) directlyServed() toolsets.Set {
+	direct := make(toolsets.Set, len(g.served))
+	for name := range g.served {
+		if !g.codeMode || !g.readOnly[name] || name == "send_feedback" {
+			direct[name] = struct{}{}
+		}
+	}
+	if g.codeMode {
+		direct["search_tools"] = struct{}{}
+		direct["execute_code"] = struct{}{}
+	}
+	return direct
+}
+
 // registerIfAllowed is the single registration gate: it queues a tool for
 // registerAdmitted only when the gate's filter admits it (toolset, and
 // read-only mode).
@@ -932,5 +946,5 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 			return nil, err
 		}
 	}
-	return gate.served, nil
+	return gate.directlyServed(), nil
 }

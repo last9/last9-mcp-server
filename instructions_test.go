@@ -36,12 +36,16 @@ func toolFilter(t *testing.T, spec string, readOnly bool, allowWrite string) too
 }
 
 func initializeWith(t *testing.T, filter toolsets.Filter) (string, map[string]bool) {
+	return initializeWithMode(t, filter, false)
+}
+
+func initializeWithMode(t *testing.T, filter toolsets.Filter, codeMode bool) (string, map[string]bool) {
 	t.Helper()
 	server, err := last9mcp.NewServerWithOptions("last9-mcp", Version, last9mcp.WithSkipProviderInit())
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := models.Config{TokenManager: &auth.TokenManager{}, ToolFilter: filter}
+	cfg := models.Config{TokenManager: &auth.TokenManager{}, ToolFilter: filter, CodeMode: codeMode}
 	if err := registerToolsAndInstructions(server, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +108,10 @@ func TestNamedToolsMatchesOnlyRegisteredNames(t *testing.T) {
 // policy from recommending write tools that tools/list hides.
 func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 	_, registry := initializeOver(t, "")
+	_, codeRegistry := initializeWithMode(t, toolFilter(t, "", false, ""), true)
+	for name := range codeRegistry {
+		registry[name] = true
+	}
 	type variant struct {
 		name   string
 		filter toolsets.Filter
@@ -119,9 +127,15 @@ func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 		variant{"read-only allow create_alert", toolFilter(t, "", true, "create_alert")},
 		variant{"dashboards read-only allow update_dashboard", toolFilter(t, "dashboards", true, "update_dashboard")},
 	)
+	standardVariants := slices.Clone(variants)
+	for _, v := range standardVariants {
+		v.name += " code-mode"
+		variants = append(variants, v)
+	}
 	for _, v := range variants {
 		t.Run(v.name, func(t *testing.T) {
-			instructions, served := initializeWith(t, v.filter)
+			codeMode := strings.HasSuffix(v.name, " code-mode")
+			instructions, served := initializeWithMode(t, v.filter, codeMode)
 			if len(served) == 0 {
 				t.Fatalf("%s serves no tools", v.name)
 			}
