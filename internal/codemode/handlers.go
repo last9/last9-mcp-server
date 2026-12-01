@@ -51,6 +51,7 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 			if res != nil && len(res.Calls) > 0 {
 				msg += "\n\n" + formatCallSummary(res.Calls)
 			}
+			msg, _ = boundOutput(msg, exec.limits.MaxOutputBytes, "error")
 			return &mcp.CallToolResult{
 				IsError: true,
 				Content: []mcp.Content{&mcp.TextContent{Text: msg}},

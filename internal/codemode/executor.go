@@ -155,12 +155,7 @@ type runState struct {
 }
 
 func (s *runState) result(output string) *RunResult {
-	truncated := false
-	maxOut := s.executor.limits.MaxOutputBytes
-	if len(output) > maxOut {
-		output = output[:maxOut] + fmt.Sprintf("\n... [output truncated at %d bytes]", maxOut)
-		truncated = true
-	}
+	output, truncated := boundOutput(output, s.executor.limits.MaxOutputBytes, "output")
 	s.mu.Lock()
 	calls := append([]CallRecord(nil), s.calls...)
 	s.mu.Unlock()
@@ -169,6 +164,13 @@ func (s *runState) result(output string) *RunResult {
 		Calls:     calls,
 		Truncated: truncated,
 	}
+}
+
+func boundOutput(output string, maxBytes int, label string) (string, bool) {
+	if len(output) <= maxBytes {
+		return output, false
+	}
+	return output[:maxBytes] + fmt.Sprintf("\n... [%s truncated at %d bytes]", label, maxBytes), true
 }
 
 func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
