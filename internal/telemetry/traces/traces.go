@@ -72,7 +72,7 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		}
 
 		// Handle tracejson_query directly
-		result, err := handleTraceJSONQuery(ctx, client, cfg, args.TracejsonQuery, args)
+		result, err := handleTraceJSONQuery(ctx, req, client, cfg, args.TracejsonQuery, args)
 		if err != nil {
 			if isTraceUpstreamError(err) {
 				return traceToolErrorResult(err), nil, nil
@@ -113,7 +113,7 @@ func conditionReferencesTraceID(value any) bool {
 	return false
 }
 
-func handleTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, args GetTracesArgs) (*mcp.CallToolResult, error) {
+func handleTraceJSONQuery(ctx context.Context, req *mcp.CallToolRequest, client *http.Client, cfg models.Config, tracejsonQuery interface{}, args GetTracesArgs) (*mcp.CallToolResult, error) {
 	// Determine time range from parameters
 	startTime, endTime, err := parseTimeRangeFromArgs(args)
 	if err != nil {
@@ -142,6 +142,7 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.C
 		maxLimit:       maxLimit,
 	})
 	addDefaultTraceWindowMetadata(result, args)
+	projectTraceTimes(req, result)
 
 	// Build deep link URL
 	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)

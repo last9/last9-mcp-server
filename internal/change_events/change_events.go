@@ -20,8 +20,9 @@ import (
 
 // TimeSeriesPoint represents a single data point in a time series
 type TimeSeriesPoint struct {
-	Timestamp uint64  `json:"timestamp"`
-	Value     float64 `json:"value"`
+	Timestamp      uint64  `json:"timestamp"`
+	TimestampLocal string  `json:"timestamp_local,omitempty"`
+	Value          float64 `json:"value"`
 }
 
 // TimeSeries represents a time series with metric labels and values
@@ -103,6 +104,16 @@ func NewGetChangeEventsHandler(client *http.Client, cfg models.Config) func(cont
 				"start": startTime.Format(time.RFC3339),
 				"end":   endTime.Format(time.RFC3339),
 			},
+		}
+		if local := utils.ProjectedTime(req, startTime); local != "" {
+			result["time_range"].(map[string]any)["start_local"] = local
+			result["time_range"].(map[string]any)["end_local"] = utils.ProjectedTime(req, endTime)
+			result["l9_time"] = utils.TimeProjectionMetadata(req, startTime)
+			for i := range changeEvents {
+				for j := range changeEvents[i].Values {
+					changeEvents[i].Values[j].TimestampLocal = utils.ProjectedTime(req, time.Unix(int64(changeEvents[i].Values[j].Timestamp), 0))
+				}
+			}
 		}
 
 		// Format the response as JSON

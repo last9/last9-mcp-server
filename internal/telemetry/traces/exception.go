@@ -166,6 +166,11 @@ func NewGetExceptionsHandler(client *http.Client, cfg models.Config) func(contex
 			"start_time":    startTime.Format("2006-01-02T15:04:05Z"),
 			"end_time":      endTime.Format("2006-01-02T15:04:05Z"),
 		}
+		if local := utils.ProjectedTime(req, startTime); local != "" {
+			responseData["start_time_local"] = local
+			responseData["end_time_local"] = utils.ProjectedTime(req, endTime)
+			responseData["l9_time"] = utils.TimeProjectionMetadata(req, startTime)
+		}
 		if len(exceptions) == 0 {
 			responseData["hint"] = exceptionEmptyAdvice(args, startTime, endTime)
 		} else if matchedCount > len(exceptions) {

@@ -38,7 +38,7 @@ type GetTraceWaterfallArgs struct {
 // NewGetTraceWaterfallHandler relays the trace service's sanitized waterfall
 // evidence verbatim; building and redaction happen server-side.
 func NewGetTraceWaterfallHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
 		in, err := waterfallInput(args)
 		if err != nil {
 			return nil, nil, err
@@ -50,6 +50,7 @@ func NewGetTraceWaterfallHandler(client *http.Client, cfg models.Config) func(co
 		if err := checkWaterfallEvidence(body); err != nil {
 			return nil, nil, err
 		}
+		body = projectTraceJSON(req, body)
 		dl := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildTracesLink(in.Start*1000, in.End*1000, nil, in.TraceID, "")
 		return &mcp.CallToolResult{Meta: deeplink.ToMeta(dl), Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}, nil, nil
 	}
