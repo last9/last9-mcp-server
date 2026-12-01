@@ -92,10 +92,22 @@ func TestValidateIncludedAttributesBoundsProjection(t *testing.T) {
 	}
 }
 
+func TestProjectStreamAttributesSkipsOversizedValues(t *testing.T) {
+	stream := map[string]any{
+		"first": strings.Repeat("x", maxProjectedAttributeBytes),
+		"last":  "kept",
+	}
+
+	got := projectStreamAttributes(stream, []string{"first", "last"})
+	if len(got) != 1 || got["last"] != "kept" {
+		t.Fatalf("attributes = %#v, want only later fitting attribute", got)
+	}
+}
+
 func TestGetServiceLogsInputSchemaDocumentsAttributeProjection(t *testing.T) {
 	properties := GetServiceLogsInputSchema()["properties"].(map[string]interface{})
 	description := properties["include_attributes"].(map[string]interface{})["description"].(string)
-	for _, want := range []string{"bare names", "attributes['x']", "resources['x']", "1024", "raw mode"} {
+	for _, want := range []string{"bare simple names", "attributes['x']", "resources['x']", "1024", "raw mode"} {
 		if !strings.Contains(description, want) {
 			t.Errorf("include_attributes description %q does not contain %q", description, want)
 		}

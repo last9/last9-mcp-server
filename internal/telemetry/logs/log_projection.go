@@ -82,7 +82,7 @@ func projectStreamAttributes(stream map[string]any, names []string) map[string]a
 		}
 		next := len(name) + len(fmt.Sprint(value))
 		if bytes+next > maxProjectedAttributeBytes {
-			break
+			continue
 		}
 		projected[name] = value
 		bytes += next
