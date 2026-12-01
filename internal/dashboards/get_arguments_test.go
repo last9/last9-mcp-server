@@ -19,6 +19,7 @@ func TestPrepareGetDashboardArgumentsRequiresEitherIDSpelling(t *testing.T) {
 		{name: "neither", raw: `{}`, wantErr: "id or dashboard_id is required"},
 		{name: "empty id", raw: `{"id":""}`, wantErr: "id or dashboard_id is required"},
 		{name: "empty dashboard_id", raw: `{"dashboard_id":""}`, wantErr: "id or dashboard_id is required"},
+		{name: "id with empty dashboard_id", raw: `{"id":"dash-1","dashboard_id":""}`, wantErr: "conflicting id and dashboard_id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prepared, err := PrepareGetDashboardArguments(json.RawMessage(tc.raw))
