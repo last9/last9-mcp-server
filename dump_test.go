@@ -980,17 +980,26 @@ func TestDumpToolsServesCoreToolsUnderEveryToolset(t *testing.T) {
 				Tools []struct {
 					Name        string `json:"name"`
 					Description string `json:"description"`
+					InputSchema struct {
+						Properties map[string]struct {
+							Description string `json:"description"`
+						} `json:"properties"`
+					} `json:"inputSchema"`
 				} `json:"tools"`
 			}
 			if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
 				t.Fatalf("output is not valid JSON: %v", err)
 			}
 			descriptions := map[string]string{}
+			var currentTimeTimezoneSchema string
 			for _, tool := range out.Tools {
 				descriptions[tool.Name] = tool.Description
+				if tool.Name == "get_current_time" {
+					currentTimeTimezoneSchema = tool.InputSchema.Properties["timezone"].Description
+				}
 			}
 			wants := map[string][]string{
-				"get_current_time":       {"`range`", "`timezone`", "since <point>", "IST = Asia/Kolkata", "epoch_seconds"},
+				"get_current_time":       {"`range`", "`timezone`", "since <point>", "IST = Asia/Kolkata", "epoch_seconds", "Omitting it uses `_meta.last9/client-timezone`; UTC is the fallback"},
 				"get_workspace_overview": {"Recommended first call when a request names no service or tool", "names a service, signal or tool: call its tool directly", "`telemetry`", "`errors`", "`null`, which means unknown"},
 				"search_docs":            {"Searches Last9 product docs", "cite only URLs returned by this tool"},
 			}
@@ -1000,6 +1009,9 @@ func TestDumpToolsServesCoreToolsUnderEveryToolset(t *testing.T) {
 						t.Errorf("%s description missing %q", tool, want)
 					}
 				}
+			}
+			if want := "Omitting it uses _meta.last9/client-timezone; UTC is the fallback"; !strings.Contains(currentTimeTimezoneSchema, want) {
+				t.Errorf("get_current_time timezone schema missing %q", want)
 			}
 		})
 	}
