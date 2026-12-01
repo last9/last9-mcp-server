@@ -103,14 +103,14 @@ func queriesArraySchema() map[string]interface{} {
 				"query_type": map[string]interface{}{
 					"type":        "string",
 					"enum":        []string{"promql", "log_json", "log_ql", "log_raw", "trace_json", "trace_ql"},
-					"description": "Use promql for metrics, log_json or log_ql for logs, log_raw or log_ql for raw log panels, and trace_json or trace_ql for traces.",
+					"description": "Query language; match it to telemetry.",
 				},
 				"telemetry":  map[string]interface{}{"type": "string"},
-				"index_type": map[string]any{"type": []string{"string", "null"}, "description": "Log index kind: physical or rehydration. Omit both index fields for the default."},
-				"index_name": map[string]any{"type": []string{"string", "null"}, "description": "Bare physical index name or rehydration block name, paired with index_type."},
+				"index_type": map[string]any{"type": []string{"string", "null"}, "description": "Log index kind: physical or rehydration."},
+				"index_name": map[string]any{"type": []string{"string", "null"}, "description": "Log index name; requires index_type."},
 				"expr": map[string]interface{}{
 					"type":        "string",
-					"description": `Every log_json expression must be a JSON pipeline with an aggregate stage; use log_ql for a raw logs panel. For log_json line, timeseries, or bar panels, include exactly one time-windowed aggregate (window_aggregate or aggregate with window); grouping by service or environment does not replace the window. Example: [{"type":"filter","query":{"$and":[{"$eq":["ServiceName","checkout"]},{"$eq":["resources['deployment.environment']","prod"]}]}},{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["1","minutes"]}].`,
+					"description": `Example: [{"type":"filter","query":{"$and":[{"$eq":["ServiceName","checkout"]},{"$eq":["resources['deployment.environment']","prod"]}]}},{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["1","minutes"]}].`,
 				},
 				"legend": map[string]interface{}{
 					"type": "object", "required": []string{"type", "value"},

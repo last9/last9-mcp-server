@@ -543,7 +543,7 @@ func TestRawLogDescriptionsReserveRawForExactText(t *testing.T) {
 func TestLogPatternDescriptionsCriticalRules(t *testing.T) {
 	descriptions := map[string]string{
 		"get_log_patterns":          prompts.GetLogPatternsDescription,
-		"get_emerging_log_patterns": prompts.GetEmergingLogPatternsDescription,
+		"get_emerging_log_patterns": prompts.ServiceLogsReference,
 	}
 	checks := []struct {
 		phrase string
@@ -577,17 +577,17 @@ func TestLogPatternDescriptionsCriticalRules(t *testing.T) {
 	if !strings.Contains(prompts.GetLogPatternsDescription, "the sample holds only the window's newest lines") {
 		t.Error("get_log_patterns must say a capped sample (and its first_seen) covers only the newest lines")
 	}
-	if !strings.Contains(prompts.GetEmergingLogPatternsDescription, "`below_min_count_patterns`: templates that changed") {
+	if !strings.Contains(prompts.ServiceLogsReference, "`below_min_count_patterns`: templates that changed") {
 		t.Error("get_emerging_log_patterns must keep changes below min_count apart from unchanged templates")
 	}
-	if !strings.Contains(prompts.GetEmergingLogPatternsDescription, "not that the windows are unchanged") ||
-		strings.Contains(prompts.GetEmergingLogPatternsDescription, "Report that there is no log novelty") {
+	if !strings.Contains(prompts.ServiceLogsReference, "not that the windows are unchanged") ||
+		strings.Contains(prompts.ServiceLogsReference, "Report that there is no log novelty") {
 		t.Error("get_emerging_log_patterns must say an empty result rules out only changes above both thresholds")
 	}
-	if !strings.Contains(prompts.GetEmergingLogPatternsDescription, "absent from the other window's sample, not from the window") {
+	if !strings.Contains(prompts.ServiceLogsReference, "absent from its sample, not absent from all logs") {
 		t.Error("get_emerging_log_patterns must say new/disappeared are presence-in-sample once a sample is capped")
 	}
-	if !strings.Contains(prompts.GetEmergingLogPatternsDescription, "`increased` and `decreased` mean the template's share of its sample changed, not its rate") {
+	if !strings.Contains(prompts.ServiceLogsReference, "increased/decreased describe sample share, not event rate") {
 		t.Error("get_emerging_log_patterns must say share_of_sample changes are composition, not rate")
 	}
 }
