@@ -3,6 +3,7 @@ package codemode
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -109,6 +110,35 @@ func TestRegistrySearchAndSignature(t *testing.T) {
 	kw := reg.Search("metrics RED", 5, false)
 	if len(kw) == 0 || kw[0].Name != "get_service_summary" {
 		t.Fatalf("keyword search = %+v, want get_service_summary first", kw)
+	}
+}
+
+func TestRegistrySearchAppliesLimitToEveryQuery(t *testing.T) {
+	entries := make([]ToolEntry, 12)
+	for i := range entries {
+		entries[i] = ToolEntry{
+			Name:        fmt.Sprintf("get_matching_tool_%02d", i),
+			Description: "Returns matching test data.",
+		}
+	}
+	reg := NewRegistry(entries)
+
+	tests := []struct {
+		name  string
+		query string
+		limit int
+		want  int
+	}{
+		{name: "empty query default", want: 10},
+		{name: "empty query explicit", limit: 3, want: 3},
+		{name: "non-empty query explicit", query: "matching", limit: 4, want: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := len(reg.Search(tt.query, tt.limit, false)); got != tt.want {
+				t.Fatalf("Search(%q, %d) returned %d tools, want %d", tt.query, tt.limit, got, tt.want)
+			}
+		})
 	}
 }
 
