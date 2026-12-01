@@ -799,6 +799,29 @@ func TestHTTPBodyLimitBeforeSessionInspection(t *testing.T) {
 	}
 }
 
+func TestCancelHTTPRequestsOnShutdown(t *testing.T) {
+	shutdown, cancel := context.WithCancel(context.Background())
+	requestCanceled := make(chan struct{})
+	handler := cancelHTTPRequestsOn(shutdown, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+		close(requestCanceled)
+	}))
+
+	done := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp", nil))
+		close(done)
+	}()
+	cancel()
+
+	select {
+	case <-requestCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight request was not canceled during shutdown")
+	}
+	<-done
+}
+
 // postMCP posts one JSON-RPC body, sending sessionID as Mcp-Session-Id when set, and returns
 // the status, the response's Mcp-Session-Id and its body.
 func postMCP(t *testing.T, url, sessionID, body string) (int, string, string) {
