@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/workflows"
@@ -35,6 +36,11 @@ func dumpTools(w io.Writer, filter toolsets.Filter) error {
 }
 
 func dumpToolsWithMode(w io.Writer, filter toolsets.Filter, codeMode bool) error {
+	if codeMode {
+		if err := codemode.ValidatePlatform(); err != nil {
+			return err
+		}
+	}
 	cfg := models.Config{}
 	// Purely defensive: registration and tools/list never dereference the
 	// token manager (only tools/call handlers do), but set it so a future

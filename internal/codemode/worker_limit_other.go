@@ -4,6 +4,12 @@ package codemode
 
 import "errors"
 
+var errUnsupportedPlatform = errors.New("code mode requires Linux memory-limit support")
+
+func ValidatePlatform() error {
+	return errUnsupportedPlatform
+}
+
 func applyWorkerMemoryLimit(int64) error {
-	return errors.New("code mode requires a platform with enforceable worker memory limits")
+	return errUnsupportedPlatform
 }

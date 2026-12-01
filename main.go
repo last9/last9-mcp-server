@@ -97,6 +97,11 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 		fmt.Printf("Version: %s\nCommit: %s\nBuild Time: %s\n", Version, CommitSHA, BuildTime)
 		os.Exit(0)
 	}
+	if filterFlags.codeMode {
+		if err := codemode.ValidatePlatform(); err != nil {
+			return cfg, err
+		}
+	}
 
 	if cfg.RefreshToken == "" {
 		if defaults.RefreshToken != "" {
@@ -140,7 +145,7 @@ func bindToolFilterFlags(fs *flag.FlagSet) (*toolFilterFlags, error) {
 	fs.StringVar(&f.toolsets, "toolsets", toolsets.SpecFromEnv(), "Comma-separated MCP toolsets to expose (logs,traces,metrics,alerts,dashboards,profiles,grafana,investigate,all). Empty or all = full surface")
 	fs.BoolVar(&f.readOnly, "read-only", readOnly, "Serve only read-only tools (env LAST9_MCP_READ_ONLY)")
 	fs.StringVar(&f.allowWrite, "allow-write-tools", toolsets.AllowWriteSpecFromEnv(), "Comma-separated write tools still served with --read-only (env LAST9_MCP_ALLOW_WRITE_TOOLS)")
-	fs.BoolVar(&f.codeMode, "code-mode", codeMode, "Serve search_tools and execute_code for read-only tools instead of individual read tools (env LAST9_MCP_CODE_MODE)")
+	fs.BoolVar(&f.codeMode, "code-mode", codeMode, "Serve search_tools and execute_code for read-only tools instead of individual read tools; Linux only (env LAST9_MCP_CODE_MODE)")
 	return f, nil
 }
 
@@ -188,6 +193,11 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 // prompts, tools and the instructions that name them, behind middleware.
 // middleware is added last so it runs before the per-tool argument middleware.
 func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
+	if cfg.CodeMode {
+		if err := codemode.ValidatePlatform(); err != nil {
+			return nil, err
+		}
+	}
 	info := &mcp.Implementation{Name: "last9-mcp", Version: serverVersion(Version, CommitSHA)}
 	cfg.MCPServerInfo = info
 	server, err := last9mcp.NewServerWithOptions(info.Name, info.Version, last9mcp.WithSkipProviderInit())

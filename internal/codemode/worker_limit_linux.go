@@ -11,6 +11,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func ValidatePlatform() error {
+	return nil
+}
+
 func applyWorkerMemoryLimit(headroom int64) error {
 	statm, err := os.ReadFile("/proc/self/statm")
 	if err != nil {
