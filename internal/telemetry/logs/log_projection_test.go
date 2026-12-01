@@ -92,6 +92,16 @@ func TestValidateIncludedAttributesBoundsProjection(t *testing.T) {
 	}
 }
 
+func TestGetServiceLogsInputSchemaDocumentsAttributeProjection(t *testing.T) {
+	properties := GetServiceLogsInputSchema()["properties"].(map[string]interface{})
+	description := properties["include_attributes"].(map[string]interface{})["description"].(string)
+	for _, want := range []string{"bare names", "attributes['x']", "resources['x']", "1024", "raw mode"} {
+		if !strings.Contains(description, want) {
+			t.Errorf("include_attributes description %q does not contain %q", description, want)
+		}
+	}
+}
+
 func TestLogSummaryUsesMessageFieldAndSuggestsItByDefault(t *testing.T) {
 	values := make([]any, 25)
 	for i := range values {

@@ -28,7 +28,7 @@ func GetServiceLogsInputSchema() map[string]interface{} {
 			// validateLogResponseMode rejects unknown values, quoting them.
 			"response_mode":      map[string]interface{}{"type": []string{"string", "null"}, "description": `"summary" (default; over 20 lines, ≤4000 chars); "raw" only for exact text, max 32000 bytes (truncates/errors).`},
 			"message_field":      map[string]interface{}{"type": []string{"string", "null"}, "description": "Attribute used as message text, e.g. attributes['message']; empty values fall back to Body."},
-			"include_attributes": map[string]interface{}{"type": []string{"array", "null"}, "items": map[string]interface{}{"type": "string"}, "maxItems": maxIncludedLogAttributes, "description": "Attributes included in raw rows (maximum 10 names and 4096 projected bytes per row)."},
+			"include_attributes": map[string]interface{}{"type": []string{"array", "null"}, "items": map[string]interface{}{"type": "string"}, "maxItems": maxIncludedLogAttributes, "description": "Attributes included in raw rows; summaries omit them. Accepts bare names, attributes['x'], or resources['x']. Maximum: 10 names, 1024 name bytes, and 4096 projected bytes per row; use raw mode for guaranteed rows."},
 		},
 	}
 }
