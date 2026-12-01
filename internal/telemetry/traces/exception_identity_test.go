@@ -78,6 +78,12 @@ func TestIdentifyException_MatchesDashboardVectors(t *testing.T) {
 	}
 }
 
+func TestExceptionFingerprint_PadsLeadingZeros(t *testing.T) {
+	if got := exceptionFingerprint("OverflowError:svc:op124200警."); got != "00000001" {
+		t.Errorf("fingerprint = %q, want %q", got, "00000001")
+	}
+}
+
 func TestIdentifyException_EnvSuffixOnlyInAllEnvsMode(t *testing.T) {
 	row := exceptionAggregate{
 		ExceptionType:         "TypeError",
