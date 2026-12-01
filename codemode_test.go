@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
 
@@ -72,6 +73,32 @@ func TestCodeModeValidatesInnerToolArgumentsBeforeCallingHandler(t *testing.T) {
 	}
 	if got := calls.Load(); got != 0 {
 		t.Fatalf("handler calls = %d, want 0", got)
+	}
+}
+
+func TestCodeModePreservesRequestMetadataForInnerTools(t *testing.T) {
+	var receivedZone string
+	handler := func(_ context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		receivedZone, _ = req.Params.Meta["last9/client-timezone"].(string)
+		return &mcp.CallToolResult{}, nil, nil
+	}
+	entry, err := buildCodeModeEntry(&mcp.Tool{Name: "get_logs"}, handler, func(string) bool { return true })
+	if err != nil {
+		t.Fatalf("buildCodeModeEntry: %v", err)
+	}
+	exec := codemode.NewExecutor(codemode.NewRegistry([]codemode.ToolEntry{entry}), codemode.Limits{})
+	execute := codemode.NewExecuteCodeHandler(exec)
+	result, _, err := execute(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{
+		Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"},
+	}}, codemode.ExecuteCodeArgs{Code: `return last9.get_logs({});`})
+	if err != nil {
+		t.Fatalf("execute_code: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("execute_code result: %+v", result)
+	}
+	if receivedZone != "Asia/Kolkata" {
+		t.Fatalf("inner request timezone = %q, want Asia/Kolkata", receivedZone)
 	}
 }
 
