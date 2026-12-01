@@ -97,7 +97,8 @@ func summarizeLogResultForWire(result map[string]interface{}, scope logSummarySc
 	if err != nil || kind != "streams" {
 		return result
 	}
-	entries := parseServiceLogEntries(map[string]any{"data": result["data"]}, "")
+	projection, _ := compileLogProjection(scope.messageField, nil)
+	entries := parseServiceLogEntries(map[string]any{"data": result["data"]}, "", projection)
 	retained := make(map[string]interface{}, len(result))
 	for key, value := range result {
 		if key != "data" {
@@ -105,6 +106,9 @@ func summarizeLogResultForWire(result map[string]interface{}, scope logSummarySc
 		}
 	}
 	if summarized, ok := summarizeLogEntries(retained, entries, scope); ok {
+		if hint := messageFieldHint(entries); hint != "" {
+			summarized["message_field_hint"] = hint
+		}
 		return summarized
 	}
 	return result
@@ -115,6 +119,7 @@ type logSummaryScope struct {
 	truncated           bool
 	matchedTermCounts   map[string]int
 	rawResultOverBudget bool
+	messageField        string
 }
 
 func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, scope logSummaryScope) (map[string]interface{}, bool) {

@@ -20,6 +20,7 @@ type logTimeRow struct {
 	Severity     string                 `json:"severity,omitempty"`
 	Message      string                 `json:"message"`
 	MatchedTerms []string               `json:"matched_terms,omitempty"`
+	Attributes   map[string]interface{} `json:"attributes,omitempty"`
 }
 
 type logTimeMetadata struct {
@@ -109,6 +110,7 @@ func projectEntries(req *mcp.CallToolRequest, entries []LogEntry) ([]logTimeRow,
 			Severity:     entry.Severity,
 			Message:      entry.Message,
 			MatchedTerms: entry.MatchedTerms,
+			Attributes:   entry.Attributes,
 		}
 		if loc != nil {
 			row.Time = ts.In(loc).Format("2006-01-02 15:04:05 MST")
