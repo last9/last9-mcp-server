@@ -169,7 +169,7 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 				}
 
 				if rule.Claim != nil {
-					formattedResponse += formatAlertClaim(rule.Claim)
+					formattedResponse += formatAlertClaim(req, rule.Claim)
 				}
 
 				if len(rule.RuleProperties) > 0 {
@@ -242,7 +242,7 @@ func firstAlertInstances(rules []AlertRuleData, limit int) []AlertRuleData {
 	return shown
 }
 
-func formatAlertClaim(c *AlertClaim) string {
+func formatAlertClaim(req *mcp.CallToolRequest, c *AlertClaim) string {
 	const layout = "2006-01-02 15:04:05 UTC"
 	out := "  Claim:\n"
 	out += fmt.Sprintf("    Owner User ID: %s\n", c.OwnerUserID)
@@ -255,9 +255,15 @@ func formatAlertClaim(c *AlertClaim) string {
 	out += fmt.Sprintf("    Claimed By User ID: %s\n", c.ClaimedByUserID)
 	if c.ClaimedAt > 0 {
 		out += fmt.Sprintf("    Claimed At: %s\n", time.Unix(c.ClaimedAt, 0).UTC().Format(layout))
+		if local := utils.ProjectedTime(req, time.Unix(c.ClaimedAt, 0)); local != "" {
+			out += fmt.Sprintf("    Claimed At Local: %s\n", local)
+		}
 	}
 	if c.MutedUntil > 0 {
 		out += fmt.Sprintf("    Muted Until: %s\n", time.Unix(c.MutedUntil, 0).UTC().Format(layout))
+		if local := utils.ProjectedTime(req, time.Unix(c.MutedUntil, 0)); local != "" {
+			out += fmt.Sprintf("    Muted Until Local: %s\n", local)
+		}
 	}
 	return out
 }
