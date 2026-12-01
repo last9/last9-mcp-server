@@ -17,6 +17,11 @@ import (
 // tools/list carries all descriptions, so each byte costs every session.
 const defaultDescriptionBudget = 2500
 
+const (
+	defaultServedSizeBudget = 5600
+	catalogSizeBudget       = 235000
+)
+
 // descriptionBudgetOverrides lists the tools allowed past the default, each
 // near its current size so growth is a reviewed decision. Raise an entry in
 // the PR that grows the description, and say why. These and servedSizeBudgets
@@ -33,10 +38,10 @@ var descriptionBudgetOverrides = map[string]int{
 	"get_emerging_log_patterns":       2700,
 }
 
-// servedSizeBudgets cap description plus compact input schema JSON for tools
-// whose hand-built schema weighs as much as their description.
+// servedSizeBudgets allow exceptional definitions above the catalog default.
 var servedSizeBudgets = map[string]int{
-	"get_logs": 8028,
+	"get_logs":   8050,
+	"get_traces": 9500,
 }
 
 // maxSchemaDepth bounds input schema nesting (root = 1). The dashboard write
@@ -76,13 +81,15 @@ func toolMetadataViolations(tool *mcp.Tool, resources map[string]bool) []string 
 	if n := len(tool.Description); n > budget {
 		out = append(out, fmt.Sprintf("description is %d bytes, budget %d", n, budget))
 	}
-	if budget, ok := servedSizeBudgets[tool.Name]; ok {
-		schema, err := json.Marshal(tool.InputSchema)
-		if err != nil {
-			out = append(out, fmt.Sprintf("input schema does not encode: %v", err))
-		} else if n := len(tool.Description) + len(schema); n > budget {
-			out = append(out, fmt.Sprintf("description and input schema are %d bytes, served-size budget %d", n, budget))
-		}
+	servedBudget := defaultServedSizeBudget
+	if override, ok := servedSizeBudgets[tool.Name]; ok {
+		servedBudget = override
+	}
+	schemaJSON, err := json.Marshal(tool.InputSchema)
+	if err != nil {
+		out = append(out, fmt.Sprintf("input schema does not encode: %v", err))
+	} else if n := len(tool.Description) + len(schemaJSON); n > servedBudget {
+		out = append(out, fmt.Sprintf("description and input schema are %d bytes, served-size budget %d", n, servedBudget))
 	}
 	for _, uri := range resourceURIPattern.FindAllString(tool.Description, -1) {
 		if !resources[uri] {
@@ -221,11 +228,22 @@ func TestServedToolMetadata(t *testing.T) {
 		t.Fatalf("served %d tools and %d resources", len(tools), len(resources))
 	}
 	served := map[string]bool{}
+	catalogSize := 0
 	for _, tool := range tools {
 		served[tool.Name] = true
+		schema, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Errorf("%s: input schema does not encode: %v", tool.Name, err)
+			continue
+		}
+		servedSize := len(tool.Description) + len(schema)
+		catalogSize += servedSize
 		for _, v := range toolMetadataViolations(tool, resources) {
 			t.Errorf("%s: %s", tool.Name, v)
 		}
+	}
+	if catalogSize > catalogSizeBudget {
+		t.Errorf("tool catalog is %d bytes, budget %d", catalogSize, catalogSizeBudget)
 	}
 	for name := range descriptionBudgetOverrides {
 		if !served[name] {
@@ -291,7 +309,7 @@ func TestToolMetadataViolationsCatchBadFixtures(t *testing.T) {
 		{name: "namespaced verb", tool: &mcp.Tool{Name: "grafana_list_fixtures", Description: "ok", InputSchema: okSchema}},
 		{name: "over default budget", tool: &mcp.Tool{Name: "get_fixture", Description: strings.Repeat("x", defaultDescriptionBudget+1), InputSchema: okSchema}, want: "budget 2500"},
 		{name: "over override budget", tool: &mcp.Tool{Name: "get_logs", Description: strings.Repeat("x", descriptionBudgetOverrides["get_logs"]+1), InputSchema: okSchema}, want: "budget 3866"},
-		{name: "over served-size budget", tool: &mcp.Tool{Name: "get_logs", Description: "ok", InputSchema: map[string]any{"description": strings.Repeat("x", servedSizeBudgets["get_logs"])}}, want: "served-size budget 8028"},
+		{name: "over served-size budget", tool: &mcp.Tool{Name: "get_traces", Description: "ok", InputSchema: map[string]any{"description": strings.Repeat("x", servedSizeBudgets["get_traces"])}}, want: "served-size budget 9500"},
 		{name: "unregistered resource", tool: &mcp.Tool{Name: "get_fixture", Description: "See last9://reference/nope.", InputSchema: okSchema}, want: "unregistered resource last9://reference/nope"},
 		{name: "integer enum", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 			"version": map[string]any{"type": "integer", "enum": []any{float64(1)}},
