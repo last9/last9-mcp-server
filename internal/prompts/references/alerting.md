@@ -153,6 +153,8 @@ Set `on_no_data: "alert"` to fire a distinct No data alert after 2x `eval_window
 
 On `update_alert`, omit `on_no_data` to preserve the current policy or send an empty string to clear it. `patch_alert` cannot change no-data behavior; use `update_alert`. Fetch the existing rule first: the update refuses the write when the rule is missing or belongs to another group.
 
+Viewer-role users may change only `mute_until` on its own with `patch_alert`. All other patches require editor access, including pausing a rule, changing its properties, or setting, clearing, or pausing a recurring mute schedule; unauthorized calls return a 403 tool error.
+
 ## Lifecycle
 
 1. Find the alert group: `get_alert_groups` (or `get_alert_config` for an existing rule's `entity_id`).

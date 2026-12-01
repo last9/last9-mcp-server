@@ -976,6 +976,8 @@ func TestAlertingReferenceCoversAuthoringContract(t *testing.T) {
 		"about 11 minutes",
 		"`patch_alert` cannot change no-data behavior",
 		"refuses the write when the rule is missing or belongs to another group",
+		"Viewer-role users may change only `mute_until` on its own",
+		"All other patches require editor access",
 	} {
 		if !strings.Contains(prompts.AlertingReference, phrase) {
 			t.Errorf("alerting reference missing %q", phrase)
