@@ -126,6 +126,73 @@ func runOverviewAllowing(t *testing.T, api *overviewAPI, callTimeout time.Durati
 	return out
 }
 
+func TestWorkspaceOverviewRegionRoutesMetricProbes(t *testing.T) {
+	api := &overviewAPI{responses: healthyResponses()}
+	api.requests, api.bodies = map[string]*http.Request{}, map[string]map[string]any{}
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	cfg := models.Config{
+		APIBaseURL:         srv.URL,
+		Region:             "us-east-1",
+		PrometheusReadURL:  "https://us.example/prom",
+		PrometheusUsername: "us-user",
+		PrometheusPassword: "us-pass",
+		Datasources: []models.DatasourceInfo{
+			{Name: "us", Region: "us-east-1", ReadURL: "https://us.example/prom", Username: "us-user", Password: "us-pass"},
+			{Name: "eu", Region: "eu-west-1", ReadURL: "https://eu.example/prom", Username: "eu-user", Password: "eu-pass"},
+		},
+		TokenManager: &auth.TokenManager{AccessToken: "mock-token", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+	opts := overviewOptions{now: fixedClock(time.Date(2026, 10, 16, 19, 0, 0, 0, time.UTC)), callTimeout: time.Second}
+	handler := newWorkspaceOverviewHandler(srv.Client(), cfg, opts)
+
+	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetWorkspaceOverviewArgs{Region: "eu-west-1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{routeEnvs, routeServices, routeMetrics} {
+		body := api.bodies[route]
+		if body["read_url"] != "https://eu.example/prom" || body["username"] != "eu-user" || body["password"] != "eu-pass" {
+			t.Errorf("%s datasource = %v, want EU credentials", route, body)
+		}
+	}
+}
+
+func TestWorkspaceOverviewRegionRejectsUnresolvableDatasource(t *testing.T) {
+	tests := []struct {
+		name        string
+		datasources []models.DatasourceInfo
+		want        string
+	}{
+		{name: "missing", datasources: []models.DatasourceInfo{{Name: "us", Region: "us-east-1"}}, want: "no datasource"},
+		{name: "ambiguous", datasources: []models.DatasourceInfo{{Name: "eu-a", Region: "eu-west-1"}, {Name: "eu-b", Region: "eu-west-1"}}, want: "multiple datasources"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests++
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			t.Cleanup(srv.Close)
+			cfg := models.Config{
+				APIBaseURL:   srv.URL,
+				Region:       "us-east-1",
+				Datasources:  tt.datasources,
+				TokenManager: &auth.TokenManager{AccessToken: "mock-token", ExpiresAt: time.Now().Add(time.Hour)},
+			}
+			handler := newWorkspaceOverviewHandler(srv.Client(), cfg, overviewOptions{now: time.Now, callTimeout: time.Second})
+
+			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetWorkspaceOverviewArgs{Region: "eu-west-1"})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want %q", err, tt.want)
+			}
+			if requests != 0 {
+				t.Fatalf("requests = %d, want 0", requests)
+			}
+		})
+	}
+}
+
 func errorFields(t *testing.T, out map[string]any) []string {
 	t.Helper()
 	errs, ok := out["errors"].([]any)
