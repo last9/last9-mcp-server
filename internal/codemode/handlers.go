@@ -41,7 +41,10 @@ func NewSearchToolsHandler(reg *Registry) mcp.ToolHandlerFor[SearchToolsArgs, an
 
 // NewExecuteCodeHandler builds the MCP handler for execute_code.
 func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, any] {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, args ExecuteCodeArgs) (*mcp.CallToolResult, any, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args ExecuteCodeArgs) (*mcp.CallToolResult, any, error) {
+		if req != nil && req.Params != nil {
+			ctx = withRequestMeta(ctx, req.Params.Meta)
+		}
 		res, err := exec.Run(ctx, args.Code)
 		if err != nil {
 			msg := err.Error()
@@ -64,6 +67,26 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 			Content: []mcp.Content{&mcp.TextContent{Text: text}},
 		}, nil, nil
 	}
+}
+
+type requestMetaKey struct{}
+
+func withRequestMeta(ctx context.Context, meta mcp.Meta) context.Context {
+	copyMeta := make(mcp.Meta, len(meta))
+	for key, value := range meta {
+		copyMeta[key] = value
+	}
+	return context.WithValue(ctx, requestMetaKey{}, copyMeta)
+}
+
+// RequestMeta returns a copy of metadata supplied to the outer execute_code call.
+func RequestMeta(ctx context.Context) mcp.Meta {
+	meta, _ := ctx.Value(requestMetaKey{}).(mcp.Meta)
+	copyMeta := make(mcp.Meta, len(meta))
+	for key, value := range meta {
+		copyMeta[key] = value
+	}
+	return copyMeta
 }
 
 func formatCallSummary(calls []CallRecord) string {

@@ -77,6 +77,7 @@ func buildCodeModeEntry[In, Out any](
 			Params: &mcp.CallToolParamsRaw{
 				Name:      tool.Name,
 				Arguments: raw,
+				Meta:      codemode.RequestMeta(ctx),
 			},
 		}
 		res, _, err := wrapped(ctx, req, in)
