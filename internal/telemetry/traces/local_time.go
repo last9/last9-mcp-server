@@ -16,6 +16,9 @@ func projectTraceTimes(req *mcp.CallToolRequest, result map[string]any) {
 	if _, loc := utils.RequestLocation(req); loc == nil {
 		return
 	}
+	for key, value := range result {
+		result[key] = decodeTraceRawMessages(value)
+	}
 	var first time.Time
 	var walk func(any)
 	walk = func(value any) {
@@ -43,6 +46,35 @@ func projectTraceTimes(req *mcp.CallToolRequest, result map[string]any) {
 	if !first.IsZero() {
 		result["l9_time"] = utils.TimeProjectionMetadata(req, first)
 	}
+}
+
+func decodeTraceRawMessages(value any) any {
+	switch value := value.(type) {
+	case json.RawMessage:
+		decoder := json.NewDecoder(bytes.NewReader(value))
+		decoder.UseNumber()
+		var decoded any
+		if decoder.Decode(&decoded) != nil {
+			return value
+		}
+		return decodeTraceRawMessages(decoded)
+	case map[string]any:
+		for key, child := range value {
+			value[key] = decodeTraceRawMessages(child)
+		}
+		return value
+	case []json.RawMessage:
+		decoded := make([]any, len(value))
+		for index, child := range value {
+			decoded[index] = decodeTraceRawMessages(child)
+		}
+		return decoded
+	case []any:
+		for index, child := range value {
+			value[index] = decodeTraceRawMessages(child)
+		}
+	}
+	return value
 }
 
 func projectTraceJSON(req *mcp.CallToolRequest, body []byte) []byte {
