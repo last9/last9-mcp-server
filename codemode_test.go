@@ -105,7 +105,7 @@ func TestCodeModePreservesRequestMetadataForInnerTools(t *testing.T) {
 func TestExecuteCodeStopsWithStoredHTTPRequest(t *testing.T) {
 	requestCtx, cancelRequest := context.WithCancel(context.Background())
 	detached := context.WithValue(context.Background(), requestLifetimeKey{}, requestCtx)
-	handler := codemode.NewExecuteCodeHandler(
+	handler := newExecuteCodeHandler(
 		codemode.NewExecutor(codemode.NewRegistry(nil), codemode.Limits{Timeout: time.Second}),
 	)
 

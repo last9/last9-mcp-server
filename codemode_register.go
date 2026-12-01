@@ -126,5 +126,9 @@ func registerCodeModeTools(server *last9mcp.Last9MCPServer, entries []codemode.T
 		Annotations: readOnlyTool("Execute Code"),
 		Description: prompts.ExecuteCodeDescription,
 	}
-	return registerTool(server, execTool, codemode.NewExecuteCodeHandler(exec), served)
+	return registerTool(server, execTool, newExecuteCodeHandler(exec), served)
+}
+
+func newExecuteCodeHandler(exec *codemode.Executor) mcp.ToolHandlerFor[codemode.ExecuteCodeArgs, any] {
+	return withCallDeadline(codemode.DefaultTimeout, true, codemode.NewExecuteCodeHandler(exec))
 }
