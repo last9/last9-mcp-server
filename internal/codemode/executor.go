@@ -170,7 +170,11 @@ func boundOutput(output string, maxBytes int, label string) (string, bool) {
 	if len(output) <= maxBytes {
 		return output, false
 	}
-	return output[:maxBytes] + fmt.Sprintf("\n... [%s truncated at %d bytes]", label, maxBytes), true
+	marker := fmt.Sprintf("\n... [%s truncated at %d bytes]", label, maxBytes)
+	if len(marker) >= maxBytes {
+		return marker[:maxBytes], true
+	}
+	return output[:maxBytes-len(marker)] + marker, true
 }
 
 func (s *runState) invokeTool(name string, args map[string]any) (any, error) {

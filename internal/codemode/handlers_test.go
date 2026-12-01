@@ -2,6 +2,7 @@ package codemode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -50,10 +51,53 @@ func TestExecuteCodeBoundsScriptErrorOutput(t *testing.T) {
 		t.Fatalf("large script error: %v", err)
 	}
 	got := result.Content[0].(*mcp.TextContent).Text
-	if len(got) > maxOutputBytes+100 {
-		t.Fatalf("large script error output length = %d, want bounded near %d", len(got), maxOutputBytes)
+	if len(got) > maxOutputBytes {
+		t.Fatalf("large script error output length = %d, want at most %d", len(got), maxOutputBytes)
 	}
 	if !strings.Contains(got, "error truncated at 1024 bytes") {
 		t.Fatalf("large script error output lacks truncation marker: %q", got)
+	}
+}
+
+func TestFormatExecuteCodeResponseBoundsCompleteResponse(t *testing.T) {
+	const maxOutputBytes = 1024
+	for _, callCount := range []int{0, 1, 20} {
+		calls := make([]CallRecord, callCount)
+		for i := range calls {
+			calls[i] = CallRecord{Tool: "get_test_data"}
+		}
+		summaryBytes := 0
+		if callCount > 0 {
+			summaryBytes = len("\n\n" + formatCallSummary(calls))
+		}
+		for _, delta := range []int{-1, 0, 1} {
+			wantInputBytes := maxOutputBytes + delta - summaryBytes
+			if wantInputBytes < 1 {
+				t.Fatalf("invalid test input for %d calls and delta %d", callCount, delta)
+			}
+			name := fmt.Sprintf("success/%d_calls/delta_%d", callCount, delta)
+			t.Run(name, func(t *testing.T) {
+				got := formatExecuteCodeResponse(&RunResult{Output: strings.Repeat("x", wantInputBytes), Calls: calls}, nil, maxOutputBytes)
+				wantLen := maxOutputBytes + delta
+				if delta > 0 {
+					wantLen = maxOutputBytes
+				}
+				if len(got) != wantLen {
+					t.Fatalf("response length = %d, want %d", len(got), wantLen)
+				}
+			})
+
+			name = fmt.Sprintf("error/%d_calls/delta_%d", callCount, delta)
+			t.Run(name, func(t *testing.T) {
+				got := formatExecuteCodeResponse(&RunResult{Calls: calls}, errors.New(strings.Repeat("x", wantInputBytes)), maxOutputBytes)
+				wantLen := maxOutputBytes + delta
+				if delta > 0 {
+					wantLen = maxOutputBytes
+				}
+				if len(got) != wantLen {
+					t.Fatalf("response length = %d, want %d", len(got), wantLen)
+				}
+			})
+		}
 	}
 }

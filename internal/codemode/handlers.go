@@ -46,28 +46,32 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 			ctx = withRequestMeta(ctx, req.Params.Meta)
 		}
 		res, err := exec.Run(ctx, args.Code)
+		text := formatExecuteCodeResponse(res, err, exec.limits.MaxOutputBytes)
 		if err != nil {
-			msg := err.Error()
-			if res != nil && len(res.Calls) > 0 {
-				msg += "\n\n" + formatCallSummary(res.Calls)
-			}
-			msg, _ = boundOutput(msg, exec.limits.MaxOutputBytes, "error")
-			return &mcp.CallToolResult{
-				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: msg}},
-			}, nil, nil
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 		}
-		text := res.Output
-		if text == "" {
-			text = "(no output; return a value or call console.log(...) to emit results)"
-		}
-		if len(res.Calls) > 0 {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+	}
+}
+
+func formatExecuteCodeResponse(res *RunResult, runErr error, maxBytes int) string {
+	if runErr != nil {
+		text := runErr.Error()
+		if res != nil && len(res.Calls) > 0 {
 			text += "\n\n" + formatCallSummary(res.Calls)
 		}
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: text}},
-		}, nil, nil
+		text, _ = boundOutput(text, maxBytes, "error")
+		return text
 	}
+	text := res.Output
+	if text == "" {
+		text = "(no output; return a value or call console.log(...) to emit results)"
+	}
+	if len(res.Calls) > 0 {
+		text += "\n\n" + formatCallSummary(res.Calls)
+	}
+	text, _ = boundOutput(text, maxBytes, "output")
+	return text
 }
 
 type requestMetaKey struct{}
