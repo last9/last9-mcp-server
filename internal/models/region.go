@@ -10,7 +10,6 @@ func (c Config) WithRegion(region string) Config {
 	return c
 }
 
-// ResolveRegion returns a config backed by the single datasource for region.
 func (c Config) ResolveRegion(region string) (Config, error) {
 	if region == "" || region == c.Region {
 		return c.WithRegion(region), nil
