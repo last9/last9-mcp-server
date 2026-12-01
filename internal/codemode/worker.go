@@ -166,11 +166,15 @@ func RunWorker(in io.Reader, out io.Writer) error {
 			if response.Error != "" {
 				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: response.Error}}}, nil
 			}
-			b, err := json.Marshal(response.Result)
-			if err != nil {
-				return nil, err
+			text, ok := response.Result.(string)
+			if !ok {
+				b, err := json.Marshal(response.Result)
+				if err != nil {
+					return nil, err
+				}
+				text = string(b)
 			}
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
 		}})
 	}
 	executor := NewExecutor(NewRegistry(entries), init.Limits)
