@@ -1,0 +1,13 @@
+Run a sandboxed JavaScript snippet that calls Last9 read-only tools, filters/joins/aggregates their responses in-process, and returns only the distilled result.
+
+## Available API
+- `last9.<tool_name>(args)` — call any admitted read-only tool (discover names and arguments with `search_tools`). Returns parsed JSON (or string) and throws on tool error so you can `try/catch`.
+- `last9.call(name, args)` — call a read-only tool by dynamic name.
+- `last9.parallel(specs)` — run multiple read-only calls concurrently; pass an array or object of `{ tool, args }` entries and receive results in the same shape.
+- `last9.tools()` — list all callable read-only tool names.
+- `console.log(...)` / `text(...)` or `return value` — emit the final result.
+
+## Rules
+- Only read-only tools are available inside `execute_code`. Call write/mutation tools directly as normal MCP tools so approval prompts apply.
+- No filesystem, network, or environment access exists in the sandbox.
+- Limits: max 20 tool calls per run, 45s timeout, 32 KiB output cap. Filter and aggregate inside the script before returning.

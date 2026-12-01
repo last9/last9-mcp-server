@@ -29,6 +29,8 @@ const (
 	// is for clients that cannot set headers. A non-blank header wins over it.
 	toolsetsHeader     = "X-Last9-Toolsets"
 	toolsetsQueryParam = "toolsets"
+	modeHeader         = "X-Last9-Mode"
+	modeQueryParam     = "mode"
 	sessionIDHeader    = "Mcp-Session-Id"
 	// maxRequestBodyBytes bounds every POST body, both where we look for initialize and in the SDK.
 	maxRequestBodyBytes = mcp.DefaultMaxRequestBodyBytes
@@ -36,9 +38,10 @@ const (
 
 // HTTPServer wraps the MCP server for HTTP transport
 type HTTPServer struct {
-	server  *last9mcp.Last9MCPServer
-	config  models.Config
-	servers *toolsetServers
+	server      *last9mcp.Last9MCPServer
+	config      models.Config
+	servers     *toolsetServers
+	codeServers *toolsetServers
 }
 
 // NewHTTPServer creates a new HTTP-based MCP server. server serves the startup
@@ -54,6 +57,15 @@ func NewHTTPServer(server *last9mcp.Last9MCPServer, config models.Config, build 
 	}
 }
 
+// WithAlternateModeBuilder enables per-request X-Last9-Mode / ?mode= switching.
+func (h *HTTPServer) WithAlternateModeBuilder(build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+	h.codeServers = &toolsetServers{
+		build:  build,
+		cached: map[string]*toolsetServer{},
+	}
+	return h
+}
+
 // Handler routes MCP requests to the server for the request's toolsets.
 func (h *HTTPServer) Handler() http.Handler {
 	// Stateless: stateful mode keeps sessions per-instance, so behind a load
@@ -64,6 +76,25 @@ func (h *HTTPServer) Handler() http.Handler {
 		allowed, narrowed, err := requestToolsets(r, h.config.ToolFilter.Tools)
 		if err != nil {
 			reject(w, r, err.Error(), http.StatusBadRequest)
+			return
+		}
+		wantCodeMode, err := requestCodeMode(r, h.config.CodeMode)
+		if err != nil {
+			reject(w, r, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if wantCodeMode != h.config.CodeMode {
+			if h.codeServers == nil {
+				reject(w, r, "per-request mode switching is not configured", http.StatusBadRequest)
+				return
+			}
+			handler, err := h.codeServers.handler(allowed)
+			if err != nil {
+				log.Printf("❌ build server for mode=%v: %v", wantCodeMode, err)
+				reject(w, r, "failed to build server for the requested mode", http.StatusInternalServerError)
+				return
+			}
+			handler.ServeHTTP(w, r)
 			return
 		}
 		if !narrowed {
@@ -214,6 +245,23 @@ func requestToolsetsSpec(r *http.Request) string {
 	return strings.Join(values, ",")
 }
 
+func requestCodeMode(r *http.Request, startup bool) (bool, error) {
+	spec := strings.TrimSpace(r.Header.Get(modeHeader))
+	if spec == "" {
+		spec = strings.TrimSpace(r.URL.Query().Get(modeQueryParam))
+	}
+	switch strings.ToLower(spec) {
+	case "":
+		return startup, nil
+	case "code":
+		return true, nil
+	case "standard":
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid mode %q: expected \"code\" or \"standard\"", spec)
+	}
+}
+
 // Start starts the HTTP server with streamable HTTP support
 func (h *HTTPServer) Start() error {
 	// url is host:port
@@ -263,7 +311,11 @@ func (h *HTTPServer) Start() error {
 	}
 	log.Printf("✅ HTTP server shutdown complete")
 
-	if err := errors.Join(h.server.Shutdown(shutdownCtx), h.servers.shutdown(shutdownCtx)); err != nil {
+	var altErr error
+	if h.codeServers != nil {
+		altErr = h.codeServers.shutdown(shutdownCtx)
+	}
+	if err := errors.Join(h.server.Shutdown(shutdownCtx), h.servers.shutdown(shutdownCtx), altErr); err != nil {
 		log.Printf("❌ MCP server shutdown error: %v", err)
 		return err
 	}

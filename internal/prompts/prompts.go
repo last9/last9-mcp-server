@@ -20,6 +20,12 @@ var SendFeedbackDescription string
 //go:embed descriptions/get_workspace_overview.md
 var GetWorkspaceOverviewDescription string
 
+//go:embed descriptions/search_tools.md
+var SearchToolsDescription string
+
+//go:embed descriptions/execute_code.md
+var ExecuteCodeDescription string
+
 //go:embed references/logjson.md
 var LogjsonReference string
 

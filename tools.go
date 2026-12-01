@@ -14,6 +14,7 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/change_events"
 	"last9-mcp/internal/changeimpact"
+	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/dashboards"
 	"last9-mcp/internal/docs"
@@ -61,10 +62,12 @@ func boolPtr(b bool) *bool { return &b }
 // rather than a hand-kept list. Admitted tools register only in
 // registerAdmitted, once the served set is final.
 type toolGate struct {
-	filter   toolsets.Filter
-	readOnly map[string]bool // every offered tool name → its readOnlyHint
-	served   toolsets.Set    // every admitted tool name
-	pending  []func() error  // registrations of admitted tools, in offer order
+	filter      toolsets.Filter
+	readOnly    map[string]bool // every offered tool name → its readOnlyHint
+	served      toolsets.Set    // every admitted tool name
+	pending     []func() error  // registrations of admitted tools, in offer order
+	codeMode    bool
+	codeEntries []codemode.ToolEntry
 
 	callTimeout time.Duration // overall deadline of one tool call
 }
@@ -141,6 +144,14 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 	gate.pending = append(gate.pending, func() error {
 		// Feedback is available in read-only mode, but delivery cannot safely be retried.
 		readOnly := gate.readOnly[tool.Name] && tool.Name != "send_feedback"
+		if gate.codeMode && readOnly {
+			entry, err := buildCodeModeEntry(tool, withCallDeadline(gate.callTimeout, true, handler), gate.served.Allows)
+			if err != nil {
+				return err
+			}
+			gate.codeEntries = append(gate.codeEntries, entry)
+			return nil
+		}
 		return registerTool(server, tool, withCallDeadline(gate.callTimeout, readOnly, handler), gate.served.Allows)
 	})
 	return nil
@@ -281,6 +292,7 @@ func registerAllTools(server *last9mcp.Last9MCPServer, cfg models.Config) (tools
 
 func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, error) {
 	gate := newToolGate(cfg.ToolFilter)
+	gate.codeMode = cfg.CodeMode
 	var regErr error
 	reg := func(err error) {
 		if err != nil && regErr == nil {
@@ -912,5 +924,13 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 	if regErr != nil {
 		return nil, regErr
 	}
-	return gate.served, gate.registerAdmitted()
+	if err := gate.registerAdmitted(); err != nil {
+		return nil, err
+	}
+	if gate.codeMode {
+		if err := registerCodeModeTools(server, gate.codeEntries, gate.served.Allows); err != nil {
+			return nil, err
+		}
+	}
+	return gate.served, nil
 }

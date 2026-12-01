@@ -41,6 +41,11 @@ func serverInstructions(served toolsets.Set) (string, error) {
 	return strings.TrimSpace(b.String()), nil
 }
 
+const codeModeInstructionsNote = "\n\n## Code mode\n" +
+	"Read-only Last9 tools are served through `search_tools` and `execute_code` instead of individual tool definitions. " +
+	"Use `search_tools` to discover tool names and typed signatures, then run sandboxed JavaScript in `execute_code` calling `last9.<tool_name>(args)` or `last9.parallel(...)` to filter and aggregate before returning. " +
+	"Write/mutation tools remain direct MCP tools so approval prompts apply."
+
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
 func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) error {
@@ -48,7 +53,7 @@ func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Co
 	if err != nil {
 		return fmt.Errorf("register tools: %w", err)
 	}
-	if err := registerServerInstructions(server, served); err != nil {
+	if err := registerServerInstructions(server, served, cfg.CodeMode); err != nil {
 		return fmt.Errorf("register server instructions: %w", err)
 	}
 	return nil
@@ -57,10 +62,13 @@ func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Co
 // registerServerInstructions sends the policy in the initialize and discover
 // results. The SDK wrapper builds the server without ServerOptions, so the
 // instructions are set on the way out instead.
-func registerServerInstructions(server *last9mcp.Last9MCPServer, served toolsets.Set) error {
+func registerServerInstructions(server *last9mcp.Last9MCPServer, served toolsets.Set, codeMode bool) error {
 	instructions, err := serverInstructions(served)
 	if err != nil {
 		return err
+	}
+	if codeMode {
+		instructions += codeModeInstructionsNote
 	}
 	server.Server.AddReceivingMiddleware(instructionsMiddleware(instructions))
 	return nil

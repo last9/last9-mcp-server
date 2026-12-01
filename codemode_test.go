@@ -1,0 +1,213 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/toolsets"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestCodeModeDumpToolsSurface(t *testing.T) {
+	var stdBuf, codeBuf, roCodeBuf bytes.Buffer
+	if err := dumpTools(&stdBuf, toolsets.Filter{}); err != nil {
+		t.Fatalf("dumpTools standard: %v", err)
+	}
+	if err := dumpToolsWithMode(&codeBuf, toolsets.Filter{}, true); err != nil {
+		t.Fatalf("dumpTools code mode: %v", err)
+	}
+	if err := dumpToolsWithMode(&roCodeBuf, toolsets.Filter{ReadOnly: true}, true); err != nil {
+		t.Fatalf("dumpTools read-only code mode: %v", err)
+	}
+
+	var stdOut, codeOut, roCodeOut struct {
+		Tools        []*mcp.Tool `json:"tools"`
+		Instructions string      `json:"instructions"`
+	}
+	for _, pair := range []struct {
+		raw []byte
+		dst any
+	}{
+		{stdBuf.Bytes(), &stdOut},
+		{codeBuf.Bytes(), &codeOut},
+		{roCodeBuf.Bytes(), &roCodeOut},
+	} {
+		if err := json.Unmarshal(pair.raw, pair.dst); err != nil {
+			t.Fatalf("unmarshal dump: %v", err)
+		}
+	}
+
+	// Read-only code mode serves search_tools, execute_code, and send_feedback (kept outside sandbox).
+	if len(roCodeOut.Tools) != 3 {
+		t.Fatalf("read-only code mode tools = %d, want 3", len(roCodeOut.Tools))
+	}
+	if roCodeOut.Tools[0].Name != "execute_code" || roCodeOut.Tools[1].Name != "search_tools" || roCodeOut.Tools[2].Name != "send_feedback" {
+		t.Fatalf("read-only code mode tool names = [%s, %s, %s], want [execute_code, search_tools, send_feedback]",
+			roCodeOut.Tools[0].Name, roCodeOut.Tools[1].Name, roCodeOut.Tools[2].Name)
+	}
+
+	// Full code mode keeps write tools directly on tools/list alongside search_tools + execute_code.
+	codeNames := map[string]bool{}
+	for _, tl := range codeOut.Tools {
+		codeNames[tl.Name] = true
+	}
+	for _, want := range []string{"search_tools", "execute_code", "create_dashboard", "add_drop_rule"} {
+		if !codeNames[want] {
+			t.Errorf("code mode missing expected direct tool %q", want)
+		}
+	}
+	for _, hidden := range []string{"get_logs", "get_traces", "prometheus_range_query", "list_datasources"} {
+		if codeNames[hidden] {
+			t.Errorf("code mode should hide read-only tool %q behind execute_code", hidden)
+		}
+	}
+	if !strings.Contains(codeOut.Instructions, "## Code mode") {
+		t.Error("code mode instructions missing Code mode section")
+	}
+	if roCodeBuf.Len() >= stdBuf.Len()/10 {
+		t.Errorf("expected read-only code mode dump (%d bytes) to be <10%% of standard dump (%d bytes)",
+			roCodeBuf.Len(), stdBuf.Len())
+	}
+}
+
+func TestCodeModeEndToEndSearchAndExecute(t *testing.T) {
+	cfg := models.Config{
+		TokenManager: &auth.TokenManager{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)},
+		Datasources: []models.DatasourceInfo{
+			{Name: "prod-metrics", IsDefault: true},
+			{Name: "staging-metrics", IsDefault: false},
+		},
+		CodeMode:   true,
+		ToolFilter: toolsets.Filter{ReadOnly: true},
+	}
+	server, err := buildServer(cfg)
+	if err != nil {
+		t.Fatalf("buildServer: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	defer serverSession.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	defer session.Close()
+
+	// 1. Discover list_datasources via search_tools.
+	searchRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "search_tools",
+		Arguments: map[string]any{"query": "list_datasources"},
+	})
+	if err != nil || searchRes.IsError {
+		t.Fatalf("search_tools failed: err=%v res=%+v", err, searchRes)
+	}
+	searchText := searchRes.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(searchText, "last9.list_datasources") {
+		t.Fatalf("search_tools output missing signature: %s", searchText)
+	}
+
+	// 2. Call list_datasources and filter inside execute_code.
+	execRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "execute_code",
+		Arguments: map[string]any{
+			"code": `
+				const ds = last9.list_datasources({});
+				const list = Array.isArray(ds) ? ds : (ds.datasources || []);
+				return { total: list.length, names: list.map(d => d.name) };
+			`,
+		},
+	})
+	if err != nil || execRes.IsError {
+		t.Fatalf("execute_code failed: err=%v res=%+v", err, execRes)
+	}
+	execText := execRes.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(execText, "prod-metrics") || !strings.Contains(execText, "list_datasources(") {
+		t.Fatalf("unexpected execute_code output: %s", execText)
+	}
+
+	// 3. Verify write tools cannot be invoked from execute_code.
+	blockedRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "execute_code",
+		Arguments: map[string]any{"code": `return last9.call("create_dashboard", {});`},
+	})
+	if err != nil {
+		t.Fatalf("execute_code transport error: %v", err)
+	}
+	if !blockedRes.IsError {
+		t.Fatalf("expected execute_code to reject write tool, got: %+v", blockedRes)
+	}
+}
+
+func TestHTTPRequestCodeModeSwitching(t *testing.T) {
+	cfg := models.Config{
+		HTTPMode:          true,
+		UserTokenFallback: true,
+		TokenManager:      &auth.TokenManager{},
+		ToolFilter:        toolsets.Filter{ReadOnly: true},
+	}
+	stdBuild := toolsetServerBuilder(cfg)
+	codeCfg := cfg
+	codeCfg.CodeMode = true
+	codeBuild := toolsetServerBuilder(codeCfg)
+
+	startup, err := stdBuild(cfg.ToolFilter.Tools)
+	if err != nil {
+		t.Fatalf("build startup: %v", err)
+	}
+	h := NewHTTPServer(startup, cfg, stdBuild).WithAlternateModeBuilder(codeBuild)
+	ts := httptest.NewServer(h.Handler())
+	defer ts.Close()
+
+	// Invalid mode value is rejected with 400.
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(`{}`))
+	req.Header.Set(modeHeader, "bogus")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("invalid mode request: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid mode status = %d, want 400", resp.StatusCode)
+	}
+
+	// X-Last9-Mode: code switches to the 2-tool code mode surface.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "http-code-test", Version: "1.0"}, nil)
+	transport := &mcp.StreamableClientTransport{
+		Endpoint: ts.URL + "/mcp?mode=code",
+	}
+	session, err := client.Connect(ctx, transport, nil)
+	if err != nil {
+		t.Fatalf("connect ?mode=code: %v", err)
+	}
+	defer session.Close()
+
+	var names []string
+	for tl, err := range session.Tools(ctx, nil) {
+		if err != nil {
+			t.Fatalf("list tools: %v", err)
+		}
+		names = append(names, tl.Name)
+	}
+	if len(names) != 3 {
+		t.Fatalf("?mode=code tools = %v, want 3 tools (execute_code, search_tools, send_feedback)", names)
+	}
+}

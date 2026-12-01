@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added opt-in Code Mode (`--code-mode` / `LAST9_MCP_CODE_MODE=true`, and per-request HTTP `X-Last9-Mode: code` / `?mode=code`): replaces individual read-only tools on `tools/list` with `search_tools` (typed signature discovery) and `execute_code` (pure-Go `goja` sandbox with `last9.<tool_name>(args)` and concurrent `last9.parallel(...)` fan-out, bounded by timeout, call count, and payload/output caps), while keeping write/mutation tools directly on `tools/list` so approval prompts remain intact.
 - `get_alerts` accepts a positive `limit` across alert instances after state filtering, preserving rule and instance order and reporting how many matches were shown (#641).
 - `get_alerts` accepts an optional `state` of `firing` or `normal` to return only matching instances within the requested window, grouped by rule (#635).
 - Alert rule tools now expose the per-rule `on_no_data` setting: create and chart-create can enable it, full updates preserve it when omitted or clear it explicitly, and both alert read tools show when it is enabled. `patch_alert` points callers to `update_alert` until the partial-update API supports the field (#577).

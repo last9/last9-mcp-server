@@ -1,0 +1,266 @@
+package codemode
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type ctxKey struct{}
+
+func textResult(s string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: s}},
+	}
+}
+
+func errResult(s string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{&mcp.TextContent{Text: s}},
+	}
+}
+
+func testRegistry(t *testing.T) *Registry {
+	t.Helper()
+	return NewRegistry([]ToolEntry{
+		{
+			Name:        "get_logs",
+			Title:       "Get Logs",
+			Description: "Query logs using logjson pipeline.\nSecond line of detail.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []any{"query"},
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string"},
+					"limit": map[string]any{"type": "integer"},
+					"order": map[string]any{"type": "string", "enum": []any{"asc", "desc"}},
+				},
+			},
+			Call: func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+				tok, _ := ctx.Value(ctxKey{}).(string)
+				b, _ := json.Marshal(map[string]any{
+					"token_seen": tok,
+					"query":      args["query"],
+					"rows": []map[string]any{
+						{"level": "error", "msg": "timeout"},
+						{"level": "info", "msg": "ok"},
+						{"level": "error", "msg": "conn refused"},
+					},
+				})
+				return textResult(string(b)), nil
+			},
+		},
+		{
+			Name:        "get_service_summary",
+			Title:       "Get Service Summary",
+			Description: "Returns RED metrics summary for services.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"env": map[string]any{"type": "string"},
+				},
+			},
+			Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+				b, _ := json.Marshal([]map[string]any{
+					{"service": "checkout", "error_rate": 0.12, "env": args["env"]},
+					{"service": "payments", "error_rate": 0.01, "env": args["env"]},
+				})
+				return textResult(string(b)), nil
+			},
+		},
+		{
+			Name:        "failing_tool",
+			Title:       "Failing Tool",
+			Description: "Always returns a tool error.",
+			InputSchema: map[string]any{"type": "object"},
+			Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+				return errResult("bad query syntax"), nil
+			},
+		},
+	})
+}
+
+func TestRegistrySearchAndSignature(t *testing.T) {
+	reg := testRegistry(t)
+
+	all := reg.Search("", 10, false)
+	if len(all) != 3 {
+		t.Fatalf("empty query returned %d tools, want 3", len(all))
+	}
+
+	exact := reg.Search("get_logs", 10, false)
+	if len(exact) != 1 || exact[0].Name != "get_logs" {
+		t.Fatalf("exact search = %+v, want get_logs", exact)
+	}
+	if exact[0].InputSchema == nil || !strings.Contains(exact[0].Description, "Second line") {
+		t.Fatalf("exact match should include full description and schema: %+v", exact[0])
+	}
+	wantSig := `last9.get_logs({ limit?: number, order?: "asc" | "desc", query: string })`
+	if exact[0].Signature != wantSig {
+		t.Fatalf("signature = %q, want %q", exact[0].Signature, wantSig)
+	}
+
+	kw := reg.Search("metrics RED", 5, false)
+	if len(kw) == 0 || kw[0].Name != "get_service_summary" {
+		t.Fatalf("keyword search = %+v, want get_service_summary first", kw)
+	}
+}
+
+func TestExecutorRunSyncAndAwait(t *testing.T) {
+	reg := testRegistry(t)
+	exec := NewExecutor(reg, Limits{})
+	ctx := context.WithValue(context.Background(), ctxKey{}, "req-tok-123")
+
+	res, err := exec.Run(ctx, `
+		const data = await last9.get_logs({ query: "service=checkout" });
+		const errors = data.rows.filter(r => r.level === "error");
+		return { count: errors.length, token: data.token_seen };
+	`)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if len(res.Calls) != 1 || res.Calls[0].Tool != "get_logs" {
+		t.Fatalf("Calls = %+v, want 1 get_logs call", res.Calls)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(res.Output), &got); err != nil {
+		t.Fatalf("unmarshal output %q: %v", res.Output, err)
+	}
+	if got["count"] != float64(2) || got["token"] != "req-tok-123" {
+		t.Fatalf("got = %+v, want count=2 and token=req-tok-123", got)
+	}
+}
+
+func TestExecutorParallel(t *testing.T) {
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	reg := NewRegistry([]ToolEntry{
+		{
+			Name: "slow_read",
+			Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+				cur := inFlight.Add(1)
+				for {
+					prev := maxInFlight.Load()
+					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				time.Sleep(40 * time.Millisecond)
+				inFlight.Add(-1)
+				b, _ := json.Marshal(args)
+				return textResult(string(b)), nil
+			},
+		},
+	})
+	exec := NewExecutor(reg, Limits{MaxConcurrency: 4})
+	res, err := exec.Run(context.Background(), `
+		const out = last9.parallel({
+			a: { tool: "slow_read", args: { id: 1 } },
+			b: { tool: "slow_read", args: { id: 2 } },
+			c: { tool: "slow_read", args: { id: 3 } },
+		});
+		return [out.a.id, out.b.id, out.c.id];
+	`)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if maxInFlight.Load() < 2 {
+		t.Fatalf("maxInFlight = %d, expected concurrent execution >= 2", maxInFlight.Load())
+	}
+	if len(res.Calls) != 3 {
+		t.Fatalf("Calls = %d, want 3", len(res.Calls))
+	}
+}
+
+func TestExecutorSecurityAndLimits(t *testing.T) {
+	reg := testRegistry(t)
+
+	t.Run("sandbox has no host globals", func(t *testing.T) {
+		exec := NewExecutor(reg, Limits{})
+		res, err := exec.Run(context.Background(), `
+			return {
+				req: typeof require,
+				proc: typeof process,
+				fetch: typeof fetch,
+				fs: typeof fs,
+			};
+		`)
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if !strings.Contains(res.Output, `"req": "undefined"`) || !strings.Contains(res.Output, `"proc": "undefined"`) {
+			t.Fatalf("unexpected globals: %s", res.Output)
+		}
+	})
+
+	t.Run("blocks unknown or write tools", func(t *testing.T) {
+		exec := NewExecutor(reg, Limits{})
+		_, err := exec.Run(context.Background(), `return last9.call("create_dashboard", {});`)
+		if err == nil || !strings.Contains(err.Error(), "not available in code mode") {
+			t.Fatalf("expected not-available error, got: %v", err)
+		}
+	})
+
+	t.Run("enforces max calls", func(t *testing.T) {
+		exec := NewExecutor(reg, Limits{MaxCalls: 2})
+		_, err := exec.Run(context.Background(), `
+			last9.get_service_summary({});
+			last9.get_service_summary({});
+			last9.get_service_summary({});
+		`)
+		if err == nil || !strings.Contains(err.Error(), "exceeded maximum of 2 tool calls") {
+			t.Fatalf("expected max-calls error, got: %v", err)
+		}
+	})
+
+	t.Run("enforces max raw bytes", func(t *testing.T) {
+		exec := NewExecutor(reg, Limits{MaxRawBytes: 50})
+		_, err := exec.Run(context.Background(), `return last9.get_logs({ query: "x" });`)
+		if err == nil || !strings.Contains(err.Error(), "exceeded maximum cumulative tool payload") {
+			t.Fatalf("expected max-raw-bytes error, got: %v", err)
+		}
+	})
+
+	t.Run("truncates oversized output", func(t *testing.T) {
+		exec := NewExecutor(reg, Limits{MaxOutputBytes: 40})
+		res, err := exec.Run(context.Background(), `return "a".repeat(200);`)
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if !res.Truncated || !strings.Contains(res.Output, "output truncated at 40 bytes") {
+			t.Fatalf("expected truncated output, got: %+v", res)
+		}
+	})
+
+	t.Run("interrupts infinite loop at timeout", func(t *testing.T) {
+		exec := NewExecutor(reg, Limits{Timeout: 80 * time.Millisecond})
+		_, err := exec.Run(context.Background(), `while (true) {}`)
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("expected timeout error, got: %v", err)
+		}
+	})
+
+	t.Run("tool error can be caught in try/catch", func(t *testing.T) {
+		exec := NewExecutor(reg, Limits{})
+		res, err := exec.Run(context.Background(), `
+			try {
+				last9.failing_tool({});
+				return "unexpected";
+			} catch (e) {
+				return "caught:" + e.message;
+			}
+		`)
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if !strings.Contains(res.Output, "caught:") || !strings.Contains(res.Output, "bad query syntax") {
+			t.Fatalf("output = %q, want caught error", res.Output)
+		}
+	})
+}
