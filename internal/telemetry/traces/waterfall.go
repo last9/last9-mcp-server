@@ -50,7 +50,6 @@ func NewGetTraceWaterfallHandler(client *http.Client, cfg models.Config) func(co
 		if err := checkWaterfallEvidence(body); err != nil {
 			return nil, nil, err
 		}
-		body = projectTraceJSON(req, body)
 		dl := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildTracesLink(in.Start*1000, in.End*1000, nil, in.TraceID, "")
 		return &mcp.CallToolResult{Meta: deeplink.ToMeta(dl), Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}, nil, nil
 	}
