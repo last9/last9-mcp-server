@@ -7,6 +7,7 @@ Returns:
 - `unchanged_patterns`: templates in both windows that changed by less than `change_factor`. `below_min_count_patterns`: templates that changed (including new or disappeared ones) but had fewer than `min_count` lines. `other`: changed patterns past `top_n` (`patterns`, `current_count`, `baseline_count`). `note`: set when the baseline sample is empty, so everything reads as new; says whether it was complete.
 
 Rules:
+- Set `region` to the region used for log discovery; it defaults to the configured region.
 - An empty `patterns` list is a valid answer, but it means only that no template changed by `change_factor` with at least `min_count` lines, not that the windows are unchanged. Report no significant log novelty, and before calling the logs unchanged check `below_min_count_patterns` (rarer changes, including new or disappeared templates) and each window's `sample_limit_reached`. Do not invent patterns, counts or causes, and do not lower `min_count` or `change_factor` to produce a finding.
 - Counts are within each window's sample of at most `sample_size` lines; quote `comparison_basis`. Failed search chunks return a tool error. A truncated or capped search still returns a comparison, with `sample_limit_reached` true on that window. Under `share_of_sample`, `increased` and `decreased` mean the template's share of its sample changed, not its rate; say so.
 - When either window has `sample_limit_reached`, `new` and `disappeared` mean absent from the other window's sample, not from the window; say so.

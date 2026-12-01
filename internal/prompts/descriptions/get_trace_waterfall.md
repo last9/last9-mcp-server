@@ -20,3 +20,4 @@ Treat every entry in `evidence.warnings` as a limitation on the timing numbers. 
 - `result reached max_spans; child spans may be missing and self_time_ms may be overstated`, or `span list truncated to satisfy trace-evidence-sanitizer/v1 serialized-byte limit`: spans are missing (`evidence.truncated`), so a parent's `self_time_ms` may absorb unreturned children; do not report it as time spent in that span.
 - `selected_span_id not found in returned spans: <span_id>`: a wrong ID, or a span removed by truncation or the environment filter. Do not retry the same ID; read `data.spans` for the returned IDs.
 - `no spans found for this trace_id in the requested window`: `evidence_quality` is `insufficient`. An empty waterfall is not evidence the trace does not exist; widen the window or verify the trace ID.
+Set `region` to the region used to find the trace; it defaults to the configured region.

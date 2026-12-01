@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Log, trace, dashboard preview/validation, pattern, and workspace overview query tools accept an optional `region`, allowing discovery and queries to target the same non-default region (#707).
 - In `--http` mode, tool-call spans record the caller's `User-Agent` (`user_agent.original`), `X-Last9-Source` (`mcp.source`), `X-Last9-User` (`user.id`) and `X-Last9-Token-Kind` (`token.kind`) headers, replacing malformed UTF-8 before OTLP export, and use `User-Agent` as `mcp.client.name` when the client sends no name. User emails are never recorded (#698).
 - `get_alert_config` accepts `alert_group_id` to return rules belonging to one exact group, including when several groups share a name (#661).
 - `get_alerts` accepts a positive `limit` across alert instances after state filtering, preserving rule and instance order and reporting how many matches were shown (#641).

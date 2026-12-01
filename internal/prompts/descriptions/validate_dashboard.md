@@ -5,3 +5,5 @@ dashboard_definition is the dashboard object (name, panels); a {dashboard, metad
 Panel and target execution is sequential; large dashboards may be slow or hit client timeouts.
 
 Day-1 note: empty results classify as valid_no_data with diagnosis null; evidence-backed empty-result probes are a follow-up.
+
+Set `region` when panel data lives outside the configured region; saved-dashboard fetches and panel queries use that override.

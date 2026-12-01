@@ -26,3 +26,5 @@ JSON:
 
 ## Known traps
 Sub-calls run concurrently, each bounded by a short timeout, so a slow backend yields a `null` field rather than a slow call. Counts cover everything the API token can read, whatever toolsets the server serves.
+
+Set `region` to probe logs, traces and metrics outside the configured region; it defaults to the configured region.

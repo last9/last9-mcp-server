@@ -32,10 +32,12 @@ type PreviewDashboardArgs struct {
 	StartTimeISO string             `json:"start_time_iso" jsonschema:"(Required) Window start in RFC3339, maximum window 24 hours"`
 	EndTimeISO   string             `json:"end_time_iso" jsonschema:"(Required) Window end in RFC3339, after start"`
 	Variables    map[string]any     `json:"variables,omitempty" jsonschema:"Scalar variable overrides; defaults to dashboard values then built-in values"`
+	Region       string             `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
 }
 
 func NewPreviewDashboardHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PreviewDashboardArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args PreviewDashboardArgs) (*mcp.CallToolResult, any, error) {
+		cfg := cfg.WithRegion(args.Region)
 		parsed, err := validatePreviewArgs(args)
 		if err != nil {
 			return nil, nil, err
@@ -53,7 +55,7 @@ func NewPreviewDashboardHandler(client *http.Client, cfg models.Config) func(con
 		ctx, cancel := context.WithTimeout(ctx, previewTimeout)
 		defer cancel()
 		if args.ID != "" {
-			if _, err := resolveRegion(cfg, ""); err != nil {
+			if _, err := resolveRegion(cfg, args.Region); err != nil {
 				return nil, nil, err
 			}
 		}

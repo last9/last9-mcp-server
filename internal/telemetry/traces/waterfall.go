@@ -33,12 +33,14 @@ type GetTraceWaterfallArgs struct {
 	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Lookback ending now; default 4320 minutes"`
 	SelectedSpanID  string `json:"selected_span_id,omitempty" jsonschema:"Optional 16-character hexadecimal OpenTelemetry span ID whose attributes, events, and links should be returned."`
 	MaxSpans        int    `json:"max_spans,omitempty" jsonschema:"Maximum spans; default 500, maximum 1000"`
+	Region          string `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
 }
 
 // NewGetTraceWaterfallHandler relays the trace service's sanitized waterfall
 // evidence verbatim; building and redaction happen server-side.
 func NewGetTraceWaterfallHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
+		cfg := cfg.WithRegion(args.Region)
 		in, err := waterfallInput(args)
 		if err != nil {
 			return nil, nil, err

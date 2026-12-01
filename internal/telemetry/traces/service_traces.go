@@ -36,6 +36,7 @@ type GetServiceTracesArgs struct {
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z). Leave empty to default to current time."`
 	Limit           float64 `json:"limit,omitempty" jsonschema:"Maximum number of traces to return (optional, default: 10)"`
 	Env             string  `json:"env,omitempty" jsonschema:"Environment to filter by. Empty string if environment is unknown."`
+	Region          string  `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
 }
 
 // GetTracesQueryParams holds the parsed and validated parameters
@@ -133,7 +134,7 @@ func parseGetServiceTraceParams(args GetServiceTracesArgs, cfg models.Config) (*
 		TraceID:         args.TraceID,
 		ServiceName:     args.ServiceName,
 		LookbackMinutes: ServiceLookbackMinutesDefault,
-		Region:          cfg.Region,
+		Region:          cfg.WithRegion(args.Region).Region,
 		Limit:           LimitDefault,
 		Env:             args.Env,
 	}
