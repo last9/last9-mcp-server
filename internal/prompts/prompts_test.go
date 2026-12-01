@@ -172,6 +172,12 @@ func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
 	}
 }
 
+func TestPatchAlertDescriptionPreservesEOF(t *testing.T) {
+	if strings.HasSuffix(prompts.PatchAlertDescription, "\n") {
+		t.Fatal("patch_alert description gained a trailing newline")
+	}
+}
+
 func TestPromptDescriptionEmbedsMatchMarkdownFiles(t *testing.T) {
 	for name, body := range promptDescriptionFiles {
 		t.Run(name, func(t *testing.T) {
