@@ -182,12 +182,10 @@ func TestGetDashboardSchemaAcceptsEitherIDSpelling(t *testing.T) {
 	if required, exists := schema["required"]; exists {
 		t.Errorf("neither ID spelling can be unconditionally required: %v", required)
 	}
-	want := []any{
-		map[string]any{"required": []any{"id"}},
-		map[string]any{"required": []any{"dashboard_id"}},
-	}
-	if got := schema["anyOf"]; !reflect.DeepEqual(got, want) {
-		t.Errorf("anyOf = %v, want %v", got, want)
+	for _, keyword := range forbiddenRootSchemaKeywords {
+		if _, exists := schema[keyword]; exists {
+			t.Errorf("get_dashboard InputSchema root must not use %s", keyword)
+		}
 	}
 }
 

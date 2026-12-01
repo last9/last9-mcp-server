@@ -23,10 +23,6 @@ func GetDashboardInputSchema() map[string]any {
 				"description": "AWS region for query population (defaults to configured datasource region)",
 			},
 		},
-		"anyOf": []any{
-			map[string]any{"required": []any{"id"}},
-			map[string]any{"required": []any{"dashboard_id"}},
-		},
 	}
 }
 
@@ -37,6 +33,9 @@ func PrepareGetDashboardArguments(raw json.RawMessage) (json.RawMessage, error) 
 	}
 	alias, ok := fields["dashboard_id"]
 	if !ok {
+		if _, exists := fields["id"]; !exists {
+			return nil, errors.New("id or dashboard_id is required")
+		}
 		return raw, nil
 	}
 	var id *string
