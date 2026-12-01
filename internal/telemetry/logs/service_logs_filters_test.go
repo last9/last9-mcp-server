@@ -301,6 +301,11 @@ func TestResolveHTTPStatusFieldVerifiesObservedValues(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tt.wantReject) || !strings.Contains(err.Error(), "non-HTTP-status values") {
 					t.Fatalf("expected rejected candidate diagnostic, got field=%q err=%v", field, err)
 				}
+				for _, want := range []string{"not a majority", "Sentinel values", "bypass value verification"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("rejection diagnostic %q missing %q", err, want)
+					}
+				}
 				return
 			}
 			if err != nil {
@@ -308,6 +313,26 @@ func TestResolveHTTPStatusFieldVerifiesObservedValues(t *testing.T) {
 			}
 			if field != tt.wantField {
 				t.Fatalf("field = %q, want %q", field, tt.wantField)
+			}
+		})
+	}
+}
+
+func TestPredominantlyHTTPStatusCodes(t *testing.T) {
+	tests := []struct {
+		name   string
+		counts map[string]int64
+		want   bool
+	}{
+		{name: "status majority with sentinel", counts: map[string]int64{"404": 34, "502": 1, "0": 8}, want: true},
+		{name: "status tied with non-status", counts: map[string]int64{"503": 1, "ok": 1}, want: false},
+		{name: "padded status only", counts: map[string]int64{" 503": 3}, want: false},
+		{name: "empty", counts: nil, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := predominantlyHTTPStatusCodes(tt.counts); got != tt.want {
+				t.Fatalf("predominantlyHTTPStatusCodes(%v) = %v, want %v", tt.counts, got, tt.want)
 			}
 		})
 	}

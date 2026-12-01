@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -179,8 +180,8 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 			return "", nil, fmt.Errorf("failed to fetch service logs: %w", queryErr)
 		}
 		counts := outcomeCounts(result)
-		if !allHTTPStatusCodes(counts) {
-			rejected = append(rejected, fmt.Sprintf("%s (non-HTTP-status values or no verifiable values)", attr.FilterField))
+		if !predominantlyHTTPStatusCodes(counts) {
+			rejected = append(rejected, fmt.Sprintf("%s (HTTP status codes were not a majority; sentinel or non-HTTP-status values may be present)", attr.FilterField))
 			continue
 		}
 		verified = append(verified, attr)
@@ -269,16 +270,25 @@ func httpStatusCandidateLimitError(uncheckedRanks map[int]int) error {
 	return fmt.Errorf("HTTP status field discovery reached the %d-candidate verification limit with %d candidate(s) unchecked; pass http_status_field with the filter_field to use", maxHTTPStatusCandidates, unchecked)
 }
 
-func allHTTPStatusCodes(counts map[string]int64) bool {
-	if len(counts) == 0 {
-		return false
-	}
-	for value := range counts {
-		if !httpStatusCodePattern.MatchString(value) {
+func predominantlyHTTPStatusCodes(counts map[string]int64) bool {
+	var valid, invalid int64
+	for value, count := range counts {
+		if count <= 0 {
 			return false
 		}
+		if httpStatusCodePattern.MatchString(value) {
+			if valid > math.MaxInt64-count {
+				return false
+			}
+			valid += count
+			continue
+		}
+		if invalid > math.MaxInt64-count {
+			return false
+		}
+		invalid += count
 	}
-	return true
+	return valid > invalid
 }
 
 func httpStatusAttributeRank(attr LogAttribute) int {
@@ -298,7 +308,7 @@ func noHTTPStatusFieldError(window httpStatusDiscoveryWindow, rejected []string)
 	if len(rejected) > 0 {
 		rejection = " Rejected candidates: " + strings.Join(rejected, ", ") + "."
 	}
-	return fmt.Errorf("no HTTP status field found during discovery from %s to %s.%s%s If you know the structured field, pass http_status_field. Otherwise inspect a small raw sample from the relevant interval with the same service, environment and index, then parse the status from Body if present",
+	return fmt.Errorf("no HTTP status field found during discovery from %s to %s.%s%s If you know the structured field, pass http_status_field to bypass value verification. Sentinel values can cause auto-discovery to reject a candidate when HTTP status codes are not the majority. Otherwise inspect a small raw sample from the relevant interval with the same service, environment and index, then parse the status from Body if present",
 		time.Unix(window.startSec, 0).UTC().Format(time.RFC3339), time.Unix(window.endSec, 0).UTC().Format(time.RFC3339), coverage, rejection)
 }
 
