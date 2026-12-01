@@ -54,8 +54,8 @@ func TestResourceProjectionUsesRawResourceLabel(t *testing.T) {
 	}
 }
 
-func TestProjectedMessagePreservesWhitespaceInRawMode(t *testing.T) {
-	queryResult := `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"msg":"  first line\n\tsecond line  "},"values":[["1700000000000000000","fallback body"]]},{"stream":{"msg":" \t\n "},"values":[["1700000001000000000","whitespace fallback"]]}]}}`
+func TestProjectedMessageDistinguishesMissingFromExactValues(t *testing.T) {
+	queryResult := `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"msg":"  first line\n\tsecond line  "},"values":[["1700000000000000000","padded fallback"]]},{"stream":{"msg":" \t\n "},"values":[["1700000001000000000","whitespace fallback"]]},{"stream":{"msg":"<nil>"},"values":[["1700000002000000000","literal fallback"]]},{"stream":{"msg":null},"values":[["1700000003000000000","null fallback"]]},{"stream":{},"values":[["1700000004000000000","missing fallback"]]}]}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(queryResult))
 	}))
@@ -79,11 +79,17 @@ func TestProjectedMessagePreservesWhitespaceInRawMode(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &response); err != nil {
 		t.Fatal(err)
 	}
-	if got := response.Rows[0].Message; got != "  first line\n\tsecond line  " {
-		t.Fatalf("projected message = %q", got)
+	want := []string{
+		"  first line\n\tsecond line  ",
+		"whitespace fallback",
+		"<nil>",
+		"null fallback",
+		"missing fallback",
 	}
-	if got := response.Rows[1].Message; got != "whitespace fallback" {
-		t.Fatalf("whitespace-only projected message = %q", got)
+	for i, expected := range want {
+		if got := response.Rows[i].Message; got != expected {
+			t.Errorf("row %d projected message = %q, want %q", i, got, expected)
+		}
 	}
 }
 

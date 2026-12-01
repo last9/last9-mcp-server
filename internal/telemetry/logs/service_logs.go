@@ -848,9 +848,12 @@ func parseServiceLogEntries(apiResponse map[string]any, service string, projecti
 			body := fmt.Sprintf("%v", valArray[1])
 			message := body
 			if projection.messageField != "" {
-				selected := fmt.Sprint(streamMetadata[logProjectionLabel(projection.messageField)])
-				if trimmed := strings.TrimSpace(selected); trimmed != "" && trimmed != "<nil>" {
-					message = selected
+				selected, found := streamMetadata[logProjectionLabel(projection.messageField)]
+				if found && selected != nil {
+					text := fmt.Sprint(selected)
+					if strings.TrimSpace(text) != "" {
+						message = text
+					}
 				}
 			}
 			entry := LogEntry{
