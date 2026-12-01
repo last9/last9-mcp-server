@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -75,29 +76,46 @@ func TestFormatExecuteCodeResponseBoundsCompleteResponse(t *testing.T) {
 			if wantInputBytes < 1 {
 				t.Fatalf("invalid test input for %d calls and delta %d", callCount, delta)
 			}
-			name := fmt.Sprintf("success/%d_calls/delta_%d", callCount, delta)
-			t.Run(name, func(t *testing.T) {
-				got := formatExecuteCodeResponse(&RunResult{Output: strings.Repeat("x", wantInputBytes), Calls: calls}, nil, maxOutputBytes)
-				wantLen := maxOutputBytes + delta
-				if delta > 0 {
-					wantLen = maxOutputBytes
+			for _, encoding := range []string{"ascii", "utf8"} {
+				for _, response := range []string{"success", "error"} {
+					name := fmt.Sprintf("%s/%s/%d_calls/delta_%d", response, encoding, callCount, delta)
+					t.Run(name, func(t *testing.T) {
+						label := "output"
+						if response == "error" {
+							label = "error"
+						}
+						input := strings.Repeat("x", wantInputBytes)
+						if encoding == "utf8" {
+							cutAt := maxOutputBytes - len(fmt.Sprintf("\n... [%s truncated at %d bytes]", label, maxOutputBytes))
+							input = utf8Text(wantInputBytes, cutAt)
+						}
+						var got string
+						if response == "error" {
+							got = formatExecuteCodeResponse(&RunResult{Calls: calls}, errors.New(input), maxOutputBytes)
+						} else {
+							got = formatExecuteCodeResponse(&RunResult{Output: input, Calls: calls}, nil, maxOutputBytes)
+						}
+						if !utf8.ValidString(got) {
+							t.Fatalf("response is not valid UTF-8: %q", got)
+						}
+						if len(got) > maxOutputBytes {
+							t.Fatalf("response length = %d, want at most %d", len(got), maxOutputBytes)
+						}
+						if delta <= 0 && len(got) != maxOutputBytes+delta {
+							t.Fatalf("response length = %d, want %d", len(got), maxOutputBytes+delta)
+						}
+					})
 				}
-				if len(got) != wantLen {
-					t.Fatalf("response length = %d, want %d", len(got), wantLen)
-				}
-			})
-
-			name = fmt.Sprintf("error/%d_calls/delta_%d", callCount, delta)
-			t.Run(name, func(t *testing.T) {
-				got := formatExecuteCodeResponse(&RunResult{Calls: calls}, errors.New(strings.Repeat("x", wantInputBytes)), maxOutputBytes)
-				wantLen := maxOutputBytes + delta
-				if delta > 0 {
-					wantLen = maxOutputBytes
-				}
-				if len(got) != wantLen {
-					t.Fatalf("response length = %d, want %d", len(got), wantLen)
-				}
-			})
+			}
 		}
 	}
+}
+
+func utf8Text(size, boundary int) string {
+	const emoji = "🙂"
+	prefix := 0
+	if boundary >= 1 && boundary+len(emoji)-1 <= size {
+		prefix = boundary - 1
+	}
+	return strings.Repeat("x", prefix) + emoji + strings.Repeat("x", size-prefix-len(emoji))
 }
