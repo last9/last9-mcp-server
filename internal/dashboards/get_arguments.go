@@ -33,7 +33,12 @@ func PrepareGetDashboardArguments(raw json.RawMessage) (json.RawMessage, error) 
 	}
 	alias, ok := fields["dashboard_id"]
 	if !ok {
-		if _, exists := fields["id"]; !exists {
+		canonical, exists := fields["id"]
+		if !exists {
+			return nil, errors.New("id or dashboard_id is required")
+		}
+		var id string
+		if err := json.Unmarshal(canonical, &id); err == nil && id == "" {
 			return nil, errors.New("id or dashboard_id is required")
 		}
 		return raw, nil
@@ -41,6 +46,9 @@ func PrepareGetDashboardArguments(raw json.RawMessage) (json.RawMessage, error) 
 	var id *string
 	if err := json.Unmarshal(alias, &id); err != nil || id == nil {
 		return nil, errors.New("dashboard_id must be a string")
+	}
+	if *id == "" {
+		return nil, errors.New("id or dashboard_id is required")
 	}
 	if canonical, exists := fields["id"]; exists {
 		var other *string

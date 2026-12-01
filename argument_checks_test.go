@@ -70,8 +70,10 @@ func TestGetDashboardAcceptsEitherIDSpellingAndRejectsNeither(t *testing.T) {
 		}
 	}
 
-	result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_dashboard", Arguments: json.RawMessage(`{}`)})
-	assertToolError(t, result, toolErrorExpectation{contains: []string{"id or dashboard_id is required"}})
+	for _, args := range []string{`{}`, `{"id":""}`, `{"dashboard_id":""}`} {
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_dashboard", Arguments: json.RawMessage(args)})
+		assertToolError(t, result, toolErrorExpectation{contains: []string{"id or dashboard_id is required"}})
+	}
 	if got := upstreamCalls.Load(); got != 2 {
 		t.Errorf("upstream calls = %d, want 2", got)
 	}
