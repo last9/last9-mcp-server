@@ -49,6 +49,7 @@ type LogEntry struct {
 	MatchedTerms          []string       `json:"matched_terms,omitempty"`
 	Attributes            map[string]any `json:"attributes,omitempty"`
 	suggestedMessageField string
+	body                  *string
 }
 
 // A summary stays within maxSummaryChars whatever its line count, so summary
@@ -327,7 +328,11 @@ func annotateBodyFilterMatches(entries []LogEntry, terms []string) map[string]in
 		counts[term] = 0
 	}
 	for i := range entries {
-		body := strings.ToLower(entries[i].Message)
+		message := entries[i].Message
+		if entries[i].body != nil {
+			message = *entries[i].body
+		}
+		body := strings.ToLower(message)
 		for _, term := range terms {
 			if strings.Contains(body, strings.ToLower(term)) {
 				entries[i].MatchedTerms = append(entries[i].MatchedTerms, term)
@@ -840,7 +845,8 @@ func parseServiceLogEntries(apiResponse map[string]any, service string, projecti
 				continue
 			}
 
-			message := fmt.Sprintf("%v", valArray[1])
+			body := fmt.Sprintf("%v", valArray[1])
+			message := body
 			if projection.messageField != "" {
 				if selected := strings.TrimSpace(fmt.Sprint(streamMetadata[logProjectionLabel(projection.messageField)])); selected != "" && selected != "<nil>" {
 					message = selected
@@ -851,6 +857,7 @@ func parseServiceLogEntries(apiResponse map[string]any, service string, projecti
 				Timestamp:   utils.ConvertTimestamp(valArray[0]),
 				Message:     message,
 				Attributes:  projectStreamAttributes(streamMetadata, projection.attributes),
+				body:        &body,
 			}
 			if projection.messageField == "" {
 				entry.suggestedMessageField = suggestedMessageField(streamMetadata)
