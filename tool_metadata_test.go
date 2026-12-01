@@ -18,8 +18,9 @@ import (
 const defaultDescriptionBudget = 2500
 
 const (
-	defaultServedSizeBudget = 5600
-	catalogSizeBudget       = 235000
+	defaultServedSizeBudget     = 5600
+	catalogSubtotalSizeBudget   = 235000
+	serializedCatalogSizeBudget = 260000
 )
 
 // descriptionBudgetOverrides lists the tools allowed past the default, each
@@ -242,8 +243,15 @@ func TestServedToolMetadata(t *testing.T) {
 			t.Errorf("%s: %s", tool.Name, v)
 		}
 	}
-	if catalogSize > catalogSizeBudget {
-		t.Errorf("tool catalog is %d bytes, budget %d", catalogSize, catalogSizeBudget)
+	if catalogSize > catalogSubtotalSizeBudget {
+		t.Errorf("tool catalog subtotal is %d bytes, budget %d", catalogSize, catalogSubtotalSizeBudget)
+	}
+	serializedCatalog, err := json.Marshal(tools)
+	if err != nil {
+		t.Fatalf("tool catalog does not encode: %v", err)
+	}
+	if len(serializedCatalog) > serializedCatalogSizeBudget {
+		t.Errorf("serialized tool catalog is %d bytes, budget %d", len(serializedCatalog), serializedCatalogSizeBudget)
 	}
 	for name := range descriptionBudgetOverrides {
 		if !served[name] {
