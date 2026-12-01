@@ -301,7 +301,7 @@ func TestResolveHTTPStatusFieldVerifiesObservedValues(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tt.wantReject) || !strings.Contains(err.Error(), "non-HTTP-status values") {
 					t.Fatalf("expected rejected candidate diagnostic, got field=%q err=%v", field, err)
 				}
-				for _, want := range []string{"not a majority", "Sentinel values", "bypass value verification"} {
+				for _, want := range []string{"exact three-digit 100-599", "Sentinel values", "bypass value verification"} {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("rejection diagnostic %q missing %q", err, want)
 					}
