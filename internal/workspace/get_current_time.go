@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"last9-mcp/internal/utils"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -16,8 +18,12 @@ type GetCurrentTimeArgs struct {
 
 // NewGetCurrentTimeHandler takes the clock so tests can pin now.
 func NewGetCurrentTimeHandler(now func() time.Time) func(context.Context, *mcp.CallToolRequest, GetCurrentTimeArgs) (*mcp.CallToolResult, any, error) {
-	return func(_ context.Context, _ *mcp.CallToolRequest, args GetCurrentTimeArgs) (*mcp.CallToolResult, any, error) {
-		out, err := resolveCurrentTime(now(), args.Range, args.Timezone)
+	return func(_ context.Context, req *mcp.CallToolRequest, args GetCurrentTimeArgs) (*mcp.CallToolResult, any, error) {
+		timezone := args.Timezone
+		if timezone == "" {
+			timezone, _ = utils.RequestLocation(req)
+		}
+		out, err := resolveCurrentTime(now(), args.Range, timezone)
 		if err != nil {
 			return nil, nil, err
 		}
