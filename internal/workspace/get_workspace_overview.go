@@ -81,7 +81,10 @@ func NewGetWorkspaceOverviewHandler(client *http.Client, cfg models.Config) func
 
 func newWorkspaceOverviewHandler(client *http.Client, cfg models.Config, opts overviewOptions) func(context.Context, *mcp.CallToolRequest, GetWorkspaceOverviewArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetWorkspaceOverviewArgs) (*mcp.CallToolResult, any, error) {
-		cfg := cfg.WithRegion(args.Region)
+		cfg, err := workspaceConfigForRegion(cfg, args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		now := opts.now()
 		current, err := resolveCurrentTime(now, "", "")
 		if err != nil {
@@ -102,6 +105,32 @@ func newWorkspaceOverviewHandler(client *http.Client, cfg models.Config, opts ov
 			Content: []mcp.Content{&mcp.TextContent{Text: string(body)}},
 		}, nil, nil
 	}
+}
+
+func workspaceConfigForRegion(cfg models.Config, region string) (models.Config, error) {
+	if region == "" || region == cfg.Region {
+		return cfg.WithRegion(region), nil
+	}
+	var match *models.DatasourceInfo
+	for i := range cfg.Datasources {
+		if cfg.Datasources[i].Region != region {
+			continue
+		}
+		if match != nil {
+			return models.Config{}, fmt.Errorf("multiple datasources found for region %q", region)
+		}
+		match = &cfg.Datasources[i]
+	}
+	if match == nil {
+		return models.Config{}, fmt.Errorf("no datasource found for region %q", region)
+	}
+	cfg.Region = match.Region
+	cfg.DatasourceName = match.Name
+	cfg.PrometheusReadURL = match.ReadURL
+	cfg.PrometheusUsername = match.Username
+	cfg.PrometheusPassword = match.Password
+	cfg.ClusterID = match.ClusterID
+	return cfg, nil
 }
 
 type overviewProbe struct {
