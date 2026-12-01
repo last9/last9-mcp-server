@@ -10,4 +10,4 @@ Run a sandboxed JavaScript snippet that calls Last9 read-only tools, filters/joi
 ## Rules
 - Only read-only tools are available inside `execute_code`. Call write/mutation tools directly as normal MCP tools so approval prompts apply.
 - No filesystem, network, or environment access exists in the sandbox.
-- Limits: max 20 tool calls per run, 45s timeout, 64 MiB worker allocation headroom, 32 KiB output cap. Filter and aggregate inside the script before returning.
+- Limits: max 20 tool calls per run, 5 concurrent calls, 10 MiB cumulative raw tool output, 45s timeout, 64 MiB worker allocation headroom, 32 KiB output cap. Filter and aggregate inside the script before returning.

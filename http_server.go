@@ -203,6 +203,15 @@ func stopWithRequest(ctx context.Context) (context.Context, context.CancelFunc) 
 	}
 }
 
+func cancelHTTPRequestsOn(shutdown context.Context, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer context.AfterFunc(shutdown, cancel)()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 // initializeClientInfo returns the clientInfo of a single initialize request, else nil.
 func initializeClientInfo(body []byte) *mcp.Implementation {
 	var msg struct {
@@ -290,9 +299,11 @@ func (h *HTTPServer) Start() error {
 	url := h.config.Host + ":" + h.config.Port
 
 	// Create HTTP server with timeouts
+	requestLifetime, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	httpServer := &http.Server{
 		Addr:         url,
-		Handler:      h.Handler(),
+		Handler:      cancelHTTPRequestsOn(requestLifetime, h.Handler()),
 		ReadTimeout:  constants.DefaultHTTPTimeout,
 		WriteTimeout: constants.DefaultHTTPTimeout,
 		IdleTimeout:  60 * time.Second,
@@ -317,6 +328,7 @@ func (h *HTTPServer) Start() error {
 	// add signal chan
 	case sig := <-signalChan:
 		log.Printf("🛑 Received signal: %v, initiating graceful shutdown...", sig)
+		cancelRequests()
 
 	case err := <-serverErr:
 		log.Printf("❌ Server error: %v", err)
