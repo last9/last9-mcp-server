@@ -102,6 +102,29 @@ func TestCodeModePreservesRequestMetadataForInnerTools(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeStopsWithStoredHTTPRequest(t *testing.T) {
+	requestCtx, cancelRequest := context.WithCancel(context.Background())
+	detached := context.WithValue(context.Background(), requestLifetimeKey{}, requestCtx)
+	handler := codemode.NewExecuteCodeHandler(
+		codemode.NewExecutor(codemode.NewRegistry(nil), codemode.Limits{Timeout: time.Second}),
+	)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = handler(detached, nil, codemode.ExecuteCodeArgs{Code: `while (true) {}`})
+	}()
+	t.Cleanup(cancelRequest)
+	time.Sleep(50 * time.Millisecond)
+	cancelRequest()
+
+	select {
+	case <-done:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("execute_code worker remained live after its HTTP request ended")
+	}
+}
+
 func TestCodeModeDumpToolsSurface(t *testing.T) {
 	var stdBuf, codeBuf, roCodeBuf bytes.Buffer
 	if err := dumpTools(&stdBuf, toolsets.Filter{}); err != nil {

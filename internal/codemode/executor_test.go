@@ -142,6 +142,32 @@ func TestRegistrySearchAppliesLimitToEveryQuery(t *testing.T) {
 	}
 }
 
+func TestRegistrySearchShapesEveryQueryConsistently(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{
+		{Name: "get_logs", Description: "Query logs.\nFull details.", InputSchema: map[string]any{"type": "object"}},
+		{Name: "get_metrics", Description: "Query metrics.\nFull details.", InputSchema: map[string]any{"type": "object"}},
+	})
+	for _, query := range []string{"", "metrics", "get_logs"} {
+		t.Run(query, func(t *testing.T) {
+			withoutSchema := reg.Search(query, 1, false)
+			if len(withoutSchema) != 1 {
+				t.Fatalf("Search(%q) returned %d matches, want 1", query, len(withoutSchema))
+			}
+			if query != "get_logs" && (withoutSchema[0].Description != "" || withoutSchema[0].InputSchema != nil) {
+				t.Fatalf("Search(%q, includeSchema=false) included details: %+v", query, withoutSchema[0])
+			}
+
+			withSchema := reg.Search(query, 1, true)
+			if len(withSchema) != 1 {
+				t.Fatalf("Search(%q) returned %d matches, want 1", query, len(withSchema))
+			}
+			if withSchema[0].Description == "" || withSchema[0].InputSchema == nil {
+				t.Fatalf("Search(%q, includeSchema=true) omitted details: %+v", query, withSchema[0])
+			}
+		})
+	}
+}
+
 func TestExecutorRunSyncAndAwait(t *testing.T) {
 	reg := testRegistry(t)
 	exec := NewExecutor(reg, Limits{})
