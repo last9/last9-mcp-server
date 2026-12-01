@@ -1,8 +1,8 @@
-Create one net-new dashboard. When the user provides only a name, use `panels: []`. Panels use `layout: {x, y, w, h}`; queries use `legend: {type, value}`. Do not use `gridPos` or a panel-level `type`. For `log_json` line, timeseries, or bar panels, use exactly one time-windowed aggregate; grouping by service or environment does not replace the window.
+Create one net-new dashboard. When the user provides only a name, use `panels: []`. Panels use `layout: {x, y, w, h}`; queries use `legend: {type, value}`. Do not use `gridPos` or a panel-level `type`. For `log_json` line, timeseries, or bar panels, use exactly one `window_aggregate` with `window`; a plain `aggregate` stage does not satisfy the API's timeslice requirement, and grouping by service or environment does not replace the window.
 
 Example: [{"type":"filter","query":{"$and":[{"$eq":["ServiceName","checkout"]},{"$eq":["resources['deployment.environment']","prod"]}]}},{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["1","minutes"]}]. For log panels: aggregate expr only, short lookback.
 
-Create once, keep `dashboard.id`, and do not call create_dashboard again. Validate first. Full panel and query shapes live in `last9://reference/create_dashboard_guide`, `last9://reference/dashboard_examples`, and `last9://reference/query_guide`.
+If the user supplies a service, use it without calling `get_service_profile`, `get_service_environments`, or `did_you_mean`. Create once, keep `dashboard.id`, and do not call create_dashboard again. Use `validate_dashboard` and run each panel's query before approval. Read prompts `create_dashboard_guide`, `dashboard_examples`, and `query_guide`; they are also available at `last9://reference/create_dashboard_guide`, `last9://reference/dashboard_examples`, and `last9://reference/query_guide`.
 
 ## When to use
 Build a net-new dashboard with no id.
