@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"sort"
 	"strings"
 
@@ -24,7 +26,11 @@ type ToolEntry struct {
 
 func (e ToolEntry) call(ctx context.Context, args map[string]any) (result *mcp.CallToolResult, err error) {
 	defer func() {
-		if recover() != nil {
+		if recovered := recover(); recovered != nil {
+			slog.ErrorContext(ctx, "code mode inner tool panicked",
+				"tool", e.Name,
+				"panic_type", fmt.Sprintf("%T", recovered),
+				"stack", string(debug.Stack()))
 			result = nil
 			err = fmt.Errorf("%s failed unexpectedly", e.Name)
 		}
