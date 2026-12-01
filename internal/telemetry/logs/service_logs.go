@@ -33,6 +33,7 @@ type ServiceLogsResponse struct {
 	LogsTruncated      *bool          `json:"logs_truncated,omitempty"`
 	SearchStats        map[string]any `json:"search_stats,omitempty"`
 	RawLimit           map[string]any `json:"l9_raw_limit,omitempty"`
+	OutcomeSummary     map[string]any `json:"l9_outcome_summary,omitempty"`
 	Hint               string         `json:"hint,omitempty"`
 	WindowSource       string         `json:"window_source,omitempty"`
 	WindowMinutes      int            `json:"window_minutes,omitempty"`
@@ -41,10 +42,11 @@ type ServiceLogsResponse struct {
 
 // LogEntry represents a single log entry
 type LogEntry struct {
-	Timestamp   string `json:"timestamp"`
-	Message     string `json:"message"`
-	Severity    string `json:"severity"`
-	ServiceName string `json:"service_name"`
+	Timestamp    string   `json:"timestamp"`
+	Message      string   `json:"message"`
+	Severity     string   `json:"severity"`
+	ServiceName  string   `json:"service_name"`
+	MatchedTerms []string `json:"matched_terms,omitempty"`
 }
 
 // A summary stays within maxSummaryChars whatever its line count, so summary
@@ -131,7 +133,6 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, err
 		}
-
 		logjsonQuery := buildServiceLogsQuery(args.ServiceName, args.SeverityFilters, args.BodyFilters)
 		if args.Env != "" {
 			logjsonQuery = addServiceLogsEnvFilter(logjsonQuery, args.Env)
@@ -148,6 +149,14 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("failed to fetch service logs: %w", err)
 		}
 		logs.HTTPStatusField = statusField
+		matchedTermCounts := annotateBodyFilterMatches(logs.Logs, args.BodyFilters)
+		if args.ResponseMode == logResponseModeRaw && statusField != "" {
+			outcome := map[string]interface{}{}
+			appendOutcomeSummary(ctx, client, cfg, outcomeSummaryRequest{query: logjsonQuery, field: statusField, index: normalizedIndex, startMs: startTime.UnixMilli(), endMs: endTime.UnixMilli(), result: outcome})
+			if summary, ok := outcome["l9_outcome_summary"].(map[string]interface{}); ok {
+				logs.OutcomeSummary = summary
+			}
+		}
 		if args.StartTimeISO == "" && args.EndTimeISO == "" && args.LookbackMinutes == 0 {
 			logs.WindowSource = "default"
 			logs.WindowMinutes = defaultServiceLogsLookback
@@ -155,25 +164,43 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		addServiceLogsGuidance(logs, args, limit)
 
 		bounds := serviceLogsScope{startTime, endTime, normalizedIndex}
-		var response any = logs
-		if args.ResponseMode != logResponseModeRaw {
-			if summarized, ok := summarizeServiceLogs(logs, bounds, limit); ok {
-				response = summarized
-			}
-		}
-
-		// Format response as JSON for better readability
-		responseJSON, err := json.MarshalIndent(response, "", "  ")
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to format response: %w", err)
-		}
-
 		meta := serviceLogsDeepLink(ctx, client, cfg, serviceLogsSearch{logjsonQuery, bounds})
 		if coverage := serviceLogsCoverage(logs, logjsonQuery, bounds); coverage != nil {
 			if meta == nil {
 				meta = mcp.Meta{}
 			}
 			meta["last9/coverage"] = coverage
+		}
+		var rawResponse, response any
+		summarized := false
+		if args.ResponseMode != logResponseModeRaw {
+			rawResultOverBudget := false
+			if summaryModeNeedsRawSize("streams", len(logs.Logs)) {
+				rawResponse = projectServiceLogsResponse(req, logs)
+				rawJSON, err := json.MarshalIndent(rawResponse, "", "  ")
+				if err != nil {
+					return nil, nil, fmt.Errorf("failed to format response: %w", err)
+				}
+				rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: string(rawJSON)}}}
+				rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
+				rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
+			}
+			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, matchedTermCounts: matchedTermCounts, rawResultOverBudget: rawResultOverBudget}
+			if summary, ok := summarizeServiceLogs(logs, scope); ok {
+				response = summary
+				projectSummaryTimes(req, summary)
+				summarized = true
+			}
+		}
+		if !summarized {
+			if rawResponse == nil {
+				rawResponse = projectServiceLogsResponse(req, logs)
+			}
+			response = rawResponse
+		}
+		responseJSON, err := json.MarshalIndent(response, "", "  ")
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to format response: %w", err)
 		}
 
 		full := &mcp.CallToolResult{
@@ -184,11 +211,13 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 				},
 			},
 		}
-		if response != logs {
-			return full, nil, nil
+		if summarized {
+			bounded, err := boundResult(full, cfg.MCPServerInfo)
+			return bounded, nil, err
 		}
 		count := len(logs.Logs)
-		bounded, err := boundRawResult(full, count, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
+		budget := rawResultBudget{count: count, responseMode: args.ResponseMode}
+		bounded, err := boundRawResult(full, budget, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
 			limited := *logs
 			limited.Logs = logs.Logs[:n]
 			limited.Count = n
@@ -197,7 +226,21 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			limited.RawLimit = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
 			limited.Hint = rawLimitHint(n, count, limit)
 			limited.coverageStatus = "partial"
-			encoded, err := json.MarshalIndent(&limited, "", "  ")
+			encodedMap, err := json.Marshal(&limited)
+			if err != nil {
+				return nil, err
+			}
+			var projected map[string]any
+			if err := json.Unmarshal(encodedMap, &projected); err != nil {
+				return nil, err
+			}
+			rows, metadata := projectEntries(req, limited.Logs)
+			delete(projected, "logs")
+			projected["rows"] = rows
+			if metadata != nil {
+				projected["l9_time"] = metadata
+			}
+			encoded, err := json.MarshalIndent(projected, "", "  ")
 			if err != nil {
 				return nil, err
 			}
@@ -211,12 +254,37 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 	}
 }
 
+func projectServiceLogsResponse(req *mcp.CallToolRequest, logs *ServiceLogsResponse) any {
+	encoded, err := json.Marshal(logs)
+	if err != nil {
+		return logs
+	}
+	var projected map[string]any
+	if json.Unmarshal(encoded, &projected) != nil {
+		return logs
+	}
+	rows, metadata := projectEntries(req, logs.Logs)
+	delete(projected, "logs")
+	projected["rows"] = rows
+	if metadata != nil {
+		projected["l9_time"] = metadata
+	}
+	return projected
+}
+
 type serviceLogsScope struct {
 	start, end time.Time
 	index      string
 }
 
-func summarizeServiceLogs(logs *ServiceLogsResponse, bounds serviceLogsScope, limit int) (map[string]any, bool) {
+type serviceLogsSummaryScope struct {
+	bounds              serviceLogsScope
+	limit               int
+	matchedTermCounts   map[string]int
+	rawResultOverBudget bool
+}
+
+func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummaryScope) (map[string]any, bool) {
 	encoded, err := json.Marshal(logs)
 	if err != nil {
 		return nil, false
@@ -228,8 +296,53 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, bounds serviceLogsScope, li
 	// The top-level hint counts returned lines; summary.hint says what a summary covers.
 	delete(retained, "logs")
 	delete(retained, "hint")
-	scope := logSummaryScope{bounds.start.UnixMilli(), bounds.end.UnixMilli(), logs.mayMissLines(limit)}
-	return summarizeLogEntries(retained, logs.Logs, scope)
+	summaryScope := logSummaryScope{
+		startMs:             scope.bounds.start.UnixMilli(),
+		endMs:               scope.bounds.end.UnixMilli(),
+		truncated:           logs.mayMissLines(scope.limit),
+		matchedTermCounts:   scope.matchedTermCounts,
+		rawResultOverBudget: scope.rawResultOverBudget,
+	}
+	return summarizeLogEntries(retained, logs.Logs, summaryScope)
+}
+
+func annotateBodyFilterMatches(entries []LogEntry, terms []string) map[string]int {
+	terms = normalizeServiceLogsFilters(terms)
+	if len(terms) < 2 {
+		return nil
+	}
+	counts := make(map[string]int, len(terms))
+	for _, term := range terms {
+		counts[term] = 0
+	}
+	for i := range entries {
+		body := strings.ToLower(entries[i].Message)
+		for _, term := range terms {
+			if strings.Contains(body, strings.ToLower(term)) {
+				entries[i].MatchedTerms = append(entries[i].MatchedTerms, term)
+				counts[term]++
+			}
+		}
+	}
+	return counts
+}
+
+func normalizeServiceLogsFilters(filters []string) []string {
+	normalized := make([]string, 0, len(filters))
+	seen := make(map[string]struct{}, len(filters))
+	for _, filter := range filters {
+		filter = strings.TrimSpace(filter)
+		if filter == "" {
+			continue
+		}
+		key := strings.ToLower(filter)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		normalized = append(normalized, filter)
+	}
+	return normalized
 }
 
 type serviceLogsSearch struct {
@@ -342,14 +455,11 @@ func buildServiceLogsQuery(service string, severityFilters []string, bodyFilters
 }
 
 func buildServiceLogsORCondition(field string, filters []string, operator string) map[string]interface{} {
+	filters = normalizeServiceLogsFilters(filters)
 	conditions := make([]interface{}, 0, len(filters))
 	for _, filter := range filters {
-		trimmed := strings.TrimSpace(filter)
-		if trimmed == "" {
-			continue
-		}
 		conditions = append(conditions, map[string]interface{}{
-			operator: []interface{}{field, trimmed},
+			operator: []interface{}{field, filter},
 		})
 	}
 

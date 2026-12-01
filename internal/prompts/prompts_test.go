@@ -20,6 +20,18 @@ func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
 	}
 }
 
+func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
+	for _, want := range []string{
+		"`service_name` first; legacy `service` only when `service_name` is absent",
+		"Fractional Unix timestamps are preserved",
+		"Narrow broad reads",
+	} {
+		if !strings.Contains(prompts.GetChangeEventsDescription, want) {
+			t.Errorf("get_change_events description missing %q", want)
+		}
+	}
+}
+
 var promptDescriptionFiles = map[string]string{
 	"add_drop_rule.md":                     prompts.AddDropRuleDescription,
 	"add_remapping_rule.md":                prompts.AddRemappingRuleDescription,
