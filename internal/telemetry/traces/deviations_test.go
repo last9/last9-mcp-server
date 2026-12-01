@@ -495,6 +495,25 @@ func TestDeviationAllowsCohortFilterFields(t *testing.T) {
 	}
 }
 
+func TestDeviationLegacyAttributeFilterStillNormalizesBeforePolicyCheck(t *testing.T) {
+	request, err := buildDeviationAPIRequest(GetTraceAttributeDeviationsArgs{
+		ComparisonMode:     "latency",
+		ServiceName:        "checkout",
+		Environment:        "prod",
+		LatencyThresholdMs: 100,
+		Filters: []map[string]interface{}{
+			{"$eq": []interface{}{"attributes.http.method", "GET"}},
+		},
+	}, time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("legacy attribute filter should be allowed: %v", err)
+	}
+	field := request.Scope.Filters[0]["$eq"].([]interface{})[0]
+	if field != `attributes['http.method']` {
+		t.Fatalf("filter field = %q, want normalized bracket syntax", field)
+	}
+}
+
 func TestDeviationRejectsPolicyExcludedDiscoveredFilterFieldBeforeUpstream(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
