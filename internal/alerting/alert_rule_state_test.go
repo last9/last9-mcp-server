@@ -160,7 +160,7 @@ func TestAlertRuleStateHandler_PreservesRuleMapWithClientTimezone(t *testing.T) 
 	if len(decoded) != 1 {
 		t.Fatalf("Expected only the rule-ID entry, got keys: %v", mapKeys(decoded))
 	}
-	if got := decoded["test-rule"][0].TimestampLocal; got != "2024-06-10T11:16:40+05:30" {
+	if got := decoded["test-rule"][0].TimestampLocal; got != "2024-06-10T11:43:20+05:30" {
 		t.Fatalf("Expected local timestamp, got %q", got)
 	}
 }

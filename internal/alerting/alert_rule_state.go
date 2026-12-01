@@ -219,7 +219,7 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		// Construct final continuous timeseries for all seen rules. Gaps are zero-filled; see tool description for caveats.
-		finalResults := make(map[string]any)
+		finalResults := make(map[string][]Datapoint)
 		for ruleID, tsMap := range results {
 			var dps []Datapoint
 			for i := int64(0); i < points; i++ {
@@ -232,10 +232,6 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			}
 			finalResults[ruleID] = dps
 		}
-		if metadata := utils.TimeProjectionMetadata(req, time.Unix(startTime, 0)); metadata != nil {
-			finalResults["l9_time"] = metadata
-		}
-
 		formattedBytes, err := json.MarshalIndent(finalResults, "", "  ")
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal results: %w", err)
