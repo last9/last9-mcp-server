@@ -22,6 +22,16 @@ type ToolEntry struct {
 	Call        ToolCallFunc
 }
 
+func (e ToolEntry) call(ctx context.Context, args map[string]any) (result *mcp.CallToolResult, err error) {
+	defer func() {
+		if recover() != nil {
+			result = nil
+			err = fmt.Errorf("%s failed unexpectedly", e.Name)
+		}
+	}()
+	return e.Call(ctx, args)
+}
+
 // Registry holds the read-only tools exposed to search_tools and execute_code.
 type Registry struct {
 	byName map[string]ToolEntry

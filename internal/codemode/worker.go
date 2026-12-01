@@ -115,7 +115,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 				entry, ok := e.registry.Lookup(msg.Tool)
 				if !ok {
 					response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
-				} else if res, callErr := entry.Call(execCtx, msg.Args); callErr != nil {
+				} else if res, callErr := entry.call(execCtx, msg.Args); callErr != nil {
 					response.Error = callErr.Error()
 				} else if res != nil && res.IsError {
 					response.Error = extractResultText(res)

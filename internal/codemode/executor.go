@@ -195,7 +195,7 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 		args = map[string]any{}
 	}
 	start := time.Now()
-	res, err := entry.Call(s.execCtx, args)
+	res, err := entry.call(s.execCtx, args)
 	dur := time.Since(start).Milliseconds()
 
 	rec := CallRecord{Tool: name, DurationMs: dur, IsError: err != nil || (res != nil && res.IsError)}
