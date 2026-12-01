@@ -894,7 +894,7 @@ func TestWriteToolDescriptionSteerability(t *testing.T) {
 		{"update_dashboard", "must name the refine tool"},
 		{"do not call create_dashboard again", "must forbid same-turn re-create"},
 		{"dashboard.id", "must keep the returned id"},
-		{"Refine targeted panels with `patch_dashboard`", "must route targeted refinements explicitly"},
+		{"- Refine targeted panels: `patch_dashboard`", "must route targeted refinements explicitly"},
 		{"last9://reference/tool_recipes", "must point at the lifecycle recipe"},
 		{"`layout: {x, y, w, h}`", "must document the API panel layout shape"},
 		{"`legend: {type, value}`", "must document the API query legend shape"},
@@ -934,7 +934,7 @@ func TestWriteToolDescriptionSteerability(t *testing.T) {
 		t.Error("CreateDashboardDescription must not send every panel change to update_dashboard")
 	}
 	for _, phrase := range []string{
-		"- Edit panels of an existing dashboard: `patch_dashboard`",
+		"- Refine targeted panels: `patch_dashboard`",
 		"- `patch_dashboard` (edit panels by the returned id)",
 	} {
 		if !strings.Contains(create, phrase) {
