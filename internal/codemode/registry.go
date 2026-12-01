@@ -73,7 +73,7 @@ type SearchResult struct {
 	InputSchema map[string]any `json:"input_schema,omitempty"`
 }
 
-// Search ranks registered tools against query. An empty query lists all tools.
+// Search ranks registered tools against query. An empty query lists tools by name.
 func (r *Registry) Search(query string, limit int, includeSchema bool) []SearchResult {
 	if limit <= 0 {
 		limit = 10
@@ -83,8 +83,12 @@ func (r *Registry) Search(query string, limit int, includeSchema bool) []SearchR
 	}
 	trimmed := strings.TrimSpace(query)
 	if trimmed == "" {
-		out := make([]SearchResult, 0, len(r.sorted))
-		for _, e := range r.sorted {
+		entries := r.sorted
+		if len(entries) > limit {
+			entries = entries[:limit]
+		}
+		out := make([]SearchResult, 0, len(entries))
+		for _, e := range entries {
 			out = append(out, SearchResult{
 				Name:      e.Name,
 				Signature: FormatSignature(e),
