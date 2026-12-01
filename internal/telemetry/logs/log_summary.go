@@ -105,10 +105,10 @@ func summarizeLogResultForWire(result map[string]interface{}, scope logSummarySc
 			retained[key] = value
 		}
 	}
+	if hint := messageFieldHint(entries); hint != "" {
+		retained["message_field_hint"] = hint
+	}
 	if summarized, ok := summarizeLogEntries(retained, entries, scope); ok {
-		if hint := messageFieldHint(entries); hint != "" {
-			summarized["message_field_hint"] = hint
-		}
 		return summarized
 	}
 	return result

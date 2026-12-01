@@ -111,3 +111,46 @@ func TestLogSummaryUsesMessageFieldAndSuggestsItByDefault(t *testing.T) {
 		t.Fatalf("template = %q", got)
 	}
 }
+
+func TestSummaryHintRespectsMaxSummaryChars(t *testing.T) {
+	entries := make([]LogEntry, 25)
+	values := make([]any, len(entries))
+	for i := range entries {
+		entries[i] = LogEntry{Message: "constant body", suggestedMessageField: `attributes['msg']`}
+		values[i] = []any{"1700000000000000000", "constant body"}
+	}
+
+	for name, summarize := range map[string]func(string) map[string]any{
+		"get_logs": func(padding string) map[string]any {
+			result := map[string]any{
+				"padding": padding,
+				"data": map[string]any{"resultType": "streams", "result": []any{
+					map[string]any{"stream": map[string]any{"msg": "selected message"}, "values": values},
+				}},
+			}
+			return summarizeLogResultForWire(result, logSummaryScope{})
+		},
+		"get_service_logs": func(padding string) map[string]any {
+			logs := &ServiceLogsResponse{Service: padding, Logs: entries}
+			result, ok := summarizeServiceLogs(logs, serviceLogsSummaryScope{})
+			if !ok {
+				t.Fatal("service logs were not summarized")
+			}
+			return result
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			largest := 0
+			for paddingBytes := maxSummaryChars; paddingBytes >= 0; paddingBytes-- {
+				result := summarize(strings.Repeat("x", paddingBytes))
+				if _, ok := result["message_field_hint"]; !ok {
+					continue
+				}
+				largest = max(largest, len(formatJSON(result)))
+			}
+			if largest > maxSummaryChars {
+				t.Fatalf("summary with hint is %d characters, want <= %d", largest, maxSummaryChars)
+			}
+		})
+	}
+}

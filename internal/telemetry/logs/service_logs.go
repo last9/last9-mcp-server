@@ -304,6 +304,9 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummarySco
 	// The top-level hint counts returned lines; summary.hint says what a summary covers.
 	delete(retained, "logs")
 	delete(retained, "hint")
+	if hint := messageFieldHint(logs.Logs); hint != "" {
+		retained["message_field_hint"] = hint
+	}
 	summaryScope := logSummaryScope{
 		startMs:             scope.bounds.start.UnixMilli(),
 		endMs:               scope.bounds.end.UnixMilli(),
@@ -311,13 +314,7 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummarySco
 		matchedTermCounts:   scope.matchedTermCounts,
 		rawResultOverBudget: scope.rawResultOverBudget,
 	}
-	summarized, ok := summarizeLogEntries(retained, logs.Logs, summaryScope)
-	if ok {
-		if hint := messageFieldHint(logs.Logs); hint != "" {
-			summarized["message_field_hint"] = hint
-		}
-	}
-	return summarized, ok
+	return summarizeLogEntries(retained, logs.Logs, summaryScope)
 }
 
 func annotateBodyFilterMatches(entries []LogEntry, terms []string) map[string]int {
