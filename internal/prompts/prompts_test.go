@@ -978,6 +978,10 @@ func TestAlertingReferenceCoversAuthoringContract(t *testing.T) {
 		"refuses the write when the rule is missing or belongs to another group",
 		"Viewer-role users may change only `mute_until` on its own",
 		"All other patches require editor access",
+		"An entity-level snooze can prevent rule-level mute changes",
+		"Read the change back with `get_entity_alert_rules`",
+		"The whole recurring schedule is replaced",
+		"pauses the schedule but keeps its windows stored",
 	} {
 		if !strings.Contains(prompts.AlertingReference, phrase) {
 			t.Errorf("alerting reference missing %q", phrase)
@@ -1003,6 +1007,34 @@ func TestAlertingReferenceCoversAuthoringContract(t *testing.T) {
 			if !strings.Contains(section, "KPI `"+key[1]+"`") {
 				t.Errorf("template %q binds indicator %q without declaring a KPI of that name", title, key[1])
 			}
+		}
+	}
+}
+
+func TestCreateAlertDescriptionKeepsNoDataTimerContract(t *testing.T) {
+	for _, phrase := range []string{
+		"after 2x `eval_window` minutes",
+		"never reported since the rule was enabled",
+		"timer starts when it is enabled",
+		"event-style metrics",
+		"`or vector(0)`",
+		"about 11 minutes",
+	} {
+		if !strings.Contains(prompts.CreateAlertDescription, phrase) {
+			t.Errorf("create_alert description missing %q", phrase)
+		}
+	}
+}
+
+func TestUpdateDashboardDescriptionKeepsWriteGuards(t *testing.T) {
+	for _, phrase := range []string{
+		"Readonly system dashboards return an error",
+		"dashboard is locked",
+		"created_by",
+		"set_dashboard_lock",
+	} {
+		if !strings.Contains(prompts.UpdateDashboardDescription, phrase) {
+			t.Errorf("update_dashboard description missing %q", phrase)
 		}
 	}
 }
