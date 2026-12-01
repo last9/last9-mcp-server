@@ -968,6 +968,12 @@ func TestAlertingReferenceCoversAuthoringContract(t *testing.T) {
 		"## Alert from a dashboard panel",
 		"only after the user explicitly confirms",
 		"must be the exact name of the KPI it binds",
+		"2x `eval_window` minutes",
+		"event-style metrics",
+		"`or vector(0)`",
+		"about 11 minutes",
+		"`patch_alert` cannot change no-data behavior",
+		"refuses the write when the rule is missing or belongs to another group",
 	} {
 		if !strings.Contains(prompts.AlertingReference, phrase) {
 			t.Errorf("alerting reference missing %q", phrase)
