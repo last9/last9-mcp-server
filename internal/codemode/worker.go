@@ -19,6 +19,29 @@ import (
 
 const WorkerArgument = "__last9_code_mode_worker"
 
+const maxConcurrentWorkers = 4
+
+type workerAdmission chan struct{}
+
+func newWorkerAdmission(limit int) workerAdmission {
+	return make(workerAdmission, limit)
+}
+
+func (a workerAdmission) acquire(ctx context.Context) error {
+	select {
+	case a <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (a workerAdmission) release() {
+	<-a
+}
+
+var codeModeWorkers = newWorkerAdmission(maxConcurrentWorkers)
+
 type workerMessage struct {
 	Type   string         `json:"type"`
 	Code   string         `json:"code,omitempty"`
@@ -53,6 +76,10 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 	}
 	execCtx, cancel := context.WithTimeout(ctx, e.limits.Timeout)
 	defer cancel()
+	if err := codeModeWorkers.acquire(execCtx); err != nil {
+		return nil, fmt.Errorf("wait for script worker: %w", err)
+	}
+	defer codeModeWorkers.release()
 	cmd := workerCommand(execCtx)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
