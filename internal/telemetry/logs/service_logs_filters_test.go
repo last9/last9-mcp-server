@@ -325,6 +325,7 @@ func TestPredominantlyHTTPStatusCodes(t *testing.T) {
 		want   bool
 	}{
 		{name: "status majority with sentinel", counts: map[string]int64{"404": 34, "502": 1, "0": 8}, want: true},
+		{name: "missing field values are excluded", counts: map[string]int64{"": 1000, "404": 1}, want: true},
 		{name: "status tied with non-status", counts: map[string]int64{"503": 1, "ok": 1}, want: false},
 		{name: "padded status only", counts: map[string]int64{" 503": 3}, want: false},
 		{name: "empty", counts: nil, want: false},
