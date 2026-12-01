@@ -88,6 +88,25 @@ func TestGetExceptionsHandler_FirstAndLastSeenComeFromRangeData(t *testing.T) {
 	}
 }
 
+func TestGetExceptionsProjectsOccurrenceTimesIntoCallerTimezone(t *testing.T) {
+	start := exceptionTestWindow.start.Unix()
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}
+	rows := runGetExceptions(t, getExceptionsTestRequest{
+		CallRequest: req,
+		InstantBody: twoEnvRows,
+		RangeHandler: func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `[{"metric":{"exception_type":"TypeError","service_name":"web","span_name":"View","span_kind":"SPAN_KIND_SERVER","env":"prod"},"values":[[%d,"1"],[%d,"1"]]}]`, start+180, start+600)
+		},
+	})
+
+	if got := rows[0]["first_seen_local"]; got != "2026-01-20T15:33:00+05:30" {
+		t.Errorf("first_seen_local = %v, want 2026-01-20T15:33:00+05:30", got)
+	}
+	if got := rows[0]["last_seen_local"]; got != "2026-01-20T15:40:00+05:30" {
+		t.Errorf("last_seen_local = %v, want 2026-01-20T15:40:00+05:30", got)
+	}
+}
+
 func TestGetExceptionsHandler_FirstAndLastSeenNeedFinitePositiveCounts(t *testing.T) {
 	start := exceptionTestWindow.start.Unix()
 	for _, value := range []string{"NaN", "+Inf", "-Inf", "0", "-1", "invalid", "2"} {
