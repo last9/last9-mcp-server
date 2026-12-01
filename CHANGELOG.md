@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_service_logs` attribute projection skips an oversized value and keeps considering later requested attributes that fit within the per-row byte cap, instead of dropping every later attribute (#717).
+- `get_service_logs` verifies discovered HTTP status fields against observed values while tolerating minority sentinel values, prefers HTTP-specific names over generic status fields, reports ambiguity instead of selecting below unchecked preferred candidates at the verification limit, reports rejected candidates without exposing their values, and explains how to override discovery (#710).
 - `get_change_events` returns original sample timestamps for sparse events, derives available names from precisely bounded samples, and matches the `service_name` label with a fallback to `service` when absent. It rejects non-positive lookbacks before querying and refuses results over 30,000 bytes with narrowing guidance. `analyze_change_impact` accepts either label on those series (#681).
 - `get_alerts` rejects future snapshot times before querying and explains how to request a current or historical snapshot (#667).
 - When a fetched log entry alone exceeds the response byte limit, `get_logs` and `get_service_logs` now report that cause and the fetched count, omit ineffective window-narrowing advice, suggest summary mode only for raw requests, and point to a field-selecting or aggregating `get_logs` pipeline (#701).
