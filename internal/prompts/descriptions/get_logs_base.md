@@ -40,5 +40,3 @@ Counts, aggregates, percentiles or ad-hoc filters over logs, across services or 
 
 ## Output shape
 Line summary, log rows (`raw`) or aggregate rows, with `l9_result` / `l9_sanity` metadata on partial or suspicious counts.
-
-Set `region` to the same region used for attribute discovery when querying non-default regional data; it defaults to the configured region.

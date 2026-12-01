@@ -35,5 +35,3 @@ Line summary, or `raw` entries (timestamp, message, severity) up to `limit`, wit
 
 ## Known traps
 A service whose logs live only in a named index returns nothing until `index` is set.
-
-Set `region` to the same region used for log discovery when querying non-default regional data; it defaults to the configured region.

@@ -47,5 +47,3 @@ Span rows for filter-only pipelines; aggregate rows when the pipeline aggregates
 
 ## Known traps
 Filter values are strings (`STATUS_CODE_ERROR`). For trace-level questions, filter-only results contain one row per span: deduplicate by `TraceId`; fetch the complete trace with `get_service_traces`.
-
-Set `region` to the same region used for attribute discovery when querying non-default regional data; it defaults to the configured region.

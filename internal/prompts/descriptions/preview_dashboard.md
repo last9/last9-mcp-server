@@ -17,5 +17,3 @@ Patch `diff` lists net `panels_added`, `panels_changed` (including position), an
 At most 50 panels, 100 queries and 100 ops; input and candidate dashboard each at most 65536 JSON bytes. Resolved queries over 65536 JSON bytes are rejected before execution. Execution has a 60-second deadline. Each target keeps at most 3 samples within 1024 JSON bytes; omitted samples set `truncated`. The JSON report is capped at 262144 bytes; oversized previews fail with guidance to reduce the input.
 
 Client-side validation does not guarantee backend acceptance or rendering. Backend-assigned IDs, defaults, discarded fields and concurrent edits may change the eventual saved result. No dashboard write occurs, even when validation fails.
-
-Set `region` when panel data lives outside the configured region; saved-dashboard fetches and panel queries use that override.
