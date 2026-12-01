@@ -62,7 +62,11 @@ func validateIncludedAttributes(attributes []string) ([]string, error) {
 func logProjectionLabel(field string) string {
 	if start := strings.IndexByte(field, '\''); start >= 0 {
 		if end := strings.LastIndexByte(field, '\''); end > start {
-			return field[start+1 : end]
+			label := field[start+1 : end]
+			if strings.HasPrefix(field, "resources[") {
+				return "resource_" + label
+			}
+			return label
 		}
 	}
 	return field
