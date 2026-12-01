@@ -150,9 +150,10 @@ as unknown.
   "body_filters": ["connection reset by peer"]
 }
 ```
+
 ## Emerging log patterns
 
-`get_emerging_log_patterns` compares current and baseline samples and returns changed templates with current/baseline counts, timestamps, severities, and one sample line. It also reports unchanged patterns, changed patterns below `min_count`, and changed patterns beyond `top_n`.
+`get_emerging_log_patterns` compares `current` and `baseline` windows. Each window reports its range, sampled-line count, sample-limit status, and any exact total or truncation status. Changed templates include current/baseline counts, timestamps, severities, one sample line, and `ratio` when both frequencies are non-zero; they are ordered new, increased, decreased, disappeared. The response also reports unchanged patterns, changed patterns below `min_count`, changed patterns beyond `top_n`, and a `note` when the baseline sample is empty.
 
 Use it instead of paging raw lines during novelty triage. Counts are within each window's `sample_size`; templates and samples are cut at 500 characters. `logs_truncated` means the search stopped early. Failed search chunks return a tool error. A truncated or capped search still returns a comparison with `sample_limit_reached`. Do not invent patterns, counts, or causes.
 

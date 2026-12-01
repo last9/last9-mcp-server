@@ -608,6 +608,19 @@ func TestLogPatternDescriptionsCriticalRules(t *testing.T) {
 	if !strings.Contains(prompts.ServiceLogsReference, "increased/decreased describe sample share, not event rate") {
 		t.Error("get_emerging_log_patterns must say share_of_sample changes are composition, not rate")
 	}
+	for _, phrase := range []string{
+		"`current` and `baseline` windows",
+		"`ratio`",
+		"ordered new, increased, decreased, disappeared",
+		"`note` when the baseline sample is empty",
+	} {
+		if !strings.Contains(prompts.ServiceLogsReference, phrase) {
+			t.Errorf("get_emerging_log_patterns reference missing output contract %q", phrase)
+		}
+	}
+	if !strings.Contains(prompts.ServiceLogsReference, "```\n\n## Emerging log patterns") {
+		t.Error("Emerging log patterns heading must be separated from the preceding code fence")
+	}
 }
 
 // The API rejects expression_args keys other than the bound KPI's own name.
