@@ -264,3 +264,24 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 		}
 	})
 }
+
+func TestExecutorWorkerMemoryLimit(t *testing.T) {
+	exec := NewExecutor(NewRegistry(nil), Limits{Timeout: 5 * time.Second, MaxMemoryBytes: 16 << 20})
+	result, err := exec.Run(context.Background(), `return new Array(1000).fill("x").length;`)
+	if err != nil {
+		t.Fatalf("small allocation: %v", err)
+	}
+	if result.Output != "1000" {
+		t.Fatalf("small allocation output = %q, want 1000", result.Output)
+	}
+
+	_, err = exec.Run(context.Background(), `return new Array(500_000_000).fill("x").length;`)
+	if err == nil || !strings.Contains(err.Error(), "memory limit") {
+		t.Fatalf("large allocation error = %v, want memory limit", err)
+	}
+
+	result, err = exec.Run(context.Background(), `return "still running";`)
+	if err != nil || result.Output != "still running" {
+		t.Fatalf("server after rejected allocation: result=%+v err=%v", result, err)
+	}
+}

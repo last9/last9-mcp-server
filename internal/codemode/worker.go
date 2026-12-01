@@ -1,0 +1,183 @@
+package codemode
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const WorkerArgument = "__last9_code_mode_worker"
+
+type workerMessage struct {
+	Type   string         `json:"type"`
+	Code   string         `json:"code,omitempty"`
+	Names  []string       `json:"names,omitempty"`
+	Tool   string         `json:"tool,omitempty"`
+	Args   map[string]any `json:"args"`
+	Result any            `json:"result,omitempty"`
+	Run    *RunResult     `json:"run,omitempty"`
+	Error  string         `json:"error,omitempty"`
+	Limits Limits         `json:"limits,omitempty"`
+	ID     int64          `json:"id,omitempty"`
+}
+
+var workerCommand = func(ctx context.Context) *exec.Cmd {
+	return exec.CommandContext(ctx, os.Args[0], WorkerArgument)
+}
+
+func init() {
+	if strings.HasSuffix(os.Args[0], ".test") && len(os.Args) == 2 && os.Args[1] == WorkerArgument {
+		if err := RunWorker(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+}
+
+// Run executes code in a memory-bounded worker and relays inner calls locally.
+func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
+	if strings.TrimSpace(code) == "" {
+		return nil, errors.New("code must not be empty")
+	}
+	execCtx, cancel := context.WithTimeout(ctx, e.limits.Timeout)
+	defer cancel()
+	cmd := workerCommand(execCtx)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("start script worker: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("start script worker: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start script worker: %w", err)
+	}
+	enc := json.NewEncoder(stdin)
+	dec := json.NewDecoder(stdout)
+	var writeMu sync.Mutex
+	if err := enc.Encode(workerMessage{Type: "run", Code: code, Names: e.registry.Names(), Limits: e.limits}); err != nil {
+		_ = cmd.Process.Kill()
+		return nil, fmt.Errorf("send script to worker: %w", err)
+	}
+	for {
+		var msg workerMessage
+		if err := dec.Decode(&msg); err != nil {
+			waitErr := cmd.Wait()
+			if execCtx.Err() != nil {
+				return nil, errExecutionTimeout
+			}
+			return nil, fmt.Errorf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
+		}
+		switch msg.Type {
+		case "call":
+			go func(msg workerMessage) {
+				response := workerMessage{Type: "response", ID: msg.ID}
+				entry, ok := e.registry.Lookup(msg.Tool)
+				if !ok {
+					response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
+				} else if res, callErr := entry.Call(execCtx, msg.Args); callErr != nil {
+					response.Error = callErr.Error()
+				} else if res != nil && res.IsError {
+					response.Error = extractResultText(res)
+				} else {
+					response.Result = parseToolOutput(extractResultText(res))
+				}
+				writeMu.Lock()
+				_ = enc.Encode(response)
+				writeMu.Unlock()
+			}(msg)
+		case "done":
+			_ = stdin.Close()
+			if err := cmd.Wait(); err != nil {
+				return nil, fmt.Errorf("script worker: %w", err)
+			}
+			if msg.Error != "" {
+				return msg.Run, errors.New(msg.Error)
+			}
+			return msg.Run, nil
+		default:
+			_ = cmd.Process.Kill()
+			return nil, fmt.Errorf("script worker sent unknown message %q", msg.Type)
+		}
+	}
+}
+
+// RunWorker serves one code-mode execution over stdin and stdout.
+func RunWorker(in io.Reader, out io.Writer) error {
+	dec := json.NewDecoder(bufio.NewReader(in))
+	enc := json.NewEncoder(out)
+	var init workerMessage
+	if err := dec.Decode(&init); err != nil {
+		return err
+	}
+	if init.Type != "run" {
+		return fmt.Errorf("expected run message")
+	}
+	if err := applyWorkerMemoryLimit(init.Limits.MaxMemoryBytes); err != nil {
+		return err
+	}
+	entries := make([]ToolEntry, 0, len(init.Names))
+	var nextID atomic.Int64
+	var pendingMu sync.Mutex
+	pending := make(map[int64]chan workerMessage)
+	go func() {
+		for {
+			var response workerMessage
+			if dec.Decode(&response) != nil {
+				return
+			}
+			pendingMu.Lock()
+			ch := pending[response.ID]
+			delete(pending, response.ID)
+			pendingMu.Unlock()
+			if ch != nil {
+				ch <- response
+			}
+		}
+	}()
+	var sendMu sync.Mutex
+	for _, name := range init.Names {
+		toolName := name
+		entries = append(entries, ToolEntry{Name: toolName, Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+			id := nextID.Add(1)
+			ch := make(chan workerMessage, 1)
+			pendingMu.Lock()
+			pending[id] = ch
+			pendingMu.Unlock()
+			sendMu.Lock()
+			err := enc.Encode(workerMessage{Type: "call", ID: id, Tool: toolName, Args: args})
+			sendMu.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			response := <-ch
+			if response.Error != "" {
+				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: response.Error}}}, nil
+			}
+			b, err := json.Marshal(response.Result)
+			if err != nil {
+				return nil, err
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil
+		}})
+	}
+	executor := NewExecutor(NewRegistry(entries), init.Limits)
+	run, err := executor.runInProcess(context.Background(), init.Code)
+	done := workerMessage{Type: "done", Run: run}
+	if err != nil {
+		done.Error = err.Error()
+	}
+	return enc.Encode(done)
+}

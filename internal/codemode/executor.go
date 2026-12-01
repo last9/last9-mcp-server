@@ -22,6 +22,7 @@ const (
 	DefaultMaxConcurrency = 5
 	DefaultMaxRawBytes    = 10 << 20 // 10 MiB cumulative tool output
 	DefaultMaxOutputBytes = 32 << 10 // 32 KiB returned to the model
+	DefaultMaxMemoryBytes = 64 << 20 // 64 MiB worker allocation headroom
 )
 
 // Limits caps time, tool fan-out, and memory for one script run.
@@ -31,6 +32,7 @@ type Limits struct {
 	MaxConcurrency int
 	MaxRawBytes    int64
 	MaxOutputBytes int
+	MaxMemoryBytes int64
 }
 
 func (l Limits) withDefaults() Limits {
@@ -48,6 +50,9 @@ func (l Limits) withDefaults() Limits {
 	}
 	if l.MaxOutputBytes <= 0 {
 		l.MaxOutputBytes = DefaultMaxOutputBytes
+	}
+	if l.MaxMemoryBytes <= 0 {
+		l.MaxMemoryBytes = DefaultMaxMemoryBytes
 	}
 	return l
 }
@@ -82,8 +87,7 @@ func NewExecutor(registry *Registry, limits Limits) *Executor {
 
 var errExecutionTimeout = errors.New("script execution timed out")
 
-// Run executes code in a fresh isolated JS runtime with only last9 bindings.
-func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
+func (e *Executor) runInProcess(ctx context.Context, code string) (*RunResult, error) {
 	if strings.TrimSpace(code) == "" {
 		return nil, errors.New("code must not be empty")
 	}

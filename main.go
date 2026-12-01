@@ -32,6 +32,7 @@ import (
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/models"
 	l9telemetry "last9-mcp/internal/telemetry"
 	"last9-mcp/internal/toolsets"
@@ -203,6 +204,13 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == codemode.WorkerArgument {
+		if err := codemode.RunWorker(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	os.Exit(run())
 }
 

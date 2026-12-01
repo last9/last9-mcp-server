@@ -95,7 +95,7 @@ func TestCodeModePreservesRequestMetadataForInnerTools(t *testing.T) {
 		t.Fatalf("execute_code: %v", err)
 	}
 	if result.IsError {
-		t.Fatalf("execute_code result: %+v", result)
+		t.Fatalf("execute_code result: %+v: %s", result, result.Content[0].(*mcp.TextContent).Text)
 	}
 	if receivedZone != "Asia/Kolkata" {
 		t.Fatalf("inner request timezone = %q, want Asia/Kolkata", receivedZone)
@@ -220,7 +220,7 @@ func TestCodeModeEndToEndSearchAndExecute(t *testing.T) {
 		},
 	})
 	if err != nil || execRes.IsError {
-		t.Fatalf("execute_code failed: err=%v res=%+v", err, execRes)
+		t.Fatalf("execute_code failed: err=%v res=%+v: %s", err, execRes, execRes.Content[0].(*mcp.TextContent).Text)
 	}
 	execText := execRes.Content[0].(*mcp.TextContent).Text
 	if !strings.Contains(execText, "prod-metrics") || !strings.Contains(execText, "list_datasources(") {

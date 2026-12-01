@@ -1,4 +1,4 @@
-Run a sandboxed JavaScript snippet that calls Last9 read-only tools, filters/joins/aggregates their responses in-process, and returns only the distilled result.
+Run a sandboxed JavaScript snippet that calls Last9 read-only tools, filters/joins/aggregates their responses in an isolated worker, and returns only the distilled result.
 
 ## Available API
 - `last9.<tool_name>(args)` — call any admitted read-only tool (discover names and arguments with `search_tools`). Returns parsed JSON (or string) and throws on tool error so you can `try/catch`.
@@ -10,4 +10,4 @@ Run a sandboxed JavaScript snippet that calls Last9 read-only tools, filters/joi
 ## Rules
 - Only read-only tools are available inside `execute_code`. Call write/mutation tools directly as normal MCP tools so approval prompts apply.
 - No filesystem, network, or environment access exists in the sandbox.
-- Limits: max 20 tool calls per run, 45s timeout, 32 KiB output cap. Filter and aggregate inside the script before returning.
+- Limits: max 20 tool calls per run, 45s timeout, 64 MiB worker allocation headroom, 32 KiB output cap. Filter and aggregate inside the script before returning.
