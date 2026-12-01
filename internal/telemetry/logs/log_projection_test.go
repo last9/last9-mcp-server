@@ -129,6 +129,18 @@ func TestGetServiceLogsRejectsInvalidProjectionBeforeRequest(t *testing.T) {
 	}
 }
 
+func TestLogProjectionErrorsNameOnlySupportedSelectors(t *testing.T) {
+	for _, field := range []string{"user.id", `attributes['`} {
+		_, err := compileLogProjectionField(field, "message_field")
+		if err == nil {
+			t.Fatalf("compileLogProjectionField(%q) succeeded", field)
+		}
+		if strings.Contains(err.Error(), "ServiceName") || !strings.Contains(err.Error(), "attribute or resource selector") {
+			t.Errorf("compileLogProjectionField(%q) error = %q", field, err)
+		}
+	}
+}
+
 func TestMessageProjectionRejectsCanonicalFieldsAcrossTools(t *testing.T) {
 	tests := map[string]func() error{
 		"get_logs": func() error {

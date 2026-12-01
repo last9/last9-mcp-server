@@ -62,12 +62,16 @@ func validateIncludedAttributes(attributes []string) ([]string, error) {
 func compileLogProjectionField(field, path string) (string, error) {
 	compiled, err := compileServiceLogAttributeField(field, path)
 	if err != nil {
-		return "", err
+		return "", logProjectionFieldError(field, path)
 	}
 	if strings.HasPrefix(compiled, "attributes[") || strings.HasPrefix(compiled, "resources[") {
 		return compiled, nil
 	}
-	return "", fmt.Errorf("invalid log field reference %q at %s: use an attribute or resource selector", field, path)
+	return "", logProjectionFieldError(field, path)
+}
+
+func logProjectionFieldError(field, path string) error {
+	return fmt.Errorf("invalid log field reference %q at %s: use an attribute or resource selector with single quotes, such as attributes['field'] or resources['field']", field, path)
 }
 
 func logProjectionLabel(field string) string {
