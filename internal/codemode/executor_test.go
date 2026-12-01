@@ -193,6 +193,37 @@ func TestExecutorRunSyncAndAwait(t *testing.T) {
 	}
 }
 
+func TestExecutorContainsInnerToolPanics(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{{
+		Name:        "panicking_tool",
+		InputSchema: map[string]any{"type": "object"},
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			panic("handler exploded")
+		},
+	}})
+	exec := NewExecutor(reg, Limits{})
+
+	_, err := exec.Run(context.Background(), `return last9.panicking_tool({});`)
+	if err == nil || !strings.Contains(err.Error(), `panicking_tool failed unexpectedly`) {
+		t.Fatalf("Run error = %v, want contained inner-tool panic", err)
+	}
+
+	reg = NewRegistry([]ToolEntry{{
+		Name:        "healthy_tool",
+		InputSchema: map[string]any{"type": "object"},
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			return textResult("healthy"), nil
+		},
+	}})
+	res, err := NewExecutor(reg, Limits{}).Run(context.Background(), `return last9.healthy_tool({});`)
+	if err != nil {
+		t.Fatalf("healthy run after panic failed: %v", err)
+	}
+	if res.Output != "healthy" {
+		t.Fatalf("healthy output = %q, want healthy", res.Output)
+	}
+}
+
 func TestWorkerPreservesPlainTextToolResults(t *testing.T) {
 	reg := NewRegistry([]ToolEntry{
 		{
