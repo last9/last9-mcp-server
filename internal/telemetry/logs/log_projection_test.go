@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,34 +13,44 @@ import (
 )
 
 func TestResourceProjectionUsesRawResourceLabel(t *testing.T) {
-	body := `{"query_result":{"status":"success","data":{"resultType":"streams","result":[{"stream":{"resource_k8s.container.name":"checkout","msg":"attribute message"},"values":[["1700000000000000000","fallback body"]]}]}}}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(srv.Close)
+	queryResult := `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"resource_k8s.container.name":"checkout","msg":"attribute message"},"values":[["1700000000000000000","fallback body"]]}]}}`
+	for _, searchAPI := range []bool{false, true} {
+		t.Run(fmt.Sprintf("search_api=%t", searchAPI), func(t *testing.T) {
+			body := queryResult
+			if searchAPI {
+				body = `{"query_result":` + queryResult + `}`
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			t.Cleanup(srv.Close)
+			cfg := apiModeCfg(srv.URL)
+			cfg.UseLogSearchAPI = searchAPI
 
-	result, _, err := NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
-		ServiceName:       "api",
-		StartTimeISO:      "2023-11-14T22:13:20Z",
-		EndTimeISO:        "2023-11-14T22:23:20Z",
-		ResponseMode:      "raw",
-		MessageField:      `resources['k8s.container.name']`,
-		IncludeAttributes: []string{`resources['k8s.container.name']`, `attributes['msg']`},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var response struct {
-		Rows []LogEntry `json:"rows"`
-	}
-	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &response); err != nil {
-		t.Fatal(err)
-	}
-	if got := response.Rows[0].Message; got != "checkout" {
-		t.Fatalf("resource message = %q", got)
-	}
-	if got := response.Rows[0].Attributes; got["resource_k8s.container.name"] != "checkout" || got["msg"] != "attribute message" {
-		t.Fatalf("attributes = %#v", got)
+			result, _, err := NewGetServiceLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+				ServiceName:       "api",
+				StartTimeISO:      "2023-11-14T22:13:20Z",
+				EndTimeISO:        "2023-11-14T22:23:20Z",
+				ResponseMode:      "raw",
+				MessageField:      `resources['k8s.container.name']`,
+				IncludeAttributes: []string{`resources['k8s.container.name']`, `attributes['msg']`},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var response struct {
+				Rows []LogEntry `json:"rows"`
+			}
+			if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &response); err != nil {
+				t.Fatal(err)
+			}
+			if got := response.Rows[0].Message; got != "checkout" {
+				t.Fatalf("resource message = %q", got)
+			}
+			if got := response.Rows[0].Attributes; got["resource_k8s.container.name"] != "checkout" || got["msg"] != "attribute message" {
+				t.Fatalf("attributes = %#v", got)
+			}
+		})
 	}
 }
 
@@ -76,6 +87,48 @@ func TestGetServiceLogsRejectsInvalidProjectionBeforeRequest(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "single quotes") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestMessageProjectionRejectsCanonicalFieldsAcrossTools(t *testing.T) {
+	tests := map[string]func() error{
+		"get_logs": func() error {
+			_, _, err := NewGetLogsHandler(nil, apiModeCfg("http://unused"))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+				LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
+				MessageField: "SeverityText",
+			})
+			return err
+		},
+		"get_service_logs": func() error {
+			_, _, err := NewGetServiceLogsHandler(nil, apiModeCfg("http://unused"))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+				ServiceName:  "api",
+				MessageField: "SeverityText",
+			})
+			return err
+		},
+		"get_service_logs_include_attributes": func() error {
+			_, _, err := NewGetServiceLogsHandler(nil, apiModeCfg("http://unused"))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+				ServiceName:       "api",
+				IncludeAttributes: []string{"SeverityText"},
+			})
+			return err
+		},
+		"get_log_patterns": func() error {
+			_, _, err := NewGetLogPatternsHandler(nil, apiModeCfg("http://unused"))(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
+				LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "api"},
+				MessageField:        "SeverityText",
+			})
+			return err
+		},
+	}
+
+	for name, run := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := run()
+			if err == nil || !strings.Contains(err.Error(), "attribute or resource selector") {
+				t.Fatalf("error = %v", err)
+			}
+		})
 	}
 }
 

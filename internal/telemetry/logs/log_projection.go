@@ -19,7 +19,7 @@ type serviceLogProjection struct {
 func compileLogProjection(messageField string, includeAttributes []string) (serviceLogProjection, error) {
 	var projection serviceLogProjection
 	if strings.TrimSpace(messageField) != "" {
-		field, err := compileServiceLogAttributeField(messageField, "message_field")
+		field, err := compileLogProjectionField(messageField, "message_field")
 		if err != nil {
 			return projection, err
 		}
@@ -41,7 +41,7 @@ func validateIncludedAttributes(attributes []string) ([]string, error) {
 	result := make([]string, 0, len(attributes))
 	bytes := 0
 	for i, name := range attributes {
-		field, err := compileServiceLogAttributeField(name, fmt.Sprintf("include_attributes[%d]", i))
+		field, err := compileLogProjectionField(name, fmt.Sprintf("include_attributes[%d]", i))
 		if err != nil {
 			return nil, err
 		}
@@ -57,6 +57,17 @@ func validateIncludedAttributes(attributes []string) ([]string, error) {
 		result = append(result, name)
 	}
 	return result, nil
+}
+
+func compileLogProjectionField(field, path string) (string, error) {
+	compiled, err := compileServiceLogAttributeField(field, path)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(compiled, "attributes[") || strings.HasPrefix(compiled, "resources[") {
+		return compiled, nil
+	}
+	return "", fmt.Errorf("invalid log field reference %q at %s: use an attribute or resource selector", field, path)
 }
 
 func logProjectionLabel(field string) string {
