@@ -33,6 +33,10 @@ func buildCodeModeEntry[In, Out any](
 	if err != nil {
 		return codemode.ToolEntry{}, fmt.Errorf("codemode %q schema map: %w", tool.Name, err)
 	}
+	resolvedSchema, err := schema.Resolve(nil)
+	if err != nil {
+		return codemode.ToolEntry{}, fmt.Errorf("codemode %q schema resolve: %w", tool.Name, err)
+	}
 
 	check := argumentChecks[tool.Name]
 	if tool.Name == "get_log_patterns" {
@@ -55,6 +59,13 @@ func buildCodeModeEntry[In, Out any](
 				return utils.ToolErrorResult(checkErr.Error()), nil
 			}
 			raw = checked
+		}
+		var value any
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return utils.ToolErrorResult(fmt.Sprintf("invalid arguments for %s: %v", tool.Name, err)), nil
+		}
+		if err := resolvedSchema.Validate(value); err != nil {
+			return utils.ToolErrorResult(fmt.Sprintf("invalid arguments for %s: %v", tool.Name, err)), nil
 		}
 		var in In
 		if len(raw) > 0 {
