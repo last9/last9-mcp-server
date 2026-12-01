@@ -64,6 +64,13 @@ func TestDashboardRegionRoutesPromQLDatasource(t *testing.T) {
 				if requestBody["read_url"] != tc.wantURL {
 					t.Fatalf("read_url = %v, want %s", requestBody["read_url"], tc.wantURL)
 				}
+				wantPrefix := "us"
+				if tc.region == "eu-west-1" {
+					wantPrefix = "eu"
+				}
+				if requestBody["username"] != wantPrefix+"-user" || requestBody["password"] != wantPrefix+"-pass" {
+					t.Fatalf("credentials = %v/%v, want %s credentials", requestBody["username"], requestBody["password"], wantPrefix)
+				}
 			})
 		}
 	}

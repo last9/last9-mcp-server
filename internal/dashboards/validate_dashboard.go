@@ -161,7 +161,6 @@ func validateDashboardInput(args ValidateDashboardArgs) (*validatedDashboardArgs
 // NewValidateDashboardHandler returns the MCP tool handler for validate_dashboard.
 func NewValidateDashboardHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ValidateDashboardArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args ValidateDashboardArgs) (*mcp.CallToolResult, any, error) {
-		cfg := cfg.WithRegion(args.Region)
 		definition, unwrapped, envelopeErr := unwrapDashboardEnvelope(args.DashboardDefinition)
 		if envelopeErr != "" {
 			return jsonToolResult(map[string]any{
@@ -178,6 +177,10 @@ func NewValidateDashboardHandler(client *http.Client, cfg models.Config) func(co
 				"error":   "invalid_input",
 				"detail":  errs,
 			})
+		}
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
 		}
 
 		exec := &validateExecutor{client: client, cfg: cfg}

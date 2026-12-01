@@ -37,8 +37,11 @@ type PreviewDashboardArgs struct {
 
 func NewPreviewDashboardHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PreviewDashboardArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args PreviewDashboardArgs) (*mcp.CallToolResult, any, error) {
-		cfg := cfg.WithRegion(args.Region)
 		parsed, err := validatePreviewArgs(args)
+		if err != nil {
+			return nil, nil, err
+		}
+		cfg, err := cfg.ResolveRegion(args.Region)
 		if err != nil {
 			return nil, nil, err
 		}
