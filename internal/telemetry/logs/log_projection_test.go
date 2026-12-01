@@ -54,6 +54,39 @@ func TestResourceProjectionUsesRawResourceLabel(t *testing.T) {
 	}
 }
 
+func TestProjectedMessagePreservesWhitespaceInRawMode(t *testing.T) {
+	queryResult := `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"msg":"  first line\n\tsecond line  "},"values":[["1700000000000000000","fallback body"]]},{"stream":{"msg":" \t\n "},"values":[["1700000001000000000","whitespace fallback"]]}]}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(queryResult))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := apiModeCfg(srv.URL)
+	cfg.UseLogSearchAPI = false
+
+	result, _, err := NewGetServiceLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+		ServiceName:  "api",
+		StartTimeISO: "2023-11-14T22:13:20Z",
+		EndTimeISO:   "2023-11-14T22:23:20Z",
+		ResponseMode: "raw",
+		MessageField: `attributes['msg']`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Rows []LogEntry `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &response); err != nil {
+		t.Fatal(err)
+	}
+	if got := response.Rows[0].Message; got != "  first line\n\tsecond line  " {
+		t.Fatalf("projected message = %q", got)
+	}
+	if got := response.Rows[1].Message; got != "whitespace fallback" {
+		t.Fatalf("whitespace-only projected message = %q", got)
+	}
+}
+
 func TestParseServiceLogEntriesProjectsMessageAndAttributes(t *testing.T) {
 	response := map[string]any{"data": map[string]any{"resultType": "streams", "result": []any{
 		map[string]any{"stream": map[string]any{"severity": "INFO", "msg": "order 42 failed", "status": "500", "ignored": "secret"}, "values": []any{
