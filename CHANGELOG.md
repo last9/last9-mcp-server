@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added an opt-in MCP Events poll-mode prototype for alert state changes, change events and new exception fingerprints, with toolset-aware discovery and resumable deduplicating cursors (#767).
 - Added a hosted MCP plugin package with portable Agent Plugins metadata, Claude and Cursor compatibility manifests, and Last9-owned marketplace indexes; vendor catalog submissions and authenticated client verification remain separate (#775).
 - Added official MCP Registry metadata for hosted browser-OAuth and local npm installations, with registry publication following successful npm releases and no runtime behavior change (#744).
 - `execute_code` returns a bounded structured trace of each inner tool call, including its arguments, duration, error status and result preview, so hosts and evaluators can inspect calls hidden behind the Code Mode wrapper (#742).
@@ -32,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - More tools now return a Last9 dashboard deep link in `_meta.reference_url`: Metrics for `prometheus_range_query`, `prometheus_instant_query`, `get_metric_status` and `get_change_events`; Logs for `get_log_attributes`; Traces for `get_trace_attributes`, `get_trace_attribute_values` and `get_trace_attribute_deviations`; Discover Services for `get_service_environments`, `get_service_profile` and `describe_alert_chart`; Discover Databases for `get_database_server_metrics`; Alert Groups for `get_alert_rule_state`; Profiles for `get_profile_services`, `get_profile_summary`, `get_flamegraph` and `get_top_functions`; and Grafana for `grafana_search_dashboards`, `grafana_list_folders`, `grafana_list_folder_dashboards` and `grafana_get_dashboard`. Metrics links use the cluster of the datasource the query ran on (#572).
 
 ### Fixed
+- Exception event polling now overlaps the upstream whole-second query boundary and applies the precise cursor locally, preventing fractional cursors from permanently skipping the next occurrence (#767).
 - `list_datasources` and `get_workspace_overview` now advertise output schemas and return typed `structuredContent` alongside their existing JSON text, so code-mode clients can consume their orientation data (#736).
 - Alert write tools now return before typical MCP client timeouts: slow pre-write rule lookups report that nothing changed and can be retried, while interrupted mutations report an unknown outcome and direct callers to verify before retrying (#740).
 - Rejected policy-excluded `get_trace_attribute_deviations` filter fields locally with accepted-field and `get_traces` recovery guidance instead of forwarding them into an HTTP 422 (#723).

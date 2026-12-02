@@ -33,6 +33,7 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/codemode"
+	eventspkg "last9-mcp/internal/events"
 	"last9-mcp/internal/models"
 	l9telemetry "last9-mcp/internal/telemetry"
 	"last9-mcp/internal/toolsets"
@@ -63,6 +64,10 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 	fs := flag.NewFlagSet("last9-mcp", flag.ExitOnError)
 
 	var cfg models.Config
+	experimentalEvents, err := experimentalEventsFromEnv()
+	if err != nil {
+		return cfg, err
+	}
 	fs.StringVar(&cfg.RefreshToken, "refresh_token", "", "Last9 refresh token for authentication")
 	fs.StringVar(&cfg.DatasourceName, "datasource", os.Getenv("LAST9_DATASOURCE"), "Datasource name to use (overrides default datasource)")
 	fs.StringVar(&cfg.APIHost, "api_host", os.Getenv("LAST9_API_HOST"), "API host (defaults to app.last9.io)")
@@ -72,6 +77,7 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 	fs.IntVar(&cfg.RequestRateBurst, "burst", 1, "Request burst capacity")
 	fs.IntVar(&cfg.MaxGetLogsEntries, "max_get_logs_entries", models.DefaultMaxGetLogsEntries, "Maximum number of entries returned by chunked raw get_logs requests")
 	fs.BoolVar(&cfg.HTTPMode, "http", false, "Run as HTTP server instead of STDIO")
+	fs.BoolVar(&cfg.ExperimentalEvents, "experimental-events", experimentalEvents, "Serve the experimental MCP Events poll extension (env LAST9_MCP_EXPERIMENTAL_EVENTS)")
 	cfg.UserTokenFallback = userTokenFallbackFromEnv()
 	fs.StringVar(&cfg.Port, "port", "8080", "HTTP server port")
 	fs.StringVar(&cfg.Host, "host", "localhost", "HTTP server host")
@@ -121,6 +127,18 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func experimentalEventsFromEnv() (bool, error) {
+	value := os.Getenv("LAST9_MCP_EXPERIMENTAL_EVENTS")
+	if value == "" {
+		return false, nil
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("invalid LAST9_MCP_EXPERIMENTAL_EVENTS %q: %w", value, err)
+	}
+	return enabled, nil
 }
 
 // toolFilterFlags holds the flags that decide the served tool surface. Serving
@@ -208,6 +226,13 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 	workflows.Register(server)
 	if err := registerToolsAndInstructions(server, cfg); err != nil {
 		return nil, fmt.Errorf("failed to build the served surface: %w", err)
+	}
+	if cfg.ExperimentalEvents {
+		available := eventspkg.Availability{Alerts: cfg.ToolFilter.Tools.Allows("get_alerts"), Metrics: cfg.ToolFilter.Tools.Allows("get_change_events"), Logs: cfg.ToolFilter.Tools.Allows("get_exceptions")}
+		service := eventspkg.New(eventSource(auth.GetHTTPClient(), cfg), utils.Now)
+		if err := eventspkg.Register(server.Server, service, available); err != nil {
+			return nil, fmt.Errorf("failed to register experimental events: %w", err)
+		}
 	}
 	server.Server.AddReceivingMiddleware(middleware...)
 	return server, nil

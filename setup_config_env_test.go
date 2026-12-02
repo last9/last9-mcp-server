@@ -46,3 +46,18 @@ func TestSetupConfigReadsRefreshTokenFromEnv(t *testing.T) {
 		t.Fatalf("RefreshToken = %q, want value from LAST9_REFRESH_TOKEN", cfg.RefreshToken)
 	}
 }
+
+func TestSetupConfigReadsExperimentalEventsFromEnv(t *testing.T) {
+	t.Setenv("LAST9_MCP_EXPERIMENTAL_EVENTS", "true")
+	old := os.Args
+	t.Cleanup(func() { os.Args = old })
+	os.Args = []string{"last9-mcp"}
+
+	cfg, err := SetupConfig(models.Config{RefreshToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ExperimentalEvents {
+		t.Fatal("ExperimentalEvents = false, want true")
+	}
+}
