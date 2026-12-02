@@ -256,6 +256,48 @@ func TestServedToolMetadata(t *testing.T) {
 	}
 }
 
+func TestToolDescriptionsFitClientCutoff(t *testing.T) {
+	const maxDescriptionBytes = 4096
+	tools, _ := servedSurface(t)
+	for _, tool := range tools {
+		if len(tool.Description) > maxDescriptionBytes {
+			t.Errorf("%s description is %d bytes, client cutoff %d", tool.Name, len(tool.Description), maxDescriptionBytes)
+		}
+	}
+}
+
+func TestAnthropicToolMetadata(t *testing.T) {
+	wantResultSize := map[string]int{
+		"get_logs":            32000,
+		"get_service_logs":    32000,
+		"get_traces":          500000,
+		"get_trace_waterfall": 500000,
+		"get_dashboard":       500000,
+	}
+	wantAlwaysLoad := map[string]bool{
+		"get_service_summary": true,
+		"get_logs":            true,
+		"get_alerts":          true,
+		"search_docs":         true,
+	}
+	tools, _ := servedSurface(t)
+	for _, tool := range tools {
+		if want, ok := wantResultSize[tool.Name]; ok {
+			if got := tool.Meta["anthropic/maxResultSizeChars"]; got != float64(want) && got != want {
+				t.Errorf("%s max result size = %v, want %d", tool.Name, got, want)
+			}
+			delete(wantResultSize, tool.Name)
+		}
+		if got, _ := tool.Meta["anthropic/alwaysLoad"].(bool); got != wantAlwaysLoad[tool.Name] {
+			t.Errorf("%s alwaysLoad = %v, want %v", tool.Name, got, wantAlwaysLoad[tool.Name])
+		}
+		delete(wantAlwaysLoad, tool.Name)
+	}
+	if len(wantResultSize) != 0 || len(wantAlwaysLoad) != 0 {
+		t.Fatalf("metadata names not served: result=%v alwaysLoad=%v", wantResultSize, wantAlwaysLoad)
+	}
+}
+
 func TestGetAlertsServedSchemaLimitsStateValues(t *testing.T) {
 	tools, _ := servedSurface(t)
 	for _, tool := range tools {
