@@ -1,12 +1,10 @@
 {
   "last9": {
     "includeTools": [
-      "add_panel",
       "analyze_change_impact",
       "create_alert",
       "create_alert_from_chart",
       "create_dashboard",
-      "create_dashboard_guide",
       "create_kpi",
       "describe_alert_chart",
       "get_alert_config",
@@ -47,12 +45,8 @@
       "prometheus_labels",
       "prometheus_range_query",
       "recommend_alert_config",
-      "search_stats",
-      "set_title",
-      "set_variable",
       "update_alert",
       "update_dashboard",
-      "update_panel",
       "validate_alert_expression",
       "validate_dashboard"
     ],

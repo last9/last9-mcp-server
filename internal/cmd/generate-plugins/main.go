@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -71,7 +72,7 @@ func generate(out, toolsPath string) error {
 	if err := generateCodexGuard(filepath.Join(out, "codex"), toolsPath); err != nil {
 		return err
 	}
-	return generateAmp(filepath.Join(out, "amp", "last9"))
+	return generateAmp(filepath.Join(out, "amp", "last9"), toolsPath)
 }
 
 func generateCodexGuard(dst, toolsPath string) error {
@@ -123,7 +124,11 @@ func manifest(name string) map[string]any {
 	}
 }
 
-func generateAmp(dst string) error {
+func generateAmp(dst, toolsPath string) error {
+	served, err := servedToolNames(toolsPath)
+	if err != nil {
+		return err
+	}
 	entries, err := os.ReadDir("skills")
 	if err != nil {
 		return err
@@ -157,6 +162,7 @@ func generateAmp(dst string) error {
 	}
 	sort.Strings(names)
 	sort.Strings(tools)
+	tools = slices.DeleteFunc(tools, func(name string) bool { return !served[name] })
 	body := "---\nname: last9\ndescription: Use Last9 telemetry and workflows to investigate incidents, query observability data, build dashboards, and author alerts.\n---\n\nLoad the focused skill under `references/skills/` that matches the task. Available skills:\n\n"
 	for _, name := range names {
 		body += "- `" + name + "`\n"
@@ -170,6 +176,26 @@ func generateAmp(dst string) error {
 	return writeJSON(filepath.Join(dst, "mcp.json"), map[string]any{
 		"last9": map[string]any{"url": serverURL, "includeTools": tools},
 	})
+}
+
+func servedToolNames(toolsPath string) (map[string]bool, error) {
+	data, err := os.ReadFile(toolsPath)
+	if err != nil {
+		return nil, err
+	}
+	var dump struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(data, &dump); err != nil {
+		return nil, fmt.Errorf("decode tools: %w", err)
+	}
+	served := make(map[string]bool, len(dump.Tools))
+	for _, tool := range dump.Tools {
+		served[tool.Name] = true
+	}
+	return served, nil
 }
 
 func copyTree(src, dst string) error {
