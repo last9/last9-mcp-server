@@ -166,6 +166,20 @@ func TestRegisterAllTools_ExposesDashboardObjectSchemas(t *testing.T) {
 	}
 }
 
+func TestRegisterAllToolsExposesOrientationOutputSchemas(t *testing.T) {
+	tools, _ := servedSurface(t)
+	for _, name := range []string{"list_datasources", "get_workspace_overview"} {
+		tool := toolByName(t, tools, name)
+		if tool.OutputSchema == nil {
+			t.Errorf("%s has no output schema", name)
+			continue
+		}
+		if got := schemaAsMap(t, tool.OutputSchema)["type"]; got != "object" {
+			t.Errorf("%s output schema type = %v, want object", name, got)
+		}
+	}
+}
+
 func TestGetDashboardSchemaAcceptsEitherIDSpelling(t *testing.T) {
 	tools, _ := servedSurface(t)
 	schema := schemaAsMap(t, toolByName(t, tools, "get_dashboard").InputSchema)
