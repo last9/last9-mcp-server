@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added official MCP Registry metadata for hosted browser-OAuth and local npm installations, with registry publication following successful npm releases and no runtime behavior change (#744).
 - `execute_code` returns a bounded structured trace of each inner tool call, including its arguments, duration, error status and result preview, so hosts and evaluators can inspect calls hidden behind the Code Mode wrapper (#742).
 - Added opt-in Linux-only Code Mode (`--code-mode` / `LAST9_MCP_CODE_MODE=true`, and per-request HTTP `X-Last9-Mode: code` / `?mode=code`): replaces individual read-only tools on `tools/list` with `search_tools` (typed signature discovery) and `execute_code` (pure-Go `goja` sandbox with `last9.<tool_name>(args)` and concurrent `last9.parallel(...)` fan-out, bounded by timeout, call count, and payload/output caps), while keeping write/mutation tools directly on `tools/list` so approval prompts remain intact (#721).
 - `get_log_patterns`, `get_logs` summary mode, and `get_service_logs` accept `message_field` to cluster an attribute instead of a constant Body with per-line Body fallback; `get_service_logs` can also project up to 10 bounded attributes into raw rows, and summaries suggest message-like attributes when appropriate (#717).
@@ -31,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and reports the one-hour snapshot limit instead of suggesting a shorter interval (#666).
+- `list_datasources` and `get_workspace_overview` now advertise output schemas and return typed `structuredContent` alongside their existing JSON text, so code-mode clients can consume their orientation data (#736).
+- Alert write tools now return before typical MCP client timeouts: slow pre-write rule lookups report that nothing changed and can be retried, while interrupted mutations report an unknown outcome and direct callers to verify before retrying (#740).
+- Rejected policy-excluded `get_trace_attribute_deviations` filter fields locally with accepted-field and `get_traces` recovery guidance instead of forwarding them into an HTTP 422 (#723).
 - `get_logs`, `get_traces` and `get_log_patterns` now surface allowlisted machine-readable configuration codes from backend 5xx responses, naming the queried region and explaining that retrying cannot fix the configuration; all three accept a `region` override, and `get_logs` no longer adds scan-narrowing guidance for these errors. Other 5xx bodies remain hidden (#711).
 - `get_logs` now rejects filters and aggregations that use a non-indexed `attributes['field']` before a parse stage can produce it, returning the body-field parse hint when discovery finds one instead of silently returning empty or wrong results. Indexed fields, fields produced by an earlier parse, and queries whose attribute discovery fails continue unchanged (#733).
 - `get_dashboard` no longer publishes a top-level schema combinator that strict function-calling providers reject; both `id` and `dashboard_id` remain accepted and missing identifiers return actionable guidance (#718).
