@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "9ca3a577db14a15bdb655fe6907ed4986095bfa93ae2068348d59b5eb624e4fc"
+	const want = "caafd0e8c09aa59d17732df76fa714a379bda7f90f78348bd03724806ee2a9e6"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -291,7 +291,6 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 		{"\"type\":\"window_aggregate\",\"function\":{\"$count\":[]}", "must include the required stage type in the windowed count example"},
 		{"Ops: `$and`/`$or`/`$not`", "must retain a useful filter operator list"},
 		{"`$containsWords` args `[field,word]` (e.g. `[\"Body\",\"timeout\"]`)", "must show the required field argument for body-word filters"},
-		{"NOT SQL", "must clarify logjson_query is not SQL"},
 		{"Pass JSON stages in `logjson_query`, never `pipeline`", "must name the get_logs argument rather than a generic pipeline key"},
 		{"$neq", "must document existence idiom"},
 		{"`$neq` (is not X; never `$not`+`$eq`)", "must route negated equality to $neq"},
@@ -322,7 +321,6 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 		{"word/ID (even service-like)→`Body` `$containsWords`", "must search standalone identifiers, even service-like ones, as Body words"},
 		{"`$contains` only for substrings", "must reserve the substring operator for true substrings"},
 		{"Service known/findable→scope `ServiceName` + narrow window first", "must scope free-text searches by service and window first"},
-		{"Stages: `filter`|`parse`|`aggregate`|`window_aggregate` (no `transform`/`select`)", "must list valid stage types up front"},
 		{"`$regex` (RE2: no lookaround)", "must state the accepted regexp flavor"},
 		{"`community_member_id`→`attributes['key']`, `resource_attributes['key']`→`resources['key']`", "must show wrong→right field references"},
 	}

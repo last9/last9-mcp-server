@@ -1,4 +1,4 @@
-Pass JSON stages in `logjson_query`, never `pipeline`; **NOT SQL**/`stage`/`conditions`. Stages: `filter`|`parse`|`aggregate`|`window_aggregate` (no `transform`/`select`).
+Pass JSON stages in `logjson_query`, never `pipeline`.
 
 **Profile:** service→`get_service_profile`; `signal_shape`/`telemetry`. Stale→discovery; 400→`get_log_attributes_for_pipeline`, retry.
 
