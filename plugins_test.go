@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,27 @@ import (
 
 	"last9-mcp/internal/toolsets"
 )
+
+func TestCodexWriteGuardUsesPluginRoot(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("plugins", "codex", "hooks", "hooks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	command := config.Hooks["PreToolUse"][0].Hooks[0].Command
+	if !strings.Contains(command, "${PLUGIN_ROOT}/") {
+		t.Fatalf("command = %q, want a path rooted at ${PLUGIN_ROOT}", command)
+	}
+}
 
 func TestGeneratedPluginsAreCurrent(t *testing.T) {
 	out := t.TempDir()
