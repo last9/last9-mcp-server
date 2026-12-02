@@ -123,7 +123,7 @@ func TestChangeEventSampleBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []TimeSeriesPoint{{100.125, 2}, {105.5, 3}, {110.875, 4}}
+	want := []TimeSeriesPoint{{Timestamp: 100.125, Value: 2}, {Timestamp: 105.5, Value: 3}, {Timestamp: 110.875, Value: 4}}
 	if len(got) != 1 || !reflect.DeepEqual(got[0].Values, want) {
 		t.Fatalf("got %+v, want %v", got, want)
 	}
