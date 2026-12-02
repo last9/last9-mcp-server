@@ -495,6 +495,56 @@ func TestDeviationAllowsCohortFilterFields(t *testing.T) {
 	}
 }
 
+func TestDeviationLegacyAttributeFilterStillNormalizesBeforePolicyCheck(t *testing.T) {
+	request, err := buildDeviationAPIRequest(GetTraceAttributeDeviationsArgs{
+		ComparisonMode:     "latency",
+		ServiceName:        "checkout",
+		Environment:        "prod",
+		LatencyThresholdMs: 100,
+		Filters: []map[string]interface{}{
+			{"$eq": []interface{}{"attributes.http.method", "GET"}},
+		},
+	}, time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("legacy attribute filter should be allowed: %v", err)
+	}
+	field := request.Scope.Filters[0]["$eq"].([]interface{})[0]
+	if field != `attributes['http.method']` {
+		t.Fatalf("filter field = %q, want normalized bracket syntax", field)
+	}
+}
+
+func TestDeviationRejectsPolicyExcludedDiscoveredFilterFieldBeforeUpstream(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	handler := NewGetTraceAttributeDeviationsHandler(server.Client(), tracesTestConfig(server.URL))
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetTraceAttributeDeviationsArgs{
+		ComparisonMode:     "latency",
+		ServiceName:        "checkout",
+		Environment:        "prod",
+		LatencyThresholdMs: 100,
+		Filters: []map[string]interface{}{
+			{"$eq": []interface{}{`attributes['net.peer.name']`, "example.com"}},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected policy-excluded discovered field to be rejected")
+	}
+	for _, want := range []string{`attributes['net.peer.name']`, "sensitive or high-cardinality", "get_traces"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q does not contain %q", err, want)
+		}
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("invalid filter made %d upstream requests, want 0", got)
+	}
+}
+
 // Integration test against the live Last9 attribute-deviations endpoint. It is
 // gated by TEST_REFRESH_TOKEN / LAST9_REFRESH_TOKEN via SetupTestConfigOrSkip;
 // without a token it skips (the repo convention for all *_Integration tests).
