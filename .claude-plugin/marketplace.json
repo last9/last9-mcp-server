@@ -1,0 +1,14 @@
+{
+  "name": "last9-plugins",
+  "owner": { "name": "Last9" },
+  "metadata": {
+    "description": "Last9 observability integrations for coding agents."
+  },
+  "plugins": [
+    {
+      "name": "last9",
+      "source": "./plugins/last9",
+      "description": "Investigate production errors, latency, and deployments with Last9 observability."
+    }
+  ]
+}
