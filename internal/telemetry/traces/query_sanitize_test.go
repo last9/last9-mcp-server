@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+func TestTraceGroupbyRequiresAggregate(t *testing.T) {
+	query := []map[string]interface{}{{
+		"type": "filter", "query": map[string]interface{}{"$and": []interface{}{}},
+		"groupby": map[string]interface{}{"ServiceName": "service"},
+	}}
+	err := SanitizeTraceJSONQuery(query)
+	if err == nil || !strings.Contains(err.Error(), "count or grouped results require an aggregate stage") {
+		t.Fatalf("expected aggregate correction, got %v", err)
+	}
+}
+
 func TestSanitizeTraceJSONQuery_ValidPipelines(t *testing.T) {
 	tests := []struct {
 		name   string
