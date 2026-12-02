@@ -8,8 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Added a hosted MCP plugin package with portable Agent Plugins metadata, Claude and Cursor compatibility manifests, and Last9-owned marketplace indexes; vendor catalog submissions and authenticated client verification remain separate (#775).
 - Added an opt-in MCP Events poll-mode prototype for alert state changes, change events and new exception fingerprints, with toolset-aware discovery and resumable deduplicating cursors (#767).
+- Added a hosted MCP plugin package with portable Agent Plugins metadata, Claude and Cursor compatibility manifests, and Last9-owned marketplace indexes; vendor catalog submissions and authenticated client verification remain separate (#775).
 - Added official MCP Registry metadata for hosted browser-OAuth and local npm installations, with registry publication following successful npm releases and no runtime behavior change (#744).
 - `execute_code` returns a bounded structured trace of each inner tool call, including its arguments, duration, error status and result preview, so hosts and evaluators can inspect calls hidden behind the Code Mode wrapper (#742).
 - Added opt-in Linux-only Code Mode (`--code-mode` / `LAST9_MCP_CODE_MODE=true`, and per-request HTTP `X-Last9-Mode: code` / `?mode=code`): replaces individual read-only tools on `tools/list` with `search_tools` (typed signature discovery) and `execute_code` (pure-Go `goja` sandbox with `last9.<tool_name>(args)` and concurrent `last9.parallel(...)` fan-out, bounded by timeout, call count, and payload/output caps), while keeping write/mutation tools directly on `tools/list` so approval prompts remain intact (#721).
