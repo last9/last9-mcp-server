@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,22 @@ const (
 	DefaultMaxOutputBytes = 32 << 10 // 32 KiB returned to the model
 	DefaultMaxMemoryBytes = 64 << 20 // 64 MiB worker allocation headroom
 )
+
+// maxEnvOutputBytes bounds the env override for MaxOutputBytes: hosts that need
+// full JSON from read tools (e.g. evaluators routing calls through the sandbox)
+// can raise it, but never into unbounded territory.
+const maxEnvOutputBytes = 1 << 20
+
+// LimitsFromEnv applies the optional LAST9_CODE_MODE_MAX_OUTPUT_BYTES override.
+func LimitsFromEnv(getenv func(string) string) Limits {
+	l := Limits{}
+	if raw := strings.TrimSpace(getenv("LAST9_CODE_MODE_MAX_OUTPUT_BYTES")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			l.MaxOutputBytes = min(n, maxEnvOutputBytes)
+		}
+	}
+	return l
+}
 
 // Limits caps time, tool fan-out, and memory for one script run.
 type Limits struct {

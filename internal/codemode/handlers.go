@@ -12,7 +12,7 @@ import (
 // SearchToolsArgs configures search_tools lookups in code mode.
 type SearchToolsArgs struct {
 	Query         string `json:"query,omitempty" jsonschema:"Keyword or exact tool name to search for (e.g. 'logs', 'prometheus', 'get_traces'). Omit or pass empty string to list available read-only tools in name order, up to limit."`
-	Limit         int    `json:"limit,omitempty" jsonschema:"Maximum number of matching tools to return (1-50, default 10)."`
+	Limit         int    `json:"limit,omitempty" jsonschema:"Maximum number of matching tools to return (1-500, default 10)."`
 	IncludeSchema bool   `json:"include_schema,omitempty" jsonschema:"Include full description and JSON inputSchema for each match (always included for an exact tool name match)."`
 }
 

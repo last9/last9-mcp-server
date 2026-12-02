@@ -218,3 +218,49 @@ func testToolEntry(name, result string) ToolEntry {
 		},
 	}
 }
+
+func TestSearchToolsListsWholeRegistry(t *testing.T) {
+	entries := make([]ToolEntry, 0, 120)
+	for i := 0; i < 120; i++ {
+		entries = append(entries, ToolEntry{Name: fmt.Sprintf("tool_%03d", i), Description: "read tool", InputSchema: map[string]any{"type": "object"}, Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return textResult("{}"), nil
+		}})
+	}
+	reg := NewRegistry(entries)
+	handler := NewSearchToolsHandler(reg)
+	result, _, err := handler(context.Background(), nil, SearchToolsArgs{Limit: 500, IncludeSchema: true})
+	if err != nil {
+		t.Fatalf("search_tools: %v", err)
+	}
+	var payload struct {
+		TotalAvailable int            `json:"total_available"`
+		Matches        []SearchResult `json:"matches"`
+	}
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &payload); err != nil {
+		t.Fatalf("unmarshal search_tools result: %v", err)
+	}
+	if payload.TotalAvailable != 120 || len(payload.Matches) != 120 {
+		t.Fatalf("total=%d matches=%d, want 120/120", payload.TotalAvailable, len(payload.Matches))
+	}
+	if payload.Matches[0].InputSchema == nil {
+		t.Fatal("include_schema did not attach input schemas")
+	}
+}
+
+func TestLimitsFromEnvOutputOverride(t *testing.T) {
+	get := func(v string) func(string) string {
+		return func(string) string { return v }
+	}
+	if got := LimitsFromEnv(get("")).MaxOutputBytes; got != 0 {
+		t.Fatalf("unset env MaxOutputBytes = %d, want 0 (default applied later)", got)
+	}
+	if got := LimitsFromEnv(get("262144")).MaxOutputBytes; got != 262144 {
+		t.Fatalf("override MaxOutputBytes = %d, want 262144", got)
+	}
+	if got := LimitsFromEnv(get("99999999")).MaxOutputBytes; got != maxEnvOutputBytes {
+		t.Fatalf("oversized override clamped to %d, want %d", got, maxEnvOutputBytes)
+	}
+	if got := LimitsFromEnv(get("not-a-number")).MaxOutputBytes; got != 0 {
+		t.Fatalf("invalid override MaxOutputBytes = %d, want 0", got)
+	}
+}
