@@ -172,6 +172,10 @@ func TestRegisterAllToolsExposesOrientationOutputSchemas(t *testing.T) {
 		tool := toolByName(t, tools, name)
 		if tool.OutputSchema == nil {
 			t.Errorf("%s has no output schema", name)
+			continue
+		}
+		if got := schemaAsMap(t, tool.OutputSchema)["type"]; got != "object" {
+			t.Errorf("%s output schema type = %v, want object", name, got)
 		}
 	}
 }

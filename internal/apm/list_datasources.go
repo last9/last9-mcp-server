@@ -19,8 +19,12 @@ type datasourceView struct {
 	IsDefault bool   `json:"is_default"`
 }
 
+type listDatasourcesResult struct {
+	Datasources []datasourceView `json:"datasources"`
+}
+
 func ListDatasourcesOutputSchema() *jsonschema.Schema {
-	schema, err := jsonschema.For[[]datasourceView](nil)
+	schema, err := jsonschema.For[listDatasourcesResult](nil)
 	if err != nil {
 		panic(fmt.Sprintf("list_datasources output schema: %v", err))
 	}
@@ -45,7 +49,7 @@ func NewListDatasourcesHandler(cfg models.Config) func(context.Context, *mcp.Cal
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: string(out)},
 			},
-			StructuredContent: views,
+			StructuredContent: listDatasourcesResult{Datasources: views},
 		}, nil, nil
 	}
 }
