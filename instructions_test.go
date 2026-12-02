@@ -185,6 +185,40 @@ func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 	}
 }
 
+func TestServerInstructionsFitClientCutoff(t *testing.T) {
+	const maxInstructionsBytes = 4096
+	for _, codeMode := range []bool{false, true} {
+		mode := "standard"
+		if codeMode {
+			mode = "code"
+		}
+		for _, spec := range append(toolsets.ValidNames(), "") {
+			t.Run(mode+"/toolsets="+spec, func(t *testing.T) {
+				instructions, _ := initializeWithMode(t, toolFilter(t, spec, false, ""), codeMode)
+				if len(instructions) > maxInstructionsBytes {
+					t.Errorf("instructions are %d bytes, client cutoff %d", len(instructions), maxInstructionsBytes)
+				}
+			})
+		}
+	}
+}
+
+func TestServerInstructionsFirst512BytesAreToolsetIndependent(t *testing.T) {
+	const prefixBytes = 512
+	for _, codeMode := range []bool{false, true} {
+		baseline, _ := initializeWithMode(t, toolFilter(t, "", false, ""), codeMode)
+		if len(baseline) < prefixBytes {
+			t.Fatalf("instructions are only %d bytes", len(baseline))
+		}
+		for _, spec := range toolsets.ValidNames() {
+			instructions, _ := initializeWithMode(t, toolFilter(t, spec, false, ""), codeMode)
+			if len(instructions) < prefixBytes || instructions[:prefixBytes] != baseline[:prefixBytes] {
+				t.Errorf("toolsets=%s changes the first %d instruction bytes", spec, prefixBytes)
+			}
+		}
+	}
+}
+
 func TestInstructionsMiddleware(t *testing.T) {
 	failure := errors.New("handshake failed")
 	tests := []struct {
