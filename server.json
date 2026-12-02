@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.last9/last9-mcp-server",
+  "title": "Last9 Observability",
+  "description": "Investigate production issues with Last9 logs, metrics, traces, alerts, and dashboards.",
+  "version": "0.24.0",
+  "repository": {
+    "url": "https://github.com/last9/last9-mcp-server",
+    "source": "github"
+  },
+  "websiteUrl": "https://last9.io/docs/ai/mcp",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://app.last9.io/api/mcp"
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@last9/mcp-server",
+      "version": "0.24.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "LAST9_REFRESH_TOKEN",
+          "description": "Last9 refresh token from API Access. Required only for local stdio installation.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}
