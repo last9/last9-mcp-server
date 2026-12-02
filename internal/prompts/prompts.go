@@ -1,6 +1,10 @@
 package prompts
 
-import _ "embed"
+import (
+	_ "embed"
+
+	agentskills "last9-mcp/skills"
+)
 
 //go:embed descriptions/get_exceptions.md
 var GetExceptionsInstructions string
@@ -308,37 +312,17 @@ var GetTopFunctionsDescription string
 //go:embed descriptions/get_profile_summary.md
 var GetProfileSummaryDescription string
 
-//go:embed workflows/scoped_log_attribute_discovery.md
-var ScopedLogAttributeDiscoveryWorkflow string
-
-//go:embed workflows/exception_root_cause_investigation.md
-var ExceptionRootCauseInvestigationWorkflow string
-
-//go:embed workflows/investigate_latency_spike.md
-var InvestigateLatencySpikeWorkflow string
-
-//go:embed workflows/diagnose_error_rate.md
-var DiagnoseErrorRateWorkflow string
-
-//go:embed workflows/analyze_slow_queries.md
-var AnalyzeSlowQueriesWorkflow string
-
-//go:embed workflows/on_call_runbook.md
-var OnCallRunbookWorkflow string
-
-//go:embed workflows/author_alert.md
-var AuthorAlertWorkflow string
+var ScopedLogAttributeDiscoveryWorkflow = agentskills.MustBody("scoped-log-attribute-discovery/SKILL.md")
+var ExceptionRootCauseInvestigationWorkflow = agentskills.MustBody("exception-root-cause-investigation/SKILL.md")
+var InvestigateLatencySpikeWorkflow = agentskills.MustBody("investigate-latency-spike/SKILL.md")
+var DiagnoseErrorRateWorkflow = agentskills.MustBody("diagnose-error-rate/SKILL.md")
+var AnalyzeSlowQueriesWorkflow = agentskills.MustBody("analyze-slow-queries/SKILL.md")
+var OnCallRunbookWorkflow = agentskills.MustBody("on-call-runbook/SKILL.md")
+var AuthorAlertWorkflow = agentskills.MustBody("author-alert/SKILL.md")
 
 // WorkflowPartials holds the {{define}} blocks workflow templates share.
-//
-//go:embed workflows/partials.md
-var WorkflowPartials string
+var WorkflowPartials = agentskills.MustBody("scoped-log-attribute-discovery/references/partials.md")
 
-//go:embed workflows/create_dashboard_guide.md
-var CreateDashboardGuideWorkflow string
-
-//go:embed workflows/dashboard_examples.md
-var DashboardExamplesWorkflow string
-
-//go:embed workflows/query_guide.md
-var QueryGuideWorkflow string
+var CreateDashboardGuideWorkflow = agentskills.MustBody("last9-dashboards/SKILL.md")
+var DashboardExamplesWorkflow = agentskills.MustBody("last9-dashboards/references/dashboard_examples.md")
+var QueryGuideWorkflow = agentskills.MustBody("last9-query-languages/SKILL.md")
