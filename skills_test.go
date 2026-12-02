@@ -42,6 +42,9 @@ func TestAgentSkillsStructure(t *testing.T) {
 		if !strings.HasPrefix(string(body), "---\nname: "+name+"\n") {
 			t.Errorf("%s frontmatter name must match its directory", path)
 		}
+		if strings.Contains(string(body), "\nmetadata: {") {
+			t.Errorf("%s frontmatter metadata must use a block mapping", path)
+		}
 	}
 	if found != 9 {
 		t.Errorf("found %d skills, want 9", found)
