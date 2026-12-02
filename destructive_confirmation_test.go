@@ -2,12 +2,66 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"last9-mcp/internal/toolsets"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestDestructiveConfirmationTarget(t *testing.T) {
+	tests := []struct {
+		name      string
+		tool      string
+		arguments string
+		want      []string
+	}{
+		{name: "alert", tool: "delete_alert", arguments: `{"entity_id":"group-2","id":"rule-7"}`, want: []string{"entity_id group-2", "ID rule-7"}},
+		{name: "channel", tool: "delete_notification_channel", arguments: `{"channel_id":42}`, want: []string{"channel_id 42"}},
+		{name: "dashboard", tool: "delete_dashboard", arguments: `{"id":"dashboard-3"}`, want: []string{"ID dashboard-3"}},
+		{name: "snapshot", tool: "delete_dashboard_snapshot", arguments: `{"id":"snapshot-4"}`, want: []string{"ID snapshot-4"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := destructiveConfirmationResult(tt.tool, json.RawMessage(tt.arguments), "state", "")
+			message := result.InputRequests[destructiveConfirmationRequest].(*mcp.ElicitParams).Message
+			for _, want := range tt.want {
+				if !strings.Contains(message, want) {
+					t.Errorf("message %q missing %q", message, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDeleteNotificationChannelConfirmationResolvesName(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/notification_settings/" {
+			t.Errorf("request = %s %s, want GET /notification_settings/", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"id":42,"name":"primary on-call","type":"slack"}]`))
+	}))
+	t.Cleanup(server.Close)
+
+	resolver := deleteNotificationChannelTargetResolver(server.Client(), writeToolTestConfig(server.URL))
+	result, target, err := resolver(context.Background(), json.RawMessage(`{"channel_id":42}`))
+	if err != nil || result != nil || target != `named "primary on-call"` {
+		t.Fatalf("result = %#v, target = %q, err = %v", result, target, err)
+	}
+	confirmation := destructiveConfirmationResult("delete_notification_channel", json.RawMessage(`{"channel_id":42}`), "state", target)
+	message := confirmation.InputRequests[destructiveConfirmationRequest].(*mcp.ElicitParams).Message
+	for _, want := range []string{`named "primary on-call"`, "channel_id 42"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("message %q missing %q", message, want)
+		}
+	}
+}
 
 func TestRegisteredDeleteReturnsInputRequired(t *testing.T) {
 	server := newRegisterTestServer(t)
