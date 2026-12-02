@@ -2,6 +2,7 @@ package codemode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -138,4 +139,157 @@ func utf8Text(size, boundary int) string {
 		prefix = boundary - 1
 	}
 	return strings.Repeat("x", prefix) + emoji + strings.Repeat("x", size-prefix-len(emoji))
+}
+
+func TestExecuteCodeStructuredContentCarriesCallArgs(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_test_data",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(`{"ok":true}`), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{
+		Code: `return last9.get_test_data({service_name: "checkout"});`,
+	})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	if result.StructuredContent == nil {
+		t.Fatal("successful execute_code result has no structuredContent")
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structuredContent: %v", err)
+	}
+	var payload struct {
+		Calls []CallRecord `json:"calls"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal structuredContent: %v", err)
+	}
+	if len(payload.Calls) != 1 {
+		t.Fatalf("calls length = %d, want 1", len(payload.Calls))
+	}
+	call := payload.Calls[0]
+	if call.Tool != "get_test_data" {
+		t.Fatalf("call tool = %q, want get_test_data", call.Tool)
+	}
+	if call.Args["service_name"] != "checkout" {
+		t.Fatalf("call args = %v, want service_name checkout", call.Args)
+	}
+}
+
+func TestExecuteCodeRecordedArgsBounded(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_test_data",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(`{"ok":true}`), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{
+		Code: `return last9.get_test_data({big: "x".repeat(64 * 1024)});`,
+	})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	raw, _ := json.Marshal(result.StructuredContent)
+	if !strings.Contains(string(raw), "_truncated") {
+		t.Fatalf("oversized call args not marked truncated: %s", raw)
+	}
+}
+
+func TestExecuteCodeStructuredContentCarriesFailedInnerCall(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_test_data",
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			return errResult("bad query syntax"), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{
+		Code: `return last9.get_test_data({service_name: "checkout"});`,
+	})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("script failure was not returned as a tool error")
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structuredContent: %v", err)
+	}
+	var payload struct {
+		Calls []CallRecord `json:"calls"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal structuredContent: %v", err)
+	}
+	if len(payload.Calls) != 1 {
+		t.Fatalf("calls = %+v, want one failed inner call", payload.Calls)
+	}
+	call := payload.Calls[0]
+	if call.Tool != "get_test_data" || !call.IsError || call.ResultPreview != "bad query syntax" {
+		t.Fatalf("call = %+v, want failed get_test_data call with its result preview", call)
+	}
+}
+
+func testToolEntry(name, result string) ToolEntry {
+	return ToolEntry{
+		Name: name,
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(result), nil
+		},
+	}
+}
+
+func TestSearchToolsListsWholeRegistry(t *testing.T) {
+	entries := make([]ToolEntry, 0, 120)
+	for i := 0; i < 120; i++ {
+		entries = append(entries, ToolEntry{Name: fmt.Sprintf("tool_%03d", i), Description: "read tool", InputSchema: map[string]any{"type": "object"}, Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return textResult("{}"), nil
+		}})
+	}
+	reg := NewRegistry(entries)
+	handler := NewSearchToolsHandler(reg)
+	result, _, err := handler(context.Background(), nil, SearchToolsArgs{Limit: 500, IncludeSchema: true})
+	if err != nil {
+		t.Fatalf("search_tools: %v", err)
+	}
+	var payload struct {
+		TotalAvailable int            `json:"total_available"`
+		Matches        []SearchResult `json:"matches"`
+	}
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &payload); err != nil {
+		t.Fatalf("unmarshal search_tools result: %v", err)
+	}
+	if payload.TotalAvailable != 120 || len(payload.Matches) != 120 {
+		t.Fatalf("total=%d matches=%d, want 120/120", payload.TotalAvailable, len(payload.Matches))
+	}
+	if payload.Matches[0].InputSchema == nil {
+		t.Fatal("include_schema did not attach input schemas")
+	}
+}
+
+func TestLimitsFromEnvOutputOverride(t *testing.T) {
+	get := func(v string) func(string) string {
+		return func(string) string { return v }
+	}
+	if got := LimitsFromEnv(get("")).MaxOutputBytes; got != 0 {
+		t.Fatalf("unset env MaxOutputBytes = %d, want 0 (default applied later)", got)
+	}
+	if got := LimitsFromEnv(get("262144")).MaxOutputBytes; got != 262144 {
+		t.Fatalf("override MaxOutputBytes = %d, want 262144", got)
+	}
+	if got := LimitsFromEnv(get("99999999")).MaxOutputBytes; got != maxEnvOutputBytes {
+		t.Fatalf("oversized override clamped to %d, want %d", got, maxEnvOutputBytes)
+	}
+	if got := LimitsFromEnv(get("not-a-number")).MaxOutputBytes; got != 0 {
+		t.Fatalf("invalid override MaxOutputBytes = %d, want 0", got)
+	}
 }

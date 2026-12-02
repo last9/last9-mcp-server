@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,22 @@ const (
 	DefaultMaxOutputBytes = 32 << 10 // 32 KiB returned to the model
 	DefaultMaxMemoryBytes = 64 << 20 // 64 MiB worker allocation headroom
 )
+
+// maxEnvOutputBytes bounds the env override for MaxOutputBytes: hosts that need
+// full JSON from read tools (e.g. evaluators routing calls through the sandbox)
+// can raise it, but never into unbounded territory.
+const maxEnvOutputBytes = 1 << 20
+
+// LimitsFromEnv applies the optional LAST9_CODE_MODE_MAX_OUTPUT_BYTES override.
+func LimitsFromEnv(getenv func(string) string) Limits {
+	l := Limits{}
+	if raw := strings.TrimSpace(getenv("LAST9_CODE_MODE_MAX_OUTPUT_BYTES")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			l.MaxOutputBytes = min(n, maxEnvOutputBytes)
+		}
+	}
+	return l
+}
 
 // Limits caps time, tool fan-out, and memory for one script run.
 type Limits struct {
@@ -60,9 +77,39 @@ func (l Limits) withDefaults() Limits {
 
 // CallRecord summarizes one inner tool call made by a script.
 type CallRecord struct {
-	Tool       string `json:"tool"`
-	DurationMs int64  `json:"duration_ms"`
-	IsError    bool   `json:"is_error,omitempty"`
+	Tool          string         `json:"tool"`
+	Args          map[string]any `json:"args,omitempty"`
+	DurationMs    int64          `json:"duration_ms"`
+	IsError       bool           `json:"is_error,omitempty"`
+	ResultPreview string         `json:"result_preview,omitempty"`
+}
+
+// maxRecordedArgsBytes bounds the JSON size of one recorded call's args.
+const maxRecordedArgsBytes = 8 << 10
+
+// maxResultPreviewBytes bounds the recorded result preview of one inner call.
+const maxResultPreviewBytes = 512
+
+func recordArgs(args map[string]any) map[string]any {
+	if args == nil {
+		args = map[string]any{}
+	}
+	if b, err := json.Marshal(args); err != nil || len(b) > maxRecordedArgsBytes {
+		return map[string]any{"_truncated": true}
+	}
+	return args
+}
+
+func truncatePreview(raw string) string {
+	if len(raw) <= maxResultPreviewBytes {
+		return raw
+	}
+	const marker = "…"
+	cut := maxResultPreviewBytes - len(marker)
+	for cut > 0 && !utf8.ValidString(raw[:cut]) {
+		cut--
+	}
+	return raw[:cut] + marker
 }
 
 // RunResult is the bounded output and call trace of one script run.
@@ -202,12 +249,11 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 	res, err := entry.call(s.execCtx, args)
 	dur := time.Since(start).Milliseconds()
 
-	rec := CallRecord{Tool: name, DurationMs: dur, IsError: err != nil || (res != nil && res.IsError)}
-	s.mu.Lock()
-	s.calls = append(s.calls, rec)
-	s.mu.Unlock()
-
+	rec := CallRecord{Tool: name, Args: recordArgs(args), DurationMs: dur, IsError: err != nil || (res != nil && res.IsError)}
 	if err != nil {
+		s.mu.Lock()
+		s.calls = append(s.calls, rec)
+		s.mu.Unlock()
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	raw := extractResultText(res)
@@ -218,6 +264,10 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 			raw = string(structured)
 		}
 	}
+	rec.ResultPreview = truncatePreview(raw)
+	s.mu.Lock()
+	s.calls = append(s.calls, rec)
+	s.mu.Unlock()
 	totalBytes := s.rawBytes.Add(int64(len(raw)))
 	if totalBytes > s.executor.limits.MaxRawBytes {
 		return nil, fmt.Errorf("exceeded maximum cumulative tool payload (%d bytes); narrow your query or limit", s.executor.limits.MaxRawBytes)

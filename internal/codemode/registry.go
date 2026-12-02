@@ -104,8 +104,10 @@ func (r *Registry) Search(query string, limit int, includeSchema bool) []SearchR
 	if limit <= 0 {
 		limit = 10
 	}
-	if limit > 50 {
-		limit = 50
+	// 500 so one empty-query call can list the whole registry: hosts and
+	// evaluators need the full catalog to mirror the served surface.
+	if limit > 500 {
+		limit = 500
 	}
 	trimmed := strings.TrimSpace(query)
 	if trimmed == "" {
