@@ -77,7 +77,7 @@ func recordArgs(args map[string]any) map[string]any {
 	if args == nil {
 		args = map[string]any{}
 	}
-	if b, err := json.Marshal(args); err == nil && len(b) > maxRecordedArgsBytes {
+	if b, err := json.Marshal(args); err != nil || len(b) > maxRecordedArgsBytes {
 		return map[string]any{"_truncated": true}
 	}
 	return args
@@ -87,11 +87,12 @@ func truncatePreview(raw string) string {
 	if len(raw) <= maxResultPreviewBytes {
 		return raw
 	}
-	cut := maxResultPreviewBytes
+	const marker = "…"
+	cut := maxResultPreviewBytes - len(marker)
 	for cut > 0 && !utf8.ValidString(raw[:cut]) {
 		cut--
 	}
-	return raw[:cut] + "…"
+	return raw[:cut] + marker
 }
 
 // RunResult is the bounded output and call trace of one script run.
