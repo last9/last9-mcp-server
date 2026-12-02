@@ -120,6 +120,7 @@ func exceptionTestConfig(apiURL string) models.Config {
 
 type getExceptionsTestRequest struct {
 	Args           GetExceptionsArgs
+	CallRequest    *mcp.CallToolRequest
 	InstantBody    string
 	InstantHandler http.HandlerFunc
 	RangeHandler   http.HandlerFunc
@@ -166,7 +167,11 @@ func runGetExceptionsResponse(t *testing.T, request getExceptionsTestRequest) ge
 	}
 	request.Args.StartTimeISO = new(window.start.Format(time.RFC3339Nano))
 	request.Args.EndTimeISO = window.end.Format(time.RFC3339Nano)
-	result, _, err := NewGetExceptionsHandler(server.Client(), exceptionTestConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, request.Args)
+	callRequest := request.CallRequest
+	if callRequest == nil {
+		callRequest = &mcp.CallToolRequest{}
+	}
+	result, _, err := NewGetExceptionsHandler(server.Client(), exceptionTestConfig(server.URL))(context.Background(), callRequest, request.Args)
 	if err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}

@@ -130,6 +130,54 @@ func TestGetServiceLogs_MultipleBodyFiltersAddSummaryCounts(t *testing.T) {
 	}
 }
 
+func TestBodyFilterMatchesUseBodyWithMessageProjection(t *testing.T) {
+	values := make([]any, maxRawLinesInSummaryMode+1)
+	for i := range values {
+		values[i] = []any{"1700000000000000000", "timeout failed"}
+	}
+	responseBody, err := json.Marshal(map[string]any{"query_result": map[string]any{
+		"status": "success",
+		"data": map[string]any{"resultType": "streams", "result": []any{
+			map[string]any{"stream": map[string]any{"msg": "selected message"}, "values": values},
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(responseBody)
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, mode := range []string{"raw", "summary"} {
+		t.Run(mode, func(t *testing.T) {
+			result, _, err := NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+				ServiceName:  "api",
+				StartTimeISO: "2023-11-14T22:13:20Z",
+				EndTimeISO:   "2023-11-14T22:23:20Z",
+				BodyFilters:  []string{"timeout", "failed"},
+				ResponseMode: mode,
+				MessageField: `attributes['msg']`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := parseToolJSONResult(t, result)
+			if mode == "raw" {
+				row := out["rows"].([]any)[0].(map[string]any)
+				if got := row["matched_terms"]; !reflect.DeepEqual(got, []any{"timeout", "failed"}) {
+					t.Fatalf("matched_terms = %#v", got)
+				}
+				return
+			}
+			want := map[string]any{"timeout": float64(len(values)), "failed": float64(len(values))}
+			if got := out["summary"].(map[string]any)["matched_term_counts"]; !reflect.DeepEqual(got, want) {
+				t.Fatalf("matched_term_counts = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
 func TestGetServiceLogs_MatchedTermCountsStayWithinSummaryBudget(t *testing.T) {
 	longTerm := strings.Repeat("x", 2509)
 	out := callGetServiceLogs(t, timeoutLines(maxRawLinesInSummaryMode+1), GetServiceLogsArgs{
