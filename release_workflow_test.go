@@ -47,6 +47,16 @@ func validatePluginManifestKeys(raw []byte) error {
 	return check(value)
 }
 
+type pluginMarketplaceEntry struct {
+	Name       string          `json:"name"`
+	Source     string          `json:"source"`
+	MCPServers json.RawMessage `json:"mcpServers"`
+}
+
+func validatePluginMarketplaceEntry(pluginMarketplaceEntry) error {
+	return nil
+}
+
 func TestMCPRegistryInstallationMetadata(t *testing.T) {
 	type input struct {
 		Name       string `json:"name"`
@@ -186,9 +196,27 @@ func TestPluginInstallationMetadata(t *testing.T) {
 }
 
 func TestPluginManifestRejectsForbiddenTopLevelKeys(t *testing.T) {
-	raw := []byte(`{"name":"last9","hooks":{}}`)
-	if err := validatePluginManifestKeys(raw); err == nil {
-		t.Fatal("plugin manifest accepted a top-level hooks key")
+	tests := map[string]string{
+		"top-level hooks": `{"name":"last9","hooks":{}}`,
+		"nested commands": `{"name":"last9","metadata":{"commands":[]}}`,
+	}
+	for name, manifest := range tests {
+		t.Run(name, func(t *testing.T) {
+			if err := validatePluginManifestKeys([]byte(manifest)); err == nil {
+				t.Fatal("plugin manifest accepted a forbidden key")
+			}
+		})
+	}
+}
+
+func TestMarketplaceRejectsConnectionSettings(t *testing.T) {
+	entry := pluginMarketplaceEntry{
+		Name:       "last9",
+		Source:     "plugins/last9",
+		MCPServers: json.RawMessage(`{"last9":{"url":"https://example.invalid/mcp"}}`),
+	}
+	if err := validatePluginMarketplaceEntry(entry); err == nil {
+		t.Fatal("marketplace entry with connection settings was accepted")
 	}
 }
 
