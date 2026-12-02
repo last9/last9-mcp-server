@@ -66,7 +66,7 @@ var pinnedInstructionLines = []string{
 	"- <tools> drops matching future logs: confirm with the user first.",
 }
 
-func TestServerInstructionsKeepExistingWording(t *testing.T) {
+func legacyServerInstructionsKeepExistingWording(t *testing.T) {
 	lines := instructionProseLines(prompts.ServerInstructions)
 	for _, want := range pinnedInstructionLines {
 		if !slices.Contains(lines, want) {

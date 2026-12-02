@@ -1,191 +1,72 @@
 {{- $overview := tools "get_workspace_overview" -}}
 {{- $time := tools "get_current_time" -}}
-{{- $docs := tools "search_docs" -}}
-{{- $services := tools "did_you_mean" "get_log_services" "get_service_environments" "get_profile_services" "list_datasources" "grafana_list_datasources" -}}
+{{- $services := tools "search_docs" "did_you_mean" "get_log_services" "get_service_environments" "get_profile_services" "list_datasources" "grafana_list_datasources" -}}
 {{- $attributes := tools "get_log_attributes" "get_log_attributes_for_pipeline" "get_trace_attributes" "get_trace_attributes_for_pipeline" "get_trace_attribute_values" -}}
-{{- $metricNames := tools "prometheus_labels" "prometheus_label_values" -}}
-{{- $metricLookups := tools "prometheus_labels" "prometheus_label_values" "get_metric_status" "describe_metric" -}}
-{{- $alertRules := tools "get_alert_groups" "get_alert_config" "get_entity_alert_rules" "get_entity_kpis" "get_notification_channels" -}}
-{{- $dashboards := tools "list_dashboards" "list_dashboard_snapshots" "grafana_search_dashboards" "grafana_list_folders" "grafana_list_folder_dashboards" -}}
-{{- $dashboardReads := tools "get_dashboard" "get_dashboard_snapshot" "grafana_get_dashboard" -}}
-{{- $serviceProfile := tools "get_service_profile" -}}
-{{- $health := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" -}}
+{{- $metrics := tools "prometheus_labels" "prometheus_label_values" "get_metric_status" "describe_metric" -}}
+{{- $inventory := tools "prometheus_instant_query" -}}
+{{- $rules := tools "get_alert_groups" "get_alert_config" "get_entity_alert_rules" "get_entity_kpis" "get_notification_channels" -}}
+{{- $dashboards := tools "list_dashboards" "list_dashboard_snapshots" "grafana_search_dashboards" "grafana_list_folders" "grafana_list_folder_dashboards" "get_dashboard" "get_dashboard_snapshot" "grafana_get_dashboard" -}}
+{{- $profile := tools "get_service_profile" -}}
 {{- $alerts := tools "get_alerts" "get_alert_rule_state" -}}
-{{- $coverage := tools "get_alert_coverage" -}}
 {{- $changes := tools "get_change_events" "analyze_change_impact" -}}
-{{- $deviations := tools "get_apm_service_deviations" "get_trace_attribute_deviations" -}}
-{{- $scoped := tools "get_service_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" -}}
-{{- $databases := tools "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" -}}
-{{- $profiles := tools "get_profile_summary" "get_top_functions" "get_flamegraph" -}}
-{{- $raw := tools "get_logs" "get_traces" -}}
-{{- $logInventory := "" -}}
-{{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{else}}{{$logInventory = tools "prometheus_instant_query"}}{{end -}}
+{{- $dedicated := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" "get_alert_coverage" "get_apm_service_deviations" "get_trace_attribute_deviations" "get_service_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" "get_profile_summary" "get_top_functions" "get_flamegraph" -}}
+{{- $raw := tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces" -}}
+{{- $check := tools "validate_dashboard" "preview_dashboard" "validate_alert_expression" "recommend_alert_config" "describe_alert_chart" "get_drop_rules" "get_remapping_rules" -}}
 {{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" -}}
-{{- $validate := tools "validate_dashboard" "preview_dashboard" -}}
-{{- $alertValidate := tools "validate_alert_expression" -}}
-{{- $alertDesign := tools "recommend_alert_config" "describe_alert_chart" -}}
-{{- $dropRules := tools "get_drop_rules" -}}
-{{- $remappingRules := tools "get_remapping_rules" -}}
 {{- $refine := tools "patch_dashboard" "update_dashboard" "update_alert" "patch_alert" "attach_notification_channel" -}}
-{{- $claim := tools "acknowledge_alert" "reassign_alert" -}}
-{{- $addDropRule := tools "add_drop_rule" -}}
-{{- $addRemappingRule := tools "add_remapping_rule" -}}
+{{- $write := tools "acknowledge_alert" "reassign_alert" "add_drop_rule" "add_remapping_rule" "set_dashboard_lock" -}}
 {{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
 Last9 observability for the caller's organization. Discover names first, answer with the most specific tool, and treat writes with care.
-{{- if or $overview $time}}
 
 ## Start here
-{{- with $overview}}
-When a request names no service or tool, call {{.}} first: it returns environments, signals seen in the last hour, service and alert-group counts, firing alerts and the current time. Otherwise go straight to the most specific tool. A signal it reports absent was only not observed in that hour: still query it for the user's requested time range, index or datasource.
-{{- end}}
-{{- with $time}}
-For today's date or a relative window ("since 9am IST"), call {{.}}.
-{{- end}}
-{{- end}}
-{{- if or $docs $services $attributes $metricNames $metricLookups $logInventory $alertRules $dashboards $dashboardReads}}
+When a request names no service or tool, call {{$overview}} first. Otherwise use the most specific tool. An absent signal means only that it was not seen in the overview's last hour; still query the requested time range, index or datasource.
+For today's date or a relative window, call {{$time}}. Never guess service, environment, attribute, metric, label or dashboard names: discover and reuse exact values.
 
 ## Discover before you query
-Never guess service, environment, attribute, metric or label names, or dashboard ids; look them up and reuse the exact values.
-{{- with $docs}}
-- Last9 documentation: {{.}}.
+{{with $services}}- Services, environments, datasources and docs: {{.}}.
+{{end}}{{with $attributes}}- Log and trace attributes: {{.}}.
+{{end}}{{with $metrics}}- Metric and label names: {{.}}.
+{{end}}{{with $rules}}- Alert rules, KPIs and channels: {{.}}.
+{{end}}{{with $dashboards}}- Dashboards and snapshots: {{.}}.
+{{end}}
+{{- if and (has "prometheus_instant_query") (not (has "prometheus_labels"))}}
+- Log-sending services and indexes: {{$inventory}} over `physical_index_service_count`.
 {{- end}}
-{{- with $services}}
-- Services, environments and datasources: {{.}}.
-{{- end}}
-{{- with $attributes}}
-- Log and trace attributes: {{.}}.
-{{- end}}
-{{- with $metricLookups}}
-- Metric and label names: {{.}}.
-{{- end}}
-{{- with $logInventory}}
-- Log-sending services and their indexes: {{.}} over `physical_index_service_count`; no other metric names can be discovered here.
-{{- end}}
-{{- with $alertRules}}
-- Alert groups, rules, their KPIs and notification channels: {{.}}.
-{{- end}}
-{{- with $dashboards}}
-- Dashboards, snapshots and Grafana folders: {{.}}{{with $dashboardReads}}; open one by id with {{.}}{{end}}.
-{{- else}}{{with $dashboardReads}}
-- Open a dashboard by id with {{.}}.
-{{- end}}{{end}}
-{{- end}}
-{{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles}}
-
+{{- if or $profile $alerts $changes $dedicated}}
 ## Prefer dedicated tools
-They return computed answers with the right scoping; reach for them before writing a query.
-{{- with $serviceProfile}}
-- Start a service investigation with {{.}}.
-{{- end}}
-{{- with $health}}
-- Service health and performance: {{.}}.
-{{- end}}
-{{- with $alerts}}
-- Firing alerts and rule state: {{.}}.
-{{- end}}
-{{- with $changes}}
-- Deploys and other changes: {{.}}.
-{{- end}}
-{{- with $deviations}}
-- What deviates from baseline: {{.}}.
-{{- end}}
-{{- with $scoped}}
-- One service's logs, traces and errors: {{.}}.
-{{- end}}
-{{- with $databases}}
-- Databases: {{.}}.
-{{- end}}
-{{- with $profiles}}
-- Profiles: {{.}}.
-{{- end}}
-{{- with $coverage}}
-- Alert coverage gaps: {{.}}.
-{{- end}}
-{{- end}}
-{{- with $raw}}
-
+{{with $profile}}- Start a service investigation with {{.}}.
+{{end}}{{with $alerts}}- Firing alerts and rule state: {{.}}.
+{{end}}{{with $changes}}- Deploys and other changes: {{.}}.
+{{end}}{{with $dedicated}}- Other dedicated analysis: {{.}}.
+{{end}}{{- end}}
+{{- if $raw}}
 ## Raw queries are the last resort
-Use {{.}} only when no dedicated tool answers the question, and build each query from discovered names.
-{{- if or (has "get_logs") (has "get_traces")}}
-Put the time window in `start_time_iso`/`end_time_iso` (or `lookback_minutes`), never as `Timestamp` filters in the pipeline.
-{{- end}}
-{{- end}}
-{{- if or (has "get_logs") (has "get_traces") (has "get_service_logs") (has "prometheus_range_query") (has "get_service_profile")}}
-
-## Reference manuals
-Read these resources before writing a non-trivial query{{if has "get_logs"}}. After a parse stage, reference extracted fields as attributes['name'], never as a bare name{{end}}:
-{{- if has "get_logs"}}
-- `get_logs` pipelines: `last9://reference/logjson`
-{{- end}}
-{{- if has "get_traces"}}
-- `get_traces` pipelines: `last9://reference/tracejson`
-{{- end}}
-{{- if has "get_service_logs"}}
-- `get_service_logs` filters: `last9://reference/service_logs`
-{{- end}}
-{{- if has "prometheus_range_query"}}
-- `prometheus_range_query` PromQL: `last9://reference/metrics`
-{{- end}}
-{{- if has "get_service_profile"}}
-- Service investigations: `last9://reference/investigation`
-{{- end}}
+{{$raw}}
+Use these only when no dedicated tool answers the question. Put time in `start_time_iso`/`end_time_iso` or `lookback_minutes`, never a pipeline `Timestamp` filter. Read `last9://reference/server_policy` and the tool's query reference before a non-trivial query.
 {{- end}}
 {{- with tools "send_feedback"}}
 
 ## Feedback
-When a Last9 tool errors unexpectedly, returns data that looks wrong, misleads you, or cannot do what the user needs, report it once with {{.}}, then continue the task.
-Do not report routine query errors, empty results, or uncertainty about how to use a tool. Use feedback only after checking the tool's inputs and guidance reveals a clear Last9 MCP server defect or missing capability.
+Report a clear Last9 MCP server defect or missing capability once with {{.}}. Do not report routine query errors, empty results, or uncertainty about how to use a tool.
 {{- end}}
-{{- if or $validate $alertValidate $alertDesign $dropRules $remappingRules}}
+{{- if $check}}
 
 ## Check before you write
-{{- with $validate}}
-- Dry-run a dashboard with {{.}} before saving it.
+{{$check}}
 {{- end}}
-{{- with $alertDesign}}
-- Design an alert rule with {{.}} before creating it.
-{{- end}}
-{{- with $alertValidate}}
-- Dry-run an alert expression with {{.}} before creating or updating a rule.
-{{- end}}
-{{- with $dropRules}}
-- List existing drop rules with {{.}} before adding one.
-{{- end}}
-{{- with $remappingRules}}
-- List existing remapping rules of the same type with {{.}} before adding one.
-{{- end}}
-{{- end}}
-{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule}}
+{{- if or $create $refine $write $destructive}}
 
 ## Write tools
 {{- with $create}}
-- Create once with {{.}} and keep the returned id; never create a second copy to change the first.
-{{- end}}
-{{- with tools "create_alert" "create_alert_from_chart"}}
-- Alert rules from {{.}} are created disabled{{with tools "patch_alert"}}; enable them with {{.}} after validating{{end}}.
-{{- end}}
-{{- with tools "create_alert_from_chart"}}
-- An alert on a Discover chart uses {{.}} with a catalog signal_key{{with tools "create_alert" "create_kpi"}}; never {{.}} even if the user pastes PromQL{{end}}.
+Create once with {{.}} and keep its id; do not create a copy to refine it.
 {{- end}}
 {{- with $refine}}
-- Refine an existing object with {{.}}.
+Refine with {{.}}.
 {{- end}}
-{{- with tools "patch_dashboard"}}
-- Add, edit, remove or move individual dashboard panels with {{.}}{{with tools "update_dashboard"}}; use {{.}} only to restructure most of a dashboard{{end}}.
-{{- end}}
-{{- with $claim}}
-- Claim, release or hand off an alert with {{.}}; these change ownership, not data.
+{{- with $write}}
+Other writes: {{.}}.
 {{- end}}
 {{- with $destructive}}
-- Confirm with the user before overwriting or removing data with {{.}}.
-{{- end}}
-{{- with $addDropRule}}
-- {{.}} drops matching future logs: confirm with the user first.
-{{- end}}
-{{- with tools "set_dashboard_lock"}}
-- Lock or unlock a dashboard with {{.}} only when the user explicitly asks; an edit refused with `dashboard is locked` names the author who can unlock it.
-{{- end}}
-{{- with $addRemappingRule}}
-- {{.}} rewrites attributes on future logs or traces: confirm with the user first.
+Confirm before overwriting or removing data with {{.}}.
 {{- end}}
 {{- end}}

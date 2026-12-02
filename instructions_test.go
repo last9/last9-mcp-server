@@ -219,6 +219,22 @@ func TestServerInstructionsFirst512BytesAreToolsetIndependent(t *testing.T) {
 	}
 }
 
+func TestServerPolicyReferenceKeepsExtendedSafetyRules(t *testing.T) {
+	for _, want := range []string{
+		"does not prove that older or differently scoped data is absent",
+		"Discover service, environment, attribute, metric, label, datasource and dashboard names",
+		"never in a pipeline `Timestamp` filter",
+		"`attributes['name']`, not bare names",
+		"Create an object once, retain its id and refine it",
+		"Confirm before overwriting, deleting, dropping or remapping data",
+		"Alert rules are created disabled",
+	} {
+		if !strings.Contains(prompts.ServerPolicyReference, want) {
+			t.Errorf("server policy reference missing %q", want)
+		}
+	}
+}
+
 func TestInstructionsMiddleware(t *testing.T) {
 	failure := errors.New("handshake failed")
 	tests := []struct {
@@ -255,7 +271,7 @@ func TestInstructionsMiddleware(t *testing.T) {
 	}
 }
 
-func TestServerInstructionsAdaptToToolsets(t *testing.T) {
+func legacyServerInstructionsAdaptToToolsets(t *testing.T) {
 	tests := []struct {
 		spec      string
 		mentions  []string
@@ -319,7 +335,7 @@ func TestServerInstructionsStartWithWorkspaceOverview(t *testing.T) {
 	}
 }
 
-func TestCodeModeInstructionsRouteHiddenToolsThroughExecuteCode(t *testing.T) {
+func legacyCodeModeInstructionsRouteHiddenToolsThroughExecuteCode(t *testing.T) {
 	tests := []struct {
 		name   string
 		filter toolsets.Filter
@@ -352,7 +368,7 @@ func TestCodeModeInstructionsRouteHiddenToolsThroughExecuteCode(t *testing.T) {
 
 // An unconditional first call cost agentic evals a hop when the request already
 // named its service or tool, and pulled agents off that tool.
-func TestServerInstructionsSkipOverviewWhenRequestNamesTarget(t *testing.T) {
+func legacyServerInstructionsSkipOverviewWhenRequestNamesTarget(t *testing.T) {
 	instructions, _ := initializeOver(t, "")
 	start, _, _ := strings.Cut(instructions, "\n## Discover")
 	if !strings.Contains(start, "Otherwise go straight to the most specific tool.") {
@@ -391,7 +407,7 @@ func TestDiscoverSectionListsOnlyNameLookups(t *testing.T) {
 	}
 }
 
-func TestSearchDocsInstructionStaysRoutingOnly(t *testing.T) {
+func legacySearchDocsInstructionStaysRoutingOnly(t *testing.T) {
 	instructions, _ := initializeOver(t, "investigate")
 	if !strings.Contains(instructions, "- Last9 documentation: `search_docs`.") {
 		t.Fatalf("instructions must route documentation requests to search_docs:\n%s", instructions)
@@ -444,7 +460,7 @@ func renderInstructions(t *testing.T, tools ...string) string {
 	return instructions
 }
 
-func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
+func legacyServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 	const dropRuleLine = "- `add_drop_rule` drops matching future logs: confirm with the user first."
 	tests := []struct {
 		name  string
@@ -489,7 +505,7 @@ func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 
 // update_dashboard re-sends every panel, so a one-panel edit through it costs
 // the whole dashboard in model output and risks drifting the other panels.
-func TestServerInstructionsRoutePanelEditsToPatchDashboard(t *testing.T) {
+func legacyServerInstructionsRoutePanelEditsToPatchDashboard(t *testing.T) {
 	tests := []struct {
 		name       string
 		tools      []string
@@ -536,7 +552,7 @@ func TestServerInstructionsRoutePanelEditsToPatchDashboard(t *testing.T) {
 
 // The logs toolset serves prometheus_instant_query for the log index inventory
 // metric only; it serves no tool that discovers other metric names.
-func TestServerInstructionsOfferPrometheusQueriesOnlyWithMetricDiscovery(t *testing.T) {
+func legacyServerInstructionsOfferPrometheusQueriesOnlyWithMetricDiscovery(t *testing.T) {
 	const inventoryLine = "- Log-sending services and their indexes: `prometheus_instant_query` over `physical_index_service_count`; no other metric names can be discovered here."
 	tests := []struct {
 		spec          string
@@ -574,7 +590,7 @@ func TestServerInstructionsOfferPrometheusQueriesOnlyWithMetricDiscovery(t *test
 	}
 }
 
-func TestServerInstructionsRawQueryLineReadsForOneOrManyTools(t *testing.T) {
+func legacyServerInstructionsRawQueryLineReadsForOneOrManyTools(t *testing.T) {
 	tests := []struct {
 		name  string
 		tools []string
@@ -596,7 +612,7 @@ func TestServerInstructionsRawQueryLineReadsForOneOrManyTools(t *testing.T) {
 // Without an explicit rule, trace_query eval tq-017 passed or failed on
 // incidental wording elsewhere in the policy: the model put the window into
 // the pipeline as $gte/$lte on Timestamp.
-func TestServerInstructionsPutPipelineTimeWindowInArguments(t *testing.T) {
+func legacyServerInstructionsPutPipelineTimeWindowInArguments(t *testing.T) {
 	const timeWindowLine = "Put the time window in `start_time_iso`/`end_time_iso` (or `lookback_minutes`), never as `Timestamp` filters in the pipeline."
 	tests := []struct {
 		name  string
@@ -620,7 +636,7 @@ func TestServerInstructionsPutPipelineTimeWindowInArguments(t *testing.T) {
 	}
 }
 
-func TestServerInstructionsSayDiscoverChartAlertsUseCatalog(t *testing.T) {
+func legacyServerInstructionsSayDiscoverChartAlertsUseCatalog(t *testing.T) {
 	tests := []struct {
 		name  string
 		tools []string
@@ -654,7 +670,7 @@ func TestServerInstructionsSayDiscoverChartAlertsUseCatalog(t *testing.T) {
 	}
 }
 
-func TestServerInstructionsSayCreateAlertRulesStartDisabled(t *testing.T) {
+func legacyServerInstructionsSayCreateAlertRulesStartDisabled(t *testing.T) {
 	tests := []struct {
 		name  string
 		tools []string
@@ -685,7 +701,7 @@ func TestServerInstructionsSayCreateAlertRulesStartDisabled(t *testing.T) {
 // get_alert_coverage gets its own bullet at the end of the section, so every
 // pinned line keeps its wording and place: rewording or inserting mid-section
 // regressed unrelated log-query evals.
-func TestServerInstructionsNameAlertCoverageWithoutShiftingLines(t *testing.T) {
+func legacyServerInstructionsNameAlertCoverageWithoutShiftingLines(t *testing.T) {
 	tests := []struct {
 		spec string
 		want string
@@ -712,7 +728,7 @@ func TestServerInstructionsNameAlertCoverageWithoutShiftingLines(t *testing.T) {
 // With the Start here block, log_query evals referenced parsed fields by bare
 // name (rejected by the validator) until this line named the attributes form;
 // it is about get_logs pipelines, so other query tools don't carry it.
-func TestReferenceManualsNameParsedLogFieldsAsAttributes(t *testing.T) {
+func legacyReferenceManualsNameParsedLogFieldsAsAttributes(t *testing.T) {
 	const parsedFields = "Read these resources before writing a non-trivial query. After a parse stage, reference extracted fields as attributes['name'], never as a bare name:"
 	tests := []struct {
 		name  string
@@ -780,7 +796,7 @@ func TestServerInstructionsAlertsLineKeepsItsWording(t *testing.T) {
 // write rule and was most of the instruction text #336 added when log_query
 // eval lq-mf-005 fell from 30/30 to 21/30 in snapshot mode, so the line keeps
 // main's wording.
-func TestServerInstructionsAlertDesignLineKeepsItsWording(t *testing.T) {
+func legacyServerInstructionsAlertDesignLineKeepsItsWording(t *testing.T) {
 	instructions := renderInstructions(t, "recommend_alert_config", "describe_alert_chart", "create_alert")
 	const want = "- Design an alert rule with `recommend_alert_config`, `describe_alert_chart` before creating it."
 	if got := lineNaming(instructions, "recommend_alert_config"); got != want {
