@@ -2,7 +2,6 @@ package apm
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -65,8 +64,7 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 		res, out, err := promToolResult(raw, err, choice.note)
 		res = withMetricsLink(res, choice.cfg, metricsLink{StartSec: startTimeParam, EndSec: endTimeParam, Query: query})
 		if err == nil && res != nil && !res.IsError {
-			var series []TimeSeries
-			if json.Unmarshal(raw, &series) == nil {
+			if series, parseErr := parsePromTimeSeries(raw); parseErr == nil {
 				chart := MetricChartResult{Query: query, StartTime: startTimeParam, EndTime: endTimeParam, Series: series}
 				if req != nil && req.Params != nil {
 					chart.Timezone, _ = req.Params.Meta["last9/client-timezone"].(string)

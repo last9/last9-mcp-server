@@ -46,7 +46,7 @@ func TestPromqlRangeQueryHandler(t *testing.T) {
 
 func TestPromqlRangeQueryHandler_StructuredChartContent(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `[{"metric":{"service":"api","unit":"requests/s"},"values":[{"timestamp":1770650000,"value":12.5}]}]`)
+		_, _ = io.WriteString(w, `[{"metric":{"service":"api","unit":"requests/s"},"values":[[1770650000,"12.5"]]}]`)
 	}))
 	defer server.Close()
 	handler := NewPromqlRangeQueryHandler(server.Client(), linkTestConfig(server.URL))
@@ -62,6 +62,9 @@ func TestPromqlRangeQueryHandler_StructuredChartContent(t *testing.T) {
 	}
 	if chart.Query != "sum(rate(requests_total[5m]))" || chart.Timezone != "Asia/Kolkata" || chart.Unit != "requests/s" || len(chart.Series) != 1 {
 		t.Fatalf("unexpected chart content: %+v", chart)
+	}
+	if got := chart.Series[0].Values; len(got) != 1 || got[0].Timestamp != 1770650000 || got[0].Value != 12.5 {
+		t.Fatalf("unexpected chart points: %+v", got)
 	}
 	if chart.ReferenceURL == "" {
 		t.Fatal("structured content missing reference URL")
