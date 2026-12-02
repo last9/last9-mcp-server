@@ -274,6 +274,20 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 	return s.invokeToolAt(name, args, int(s.callCount.Add(1)))
 }
 
+func (s *runState) reserveParallelCalls(requested int) (int, int) {
+	for {
+		used := s.callCount.Load()
+		remaining := int64(s.executor.limits.MaxCalls) - used
+		if remaining <= 0 {
+			return 0, int(used) + 1
+		}
+		admitted := min(requested, int(remaining))
+		if s.callCount.CompareAndSwap(used, used+int64(admitted)) {
+			return admitted, int(used) + 1
+		}
+	}
+}
+
 func (s *runState) invokeToolAt(name string, args map[string]any, sequence int) (any, error) {
 	if args == nil {
 		args = map[string]any{}
@@ -446,12 +460,13 @@ func runParallel(state *runState, arg goja.Value) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		out := make([]any, len(specs))
+		admitted, firstSequence := state.reserveParallelCalls(len(specs))
+		out := make([]any, admitted)
 		g, _ := errgroup.WithContext(state.execCtx)
 		g.SetLimit(state.executor.limits.MaxConcurrency)
-		for i, sp := range specs {
+		for i, sp := range specs[:admitted] {
 			idx, spec := i, sp
-			sequence := int(state.callCount.Add(1))
+			sequence := firstSequence + i
 			g.Go(func() error {
 				res, err := state.invokeToolAt(spec.tool, spec.args, sequence)
 				if err != nil {
@@ -463,6 +478,9 @@ func runParallel(state *runState, arg goja.Value) (any, error) {
 		}
 		if err := g.Wait(); err != nil {
 			return nil, err
+		}
+		if admitted < len(specs) {
+			return nil, fmt.Errorf("exceeded maximum of %d tool calls per execute_code run", state.executor.limits.MaxCalls)
 		}
 		return out, nil
 	case map[string]any:
@@ -480,12 +498,13 @@ func runParallel(state *runState, arg goja.Value) (any, error) {
 			}
 			specs = append(specs, sp)
 		}
-		results := make([]any, len(specs))
+		admitted, firstSequence := state.reserveParallelCalls(len(specs))
+		results := make([]any, admitted)
 		g, _ := errgroup.WithContext(state.execCtx)
 		g.SetLimit(state.executor.limits.MaxConcurrency)
-		for i, sp := range specs {
+		for i, sp := range specs[:admitted] {
 			idx, spec := i, sp
-			sequence := int(state.callCount.Add(1))
+			sequence := firstSequence + i
 			g.Go(func() error {
 				res, err := state.invokeToolAt(spec.tool, spec.args, sequence)
 				if err != nil {
@@ -497,6 +516,9 @@ func runParallel(state *runState, arg goja.Value) (any, error) {
 		}
 		if err := g.Wait(); err != nil {
 			return nil, err
+		}
+		if admitted < len(specs) {
+			return nil, fmt.Errorf("exceeded maximum of %d tool calls per execute_code run", state.executor.limits.MaxCalls)
 		}
 		out := make(map[string]any, len(keys))
 		for i, k := range keys {
