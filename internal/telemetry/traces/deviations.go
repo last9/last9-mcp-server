@@ -191,6 +191,9 @@ func buildDeviationAPIRequest(args GetTraceAttributeDeviationsArgs, now time.Tim
 	if mode != "latency" && mode != "errors" && mode != "time" {
 		return deviationAPIRequest{}, fmt.Errorf("comparison_mode must be latency, errors, or time")
 	}
+	for _, filter := range args.Filters {
+		rewriteLegacyDotNotationFields(filter)
+	}
 	if err := validateDeviationFilterFields(args.Filters, "filters"); err != nil {
 		return deviationAPIRequest{}, err
 	}
@@ -218,20 +221,21 @@ func buildDeviationAPIRequest(args GetTraceAttributeDeviationsArgs, now time.Tim
 	return newDeviationAPIRequest(args, mode, target, control, threshold, limits), nil
 }
 
-// deviationDisallowedFilterFields are top-level tracejson fields the attribute-
-// deviations endpoint rejects with HTTP 422 ("invalid filter field"). They are
-// valid on get_traces pipelines (identity lookup, match-all before aggregate,
-// time bounds) but not as cohort-scope filters: TraceId/SpanId/ParentSpanId/
-// TraceState are per-request identifiers, and Timestamp is owned by the
-// request windows. Fail closed here so models get a local correction instead
-// of an upstream validation_failed.
-var deviationDisallowedFilterFields = map[string]struct{}{
-	"TraceId": {}, "SpanId": {}, "ParentSpanId": {}, "TraceState": {}, "Timestamp": {},
+var deviationAllowedFilterFields = map[string]struct{}{
+	"ServiceName": {}, "SpanName": {}, "SpanKind": {}, "StatusCode": {},
+	"StatusMessage": {}, "Duration": {}, "Environment": {},
 }
 
-// validateDeviationFilterFields walks sanitized filters and rejects fields the
-// deviations endpoint never accepts. It is intentionally a denylist — not a
-// full allowlist — so discovered attributes['…']/resources['…'] stay open.
+var deviationUnsafeFilterTokens = []string{
+	"authorization", "cookie", "password", "secret", "token", "body", "statement",
+	"query_string", "url.full", "user.", "account", "session", "device", "client.address",
+	"ip.address", "client.ip", "source.ip", "destination.ip", "process.command", "process.executable",
+	"trace_id", "traceid", "span_id", "spanid", "pod", "instance", "container.id", "host.name",
+	"process.pid", "end_time", "start_time", "timestamp", "deployment.environment", "service.name",
+	"process.", "os.type", "telemetry.distro", "deployment.segment", "telemetry.sdk", "code.function",
+	"code.lineno", "org.", "organization", "net.sock.peer", "net.peer", "os.description",
+}
+
 func validateDeviationFilterFields(value interface{}, path string) error {
 	switch typed := value.(type) {
 	case []map[string]interface{}:
@@ -256,17 +260,55 @@ func validateDeviationFilterFields(value interface{}, path string) error {
 			}
 			if args, ok := item.([]interface{}); ok && len(args) > 0 {
 				if field, ok := args[0].(string); ok {
-					if _, banned := deviationDisallowedFilterFields[field]; banned {
-						return fmt.Errorf(
-							"invalid filter field %q at %s.%s[0]: get_trace_attribute_deviations scope filters cannot use TraceId, SpanId, ParentSpanId, TraceState, or Timestamp — those are valid on get_traces but rejected by the deviations endpoint; filter on ServiceName, SpanName, SpanKind, StatusCode, Duration, or attributes['…']/resources['…'] (discover with get_trace_attributes_for_pipeline)",
-							field, path, key,
-						)
+					if err := validateDeviationFilterField(field, path+"."+key+"[0]"); err != nil {
+						return err
 					}
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func validateDeviationFilterField(field, path string) error {
+	if _, ok := deviationAllowedFilterFields[field]; ok {
+		return nil
+	}
+	attribute, bracketed := deviationFilterAttribute(field)
+	if bracketed && !deviationUnsafeFilterAttribute(attribute) {
+		return nil
+	}
+	reason := "the deviations endpoint accepts ServiceName, SpanName, SpanKind, StatusCode, StatusMessage, Duration, Environment, and safe attributes['…']/resources['…'] fields"
+	if bracketed {
+		reason = "this discovered field is excluded by the deviations endpoint's sensitive or high-cardinality policy"
+	}
+	return fmt.Errorf("invalid filter field %q at %s: %s; use get_traces to filter on this field and aggregate the result instead", field, path, reason)
+}
+
+func deviationFilterAttribute(field string) (string, bool) {
+	for _, prefix := range []string{"attributes['", "resources['"} {
+		if strings.HasPrefix(field, prefix) && strings.HasSuffix(field, "']") {
+			attribute := field[len(prefix) : len(field)-2]
+			return attribute, attribute != "" && len(attribute) <= 128 && !strings.Contains(attribute, "'")
+		}
+	}
+	return "", false
+}
+
+func deviationUnsafeFilterAttribute(attribute string) bool {
+	attribute = strings.ToLower(strings.TrimSpace(attribute))
+	for _, token := range deviationUnsafeFilterTokens {
+		if strings.Contains(token, ".") || strings.Contains(token, "_") {
+			if strings.Contains(attribute, token) {
+				return true
+			}
+			continue
+		}
+		if attribute == token || strings.HasPrefix(attribute, token+".") || strings.HasSuffix(attribute, "."+token) || strings.Contains(attribute, "."+token+".") {
+			return true
+		}
+	}
+	return false
 }
 
 // deviationLimits defaults zero values and rejects out-of-range ones instead of clamping.
