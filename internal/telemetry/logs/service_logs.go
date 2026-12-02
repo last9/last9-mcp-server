@@ -42,11 +42,14 @@ type ServiceLogsResponse struct {
 
 // LogEntry represents a single log entry
 type LogEntry struct {
-	Timestamp    string   `json:"timestamp"`
-	Message      string   `json:"message"`
-	Severity     string   `json:"severity"`
-	ServiceName  string   `json:"service_name"`
-	MatchedTerms []string `json:"matched_terms,omitempty"`
+	Timestamp             string         `json:"timestamp"`
+	Message               string         `json:"message"`
+	Severity              string         `json:"severity"`
+	ServiceName           string         `json:"service_name"`
+	MatchedTerms          []string       `json:"matched_terms,omitempty"`
+	Attributes            map[string]any `json:"attributes,omitempty"`
+	suggestedMessageField string
+	body                  *string
 }
 
 // A summary stays within maxSummaryChars whatever its line count, so summary
@@ -59,20 +62,22 @@ const (
 
 // GetServiceLogsArgs represents the input arguments for the get_service_logs tool
 type GetServiceLogsArgs struct {
-	ServiceName      string                      `json:"service_name" jsonschema:"(Required) Name of the service to retrieve logs for (e.g. api)"`
-	StartTimeISO     string                      `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2023-10-01T10:00:00Z). If not provided lookback_minutes is used"`
-	EndTimeISO       string                      `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2023-10-01T11:00:00Z). If not provided current time is used"`
-	LookbackMinutes  int                         `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from current time if start_time_iso not provided (default: 60, minimum: 1)"`
-	Limit            int                         `json:"limit,omitempty" jsonschema:"Maximum number of log entries to return (optional, default: 100; 20 in raw mode)"`
-	SeverityFilters  []string                    `json:"severity_filters,omitempty" jsonschema:"Array of severity patterns to match (uses OR logic) (e.g. [error warn])"`
-	BodyFilters      []string                    `json:"body_filters,omitempty" jsonschema:"Array of message content patterns to match (uses OR logic) (e.g. [timeout failed])"`
-	HTTPStatusClass  string                      `json:"http_status_class,omitempty" jsonschema:"HTTP status class to match: 2xx, 3xx, 4xx, or 5xx. Discovers the status field unless http_status_field is set."`
-	HTTPStatusCode   string                      `json:"http_status_code,omitempty" jsonschema:"Exact HTTP status code (e.g. 500, 401). Discovers the status field unless http_status_field is set. Takes precedence over http_status_class."`
-	HTTPStatusField  string                      `json:"http_status_field,omitempty" jsonschema:"Explicit logjson field for HTTP status (e.g. attributes['http.status_code']). Required when discovery finds zero or multiple status-like fields."`
-	AttributeFilters []ServiceLogAttributeFilter `json:"attribute_filters,omitempty" jsonschema:"Equality filters on named log attributes. Each entry is field plus value. field uses logjson syntax such as attributes['user_id']. Unknown org fields are allowed; invalid syntax is rejected."`
-	Env              string                      `json:"env,omitempty" jsonschema:"Environment to filter by. Empty string if environment is unknown (e.g. production)"`
-	Index            string                      `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
-	ResponseMode     string                      `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
+	ServiceName       string                      `json:"service_name" jsonschema:"(Required) Name of the service to retrieve logs for (e.g. api)"`
+	StartTimeISO      string                      `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2023-10-01T10:00:00Z). If not provided lookback_minutes is used"`
+	EndTimeISO        string                      `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2023-10-01T11:00:00Z). If not provided current time is used"`
+	LookbackMinutes   int                         `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from current time if start_time_iso not provided (default: 60, minimum: 1)"`
+	Limit             int                         `json:"limit,omitempty" jsonschema:"Maximum number of log entries to return (optional, default: 100; 20 in raw mode)"`
+	SeverityFilters   []string                    `json:"severity_filters,omitempty" jsonschema:"Array of severity patterns to match (uses OR logic) (e.g. [error warn])"`
+	BodyFilters       []string                    `json:"body_filters,omitempty" jsonschema:"Array of message content patterns to match (uses OR logic) (e.g. [timeout failed])"`
+	HTTPStatusClass   string                      `json:"http_status_class,omitempty" jsonschema:"HTTP status class to match: 2xx, 3xx, 4xx, or 5xx. Discovers the status field unless http_status_field is set."`
+	HTTPStatusCode    string                      `json:"http_status_code,omitempty" jsonschema:"Exact HTTP status code (e.g. 500, 401). Discovers the status field unless http_status_field is set. Takes precedence over http_status_class."`
+	HTTPStatusField   string                      `json:"http_status_field,omitempty" jsonschema:"Explicit logjson field for HTTP status (e.g. attributes['http.status_code']). Required when discovery finds zero or multiple status-like fields."`
+	AttributeFilters  []ServiceLogAttributeFilter `json:"attribute_filters,omitempty" jsonschema:"Equality filters on named log attributes. Each entry is field plus value. field uses logjson syntax such as attributes['user_id']. Unknown org fields are allowed; invalid syntax is rejected."`
+	Env               string                      `json:"env,omitempty" jsonschema:"Environment to filter by. Empty string if environment is unknown (e.g. production)"`
+	Index             string                      `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
+	ResponseMode      string                      `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
+	MessageField      string                      `json:"message_field,omitempty" jsonschema:"Attribute used as message text, e.g. attributes['message']; empty values fall back to Body"`
+	IncludeAttributes []string                    `json:"include_attributes,omitempty" jsonschema:"Attributes included in raw rows (maximum: 10; maximum projected values: 4096 bytes per row)"`
 }
 
 // ServiceLogAttributeFilter is a structured equality filter compiled into logjson.
@@ -89,6 +94,10 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("service_name is required")
 		}
 		if err := validateLogResponseMode(args.ResponseMode); err != nil {
+			return nil, nil, err
+		}
+		projection, err := compileLogProjection(args.MessageField, args.IncludeAttributes)
+		if err != nil {
 			return nil, nil, err
 		}
 		if len(args.BodyFilters) > 0 && !hasExplicitLogWindow(args.StartTimeISO, args.LookbackMinutes) {
@@ -144,7 +153,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 
 		// Fetch raw logs using the existing logs API approach. When index is omitted,
 		// keep the query on the no-index path that matches the live dashboard/API.
-		logs, err := fetchServiceLogs(ctx, client, cfg, args.ServiceName, startTime, endTime, limit, logjsonQuery, normalizedIndex)
+		logs, err := fetchServiceLogs(ctx, client, cfg, args.ServiceName, startTime, endTime, limit, logjsonQuery, normalizedIndex, projection)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to fetch service logs: %w", err)
 		}
@@ -164,43 +173,43 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		addServiceLogsGuidance(logs, args, limit)
 
 		bounds := serviceLogsScope{startTime, endTime, normalizedIndex}
-		var response any = logs
-		if args.ResponseMode != logResponseModeRaw {
-			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, matchedTermCounts: matchedTermCounts}
-			if summarized, ok := summarizeServiceLogs(logs, scope); ok {
-				response = summarized
-				projectSummaryTimes(req, summarized)
-			}
-		}
-		summarized := response != logs
-
-		// Format response as JSON for better readability
-		if response == logs {
-			encoded, marshalErr := json.Marshal(logs)
-			if marshalErr == nil {
-				var projected map[string]any
-				if json.Unmarshal(encoded, &projected) == nil {
-					rows, metadata := projectEntries(req, logs.Logs)
-					delete(projected, "logs")
-					projected["rows"] = rows
-					if metadata != nil {
-						projected["l9_time"] = metadata
-					}
-					response = projected
-				}
-			}
-		}
-		responseJSON, err := json.MarshalIndent(response, "", "  ")
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to format response: %w", err)
-		}
-
 		meta := serviceLogsDeepLink(ctx, client, cfg, serviceLogsSearch{logjsonQuery, bounds})
 		if coverage := serviceLogsCoverage(logs, logjsonQuery, bounds); coverage != nil {
 			if meta == nil {
 				meta = mcp.Meta{}
 			}
 			meta["last9/coverage"] = coverage
+		}
+		var rawResponse, response any
+		summarized := false
+		if args.ResponseMode != logResponseModeRaw {
+			rawResultOverBudget := false
+			if summaryModeNeedsRawSize("streams", len(logs.Logs)) {
+				rawResponse = projectServiceLogsResponse(req, logs)
+				rawJSON, err := json.MarshalIndent(rawResponse, "", "  ")
+				if err != nil {
+					return nil, nil, fmt.Errorf("failed to format response: %w", err)
+				}
+				rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: string(rawJSON)}}}
+				rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
+				rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
+			}
+			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, matchedTermCounts: matchedTermCounts, rawResultOverBudget: rawResultOverBudget}
+			if summary, ok := summarizeServiceLogs(logs, scope); ok {
+				response = summary
+				projectSummaryTimes(req, summary)
+				summarized = true
+			}
+		}
+		if !summarized {
+			if rawResponse == nil {
+				rawResponse = projectServiceLogsResponse(req, logs)
+			}
+			response = rawResponse
+		}
+		responseJSON, err := json.MarshalIndent(response, "", "  ")
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to format response: %w", err)
 		}
 
 		full := &mcp.CallToolResult{
@@ -212,10 +221,12 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			},
 		}
 		if summarized {
-			return full, nil, nil
+			bounded, err := boundResult(full, cfg.MCPServerInfo)
+			return bounded, nil, err
 		}
 		count := len(logs.Logs)
-		bounded, err := boundRawResult(full, count, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
+		budget := rawResultBudget{count: count, responseMode: args.ResponseMode}
+		bounded, err := boundRawResult(full, budget, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
 			limited := *logs
 			limited.Logs = logs.Logs[:n]
 			limited.Count = n
@@ -252,15 +263,34 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 	}
 }
 
+func projectServiceLogsResponse(req *mcp.CallToolRequest, logs *ServiceLogsResponse) any {
+	encoded, err := json.Marshal(logs)
+	if err != nil {
+		return logs
+	}
+	var projected map[string]any
+	if json.Unmarshal(encoded, &projected) != nil {
+		return logs
+	}
+	rows, metadata := projectEntries(req, logs.Logs)
+	delete(projected, "logs")
+	projected["rows"] = rows
+	if metadata != nil {
+		projected["l9_time"] = metadata
+	}
+	return projected
+}
+
 type serviceLogsScope struct {
 	start, end time.Time
 	index      string
 }
 
 type serviceLogsSummaryScope struct {
-	bounds            serviceLogsScope
-	limit             int
-	matchedTermCounts map[string]int
+	bounds              serviceLogsScope
+	limit               int
+	matchedTermCounts   map[string]int
+	rawResultOverBudget bool
 }
 
 func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummaryScope) (map[string]any, bool) {
@@ -275,11 +305,15 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummarySco
 	// The top-level hint counts returned lines; summary.hint says what a summary covers.
 	delete(retained, "logs")
 	delete(retained, "hint")
+	if hint := messageFieldHint(logs.Logs); hint != "" {
+		retained["message_field_hint"] = hint
+	}
 	summaryScope := logSummaryScope{
-		startMs:           scope.bounds.start.UnixMilli(),
-		endMs:             scope.bounds.end.UnixMilli(),
-		truncated:         logs.mayMissLines(scope.limit),
-		matchedTermCounts: scope.matchedTermCounts,
+		startMs:             scope.bounds.start.UnixMilli(),
+		endMs:               scope.bounds.end.UnixMilli(),
+		truncated:           logs.mayMissLines(scope.limit),
+		matchedTermCounts:   scope.matchedTermCounts,
+		rawResultOverBudget: scope.rawResultOverBudget,
 	}
 	return summarizeLogEntries(retained, logs.Logs, summaryScope)
 }
@@ -294,7 +328,11 @@ func annotateBodyFilterMatches(entries []LogEntry, terms []string) map[string]in
 		counts[term] = 0
 	}
 	for i := range entries {
-		body := strings.ToLower(entries[i].Message)
+		message := entries[i].Message
+		if entries[i].body != nil {
+			message = *entries[i].body
+		}
+		body := strings.ToLower(message)
 		for _, term := range terms {
 			if strings.Contains(body, strings.ToLower(term)) {
 				entries[i].MatchedTerms = append(entries[i].MatchedTerms, term)
@@ -491,9 +529,13 @@ func addServiceLogsEnvFilter(query []map[string]interface{}, env string) []map[s
 }
 
 // fetchServiceLogs retrieves raw log entries for a specific service using utils package
-func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Config, service string, startTime, endTime time.Time, limit int, logjsonQuery []map[string]interface{}, index string) (*ServiceLogsResponse, error) {
+func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Config, service string, startTime, endTime time.Time, limit int, logjsonQuery []map[string]interface{}, index string, projections ...serviceLogProjection) (*ServiceLogsResponse, error) {
+	projection := serviceLogProjection{}
+	if len(projections) > 0 {
+		projection = projections[0]
+	}
 	if cfg.UseLogSearchAPI {
-		return fetchServiceLogsViaSearchAPI(ctx, client, cfg, service, startTime, endTime, limit, logjsonQuery, index)
+		return fetchServiceLogsViaSearchAPI(ctx, client, cfg, service, startTime, endTime, limit, logjsonQuery, index, projection)
 	}
 	utils.TagLogSearchPath(ctx, utils.LogSearchPathChunked)
 
@@ -542,7 +584,7 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 		func(ctx context.Context, _ int, chunk utils.TimeChunk) (serviceLogsChunkResult, error) {
 			chunkCtx, cancel := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
 			defer cancel()
-			return fetchServiceLogsChunk(chunkCtx, client, cfg, service, logjsonQuery, chunk.StartMs, chunk.EndMs, limit, index)
+			return fetchServiceLogsChunk(chunkCtx, client, cfg, service, logjsonQuery, chunk.StartMs, chunk.EndMs, limit, index, projection)
 		})
 
 	logs := make([]LogEntry, 0, limit)
@@ -639,7 +681,7 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 // branch — buildServiceLogsQuery only ever emits filter and parse stages.
 func fetchServiceLogsViaSearchAPI(
 	ctx context.Context, client *http.Client, cfg models.Config, service string,
-	startTime, endTime time.Time, limit int, logjsonQuery []map[string]interface{}, index string,
+	startTime, endTime time.Time, limit int, logjsonQuery []map[string]interface{}, index string, projection serviceLogProjection,
 ) (*ServiceLogsResponse, error) {
 	result, err := searchLogsByWindow(ctx, client, cfg, utils.LogSearchRequest{
 		Op:       "service logs query",
@@ -655,7 +697,7 @@ func fetchServiceLogsViaSearchAPI(
 
 	// query_result is lifted to the top level, so data.result sits exactly where
 	// the chunked path's parser already reads it.
-	logs := parseServiceLogEntries(result, service)
+	logs := parseServiceLogEntries(result, service, projection)
 	// The server bounds lines across the whole sample; this tool's contract is
 	// an entry count, so hold it here too.
 	if len(logs) > limit {
@@ -681,18 +723,22 @@ func fetchServiceLogsViaSearchAPI(
 	return response, nil
 }
 
-func fetchServiceLogsChunk(ctx context.Context, client *http.Client, cfg models.Config, service string, logjsonQuery []map[string]interface{}, startTimeMs, endTimeMs int64, limit int, index string) (serviceLogsChunkResult, error) {
+func fetchServiceLogsChunk(ctx context.Context, client *http.Client, cfg models.Config, service string, logjsonQuery []map[string]interface{}, startTimeMs, endTimeMs int64, limit int, index string, projections ...serviceLogProjection) (serviceLogsChunkResult, error) {
 	apiResponse, err := executeLogJSONQuery(ctx, client, cfg, logjsonQuery, startTimeMs, endTimeMs, limit, index)
 	if err != nil {
 		return serviceLogsChunkResult{}, fmt.Errorf("request failed: %w", err)
 	}
 
-	logs := parseServiceLogEntries(apiResponse, service)
+	logs := parseServiceLogEntries(apiResponse, service, projections...)
 	return serviceLogsChunkResult{logs: logs, verified: serviceLogsResultVerified(apiResponse, logs)}, nil
 }
 
-func parseServiceLogEntries(apiResponse map[string]any, service string) []LogEntry {
+func parseServiceLogEntries(apiResponse map[string]any, service string, projections ...serviceLogProjection) []LogEntry {
 	logs := make([]LogEntry, 0)
+	projection := serviceLogProjection{}
+	if len(projections) > 0 {
+		projection = projections[0]
+	}
 	chunkingDebug := chunkingDebugEnabled()
 
 	data, ok := apiResponse["data"].(map[string]any)
@@ -799,10 +845,26 @@ func parseServiceLogEntries(apiResponse map[string]any, service string) []LogEnt
 				continue
 			}
 
+			body := fmt.Sprintf("%v", valArray[1])
+			message := body
+			if projection.messageField != "" {
+				selected, found := streamMetadata[logProjectionLabel(projection.messageField)]
+				if found && selected != nil {
+					text := fmt.Sprint(selected)
+					if strings.TrimSpace(text) != "" {
+						message = text
+					}
+				}
+			}
 			entry := LogEntry{
 				ServiceName: service,
 				Timestamp:   utils.ConvertTimestamp(valArray[0]),
-				Message:     fmt.Sprintf("%v", valArray[1]),
+				Message:     message,
+				Attributes:  projectStreamAttributes(streamMetadata, projection.attributes),
+				body:        &body,
+			}
+			if projection.messageField == "" {
+				entry.suggestedMessageField = suggestedMessageField(streamMetadata)
 			}
 			if hasSeverity {
 				entry.Severity = fmt.Sprintf("%v", severity)

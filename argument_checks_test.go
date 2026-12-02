@@ -80,6 +80,36 @@ func TestDescribeAlertChartRuleIDGuidance(t *testing.T) {
 	}
 }
 
+func TestGetDashboardAcceptsEitherIDSpellingAndRejectsNeither(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		if !strings.HasSuffix(r.URL.Path, "/dash-1") {
+			t.Errorf("path = %q, want dashboard dash-1", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example"}}`))
+	}))
+	t.Cleanup(api.Close)
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	session := connectTestSession(t, cfg, api.Client())
+	for _, args := range []string{`{"id":"dash-1"}`, `{"dashboard_id":"dash-1"}`} {
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_dashboard", Arguments: json.RawMessage(args)})
+		if result.IsError {
+			t.Fatalf("get_dashboard(%s) returned an error: %v", args, result.Content)
+		}
+	}
+
+	for _, args := range []string{`{}`, `{"id":""}`, `{"dashboard_id":""}`} {
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_dashboard", Arguments: json.RawMessage(args)})
+		assertToolError(t, result, toolErrorExpectation{contains: []string{"id or dashboard_id is required"}})
+	}
+	if got := upstreamCalls.Load(); got != 2 {
+		t.Errorf("upstream calls = %d, want 2", got)
+	}
+}
+
 func TestEntityNameGuidanceNamesOnlyServedTools(t *testing.T) {
 	for _, tc := range []struct {
 		toolsets string
