@@ -232,17 +232,16 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 	dur := time.Since(start).Milliseconds()
 
 	rec := CallRecord{Tool: name, Args: recordArgs(args), DurationMs: dur, IsError: err != nil || (res != nil && res.IsError)}
-	s.mu.Lock()
-	s.calls = append(s.calls, rec)
-	s.mu.Unlock()
-
 	if err != nil {
+		s.mu.Lock()
+		s.calls = append(s.calls, rec)
+		s.mu.Unlock()
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	raw := extractResultText(res)
 	rec.ResultPreview = truncatePreview(raw)
 	s.mu.Lock()
-	s.calls[len(s.calls)-1] = rec
+	s.calls = append(s.calls, rec)
 	s.mu.Unlock()
 	totalBytes := s.rawBytes.Add(int64(len(raw)))
 	if totalBytes > s.executor.limits.MaxRawBytes {
