@@ -143,12 +143,39 @@ func assertRegisteredOutputContract[In, Out any](t *testing.T, name string, hand
 	fixtureTool := *tool
 	session := connectToolFixture(t, registeredToolFixture{tool: &fixtureTool, timeout: time.Second}, handler)
 	result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: name, Arguments: args})
-	if got, want := firstResultText(t, result), firstResultText(t, direct); got != want {
-		t.Fatalf("%s legacy text changed:\ngot  %q\nwant %q", name, got, want)
-	}
 	if result.StructuredContent == nil {
 		t.Fatalf("%s structured content is nil", name)
 	}
+	got := stableLegacyText(t, name, firstResultText(t, result))
+	want := stableLegacyText(t, name, firstResultText(t, direct))
+	if got != want {
+		t.Fatalf("%s legacy text changed:\ngot  %q\nwant %q", name, got, want)
+	}
+}
+
+func stableLegacyText(t *testing.T, name, text string) string {
+	t.Helper()
+	var volatile []string
+	switch name {
+	case "get_service_summary":
+		volatile = []string{"start_time", "end_time"}
+	case "get_workspace_overview":
+		volatile = []string{"current_time"}
+	default:
+		return text
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(text), &body); err != nil {
+		t.Fatalf("decode %s legacy text: %v", name, err)
+	}
+	for _, field := range volatile {
+		delete(body, field)
+	}
+	stable, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode %s stable legacy text: %v", name, err)
+	}
+	return string(stable)
 }
 
 func firstResultText(t *testing.T, result *mcp.CallToolResult) string {
