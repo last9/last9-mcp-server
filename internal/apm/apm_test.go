@@ -289,6 +289,16 @@ func TestNewListDatasourcesHandler(t *testing.T) {
 		if views[1].Name != "staging" || views[1].IsDefault {
 			t.Errorf("second entry: name=%q is_default=%v, want staging/false", views[1].Name, views[1].IsDefault)
 		}
+		if result.StructuredContent == nil {
+			t.Fatal("structured content is nil")
+		}
+		structuredJSON, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatalf("marshal structured content: %v", err)
+		}
+		if string(structuredJSON) != textContent.Text {
+			t.Fatalf("structured content = %s, want text payload %s", structuredJSON, textContent.Text)
+		}
 	})
 
 	t.Run("empty datasources list returns empty JSON array", func(t *testing.T) {
