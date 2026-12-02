@@ -99,6 +99,8 @@ func TestCodexWriteGuard(t *testing.T) {
 		{"valid write", `{"tool_name":"mcp__last9__acknowledge_alert","tool_input":{"alert_group_id":"g","rule_id":"r","rule_type":"metric"}}`, 0},
 		{"missing write field", `{"tool_name":"mcp__last9__acknowledge_alert","tool_input":{"rule_id":"r","rule_type":"metric"}}`, 2},
 		{"unknown write field", `{"tool_name":"mcp__last9__acknowledge_alert","tool_input":{"alert_group_id":"g","rule_id":"r","rule_type":"metric","extra":true}}`, 2},
+		{"valid nullable array", `{"tool_name":"mcp__last9__add_drop_rule","tool_input":{"name":"drop debug","filters":[{"key":"attributes[\"level\"]","value":"debug","operator":"equals","conjunction":"and"}]}}`, 0},
+		{"invalid nullable array", `{"tool_name":"mcp__last9__add_drop_rule","tool_input":{"name":"drop debug","filters":"not-an-array"}}`, 2},
 		{"read unaffected", `{"tool_name":"mcp__last9__get_alerts","tool_input":{}}`, 0},
 	}
 	for _, tt := range tests {
