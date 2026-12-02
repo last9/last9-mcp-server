@@ -460,7 +460,7 @@ func renderInstructions(t *testing.T, tools ...string) string {
 	return instructions
 }
 
-func legacyServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
+func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 	const dropRuleLine = "- `add_drop_rule` drops matching future logs: confirm with the user first."
 	tests := []struct {
 		name  string
@@ -552,7 +552,7 @@ func legacyServerInstructionsRoutePanelEditsToPatchDashboard(t *testing.T) {
 
 // The logs toolset serves prometheus_instant_query for the log index inventory
 // metric only; it serves no tool that discovers other metric names.
-func legacyServerInstructionsOfferPrometheusQueriesOnlyWithMetricDiscovery(t *testing.T) {
+func TestServerInstructionsOfferPrometheusQueriesOnlyWithMetricDiscovery(t *testing.T) {
 	const inventoryLine = "- Log-sending services and their indexes: `prometheus_instant_query` over `physical_index_service_count`; no other metric names can be discovered here."
 	tests := []struct {
 		spec          string

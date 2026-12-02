@@ -2,6 +2,7 @@
 {{- $time := tools "get_current_time" -}}
 {{- $services := tools "search_docs" "did_you_mean" "get_log_services" "get_service_environments" "get_profile_services" "list_datasources" "grafana_list_datasources" -}}
 {{- $attributes := tools "get_log_attributes" "get_log_attributes_for_pipeline" "get_trace_attributes" "get_trace_attributes_for_pipeline" "get_trace_attribute_values" -}}
+{{- $metricNames := tools "prometheus_labels" "prometheus_label_values" -}}
 {{- $metrics := tools "prometheus_labels" "prometheus_label_values" "get_metric_status" "describe_metric" -}}
 {{- $inventory := tools "prometheus_instant_query" -}}
 {{- $rules := tools "get_alert_groups" "get_alert_config" "get_entity_alert_rules" "get_entity_kpis" "get_notification_channels" -}}
@@ -10,13 +11,15 @@
 {{- $alerts := tools "get_alerts" "get_alert_rule_state" -}}
 {{- $changes := tools "get_change_events" "analyze_change_impact" -}}
 {{- $dedicated := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" "get_alert_coverage" "get_apm_service_deviations" "get_trace_attribute_deviations" "get_service_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" "get_profile_summary" "get_top_functions" "get_flamegraph" -}}
-{{- $raw := tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces" -}}
+{{- $raw := tools "get_logs" "get_traces" -}}
+{{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{end -}}
 {{- $check := tools "validate_dashboard" "preview_dashboard" "validate_alert_expression" "recommend_alert_config" "describe_alert_chart" "get_drop_rules" "get_remapping_rules" -}}
 {{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" -}}
 {{- $refine := tools "patch_dashboard" "update_dashboard" "update_alert" "patch_alert" "attach_notification_channel" -}}
-{{- $write := tools "acknowledge_alert" "reassign_alert" "add_drop_rule" "add_remapping_rule" "set_dashboard_lock" -}}
+{{- $write := tools "acknowledge_alert" "reassign_alert" "add_remapping_rule" "set_dashboard_lock" -}}
+{{- $addDropRule := tools "add_drop_rule" -}}
 {{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
-Last9 observability for the caller's organization. Discover names first, answer with the most specific tool, and treat writes with care.
+Last9 observability. Discover names, prefer specific tools, and treat writes with care.
 
 ## Start here
 When a request names no service or tool, call {{$overview}} first. Otherwise use the most specific tool. An absent signal means only that it was not seen in the overview's last hour; still query the requested time range, index or datasource.
@@ -30,7 +33,7 @@ For today's date or a relative window, call {{$time}}. Never guess service, envi
 {{end}}{{with $dashboards}}- Dashboards and snapshots: {{.}}.
 {{end}}
 {{- if and (has "prometheus_instant_query") (not (has "prometheus_labels"))}}
-- Log-sending services and indexes: {{$inventory}} over `physical_index_service_count`.
+- Log-sending services and their indexes: {{$inventory}} over `physical_index_service_count`; no other metric names can be discovered here.
 {{- end}}
 {{- if or $profile $alerts $changes $dedicated}}
 ## Prefer dedicated tools
@@ -41,8 +44,7 @@ For today's date or a relative window, call {{$time}}. Never guess service, envi
 {{end}}{{- end}}
 {{- if $raw}}
 ## Raw queries are the last resort
-{{$raw}}
-Use these only when no dedicated tool answers the question. Put time in `start_time_iso`/`end_time_iso` or `lookback_minutes`, never a pipeline `Timestamp` filter. Read `last9://reference/server_policy` and the tool's query reference before a non-trivial query.
+Use {{$raw}} only when no dedicated tool answers the question. Put time in `start_time_iso`/`end_time_iso` or `lookback_minutes`, never a pipeline `Timestamp` filter. Read `last9://reference/server_policy` and the tool's query reference before a non-trivial query.
 {{- end}}
 {{- with tools "send_feedback"}}
 
@@ -54,7 +56,7 @@ Report a clear Last9 MCP server defect or missing capability once with {{.}}. Do
 ## Check before you write
 {{$check}}
 {{- end}}
-{{- if or $create $refine $write $destructive}}
+{{- if or $create $refine $write $destructive $addDropRule}}
 
 ## Write tools
 {{- with $create}}
@@ -67,6 +69,9 @@ Refine with {{.}}.
 Other writes: {{.}}.
 {{- end}}
 {{- with $destructive}}
-Confirm before overwriting or removing data with {{.}}.
+- Confirm with the user before overwriting or removing data with {{.}}.
+{{- end}}
+{{- with $addDropRule}}
+- {{.}} drops matching future logs: confirm with the user first.
 {{- end}}
 {{- end}}
