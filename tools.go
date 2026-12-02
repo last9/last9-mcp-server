@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -31,6 +33,7 @@ import (
 	"last9-mcp/internal/utils"
 	"last9-mcp/internal/workspace"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
@@ -171,6 +174,31 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 	return nil
 }
 
+func withStructuredJSON[In, Out any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandlerFor[In, Out] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		result, rawOut, err := handler(ctx, req, in)
+		var out Out
+		if err != nil || result == nil || result.IsError {
+			return result, out, err
+		}
+		var raw []byte
+		if rawOut != nil {
+			raw, err = json.Marshal(rawOut)
+		} else if len(result.Content) > 0 {
+			if text, ok := result.Content[0].(*mcp.TextContent); ok {
+				raw = []byte(text.Text)
+			}
+		}
+		if err != nil || len(raw) == 0 {
+			return nil, out, fmt.Errorf("encode structured tool output: %w", err)
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, out, fmt.Errorf("decode structured tool output: %w", err)
+		}
+		return result, out, nil
+	}
+}
+
 // withCallDeadline bounds one tool call as a whole: per-chunk timeouts alone let a chunk loop
 // run for hours. Read handlers can fold canceled requests into a result, so a read result at
 // this deadline is replaced unless it carries timeout guidance; a write's may name its verify call.
@@ -215,6 +243,25 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 	}()
 	if normErr := normalizeToolInputSchema[In](tool); normErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, normErr)
+	}
+	if tool.OutputSchema == nil && reflect.TypeFor[Out]() != reflect.TypeFor[any]() {
+		schema, schemaErr := jsonschema.For[Out](nil)
+		if schemaErr != nil {
+			return fmt.Errorf("register %q output schema: %w", tool.Name, schemaErr)
+		}
+		tool.OutputSchema = schema
+	}
+	if tool.OutputSchema != nil {
+		rawSchema, schemaErr := json.Marshal(tool.OutputSchema)
+		if schemaErr != nil {
+			return fmt.Errorf("register %q output schema: %w", tool.Name, schemaErr)
+		}
+		var normalized map[string]any
+		if schemaErr := json.Unmarshal(rawSchema, &normalized); schemaErr != nil {
+			return fmt.Errorf("register %q output schema: %w", tool.Name, schemaErr)
+		}
+		normalizeSchema(normalized, false)
+		tool.OutputSchema = normalized
 	}
 	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, handler)); regErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, regErr)
@@ -329,7 +376,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "get_workspace_overview",
 		Annotations: readOnlyTool("Get Workspace Overview"),
 		Description: prompts.GetWorkspaceOverviewDescription,
-	}, workspace.NewGetWorkspaceOverviewHandler(client, cfg)))
+	}, withStructuredJSON[workspace.GetWorkspaceOverviewArgs, workspace.WorkspaceOverview](workspace.NewGetWorkspaceOverviewHandler(client, cfg))))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "search_docs",
@@ -350,7 +397,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "get_exceptions",
 		Annotations: readOnlyTool("Get Exceptions"),
 		Description: prompts.GetExceptionsInstructions,
-	}, traces.NewGetExceptionsHandler(client, cfg)))
+	}, withStructuredJSON[traces.GetExceptionsArgs, traces.ExceptionsResult](traces.NewGetExceptionsHandler(client, cfg))))
 
 	// Register service summary tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -358,7 +405,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Get Service Summary"),
 		Description: prompts.GetServiceSummaryDescription,
 		InputSchema: apm.GetServiceSummaryInputSchema(),
-	}, apm.NewServiceSummaryHandler(client, cfg)))
+	}, withStructuredJSON[apm.ServiceSummaryArgs, apm.ServiceSummaryResult](apm.NewServiceSummaryHandler(client, cfg))))
 
 	// Register APM service deviations tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -387,7 +434,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "get_service_operations_summary",
 		Annotations: readOnlyTool("Get Service Operations Summary"),
 		Description: prompts.GetServiceOperationsSummaryDescription,
-	}, apm.NewServiceOperationsSummaryHandler(client, cfg)))
+	}, withStructuredJSON[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse](apm.NewServiceOperationsSummaryHandler(client, cfg))))
 
 	// Register service dependency graph tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -401,7 +448,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "list_datasources",
 		Annotations: readOnlyTool("List Datasources"),
 		Description: prompts.ListDatasourcesDescription,
-	}, apm.NewListDatasourcesHandler(cfg)))
+	}, withStructuredJSON[apm.ListDatasourcesArgs, []apm.DatasourceView](apm.NewListDatasourcesHandler(cfg))))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_metric_status",
@@ -421,7 +468,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Run PromQL Range Query"),
 		Description: prompts.PromqlRangeQueryDetails,
 		InputSchema: apm.PromqlRangeQueryInputSchema(),
-	}, apm.NewPromqlRangeQueryHandler(client, cfg)))
+	}, withStructuredJSON[apm.PromqlRangeQueryArgs, []apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(client, cfg))))
 
 	// Register PromQL instant query tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -429,7 +476,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Run PromQL Instant Query"),
 		Description: prompts.PromqlInstantQueryDetails,
 		InputSchema: apm.PromqlInstantQueryInputSchema(),
-	}, apm.NewPromqlInstantQueryHandler(client, cfg)))
+	}, withStructuredJSON[apm.PromqlInstantQueryArgs, []apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(client, cfg))))
 
 	// Register PromQL label values tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -661,7 +708,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Get Alerts"),
 		Description: prompts.GetAlertsDescription,
 		InputSchema: alerting.GetAlertsInputSchema(),
-	}, alerting.NewGetAlertsHandler(client, cfg)))
+	}, withStructuredJSON[alerting.GetAlertsArgs, alerting.AlertsResponse](alerting.NewGetAlertsHandler(client, cfg))))
 
 	// Register get alert rule state tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{

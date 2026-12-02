@@ -213,6 +213,7 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 		// Build deep link URL
 		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
 		dashboardURL := dlBuilder.BuildAlertingLink((timestamp-window)*1000, timestamp*1000, "", "")
+		alertsResp.AlertRules = rules
 
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),
@@ -221,7 +222,7 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 					Text: formattedResponse,
 				},
 			},
-		}, nil, nil
+		}, alertsResp, nil
 	}
 }
 
