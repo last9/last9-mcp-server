@@ -992,8 +992,8 @@ func TestGetLogsHandlerAcceptsSafeQuantileInputs(t *testing.T) {
 			}
 		})
 	}
-	if requestCount != 3 {
-		t.Fatalf("expected one API request per safe case, got %d", requestCount)
+	if requestCount != 5 {
+		t.Fatalf("expected discovery and sampling before the unparsed indexed case, plus one query per safe case; got %d requests", requestCount)
 	}
 }
 
@@ -1096,8 +1096,8 @@ func TestGetLogsHandlerPartialGroupedCountSkipsCountSanity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}
-	if logsRequests != 1 {
-		t.Fatalf("expected one logs request, got %d", logsRequests)
+	if logsRequests != 2 {
+		t.Fatalf("expected body sampling and the aggregate query, got %d logs requests", logsRequests)
 	}
 	if baselineRequests != 0 {
 		t.Fatalf("partial aggregate must skip count sanity baseline, got %d requests", baselineRequests)

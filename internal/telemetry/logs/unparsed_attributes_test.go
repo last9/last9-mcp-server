@@ -15,6 +15,10 @@ import (
 )
 
 func unparsedAttributePipeline(withParse bool, field string) []map[string]interface{} {
+	groupField := "attributes['route']"
+	if field == "attributes['host']" {
+		groupField = field
+	}
 	pipeline := []map[string]interface{}{}
 	if withParse {
 		pipeline = append(pipeline, map[string]interface{}{"type": "parse", "parser": "json", "field": "Body"})
@@ -29,7 +33,7 @@ func unparsedAttributePipeline(withParse bool, field string) []map[string]interf
 	return append(pipeline, map[string]interface{}{
 		"type":     "window_aggregate",
 		"function": map[string]interface{}{"$quantile": []interface{}{0.99, field}},
-		"groupby":  map[string]interface{}{"attributes['route']": "route"},
+		"groupby":  map[string]interface{}{groupField: "group"},
 		"as":       "p99",
 		"window":   []interface{}{"1", "minutes"},
 	})
@@ -69,7 +73,13 @@ func newUnparsedAttributeServer(t *testing.T, discoveryStatus int) (*httptest.Se
 				http.Error(w, "bad request", http.StatusBadRequest)
 				return
 			}
-			if request.Limit == bodySampleLimit {
+			isAggregate := false
+			for _, stage := range request.Pipeline {
+				if stage["type"] == "aggregate" || stage["type"] == "window_aggregate" {
+					isAggregate = true
+				}
+			}
+			if !isAggregate {
 				_, _ = w.Write([]byte(`{"data":{"resultType":"streams","result":[{"stream":{},"values":[["1","{\"route\":\"/pay\",\"latency_ms\":123}"]] }]}}`))
 				return
 			}
