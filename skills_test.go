@@ -1,0 +1,115 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	agentskills "last9-mcp/skills"
+)
+
+var skillNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+var skillToolNamePattern = regexp.MustCompile(`\b(?:acknowledge|add|analyze|attach|create|delete|describe|detach|execute|get|grafana|list|mute|patch|preview|prometheus|reassign|recommend|search|send|set|update|validate)_[a-z0-9_]+\b`)
+
+func TestAgentSkillsStructure(t *testing.T) {
+	entries, err := os.ReadDir("skills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		found++
+		name := entry.Name()
+		if !skillNamePattern.MatchString(name) {
+			t.Errorf("invalid skill directory %q", name)
+		}
+		path := filepath.Join("skills", name, "SKILL.md")
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		if lines := strings.Count(string(body), "\n") + 1; lines > 500 {
+			t.Errorf("%s has %d lines; maximum is 500", path, lines)
+		}
+		if !strings.HasPrefix(string(body), "---\nname: "+name+"\n") {
+			t.Errorf("%s frontmatter name must match its directory", path)
+		}
+	}
+	if found != 9 {
+		t.Errorf("found %d skills, want 9", found)
+	}
+}
+
+func TestAgentSkillContentCompatibility(t *testing.T) {
+	want := map[string]string{
+		"analyze-slow-queries/SKILL.md":                         "b521510578715154d3a789013085caf5dc749cc4f8eedb1072fc9621df5e6c99",
+		"author-alert/SKILL.md":                                 "5233241dfa524403da5546c33b1aa18062408e4105ddd5a89c588efa6945a2c1",
+		"diagnose-error-rate/SKILL.md":                          "de7c6443c474af8119349e21e80b396a7ad9fd496be6479598c2d1135825c4a3",
+		"exception-root-cause-investigation/SKILL.md":           "8c570d11ed6baa5bb6321f84eeda44b78438942f75a0fd929ff903386d22f94a",
+		"investigate-latency-spike/SKILL.md":                    "5dad5bfb71b6391f4b75da6335abf0f8df07a379304f93c3efd0af21f265e15d",
+		"last9-dashboards/SKILL.md":                             "b51ac641f46a4ebcb0c4c7d38ba399fee46978176d37bd8a74b407d62fae6bde",
+		"last9-dashboards/references/dashboard_examples.md":     "954417ea9f92519a9ae1081998321ccdd7d07132288cfa97a85ab425539a3c4a",
+		"last9-query-languages/SKILL.md":                        "9ff863b3d2c12a626eb6cdc576b2cd030e61babb9d4e217cbfd367dc322bc704",
+		"last9-query-languages/references/logjson.md":           "7dd248d44fc50d0ae225a6841fc397bee5900f12a17bd8f00a2934546d19849f",
+		"last9-query-languages/references/metrics.md":           "d07e4f4c260d7e5c769a17edf08532cd9869a54e140ef8196b0a237d30d3fd75",
+		"last9-query-languages/references/service_logs.md":      "da879a64c1af9ee5e6ba12489f368fb0e860d6ba3efcb511d0374588b02222cd",
+		"last9-query-languages/references/tracejson.md":         "c8fb08857392a1fd29045209e5acb7acbd7efca81ea566174f3ce456f32916ad",
+		"on-call-runbook/SKILL.md":                              "8bd1f9c0d3ce9717759f5b8012c42bb33b47b3de7e08e4926097ddf9ea870e9c",
+		"on-call-runbook/references/tool_recipes.md":            "fa46d56d2485945461e81000f2053872158cbd0a626ed36ce0641412b584b100",
+		"scoped-log-attribute-discovery/SKILL.md":               "6470c0e42bc841585981db575252f61a097cc0aeb3710b3d5197129311df603d",
+		"scoped-log-attribute-discovery/references/partials.md": "f69fa92e593dd01f745c71d6a21ca0b53cf9baf775e9b6f16f0a5cfd8057cfd3",
+		"investigate-latency-spike/references/investigation.md": "91ea9857afee1fcb75a2a0b4f6bac76bcb5243168be6f11ad313e0e90e87ec87",
+		"author-alert/references/alerting.md":                   "aa4ae11f6c8a4e58a8b5011f8d7b4082d64b1b625a2e22eebca21f3738d81a9c",
+	}
+	for path, digest := range want {
+		body, err := agentskills.Body(path)
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(body))); got != digest {
+			t.Errorf("%s content digest = %s, want %s", path, got, digest)
+		}
+	}
+}
+
+func TestAgentSkillsOnlyNameRegisteredTools(t *testing.T) {
+	toolsSource, err := os.ReadFile("tools.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := map[string]bool{}
+	for _, match := range regexp.MustCompile(`Name:\s+"([a-z0-9_]+)"`).FindAllStringSubmatch(string(toolsSource), -1) {
+		registered[match[1]] = true
+	}
+	nonTools := map[string]bool{
+		"add_panel": true, "create_dashboard_guide": true, "search_stats": true,
+		"set_title": true, "set_variable": true, "update_panel": true,
+	}
+	err = filepath.WalkDir("skills", func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || filepath.Ext(path) != ".md" {
+			return err
+		}
+		body, readErr := agentskills.Body(strings.TrimPrefix(path, "skills/"))
+		if readErr != nil {
+			return readErr
+		}
+		for _, name := range skillToolNamePattern.FindAllString(body, -1) {
+			if !registered[name] && !nonTools[name] {
+				t.Errorf("%s names unregistered tool %q", path, name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

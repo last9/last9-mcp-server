@@ -1,3 +1,8 @@
+---
+name: last9-query-languages
+description: Use when writing Last9 metric, log, trace, or service-log queries and choosing correct query semantics.
+metadata: {last9-prompt: query_guide, last9-toolsets: "logs traces metrics"}
+---
 # Dashboard query guide
 
 This prompt takes no arguments. Use it with `create_dashboard_guide` and `dashboard_examples`; it is also available at `last9://reference/query_guide`. Examples are patterns, not a catalog of metrics available in a tenant. Discover the datasource, metrics, labels, values, units and metric semantics before substituting them. Discovery and test queries need the dashboards and investigate toolsets (`--toolsets=dashboards,investigate`); if a tool is not available in this session, report the missing validation rather than inventing a result.

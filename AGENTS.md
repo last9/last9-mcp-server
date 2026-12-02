@@ -179,6 +179,12 @@ asserts per-toolset membership and copy — update it in the same change.
 
 ### Prompts and resources
 
+**Guidance lives in `skills/`.** Agent Skill `SKILL.md` files and their one-level
+`references/` are the single source for workflow prompts and reference resources. The Go
+server embeds those files, strips skill frontmatter from prompt bodies, and preserves the
+existing MCP prompt names and `last9://reference/*` URIs. Change guidance in `skills/`, not
+in `internal/prompts`.
+
 **`workflows.Register` and `registerReferenceResources` are siblings of `registerAllTools`,
 at all three call sites.** They are not tools and must not be nested inside
 `registerAllTools`.
@@ -187,8 +193,8 @@ Three call sites: `buildServer` in `main.go` (stdio, and `--http` once per effec
 set), and `dump.go` twice — once for `dump-tools`, once for
 `dump-prompts`. Miss one and `dump_prompts_test.go` fails on a prompt count with no hint why.
 
-MCP prompts live one-per-file in `internal/workflows/`, with their text embedded in
-`internal/prompts/prompts.go` as `<Name>Workflow`.
+MCP prompt registration lives one-per-file in `internal/workflows/`; its text comes from
+the corresponding Agent Skill through `internal/prompts/prompts.go` as `<Name>Workflow`.
 
 ### Server instructions
 

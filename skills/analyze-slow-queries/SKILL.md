@@ -1,3 +1,8 @@
+---
+name: analyze-slow-queries
+description: Use when ranking slow database queries and separating query-shape problems from server-resource pressure.
+metadata: {last9-prompt: analyze-slow-queries, last9-toolsets: "traces metrics"}
+---
 Workflow: analyze slow database queries{{if .db_system}} on {{.db_system}}{{end}}{{if .host}} (host {{.host}}){{end}} over {{.time}}.
 
 Steps:
