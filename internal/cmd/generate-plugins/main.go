@@ -17,6 +17,8 @@ const serverURL = "https://app.last9.io/api/v4/organizations/${LAST9_ORG_SLUG}/m
 
 var toolName = regexp.MustCompile(`\b(?:acknowledge|add|analyze|attach|create|delete|describe|detach|execute|get|grafana|list|mute|patch|preview|prometheus|reassign|recommend|search|send|set|update|validate)_[a-z0-9_]+\b`)
 
+var generatedClients = []string{"amp", "claude", "codex", "cursor"}
+
 func main() {
 	out := flag.String("out", "plugins", "generated bundle directory")
 	tools := flag.String("tools", "", "dump-tools JSON used for write schemas")
@@ -28,8 +30,10 @@ func main() {
 }
 
 func generate(out, toolsPath string) error {
-	if err := os.RemoveAll(out); err != nil {
-		return err
+	for _, client := range generatedClients {
+		if err := os.RemoveAll(filepath.Join(out, client)); err != nil {
+			return err
+		}
 	}
 	for _, client := range []string{"claude", "cursor"} {
 		if err := copySkills(filepath.Join(out, client, "skills")); err != nil {

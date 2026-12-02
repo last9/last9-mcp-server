@@ -39,6 +39,13 @@ func TestCodexWriteGuardUsesPluginRoot(t *testing.T) {
 
 func TestGeneratedPluginsAreCurrent(t *testing.T) {
 	out := t.TempDir()
+	unmanaged := filepath.Join(out, "last9", "plugin.json")
+	if err := os.MkdirAll(filepath.Dir(unmanaged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unmanaged, []byte("unmanaged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	toolsPath := filepath.Join(t.TempDir(), "tools.json")
 	var tools bytes.Buffer
 	if err := dumpTools(&tools, toolsets.Filter{}); err != nil {
@@ -51,7 +58,12 @@ func TestGeneratedPluginsAreCurrent(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generate plugins: %v\n%s", err, output)
 	}
-	assertSameTree(t, "plugins", out)
+	for _, client := range []string{"amp", "claude", "codex", "cursor"} {
+		assertSameTree(t, filepath.Join("plugins", client), filepath.Join(out, client))
+	}
+	if data, err := os.ReadFile(unmanaged); err != nil || string(data) != "unmanaged\n" {
+		t.Fatalf("unmanaged plugin = %q, %v", data, err)
+	}
 }
 
 func TestAmpIncludesOnlyServedTools(t *testing.T) {
