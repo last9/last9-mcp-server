@@ -45,6 +45,7 @@ func GetLogsInputSchema() map[string]interface{} {
 				"type":        []string{"string", "null"},
 				"description": "Region override; defaults to configured region.",
 			},
+			"message_field": map[string]interface{}{"type": []string{"string", "null"}, "description": "Attribute used as line text in summary mode, for example attributes['message']. Empty values fall back to Body. Ignored for aggregates and raw mode."},
 		},
 		"required":             []string{"logjson_query"},
 		"additionalProperties": false,
