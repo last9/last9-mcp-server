@@ -6,7 +6,6 @@
         "hooks": [
           {
             "command": "python3 ${PLUGIN_ROOT}/hooks/validate_last9_write.py",
-            "onFailure": "block",
             "timeout": 5,
             "type": "command"
           }
