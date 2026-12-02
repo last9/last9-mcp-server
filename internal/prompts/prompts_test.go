@@ -543,6 +543,40 @@ func TestGetServiceLogsDescriptionCriticalRules(t *testing.T) {
 	}
 }
 
+func TestDescriptionEvalRegressionGuidance(t *testing.T) {
+	checks := []struct {
+		name        string
+		description string
+		phrases     []string
+	}{
+		{
+			name:        "get_service_logs last-N raw mode",
+			description: prompts.GetServiceLogsDescription,
+			phrases:     []string{"last/first N lines", "`response_mode: \"raw\"` with `limit: N`"},
+		},
+		{
+			name:        "patch_alert weekday names",
+			description: prompts.PatchAlertDescription,
+			phrases:     []string{`"weekdays":["mon","tue","wed","thu","fri"]`, "Numeric weekdays are rejected"},
+		},
+		{
+			name:        "get_logs percentile service scope",
+			description: prompts.GetLogsDescription,
+			phrases:     []string{"Before any percentile aggregation, filter `ServiceName` to an exact service named by the user"},
+		},
+	}
+
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			for _, phrase := range check.phrases {
+				if !strings.Contains(check.description, phrase) {
+					t.Errorf("description missing %q", phrase)
+				}
+			}
+		})
+	}
+}
+
 func TestRawLogDescriptionsReserveRawForExactText(t *testing.T) {
 	for name, desc := range map[string]string{
 		"get_logs":         prompts.GetLogsDescription,
