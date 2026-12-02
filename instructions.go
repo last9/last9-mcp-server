@@ -49,11 +49,11 @@ const codeModeInstructionsNote = "\n\n## Code mode\n" +
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
 func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) error {
-	served, codeNames, err := registerAllToolsWithCodeNames(server, cfg)
+	served, err := registerAllTools(server, cfg)
 	if err != nil {
 		return fmt.Errorf("register tools: %w", err)
 	}
-	if err := registerServerInstructions(server, served, cfg.CodeMode, codeNames); err != nil {
+	if err := registerServerInstructions(server, served, cfg.CodeMode); err != nil {
 		return fmt.Errorf("register server instructions: %w", err)
 	}
 	return nil
@@ -62,16 +62,13 @@ func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Co
 // registerServerInstructions sends the policy in the initialize and discover
 // results. The SDK wrapper builds the server without ServerOptions, so the
 // instructions are set on the way out instead.
-func registerServerInstructions(server *last9mcp.Last9MCPServer, served toolsets.Set, codeMode bool, codeNames []string) error {
+func registerServerInstructions(server *last9mcp.Last9MCPServer, served toolsets.Set, codeMode bool) error {
 	instructions, err := serverInstructions(served)
 	if err != nil {
 		return err
 	}
 	if codeMode {
 		instructions += codeModeInstructionsNote
-		if len(codeNames) > 0 {
-			instructions += "\nAvailable read-only tools for `execute_code` (always call `search_tools` for exact argument names before first use): `" + strings.Join(codeNames, "`, `") + "`."
-		}
 	}
 	server.Server.AddReceivingMiddleware(instructionsMiddleware(instructions))
 	return nil
