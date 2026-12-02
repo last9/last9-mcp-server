@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"last9-mcp/internal/prompts"
 )
 
 func callGetServiceLogs(t *testing.T, lines []summaryTestLine, args GetServiceLogsArgs) map[string]any {
@@ -146,10 +148,17 @@ func TestGetServiceLogsInputSchema_DocumentsResponseMode(t *testing.T) {
 	if types, _ := prop["type"].([]string); strings.Join(types, ",") != "string,null" {
 		t.Errorf("type = %v, want string,null", prop["type"])
 	}
-	desc, _ := prop["description"].(string)
-	for _, want := range []string{`"summary" (default`, `"raw"`, "over 20 lines"} {
-		if !strings.Contains(desc, want) {
-			t.Errorf("description %q does not state %s", desc, want)
+	for name, text := range map[string]string{
+		"description": prompts.GetServiceLogsDescription,
+		"schema":      prop["description"].(string),
+	} {
+		for _, want := range []string{"last/first N lines", `response_mode: "raw"`, "limit: N"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s %q does not state %q", name, text, want)
+			}
 		}
+	}
+	if schemaDescription := prop["description"].(string); strings.Contains(schemaDescription, "only for exact text") {
+		t.Errorf("schema %q contradicts first/last-N raw-mode guidance", schemaDescription)
 	}
 }
