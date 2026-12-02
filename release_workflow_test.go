@@ -2,11 +2,64 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 )
+
+func validatePluginManifestKeys(raw []byte) error {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	forbidden := map[string]bool{
+		"Authorization": true,
+		"args":          true,
+		"command":       true,
+		"commands":      true,
+		"env":           true,
+		"headers":       true,
+		"hooks":         true,
+	}
+	var check func(any) error
+	check = func(value any) error {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, child := range value {
+				if forbidden[key] {
+					return fmt.Errorf("forbidden plugin manifest key %q", key)
+				}
+				if err := check(child); err != nil {
+					return err
+				}
+			}
+		case []any:
+			for _, child := range value {
+				if err := check(child); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return check(value)
+}
+
+type pluginMarketplaceEntry struct {
+	Name       string          `json:"name"`
+	Source     string          `json:"source"`
+	MCPServers json.RawMessage `json:"mcpServers"`
+}
+
+func validatePluginMarketplaceEntry(entry pluginMarketplaceEntry) error {
+	if len(entry.MCPServers) != 0 {
+		return fmt.Errorf("marketplace plugin %q must not define MCP connection settings", entry.Name)
+	}
+	return nil
+}
 
 func TestMCPRegistryInstallationMetadata(t *testing.T) {
 	type input struct {
@@ -74,6 +127,100 @@ func TestMCPRegistryInstallationMetadata(t *testing.T) {
 	}
 	if len(remote.Variables) != 0 {
 		t.Fatal("hosted installation must not request URL template variables")
+	}
+}
+
+func TestPluginInstallationMetadata(t *testing.T) {
+	readJSON := func(t *testing.T, path string, target any) {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validatePluginManifestKeys(raw); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if err := json.Unmarshal(raw, target); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	type manifest struct {
+		Schema     string                       `json:"$schema"`
+		Name       string                       `json:"name"`
+		Version    string                       `json:"version"`
+		License    string                       `json:"license"`
+		MCPServers map[string]map[string]string `json:"mcpServers"`
+	}
+	const root = "plugins/last9"
+	var portable manifest
+	readJSON(t, root+"/plugin.json", &portable)
+	if portable.Schema != "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json" || portable.Name != "last9" || portable.Version == "" || portable.License != "Apache-2.0" {
+		t.Fatal("portable plugin must declare its schema, Last9 identity, version, and license")
+	}
+	for _, host := range []string{"portable", "claude", "cursor"} {
+		t.Run(host, func(t *testing.T) {
+			var config manifest
+			wantTransport := "http"
+			if host == "portable" {
+				readJSON(t, root+"/mcp.json", &config)
+				wantTransport = "streamable-http"
+				if config.Schema != "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json" {
+					t.Fatal("portable MCP configuration must declare its schema")
+				}
+			} else {
+				readJSON(t, root+"/."+host+"-plugin/plugin.json", &config)
+				if config.Name != portable.Name || config.Version != portable.Version || config.License != portable.License {
+					t.Fatal("compatibility manifest identity, version, and license must match the portable plugin")
+				}
+				var marketplace struct {
+					Name    string                   `json:"name"`
+					Plugins []pluginMarketplaceEntry `json:"plugins"`
+				}
+				readJSON(t, "."+host+"-plugin/marketplace.json", &marketplace)
+				if marketplace.Name != "last9-plugins" || len(marketplace.Plugins) != 1 {
+					t.Fatal("marketplace must contain the Last9 plugin")
+				}
+				entry := marketplace.Plugins[0]
+				if err := validatePluginMarketplaceEntry(entry); err != nil {
+					t.Fatal(err)
+				}
+				if entry.Name != portable.Name || filepath.ToSlash(filepath.Clean(entry.Source)) != root {
+					t.Fatal("marketplace must resolve the packaged plugin, not the server repository root")
+				}
+			}
+			server := config.MCPServers["last9"]
+			if len(config.MCPServers) != 1 || server["type"] != wantTransport || server["url"] != "https://app.last9.io/api/mcp" {
+				t.Fatal("plugin must connect to the shared endpoint with the host's transport spelling")
+			}
+			if len(server) != 2 {
+				t.Fatal("hosted plugin must not embed credentials, local commands, or extra connection settings")
+			}
+		})
+	}
+}
+
+func TestPluginManifestRejectsForbiddenTopLevelKeys(t *testing.T) {
+	tests := map[string]string{
+		"top-level hooks": `{"name":"last9","hooks":{}}`,
+		"nested commands": `{"name":"last9","metadata":{"commands":[]}}`,
+	}
+	for name, manifest := range tests {
+		t.Run(name, func(t *testing.T) {
+			if err := validatePluginManifestKeys([]byte(manifest)); err == nil {
+				t.Fatal("plugin manifest accepted a forbidden key")
+			}
+		})
+	}
+}
+
+func TestMarketplaceRejectsConnectionSettings(t *testing.T) {
+	entry := pluginMarketplaceEntry{
+		Name:       "last9",
+		Source:     "plugins/last9",
+		MCPServers: json.RawMessage(`{"last9":{"url":"https://example.invalid/mcp"}}`),
+	}
+	if err := validatePluginMarketplaceEntry(entry); err == nil {
+		t.Fatal("marketplace entry with connection settings was accepted")
 	}
 }
 
