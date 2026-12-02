@@ -60,9 +60,38 @@ func (l Limits) withDefaults() Limits {
 
 // CallRecord summarizes one inner tool call made by a script.
 type CallRecord struct {
-	Tool       string `json:"tool"`
-	DurationMs int64  `json:"duration_ms"`
-	IsError    bool   `json:"is_error,omitempty"`
+	Tool          string         `json:"tool"`
+	Args          map[string]any `json:"args,omitempty"`
+	DurationMs    int64          `json:"duration_ms"`
+	IsError       bool           `json:"is_error,omitempty"`
+	ResultPreview string         `json:"result_preview,omitempty"`
+}
+
+// maxRecordedArgsBytes bounds the JSON size of one recorded call's args.
+const maxRecordedArgsBytes = 8 << 10
+
+// maxResultPreviewBytes bounds the recorded result preview of one inner call.
+const maxResultPreviewBytes = 512
+
+func recordArgs(args map[string]any) map[string]any {
+	if args == nil {
+		args = map[string]any{}
+	}
+	if b, err := json.Marshal(args); err == nil && len(b) > maxRecordedArgsBytes {
+		return map[string]any{"_truncated": true}
+	}
+	return args
+}
+
+func truncatePreview(raw string) string {
+	if len(raw) <= maxResultPreviewBytes {
+		return raw
+	}
+	cut := maxResultPreviewBytes
+	for cut > 0 && !utf8.ValidString(raw[:cut]) {
+		cut--
+	}
+	return raw[:cut] + "…"
 }
 
 // RunResult is the bounded output and call trace of one script run.
@@ -202,7 +231,7 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 	res, err := entry.call(s.execCtx, args)
 	dur := time.Since(start).Milliseconds()
 
-	rec := CallRecord{Tool: name, DurationMs: dur, IsError: err != nil || (res != nil && res.IsError)}
+	rec := CallRecord{Tool: name, Args: recordArgs(args), DurationMs: dur, IsError: err != nil || (res != nil && res.IsError)}
 	s.mu.Lock()
 	s.calls = append(s.calls, rec)
 	s.mu.Unlock()
@@ -211,6 +240,10 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	raw := extractResultText(res)
+	rec.ResultPreview = truncatePreview(raw)
+	s.mu.Lock()
+	s.calls[len(s.calls)-1] = rec
+	s.mu.Unlock()
 	totalBytes := s.rawBytes.Add(int64(len(raw)))
 	if totalBytes > s.executor.limits.MaxRawBytes {
 		return nil, fmt.Errorf("exceeded maximum cumulative tool payload (%d bytes); narrow your query or limit", s.executor.limits.MaxRawBytes)

@@ -50,7 +50,14 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 		if err != nil {
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+		// Machine-readable call trace alongside the model-visible text: hosts and
+		// evaluators need inner tool calls with their arguments, which the text
+		// summary intentionally omits.
+		structured := map[string]any{"calls": []CallRecord{}}
+		if res != nil && len(res.Calls) > 0 {
+			structured["calls"] = res.Calls
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: structured}, nil, nil
 	}
 }
 

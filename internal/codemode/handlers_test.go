@@ -2,6 +2,7 @@ package codemode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -118,4 +119,65 @@ func utf8Text(size, boundary int) string {
 		prefix = boundary - 1
 	}
 	return strings.Repeat("x", prefix) + emoji + strings.Repeat("x", size-prefix-len(emoji))
+}
+
+func TestExecuteCodeStructuredContentCarriesCallArgs(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_test_data",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(`{"ok":true}`), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{
+		Code: `return last9.get_test_data({service_name: "checkout"});`,
+	})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	if result.StructuredContent == nil {
+		t.Fatal("successful execute_code result has no structuredContent")
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structuredContent: %v", err)
+	}
+	var payload struct {
+		Calls []CallRecord `json:"calls"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal structuredContent: %v", err)
+	}
+	if len(payload.Calls) != 1 {
+		t.Fatalf("calls length = %d, want 1", len(payload.Calls))
+	}
+	call := payload.Calls[0]
+	if call.Tool != "get_test_data" {
+		t.Fatalf("call tool = %q, want get_test_data", call.Tool)
+	}
+	if call.Args["service_name"] != "checkout" {
+		t.Fatalf("call args = %v, want service_name checkout", call.Args)
+	}
+}
+
+func TestExecuteCodeRecordedArgsBounded(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_test_data",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(`{"ok":true}`), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{
+		Code: `return last9.get_test_data({big: "x".repeat(64 * 1024)});`,
+	})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	raw, _ := json.Marshal(result.StructuredContent)
+	if !strings.Contains(string(raw), "_truncated") {
+		t.Fatalf("oversized call args not marked truncated: %s", raw)
+	}
 }
