@@ -25,8 +25,6 @@ For calendar buckets, use explicit ISO bounds and time zone. P99 `Duration` outp
 
 **Order:** filter first (match-all TraceId/SpanId before aggregate). Show/find → filter only; analysis → aggregate.
 
-**Aggregate example:** `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}`.
-
 Manual: `last9://reference/tracejson`
 
 ## When to use
