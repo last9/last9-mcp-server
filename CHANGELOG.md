@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added a hosted MCP plugin package with portable Agent Plugins metadata, Claude and Cursor compatibility manifests, and Last9-owned marketplace indexes; vendor catalog submissions and authenticated client verification remain separate (#775).
 - Added an opt-in MCP Events poll-mode prototype for alert state changes, change events and new exception fingerprints, with toolset-aware discovery and resumable deduplicating cursors (#767).
 - Added official MCP Registry metadata for hosted browser-OAuth and local npm installations, with registry publication following successful npm releases and no runtime behavior change (#744).
 - `execute_code` returns a bounded structured trace of each inner tool call, including its arguments, duration, error status and result preview, so hosts and evaluators can inspect calls hidden behind the Code Mode wrapper (#742).
