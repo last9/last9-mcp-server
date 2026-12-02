@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -192,6 +193,28 @@ func TestExecutorRunSyncAndAwait(t *testing.T) {
 	}
 	if got["count"] != float64(2) || got["token"] != "req-tok-123" {
 		t.Fatalf("got = %+v, want count=2 and token=req-tok-123", got)
+	}
+}
+
+func TestRecordedCallFieldsStayJSONSafeAndByteBounded(t *testing.T) {
+	for _, size := range []int{maxResultPreviewBytes - 1, maxResultPreviewBytes, maxResultPreviewBytes + 1} {
+		for _, input := range []string{
+			strings.Repeat("x", size),
+			utf8Text(size, maxResultPreviewBytes-1),
+		} {
+			got := truncatePreview(input)
+			if !utf8.ValidString(got) {
+				t.Fatalf("truncatePreview returned invalid UTF-8: %q", got)
+			}
+			if len(got) > maxResultPreviewBytes {
+				t.Fatalf("truncatePreview returned %d bytes, want at most %d", len(got), maxResultPreviewBytes)
+			}
+		}
+	}
+
+	got := recordArgs(map[string]any{"unsupported": func() {}})
+	if truncated, _ := got["_truncated"].(bool); !truncated {
+		t.Fatalf("recordArgs returned unmarshalable args: %#v", got)
 	}
 }
 
