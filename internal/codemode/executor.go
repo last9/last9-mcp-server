@@ -510,17 +510,10 @@ func extractResultText(res *mcp.CallToolResult) string {
 	if res == nil {
 		return ""
 	}
-	var parts []string
 	for _, c := range res.Content {
 		if tc, ok := c.(*mcp.TextContent); ok {
-			parts = append(parts, tc.Text)
+			return tc.Text
 		}
-	}
-	// Some tools append addenda (e.g. the datasource note) as extra text blocks
-	// after a JSON payload so the payload block stays parseable. Joining them
-	// would corrupt the payload, so the sandbox surfaces the payload block only.
-	if len(parts) > 0 {
-		return parts[0]
 	}
 	return ""
 }
