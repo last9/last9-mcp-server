@@ -37,7 +37,9 @@ func TestExceptionEventsAfterFractionalCursorKeepSameTimestampRows(t *testing.T)
 	defer upstream.Close()
 	cfg := eventSourceTestConfig(upstream.URL)
 
-	events, err := exceptionOccurrences(t.Context(), upstream.Client(), cfg, nil, cursor, cursor.Add(2*time.Second))
+	events, err := exceptionOccurrences(t.Context(), eventSourceInput{
+		client: upstream.Client(), cfg: cfg, since: cursor, until: cursor.Add(2 * time.Second),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

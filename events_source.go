@@ -22,21 +22,29 @@ func eventSource(client *http.Client, cfg models.Config) eventspkg.Source {
 		if since.IsZero() {
 			since = until.Add(-5 * time.Minute)
 		}
+		in := eventSourceInput{client: client, cfg: cfg, filters: filters, since: since, until: until}
 		switch name {
 		case eventspkg.AlertStateChanged:
-			return alertOccurrences(ctx, client, cfg, filters, since, until)
+			return alertOccurrences(ctx, in)
 		case eventspkg.ChangeEventCreated:
-			return changeOccurrences(ctx, client, cfg, filters, since, until)
+			return changeOccurrences(ctx, in)
 		case eventspkg.ExceptionNewFingerprint:
-			return exceptionOccurrences(ctx, client, cfg, filters, since, until)
+			return exceptionOccurrences(ctx, in)
 		default:
 			return nil, fmt.Errorf("unknown event type %q", name)
 		}
 	}
 }
 
-func alertOccurrences(ctx context.Context, client *http.Client, cfg models.Config, filters map[string]any, since, until time.Time) ([]eventspkg.Occurrence, error) {
-	resp, err := alerting.FetchAlertsMonitor(ctx, client, cfg, alerting.AlertsMonitorQuery{Timestamp: until.Unix(), Window: min(int64(until.Sub(since).Seconds())+1, alerting.MaxAlertsMonitorWindowSeconds)})
+type eventSourceInput struct {
+	client       *http.Client
+	cfg          models.Config
+	filters      map[string]any
+	since, until time.Time
+}
+
+func alertOccurrences(ctx context.Context, in eventSourceInput) ([]eventspkg.Occurrence, error) {
+	resp, err := alerting.FetchAlertsMonitor(ctx, in.client, in.cfg, alerting.AlertsMonitorQuery{Timestamp: in.until.Unix(), Window: min(int64(in.until.Sub(in.since).Seconds())+1, alerting.MaxAlertsMonitorWindowSeconds)})
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +52,7 @@ func alertOccurrences(ctx context.Context, client *http.Client, cfg models.Confi
 	for _, rule := range resp.AlertRules {
 		for _, instance := range rule.Alerts {
 			ts := time.Unix(max(instance.Since, instance.LastFiredAt), 0).UTC()
-			if ts.Before(since) {
+			if ts.Before(in.since) {
 				continue
 			}
 			data := map[string]any{"alert_group_id": rule.AlertGroupID, "rule_id": rule.RuleID, "rule": rule.RuleName, "group": rule.AlertGroupName, "state": instance.State, "value": instance.CurrentValue, "threshold": instance.MetricDegradation, "timestamp": ts}
@@ -54,10 +62,10 @@ func alertOccurrences(ctx context.Context, client *http.Client, cfg models.Confi
 	return out, nil
 }
 
-func changeOccurrences(ctx context.Context, client *http.Client, cfg models.Config, filters map[string]any, since, until time.Time) ([]eventspkg.Occurrence, error) {
-	start, end := since.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano)
-	args := change_events.GetChangeEventsArgs{StartTimeISO: start, EndTimeISO: end, ServiceName: stringFilter(filters, "service_name"), Env: stringFilter(filters, "env"), EventName: stringFilter(filters, "event_name")}
-	result, _, err := change_events.NewGetChangeEventsHandler(client, cfg)(ctx, &mcp.CallToolRequest{}, args)
+func changeOccurrences(ctx context.Context, in eventSourceInput) ([]eventspkg.Occurrence, error) {
+	start, end := in.since.Format(time.RFC3339Nano), in.until.Format(time.RFC3339Nano)
+	args := change_events.GetChangeEventsArgs{StartTimeISO: start, EndTimeISO: end, ServiceName: stringFilter(in.filters, "service_name"), Env: stringFilter(in.filters, "env"), EventName: stringFilter(in.filters, "event_name")}
+	result, _, err := change_events.NewGetChangeEventsHandler(in.client, in.cfg)(ctx, &mcp.CallToolRequest{}, args)
 	if err != nil {
 		return nil, err
 	}
@@ -86,10 +94,10 @@ func changeSeriesID(metric map[string]string) [sha256.Size]byte {
 	return sha256.Sum256(b)
 }
 
-func exceptionOccurrences(ctx context.Context, client *http.Client, cfg models.Config, filters map[string]any, since, until time.Time) ([]eventspkg.Occurrence, error) {
-	start := since.Truncate(time.Second).Add(-time.Second).Format(time.RFC3339Nano)
-	args := traces.GetExceptionsArgs{StartTimeISO: &start, EndTimeISO: until.Format(time.RFC3339Nano), ServiceName: stringFilter(filters, "service_name"), Env: stringFilter(filters, "env"), Limit: 100}
-	result, _, err := traces.NewGetExceptionsHandler(client, cfg)(ctx, &mcp.CallToolRequest{}, args)
+func exceptionOccurrences(ctx context.Context, in eventSourceInput) ([]eventspkg.Occurrence, error) {
+	start := in.since.Truncate(time.Second).Add(-time.Second).Format(time.RFC3339Nano)
+	args := traces.GetExceptionsArgs{StartTimeISO: &start, EndTimeISO: in.until.Format(time.RFC3339Nano), ServiceName: stringFilter(in.filters, "service_name"), Env: stringFilter(in.filters, "env"), Limit: 100}
+	result, _, err := traces.NewGetExceptionsHandler(in.client, in.cfg)(ctx, &mcp.CallToolRequest{}, args)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +110,7 @@ func exceptionOccurrences(ctx context.Context, client *http.Client, cfg models.C
 	var out []eventspkg.Occurrence
 	for _, row := range body.Exceptions {
 		ts, err := time.Parse(time.RFC3339Nano, fmt.Sprint(row["first_seen"]))
-		if err != nil || ts.Before(since) {
+		if err != nil || ts.Before(in.since) {
 			continue
 		}
 		out = append(out, eventspkg.Occurrence{EventID: fmt.Sprint(row["exception_id"]), Name: eventspkg.ExceptionNewFingerprint, Timestamp: ts, Data: row})
