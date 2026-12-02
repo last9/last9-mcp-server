@@ -27,7 +27,7 @@ var descriptionBudgetOverrides = map[string]int{
 	"get_log_attributes_for_pipeline": 2800,
 	"get_trace_waterfall":             2700,
 	"get_traces":                      3156,
-	"get_service_logs":                2885,
+	"get_service_logs":                2836,
 	"get_service_performance_details": 2800,
 	"get_alerts":                      2600,
 	"get_emerging_log_patterns":       2700,
