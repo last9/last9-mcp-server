@@ -40,6 +40,7 @@ type GetLogsArgs struct {
 
 // NewGetLogsHandler creates a handler for getting logs using logjson_query parameter
 func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogsArgs) (*mcp.CallToolResult, any, error) {
+	attributeCache := newAttributeDiscoveryCache()
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogsArgs) (*mcp.CallToolResult, any, error) {
 		requestCfg := cfg
 		if region := strings.TrimSpace(args.Region); region != "" {
@@ -72,7 +73,7 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 		}
 
 		// Handle logjson_query directly
-		result, err := handleLogJSONQuery(ctx, logJSONRequest{req: req, client: client, cfg: requestCfg, query: sanitizedQuery, args: args})
+		result, err := handleLogJSONQuery(ctx, logJSONRequest{req: req, client: client, cfg: requestCfg, query: sanitizedQuery, args: args, attributeCache: attributeCache})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -121,11 +122,12 @@ func conditionHasFieldOperator(value any, field string, operators map[string]str
 }
 
 type logJSONRequest struct {
-	req    *mcp.CallToolRequest
-	client *http.Client
-	cfg    models.Config
-	query  interface{}
-	args   GetLogsArgs
+	req            *mcp.CallToolRequest
+	client         *http.Client
+	cfg            models.Config
+	query          interface{}
+	args           GetLogsArgs
+	attributeCache *attributeDiscoveryCache
 }
 
 func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToolResult, error) {
@@ -140,6 +142,12 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		return nil, err
 	}
 	args.Index = normalizedIndex
+	if stages, ok := logjsonQuery.([]map[string]interface{}); ok {
+		check := unparsedAttributeCheck{client: client, cfg: cfg, stages: stages, startMs: startTime, endMs: endTime, index: normalizedIndex}
+		if rejection := input.attributeCache.check(ctx, check); rejection != nil {
+			return rejection, nil
+		}
+	}
 
 	hasExplicitIndex := normalizedIndex != ""
 	var cancelLink context.CancelFunc

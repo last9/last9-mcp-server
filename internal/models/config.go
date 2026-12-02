@@ -47,6 +47,7 @@ type Config struct {
 
 	// HTTP server configuration
 	HTTPMode          bool   // Enable HTTP server mode instead of STDIO
+	CodeMode          bool   // Serve search_tools + execute_code for read-only tools
 	UserTokenFallback bool   // Validate user tokens without using them for tool calls
 	Port              string // HTTP server port
 	Host              string // HTTP server host
