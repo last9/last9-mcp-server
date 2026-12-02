@@ -12,12 +12,14 @@ import (
 )
 
 const (
-	alertWriteTimeout       = 45 * time.Second
-	alertWriteLookupTimeout = 20 * time.Second
+	alertWriteTimeout        = 45 * time.Second
+	alertWriteLookupTimeout  = 20 * time.Second
+	alertWriteReturnMargin   = time.Second
+	alertWriteRequestTimeout = alertWriteTimeout - alertWriteReturnMargin
 )
 
 func newAlertWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, alertWriteTimeout)
+	return context.WithTimeout(ctx, alertWriteRequestTimeout)
 }
 
 func newAlertWriteLookupContext(ctx context.Context) (context.Context, context.CancelFunc) {
