@@ -230,6 +230,9 @@ func TestCodeModeEndToEndSearchAndExecute(t *testing.T) {
 	if !strings.Contains(searchText, "last9.list_datasources") {
 		t.Fatalf("search_tools output missing signature: %s", searchText)
 	}
+	if !strings.Contains(searchText, `) =\u003e `) || !strings.Contains(searchText, "is_default") {
+		t.Fatalf("search_tools output missing typed return: %s", searchText)
+	}
 
 	// 2. Call list_datasources and filter inside execute_code.
 	execRes, err := session.CallTool(ctx, &mcp.CallToolParams{

@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
+
+	"last9-mcp/internal/codemode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -16,6 +19,18 @@ var typedOutputTools = []string{
 	"list_datasources",
 	"prometheus_instant_query",
 	"prometheus_range_query",
+}
+
+func TestCodeModeSignaturesIncludeOutputTypes(t *testing.T) {
+	entry := codemode.ToolEntry{
+		Name:         "get_workspace_overview",
+		InputSchema:  map[string]any{"type": "object"},
+		OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"lookback_minutes": map[string]any{"type": "integer"}}, "required": []any{"lookback_minutes"}},
+	}
+	signature := codemode.FormatSignature(entry)
+	if !strings.Contains(signature, ") => { lookback_minutes: number }") {
+		t.Fatalf("signature has no output type: %s", signature)
+	}
 }
 
 func TestStructuredJSONPreservesLegacyText(t *testing.T) {

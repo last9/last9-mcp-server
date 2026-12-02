@@ -17,12 +17,13 @@ type ToolCallFunc func(ctx context.Context, args map[string]any) (*mcp.CallToolR
 
 // ToolEntry describes a read-only tool callable from code mode.
 type ToolEntry struct {
-	Name        string
-	Title       string
-	Description string
-	Signature   string
-	InputSchema map[string]any
-	Call        ToolCallFunc
+	Name         string
+	Title        string
+	Description  string
+	Signature    string
+	InputSchema  map[string]any
+	OutputSchema map[string]any
+	Call         ToolCallFunc
 }
 
 func (e ToolEntry) call(ctx context.Context, args map[string]any) (result *mcp.CallToolResult, err error) {
@@ -241,8 +242,9 @@ func FormatSignature(e ToolEntry) string {
 		return e.Signature
 	}
 	props, _ := e.InputSchema["properties"].(map[string]any)
+	output := formatOutputType(e.OutputSchema)
 	if len(props) == 0 {
-		return fmt.Sprintf("last9.%s()", e.Name)
+		return fmt.Sprintf("last9.%s()%s", e.Name, output)
 	}
 	required := map[string]bool{}
 	if reqList, ok := e.InputSchema["required"].([]any); ok {
@@ -266,7 +268,14 @@ func FormatSignature(e ToolEntry) string {
 		}
 		parts = append(parts, fmt.Sprintf("%s%s: %s", name, opt, tsType(propMap)))
 	}
-	return fmt.Sprintf("last9.%s({ %s })", e.Name, strings.Join(parts, ", "))
+	return fmt.Sprintf("last9.%s({ %s })%s", e.Name, strings.Join(parts, ", "), output)
+}
+
+func formatOutputType(schema map[string]any) string {
+	if len(schema) == 0 {
+		return ""
+	}
+	return " => " + tsType(schema)
 }
 
 func tsType(schema map[string]any) string {
@@ -286,6 +295,14 @@ func tsType(schema map[string]any) string {
 		}
 	}
 	t, _ := schema["type"].(string)
+	if types, ok := schema["type"].([]any); ok {
+		for _, candidate := range types {
+			if candidate != "null" {
+				t, _ = candidate.(string)
+				break
+			}
+		}
+	}
 	switch t {
 	case "string":
 		return "string"
@@ -297,7 +314,33 @@ func tsType(schema map[string]any) string {
 		items, _ := schema["items"].(map[string]any)
 		return tsType(items) + "[]"
 	case "object":
-		return "Record<string, any>"
+		props, _ := schema["properties"].(map[string]any)
+		if len(props) == 0 {
+			return "Record<string, any>"
+		}
+		required := map[string]bool{}
+		if fields, ok := schema["required"].([]any); ok {
+			for _, field := range fields {
+				if name, ok := field.(string); ok {
+					required[name] = true
+				}
+			}
+		}
+		names := make([]string, 0, len(props))
+		for name := range props {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		fields := make([]string, 0, len(names))
+		for _, name := range names {
+			optional := "?"
+			if required[name] {
+				optional = ""
+			}
+			property, _ := props[name].(map[string]any)
+			fields = append(fields, fmt.Sprintf("%s%s: %s", name, optional, tsType(property)))
+		}
+		return "{ " + strings.Join(fields, ", ") + " }"
 	default:
 		return "any"
 	}

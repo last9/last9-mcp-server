@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/utils"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -32,6 +34,20 @@ func buildCodeModeEntry[In, Out any](
 	schemaMap, err := schemaToMap(schema)
 	if err != nil {
 		return codemode.ToolEntry{}, fmt.Errorf("codemode %q schema map: %w", tool.Name, err)
+	}
+	if tool.OutputSchema == nil && reflect.TypeFor[Out]() != reflect.TypeFor[any]() {
+		outputSchema, schemaErr := jsonschema.For[Out](nil)
+		if schemaErr != nil {
+			return codemode.ToolEntry{}, fmt.Errorf("codemode %q output schema: %w", tool.Name, schemaErr)
+		}
+		tool.OutputSchema = outputSchema
+	}
+	var outputSchemaMap map[string]any
+	if tool.OutputSchema != nil {
+		outputSchemaMap, err = schemaToMap(tool.OutputSchema)
+		if err != nil {
+			return codemode.ToolEntry{}, fmt.Errorf("codemode %q output schema map: %w", tool.Name, err)
+		}
 	}
 	resolvedSchema, err := schema.Resolve(nil)
 	if err != nil {
@@ -80,19 +96,23 @@ func buildCodeModeEntry[In, Out any](
 				Meta:      codemode.RequestMeta(ctx),
 			},
 		}
-		res, _, err := wrapped(ctx, req, in)
+		res, out, err := wrapped(ctx, req, in)
 		if err != nil {
 			return utils.ErrorResult(err), nil
+		}
+		if res != nil && !res.IsError && tool.OutputSchema != nil {
+			res.StructuredContent = out
 		}
 		return res, nil
 	}
 
 	return codemode.ToolEntry{
-		Name:        tool.Name,
-		Title:       tool.Title,
-		Description: tool.Description,
-		InputSchema: schemaMap,
-		Call:        call,
+		Name:         tool.Name,
+		Title:        tool.Title,
+		Description:  tool.Description,
+		InputSchema:  schemaMap,
+		OutputSchema: outputSchemaMap,
+		Call:         call,
 	}, nil
 }
 

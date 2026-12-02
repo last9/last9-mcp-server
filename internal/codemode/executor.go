@@ -211,6 +211,13 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	raw := extractResultText(res)
+	value := parseToolOutput(raw)
+	if res != nil && res.StructuredContent != nil {
+		value = res.StructuredContent
+		if structured, marshalErr := json.Marshal(value); marshalErr == nil {
+			raw = string(structured)
+		}
+	}
 	totalBytes := s.rawBytes.Add(int64(len(raw)))
 	if totalBytes > s.executor.limits.MaxRawBytes {
 		return nil, fmt.Errorf("exceeded maximum cumulative tool payload (%d bytes); narrow your query or limit", s.executor.limits.MaxRawBytes)
@@ -218,7 +225,7 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 	if res != nil && res.IsError {
 		return nil, fmt.Errorf("%s returned error: %s\nExpected signature: %s", name, raw, FormatSignature(entry))
 	}
-	return parseToolOutput(raw), nil
+	return value, nil
 }
 
 func suggestToolSignatures(reg *Registry, query string, limit int) []string {

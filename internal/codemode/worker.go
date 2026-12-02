@@ -120,6 +120,8 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 					response.Error = callErr.Error()
 				} else if res != nil && res.IsError {
 					response.Error = extractResultText(res)
+				} else if res != nil && res.StructuredContent != nil {
+					response.Result = res.StructuredContent
 				} else {
 					response.Result = parseToolOutput(extractResultText(res))
 				}
