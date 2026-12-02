@@ -128,6 +128,11 @@ func mcpAppsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 				}
 				result.Resources = resources
 			}
+		case *mcp.CallToolResult:
+			call, ok := req.(*mcp.CallToolRequest)
+			if !enabled && ok && call.Params != nil && call.Params.Name == "prometheus_range_query" {
+				result.StructuredContent = nil
+			}
 		}
 		return result, nil
 	}

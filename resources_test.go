@@ -194,6 +194,48 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 	}
 }
 
+func TestMetricChartStructuredContentOnlyForAppsClients(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		caps *mcp.ClientCapabilities
+		want bool
+	}{
+		{name: "standard client", caps: &mcp.ClientCapabilities{}},
+		{name: "apps client", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newRegisterTestServer(t)
+			server.Server.AddTool(&mcp.Tool{Name: "prometheus_range_query", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{StructuredContent: map[string]any{"series": []any{}}}, nil
+			})
+			server.Server.AddReceivingMiddleware(mcpAppsMiddleware)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			clientTransport, serverTransport := mcp.NewInMemoryTransports()
+			serverSession, err := server.Server.Connect(ctx, serverTransport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer serverSession.Close()
+			client := mcp.NewClient(&mcp.Implementation{Name: "apps-test", Version: Version}, &mcp.ClientOptions{Capabilities: tc.caps})
+			session, err := client.Connect(ctx, clientTransport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+
+			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "prometheus_range_query", Arguments: map[string]any{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := result.StructuredContent != nil; got != tc.want {
+				t.Errorf("structured content present = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMetricChartModuleBindsApp(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
