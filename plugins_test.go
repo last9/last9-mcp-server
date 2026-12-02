@@ -50,6 +50,41 @@ func TestGeneratedPluginsAreCurrent(t *testing.T) {
 	assertSameTree(t, "plugins", out)
 }
 
+func TestAmpIncludesOnlyServedTools(t *testing.T) {
+	var tools bytes.Buffer
+	if err := dumpTools(&tools, toolsets.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	var dump struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(tools.Bytes(), &dump); err != nil {
+		t.Fatal(err)
+	}
+	served := make(map[string]bool, len(dump.Tools))
+	for _, tool := range dump.Tools {
+		served[tool.Name] = true
+	}
+
+	data, err := os.ReadFile(filepath.Join("plugins", "amp", "last9", "mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]struct {
+		IncludeTools []string `json:"includeTools"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range config["last9"].IncludeTools {
+		if !served[name] {
+			t.Errorf("includeTools contains unserved tool %q", name)
+		}
+	}
+}
+
 func TestCodexWriteGuard(t *testing.T) {
 	script := filepath.Join("plugins", "codex", "hooks", "validate_last9_write.py")
 	tests := []struct {
