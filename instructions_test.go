@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -139,20 +140,26 @@ func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 			if len(served) == 0 {
 				t.Fatalf("%s serves no tools", v.name)
 			}
+			available := served
+			if codeMode {
+				available = maps.Clone(served)
+				_, indirect := initializeWith(t, v.filter)
+				maps.Copy(available, indirect)
+			}
 			named := namedTools(instructions, registry)
 			for tool := range named {
-				if !served[tool] {
-					t.Errorf("instructions name %q, which %s does not serve", tool, v.name)
+				if !available[tool] {
+					t.Errorf("instructions name %q, which %s does not make available", tool, v.name)
 				}
 			}
-			for tool := range served {
+			for tool := range available {
 				if !named[tool] {
-					t.Errorf("instructions never name %q, which %s serves", tool, v.name)
+					t.Errorf("instructions never name %q, which %s makes available", tool, v.name)
 				}
 			}
 			for tool := range registry {
-				if !served[tool] && regexp.MustCompile(`\b`+regexp.QuoteMeta(tool)+`\b`).MatchString(instructions) {
-					t.Errorf("instructions mention %q, which %s does not serve", tool, v.name)
+				if !available[tool] && regexp.MustCompile(`\b`+regexp.QuoteMeta(tool)+`\b`).MatchString(instructions) {
+					t.Errorf("instructions mention %q, which %s does not make available", tool, v.name)
 				}
 			}
 			if strings.Contains(instructions, "\n\n\n") {
