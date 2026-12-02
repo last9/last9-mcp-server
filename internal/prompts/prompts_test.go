@@ -20,6 +20,13 @@ func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
 	}
 }
 
+func TestGetLogsDescriptionKeepsArgumentRoutingConcise(t *testing.T) {
+	const want = "Pass JSON stages in `logjson_query`, never `pipeline`.\n\n"
+	if !strings.HasPrefix(prompts.GetLogsDescription, want) {
+		t.Fatalf("get_logs description must lead with only the argument routing fact: %q", strings.SplitN(prompts.GetLogsDescription, "\n", 2)[0])
+	}
+}
+
 func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 	for _, want := range []string{
 		"`service_name` first; legacy `service` only when `service_name` is absent",
