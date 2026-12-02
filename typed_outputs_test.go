@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/codemode"
@@ -62,19 +63,25 @@ func TestTypedPrometheusQueriesPreserveAmbiguousDatasourceCandidates(t *testing.
 
 	t.Run("range", func(t *testing.T) {
 		handler := withStructuredJSON[apm.PromqlRangeQueryArgs, []apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(http.DefaultClient, cfg))
-		session := connectToolFixture(t, registeredToolFixture{tool: &mcp.Tool{Name: "prometheus_range_query"}}, handler)
+		session := connectToolFixture(t, registeredToolFixture{tool: &mcp.Tool{Name: "prometheus_range_query"}, timeout: time.Second}, handler)
 		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "prometheus_range_query", Arguments: map[string]any{"query": "up", "lookback_minutes": 5, "datasource": "prod"}})
 		if got := toolResultText(result); got != want {
 			t.Fatalf("text = %q, want %q", got, want)
+		}
+		if structured, ok := result.StructuredContent.([]any); !ok || len(structured) != 0 {
+			t.Fatalf("structured content = %#v, want empty array", result.StructuredContent)
 		}
 	})
 
 	t.Run("instant", func(t *testing.T) {
 		handler := withStructuredJSON[apm.PromqlInstantQueryArgs, []apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(http.DefaultClient, cfg))
-		session := connectToolFixture(t, registeredToolFixture{tool: &mcp.Tool{Name: "prometheus_instant_query"}}, handler)
+		session := connectToolFixture(t, registeredToolFixture{tool: &mcp.Tool{Name: "prometheus_instant_query"}, timeout: time.Second}, handler)
 		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "prometheus_instant_query", Arguments: map[string]any{"query": "up", "datasource": "prod"}})
 		if got := toolResultText(result); got != want {
 			t.Fatalf("text = %q, want %q", got, want)
+		}
+		if structured, ok := result.StructuredContent.([]any); !ok || len(structured) != 0 {
+			t.Fatalf("structured content = %#v, want empty array", result.StructuredContent)
 		}
 	})
 }
