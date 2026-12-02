@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_alert_rule_state` rejects a range whose last scheduled sample (`start_time + n·step`) is after the current time before making any upstream call, naming that sample and the current time and asking for an earlier `end_time` (and an earlier `start_time` when it is not before now); it used to fetch the earlier samples and then fail on the upstream's future-timestamp error. An `end_time` past now is still accepted when no sample lands after now (#598).
 
 ### Changed
-- Missing required workflow prompt arguments now return JSON-RPC `-32602` before rendering, naming the missing argument; upgraded `github.com/modelcontextprotocol/go-sdk` 1.8.0 → 1.9.0 (#746).
+- Missing required workflow prompt arguments now return JSON-RPC `-32602` before rendering, naming the missing argument; upgraded `github.com/modelcontextprotocol/go-sdk` 1.8.0 → 1.9.0 (#761).
 - Bumped `github.com/last9/mcp-go-sdk` 0.1.6 → 0.1.7 (#698).
 - `get_logs` and `get_service_logs` now return raw entries under `rows` instead of `data.result` and `logs`, with readable UTC times and optional local times from `_meta.last9/client-timezone`; summaries rename `first_timestamp` and `last_timestamp` to `first_time` and `last_time`, and pattern samples are now `{time, text}` objects. Responses also distinguish consistent clocks embedded in messages and include bounded full-window outcome counts when a recognized status field is present (#693).
 - Database discovery now explains which fields to pass to slow-query tools, why its host must not be reused as a trace host filter, and how to use resolved labels to scope metric queries to one instance (#626).
