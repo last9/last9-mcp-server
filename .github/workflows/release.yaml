@@ -2,13 +2,6 @@
 name: Release on Version Change
 
 on:
-  workflow_dispatch:
-    inputs:
-      publish_registry:
-        description: Publish server.json to the official MCP Registry
-        required: true
-        type: boolean
-        default: false
   pull_request:
     types:
       - closed
@@ -43,30 +36,6 @@ jobs:
         run: go test -v -race ./...
         env:
           TEST_REFRESH_TOKEN: ${{ secrets.TEST_REFRESH_TOKEN }}
-
-      - name: Validate MCP Registry metadata
-        run: |
-          curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz | tar xz mcp-publisher
-          ./mcp-publisher validate server.json
-
-  publish-mcp-registry:
-    needs: test
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_registry
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install MCP publisher
-        run: curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz | tar xz mcp-publisher
-
-      - name: Publish to the official MCP Registry
-        run: |
-          ./mcp-publisher login github-oidc
-          ./mcp-publisher publish server.json
 
   tag-and-release:
     needs: test
@@ -149,6 +118,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.tag-and-release.outputs.new_version }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -179,6 +150,57 @@ jobs:
       - name: Publish to npm
         if: steps.npm_check.outputs.exists == 'false'
         run: npm publish --access public --provenance
+
+  publish-mcp-registry:
+    needs: [tag-and-release, publish-npm]
+    if: needs.tag-and-release.outputs.version_changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.1
+      VERSION: ${{ needs.tag-and-release.outputs.new_version }}
+    steps:
+      - name: Checkout release
+        uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.tag-and-release.outputs.new_version }}
+
+      - name: Prepare registry metadata
+        run: |
+          test "$(jq -r .version package.json)" = "$VERSION"
+          jq --arg version "$VERSION" \
+            '.version = $version | .packages[].version = $version' \
+            server.json > server.tmp
+          mv server.tmp server.json
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl -fsSL -o "$archive" "$base_url/$archive"
+          curl -fsSL -o "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Validate registry metadata
+        run: ./mcp-publisher validate
+
+      - name: Authenticate to MCP Registry
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish to MCP Registry
+        run: ./mcp-publisher publish
 
   # Multi-arch image build WITHOUT qemu (ENG-1074: qemu cross-arch docker
   # builds reliably time out on hosted runners). Instead: build each arch on a

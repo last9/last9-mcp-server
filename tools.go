@@ -326,9 +326,10 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	}, workspace.NewGetCurrentTimeHandler(utils.Now)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_workspace_overview",
-		Annotations: readOnlyTool("Get Workspace Overview"),
-		Description: prompts.GetWorkspaceOverviewDescription,
+		Name:         "get_workspace_overview",
+		Annotations:  readOnlyTool("Get Workspace Overview"),
+		Description:  prompts.GetWorkspaceOverviewDescription,
+		OutputSchema: workspace.WorkspaceOverviewOutputSchema(),
 	}, workspace.NewGetWorkspaceOverviewHandler(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -398,9 +399,10 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 
 	// Register list datasources tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "list_datasources",
-		Annotations: readOnlyTool("List Datasources"),
-		Description: prompts.ListDatasourcesDescription,
+		Name:         "list_datasources",
+		Annotations:  readOnlyTool("List Datasources"),
+		Description:  prompts.ListDatasourcesDescription,
+		OutputSchema: apm.ListDatasourcesOutputSchema(),
 	}, apm.NewListDatasourcesHandler(cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
