@@ -1,7 +1,9 @@
 ---
 name: exception-root-cause-investigation
 description: Use when continuing from observed exceptions into aggregate logs to identify root-cause signals.
-metadata: {last9-prompt: exception-root-cause-investigation, last9-toolsets: "logs traces"}
+metadata:
+  last9-prompt: exception-root-cause-investigation
+  last9-toolsets: logs traces
 ---
 Workflow: exception root-cause investigation.
 

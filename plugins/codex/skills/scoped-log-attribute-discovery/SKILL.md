@@ -1,7 +1,9 @@
 ---
 name: scoped-log-attribute-discovery
 description: Use before building aggregate log filters when service-scoped log fields must be discovered.
-metadata: {last9-prompt: scoped-log-attribute-discovery, last9-toolsets: "logs"}
+metadata:
+  last9-prompt: scoped-log-attribute-discovery
+  last9-toolsets: logs
 ---
 Workflow: scoped log attribute discovery before filtering.
 
