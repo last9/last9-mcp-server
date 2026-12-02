@@ -76,7 +76,6 @@ func (r *Registry) Names() []string {
 	return out
 }
 
-// Signatures returns a map from tool name to its formatted TypeScript signature.
 func (r *Registry) Signatures() map[string]string {
 	out := make(map[string]string, len(r.sorted))
 	for _, e := range r.sorted {
