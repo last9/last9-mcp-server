@@ -87,7 +87,7 @@ func changeSeriesID(metric map[string]string) [sha256.Size]byte {
 }
 
 func exceptionOccurrences(ctx context.Context, client *http.Client, cfg models.Config, filters map[string]any, since, until time.Time) ([]eventspkg.Occurrence, error) {
-	start := since.Format(time.RFC3339Nano)
+	start := since.Truncate(time.Second).Add(-time.Second).Format(time.RFC3339Nano)
 	args := traces.GetExceptionsArgs{StartTimeISO: &start, EndTimeISO: until.Format(time.RFC3339Nano), ServiceName: stringFilter(filters, "service_name"), Env: stringFilter(filters, "env"), Limit: 100}
 	result, _, err := traces.NewGetExceptionsHandler(client, cfg)(ctx, &mcp.CallToolRequest{}, args)
 	if err != nil {
