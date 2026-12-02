@@ -30,26 +30,13 @@ var SearchToolsDescription string
 //go:embed descriptions/execute_code.md
 var ExecuteCodeDescription string
 
-//go:embed references/logjson.md
-var LogjsonReference string
-
-//go:embed references/tracejson.md
-var TracejsonReference string
-
-//go:embed references/service_logs.md
-var ServiceLogsReference string
-
-//go:embed references/metrics.md
-var MetricsReference string
-
-//go:embed references/investigation.md
-var InvestigationReference string
-
-//go:embed references/alerting.md
-var AlertingReference string
-
-//go:embed references/tool_recipes.md
-var ToolRecipesReference string
+var LogjsonReference = agentskills.MustBody("last9-query-languages/references/logjson.md")
+var TracejsonReference = agentskills.MustBody("last9-query-languages/references/tracejson.md")
+var ServiceLogsReference = agentskills.MustBody("last9-query-languages/references/service_logs.md")
+var MetricsReference = agentskills.MustBody("last9-query-languages/references/metrics.md")
+var InvestigationReference = agentskills.MustBody("investigate-latency-spike/references/investigation.md")
+var AlertingReference = agentskills.MustBody("author-alert/references/alerting.md")
+var ToolRecipesReference = agentskills.MustBody("on-call-runbook/references/tool_recipes.md")
 
 //go:embed descriptions/get_service_summary.md
 var GetServiceSummaryDescription string
