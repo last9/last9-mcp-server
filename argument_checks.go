@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/apm"
@@ -26,6 +27,7 @@ var argumentChecks = map[string]argumentCheck{
 	"get_service_environments": withoutToolContext(checkServiceEnvironmentArguments),
 	"get_traces":               withoutToolContext(checkGetTracesArguments),
 	"get_service_traces":       withoutToolContext(checkServiceTraceArguments),
+	"get_alerts":               checkAlertsRangeArguments,
 	"get_alert_config":         withoutToolContext(alerting.PrepareAlertConfigArguments),
 	"did_you_mean":             withoutToolContext(suggest.PrepareArguments),
 	"get_dashboard":            withoutToolContext(dashboards.PrepareGetDashboardArguments),
@@ -92,6 +94,26 @@ func checkServiceTraceArguments(raw json.RawMessage) (json.RawMessage, error) {
 			`Preserve the time window and limit. For omitted values, set lookback_minutes to 60 for service_name or 4320 for trace_id, and limit to 10.`)
 	}
 	return raw, nil
+}
+
+func checkAlertsRangeArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil && (fields["start_time"] != nil || fields["end_time"] != nil) {
+		return nil, errors.New(alertsRangeGuidance(alerting.MaxAlertsMonitorWindowSeconds, served("get_alert_rule_state")))
+	}
+	return raw, nil
+}
+
+func alertsRangeGuidance(maxWindowSeconds int64, historyToolServed bool) string {
+	limit := fmt.Sprintf("%d-second limit", maxWindowSeconds)
+	if maxWindowSeconds == int64(time.Hour/time.Second) {
+		limit += " (one hour)"
+	}
+	hint := fmt.Sprintf("get_alerts takes a snapshot. For alert instances, set time_iso to end_time in RFC3339 and window to the interval length in seconds (1-%d). Explain the %s for longer intervals instead of shortening them.", maxWindowSeconds, limit)
+	if historyToolServed {
+		hint += " For sampled firing history, call get_alert_rule_state with the original start_time and end_time, a step in seconds, and rule_name as an optional filter."
+	}
+	return hint
 }
 
 func checkGetTracesArguments(raw json.RawMessage) (json.RawMessage, error) {
