@@ -41,6 +41,7 @@ const (
 type HTTPServer struct {
 	server      *last9mcp.Last9MCPServer
 	config      models.Config
+	serverCard  []byte
 	servers     *toolsetServers
 	codeServers *toolsetServers
 }
@@ -49,8 +50,9 @@ type HTTPServer struct {
 // toolsets; build creates a server for a narrower set a request asks for.
 func NewHTTPServer(server *last9mcp.Last9MCPServer, config models.Config, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
 	return &HTTPServer{
-		server: server,
-		config: config,
+		server:     server,
+		config:     config,
+		serverCard: newServerCard(),
 		servers: &toolsetServers{
 			build:  build,
 			cached: map[string]*toolsetServer{},
@@ -114,10 +116,56 @@ func (h *HTTPServer) Handler() http.Handler {
 	// Register handlers on both root and /mcp paths for maximum client flexibility
 	mux := http.NewServeMux()
 	sessions := withRequestLifetime(withClientSessions(withValidTelemetryHeaders(mcpHandler)))
+	mux.HandleFunc("GET /server-card", h.handleServerCard)
+	mux.HandleFunc("GET /mcp/server-card", h.handleServerCard)
 	mux.Handle("/", sessions)    // Root endpoint for standard MCP clients
 	mux.Handle("/mcp", sessions) // /mcp endpoint for explicit MCP usage
 	mux.HandleFunc("/health", h.handleHealth)
 	return mux
+}
+
+type serverCard struct {
+	Schema      string             `json:"$schema"`
+	Name        string             `json:"name"`
+	Version     string             `json:"version"`
+	Description string             `json:"description"`
+	WebsiteURL  string             `json:"websiteUrl"`
+	Remotes     []serverCardRemote `json:"remotes"`
+}
+
+type serverCardRemote struct {
+	Type                      string   `json:"type"`
+	URL                       string   `json:"url"`
+	SupportedProtocolVersions []string `json:"supportedProtocolVersions"`
+}
+
+func newServerCard() []byte {
+	card := serverCard{
+		Schema:      "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+		Name:        "io.github.last9/last9-mcp-server",
+		Version:     serverVersion(Version, CommitSHA),
+		Description: "Query Last9 observability data, alerts, dashboards, and change events through MCP.",
+		WebsiteURL:  "https://last9.io/mcp/",
+		Remotes: []serverCardRemote{{
+			Type:                      "streamable-http",
+			URL:                       "https://app.last9.io/api/v4/organizations/{org_slug}/mcp",
+			SupportedProtocolVersions: mcp.SupportedProtocolVersions(),
+		}},
+	}
+	body, err := json.Marshal(card)
+	if err != nil {
+		panic(err)
+	}
+	return body
+}
+
+func (h *HTTPServer) handleServerCard(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/mcp-server-card+json")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, If-None-Match")
+	w.Header().Set("Access-Control-Expose-Headers", "ETag")
+	_, _ = w.Write(h.serverCard)
 }
 
 func withValidTelemetryHeaders(next http.Handler) http.Handler {

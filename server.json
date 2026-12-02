@@ -1,0 +1,35 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.last9/last9-mcp-server",
+  "title": "Last9 MCP Server",
+  "description": "Query Last9 observability data, alerts, dashboards, and change events through MCP.",
+  "version": "0.24.0",
+  "websiteUrl": "https://last9.io/mcp/",
+  "repository": {
+    "url": "https://github.com/last9/last9-mcp-server",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@last9/mcp-server",
+      "version": "0.24.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://app.last9.io/api/v4/organizations/{org_slug}/mcp",
+      "variables": {
+        "org_slug": {
+          "description": "Last9 organization slug",
+          "isRequired": true
+        }
+      }
+    }
+  ]
+}
