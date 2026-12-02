@@ -127,6 +127,13 @@ func TestConfirmDestructiveWrite(t *testing.T) {
 		t.Fatalf("declined result = %#v, calls = %d", declined, called)
 	}
 
+	req.Params.RequestState = ""
+	req.Params.InputResponses = nil
+	second, _, err := handler(context.Background(), req, struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Params.RequestState = second.RequestState
 	req.Params.InputResponses = mcp.InputResponseMap{"confirm": &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}}
 	accepted, _, err := handler(context.Background(), req, struct{}{})
 	if err != nil {
@@ -134,6 +141,12 @@ func TestConfirmDestructiveWrite(t *testing.T) {
 	}
 	if called != 1 || accepted.Content[0].(*mcp.TextContent).Text != "deleted" {
 		t.Fatalf("accepted result = %#v, calls = %d", accepted, called)
+	}
+	if _, _, err := handler(context.Background(), req, struct{}{}); err == nil {
+		t.Fatal("consumed requestState accepted again")
+	}
+	if called != 1 {
+		t.Fatalf("calls = %d, want one write after replay", called)
 	}
 }
 
