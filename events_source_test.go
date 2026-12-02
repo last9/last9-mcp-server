@@ -4,13 +4,66 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/constants"
 	eventspkg "last9-mcp/internal/events"
 	"last9-mcp/internal/models"
 )
+
+func TestExceptionEventsAfterFractionalCursorKeepSameTimestampRows(t *testing.T) {
+	cursor := time.Date(2026, 12, 2, 14, 0, 0, 500*int(time.Millisecond), time.UTC)
+	seen := cursor.Truncate(time.Second).Add(time.Second)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case constants.EndpointPromQueryInstant:
+			_, _ = io.WriteString(w, `[`+
+				`{"metric":{"exception_type":"TypeError","service_name":"api","span_name":"GET /a","span_kind":"SPAN_KIND_SERVER","env":"prod"},"value":[1796220002,"1"]},`+
+				`{"metric":{"exception_type":"RangeError","service_name":"api","span_name":"GET /b","span_kind":"SPAN_KIND_SERVER","env":"prod"},"value":[1796220002,"1"]}`+
+				`]`)
+		case constants.EndpointPromQuery:
+			_, _ = io.WriteString(w, `[`+
+				`{"metric":{"exception_type":"TypeError","service_name":"api","span_name":"GET /a","span_kind":"SPAN_KIND_SERVER","env":"prod"},"values":[[`+formatUnixSeconds(seen)+`,"1"]]},`+
+				`{"metric":{"exception_type":"RangeError","service_name":"api","span_name":"GET /b","span_kind":"SPAN_KIND_SERVER","env":"prod"},"values":[[`+formatUnixSeconds(seen)+`,"1"]]}`+
+				`]`)
+		default:
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	cfg := eventSourceTestConfig(upstream.URL)
+
+	events, err := exceptionOccurrences(t.Context(), upstream.Client(), cfg, nil, cursor, cursor.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("events = %#v, want both rows at %s", events, seen)
+	}
+}
+
+func formatUnixSeconds(at time.Time) string {
+	return strconv.FormatInt(at.Unix(), 10)
+}
+
+func eventSourceTestConfig(apiURL string) models.Config {
+	return models.Config{
+		APIBaseURL:         apiURL,
+		PrometheusReadURL:  "https://prom.example.com",
+		PrometheusUsername: "prom-user",
+		PrometheusPassword: "prom-pass",
+		OrgSlug:            "acme",
+		ClusterID:          "cluster-1",
+		TokenManager: &auth.TokenManager{
+			AccessToken: "test-token",
+			ExpiresAt:   time.Now().Add(time.Hour),
+		},
+	}
+}
 
 func TestChangeEventsWithSameTimestampResumeAcrossPages(t *testing.T) {
 	timestamp := time.Unix(1764684001, 0).UTC()
