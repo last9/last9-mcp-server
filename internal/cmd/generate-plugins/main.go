@@ -110,7 +110,7 @@ func generateCodexGuard(dst, toolsPath string) error {
 		"description": "Opt-in validation for Last9 write-tool arguments.",
 		"hooks": map[string]any{"PreToolUse": []any{map[string]any{
 			"matcher": "^mcp__last9__", "hooks": []any{map[string]any{
-				"type": "command", "command": "python3 ${CODEX_PLUGIN_ROOT}/hooks/validate_last9_write.py", "timeout": 5, "onFailure": "block",
+				"type": "command", "command": "python3 ${PLUGIN_ROOT}/hooks/validate_last9_write.py", "timeout": 5, "onFailure": "block",
 			}},
 		}}},
 	})
