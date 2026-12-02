@@ -1,6 +1,7 @@
 package traces
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -24,18 +25,43 @@ var traceAllowedStageKeys = map[string]map[string]struct{}{
 	"window_aggregate": windowAggregateAllowedKeys,
 }
 
-func traceStageKeyTip(key, stageType string) string {
+func traceStageKeyTip(key, stageType string, stage map[string]interface{}) string {
 	switch {
 	case key == "sql":
 		return "pipelines are JSON stages, not SQL"
 	case key == "order_by" && stageType == "aggregate":
 		return "to rank groups, use a final select stage"
 	case key == "groupby" && stageType != "aggregate" && stageType != "window_aggregate":
-		return "count or grouped results require an aggregate stage with aggregates and groupby"
+		return traceGroupbyRetry(stage)
 	case key == "table", key == "delim":
 		return "not supported in get_traces pipelines"
 	}
 	return ""
+}
+
+func traceGroupbyRetry(stage map[string]interface{}) string {
+	filter := make(map[string]interface{}, len(stage)-1)
+	for key, value := range stage {
+		if key != "groupby" {
+			filter[key] = value
+		}
+	}
+	pipeline := []map[string]interface{}{
+		filter,
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{map[string]interface{}{
+				"function": map[string]interface{}{"$count": []interface{}{}},
+				"as":       "count",
+			}},
+			"groupby": stage["groupby"],
+		},
+	}
+	retry, err := json.Marshal(pipeline)
+	if err != nil {
+		return "count or grouped results require an aggregate stage with aggregates and groupby"
+	}
+	return "count or grouped results require an aggregate stage with aggregates and groupby; retry with tracejson_query: " + string(retry)
 }
 
 func validateTraceStageKeyAllowlist(stage map[string]interface{}, stageType, path string) error {
@@ -59,7 +85,7 @@ func validateTraceStageKeyAllowlist(stage map[string]interface{}, stageType, pat
 		sort.Strings(list)
 		msg := fmt.Sprintf("unknown key %q at %s for stage type %q; allowed keys: %s",
 			k, path, stageType, strings.Join(list, ", "))
-		if tip := traceStageKeyTip(k, stageType); tip != "" {
+		if tip := traceStageKeyTip(k, stageType, stage); tip != "" {
 			msg += " (" + tip + ")"
 		}
 		return &tracePipelineError{category: traceCategoryUnknownStageKey, path: path, msg: msg}

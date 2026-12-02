@@ -14,8 +14,19 @@ func TestTraceGroupbyRequiresAggregate(t *testing.T) {
 		"groupby": map[string]interface{}{"ServiceName": "service"},
 	}}
 	err := SanitizeTraceJSONQuery(query)
-	if err == nil || !strings.Contains(err.Error(), "count or grouped results require an aggregate stage") {
-		t.Fatalf("expected aggregate correction, got %v", err)
+	want := `retry with tracejson_query: [{"query":{"$and":[]},"type":"filter"},{"aggregates":[{"as":"count","function":{"$count":[]}}],"groupby":{"ServiceName":"service"},"type":"aggregate"}]`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("expected exact aggregate retry %q, got %v", want, err)
+	}
+	var retry []map[string]interface{}
+	retryJSON := strings.SplitN(err.Error(), "retry with tracejson_query: ", 2)[1]
+	retryJSON = strings.SplitN(retryJSON, " (category=", 2)[0]
+	retryJSON = strings.TrimSuffix(retryJSON, ")")
+	if err := json.Unmarshal([]byte(retryJSON), &retry); err != nil {
+		t.Fatalf("decode suggested retry: %v", err)
+	}
+	if err := SanitizeTraceJSONQuery(retry); err != nil {
+		t.Fatalf("suggested retry must be valid: %v", err)
 	}
 }
 
