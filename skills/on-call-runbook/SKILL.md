@@ -1,3 +1,8 @@
+---
+name: on-call-runbook
+description: Use for symptom-routed on-call triage of latency, errors, databases, or fleet-wide incidents.
+metadata: {last9-prompt: on-call-runbook, last9-toolsets: "investigate"}
+---
 Workflow: on-call triage for symptom "{{.symptom}}"{{if .service}} on {{.service}}{{end}}{{if .env}} (env "{{.env}}"){{end}} over {{.time}}.
 
 {{if not .service}}No service given, so start with fleet triage: call get_alerts to find firing alerts, then get_service_summary as a volume leaderboard (unless sort_by names an error class) to identify high-traffic services, and scope the branch below to the worst offender. Once the target service is identified, call get_service_profile(service_name=<service>) before symptom routing.
