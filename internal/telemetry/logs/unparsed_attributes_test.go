@@ -146,6 +146,56 @@ func TestGetLogsScopesAttributeDiscoveryCacheByRequestToken(t *testing.T) {
 	}
 }
 
+func TestGetLogsScopesAttributeDiscoveryCacheByRegion(t *testing.T) {
+	var discoveries atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case constants.EndpointLogsSeries:
+			discoveries.Add(1)
+			if r.URL.Query().Get("region") == "region-b" {
+				_, _ = w.Write([]byte(`{"status":"success","data":[{"latency_ms":"123","route":"/pay"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"checkout"}]}`))
+		case constants.EndpointLogsQueryRange:
+			_, _ = w.Write([]byte(`{"data":{"resultType":"matrix","result":[]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	handler := NewGetLogsHandler(server.Client(), testLogsConfig(server.URL))
+	pipeline := unparsedAttributePipeline(false, "attributes['latency_ms']")
+
+	first, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+		LogjsonQuery: pipeline,
+		StartTimeISO: "2026-12-02T05:00:00Z",
+		EndTimeISO:   "2026-12-02T05:05:00Z",
+		Region:       "region-a",
+	})
+	if err != nil {
+		t.Fatalf("first handler call returned error: %v", err)
+	}
+	if !first.IsError {
+		t.Fatalf("region A result IsError = false, want rejection: %#v", first)
+	}
+	second, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+		LogjsonQuery: pipeline,
+		StartTimeISO: "2026-12-02T05:00:00Z",
+		EndTimeISO:   "2026-12-02T05:05:00Z",
+		Region:       "region-b",
+	})
+	if err != nil {
+		t.Fatalf("second handler call returned error: %v", err)
+	}
+	if second.IsError {
+		t.Fatalf("region B reused region A discovery after %d discovery requests: %#v", discoveries.Load(), second)
+	}
+	if got := discoveries.Load(); got != 2 {
+		t.Errorf("discovery requests = %d, want 2 for distinct regions", got)
+	}
+}
+
 func TestGetLogsDoesNotNarrowAttributeDiscoveryForOptionalServiceFilters(t *testing.T) {
 	tests := map[string]map[string]interface{}{
 		"negated": {"$not": map[string]interface{}{"$eq": []interface{}{"ServiceName", "checkout"}}},
