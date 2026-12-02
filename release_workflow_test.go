@@ -19,6 +19,7 @@ func validatePluginManifestKeys(raw []byte) error {
 		"Authorization": true,
 		"args":          true,
 		"command":       true,
+		"commands":      true,
 		"env":           true,
 		"headers":       true,
 		"hooks":         true,
@@ -53,7 +54,10 @@ type pluginMarketplaceEntry struct {
 	MCPServers json.RawMessage `json:"mcpServers"`
 }
 
-func validatePluginMarketplaceEntry(pluginMarketplaceEntry) error {
+func validatePluginMarketplaceEntry(entry pluginMarketplaceEntry) error {
+	if len(entry.MCPServers) != 0 {
+		return fmt.Errorf("marketplace plugin %q must not define MCP connection settings", entry.Name)
+	}
 	return nil
 }
 
@@ -169,17 +173,17 @@ func TestPluginInstallationMetadata(t *testing.T) {
 					t.Fatal("compatibility manifest identity, version, and license must match the portable plugin")
 				}
 				var marketplace struct {
-					Name    string `json:"name"`
-					Plugins []struct {
-						Name   string `json:"name"`
-						Source string `json:"source"`
-					} `json:"plugins"`
+					Name    string                   `json:"name"`
+					Plugins []pluginMarketplaceEntry `json:"plugins"`
 				}
 				readJSON(t, "."+host+"-plugin/marketplace.json", &marketplace)
 				if marketplace.Name != "last9-plugins" || len(marketplace.Plugins) != 1 {
 					t.Fatal("marketplace must contain the Last9 plugin")
 				}
 				entry := marketplace.Plugins[0]
+				if err := validatePluginMarketplaceEntry(entry); err != nil {
+					t.Fatal(err)
+				}
 				if entry.Name != portable.Name || filepath.ToSlash(filepath.Clean(entry.Source)) != root {
 					t.Fatal("marketplace must resolve the packaged plugin, not the server repository root")
 				}
