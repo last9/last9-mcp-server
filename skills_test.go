@@ -17,6 +17,12 @@ var skillNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 var skillToolNamePattern = regexp.MustCompile(`\b(?:acknowledge|add|analyze|attach|create|delete|describe|detach|execute|get|grafana|list|mute|patch|preview|prometheus|reassign|recommend|search|send|set|update|validate)_[a-z0-9_]+\b`)
 var skillToolsetsPattern = regexp.MustCompile(`last9-toolsets: "([a-z ]+)"`)
 
+func TestSkillToolNamePatternIncludesDidYouMean(t *testing.T) {
+	if !skillToolNamePattern.MatchString("did_you_mean") {
+		t.Fatal("skill tool scanner does not match did_you_mean")
+	}
+}
+
 func TestAgentSkillsStructure(t *testing.T) {
 	entries, err := os.ReadDir("skills")
 	if err != nil {
