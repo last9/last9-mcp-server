@@ -138,9 +138,15 @@ type serverCard struct {
 }
 
 type serverCardRemote struct {
-	Type                      string   `json:"type"`
-	URL                       string   `json:"url"`
-	SupportedProtocolVersions []string `json:"supportedProtocolVersions"`
+	Type                      string                        `json:"type"`
+	URL                       string                        `json:"url"`
+	SupportedProtocolVersions []string                      `json:"supportedProtocolVersions"`
+	Variables                 map[string]serverCardVariable `json:"variables"`
+}
+
+type serverCardVariable struct {
+	Description string `json:"description"`
+	IsRequired  bool   `json:"isRequired"`
 }
 
 func newServerCard() []byte {
@@ -154,6 +160,12 @@ func newServerCard() []byte {
 			Type:                      "streamable-http",
 			URL:                       "https://app.last9.io/api/v4/organizations/{org_slug}/mcp",
 			SupportedProtocolVersions: mcp.SupportedProtocolVersions(),
+			Variables: map[string]serverCardVariable{
+				"org_slug": {
+					Description: "Last9 organization slug",
+					IsRequired:  true,
+				},
+			},
 		}},
 	}
 	body, err := json.Marshal(card)
