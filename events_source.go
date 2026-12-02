@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -74,10 +75,15 @@ func changeOccurrences(ctx context.Context, client *http.Client, cfg models.Conf
 			for k, v := range series.Metric {
 				data[k] = v
 			}
-			out = append(out, eventspkg.Occurrence{EventID: fmt.Sprintf("%s:%d", series.Metric["event_id"], ts.UnixNano()), Name: eventspkg.ChangeEventCreated, Timestamp: ts, Data: data})
+			out = append(out, eventspkg.Occurrence{EventID: fmt.Sprintf("%x:%d", changeSeriesID(series.Metric), ts.UnixNano()), Name: eventspkg.ChangeEventCreated, Timestamp: ts, Data: data})
 		}
 	}
 	return out, nil
+}
+
+func changeSeriesID(metric map[string]string) [sha256.Size]byte {
+	b, _ := json.Marshal(metric)
+	return sha256.Sum256(b)
 }
 
 func exceptionOccurrences(ctx context.Context, client *http.Client, cfg models.Config, filters map[string]any, since, until time.Time) ([]eventspkg.Occurrence, error) {
