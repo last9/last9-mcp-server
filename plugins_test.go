@@ -20,7 +20,8 @@ func TestCodexWriteGuardUsesPluginRoot(t *testing.T) {
 	var config struct {
 		Hooks map[string][]struct {
 			Hooks []struct {
-				Command string `json:"command"`
+				Command   string `json:"command"`
+				OnFailure string `json:"onFailure"`
 			} `json:"hooks"`
 		} `json:"hooks"`
 	}
@@ -30,6 +31,9 @@ func TestCodexWriteGuardUsesPluginRoot(t *testing.T) {
 	command := config.Hooks["PreToolUse"][0].Hooks[0].Command
 	if !strings.Contains(command, "${PLUGIN_ROOT}/") {
 		t.Fatalf("command = %q, want a path rooted at ${PLUGIN_ROOT}", command)
+	}
+	if got := config.Hooks["PreToolUse"][0].Hooks[0].OnFailure; got != "" {
+		t.Fatalf("onFailure = %q, want unsupported field omitted", got)
 	}
 }
 
