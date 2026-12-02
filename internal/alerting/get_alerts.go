@@ -117,6 +117,10 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 		// Format the response
 		timeStr := time.Unix(alertsResp.Timestamp, 0).UTC().Format("2006-01-02 15:04:05 UTC")
 		formattedResponse := fmt.Sprintf("Alerts for timestamp %s (window: %d seconds):\n", timeStr, alertsResp.Window)
+		if local := utils.ProjectedTime(req, time.Unix(alertsResp.Timestamp, 0)); local != "" {
+			metadata := utils.TimeProjectionMetadata(req, time.Unix(alertsResp.Timestamp, 0))
+			formattedResponse += fmt.Sprintf("Local timestamp: %s (zone: %s, offset: %s)\n", local, metadata["zone"], metadata["utc_offset"])
+		}
 
 		totalAlertInstances := 0
 		for _, rule := range alertsResp.AlertRules {
@@ -151,15 +155,21 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 				if rule.LastFiredAt > 0 {
 					lastFired := time.Unix(rule.LastFiredAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
 					formattedResponse += fmt.Sprintf("  Last Fired At: %s\n", lastFired)
+					if local := utils.ProjectedTime(req, time.Unix(rule.LastFiredAt, 0)); local != "" {
+						formattedResponse += fmt.Sprintf("  Last Fired At Local: %s\n", local)
+					}
 				}
 
 				if rule.Since > 0 {
 					since := time.Unix(rule.Since, 0).UTC().Format("2006-01-02 15:04:05 UTC")
 					formattedResponse += fmt.Sprintf("  Since: %s\n", since)
+					if local := utils.ProjectedTime(req, time.Unix(rule.Since, 0)); local != "" {
+						formattedResponse += fmt.Sprintf("  Since Local: %s\n", local)
+					}
 				}
 
 				if rule.Claim != nil {
-					formattedResponse += formatAlertClaim(rule.Claim)
+					formattedResponse += formatAlertClaim(req, rule.Claim)
 				}
 
 				if len(rule.RuleProperties) > 0 {
@@ -232,7 +242,7 @@ func firstAlertInstances(rules []AlertRuleData, limit int) []AlertRuleData {
 	return shown
 }
 
-func formatAlertClaim(c *AlertClaim) string {
+func formatAlertClaim(req *mcp.CallToolRequest, c *AlertClaim) string {
 	const layout = "2006-01-02 15:04:05 UTC"
 	out := "  Claim:\n"
 	out += fmt.Sprintf("    Owner User ID: %s\n", c.OwnerUserID)
@@ -245,9 +255,15 @@ func formatAlertClaim(c *AlertClaim) string {
 	out += fmt.Sprintf("    Claimed By User ID: %s\n", c.ClaimedByUserID)
 	if c.ClaimedAt > 0 {
 		out += fmt.Sprintf("    Claimed At: %s\n", time.Unix(c.ClaimedAt, 0).UTC().Format(layout))
+		if local := utils.ProjectedTime(req, time.Unix(c.ClaimedAt, 0)); local != "" {
+			out += fmt.Sprintf("    Claimed At Local: %s\n", local)
+		}
 	}
 	if c.MutedUntil > 0 {
 		out += fmt.Sprintf("    Muted Until: %s\n", time.Unix(c.MutedUntil, 0).UTC().Format(layout))
+		if local := utils.ProjectedTime(req, time.Unix(c.MutedUntil, 0)); local != "" {
+			out += fmt.Sprintf("    Muted Until Local: %s\n", local)
+		}
 	}
 	return out
 }

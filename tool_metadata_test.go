@@ -41,7 +41,7 @@ var descriptionBudgetOverrides = map[string]int{
 
 // servedSizeBudgets allow exceptional definitions above the catalog default.
 var servedSizeBudgets = map[string]int{
-	"get_logs":   8050,
+	"get_logs":   8236,
 	"get_traces": 9500,
 }
 

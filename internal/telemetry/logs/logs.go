@@ -33,6 +33,7 @@ type GetLogsArgs struct {
 	Limit           int                      `json:"limit,omitempty" jsonschema:"Maximum rows to return (optional; default: 1000 for aggregate/dataframe queries, 5000 for chunked raw queries)"`
 	Index           string                   `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
 	ResponseMode    string                   `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
+	MessageField    string                   `json:"message_field,omitempty" jsonschema:"Attribute used as summary message text; empty values fall back to Body"`
 }
 
 // NewGetLogsHandler creates a handler for getting logs using logjson_query parameter
@@ -43,6 +44,9 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 			return nil, nil, fmt.Errorf("logjson_query parameter is required. logjson_query is a JSON array of stages (filter/parse/aggregate/window_aggregate) — see last9://reference/logjson")
 		}
 		if err := validateLogResponseMode(args.ResponseMode); err != nil {
+			return nil, nil, err
+		}
+		if _, err := compileLogProjection(args.MessageField, nil); err != nil {
 			return nil, nil, err
 		}
 
@@ -218,7 +222,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 			rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
 		}
 		processed := summarizeLogResultForWire(result, logSummaryScope{
-			startMs: startTime, endMs: endTime, truncated: truncated, rawResultOverBudget: rawResultOverBudget,
+			startMs: startTime, endMs: endTime, truncated: truncated, rawResultOverBudget: rawResultOverBudget, messageField: args.MessageField,
 		})
 		if _, ok := processed["summary"]; ok {
 			result, serialized = processed, processed

@@ -447,6 +447,30 @@ func TestGetAlertsHandler_FormatsClaim(t *testing.T) {
 	}
 }
 
+func TestGetAlertsProjectsClaimTimesIntoCallerTimezone(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"timestamp":1700000000,"window":900,"alert_rules":[{"rule_id":"claimed","claim":{"claimed_at":1700000100,"muted_until":1700003600}}]}`)
+	}))
+	defer server.Close()
+
+	cfg := models.Config{APIBaseURL: server.URL, TokenManager: &auth.TokenManager{AccessToken: "mock-token", ExpiresAt: time.Now().Add(time.Hour)}}
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}
+	result, _, err := NewGetAlertsHandler(server.Client(), cfg)(context.Background(), req, GetAlertsArgs{})
+	if err != nil {
+		t.Fatalf("handler returned error: %v", err)
+	}
+	text := utils.GetTextContent(t, result)
+	for _, want := range []string{
+		"Claimed At Local: 2023-11-15T03:45:00+05:30",
+		"Muted Until Local: 2023-11-15T04:43:20+05:30",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestGetAlertsHandler_ShowsReassignIdentity(t *testing.T) {
 	const groupID = "11111111-2222-4333-8444-555555555555"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
