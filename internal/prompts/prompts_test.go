@@ -583,13 +583,11 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 }
 
 func TestRawLogDescriptionsReserveRawForExactText(t *testing.T) {
-	for name, desc := range map[string]string{
-		"get_logs":         prompts.GetLogsDescription,
-		"get_service_logs": prompts.GetServiceLogsDescription,
-	} {
-		if !strings.Contains(desc, "`raw` only for exact text") {
-			t.Errorf("%s description must reserve raw mode for exact text", name)
-		}
+	if !strings.Contains(prompts.GetLogsDescription, "`raw` only for exact text") {
+		t.Error("get_logs description must reserve raw mode for exact text")
+	}
+	if strings.Contains(prompts.GetServiceLogsDescription, "only for exact text") {
+		t.Error("get_service_logs description must not contradict first/last-N raw-mode guidance")
 	}
 }
 
