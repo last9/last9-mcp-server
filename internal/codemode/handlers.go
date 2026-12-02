@@ -21,6 +21,14 @@ type ExecuteCodeArgs struct {
 	Code string `json:"code" jsonschema:"JavaScript snippet to run in the Last9 code-mode sandbox. Call read-only tools via last9.<tool_name>(args) or last9.parallel(...), and return or console.log the distilled result."`
 }
 
+// ExecuteCodeEvidence is the machine-readable contract returned by execute_code.
+type ExecuteCodeEvidence struct {
+	Version         string       `json:"version"`
+	Output          string       `json:"output"`
+	OutputTruncated bool         `json:"output_truncated,omitempty"`
+	Calls           []CallRecord `json:"calls"`
+}
+
 // NewSearchToolsHandler builds the MCP handler for search_tools.
 func NewSearchToolsHandler(reg *Registry) mcp.ToolHandlerFor[SearchToolsArgs, any] {
 	return func(_ context.Context, _ *mcp.CallToolRequest, args SearchToolsArgs) (*mcp.CallToolResult, any, error) {
@@ -47,11 +55,22 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 		}
 		res, err := exec.Run(ctx, args.Code)
 		text := formatExecuteCodeResponse(res, err, exec.limits.MaxOutputBytes)
+		evidence := executeCodeEvidence(res, text)
 		if err != nil {
-			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: evidence}, nil, nil
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: evidence}, nil, nil
 	}
+}
+
+func executeCodeEvidence(res *RunResult, fallback string) ExecuteCodeEvidence {
+	evidence := ExecuteCodeEvidence{Version: "last9.execute_code/v1", Output: fallback, Calls: []CallRecord{}}
+	if res != nil {
+		evidence.Output = res.Output
+		evidence.OutputTruncated = res.Truncated
+		evidence.Calls = res.Calls
+	}
+	return evidence
 }
 
 func formatExecuteCodeResponse(res *RunResult, runErr error, maxBytes int) string {

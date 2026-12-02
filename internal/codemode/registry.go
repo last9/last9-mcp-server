@@ -15,6 +15,9 @@ import (
 // ToolCallFunc executes one registered read-only tool in-process.
 type ToolCallFunc func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error)
 
+// ToolPrepareFunc validates and canonicalizes arguments before execution.
+type ToolPrepareFunc func(args map[string]any) (map[string]any, error)
+
 // ToolEntry describes a read-only tool callable from code mode.
 type ToolEntry struct {
 	Name        string
@@ -22,7 +25,15 @@ type ToolEntry struct {
 	Description string
 	Signature   string
 	InputSchema map[string]any
+	Prepare     ToolPrepareFunc
 	Call        ToolCallFunc
+}
+
+func (e ToolEntry) prepare(args map[string]any) (map[string]any, error) {
+	if e.Prepare == nil {
+		return args, nil
+	}
+	return e.Prepare(args)
 }
 
 func (e ToolEntry) call(ctx context.Context, args map[string]any) (result *mcp.CallToolResult, err error) {

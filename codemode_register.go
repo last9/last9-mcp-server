@@ -47,25 +47,36 @@ func buildCodeModeEntry[In, Out any](
 	wrapped := tagSystemErrors(tool.Name, handler)
 	exclusions := integerCoercionExclusions[tool.Name]
 
-	call := func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	prepare := func(args map[string]any) (map[string]any, error) {
 		raw, err := json.Marshal(args)
 		if err != nil {
-			return utils.ToolErrorResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+			return nil, fmt.Errorf("invalid arguments: %v", err)
 		}
 		raw = coerceIntegerArgumentsExcept(schema, raw, exclusions)
 		if check != nil {
 			checked, checkErr := check(raw, served)
 			if checkErr != nil {
-				return utils.ToolErrorResult(checkErr.Error()), nil
+				return nil, checkErr
 			}
 			raw = checked
 		}
 		var value any
 		if err := json.Unmarshal(raw, &value); err != nil {
-			return utils.ToolErrorResult(fmt.Sprintf("invalid arguments for %s: %v", tool.Name, err)), nil
+			return nil, fmt.Errorf("invalid arguments for %s: %v", tool.Name, err)
 		}
 		if err := resolvedSchema.Validate(value); err != nil {
-			return utils.ToolErrorResult(fmt.Sprintf("invalid arguments for %s: %v", tool.Name, err)), nil
+			return nil, fmt.Errorf("invalid arguments for %s: %v", tool.Name, err)
+		}
+		prepared, ok := value.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("invalid arguments for %s: expected object", tool.Name)
+		}
+		return prepared, nil
+	}
+	run := func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+		raw, err := json.Marshal(args)
+		if err != nil {
+			return utils.ToolErrorResult(fmt.Sprintf("invalid arguments: %v", err)), nil
 		}
 		var in In
 		if len(raw) > 0 {
@@ -86,12 +97,20 @@ func buildCodeModeEntry[In, Out any](
 		}
 		return res, nil
 	}
+	call := func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+		prepared, err := prepare(args)
+		if err != nil {
+			return utils.ToolErrorResult(err.Error()), nil
+		}
+		return run(ctx, prepared)
+	}
 
 	return codemode.ToolEntry{
 		Name:        tool.Name,
 		Title:       tool.Title,
 		Description: tool.Description,
 		InputSchema: schemaMap,
+		Prepare:     prepare,
 		Call:        call,
 	}, nil
 }
