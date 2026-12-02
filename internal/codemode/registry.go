@@ -20,6 +20,7 @@ type ToolEntry struct {
 	Name        string
 	Title       string
 	Description string
+	Signature   string
 	InputSchema map[string]any
 	Call        ToolCallFunc
 }
@@ -71,6 +72,15 @@ func (r *Registry) Names() []string {
 	out := make([]string, len(r.sorted))
 	for i, e := range r.sorted {
 		out[i] = e.Name
+	}
+	return out
+}
+
+// Signatures returns a map from tool name to its formatted TypeScript signature.
+func (r *Registry) Signatures() map[string]string {
+	out := make(map[string]string, len(r.sorted))
+	for _, e := range r.sorted {
+		out[e.Name] = FormatSignature(e)
 	}
 	return out
 }
@@ -228,6 +238,9 @@ func firstLine(s string) string {
 
 // FormatSignature renders a compact TypeScript-style signature for a tool.
 func FormatSignature(e ToolEntry) string {
+	if e.Signature != "" {
+		return e.Signature
+	}
 	props, _ := e.InputSchema["properties"].(map[string]any)
 	if len(props) == 0 {
 		return fmt.Sprintf("last9.%s()", e.Name)

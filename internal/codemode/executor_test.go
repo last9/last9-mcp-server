@@ -385,6 +385,17 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 		if !strings.Contains(res.Output, "caught:") || !strings.Contains(res.Output, "bad query syntax") {
 			t.Fatalf("output = %q, want caught error", res.Output)
 		}
+		if !strings.Contains(res.Output, "Expected signature: last9.failing_tool()") {
+			t.Fatalf("output = %q, want Expected signature hint", res.Output)
+		}
+	})
+
+	t.Run("unknown tool suggests matching signatures", func(t *testing.T) {
+		exec := NewExecutor(reg, Limits{})
+		_, err := exec.Run(context.Background(), `return last9.call("logs", {});`)
+		if err == nil || !strings.Contains(err.Error(), "Did you mean:") || !strings.Contains(err.Error(), "last9.get_logs(") {
+			t.Fatalf("expected Did you mean hint with get_logs signature, got: %v", err)
+		}
 	})
 }
 

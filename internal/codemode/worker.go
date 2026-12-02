@@ -43,16 +43,17 @@ func (a workerAdmission) release() {
 var codeModeWorkers = newWorkerAdmission(maxConcurrentWorkers)
 
 type workerMessage struct {
-	Type   string         `json:"type"`
-	Code   string         `json:"code,omitempty"`
-	Names  []string       `json:"names,omitempty"`
-	Tool   string         `json:"tool,omitempty"`
-	Args   map[string]any `json:"args"`
-	Result any            `json:"result,omitempty"`
-	Run    *RunResult     `json:"run,omitempty"`
-	Error  string         `json:"error,omitempty"`
-	Limits Limits         `json:"limits,omitempty"`
-	ID     int64          `json:"id,omitempty"`
+	Type       string            `json:"type"`
+	Code       string            `json:"code,omitempty"`
+	Names      []string          `json:"names,omitempty"`
+	Signatures map[string]string `json:"signatures,omitempty"`
+	Tool       string            `json:"tool,omitempty"`
+	Args       map[string]any    `json:"args"`
+	Result     any               `json:"result,omitempty"`
+	Run        *RunResult        `json:"run,omitempty"`
+	Error      string            `json:"error,omitempty"`
+	Limits     Limits            `json:"limits,omitempty"`
+	ID         int64             `json:"id,omitempty"`
 }
 
 var workerCommand = func(ctx context.Context) *exec.Cmd {
@@ -95,7 +96,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 	enc := json.NewEncoder(stdin)
 	dec := json.NewDecoder(stdout)
 	var writeMu sync.Mutex
-	if err := enc.Encode(workerMessage{Type: "run", Code: code, Names: e.registry.Names(), Limits: e.limits}); err != nil {
+	if err := enc.Encode(workerMessage{Type: "run", Code: code, Names: e.registry.Names(), Signatures: e.registry.Signatures(), Limits: e.limits}); err != nil {
 		_ = cmd.Process.Kill()
 		return nil, fmt.Errorf("send script to worker: %w", err)
 	}
@@ -175,7 +176,7 @@ func RunWorker(in io.Reader, out io.Writer) error {
 	var sendMu sync.Mutex
 	for _, name := range init.Names {
 		toolName := name
-		entries = append(entries, ToolEntry{Name: toolName, Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+		entries = append(entries, ToolEntry{Name: toolName, Signature: init.Signatures[toolName], Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
 			id := nextID.Add(1)
 			ch := make(chan workerMessage, 1)
 			pendingMu.Lock()

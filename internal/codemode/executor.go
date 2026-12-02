@@ -185,7 +185,11 @@ func boundOutput(output string, maxBytes int, label string) (string, bool) {
 func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 	entry, ok := s.executor.registry.Lookup(name)
 	if !ok {
-		return nil, fmt.Errorf("tool %q is not available in code mode (only read-only tools in the active toolset can be called; use search_tools to discover tools, or call write tools directly)", name)
+		msg := fmt.Sprintf("tool %q is not available in code mode (only read-only tools in the active toolset can be called; use search_tools to discover tools, or call write tools directly)", name)
+		if hints := suggestToolSignatures(s.executor.registry, name, 3); len(hints) > 0 {
+			msg += ". Did you mean: " + strings.Join(hints, "; ")
+		}
+		return nil, errors.New(msg)
 	}
 	n := s.callCount.Add(1)
 	if int(n) > s.executor.limits.MaxCalls {
@@ -212,9 +216,21 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 		return nil, fmt.Errorf("exceeded maximum cumulative tool payload (%d bytes); narrow your query or limit", s.executor.limits.MaxRawBytes)
 	}
 	if res != nil && res.IsError {
-		return nil, fmt.Errorf("%s returned error: %s", name, raw)
+		return nil, fmt.Errorf("%s returned error: %s\nExpected signature: %s", name, raw, FormatSignature(entry))
 	}
 	return parseToolOutput(raw), nil
+}
+
+func suggestToolSignatures(reg *Registry, query string, limit int) []string {
+	matches := reg.Search(query, limit, false)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		out = append(out, m.Signature)
+	}
+	return out
 }
 
 func bindGlobals(vm *goja.Runtime, state *runState) error {

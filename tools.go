@@ -301,10 +301,20 @@ func checkBeforeRetry[In, Out any](name, verify string, handler mcp.ToolHandlerF
 // registerAllTools registers all tools with the MCP server using the new SDK
 // pattern and returns the names it served.
 func registerAllTools(server *last9mcp.Last9MCPServer, cfg models.Config) (toolsets.Set, error) {
-	return registerTools(server, cfg, auth.GetHTTPClient())
+	served, _, err := registerAllToolsWithCodeNames(server, cfg)
+	return served, err
+}
+
+func registerAllToolsWithCodeNames(server *last9mcp.Last9MCPServer, cfg models.Config) (toolsets.Set, []string, error) {
+	return registerToolsWithCodeNames(server, cfg, auth.GetHTTPClient())
 }
 
 func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, error) {
+	served, _, err := registerToolsWithCodeNames(server, cfg, client)
+	return served, err
+}
+
+func registerToolsWithCodeNames(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, []string, error) {
 	gate := newToolGate(cfg.ToolFilter)
 	gate.codeMode = cfg.CodeMode
 	var regErr error
@@ -936,15 +946,21 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 
 	reg(gate.checkAllowWrite())
 	if regErr != nil {
-		return nil, regErr
+		return nil, nil, regErr
 	}
 	if err := gate.registerAdmitted(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var codeNames []string
 	if gate.codeMode {
 		if err := registerCodeModeTools(server, gate.codeEntries, gate.served.Allows); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		codeNames = make([]string, 0, len(gate.codeEntries))
+		for _, entry := range gate.codeEntries {
+			codeNames = append(codeNames, entry.Name)
+		}
+		sort.Strings(codeNames)
 	}
-	return gate.directlyServed(), nil
+	return gate.directlyServed(), codeNames, nil
 }
