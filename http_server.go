@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,20 +40,23 @@ const (
 
 // HTTPServer wraps the MCP server for HTTP transport
 type HTTPServer struct {
-	server      *last9mcp.Last9MCPServer
-	config      models.Config
-	serverCard  []byte
-	servers     *toolsetServers
-	codeServers *toolsetServers
+	server         *last9mcp.Last9MCPServer
+	config         models.Config
+	serverCard     []byte
+	serverCardETag string
+	servers        *toolsetServers
+	codeServers    *toolsetServers
 }
 
 // NewHTTPServer creates a new HTTP-based MCP server. server serves the startup
 // toolsets; build creates a server for a narrower set a request asks for.
 func NewHTTPServer(server *last9mcp.Last9MCPServer, config models.Config, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+	card := newServerCard()
 	return &HTTPServer{
-		server:     server,
-		config:     config,
-		serverCard: newServerCard(),
+		server:         server,
+		config:         config,
+		serverCard:     card,
+		serverCardETag: fmt.Sprintf(`"%x"`, sha256.Sum256(card)),
 		servers: &toolsetServers{
 			build:  build,
 			cached: map[string]*toolsetServer{},
@@ -159,12 +163,18 @@ func newServerCard() []byte {
 	return body
 }
 
-func (h *HTTPServer) handleServerCard(w http.ResponseWriter, _ *http.Request) {
+func (h *HTTPServer) handleServerCard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/mcp-server-card+json")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("ETag", h.serverCardETag)
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, If-None-Match")
 	w.Header().Set("Access-Control-Expose-Headers", "ETag")
+	if r.Header.Get("If-None-Match") == h.serverCardETag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	_, _ = w.Write(h.serverCard)
 }
 

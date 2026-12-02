@@ -372,6 +372,9 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 			if got := resp.Header.Get("Content-Type"); got != "application/mcp-server-card+json" {
 				t.Errorf("Content-Type = %q", got)
 			}
+			if got := resp.Header.Get("ETag"); got == "" {
+				t.Error("ETag is empty")
+			}
 			var card struct {
 				Name        string `json:"name"`
 				Version     string `json:"version"`
