@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -190,5 +191,26 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMetricChartModuleBindsApp(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	body := strings.Replace(metricChartHTML, "/*__EXT_APPS_SDK__*/", extAppsSDK, 1)
+	start := strings.Index(body, `<script type="module">`)
+	end := strings.Index(body, "</script>")
+	if start < 0 || end < 0 || end <= start {
+		t.Fatal("metric chart module not found")
+	}
+	module := body[start+len(`<script type="module">`) : end]
+	prelude := `globalThis.window={addEventListener(){},parent:{postMessage(){}}};globalThis.document={querySelector(){return {}}};`
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(prelude + module + ";process.exit(0)")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("execute assembled metric chart module: %v: %s", err, output)
 	}
 }
