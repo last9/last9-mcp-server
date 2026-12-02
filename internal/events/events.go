@@ -58,7 +58,7 @@ type PollResult struct {
 	NextPollMS int          `json:"nextPollMs"`
 }
 
-type Source func(context.Context, string, map[string]any, time.Time) ([]Occurrence, error)
+type Source func(context.Context, string, map[string]any, time.Time, time.Time) ([]Occurrence, error)
 
 type Service struct {
 	source Source
@@ -111,15 +111,16 @@ func (s *Service) Poll(ctx context.Context, p PollParams) (PollResult, error) {
 	if p.MaxEvents < 0 || p.MaxAgeMS < 0 {
 		return PollResult{}, fmt.Errorf("maxEvents and maxAgeMs must not be negative")
 	}
+	cutoff := s.now()
 	truncated := false
 	if p.MaxAgeMS > 0 {
-		floor := s.now().Add(-time.Duration(p.MaxAgeMS) * time.Millisecond)
+		floor := cutoff.Add(-time.Duration(p.MaxAgeMS) * time.Millisecond)
 		if floor.After(position.Timestamp) {
 			position = cursor{Timestamp: floor}
 			truncated = true
 		}
 	}
-	events, err := s.source(ctx, p.Name, p.Arguments, position.Timestamp)
+	events, err := s.source(ctx, p.Name, p.Arguments, position.Timestamp, cutoff)
 	if err != nil {
 		return PollResult{}, err
 	}
@@ -136,7 +137,7 @@ func (s *Service) Poll(ctx context.Context, p PollParams) (PollResult, error) {
 	if hasMore {
 		filtered = filtered[:p.MaxEvents]
 	}
-	watermark := encodeCursor(s.now(), "\uffff")
+	watermark := encodeCursor(cutoff, "\uffff")
 	if len(filtered) > 0 {
 		watermark = filtered[len(filtered)-1].Cursor
 	}

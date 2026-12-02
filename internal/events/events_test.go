@@ -12,7 +12,7 @@ import (
 
 func TestPollResumesWithoutDuplicatesAndAppliesFilters(t *testing.T) {
 	t0 := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
-	source := func(context.Context, string, map[string]any, time.Time) ([]Occurrence, error) {
+	source := func(context.Context, string, map[string]any, time.Time, time.Time) ([]Occurrence, error) {
 		return []Occurrence{
 			{EventID: "old", Name: AlertStateChanged, Timestamp: t0, Data: map[string]any{"state": "firing"}},
 			{EventID: "wanted", Name: AlertStateChanged, Timestamp: t0.Add(time.Second), Data: map[string]any{"state": "firing"}},
@@ -45,7 +45,7 @@ func TestPollResumesWithoutDuplicatesAndAppliesFilters(t *testing.T) {
 func TestPollEmptyPageCursorUsesSourceCutoff(t *testing.T) {
 	t0 := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
 	now := t0
-	source := func(context.Context, string, map[string]any, time.Time) ([]Occurrence, error) {
+	source := func(context.Context, string, map[string]any, time.Time, time.Time) ([]Occurrence, error) {
 		now = t0.Add(2 * time.Second)
 		return nil, nil
 	}
@@ -72,7 +72,7 @@ func TestPollEmptyPageCursorUsesSourceCutoff(t *testing.T) {
 func TestRegisterAdvertisesAndServesEventsOnlyWhenEnabled(t *testing.T) {
 	t.Run("enabled", func(t *testing.T) {
 		server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-		service := New(func(context.Context, string, map[string]any, time.Time) ([]Occurrence, error) {
+		service := New(func(context.Context, string, map[string]any, time.Time, time.Time) ([]Occurrence, error) {
 			return nil, nil
 		}, time.Now)
 		if err := Register(server, service, Availability{Alerts: true}); err != nil {

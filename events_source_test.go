@@ -30,7 +30,7 @@ func TestChangeEventsWithSameTimestampResumeAcrossPages(t *testing.T) {
 		},
 	}
 	now := timestamp.Add(-time.Second)
-	service := eventspkg.New(eventSource(upstream.Client(), cfg, func() time.Time { return now }), func() time.Time { return now })
+	service := eventspkg.New(eventSource(upstream.Client(), cfg), func() time.Time { return now })
 
 	initial, err := service.Poll(t.Context(), eventspkg.PollParams{Name: eventspkg.ChangeEventCreated})
 	if err != nil {

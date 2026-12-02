@@ -229,7 +229,7 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 	}
 	if cfg.ExperimentalEvents {
 		available := eventspkg.Availability{Alerts: cfg.ToolFilter.Tools.Allows("get_alerts"), Metrics: cfg.ToolFilter.Tools.Allows("get_change_events"), Logs: cfg.ToolFilter.Tools.Allows("get_exceptions")}
-		service := eventspkg.New(eventSource(auth.GetHTTPClient(), cfg, utils.Now), utils.Now)
+		service := eventspkg.New(eventSource(auth.GetHTTPClient(), cfg), utils.Now)
 		if err := eventspkg.Register(server.Server, service, available); err != nil {
 			return nil, fmt.Errorf("failed to register experimental events: %w", err)
 		}

@@ -16,18 +16,18 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func eventSource(client *http.Client, cfg models.Config, now func() time.Time) eventspkg.Source {
-	return func(ctx context.Context, name string, filters map[string]any, since time.Time) ([]eventspkg.Occurrence, error) {
+func eventSource(client *http.Client, cfg models.Config) eventspkg.Source {
+	return func(ctx context.Context, name string, filters map[string]any, since, until time.Time) ([]eventspkg.Occurrence, error) {
 		if since.IsZero() {
-			since = now().Add(-5 * time.Minute)
+			since = until.Add(-5 * time.Minute)
 		}
 		switch name {
 		case eventspkg.AlertStateChanged:
-			return alertOccurrences(ctx, client, cfg, filters, since, now())
+			return alertOccurrences(ctx, client, cfg, filters, since, until)
 		case eventspkg.ChangeEventCreated:
-			return changeOccurrences(ctx, client, cfg, filters, since, now())
+			return changeOccurrences(ctx, client, cfg, filters, since, until)
 		case eventspkg.ExceptionNewFingerprint:
-			return exceptionOccurrences(ctx, client, cfg, filters, since, now())
+			return exceptionOccurrences(ctx, client, cfg, filters, since, until)
 		default:
 			return nil, fmt.Errorf("unknown event type %q", name)
 		}
