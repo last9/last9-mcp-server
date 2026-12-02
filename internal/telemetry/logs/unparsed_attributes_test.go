@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -95,7 +96,12 @@ func newUnparsedAttributeServer(t *testing.T, discoveryStatus int) (*httptest.Se
 
 func callUnparsedAttributePipeline(t *testing.T, handler func(context.Context, *mcp.CallToolRequest, GetLogsArgs) (*mcp.CallToolResult, any, error), pipeline []map[string]interface{}) *mcp.CallToolResult {
 	t.Helper()
-	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+	return callUnparsedAttributePipelineWithContext(t, context.Background(), handler, pipeline)
+}
+
+func callUnparsedAttributePipelineWithContext(t *testing.T, ctx context.Context, handler func(context.Context, *mcp.CallToolRequest, GetLogsArgs) (*mcp.CallToolResult, any, error), pipeline []map[string]interface{}) *mcp.CallToolResult {
+	t.Helper()
+	result, _, err := handler(ctx, &mcp.CallToolRequest{}, GetLogsArgs{
 		LogjsonQuery: pipeline,
 		StartTimeISO: "2026-12-02T05:00:00Z",
 		EndTimeISO:   "2026-12-02T05:05:00Z",
@@ -104,6 +110,86 @@ func callUnparsedAttributePipeline(t *testing.T, handler func(context.Context, *
 		t.Fatalf("handler returned error: %v", err)
 	}
 	return result
+}
+
+func TestGetLogsScopesAttributeDiscoveryCacheByRequestToken(t *testing.T) {
+	var discoveries atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case constants.EndpointLogsSeries:
+			discoveries.Add(1)
+			if r.Header.Get(constants.HeaderXLast9APIToken) == constants.BearerPrefix+"token-b" {
+				_, _ = w.Write([]byte(`{"status":"success","data":[{"latency_ms":"123","route":"/pay"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"checkout"}]}`))
+		case constants.EndpointLogsQueryRange:
+			_, _ = w.Write([]byte(`{"data":{"resultType":"matrix","result":[]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	handler := NewGetLogsHandler(server.Client(), testLogsConfig(server.URL))
+	pipeline := unparsedAttributePipeline(false, "attributes['latency_ms']")
+
+	first := callUnparsedAttributePipelineWithContext(t, auth.WithRequestToken(context.Background(), "token-a"), handler, pipeline)
+	if !first.IsError {
+		t.Fatalf("first token result IsError = false, want rejection: %#v", first)
+	}
+	second := callUnparsedAttributePipelineWithContext(t, auth.WithRequestToken(context.Background(), "token-b"), handler, pipeline)
+	if second.IsError {
+		t.Fatalf("second token reused first token's discovery after %d discovery requests: %#v", discoveries.Load(), second)
+	}
+	if got := discoveries.Load(); got != 2 {
+		t.Errorf("discovery requests = %d, want 2 for distinct request tokens", got)
+	}
+}
+
+func TestGetLogsDoesNotNarrowAttributeDiscoveryForOptionalServiceFilters(t *testing.T) {
+	tests := map[string]map[string]interface{}{
+		"negated": {"$not": map[string]interface{}{"$eq": []interface{}{"ServiceName", "checkout"}}},
+		"multiple": {"$or": []interface{}{
+			map[string]interface{}{"$eq": []interface{}{"ServiceName", "checkout"}},
+			map[string]interface{}{"$eq": []interface{}{"ServiceName", "payments"}},
+		}},
+	}
+	for name, serviceFilter := range tests {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case constants.EndpointLogsSeries:
+					var request struct {
+						Pipeline []map[string]interface{} `json:"pipeline"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+						t.Errorf("decode discovery request: %v", err)
+						http.Error(w, "bad request", http.StatusBadRequest)
+						return
+					}
+					if len(request.Pipeline) != 0 {
+						t.Errorf("discovery pipeline = %#v, want no service scope", request.Pipeline)
+					}
+					_, _ = w.Write([]byte(`{"status":"success","data":[{"host":"api-1"}]}`))
+				case constants.EndpointLogsQueryRange:
+					_, _ = w.Write([]byte(`{"data":{"resultType":"matrix","result":[]}}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			pipeline := unparsedAttributePipeline(false, "attributes['host']")
+			pipeline[0]["query"] = map[string]interface{}{"$and": []interface{}{
+				serviceFilter,
+				map[string]interface{}{"$regex": []interface{}{"attributes['host']", "^[0-9]+(?:\\.[0-9]+)?$"}},
+			}}
+
+			result := callUnparsedAttributePipeline(t, NewGetLogsHandler(server.Client(), testLogsConfig(server.URL)), pipeline)
+			if result.IsError {
+				t.Fatalf("unexpected tool error: %#v", result)
+			}
+		})
+	}
 }
 
 func TestGetLogsRejectsUnparsedBodyAttributes(t *testing.T) {

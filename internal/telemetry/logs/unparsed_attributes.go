@@ -2,14 +2,15 @@ package logs
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
-	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -25,6 +26,7 @@ type attributeDiscoveryCache struct {
 type attributeDiscoveryKey struct {
 	startMs, endMs int64
 	index, service string
+	requestToken   [sha256.Size]byte
 }
 
 type unparsedAttributeCheck struct {
@@ -67,12 +69,16 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 		return nil
 	}
 
-	scope := attributeDiscoveryScope(input.stages)
+	service := mandatoryServiceEquality(input.stages)
+	scope := attributeDiscoveryScope(service)
 	cacheKey := attributeDiscoveryKey{
 		startMs: input.startMs,
 		endMs:   input.endMs,
 		index:   input.index,
-		service: utils.FindStringFilter(input.stages, "ServiceName", "service_name", "service"),
+		service: service,
+	}
+	if token, ok := auth.RequestTokenFromContext(ctx); ok {
+		cacheKey.requestToken = sha256.Sum256([]byte(token))
 	}
 	attributes, ok := c.get(cacheKey)
 	if !ok {
@@ -113,8 +119,7 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 	return nil
 }
 
-func attributeDiscoveryScope(stages []map[string]interface{}) []map[string]interface{} {
-	service := utils.FindStringFilter(stages, "ServiceName", "service_name", "service")
+func attributeDiscoveryScope(service string) []map[string]interface{} {
 	if service == "" {
 		return nil
 	}
@@ -122,6 +127,44 @@ func attributeDiscoveryScope(stages []map[string]interface{}) []map[string]inter
 		"type":  "filter",
 		"query": map[string]interface{}{"$eq": []interface{}{"ServiceName", service}},
 	}}
+}
+
+func mandatoryServiceEquality(stages []map[string]interface{}) string {
+	var service string
+	for _, stage := range stages {
+		if stage["type"] != "filter" {
+			continue
+		}
+		if !collectMandatoryServiceEqualities(stage["query"], &service) {
+			return ""
+		}
+	}
+	return service
+}
+
+func collectMandatoryServiceEqualities(raw interface{}, service *string) bool {
+	query, ok := raw.(map[string]interface{})
+	if !ok {
+		return true
+	}
+	if args, ok := query["$eq"].([]interface{}); ok && len(args) >= 2 {
+		field, fieldOK := args[0].(string)
+		value, valueOK := args[1].(string)
+		if fieldOK && valueOK && value != "" && (field == "ServiceName" || field == "service_name" || field == "service") {
+			if *service != "" && *service != value {
+				return false
+			}
+			*service = value
+		}
+	}
+	if children, ok := query["$and"].([]interface{}); ok {
+		for _, child := range children {
+			if !collectMandatoryServiceEqualities(child, service) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func unparsedAttributeReferences(stages []map[string]interface{}) []string {
