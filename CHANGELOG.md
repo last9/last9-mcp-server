@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Alert write tools now return before typical MCP client timeouts: slow pre-write rule lookups report that nothing changed and can be retried, while interrupted mutations report an unknown outcome and direct callers to verify before retrying (#740).
+- `get_logs`, `get_traces` and `get_log_patterns` now surface allowlisted machine-readable configuration codes from backend 5xx responses, naming the queried region and explaining that retrying cannot fix the configuration; all three accept a `region` override, and `get_logs` no longer adds scan-narrowing guidance for these errors. Other 5xx bodies remain hidden (#711).
 - `get_logs` now rejects filters and aggregations that use a non-indexed `attributes['field']` before a parse stage can produce it, returning the body-field parse hint when discovery finds one instead of silently returning empty or wrong results. Indexed fields, fields produced by an earlier parse, and queries whose attribute discovery fails continue unchanged (#733).
 - `get_dashboard` no longer publishes a top-level schema combinator that strict function-calling providers reject; both `id` and `dashboard_id` remain accepted and missing identifiers return actionable guidance (#718).
 - `get_service_logs` attribute projection skips an oversized value and keeps considering later requested attributes that fit within the per-row byte cap, instead of dropping every later attribute (#717).
