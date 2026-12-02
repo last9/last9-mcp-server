@@ -206,6 +206,9 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 	}
 	registerReferenceResources(server)
 	workflows.Register(server)
+	if err := registerSkills(server, cfg.ToolFilter); err != nil {
+		return nil, fmt.Errorf("failed to register skills: %w", err)
+	}
 	if err := registerToolsAndInstructions(server, cfg); err != nil {
 		return nil, fmt.Errorf("failed to build the served surface: %w", err)
 	}

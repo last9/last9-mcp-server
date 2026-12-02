@@ -1,0 +1,155 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io/fs"
+	"testing"
+	"unicode/utf8"
+
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/toolsets"
+	last9skills "last9-mcp/skills"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestSkillCatalogManifestAndGating(t *testing.T) {
+	all, err := loadSkillCatalog(toolsets.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 9 {
+		t.Fatalf("all skills = %d, want 9", len(all))
+	}
+	for _, skill := range all {
+		for _, resource := range skill.Resources {
+			data, err := readSkillResource(resource.URI)
+			if err != nil {
+				t.Fatalf("read %s: %v", resource.URI, err)
+			}
+			if resource.Size != len(data) {
+				t.Errorf("%s size = %d, want %d", resource.URI, resource.Size, len(data))
+			}
+			want := fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+			if resource.Digest != want {
+				t.Errorf("%s digest = %q, want %q", resource.URI, resource.Digest, want)
+			}
+		}
+	}
+
+	logs, _ := toolsets.NewFilter("logs", false, "")
+	got, err := loadSkillCatalog(logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Frontmatter.Name != "scoped-log-attribute-discovery" {
+		t.Fatalf("logs skills = %#v", got)
+	}
+
+	readOnly, _ := toolsets.NewFilter("all", true, "")
+	got, err = loadSkillCatalog(readOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, skill := range got {
+		if skill.Frontmatter.Name == "author-alert" {
+			t.Fatal("author-alert served in read-only mode")
+		}
+	}
+}
+
+func TestAgentSkillsRespectClaudeLimits(t *testing.T) {
+	dirs, err := fs.ReadDir(last9skills.Files, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) > 100 {
+		t.Fatalf("skills = %d, maximum is 100", len(dirs))
+	}
+	for _, dir := range dirs {
+		if !dir.IsDir() {
+			continue
+		}
+		total := 0
+		err := fs.WalkDir(last9skills.Files, dir.Name(), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, err := last9skills.Files.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if !utf8.Valid(data) {
+				t.Errorf("%s is not a text file", path)
+			}
+			if len(data) > 100*1024 {
+				t.Errorf("%s = %d bytes, maximum is 100 KB", path, len(data))
+			}
+			total += len(data)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total > 400*1024 {
+			t.Errorf("%s = %d bytes, maximum is 400 KB", dir.Name(), total)
+		}
+	}
+}
+
+func TestSkillsMethodsAndResources(t *testing.T) {
+	server, err := buildServer(models.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*listSkillsParams, *listSkillsResult](client, "skills/list"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mcp.AddSendingCustomMethod[*getSkillParams, *getSkillResult](client, "skills/get"); err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	capabilities := cs.InitializeResult().Capabilities
+	if capabilities.Resources == nil || capabilities.Extensions[skillsExtension] == nil {
+		t.Fatalf("initialize capabilities = %#v", capabilities)
+	}
+
+	listed, err := mcp.CallCustomMethod[*listSkillsParams, *listSkillsResult](context.Background(), cs, "skills/list", &listSkillsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Skills) == 0 {
+		t.Fatal("skills/list returned no skills")
+	}
+	if listed.NextCursor == "" {
+		t.Fatal("first skills/list page has no nextCursor")
+	}
+	next, err := mcp.CallCustomMethod[*listSkillsParams, *listSkillsResult](context.Background(), cs, "skills/list", &listSkillsParams{Cursor: listed.NextCursor})
+	if err != nil || len(next.Skills) == 0 || next.Skills[0].URI == listed.Skills[0].URI {
+		t.Fatalf("second skills/list page = %#v, %v", next, err)
+	}
+	got, err := mcp.CallCustomMethod[*getSkillParams, *getSkillResult](context.Background(), cs, "skills/get", &getSkillParams{URI: listed.Skills[0].URI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Skill.URI != listed.Skills[0].URI {
+		t.Fatalf("skills/get URI = %q, want %q", got.Skill.URI, listed.Skills[0].URI)
+	}
+	read, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: got.Skill.Resources[0].URI})
+	if err != nil || len(read.Contents) != 1 || read.Contents[0].Text == "" {
+		t.Fatalf("resources/read = %#v, %v", read, err)
+	}
+}
