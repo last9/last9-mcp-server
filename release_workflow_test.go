@@ -37,6 +37,7 @@ func TestMCPRegistryInstallationMetadata(t *testing.T) {
 	var pkg struct {
 		Name    string `json:"name"`
 		MCPName string `json:"mcpName"`
+		Version string `json:"version"`
 	}
 	for path, target := range map[string]any{"server.json": &server, "package.json": &pkg} {
 		raw, err := os.ReadFile(path)
@@ -57,8 +58,8 @@ func TestMCPRegistryInstallationMetadata(t *testing.T) {
 	if local.RegistryType != "npm" || local.Identifier != pkg.Name || local.Transport.Type != "stdio" {
 		t.Fatal("local installation must use the published npm package over stdio")
 	}
-	if server.Version == "" || local.Version != server.Version {
-		t.Fatal("registry and npm installation versions must match")
+	if server.Version == "" || local.Version != server.Version || server.Version != pkg.Version {
+		t.Fatal("registry and npm installation versions must match package.json")
 	}
 	if len(local.EnvironmentVariables) != 1 {
 		t.Fatal("local installation must request a refresh token")
