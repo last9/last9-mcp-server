@@ -29,6 +29,36 @@ type ExecuteCodeEvidence struct {
 	Calls           []CallRecord `json:"calls"`
 }
 
+// ExecuteCodeOutputSchema describes the structuredContent contract for MCP clients.
+func ExecuteCodeOutputSchema() map[string]any {
+	call := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"sequence":           map[string]any{"type": "integer"},
+			"tool":               map[string]any{"type": "string"},
+			"arguments":          map[string]any{"type": "object"},
+			"executed":           map[string]any{"type": "boolean"},
+			"duration_ms":        map[string]any{"type": "integer"},
+			"is_error":           map[string]any{"type": "boolean"},
+			"evidence":           map[string]any{},
+			"evidence_truncated": map[string]any{"type": "boolean"},
+		},
+		"required":             []string{"sequence", "tool", "arguments", "executed", "duration_ms"},
+		"additionalProperties": false,
+	}
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"version":          map[string]any{"type": "string"},
+			"output":           map[string]any{"type": "string"},
+			"output_truncated": map[string]any{"type": "boolean"},
+			"calls":            map[string]any{"type": "array", "items": call},
+		},
+		"required":             []string{"version", "output", "calls"},
+		"additionalProperties": false,
+	}
+}
+
 // NewSearchToolsHandler builds the MCP handler for search_tools.
 func NewSearchToolsHandler(reg *Registry) mcp.ToolHandlerFor[SearchToolsArgs, any] {
 	return func(_ context.Context, _ *mcp.CallToolRequest, args SearchToolsArgs) (*mcp.CallToolResult, any, error) {

@@ -205,6 +205,10 @@ func TestCodeModeDumpToolsSurface(t *testing.T) {
 	if !strings.Contains(codeOut.Instructions, "## Code mode") {
 		t.Error("code mode instructions missing Code mode section")
 	}
+	executeTool := roCodeOut.Tools[0]
+	if schema, ok := executeTool.OutputSchema.(map[string]any); !ok || schema["type"] != "object" {
+		t.Fatalf("execute_code output schema = %#v, want object schema", executeTool.OutputSchema)
+	}
 	if roCodeBuf.Len() >= stdBuf.Len()/10 {
 		t.Errorf("expected read-only code mode dump (%d bytes) to be <10%% of standard dump (%d bytes)",
 			roCodeBuf.Len(), stdBuf.Len())

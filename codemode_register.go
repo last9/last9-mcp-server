@@ -141,9 +141,10 @@ func registerCodeModeTools(server *last9mcp.Last9MCPServer, entries []codemode.T
 	}
 
 	execTool := &mcp.Tool{
-		Name:        "execute_code",
-		Annotations: readOnlyTool("Execute Code"),
-		Description: prompts.ExecuteCodeDescription,
+		Name:         "execute_code",
+		Annotations:  readOnlyTool("Execute Code"),
+		Description:  prompts.ExecuteCodeDescription,
+		OutputSchema: codemode.ExecuteCodeOutputSchema(),
 	}
 	return registerTool(server, execTool, newExecuteCodeHandler(exec), served)
 }
