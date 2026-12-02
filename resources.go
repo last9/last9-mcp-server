@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	_ "embed"
+	"encoding/json"
+	"strings"
 
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/workflows"
@@ -18,7 +21,15 @@ const (
 	resourceURIInvestigation = "last9://reference/investigation"
 	resourceURIAlerting      = "last9://reference/alerting"
 	resourceURIToolRecipes   = "last9://reference/tool_recipes"
+	resourceURIMetricChart   = "ui://last9/metric-chart"
+	mcpAppsExtension         = "io.modelcontextprotocol/ui"
 )
+
+//go:embed internal/apps/metric_chart.html
+var metricChartHTML string
+
+//go:embed internal/apps/ext-apps-2.0.4.js
+var extAppsSDK string
 
 // registerReferenceResources registers whale tool manuals as MCP resources.
 // Always registered (not gated by toolsets) so a metrics-only session can still
@@ -65,4 +76,87 @@ func registerReferenceResources(server *last9mcp.Last9MCPServer) {
 			MIMEType:    "text/markdown",
 		}, handler)
 	}
+	registerMetricChart(server)
+}
+
+func registerMetricChart(server *last9mcp.Last9MCPServer) {
+	server.Server.AddResource(&mcp.Resource{
+		URI: resourceURIMetricChart, Name: "metric-chart", Title: "Metric chart",
+		Description: "Interactive chart for Prometheus range-query results",
+		MIMEType:    "text/html;profile=mcp-app", Meta: mcp.Meta{"ui": map[string]any{}},
+	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		if req.Params.URI != resourceURIMetricChart {
+			return nil, mcp.ResourceNotFoundError(req.Params.URI)
+		}
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+			URI: resourceURIMetricChart, MIMEType: "text/html;profile=mcp-app", Text: strings.Replace(metricChartHTML, "/*__EXT_APPS_SDK__*/", extAppsSDK, 1),
+			Meta: mcp.Meta{"ui": map[string]any{"prefersBorder": true}},
+		}}}, nil
+	})
+	server.Server.AddReceivingMiddleware(mcpAppsMiddleware)
+}
+
+func mcpAppsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		result, err := next(ctx, method, req)
+		if err != nil {
+			return result, err
+		}
+		enabled := clientSupportsApps(req)
+		switch result := result.(type) {
+		case *mcp.ListToolsResult:
+			for i, tool := range result.Tools {
+				if tool.Name != "prometheus_range_query" {
+					continue
+				}
+				copy := *tool
+				tool = &copy
+				result.Tools[i] = tool
+				if enabled {
+					tool.Meta = mcp.Meta{"ui": map[string]any{"resourceUri": resourceURIMetricChart, "visibility": []string{"model", "app"}}}
+				} else {
+					delete(tool.Meta, "ui")
+				}
+			}
+		case *mcp.ListResourcesResult:
+			if !enabled {
+				resources := result.Resources[:0]
+				for _, resource := range result.Resources {
+					if resource.URI != resourceURIMetricChart {
+						resources = append(resources, resource)
+					}
+				}
+				result.Resources = resources
+			}
+		}
+		return result, nil
+	}
+}
+
+func clientSupportsApps(req mcp.Request) bool {
+	if params := req.GetParams(); params != nil {
+		var advertised struct {
+			Capabilities *mcp.ClientCapabilities `json:"capabilities"`
+		}
+		if data, err := json.Marshal(params); err == nil && json.Unmarshal(data, &advertised) == nil && hasAppsCapability(advertised.Capabilities) {
+			return true
+		}
+	}
+	session, ok := req.GetSession().(*mcp.ServerSession)
+	if !ok {
+		return false
+	}
+	params := session.InitializeParams()
+	if params == nil {
+		return false
+	}
+	return hasAppsCapability(params.Capabilities)
+}
+
+func hasAppsCapability(capabilities *mcp.ClientCapabilities) bool {
+	if capabilities == nil {
+		return false
+	}
+	_, ok := capabilities.Extensions[mcpAppsExtension]
+	return ok
 }

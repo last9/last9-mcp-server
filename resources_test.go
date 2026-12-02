@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,5 +111,84 @@ func TestReferenceResourcesAvailableUnderMetricsToolset(t *testing.T) {
 	_, err = session.ReadResource(ctx, &mcp.ReadResourceParams{URI: "last9://reference/nope"})
 	if err == nil {
 		t.Fatal("expected error for unknown resource URI")
+	}
+}
+
+func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		caps *mcp.ClientCapabilities
+		want bool
+	}{
+		{name: "standard client", caps: &mcp.ClientCapabilities{}},
+		{name: "apps client", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, err := last9mcp.NewServerWithOptions("last9-mcp", Version, last9mcp.WithSkipProviderInit())
+			if err != nil {
+				t.Fatal(err)
+			}
+			registerReferenceResources(server)
+			if _, err := registerAllTools(server, models.Config{}); err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			clientTransport, serverTransport := mcp.NewInMemoryTransports()
+			ss, err := server.Server.Connect(ctx, serverTransport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ss.Close()
+			client := mcp.NewClient(&mcp.Implementation{Name: "apps-test", Version: Version}, &mcp.ClientOptions{Capabilities: tc.caps})
+			session, err := client.Connect(ctx, clientTransport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+
+			var chartResource bool
+			for resource, err := range session.Resources(ctx, nil) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				chartResource = chartResource || resource.URI == resourceURIMetricChart
+			}
+			if chartResource != tc.want {
+				t.Errorf("chart resource advertised = %v, want %v", chartResource, tc.want)
+			}
+			if tc.want {
+				read, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: resourceURIMetricChart})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(read.Contents) != 1 || read.Contents[0].MIMEType != "text/html;profile=mcp-app" {
+					t.Fatalf("unexpected chart resource: %+v", read.Contents)
+				}
+				body := read.Contents[0].Text
+				for _, want := range []string{"@modelcontextprotocol/ext-apps 2.0.4", "structuredContent", "prefers-color-scheme:dark", "ui/initialize"} {
+					if !strings.Contains(body, want) {
+						t.Errorf("chart resource missing %q", want)
+					}
+				}
+				if strings.Contains(body, "src=\"http") || strings.Contains(body, "href=\"http") {
+					t.Error("chart resource loads an external URL")
+				}
+			}
+			tools, err := session.ListTools(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tool := range tools.Tools {
+				if tool.Name != "prometheus_range_query" {
+					continue
+				}
+				_, linked := tool.Meta["ui"]
+				if linked != tc.want {
+					t.Errorf("tool UI metadata = %v, want %v", linked, tc.want)
+				}
+			}
+		})
 	}
 }

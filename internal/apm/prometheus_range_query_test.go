@@ -44,6 +44,33 @@ func TestPromqlRangeQueryHandler(t *testing.T) {
 	}
 }
 
+func TestPromqlRangeQueryHandler_StructuredChartContent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `[{"metric":{"service":"api","unit":"requests/s"},"values":[{"timestamp":1770650000,"value":12.5}]}]`)
+	}))
+	defer server.Close()
+	handler := NewPromqlRangeQueryHandler(server.Client(), linkTestConfig(server.URL))
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}, PromqlRangeQueryArgs{
+		Query: "sum(rate(requests_total[5m]))", StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T16:04:05Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart, ok := result.StructuredContent.(MetricChartResult)
+	if !ok {
+		t.Fatalf("structured content type = %T", result.StructuredContent)
+	}
+	if chart.Query != "sum(rate(requests_total[5m]))" || chart.Timezone != "Asia/Kolkata" || chart.Unit != "requests/s" || len(chart.Series) != 1 {
+		t.Fatalf("unexpected chart content: %+v", chart)
+	}
+	if chart.ReferenceURL == "" {
+		t.Fatal("structured content missing reference URL")
+	}
+	if got := utils.GetTextContent(t, result); !strings.HasPrefix(got, `[{"metric"`) {
+		t.Fatalf("text fallback changed: %s", got)
+	}
+}
+
 func TestPromqlRangeHandler_UsesLookbackAndExplicitPrecedence(t *testing.T) {
 	type capturedReq struct {
 		Timestamp int64 `json:"timestamp"`

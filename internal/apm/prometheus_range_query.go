@@ -2,6 +2,7 @@ package apm
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -19,6 +20,16 @@ type PromqlRangeQueryArgs struct {
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
 	Step            int64   `json:"step,omitempty" jsonschema:"Seconds between returned samples; omitted or 0 uses the default resolution."`
 	Datasource      string  `json:"datasource,omitempty" jsonschema:"Datasource name; omitted uses the default, a near miss its closest match (named in a second content block)."`
+}
+
+type MetricChartResult struct {
+	Query        string       `json:"query"`
+	StartTime    int64        `json:"start_time"`
+	EndTime      int64        `json:"end_time"`
+	Timezone     string       `json:"timezone,omitempty"`
+	Unit         string       `json:"unit,omitempty"`
+	Series       []TimeSeries `json:"series"`
+	ReferenceURL string       `json:"reference_url,omitempty"`
 }
 
 func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PromqlRangeQueryArgs) (*mcp.CallToolResult, any, error) {
@@ -52,7 +63,25 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 			Step:       args.Step,
 		})
 		res, out, err := promToolResult(raw, err, choice.note)
-		return withMetricsLink(res, choice.cfg, metricsLink{StartSec: startTimeParam, EndSec: endTimeParam, Query: query}), out, err
+		res = withMetricsLink(res, choice.cfg, metricsLink{StartSec: startTimeParam, EndSec: endTimeParam, Query: query})
+		if err == nil && res != nil && !res.IsError {
+			var series []TimeSeries
+			if json.Unmarshal(raw, &series) == nil {
+				chart := MetricChartResult{Query: query, StartTime: startTimeParam, EndTime: endTimeParam, Series: series}
+				if req != nil && req.Params != nil {
+					chart.Timezone, _ = req.Params.Meta["last9/client-timezone"].(string)
+				}
+				for _, item := range series {
+					if unit := item.Metric["unit"]; unit != "" {
+						chart.Unit = unit
+						break
+					}
+				}
+				chart.ReferenceURL, _ = res.Meta["reference_url"].(string)
+				res.StructuredContent = chart
+			}
+		}
+		return res, out, err
 	}
 }
 
