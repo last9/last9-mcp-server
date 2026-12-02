@@ -181,3 +181,40 @@ func TestExecuteCodeRecordedArgsBounded(t *testing.T) {
 		t.Fatalf("oversized call args not marked truncated: %s", raw)
 	}
 }
+
+func TestExecuteCodeStructuredContentCarriesCallsWhenScriptFails(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{testToolEntry("get_test_data", `{"ok":true}`)})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{
+		Code: `await last9.get_test_data({service_name: "checkout"}); throw new Error("stop");`,
+	})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("script failure was not returned as a tool error")
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structuredContent: %v", err)
+	}
+	var payload struct {
+		Calls []CallRecord `json:"calls"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal structuredContent: %v", err)
+	}
+	if len(payload.Calls) != 1 || payload.Calls[0].Tool != "get_test_data" {
+		t.Fatalf("calls = %+v, want failed script's completed inner call", payload.Calls)
+	}
+}
+
+func testToolEntry(name, result string) ToolEntry {
+	return ToolEntry{
+		Name: name,
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(result), nil
+		},
+	}
+}
