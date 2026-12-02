@@ -82,7 +82,7 @@ func initializeWithMode(t *testing.T, filter toolsets.Filter, codeMode bool) (st
 func namedTools(text string, registry map[string]bool) map[string]bool {
 	named := map[string]bool{}
 	for name := range registry {
-		if strings.Contains(text, "`"+name+"`") {
+		if strings.Contains(text, "`"+name+"`") || strings.Contains(text, "`last9."+name+"(") {
 			named[name] = true
 		}
 	}
@@ -306,7 +306,7 @@ func TestCodeModeInstructionsRouteHiddenToolsThroughExecuteCode(t *testing.T) {
 			if direct["get_workspace_overview"] || strings.Contains(code, "call `get_workspace_overview` first") {
 				t.Fatalf("code-mode instructions route hidden get_workspace_overview directly:\n%s", code)
 			}
-			if !strings.Contains(code, "call `execute_code` with `last9.get_workspace_overview(args)` first") {
+			if !strings.Contains(code, "call `execute_code` (`last9.get_workspace_overview(args)`) first") {
 				t.Fatalf("code-mode instructions do not route get_workspace_overview through execute_code:\n%s", code)
 			}
 			if direct["create_dashboard"] && !strings.Contains(code, "Create once with `create_dashboard`") {

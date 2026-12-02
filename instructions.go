@@ -19,16 +19,28 @@ import (
 // served tools. served must be the registered names, not the --toolsets set:
 // read-only mode hides write tools that the toolsets include.
 func serverInstructions(served toolsets.Set) (string, error) {
+	return transportInstructions(served, served)
+}
+
+func transportInstructions(available, direct toolsets.Set) (string, error) {
 	funcs := template.FuncMap{
-		"has": served.Allows,
+		"has": available.Allows,
 		"tools": func(names ...string) string {
-			var named []string
+			var directNames, indirectNames []string
 			for _, name := range names {
-				if served.Allows(name) {
-					named = append(named, "`"+name+"`")
+				if !available.Allows(name) {
+					continue
+				}
+				if direct.Allows(name) {
+					directNames = append(directNames, "`"+name+"`")
+				} else {
+					indirectNames = append(indirectNames, "`last9."+name+"(args)`")
 				}
 			}
-			return strings.Join(named, ", ")
+			if len(indirectNames) > 0 {
+				directNames = append(directNames, "`execute_code` ("+strings.Join(indirectNames, ", ")+")")
+			}
+			return strings.Join(directNames, ", ")
 		},
 	}
 	tmpl, err := template.New("server_instructions").Funcs(funcs).Parse(prompts.ServerInstructions)
@@ -50,11 +62,11 @@ const codeModeInstructionsNote = "\n\n## Code mode\n" +
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
 func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) error {
-	_, available, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
+	direct, available, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
 	if err != nil {
 		return fmt.Errorf("register tools: %w", err)
 	}
-	if err := registerServerInstructions(server, available, cfg.CodeMode); err != nil {
+	if err := registerServerInstructions(server, available, direct, cfg.CodeMode); err != nil {
 		return fmt.Errorf("register server instructions: %w", err)
 	}
 	return nil
@@ -63,8 +75,8 @@ func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Co
 // registerServerInstructions sends the policy in the initialize and discover
 // results. The SDK wrapper builds the server without ServerOptions, so the
 // instructions are set on the way out instead.
-func registerServerInstructions(server *last9mcp.Last9MCPServer, served toolsets.Set, codeMode bool) error {
-	instructions, err := serverInstructions(served)
+func registerServerInstructions(server *last9mcp.Last9MCPServer, available, direct toolsets.Set, codeMode bool) error {
+	instructions, err := transportInstructions(available, direct)
 	if err != nil {
 		return err
 	}
