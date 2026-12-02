@@ -93,10 +93,9 @@ func TestPromqlRangeHandler_UsesLookbackAndExplicitPrecedence(t *testing.T) {
 	}
 
 	_, _, err = handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
-		Query:           "sum(rate(http_request_duration_seconds_count[1m]))",
-		StartTimeISO:    "2025-06-23T16:00:00Z",
-		EndTimeISO:      "2025-06-23T16:10:00Z",
-		LookbackMinutes: 30,
+		Query:        "sum(rate(http_request_duration_seconds_count[1m]))",
+		StartTimeISO: "2025-06-23T16:00:00Z",
+		EndTimeISO:   "2025-06-23T16:10:00Z",
 	})
 	if err != nil {
 		t.Fatalf("handler returned error for explicit mode: %v", err)

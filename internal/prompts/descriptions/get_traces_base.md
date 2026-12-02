@@ -13,7 +13,7 @@
 
 **Fields:** OTel enums: `SPAN_KIND_SERVER`, `STATUS_CODE_ERROR`; Duration is ns. Use `attributes['key']`/`resources['key']`, not `SpanAttributes.foo`.
 
-**Aggregate:** use `aggregates`+`groupby`. Average/mean→`{"function":{"$avg":["Duration"]}}`, not `$quantile`. `$quantile` is the general/default percentile operator. Compute from raw spans; never average percentile samples. `Duration` is numeric already; for `attributes[...]` percentiles, `$regex`-gate numeric values first.
+**Aggregate:** Count or grouped results require an aggregate stage with aggregates and groupby. Average/mean→`{"function":{"$avg":["Duration"]}}`, not `$quantile`. Compute from raw spans; never average percentile samples. `Duration` is numeric; for `attributes[...]` percentiles, `$regex`-gate numeric values first.
 
 **Transform:** `as` is an array: `{"type":"transform","transforms":[{"function":{"$split":["SpanName","/",1]},"as":["endpoint"]}]}` (read it as `attributes['endpoint']`).
 

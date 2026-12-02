@@ -761,7 +761,11 @@ func TestPatchDashboard_AcceptsValidQueryTypes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.telemetry+"/"+tt.queryType, func(t *testing.T) {
 			ps := newPatchServer(t)
-			query := fmt.Sprintf(`{"query_type":%q,"telemetry":%q,"expr":"x"}`, tt.queryType, tt.telemetry)
+			expr := "x"
+			if tt.queryType == "log_ql" {
+				expr = `{service_name="api"}`
+			}
+			query := fmt.Sprintf(`{"query_type":%q,"telemetry":%q,"expr":%q}`, tt.queryType, tt.telemetry, expr)
 			if _, err := ps.patch(t, `[{"op":"add_panel","panel":{"id":"p3","queries":[`+query+`]}}]`); err != nil {
 				t.Fatal(err)
 			}

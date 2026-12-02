@@ -93,6 +93,9 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		if args.ServiceName == "" {
 			return nil, nil, fmt.Errorf("service_name is required")
 		}
+		if args.StartTimeISO != "" && args.EndTimeISO != "" && args.LookbackMinutes != 0 {
+			return nil, nil, fmt.Errorf("start_time_iso and end_time_iso already define the absolute window; omit lookback_minutes and retry")
+		}
 		if err := validateLogResponseMode(args.ResponseMode); err != nil {
 			return nil, nil, err
 		}

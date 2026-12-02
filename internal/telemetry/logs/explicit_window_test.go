@@ -83,9 +83,13 @@ func TestServiceLogsExplicitWindowEmptyGuidance(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := streamSearchServer(t, nil)
+			lookback := 5
+			if tc.start != "" && tc.end != "" {
+				lookback = 0
+			}
 			result, _, err := NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(
 				context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
-					ServiceName: "checkout", StartTimeISO: tc.start, EndTimeISO: tc.end, LookbackMinutes: 5,
+					ServiceName: "checkout", StartTimeISO: tc.start, EndTimeISO: tc.end, LookbackMinutes: lookback,
 					ResponseMode: logResponseModeRaw,
 				},
 			)

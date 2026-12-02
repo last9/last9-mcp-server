@@ -158,6 +158,8 @@ Do not report routine query errors, empty results, or uncertainty about how to u
 {{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule}}
 
 ## Write tools
+An explicit request to create or change an object authorizes that write; proceed unless the operation is destructive.
+For alerts, carry an authorized alert request through create, read-back, refinement, enablement, and requested cleanup; do not stop after designing the rule.
 {{- with $create}}
 - Create once with {{.}} and keep the returned id; never create a second copy to change the first.
 {{- end}}

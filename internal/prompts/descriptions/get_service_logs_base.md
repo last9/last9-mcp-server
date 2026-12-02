@@ -1,12 +1,12 @@
 Fetch log lines for one service (`service_name`, optional `severity_filters`, `body_filters`, `http_status_class`/`http_status_code`, `attribute_filters`, `env`, `index`, `limit`).
 
-**Profile first:** Call `get_service_profile`. Route using `signal_shape` and `telemetry`; see `last9://reference/investigation`. If results contradict the profile, use discovery tools (profile TTL: 15min).
+**Profile first:** Call `get_service_profile`. Route using `signal_shape` and `telemetry`; see `last9://reference/investigation`. If results contradict it, use discovery tools.
 
 **Use this tool when:** filtering a known service by severity, HTTP status, named attributes, or body text. Multiple `body_filters` match ANY term.
 
-**HTTP status:** Pass `http_status_class` (`5xx`) or `http_status_code` (`500`). Discovery checks at most the final hour. If the field is known, pass `http_status_field`; otherwise inspect a scoped raw sample. Severity is not an HTTP-error proxy (5xx often INFO)—do not use `severity_filters` for status.
+**HTTP status:** Pass `http_status_class` (`5xx`) or `http_status_code` (`500`). Discovery checks at most the final hour. If the field is known, pass `http_status_field`; otherwise inspect a scoped raw sample. Body-embedded HTTP status is not severity: 5xx often stays INFO, so never use `severity_filters` for status.
 
-**Named attributes:** `attribute_filters` is `[{field, value}]` equality. For comparisons (`>`, `<`, ranges), grouping, or aggregation, use `get_logs` instead. `field` uses logjson syntax (`attributes['user_id']`). Invalid syntax is rejected; unknown org fields are allowed. Discover names with `get_log_attributes` / `get_log_attributes_for_pipeline` if unsure.
+**Named attributes:** Structured field/value requests use attribute_filters, never body_filters. `attribute_filters` is `[{field, value}]` equality. For comparisons, grouping, or aggregation, use `get_logs`. `field` uses logjson syntax (`attributes['user_id']`). Discover names with `get_log_attributes` / `get_log_attributes_for_pipeline` if unsure.
 
 **gRPC status:** use `attributes['rpc.grpc.status_code']` (e.g. `14` for UNAVAILABLE).
 

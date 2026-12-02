@@ -30,6 +30,8 @@ func traceStageKeyTip(key, stageType string) string {
 		return "pipelines are JSON stages, not SQL"
 	case key == "order_by" && stageType == "aggregate":
 		return "to rank groups, use a final select stage"
+	case key == "groupby" && stageType != "aggregate" && stageType != "window_aggregate":
+		return "count or grouped results require an aggregate stage with aggregates and groupby"
 	case key == "table", key == "delim":
 		return "not supported in get_traces pipelines"
 	}
