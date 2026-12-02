@@ -12,14 +12,7 @@
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://app.last9.io/api/v4/organizations/{org_slug}/mcp",
-      "variables": {
-        "org_slug": {
-          "description": "Your organization slug from the Last9 dashboard URL. Connect using browser OAuth.",
-          "isRequired": true,
-          "format": "string"
-        }
-      }
+      "url": "https://app.last9.io/api/mcp"
     }
   ],
   "packages": [

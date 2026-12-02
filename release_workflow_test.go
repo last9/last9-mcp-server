@@ -68,12 +68,11 @@ func TestMCPRegistryInstallationMetadata(t *testing.T) {
 		t.Fatal("refresh token must be a required secret with no supplied value or default")
 	}
 	remote := server.Remotes[0]
-	if remote.Type != "streamable-http" || remote.URL != "https://app.last9.io/api/v4/organizations/{org_slug}/mcp" {
-		t.Fatal("hosted installation must use the organization-specific Streamable HTTP endpoint")
+	if remote.Type != "streamable-http" || remote.URL != "https://app.last9.io/api/mcp" {
+		t.Fatal("hosted installation must use the shared Streamable HTTP endpoint")
 	}
-	org, ok := remote.Variables["org_slug"]
-	if !ok || !org.IsRequired || org.Value != "" || org.Default != "" {
-		t.Fatal("hosted installation must ask for the user's organization rather than preselect one")
+	if len(remote.Variables) != 0 {
+		t.Fatal("hosted installation must not request URL template variables")
 	}
 }
 

@@ -15,12 +15,12 @@ Your AI agent doesn't know what's broken in production. This fixes that.
 
 No binary to install. No tokens to manage. One URL, OAuth in your browser, done.
 
-Find your org slug in your Last9 URL: `app.last9.io/<org_slug>/...`
+Use `https://app.last9.io/api/mcp` in your MCP client.
 
 ### Claude Code
 
 ```bash
-claude mcp add --transport http last9 https://app.last9.io/api/v4/organizations/<org_slug>/mcp
+claude mcp add --transport http last9 https://app.last9.io/api/mcp
 ```
 
 Type `/mcp`, select last9, authenticate. That's it.
@@ -34,7 +34,7 @@ Type `/mcp`, select last9, authenticate. That's it.
   "mcpServers": {
     "last9": {
       "type": "http",
-      "url": "https://app.last9.io/api/v4/organizations/<org_slug>/mcp"
+      "url": "https://app.last9.io/api/mcp"
     }
   }
 }
@@ -54,7 +54,7 @@ Or directly in `settings.json`:
     "servers": {
       "last9": {
         "type": "http",
-        "url": "https://app.last9.io/api/v4/organizations/<org_slug>/mcp"
+        "url": "https://app.last9.io/api/mcp"
       }
     }
   }
@@ -69,7 +69,7 @@ Or directly in `settings.json`:
 {
   "mcpServers": {
     "last9": {
-      "serverUrl": "https://app.last9.io/api/v4/organizations/<org_slug>/mcp"
+      "serverUrl": "https://app.last9.io/api/mcp"
     }
   }
 }
@@ -1310,7 +1310,7 @@ Integration tests skip unless `TEST_REFRESH_TOKEN` is set.
 ## MCP Registry publishing
 
 `server.json` defines the registry entry `io.github.last9/last9-mcp-server`:
-hosted Streamable HTTP with a required organization slug and browser OAuth,
+hosted Streamable HTTP at `https://app.last9.io/api/mcp` with browser OAuth,
 plus local npm installation with a required secret `LAST9_REFRESH_TOKEN`.
 The matching `mcpName` in `package.json` verifies npm package ownership.
 
