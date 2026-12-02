@@ -382,6 +382,10 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 				Remotes     []struct {
 					Type                      string   `json:"type"`
 					SupportedProtocolVersions []string `json:"supportedProtocolVersions"`
+					Variables                 map[string]struct {
+						Description string `json:"description"`
+						IsRequired  bool   `json:"isRequired"`
+					} `json:"variables"`
 				} `json:"remotes"`
 			}
 			if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
@@ -392,6 +396,10 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 			}
 			if len(card.Remotes) != 1 || card.Remotes[0].Type != "streamable-http" {
 				t.Fatalf("remotes = %+v", card.Remotes)
+			}
+			orgSlug, ok := card.Remotes[0].Variables["org_slug"]
+			if !ok || orgSlug.Description == "" || !orgSlug.IsRequired {
+				t.Errorf("org_slug variable = %+v, present = %t", orgSlug, ok)
 			}
 			if !slices.Equal(card.Remotes[0].SupportedProtocolVersions, discover.SupportedVersions) {
 				t.Errorf("card protocols = %v, discover protocols = %v", card.Remotes[0].SupportedProtocolVersions, discover.SupportedVersions)
