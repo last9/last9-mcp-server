@@ -285,6 +285,37 @@ func TestServerInstructionsStartWithWorkspaceOverview(t *testing.T) {
 	}
 }
 
+func TestCodeModeInstructionsRouteHiddenToolsThroughExecuteCode(t *testing.T) {
+	tests := []struct {
+		name   string
+		filter toolsets.Filter
+	}{
+		{name: "full", filter: toolFilter(t, "", false, "")},
+		{name: "narrowed", filter: toolFilter(t, "logs", false, "")},
+		{name: "read-only", filter: toolFilter(t, "", true, "")},
+		{name: "allow write", filter: toolFilter(t, "dashboards", true, "create_dashboard")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			standard, direct := initializeWithMode(t, tt.filter, false)
+			if !direct["get_workspace_overview"] || !strings.Contains(standard, "call `get_workspace_overview` first") {
+				t.Fatalf("standard-mode control does not directly route get_workspace_overview:\n%s", standard)
+			}
+
+			code, direct := initializeWithMode(t, tt.filter, true)
+			if direct["get_workspace_overview"] || strings.Contains(code, "call `get_workspace_overview` first") {
+				t.Fatalf("code-mode instructions route hidden get_workspace_overview directly:\n%s", code)
+			}
+			if !strings.Contains(code, "call `execute_code` with `last9.get_workspace_overview(args)` first") {
+				t.Fatalf("code-mode instructions do not route get_workspace_overview through execute_code:\n%s", code)
+			}
+			if direct["create_dashboard"] && !strings.Contains(code, "Create once with `create_dashboard`") {
+				t.Fatalf("code-mode instructions do not route directly served write tool directly:\n%s", code)
+			}
+		})
+	}
+}
+
 // An unconditional first call cost agentic evals a hop when the request already
 // named its service or tool, and pulled agents off that tool.
 func TestServerInstructionsSkipOverviewWhenRequestNamesTarget(t *testing.T) {
