@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Exception event polling now overlaps the upstream whole-second query boundary and applies the precise cursor locally, preventing fractional cursors from permanently skipping the next occurrence (#767).
+- `list_datasources` and `get_workspace_overview` now advertise output schemas and return typed `structuredContent` alongside their existing JSON text, so code-mode clients can consume their orientation data (#736).
 - Alert write tools now return before typical MCP client timeouts: slow pre-write rule lookups report that nothing changed and can be retried, while interrupted mutations report an unknown outcome and direct callers to verify before retrying (#740).
 - Rejected policy-excluded `get_trace_attribute_deviations` filter fields locally with accepted-field and `get_traces` recovery guidance instead of forwarding them into an HTTP 422 (#723).
 - `get_logs`, `get_traces` and `get_log_patterns` now surface allowlisted machine-readable configuration codes from backend 5xx responses, naming the queried region and explaining that retrying cannot fix the configuration; all three accept a `region` override, and `get_logs` no longer adds scan-narrowing guidance for these errors. Other 5xx bodies remain hidden (#711).
