@@ -179,8 +179,14 @@ func NewGetExceptionsHandler(client *http.Client, cfg models.Config) func(contex
 				"count":                  exceptionData.Count,
 			}
 			if seen, ok := seenByKey[exceptionData.SeriesKey]; ok {
-				row["first_seen"] = seen.First.Truncate(time.Second).Format(time.RFC3339)
-				row["last_seen"] = seen.Last.Truncate(time.Second).Format(time.RFC3339)
+				firstSeen := seen.First.Truncate(time.Second)
+				lastSeen := seen.Last.Truncate(time.Second)
+				row["first_seen"] = firstSeen.Format(time.RFC3339)
+				row["last_seen"] = lastSeen.Format(time.RFC3339)
+				if local := utils.ProjectedTime(req, firstSeen); local != "" {
+					row["first_seen_local"] = local
+					row["last_seen_local"] = utils.ProjectedTime(req, lastSeen)
+				}
 			}
 			exceptions = append(exceptions, row)
 		}
@@ -192,6 +198,11 @@ func NewGetExceptionsHandler(client *http.Client, cfg models.Config) func(contex
 			"matched_count": matchedCount,
 			"start_time":    startTime.Format(time.RFC3339Nano),
 			"end_time":      endTime.Format(time.RFC3339Nano),
+		}
+		if local := utils.ProjectedTime(req, startTime); local != "" {
+			responseData["start_time_local"] = local
+			responseData["end_time_local"] = utils.ProjectedTime(req, endTime)
+			responseData["l9_time"] = utils.TimeProjectionMetadata(req, startTime)
 		}
 		if len(exceptions) == 0 {
 			responseData["hint"] = exceptionEmptyAdvice(args, startTime, endTime)
