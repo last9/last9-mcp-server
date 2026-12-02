@@ -330,6 +330,32 @@ func TestExecutorParallel(t *testing.T) {
 	}
 }
 
+func TestExecutorParallelBoundsTraceAtCallLimit(t *testing.T) {
+	var executions atomic.Int32
+	reg := NewRegistry([]ToolEntry{{
+		Name: "bounded_read",
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			executions.Add(1)
+			return textResult(`{"ok":true}`), nil
+		},
+	}})
+	exec := NewExecutor(reg, Limits{MaxCalls: 2})
+
+	res, err := exec.Run(context.Background(), `
+		const specs = Array.from({length: 1000}, () => ({tool: "bounded_read", args: {}}));
+		return last9.parallel(specs);
+	`)
+	if err == nil || !strings.Contains(err.Error(), "exceeded maximum of 2 tool calls") {
+		t.Fatalf("expected max-calls error, got: %v", err)
+	}
+	if got := executions.Load(); got != 2 {
+		t.Fatalf("executions = %d, want 2", got)
+	}
+	if len(res.Calls) != 2 {
+		t.Fatalf("Calls = %d, want 2", len(res.Calls))
+	}
+}
+
 func TestExecutorSecurityAndLimits(t *testing.T) {
 	reg := testRegistry(t)
 

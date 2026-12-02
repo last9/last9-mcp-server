@@ -209,6 +209,13 @@ func TestCodeModeDumpToolsSurface(t *testing.T) {
 	if schema, ok := executeTool.OutputSchema.(map[string]any); !ok || schema["type"] != "object" {
 		t.Fatalf("execute_code output schema = %#v, want object schema", executeTool.OutputSchema)
 	}
+	searchSchema, err := json.Marshal(roCodeOut.Tools[1].InputSchema)
+	if err != nil {
+		t.Fatalf("marshal search_tools input schema: %v", err)
+	}
+	if !bytes.Contains(searchSchema, []byte("1-500")) {
+		t.Fatalf("search_tools input schema does not advertise limit 1-500: %s", searchSchema)
+	}
 	if roCodeBuf.Len() >= stdBuf.Len()/10 {
 		t.Errorf("expected read-only code mode dump (%d bytes) to be <10%% of standard dump (%d bytes)",
 			roCodeBuf.Len(), stdBuf.Len())
