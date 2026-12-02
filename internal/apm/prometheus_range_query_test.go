@@ -74,6 +74,28 @@ func TestPromqlRangeQueryHandler_StructuredChartContent(t *testing.T) {
 	}
 }
 
+func TestPromqlRangeQueryHandler_StructuredChartContentIsJSONSafe(t *testing.T) {
+	for _, value := range []string{"12.5", "NaN"} {
+		t.Run(value, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `[{"metric":{"service":"api"},"values":[[1770650000,"`+value+`"]]}]`)
+			}))
+			defer server.Close()
+
+			handler := NewPromqlRangeQueryHandler(server.Client(), linkTestConfig(server.URL))
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+				Query: "up", StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T16:04:05Z",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := json.Marshal(result); err != nil {
+				t.Fatalf("marshal tool result: %v", err)
+			}
+		})
+	}
+}
+
 func TestPromqlRangeHandler_UsesLookbackAndExplicitPrecedence(t *testing.T) {
 	type capturedReq struct {
 		Timestamp int64 `json:"timestamp"`

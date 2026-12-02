@@ -3,6 +3,7 @@ package apm
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 
 	"last9-mcp/internal/last9api"
@@ -65,7 +66,7 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 		res = withMetricsLink(res, choice.cfg, metricsLink{StartSec: startTimeParam, EndSec: endTimeParam, Query: query})
 		if err == nil && res != nil && !res.IsError {
 			if series, parseErr := parsePromTimeSeries(raw); parseErr == nil {
-				chart := MetricChartResult{Query: query, StartTime: startTimeParam, EndTime: endTimeParam, Series: series}
+				chart := MetricChartResult{Query: query, StartTime: startTimeParam, EndTime: endTimeParam, Series: finiteTimeSeries(series)}
 				if req != nil && req.Params != nil {
 					chart.Timezone, _ = req.Params.Meta["last9/client-timezone"].(string)
 				}
@@ -81,6 +82,19 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 		}
 		return res, out, err
 	}
+}
+
+func finiteTimeSeries(series []TimeSeries) []TimeSeries {
+	result := make([]TimeSeries, len(series))
+	for i, item := range series {
+		result[i] = TimeSeries{Metric: item.Metric, Values: make([]TimeSeriesPoint, 0, len(item.Values))}
+		for _, point := range item.Values {
+			if !math.IsNaN(point.Value) && !math.IsInf(point.Value, 0) {
+				result[i].Values = append(result[i].Values, point)
+			}
+		}
+	}
+	return result
 }
 
 // Prometheus rejects a range query resolving to more than 11,000 points per series.
