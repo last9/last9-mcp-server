@@ -42,10 +42,39 @@ func TestPollResumesWithoutDuplicatesAndAppliesFilters(t *testing.T) {
 	}
 }
 
+func TestPollEmptyPageCursorUsesSourceCutoff(t *testing.T) {
+	t0 := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
+	now := t0
+	source := func(context.Context, string, map[string]any, time.Time) ([]Occurrence, error) {
+		now = t0.Add(2 * time.Second)
+		return nil, nil
+	}
+	s := New(source, func() time.Time { return now })
+
+	initial, err := s.Poll(t.Context(), PollParams{Name: AlertStateChanged})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = t0.Add(time.Second)
+	result, err := s.Poll(t.Context(), PollParams{Name: AlertStateChanged, Cursor: &initial.Cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	position, err := decodeCursor(&result.Cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := t0.Add(time.Second); !position.Timestamp.Equal(want) {
+		t.Fatalf("cursor timestamp = %s, want source cutoff %s", position.Timestamp, want)
+	}
+}
+
 func TestRegisterAdvertisesAndServesEventsOnlyWhenEnabled(t *testing.T) {
 	t.Run("enabled", func(t *testing.T) {
 		server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-		service := New(func(context.Context, string, map[string]any, time.Time) ([]Occurrence, error) { return nil, nil }, time.Now)
+		service := New(func(context.Context, string, map[string]any, time.Time) ([]Occurrence, error) {
+			return nil, nil
+		}, time.Now)
 		if err := Register(server, service, Availability{Alerts: true}); err != nil {
 			t.Fatal(err)
 		}
