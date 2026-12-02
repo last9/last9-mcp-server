@@ -1,0 +1,502 @@
+package codemode
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"github.com/dop251/goja"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
+)
+
+// Default execution bounds for one execute_code invocation.
+const (
+	DefaultTimeout        = 45 * time.Second
+	DefaultMaxCalls       = 20
+	DefaultMaxConcurrency = 5
+	DefaultMaxRawBytes    = 10 << 20 // 10 MiB cumulative tool output
+	DefaultMaxOutputBytes = 32 << 10 // 32 KiB returned to the model
+	DefaultMaxMemoryBytes = 64 << 20 // 64 MiB worker allocation headroom
+)
+
+// Limits caps time, tool fan-out, and memory for one script run.
+type Limits struct {
+	Timeout        time.Duration
+	MaxCalls       int
+	MaxConcurrency int
+	MaxRawBytes    int64
+	MaxOutputBytes int
+	MaxMemoryBytes int64
+}
+
+func (l Limits) withDefaults() Limits {
+	if l.Timeout <= 0 {
+		l.Timeout = DefaultTimeout
+	}
+	if l.MaxCalls <= 0 {
+		l.MaxCalls = DefaultMaxCalls
+	}
+	if l.MaxConcurrency <= 0 {
+		l.MaxConcurrency = DefaultMaxConcurrency
+	}
+	if l.MaxRawBytes <= 0 {
+		l.MaxRawBytes = DefaultMaxRawBytes
+	}
+	if l.MaxOutputBytes <= 0 {
+		l.MaxOutputBytes = DefaultMaxOutputBytes
+	}
+	if l.MaxMemoryBytes <= 0 {
+		l.MaxMemoryBytes = DefaultMaxMemoryBytes
+	}
+	return l
+}
+
+// CallRecord summarizes one inner tool call made by a script.
+type CallRecord struct {
+	Tool       string `json:"tool"`
+	DurationMs int64  `json:"duration_ms"`
+	IsError    bool   `json:"is_error,omitempty"`
+}
+
+// RunResult is the bounded output and call trace of one script run.
+type RunResult struct {
+	Output    string
+	Calls     []CallRecord
+	Truncated bool
+}
+
+// Executor runs sandboxed JS snippets against a Registry of read-only tools.
+type Executor struct {
+	registry *Registry
+	limits   Limits
+}
+
+// NewExecutor constructs an Executor with default bounds for unset fields.
+func NewExecutor(registry *Registry, limits Limits) *Executor {
+	return &Executor{
+		registry: registry,
+		limits:   limits.withDefaults(),
+	}
+}
+
+var errExecutionTimeout = errors.New("script execution timed out")
+
+func (e *Executor) runInProcess(ctx context.Context, code string) (*RunResult, error) {
+	if strings.TrimSpace(code) == "" {
+		return nil, errors.New("code must not be empty")
+	}
+	execCtx, cancel := context.WithTimeout(ctx, e.limits.Timeout)
+	defer cancel()
+
+	vm := goja.New()
+	vm.SetMaxCallStackSize(256)
+	stopInterrupt := context.AfterFunc(execCtx, func() {
+		vm.Interrupt(errExecutionTimeout)
+	})
+	defer stopInterrupt()
+
+	state := &runState{
+		execCtx:  execCtx,
+		executor: e,
+	}
+
+	if err := bindGlobals(vm, state); err != nil {
+		return nil, fmt.Errorf("bind sandbox globals: %w", err)
+	}
+
+	wrapped := "(async function() {\n" + code + "\n})()"
+	val, err := vm.RunString(wrapped)
+	if err != nil {
+		return state.result(""), formatJSError(execCtx, err)
+	}
+
+	resolved, err := unwrapPromise(val)
+	if err != nil {
+		return state.result(""), formatJSError(execCtx, err)
+	}
+
+	var out strings.Builder
+	state.mu.Lock()
+	for _, line := range state.logs {
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	state.mu.Unlock()
+
+	if resolved != nil && !goja.IsUndefined(resolved) {
+		formatted := formatJSValue(resolved)
+		if formatted != "" {
+			if out.Len() > 0 {
+				out.WriteByte('\n')
+			}
+			out.WriteString(formatted)
+		}
+	}
+
+	return state.result(strings.TrimRight(out.String(), "\n")), nil
+}
+
+type runState struct {
+	execCtx  context.Context
+	executor *Executor
+
+	callCount atomic.Int64
+	rawBytes  atomic.Int64
+
+	mu    sync.Mutex
+	calls []CallRecord
+	logs  []string
+}
+
+func (s *runState) result(output string) *RunResult {
+	output, truncated := boundOutput(output, s.executor.limits.MaxOutputBytes, "output")
+	s.mu.Lock()
+	calls := append([]CallRecord(nil), s.calls...)
+	s.mu.Unlock()
+	return &RunResult{
+		Output:    output,
+		Calls:     calls,
+		Truncated: truncated,
+	}
+}
+
+func boundOutput(output string, maxBytes int, label string) (string, bool) {
+	if len(output) <= maxBytes {
+		return output, false
+	}
+	marker := fmt.Sprintf("\n... [%s truncated at %d bytes]", label, maxBytes)
+	if len(marker) >= maxBytes {
+		return marker[:maxBytes], true
+	}
+	cut := maxBytes - len(marker)
+	for cut > 0 && !utf8.ValidString(output[:cut]) {
+		cut--
+	}
+	return output[:cut] + marker, true
+}
+
+func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
+	entry, ok := s.executor.registry.Lookup(name)
+	if !ok {
+		msg := fmt.Sprintf("tool %q is not available in code mode (only read-only tools in the active toolset can be called; use search_tools to discover tools, or call write tools directly)", name)
+		if hints := suggestToolSignatures(s.executor.registry, name, 3); len(hints) > 0 {
+			msg += ". Did you mean: " + strings.Join(hints, "; ")
+		}
+		return nil, errors.New(msg)
+	}
+	n := s.callCount.Add(1)
+	if int(n) > s.executor.limits.MaxCalls {
+		return nil, fmt.Errorf("exceeded maximum of %d tool calls per execute_code run", s.executor.limits.MaxCalls)
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	start := time.Now()
+	res, err := entry.call(s.execCtx, args)
+	dur := time.Since(start).Milliseconds()
+
+	rec := CallRecord{Tool: name, DurationMs: dur, IsError: err != nil || (res != nil && res.IsError)}
+	s.mu.Lock()
+	s.calls = append(s.calls, rec)
+	s.mu.Unlock()
+
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	raw := extractResultText(res)
+	totalBytes := s.rawBytes.Add(int64(len(raw)))
+	if totalBytes > s.executor.limits.MaxRawBytes {
+		return nil, fmt.Errorf("exceeded maximum cumulative tool payload (%d bytes); narrow your query or limit", s.executor.limits.MaxRawBytes)
+	}
+	if res != nil && res.IsError {
+		return nil, fmt.Errorf("%s returned error: %s\nExpected signature: %s", name, raw, FormatSignature(entry))
+	}
+	return parseToolOutput(raw), nil
+}
+
+func suggestToolSignatures(reg *Registry, query string, limit int) []string {
+	matches := reg.Search(query, limit, false)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		out = append(out, m.Signature)
+	}
+	return out
+}
+
+func bindGlobals(vm *goja.Runtime, state *runState) error {
+	last9Obj := vm.NewObject()
+	for _, name := range state.executor.registry.Names() {
+		toolName := name
+		if err := last9Obj.Set(toolName, func(call goja.FunctionCall) goja.Value {
+			args, err := exportArgs(call.Argument(0))
+			if err != nil {
+				panic(vm.NewTypeError("%s: %v", toolName, err))
+			}
+			val, err := state.invokeTool(toolName, args)
+			if err != nil {
+				panic(vm.NewGoError(err))
+			}
+			return vm.ToValue(val)
+		}); err != nil {
+			return err
+		}
+	}
+
+	if err := last9Obj.Set("call", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 {
+			panic(vm.NewTypeError("last9.call requires a tool name"))
+		}
+		toolName := call.Argument(0).String()
+		args, err := exportArgs(call.Argument(1))
+		if err != nil {
+			panic(vm.NewTypeError("last9.call(%s): %v", toolName, err))
+		}
+		val, err := state.invokeTool(toolName, args)
+		if err != nil {
+			panic(vm.NewGoError(err))
+		}
+		return vm.ToValue(val)
+	}); err != nil {
+		return err
+	}
+
+	if err := last9Obj.Set("tools", func(goja.FunctionCall) goja.Value {
+		return vm.ToValue(state.executor.registry.Names())
+	}); err != nil {
+		return err
+	}
+
+	if err := last9Obj.Set("parallel", func(call goja.FunctionCall) goja.Value {
+		res, err := runParallel(state, call.Argument(0))
+		if err != nil {
+			panic(vm.NewGoError(err))
+		}
+		return vm.ToValue(res)
+	}); err != nil {
+		return err
+	}
+
+	if err := vm.Set("last9", last9Obj); err != nil {
+		return err
+	}
+
+	logFn := func(call goja.FunctionCall) goja.Value {
+		parts := make([]string, 0, len(call.Arguments))
+		for _, arg := range call.Arguments {
+			parts = append(parts, formatJSValue(arg))
+		}
+		state.mu.Lock()
+		state.logs = append(state.logs, strings.Join(parts, " "))
+		state.mu.Unlock()
+		return goja.Undefined()
+	}
+	consoleObj := vm.NewObject()
+	_ = consoleObj.Set("log", logFn)
+	_ = consoleObj.Set("info", logFn)
+	_ = consoleObj.Set("warn", logFn)
+	_ = consoleObj.Set("error", logFn)
+	if err := vm.Set("console", consoleObj); err != nil {
+		return err
+	}
+	return vm.Set("text", logFn)
+}
+
+type parallelSpec struct {
+	tool string
+	args map[string]any
+}
+
+func runParallel(state *runState, arg goja.Value) (any, error) {
+	if arg == nil || goja.IsUndefined(arg) || goja.IsNull(arg) {
+		return nil, errors.New("last9.parallel requires an array or object of { tool, args } specs")
+	}
+	exported := arg.Export()
+	switch v := exported.(type) {
+	case []any:
+		specs, err := parseSliceSpecs(v)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]any, len(specs))
+		g, _ := errgroup.WithContext(state.execCtx)
+		g.SetLimit(state.executor.limits.MaxConcurrency)
+		for i, sp := range specs {
+			idx, spec := i, sp
+			g.Go(func() error {
+				res, err := state.invokeTool(spec.tool, spec.args)
+				if err != nil {
+					return err
+				}
+				out[idx] = res
+				return nil
+			})
+		}
+		if err := g.Wait(); err != nil {
+			return nil, err
+		}
+		return out, nil
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		specs := make([]parallelSpec, 0, len(v))
+		for k, raw := range v {
+			sp, err := parseOneSpec(raw)
+			if err != nil {
+				return nil, fmt.Errorf("parallel[%q]: %w", k, err)
+			}
+			keys = append(keys, k)
+			specs = append(specs, sp)
+		}
+		results := make([]any, len(specs))
+		g, _ := errgroup.WithContext(state.execCtx)
+		g.SetLimit(state.executor.limits.MaxConcurrency)
+		for i, sp := range specs {
+			idx, spec := i, sp
+			g.Go(func() error {
+				res, err := state.invokeTool(spec.tool, spec.args)
+				if err != nil {
+					return err
+				}
+				results[idx] = res
+				return nil
+			})
+		}
+		if err := g.Wait(); err != nil {
+			return nil, err
+		}
+		out := make(map[string]any, len(keys))
+		for i, k := range keys {
+			out[k] = results[i]
+		}
+		return out, nil
+	default:
+		return nil, errors.New("last9.parallel requires an array or object of { tool, args } specs")
+	}
+}
+
+func parseSliceSpecs(items []any) ([]parallelSpec, error) {
+	out := make([]parallelSpec, 0, len(items))
+	for i, item := range items {
+		sp, err := parseOneSpec(item)
+		if err != nil {
+			return nil, fmt.Errorf("parallel[%d]: %w", i, err)
+		}
+		out = append(out, sp)
+	}
+	return out, nil
+}
+
+func parseOneSpec(raw any) (parallelSpec, error) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return parallelSpec{}, errors.New("each entry must be { tool: string, args?: object }")
+	}
+	toolName, _ := m["tool"].(string)
+	if strings.TrimSpace(toolName) == "" {
+		return parallelSpec{}, errors.New("missing tool name")
+	}
+	var args map[string]any
+	if rawArgs, exists := m["args"]; exists && rawArgs != nil {
+		argsMap, ok := rawArgs.(map[string]any)
+		if !ok {
+			return parallelSpec{}, errors.New("args must be an object")
+		}
+		args = argsMap
+	}
+	return parallelSpec{tool: toolName, args: args}, nil
+}
+
+func exportArgs(v goja.Value) (map[string]any, error) {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return map[string]any{}, nil
+	}
+	exported := v.Export()
+	m, ok := exported.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("arguments must be an object, got %T", exported)
+	}
+	return m, nil
+}
+
+func unwrapPromise(v goja.Value) (goja.Value, error) {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return v, nil
+	}
+	p, ok := v.Export().(*goja.Promise)
+	if !ok {
+		return v, nil
+	}
+	switch p.State() {
+	case goja.PromiseStateFulfilled:
+		return p.Result(), nil
+	case goja.PromiseStateRejected:
+		return nil, fmt.Errorf("%v", p.Result())
+	default:
+		return nil, errors.New("script returned an unresolved Promise (use synchronous last9.<tool>() calls or last9.parallel())")
+	}
+}
+
+func formatJSError(ctx context.Context, err error) error {
+	var interrupted *goja.InterruptedError
+	if errors.As(err, &interrupted) {
+		if ctx.Err() != nil {
+			return errExecutionTimeout
+		}
+		return fmt.Errorf("script interrupted: %v", interrupted.Value())
+	}
+	return err
+}
+
+func extractResultText(res *mcp.CallToolResult) string {
+	if res == nil {
+		return ""
+	}
+	var parts []string
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			parts = append(parts, tc.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func parseToolOutput(raw string) any {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		var parsed any
+		if json.Unmarshal([]byte(trimmed), &parsed) == nil {
+			return parsed
+		}
+	}
+	return raw
+}
+
+func formatJSValue(v goja.Value) string {
+	if v == nil || goja.IsUndefined(v) {
+		return ""
+	}
+	if goja.IsNull(v) {
+		return "null"
+	}
+	exported := v.Export()
+	if s, ok := exported.(string); ok {
+		return s
+	}
+	b, err := json.MarshalIndent(exported, "", "  ")
+	if err != nil {
+		return v.String()
+	}
+	return string(b)
+}
