@@ -182,12 +182,17 @@ func TestExecuteCodeRecordedArgsBounded(t *testing.T) {
 	}
 }
 
-func TestExecuteCodeStructuredContentCarriesCallsWhenScriptFails(t *testing.T) {
-	reg := NewRegistry([]ToolEntry{testToolEntry("get_test_data", `{"ok":true}`)})
+func TestExecuteCodeStructuredContentCarriesFailedInnerCall(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_test_data",
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			return errResult("bad query syntax"), nil
+		},
+	}})
 	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
 
 	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{
-		Code: `await last9.get_test_data({service_name: "checkout"}); throw new Error("stop");`,
+		Code: `return last9.get_test_data({service_name: "checkout"});`,
 	})
 	if err != nil {
 		t.Fatalf("execute code: %v", err)
@@ -205,8 +210,12 @@ func TestExecuteCodeStructuredContentCarriesCallsWhenScriptFails(t *testing.T) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatalf("unmarshal structuredContent: %v", err)
 	}
-	if len(payload.Calls) != 1 || payload.Calls[0].Tool != "get_test_data" {
-		t.Fatalf("calls = %+v, want failed script's completed inner call", payload.Calls)
+	if len(payload.Calls) != 1 {
+		t.Fatalf("calls = %+v, want one failed inner call", payload.Calls)
+	}
+	call := payload.Calls[0]
+	if call.Tool != "get_test_data" || !call.IsError || call.ResultPreview != "bad query syntax" {
+		t.Fatalf("call = %+v, want failed get_test_data call with its result preview", call)
 	}
 }
 
