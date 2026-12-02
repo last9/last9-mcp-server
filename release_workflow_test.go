@@ -2,12 +2,50 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 )
+
+func validatePluginManifestKeys(raw []byte) error {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	forbidden := map[string]bool{
+		"Authorization": true,
+		"args":          true,
+		"command":       true,
+		"env":           true,
+		"headers":       true,
+		"hooks":         true,
+	}
+	var check func(any) error
+	check = func(value any) error {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, child := range value {
+				if forbidden[key] {
+					return fmt.Errorf("forbidden plugin manifest key %q", key)
+				}
+				if err := check(child); err != nil {
+					return err
+				}
+			}
+		case []any:
+			for _, child := range value {
+				if err := check(child); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return check(value)
+}
 
 func TestMCPRegistryInstallationMetadata(t *testing.T) {
 	type input struct {
@@ -85,6 +123,9 @@ func TestPluginInstallationMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := validatePluginManifestKeys(raw); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
 		if err := json.Unmarshal(raw, target); err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
@@ -141,6 +182,13 @@ func TestPluginInstallationMetadata(t *testing.T) {
 				t.Fatal("hosted plugin must not embed credentials, local commands, or extra connection settings")
 			}
 		})
+	}
+}
+
+func TestPluginManifestRejectsForbiddenTopLevelKeys(t *testing.T) {
+	raw := []byte(`{"name":"last9","hooks":{}}`)
+	if err := validatePluginManifestKeys(raw); err == nil {
+		t.Fatal("plugin manifest accepted a top-level hooks key")
 	}
 }
 
