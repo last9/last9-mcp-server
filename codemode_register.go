@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 
 	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/prompts"
@@ -129,7 +130,7 @@ func schemaToMap(schema any) (map[string]any, error) {
 
 func registerCodeModeTools(server *last9mcp.Last9MCPServer, entries []codemode.ToolEntry, served func(string) bool) error {
 	reg := codemode.NewRegistry(entries)
-	exec := codemode.NewExecutor(reg, codemode.Limits{})
+	exec := codemode.NewExecutor(reg, codemode.LimitsFromEnv(os.Getenv))
 
 	searchTool := &mcp.Tool{
 		Name:        "search_tools",

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,6 +89,19 @@ const (
 	DefaultMaxEvidenceBytes  = 4 << 10
 	DefaultMaxArgumentsBytes = 4 << 10
 )
+
+const maxEnvOutputBytes = 1 << 20
+
+// LimitsFromEnv applies the optional LAST9_CODE_MODE_MAX_OUTPUT_BYTES override.
+func LimitsFromEnv(getenv func(string) string) Limits {
+	l := Limits{}
+	if raw := strings.TrimSpace(getenv("LAST9_CODE_MODE_MAX_OUTPUT_BYTES")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			l.MaxOutputBytes = min(n, maxEnvOutputBytes)
+		}
+	}
+	return l
+}
 
 // Limits caps time, tool fan-out, and memory for one script run.
 type Limits struct {

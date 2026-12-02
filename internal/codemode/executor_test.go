@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -195,6 +196,27 @@ func TestExecutorRunSyncAndAwait(t *testing.T) {
 	}
 }
 
+func TestRecordedCallFieldsStayJSONSafeAndByteBounded(t *testing.T) {
+	for _, size := range []int{DefaultMaxEvidenceBytes - 1, DefaultMaxEvidenceBytes, DefaultMaxEvidenceBytes + 1} {
+		got, truncated := boundEvidence(strings.Repeat("x", size), DefaultMaxEvidenceBytes)
+		encoded, err := json.Marshal(got)
+		if err != nil {
+			t.Fatalf("marshal bounded evidence: %v", err)
+		}
+		if len(encoded) > DefaultMaxEvidenceBytes+64 {
+			t.Fatalf("bounded evidence encoded to %d bytes", len(encoded))
+		}
+		if truncated != (size+2 > DefaultMaxEvidenceBytes) {
+			t.Fatalf("size %d truncated = %v", size, truncated)
+		}
+	}
+
+	got := boundArguments(map[string]any{"unsupported": func() {}})
+	if truncated, _ := got["_truncated"].(bool); !truncated {
+		t.Fatalf("recordArgs returned unmarshalable args: %#v", got)
+	}
+}
+
 func TestExecutorContainsInnerToolPanics(t *testing.T) {
 	var logs bytes.Buffer
 	previousLogger := slog.Default()
@@ -298,6 +320,13 @@ func TestExecutorParallel(t *testing.T) {
 	}
 	if len(res.Calls) != 3 {
 		t.Fatalf("Calls = %d, want 3", len(res.Calls))
+	}
+	for _, call := range res.Calls {
+		id := call.Arguments["id"]
+		wantEvidence := map[string]any{"id": id}
+		if !reflect.DeepEqual(call.Evidence, wantEvidence) {
+			t.Errorf("call with arguments %v has evidence %#v, want %#v", call.Arguments, call.Evidence, wantEvidence)
+		}
 	}
 }
 
