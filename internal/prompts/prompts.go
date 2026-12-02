@@ -11,9 +11,6 @@ var GetExceptionsInstructions string
 //go:embed server_instructions.md
 var ServerInstructions string
 
-//go:embed references/server_policy.md
-var ServerPolicyReference string
-
 //go:embed descriptions/get_current_time.md
 var GetCurrentTimeDescription string
 

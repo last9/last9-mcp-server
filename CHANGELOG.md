@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Server instructions and tool descriptions now fit client loading cutoffs; the instructions keep a toolset-stable opening and link to extended policy, bounded large-result tools advertise their limits, and four common entry points request eager loading in supporting clients (#769).
+- Tool descriptions now fit client loading cutoffs; bounded large-result tools advertise their limits, and four common entry points request eager loading in supporting clients (#769).
 - Added official MCP Registry metadata for hosted browser-OAuth and local npm installations, with registry publication following successful npm releases and no runtime behavior change (#744).
 - `execute_code` returns a bounded structured trace of each inner tool call, including its arguments, duration, error status and result preview, so hosts and evaluators can inspect calls hidden behind the Code Mode wrapper (#742).
 - Added opt-in Linux-only Code Mode (`--code-mode` / `LAST9_MCP_CODE_MODE=true`, and per-request HTTP `X-Last9-Mode: code` / `?mode=code`): replaces individual read-only tools on `tools/list` with `search_tools` (typed signature discovery) and `execute_code` (pure-Go `goja` sandbox with `last9.<tool_name>(args)` and concurrent `last9.parallel(...)` fan-out, bounded by timeout, call count, and payload/output caps), while keeping write/mutation tools directly on `tools/list` so approval prompts remain intact (#721).

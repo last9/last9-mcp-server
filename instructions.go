@@ -34,11 +34,11 @@ func transportInstructions(available, direct toolsets.Set) (string, error) {
 				if direct.Allows(name) {
 					directNames = append(directNames, "`"+name+"`")
 				} else {
-					indirectNames = append(indirectNames, "`"+name+"`")
+					indirectNames = append(indirectNames, "`last9."+name+"(args)`")
 				}
 			}
 			if len(indirectNames) > 0 {
-				directNames = append(directNames, "via `execute_code`: "+strings.Join(indirectNames, ","))
+				directNames = append(directNames, "`execute_code` ("+strings.Join(indirectNames, ", ")+")")
 			}
 			return strings.Join(directNames, ", ")
 		},
@@ -51,15 +51,13 @@ func transportInstructions(available, direct toolsets.Set) (string, error) {
 	if err := tmpl.Execute(&b, nil); err != nil {
 		return "", fmt.Errorf("render server instructions: %w", err)
 	}
-	instructions := strings.TrimSpace(b.String())
-	for strings.Contains(instructions, "\n\n\n") {
-		instructions = strings.ReplaceAll(instructions, "\n\n\n", "\n\n")
-	}
-	return instructions, nil
+	return strings.TrimSpace(b.String()), nil
 }
 
 const codeModeInstructionsNote = "\n\n## Code mode\n" +
-	"Discover read tools with `search_tools`; call them in `execute_code` as `last9.<tool>(args)` or `last9.parallel(...)`. Writes remain direct tools for approval."
+	"Read-only Last9 tools are served through `search_tools` and `execute_code` instead of individual tool definitions. " +
+	"Use `search_tools` to discover tool names and typed signatures, then run sandboxed JavaScript in `execute_code` calling `last9.<tool_name>(args)` or `last9.parallel(...)` to filter and aggregate before returning. " +
+	"Write/mutation tools remain direct MCP tools so approval prompts apply."
 
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
