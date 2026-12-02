@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/codemode"
+	"last9-mcp/internal/models"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -51,6 +54,29 @@ func TestStructuredJSONPreservesLegacyText(t *testing.T) {
 	if !ok || structured["count"] != float64(3) {
 		t.Fatalf("structured content = %#v", result.StructuredContent)
 	}
+}
+
+func TestTypedPrometheusQueriesPreserveAmbiguousDatasourceCandidates(t *testing.T) {
+	cfg := models.Config{Datasources: []models.DatasourceInfo{{Name: "prod-eu"}, {Name: "prod-us"}}}
+	want := `datasource "prod" is not an exact name. No query was run; retry with one of these as datasource: prod-eu, prod-us.`
+
+	t.Run("range", func(t *testing.T) {
+		handler := withStructuredJSON[apm.PromqlRangeQueryArgs, []apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(http.DefaultClient, cfg))
+		session := connectToolFixture(t, registeredToolFixture{tool: &mcp.Tool{Name: "prometheus_range_query"}}, handler)
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "prometheus_range_query", Arguments: map[string]any{"query": "up", "lookback_minutes": 5, "datasource": "prod"}})
+		if got := toolResultText(result); got != want {
+			t.Fatalf("text = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("instant", func(t *testing.T) {
+		handler := withStructuredJSON[apm.PromqlInstantQueryArgs, []apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(http.DefaultClient, cfg))
+		session := connectToolFixture(t, registeredToolFixture{tool: &mcp.Tool{Name: "prometheus_instant_query"}}, handler)
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "prometheus_instant_query", Arguments: map[string]any{"query": "up", "datasource": "prod"}})
+		if got := toolResultText(result); got != want {
+			t.Fatalf("text = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestCodeConsumedToolsDeclareObjectOutputSchemas(t *testing.T) {
