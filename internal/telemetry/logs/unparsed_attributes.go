@@ -26,6 +26,7 @@ type attributeDiscoveryCache struct {
 type attributeDiscoveryKey struct {
 	startMs, endMs int64
 	index, service string
+	region         string
 	requestToken   [sha256.Size]byte
 }
 
@@ -76,6 +77,7 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 		endMs:   input.endMs,
 		index:   input.index,
 		service: service,
+		region:  input.cfg.Region,
 	}
 	if token, ok := auth.RequestTokenFromContext(ctx); ok {
 		cacheKey.requestToken = sha256.Sum256([]byte(token))
