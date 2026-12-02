@@ -1,0 +1,304 @@
+package codemode
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"runtime/debug"
+	"sort"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// ToolCallFunc executes one registered read-only tool in-process.
+type ToolCallFunc func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error)
+
+// ToolEntry describes a read-only tool callable from code mode.
+type ToolEntry struct {
+	Name        string
+	Title       string
+	Description string
+	Signature   string
+	InputSchema map[string]any
+	Call        ToolCallFunc
+}
+
+func (e ToolEntry) call(ctx context.Context, args map[string]any) (result *mcp.CallToolResult, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.ErrorContext(ctx, "code mode inner tool panicked",
+				"tool", e.Name,
+				"panic_type", fmt.Sprintf("%T", recovered),
+				"stack", string(debug.Stack()))
+			result = nil
+			err = fmt.Errorf("%s failed unexpectedly", e.Name)
+		}
+	}()
+	return e.Call(ctx, args)
+}
+
+// Registry holds the read-only tools exposed to search_tools and execute_code.
+type Registry struct {
+	byName map[string]ToolEntry
+	sorted []ToolEntry
+}
+
+// NewRegistry builds an immutable registry sorted by tool name.
+func NewRegistry(entries []ToolEntry) *Registry {
+	r := &Registry{
+		byName: make(map[string]ToolEntry, len(entries)),
+		sorted: make([]ToolEntry, 0, len(entries)),
+	}
+	for _, e := range entries {
+		r.byName[e.Name] = e
+		r.sorted = append(r.sorted, e)
+	}
+	sort.Slice(r.sorted, func(i, j int) bool {
+		return r.sorted[i].Name < r.sorted[j].Name
+	})
+	return r
+}
+
+// Lookup returns the tool entry for name.
+func (r *Registry) Lookup(name string) (ToolEntry, bool) {
+	e, ok := r.byName[name]
+	return e, ok
+}
+
+// Names returns all registered tool names in sorted order.
+func (r *Registry) Names() []string {
+	out := make([]string, len(r.sorted))
+	for i, e := range r.sorted {
+		out[i] = e.Name
+	}
+	return out
+}
+
+func (r *Registry) Signatures() map[string]string {
+	out := make(map[string]string, len(r.sorted))
+	for _, e := range r.sorted {
+		out[e.Name] = FormatSignature(e)
+	}
+	return out
+}
+
+// Len returns the number of registered tools.
+func (r *Registry) Len() int {
+	return len(r.sorted)
+}
+
+// SearchResult is one ranked match returned by Registry.Search.
+type SearchResult struct {
+	Name        string         `json:"name"`
+	Signature   string         `json:"signature"`
+	Summary     string         `json:"summary"`
+	Description string         `json:"description,omitempty"`
+	InputSchema map[string]any `json:"input_schema,omitempty"`
+}
+
+// Search ranks registered tools against query. An empty query lists tools by name.
+func (r *Registry) Search(query string, limit int, includeSchema bool) []SearchResult {
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		entries := r.sorted
+		if len(entries) > limit {
+			entries = entries[:limit]
+		}
+		out := make([]SearchResult, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, searchResult(e, includeSchema))
+		}
+		return out
+	}
+
+	// Exact tool name match returns full details immediately.
+	if e, ok := r.byName[trimmed]; ok {
+		return []SearchResult{searchResult(e, true)}
+	}
+
+	tokens := tokenize(trimmed)
+	type scored struct {
+		entry ToolEntry
+		score int
+	}
+	var matches []scored
+	for _, e := range r.sorted {
+		s := scoreEntry(e, strings.ToLower(trimmed), tokens)
+		if s > 0 {
+			matches = append(matches, scored{entry: e, score: s})
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score > matches[j].score
+		}
+		return matches[i].entry.Name < matches[j].entry.Name
+	})
+	if len(matches) > limit {
+		matches = matches[:limit]
+	}
+	out := make([]SearchResult, 0, len(matches))
+	for _, m := range matches {
+		out = append(out, searchResult(m.entry, includeSchema))
+	}
+	return out
+}
+
+func searchResult(entry ToolEntry, includeSchema bool) SearchResult {
+	result := SearchResult{
+		Name:      entry.Name,
+		Signature: FormatSignature(entry),
+		Summary:   firstLine(entry.Description),
+	}
+	if includeSchema {
+		result.Description = entry.Description
+		result.InputSchema = entry.InputSchema
+	}
+	return result
+}
+
+func scoreEntry(e ToolEntry, queryLower string, tokens []string) int {
+	nameLower := strings.ToLower(e.Name)
+	descLower := strings.ToLower(e.Description)
+	propsLower := strings.ToLower(propertyNames(e.InputSchema))
+
+	score := 0
+	if nameLower == queryLower {
+		score += 100
+	} else if strings.Contains(nameLower, queryLower) {
+		score += 40
+	}
+	if strings.Contains(descLower, queryLower) {
+		score += 15
+	}
+	for _, tok := range tokens {
+		if strings.Contains(nameLower, tok) {
+			score += 12
+		}
+		if strings.Contains(propsLower, tok) {
+			score += 6
+		}
+		if strings.Contains(descLower, tok) {
+			score += 3
+		}
+	}
+	return score
+}
+
+func tokenize(s string) []string {
+	fields := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	seen := make(map[string]struct{}, len(fields))
+	var out []string
+	for _, f := range fields {
+		if len(f) < 2 {
+			continue
+		}
+		if _, ok := seen[f]; ok {
+			continue
+		}
+		seen[f] = struct{}{}
+		out = append(out, f)
+	}
+	return out
+}
+
+func propertyNames(schema map[string]any) string {
+	props, ok := schema["properties"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	names := make([]string, 0, len(props))
+	for k := range props {
+		names = append(names, k)
+	}
+	return strings.Join(names, " ")
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	if len(s) > 180 {
+		return s[:177] + "..."
+	}
+	return s
+}
+
+// FormatSignature renders a compact TypeScript-style signature for a tool.
+func FormatSignature(e ToolEntry) string {
+	if e.Signature != "" {
+		return e.Signature
+	}
+	props, _ := e.InputSchema["properties"].(map[string]any)
+	if len(props) == 0 {
+		return fmt.Sprintf("last9.%s()", e.Name)
+	}
+	required := map[string]bool{}
+	if reqList, ok := e.InputSchema["required"].([]any); ok {
+		for _, r := range reqList {
+			if s, ok := r.(string); ok {
+				required[s] = true
+			}
+		}
+	}
+	names := make([]string, 0, len(props))
+	for k := range props {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		propMap, _ := props[name].(map[string]any)
+		opt := "?"
+		if required[name] {
+			opt = ""
+		}
+		parts = append(parts, fmt.Sprintf("%s%s: %s", name, opt, tsType(propMap)))
+	}
+	return fmt.Sprintf("last9.%s({ %s })", e.Name, strings.Join(parts, ", "))
+}
+
+func tsType(schema map[string]any) string {
+	if schema == nil {
+		return "any"
+	}
+	if enumVals, ok := schema["enum"].([]any); ok && len(enumVals) > 0 && len(enumVals) <= 8 {
+		lits := make([]string, 0, len(enumVals))
+		for _, v := range enumVals {
+			b, err := json.Marshal(v)
+			if err == nil {
+				lits = append(lits, string(b))
+			}
+		}
+		if len(lits) > 0 {
+			return strings.Join(lits, " | ")
+		}
+	}
+	t, _ := schema["type"].(string)
+	switch t {
+	case "string":
+		return "string"
+	case "integer", "number":
+		return "number"
+	case "boolean":
+		return "boolean"
+	case "array":
+		items, _ := schema["items"].(map[string]any)
+		return tsType(items) + "[]"
+	case "object":
+		return "Record<string, any>"
+	default:
+		return "any"
+	}
+}

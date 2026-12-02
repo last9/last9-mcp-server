@@ -87,3 +87,19 @@ func AllowWriteSpecFromEnv() string {
 	}
 	return os.Getenv("LAST9_MCP_ALLOW_WRITE_TOOLS")
 }
+
+// CodeModeFromEnv returns the --code-mode default from the environment.
+func CodeModeFromEnv() (bool, error) {
+	for _, key := range []string{"LAST9_CODE_MODE", "LAST9_MCP_CODE_MODE"} {
+		v := os.Getenv(key)
+		if v == "" {
+			continue
+		}
+		enabled, err := strconv.ParseBool(v)
+		if err != nil {
+			return false, fmt.Errorf("%s=%q is not a boolean; use true or false", key, v)
+		}
+		return enabled, nil
+	}
+	return false, nil
+}
