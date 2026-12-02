@@ -6,6 +6,7 @@ import (
 	"strings"
 	"text/template"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/toolsets"
@@ -49,11 +50,11 @@ const codeModeInstructionsNote = "\n\n## Code mode\n" +
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
 func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) error {
-	served, err := registerAllTools(server, cfg)
+	_, available, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
 	if err != nil {
 		return fmt.Errorf("register tools: %w", err)
 	}
-	if err := registerServerInstructions(server, served, cfg.CodeMode); err != nil {
+	if err := registerServerInstructions(server, available, cfg.CodeMode); err != nil {
 		return fmt.Errorf("register server instructions: %w", err)
 	}
 	return nil

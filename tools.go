@@ -305,6 +305,11 @@ func registerAllTools(server *last9mcp.Last9MCPServer, cfg models.Config) (tools
 }
 
 func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, error) {
+	direct, _, err := registerToolsWithAvailable(server, cfg, client)
+	return direct, err
+}
+
+func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, toolsets.Set, error) {
 	gate := newToolGate(cfg.ToolFilter)
 	gate.codeMode = cfg.CodeMode
 	var regErr error
@@ -936,15 +941,24 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 
 	reg(gate.checkAllowWrite())
 	if regErr != nil {
-		return nil, regErr
+		return nil, nil, regErr
 	}
 	if err := gate.registerAdmitted(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if gate.codeMode {
 		if err := registerCodeModeTools(server, gate.codeEntries, gate.served.Allows); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return gate.directlyServed(), nil
+	available := gate.served
+	if gate.codeMode {
+		available = make(toolsets.Set, len(gate.served)+2)
+		for name := range gate.served {
+			available[name] = struct{}{}
+		}
+		available["search_tools"] = struct{}{}
+		available["execute_code"] = struct{}{}
+	}
+	return gate.directlyServed(), available, nil
 }
