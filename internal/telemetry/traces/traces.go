@@ -72,7 +72,12 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		}
 
 		// Handle tracejson_query directly
-		result, err := handleTraceJSONQuery(ctx, client, cfg, args.TracejsonQuery, args)
+		result, err := handleTraceJSONQuery(ctx, client, traceJSONQueryInput{
+			req:   req,
+			cfg:   cfg,
+			query: args.TracejsonQuery,
+			args:  args,
+		})
 		if err != nil {
 			if isTraceUpstreamError(err) {
 				return traceToolErrorResult(err), nil, nil
@@ -113,19 +118,27 @@ func conditionReferencesTraceID(value any) bool {
 	return false
 }
 
-func handleTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, args GetTracesArgs) (*mcp.CallToolResult, error) {
+type traceJSONQueryInput struct {
+	req   *mcp.CallToolRequest
+	cfg   models.Config
+	query any
+	args  GetTracesArgs
+}
+
+func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJSONQueryInput) (*mcp.CallToolResult, error) {
+	args := input.args
 	// Determine time range from parameters
 	startTime, endTime, err := parseTimeRangeFromArgs(args)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
 	}
 
-	result, err := fetchTraceJSONQuery(ctx, client, cfg, tracejsonQuery, startTime, endTime, args)
+	result, err := fetchTraceJSONQuery(ctx, client, input.cfg, input.query, startTime, endTime, args)
 	if err != nil {
 		return nil, err
 	}
-	effectiveLimit := effectiveGetTracesLimit(cfg, args.Limit)
-	maxLimit := configuredMaxGetTracesEntries(cfg)
+	effectiveLimit := effectiveGetTracesLimit(input.cfg, args.Limit)
+	maxLimit := configuredMaxGetTracesEntries(input.cfg)
 	if selectLimit, ok := finalSelectLimit(args.TracejsonQuery); ok {
 		effectiveLimit = min(effectiveLimit, selectLimit)
 		maxLimit = min(maxLimit, maxSelectLimit)
@@ -142,10 +155,11 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.C
 		maxLimit:       maxLimit,
 	})
 	addDefaultTraceWindowMetadata(result, args)
+	projectTraceTimes(input.req, result)
 
 	// Build deep link URL
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-	dashboardURL := dlBuilder.BuildTracesLink(startTime, endTime, tracejsonQuery, "", "")
+	dlBuilder := deeplink.NewBuilder(input.cfg.OrgSlug, input.cfg.ClusterID)
+	dashboardURL := dlBuilder.BuildTracesLink(startTime, endTime, input.query, "", "")
 
 	// Return the result in MCP format with deep link
 	return &mcp.CallToolResult{

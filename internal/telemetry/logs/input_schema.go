@@ -41,6 +41,7 @@ func GetLogsInputSchema() map[string]interface{} {
 				"type":        []string{"string", "null"},
 				"description": `"summary" (default; over 20 lines, ≤4000 chars); "raw" only for exact text, max 32000 bytes (truncates/errors). Aggregates unchanged.`,
 			},
+			"message_field": map[string]interface{}{"type": []string{"string", "null"}, "description": "Attribute used as line text in summary mode, for example attributes['message']. Empty values fall back to Body. Ignored for aggregates and raw mode."},
 		},
 		"required":             []string{"logjson_query"},
 		"additionalProperties": false,

@@ -3,6 +3,7 @@ package prom
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -57,6 +58,39 @@ func TestGetLabelValuesRequestAndResponse(t *testing.T) {
 	}
 	if _, ok := body["limit"]; ok {
 		t.Errorf("body sends limit %v; zero must be omitted (no limit)", body["limit"])
+	}
+}
+
+func TestGetLabelValuesResponseValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{name: "empty body", wantErr: true},
+		{name: "null", body: "null", wantErr: true},
+		{name: "malformed JSON", body: "[", wantErr: true},
+		{name: "empty array", body: "[]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, tt.body)
+			}))
+			t.Cleanup(srv.Close)
+			cfg := models.Config{
+				APIBaseURL:   srv.URL,
+				TokenManager: &auth.TokenManager{AccessToken: "t", ExpiresAt: time.Now().Add(time.Hour)},
+			}
+
+			values, err := GetLabelValues(context.Background(), last9api.NewClient(srv.Client(), cfg), GetLabelValuesInput{})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && values == nil {
+				t.Fatal("empty array decoded as nil")
+			}
+		})
 	}
 }
 
