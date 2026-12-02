@@ -1307,6 +1307,37 @@ The analyzer catches direct calls in `go func` closures; it is not a general
 interprocedural check for assertions hidden behind arbitrary helper calls.
 Integration tests skip unless `TEST_REFRESH_TOKEN` is set.
 
+## MCP Registry publishing
+
+`server.json` defines the registry entry `io.github.last9/last9-mcp-server`:
+hosted Streamable HTTP with a required organization slug and browser OAuth,
+plus local npm installation with a required secret `LAST9_REFRESH_TOKEN`.
+The matching `mcpName` in `package.json` verifies npm package ownership.
+
+The release workflow publishes registry metadata after npm succeeds on a merged
+version-bump PR. Both jobs check out the release tag. The registry job replaces
+the manifest's server and package versions with that release version, verifies
+the pinned publisher binary's Sigstore signature, validates the manifest, and
+authenticates through GitHub Actions OIDC. No additional publishing secret is needed.
+
+The checked-in manifest is a template; its versions are rendered during release.
+Adding this configuration without bumping `package.json` does not publish anything.
+The first registry publication needs a new npm release containing `mcpName`;
+do not manually publish the template against an older npm release without that marker.
+If registry publication fails after npm succeeds, rerun the failed registry job
+for the same release rather than cutting another package release.
+
+Validate metadata without authenticating or publishing using the pinned
+`mcp-publisher` version from the release workflow:
+
+```bash
+mcp-publisher validate
+```
+
+See the [official publishing guide](https://modelcontextprotocol.io/registry/github-actions)
+for publisher installation and verification. Registry metadata does not replace
+hosted OAuth, tenant authorization, or client-specific marketplace review.
+
 ---
 
 [![MseeP.ai Security Assessment Badge](https://mseep.net/pr/last9-last9-mcp-server-badge.png)](https://mseep.ai/app/last9-last9-mcp-server)
