@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Server instructions now fit client loading cutoffs in every toolset and mode, keep a toolset-stable self-contained opening, and link to an extended selection and write-policy resource (#751).
+- Server instructions and tool descriptions now fit client loading cutoffs; the instructions keep a toolset-stable opening and link to extended policy, bounded large-result tools advertise their limits, and four common entry points request eager loading in supporting clients (#751).
 - Added opt-in Linux-only Code Mode (`--code-mode` / `LAST9_MCP_CODE_MODE=true`, and per-request HTTP `X-Last9-Mode: code` / `?mode=code`): replaces individual read-only tools on `tools/list` with `search_tools` (typed signature discovery) and `execute_code` (pure-Go `goja` sandbox with `last9.<tool_name>(args)` and concurrent `last9.parallel(...)` fan-out, bounded by timeout, call count, and payload/output caps), while keeping write/mutation tools directly on `tools/list` so approval prompts remain intact (#721).
 - `get_log_patterns`, `get_logs` summary mode, and `get_service_logs` accept `message_field` to cluster an attribute instead of a constant Body with per-line Body fallback; `get_service_logs` can also project up to 10 bounded attributes into raw rows, and summaries suggest message-like attributes when appropriate (#717).
 - `get_current_time` defaults calendar ranges to the caller's `_meta.last9/client-timezone`, and trace, alert, change-event and exception results add local projections beside unchanged UTC timestamps when that IANA zone is valid (#720).
