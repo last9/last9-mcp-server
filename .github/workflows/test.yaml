@@ -34,6 +34,12 @@ jobs:
           python3 -m pip install "git+https://github.com/agentskills/agentskills.git#subdirectory=skills-ref"
           find skills -mindepth 1 -maxdepth 1 -type d -exec skills-ref validate {} \;
 
+      - name: Check generated plugin bundles
+        run: |
+          make plugins
+          git diff --exit-code -- plugins
+          find plugins -name SKILL.md -exec dirname {} \; | xargs -n1 skills-ref validate
+
       - name: Check changelog order
         if: github.event_name == 'pull_request'
         run: |

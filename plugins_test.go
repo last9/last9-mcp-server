@@ -1,0 +1,88 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"last9-mcp/internal/toolsets"
+)
+
+func TestGeneratedPluginsAreCurrent(t *testing.T) {
+	out := t.TempDir()
+	toolsPath := filepath.Join(t.TempDir(), "tools.json")
+	var tools bytes.Buffer
+	if err := dumpTools(&tools, toolsets.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(toolsPath, tools.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "run", "./internal/cmd/generate-plugins", "-out", out, "-tools", toolsPath)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate plugins: %v\n%s", err, output)
+	}
+	assertSameTree(t, "plugins", out)
+}
+
+func TestCodexWriteGuard(t *testing.T) {
+	script := filepath.Join("plugins", "codex", "hooks", "validate_last9_write.py")
+	tests := []struct {
+		name  string
+		event string
+		code  int
+	}{
+		{"valid write", `{"tool_name":"mcp__last9__acknowledge_alert","tool_input":{"alert_group_id":"g","rule_id":"r","rule_type":"metric"}}`, 0},
+		{"missing write field", `{"tool_name":"mcp__last9__acknowledge_alert","tool_input":{"rule_id":"r","rule_type":"metric"}}`, 2},
+		{"unknown write field", `{"tool_name":"mcp__last9__acknowledge_alert","tool_input":{"alert_group_id":"g","rule_id":"r","rule_type":"metric","extra":true}}`, 2},
+		{"read unaffected", `{"tool_name":"mcp__last9__get_alerts","tool_input":{}}`, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := exec.Command("python3", script)
+			cmd.Stdin = strings.NewReader(tt.event)
+			err := cmd.Run()
+			if tt.code == 0 && err != nil {
+				t.Fatal(err)
+			}
+			if tt.code != 0 {
+				exit, ok := err.(*exec.ExitError)
+				if !ok || exit.ExitCode() != tt.code {
+					t.Fatalf("exit = %v, want %d", err, tt.code)
+				}
+			}
+		})
+	}
+}
+
+func assertSameTree(t *testing.T, wantRoot, gotRoot string) {
+	t.Helper()
+	err := filepath.WalkDir(wantRoot, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(wantRoot, path)
+		if err != nil {
+			return err
+		}
+		want, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		got, err := os.ReadFile(filepath.Join(gotRoot, rel))
+		if err != nil {
+			t.Errorf("generated file %s: %v", rel, err)
+			return nil
+		}
+		if string(got) != string(want) {
+			t.Errorf("generated file %s is stale", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added generated Claude, Cursor, Codex and Amp plugin bundles that package Agent Skills with the hosted MCP connection; Amp limits lazy-loaded tools to those named by the skills, while Codex can opt into a fail-closed write-argument guard generated from the served schemas (#756).
 - `execute_code` returns a bounded structured trace of each inner tool call, including its arguments, duration, error status and result preview, so hosts and evaluators can inspect calls hidden behind the Code Mode wrapper (#742).
 - Added reusable Agent Skills for Last9 investigation, querying, dashboards and alert authoring; existing MCP prompts and reference resources are generated from the same skill files without changing their names, arguments, URIs or content (#747).
 - Added opt-in Linux-only Code Mode (`--code-mode` / `LAST9_MCP_CODE_MODE=true`, and per-request HTTP `X-Last9-Mode: code` / `?mode=code`): replaces individual read-only tools on `tools/list` with `search_tools` (typed signature discovery) and `execute_code` (pure-Go `goja` sandbox with `last9.<tool_name>(args)` and concurrent `last9.parallel(...)` fan-out, bounded by timeout, call count, and payload/output caps), while keeping write/mutation tools directly on `tools/list` so approval prompts remain intact (#721).
