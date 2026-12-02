@@ -12,7 +12,8 @@
 {{- $changes := tools "get_change_events" "analyze_change_impact" -}}
 {{- $dedicated := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" "get_alert_coverage" "get_apm_service_deviations" "get_trace_attribute_deviations" "get_service_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" "get_profile_summary" "get_top_functions" "get_flamegraph" -}}
 {{- $raw := tools "get_logs" "get_traces" -}}
-{{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{end -}}
+{{- $rangeReference := "" -}}
+{{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{else}}{{$rangeReference = tools "prometheus_range_query"}}{{end -}}
 {{- $check := tools "validate_dashboard" "preview_dashboard" "validate_alert_expression" "recommend_alert_config" "describe_alert_chart" "get_drop_rules" "get_remapping_rules" -}}
 {{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" -}}
 {{- $refine := tools "patch_dashboard" "update_dashboard" "update_alert" "patch_alert" "attach_notification_channel" -}}
@@ -45,6 +46,9 @@ For today's date or a relative window, call {{$time}}. Never guess service, envi
 {{- if $raw}}
 ## Raw queries are the last resort
 Use {{$raw}} only when no dedicated tool answers the question. Put time in `start_time_iso`/`end_time_iso` or `lookback_minutes`, never a pipeline `Timestamp` filter. Read `last9://reference/server_policy` and the tool's query reference before a non-trivial query.
+{{- end}}
+{{- with $rangeReference}}
+PromQL reference for {{.}}: `last9://reference/metrics`.
 {{- end}}
 {{- with tools "send_feedback"}}
 
