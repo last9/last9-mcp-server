@@ -322,6 +322,13 @@ func TestExecutorParallel(t *testing.T) {
 	if len(res.Calls) != 3 {
 		t.Fatalf("Calls = %d, want 3", len(res.Calls))
 	}
+	for _, call := range res.Calls {
+		id := call.Args["id"]
+		wantPreview := fmt.Sprintf(`{"id":%v}`, id)
+		if call.ResultPreview != wantPreview {
+			t.Errorf("call with args %v has preview %q, want %q", call.Args, call.ResultPreview, wantPreview)
+		}
+	}
 }
 
 func TestExecutorSecurityAndLimits(t *testing.T) {
