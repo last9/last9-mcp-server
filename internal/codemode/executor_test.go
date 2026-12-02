@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -195,6 +196,28 @@ func TestExecutorRunSyncAndAwait(t *testing.T) {
 	}
 }
 
+func TestRecordedCallFieldsStayJSONSafeAndByteBounded(t *testing.T) {
+	for _, size := range []int{maxResultPreviewBytes - 1, maxResultPreviewBytes, maxResultPreviewBytes + 1} {
+		for _, input := range []string{
+			strings.Repeat("x", size),
+			utf8Text(size, maxResultPreviewBytes-1),
+		} {
+			got := truncatePreview(input)
+			if !utf8.ValidString(got) {
+				t.Fatalf("truncatePreview returned invalid UTF-8: %q", got)
+			}
+			if len(got) > maxResultPreviewBytes {
+				t.Fatalf("truncatePreview returned %d bytes, want at most %d", len(got), maxResultPreviewBytes)
+			}
+		}
+	}
+
+	got := recordArgs(map[string]any{"unsupported": func() {}})
+	if truncated, _ := got["_truncated"].(bool); !truncated {
+		t.Fatalf("recordArgs returned unmarshalable args: %#v", got)
+	}
+}
+
 func TestExecutorContainsInnerToolPanics(t *testing.T) {
 	var logs bytes.Buffer
 	previousLogger := slog.Default()
@@ -298,6 +321,13 @@ func TestExecutorParallel(t *testing.T) {
 	}
 	if len(res.Calls) != 3 {
 		t.Fatalf("Calls = %d, want 3", len(res.Calls))
+	}
+	for _, call := range res.Calls {
+		id := call.Args["id"]
+		wantPreview := fmt.Sprintf(`{"id":%v}`, id)
+		if call.ResultPreview != wantPreview {
+			t.Errorf("call with args %v has preview %q, want %q", call.Args, call.ResultPreview, wantPreview)
+		}
 	}
 }
 
