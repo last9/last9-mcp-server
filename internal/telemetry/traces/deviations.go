@@ -42,7 +42,7 @@ type GetTraceAttributeDeviationsArgs struct {
 	ServiceName         string                   `json:"service_name" jsonschema:"(Required) Exact service name to analyze"`
 	Environment         string                   `json:"environment" jsonschema:"(Required) Exact deployment.environment value"`
 	Operation           string                   `json:"operation,omitempty" jsonschema:"Optional exact span/operation name"`
-	Filters             []map[string]interface{} `json:"filters,omitempty" jsonschema:"Optional endpoint-safe trace JSON conditions. Policy-excluded discovered fields are rejected; use get_traces for those fields."`
+	Filters             []map[string]interface{} `json:"filters,omitempty" jsonschema:"Optional additional trace filter conditions in trace JSON operator form"`
 	CandidateAttributes []string                 `json:"candidate_attributes,omitempty" jsonschema:"Candidate attributes from get_trace_attributes_for_pipeline; maximum 8. Omit for bounded safe discovery."`
 	LatencyThresholdMs  float64                  `json:"latency_threshold_ms,omitempty" jsonschema:"Latency split in milliseconds; required for latency mode"`
 	StartTimeISO        string                   `json:"start_time_iso,omitempty" jsonschema:"Current/analysis window start in RFC3339"`
