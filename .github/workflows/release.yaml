@@ -2,6 +2,13 @@
 name: Release on Version Change
 
 on:
+  workflow_dispatch:
+    inputs:
+      publish_registry:
+        description: Publish server.json to the official MCP Registry
+        required: true
+        type: boolean
+        default: false
   pull_request:
     types:
       - closed
@@ -36,6 +43,30 @@ jobs:
         run: go test -v -race ./...
         env:
           TEST_REFRESH_TOKEN: ${{ secrets.TEST_REFRESH_TOKEN }}
+
+      - name: Validate MCP Registry metadata
+        run: |
+          curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz | tar xz mcp-publisher
+          ./mcp-publisher validate server.json
+
+  publish-mcp-registry:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_registry
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install MCP publisher
+        run: curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz | tar xz mcp-publisher
+
+      - name: Publish to the official MCP Registry
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json
 
   tag-and-release:
     needs: test
