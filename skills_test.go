@@ -9,11 +9,13 @@ import (
 	"strings"
 	"testing"
 
+	"last9-mcp/internal/toolsets"
 	agentskills "last9-mcp/skills"
 )
 
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 var skillToolNamePattern = regexp.MustCompile(`\b(?:acknowledge|add|analyze|attach|create|delete|describe|detach|execute|get|grafana|list|mute|patch|preview|prometheus|reassign|recommend|search|send|set|update|validate)_[a-z0-9_]+\b`)
+var skillToolsetsPattern = regexp.MustCompile(`last9-toolsets: "([a-z ]+)"`)
 
 func TestAgentSkillsStructure(t *testing.T) {
 	entries, err := os.ReadDir("skills")
@@ -112,4 +114,52 @@ func TestAgentSkillsOnlyNameRegisteredTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
+	registered := registeredToolNamesFromSource(t)
+	err := filepath.WalkDir("skills", func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || filepath.Base(path) != "SKILL.md" {
+			return err
+		}
+		document, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		match := skillToolsetsPattern.FindSubmatch(document)
+		if match == nil {
+			t.Errorf("%s has no last9-toolsets metadata", path)
+			return nil
+		}
+		set, parseErr := toolsets.Parse(strings.ReplaceAll(string(match[1]), " ", ","))
+		if parseErr != nil {
+			return parseErr
+		}
+		body, readErr := agentskills.Body(strings.TrimPrefix(path, "skills/"))
+		if readErr != nil {
+			return readErr
+		}
+		for _, name := range skillToolNamePattern.FindAllString(body, -1) {
+			if registered[name] && !set.Allows(name) {
+				t.Errorf("%s names %q but its declared toolsets do not serve it", path, name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func registeredToolNamesFromSource(t *testing.T) map[string]bool {
+	t.Helper()
+	toolsSource, err := os.ReadFile("tools.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := map[string]bool{}
+	for _, match := range regexp.MustCompile(`Name:\s+"([a-z0-9_]+)"`).FindAllStringSubmatch(string(toolsSource), -1) {
+		registered[match[1]] = true
+	}
+	return registered
 }
