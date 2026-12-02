@@ -17,17 +17,19 @@ import (
 // GetLogPatternsArgs is the input of the get_log_patterns tool.
 type GetLogPatternsArgs struct {
 	LogPatternScopeArgs
-	TopN int `json:"top_n,omitempty" jsonschema:"Patterns returned by count before the rest fold into other (default: 20, maximum: 100)"`
+	TopN         int    `json:"top_n,omitempty" jsonschema:"Patterns returned by count before the rest fold into other (default: 20, maximum: 100)"`
+	MessageField string `json:"message_field,omitempty" jsonschema:"Attribute used as message text, e.g. attributes['message']; empty values fall back to Body"`
 }
 
 // GetLogPatternsResponse is the output of the get_log_patterns tool.
 type GetLogPatternsResponse struct {
-	Service       string              `json:"service"`
-	Env           string              `json:"env,omitempty"`
-	Window        LogPatternWindow    `json:"window"`
-	TotalPatterns int                 `json:"total_patterns"`
-	Patterns      []LogPatternSummary `json:"patterns"`
-	Other         *LogPatternOther    `json:"other,omitempty"`
+	Service          string              `json:"service"`
+	Env              string              `json:"env,omitempty"`
+	Window           LogPatternWindow    `json:"window"`
+	TotalPatterns    int                 `json:"total_patterns"`
+	Patterns         []LogPatternSummary `json:"patterns"`
+	Other            *LogPatternOther    `json:"other,omitempty"`
+	MessageFieldHint string              `json:"message_field_hint,omitempty"`
 }
 
 // LogPatternSummary is one template and its footprint in the sample.
@@ -46,7 +48,7 @@ type LogPatternOther struct {
 // NewGetLogPatternsHandler creates the handler for the get_log_patterns tool.
 func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogPatternsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetLogPatternsArgs) (*mcp.CallToolResult, any, error) {
-		scope, err := newLogPatternScope(args.LogPatternScopeArgs)
+		scope, err := newLogPatternScope(args.LogPatternScopeArgs, args.MessageField)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -94,6 +96,7 @@ func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(conte
 		response.Service = scope.service
 		response.Env = scope.env
 		response.Window = window
+		response.MessageFieldHint = messageFieldHint(lines)
 
 		text, err := json.MarshalIndent(response, "", "  ")
 		if err != nil {
