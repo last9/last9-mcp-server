@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added a hosted MCP plugin package with portable Agent Plugins metadata, Claude and Cursor compatibility manifests, and Last9-owned marketplace indexes; vendor catalog submissions and authenticated client verification remain separate (#775).
 - Added reusable Agent Skills for Last9 investigation, querying, dashboards and alert authoring; existing MCP prompts and reference resources are generated from the same skill files without changing their names, arguments, URIs or content (#747).
 - Added official MCP Registry metadata for hosted browser-OAuth and local npm installations, with registry publication following successful npm releases and no runtime behavior change (#744).
 - `execute_code` returns a bounded structured trace of each inner tool call, including its arguments, duration, error status and result preview, so hosts and evaluators can inspect calls hidden behind the Code Mode wrapper (#742).
