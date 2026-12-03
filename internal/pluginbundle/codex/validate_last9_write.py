@@ -88,14 +88,27 @@ def valid(value, schema, path="arguments"):
         reject(message)
 
 
-try:
-    event = json.load(sys.stdin)
-except json.JSONDecodeError:
+def parse_envelope(text):
+    """Return (tool name, arguments) from a hook event, or None when the
+    event is malformed: the host owns the envelope, so only arguments of a
+    well-formed Last9 write event are ever denied."""
+    try:
+        event = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(event, dict):
+        return None
+    name, arguments = event.get("tool_name"), event.get("tool_input")
+    if not isinstance(name, str) or not isinstance(arguments, dict):
+        return None
+    return name.removeprefix("mcp__last9__"), arguments
+
+
+envelope = parse_envelope(sys.stdin.read())
+if envelope is None:
     raise SystemExit(0)
-if not isinstance(event, dict):
-    raise SystemExit(0)
-name = event.get("tool_name", "").removeprefix("mcp__last9__")
+name, arguments = envelope
 schemas = json.loads(pathlib.Path(__file__).with_name("write-tool-schemas.json").read_text())
 if name not in schemas:
     raise SystemExit(0)
-valid(event.get("tool_input"), schemas[name])
+valid(arguments, schemas[name])
