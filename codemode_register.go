@@ -102,7 +102,7 @@ func buildCodeModeEntry[In, Out any](
 			return utils.ErrorResult(err), nil
 		}
 		if res != nil && !res.IsError && tool.OutputSchema != nil {
-			res.StructuredContent = out
+			codemode.PreserveStructuredContent(res, out)
 		}
 		return res, nil
 	}
