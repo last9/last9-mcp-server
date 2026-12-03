@@ -241,18 +241,81 @@ func TestMetricChartModuleBindsApp(t *testing.T) {
 	if err != nil {
 		t.Skip("node is unavailable")
 	}
+	prelude := `globalThis.window={addEventListener(){},parent:{postMessage(){}}};globalThis.document={querySelector(){return {}}};`
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(prelude + metricChartModule(t) + ";process.exit(0)")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("execute assembled metric chart module: %v: %s", err, output)
+	}
+}
+
+func TestMetricChartRendersManySeries(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	prelude := `
+const context={scale(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fillText(){},measureText(){return {width:10}}};
+const canvas={clientWidth:800,clientHeight:260,getContext(){return context}};
+globalThis.devicePixelRatio=1;
+globalThis.getComputedStyle=()=>({getPropertyValue(){return ''},color:'#202124'});
+globalThis.window={addEventListener(){},parent:{postMessage(){}}};
+globalThis.document={documentElement:{},querySelector(selector){return selector==='#chart'?canvas:{}}};
+`
+	assertion := `
+const values=Array.from({length:11000},(_,i)=>({timestamp:i,value:i}));
+if(!chart.draw(Array.from({length:20},()=>({values})),'ms'))throw new Error('chart did not render');
+process.exit(0);
+`
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(prelude + metricChartModule(t) + assertion)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("render high-cardinality metric chart: %v: %s", err, output)
+	}
+}
+
+func TestMetricChartAppliesHostTheme(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	module := strings.Replace(metricChartModule(t), "const App=qB;", `
+class App {
+  constructor() { globalThis.testApp=this }
+  connect() { return Promise.resolve() }
+  getHostContext() { return {theme:'dark',styles:{variables:{'--color-background-primary':'#111'}}} }
+}
+`, 1)
+	prelude := `
+const properties={};
+const root={dataset:{},style:{setProperty(name,value){properties[name]=value}}};
+globalThis.window={addEventListener(){},parent:{postMessage(){}}};
+globalThis.document={documentElement:root,querySelector(){return {}}};
+`
+	assertion := `
+await Promise.resolve();
+if(root.style.colorScheme!=='dark'||root.dataset.theme!=='dark'||properties['--color-background-primary']!=='#111')throw new Error('initial host context not applied');
+testApp.onhostcontextchanged({theme:'light',styles:{variables:{'--color-background-primary':'#eee'}}});
+if(root.style.colorScheme!=='light'||root.dataset.theme!=='light'||properties['--color-background-primary']!=='#eee')throw new Error('changed host context not applied');
+process.exit(0);
+`
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(prelude + module + assertion)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("apply metric chart host theme: %v: %s", err, output)
+	}
+}
+
+func metricChartModule(t *testing.T) string {
+	t.Helper()
 	body := strings.Replace(metricChartHTML, "/*__EXT_APPS_SDK__*/", extAppsSDK, 1)
 	start := strings.Index(body, `<script type="module">`)
 	end := strings.Index(body, "</script>")
 	if start < 0 || end < 0 || end <= start {
 		t.Fatal("metric chart module not found")
 	}
-	module := body[start+len(`<script type="module">`) : end]
-	prelude := `globalThis.window={addEventListener(){},parent:{postMessage(){}}};globalThis.document={querySelector(){return {}}};`
-	cmd := exec.Command(node, "--input-type=module")
-	cmd.Stdin = strings.NewReader(prelude + module + ";process.exit(0)")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("execute assembled metric chart module: %v: %s", err, output)
-	}
+	return body[start+len(`<script type="module">`) : end]
 }
