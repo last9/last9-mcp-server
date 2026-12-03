@@ -106,7 +106,7 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter) err
 			return nil, mcp.ResourceNotFoundError("invalid skills cursor")
 		}
 		end := min(start+skillsPageSize, len(catalog))
-		result := &listSkillsResult{ResultType: "complete", Skills: catalog[start:end], TTLMs: 300000, CacheScope: "public"}
+		result := &listSkillsResult{ResultType: "complete", Skills: catalog[start:end], TTLMs: 0, CacheScope: "public"}
 		if end < len(catalog) {
 			result.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end)))
 		}
@@ -119,7 +119,7 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter) err
 		if !ok {
 			return nil, mcp.ResourceNotFoundError(params.URI)
 		}
-		return &getSkillResult{ResultType: "complete", Skill: skill, TTLMs: 300000, CacheScope: "public"}, nil
+		return &getSkillResult{ResultType: "complete", Skill: skill, TTLMs: 0, CacheScope: "public"}, nil
 	}); err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"testing"
 	"unicode/utf8"
 
@@ -180,5 +181,37 @@ func TestSkillsMethodsAndResources(t *testing.T) {
 	read, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: got.Skill.Resources[0].URI})
 	if err != nil || len(read.Contents) != 1 || read.Contents[0].Text == "" {
 		t.Fatalf("resources/read = %#v, %v", read, err)
+	}
+}
+
+func TestHTTPSkillsCatalogIsNotCachedAcrossToolsets(t *testing.T) {
+	ts, _ := newToolsetHTTPServer(t, "")
+	list := func(header string) listSkillsResult {
+		t.Helper()
+		var result listSkillsResult
+		status, body := postRPC(t, ts, header, "", `{"jsonrpc":"2.0","id":1,"method":"skills/list","params":{}}`, &result)
+		if status != http.StatusOK {
+			t.Fatalf("skills/list with toolsets %q: status %d body %q", header, status, body)
+		}
+		return result
+	}
+
+	full := list("")
+	narrow := list("logs")
+	if len(full.Skills) <= len(narrow.Skills) || len(narrow.Skills) != 1 {
+		t.Fatalf("full skills = %d, logs skills = %d", len(full.Skills), len(narrow.Skills))
+	}
+	if full.TTLMs != 0 || narrow.TTLMs != 0 {
+		t.Fatalf("skills/list ttlMs: full = %d, logs = %d; want 0", full.TTLMs, narrow.TTLMs)
+	}
+
+	var got getSkillResult
+	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"skills/get","params":{"uri":%q}}`, narrow.Skills[0].URI)
+	status, raw := postRPC(t, ts, "logs", "", body, &got)
+	if status != http.StatusOK {
+		t.Fatalf("skills/get: status %d body %q", status, raw)
+	}
+	if got.TTLMs != 0 {
+		t.Fatalf("skills/get ttlMs = %d, want 0", got.TTLMs)
 	}
 }
