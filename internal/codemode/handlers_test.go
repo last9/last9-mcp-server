@@ -111,6 +111,46 @@ func TestExecuteCodeRedactsCredentialKeyFormsInEvidence(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeRedactsCredentialsInsideEvidenceStrings(t *testing.T) {
+	longPrefix := strings.Repeat("s", 600)
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_logs",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			payload := map[string]any{
+				"body":   longPrefix + ` api_key=leak-1`,
+				"nested": map[string]any{"message": `apiKey: "leak-2"`},
+				"items": []any{
+					`client.api.key=leak-3`, `authorization: Bearer leak-4`,
+					`clientSecret=leak-5`, `Set-Cookie: leak-6`,
+				},
+				"safe": `monkey=kept-1 max_tokens=kept-2`,
+			}
+			b, _ := json.Marshal(payload)
+			return textResult(string(b)), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `last9.get_logs({}); return "safe";`})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	b, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	for i := 1; i <= 6; i++ {
+		if leak := fmt.Sprintf("leak-%d", i); strings.Contains(string(b), leak) {
+			t.Errorf("structured evidence leaked %s: %s", leak, b)
+		}
+	}
+	for _, kept := range []string{longPrefix, "kept-1", "kept-2"} {
+		if !strings.Contains(string(b), kept) {
+			t.Errorf("structured evidence dropped non-credential text: %q", kept)
+		}
+	}
+}
+
 func TestExecuteCodeRecordsCallsThatNeverExecute(t *testing.T) {
 	handler := NewExecuteCodeHandler(NewExecutor(NewRegistry(nil), Limits{}))
 	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `last9.call("missing", {token: "private"});`})
