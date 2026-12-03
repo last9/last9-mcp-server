@@ -21,7 +21,6 @@ type ExecuteCodeArgs struct {
 	Code string `json:"code" jsonschema:"JavaScript snippet to run in the Last9 code-mode sandbox. Call read-only tools via last9.<tool_name>(args) or last9.parallel(...), and return or console.log the distilled result."`
 }
 
-// ExecuteCodeEvidence is the machine-readable contract returned by execute_code.
 type ExecuteCodeEvidence struct {
 	Version         string       `json:"version"`
 	Output          string       `json:"output"`
@@ -29,7 +28,6 @@ type ExecuteCodeEvidence struct {
 	Calls           []CallRecord `json:"calls"`
 }
 
-// ExecuteCodeOutputSchema describes the structuredContent contract for MCP clients.
 func ExecuteCodeOutputSchema() map[string]any {
 	call := map[string]any{
 		"type": "object",

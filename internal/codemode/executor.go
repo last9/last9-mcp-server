@@ -90,6 +90,9 @@ const (
 	DefaultMaxArgumentsBytes = 4 << 10
 )
 
+// maxEnvOutputBytes bounds the env override for MaxOutputBytes: hosts that need
+// full JSON from read tools (e.g. evaluators routing calls through the sandbox)
+// can raise it, but never into unbounded territory.
 const maxEnvOutputBytes = 1 << 20
 
 // LimitsFromEnv applies the optional LAST9_CODE_MODE_MAX_OUTPUT_BYTES override.
