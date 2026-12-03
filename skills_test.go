@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"last9-mcp/internal/toolsets"
 	agentskills "last9-mcp/skills"
 )
 
@@ -115,4 +118,72 @@ func TestAgentSkillsOnlyNameRegisteredTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
+	entries, err := os.ReadDir("skills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		t.Run(entry.Name(), func(t *testing.T) {
+			path := filepath.Join("skills", entry.Name(), "SKILL.md")
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			match := regexp.MustCompile(`(?m)^  last9-toolsets: (.+)$`).FindSubmatch(body)
+			if match == nil {
+				t.Fatal("missing last9-toolsets metadata")
+			}
+			allowed, err := toolsets.Parse(strings.ReplaceAll(string(match[1]), " ", ","))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tools bytes.Buffer
+			if err := dumpTools(&tools, toolsets.Filter{Tools: allowed}); err != nil {
+				t.Fatal(err)
+			}
+			var dump struct {
+				Tools []struct {
+					Name string `json:"name"`
+				} `json:"tools"`
+			}
+			if err := json.Unmarshal(tools.Bytes(), &dump); err != nil {
+				t.Fatal(err)
+			}
+			served := make(map[string]bool, len(dump.Tools))
+			for _, tool := range dump.Tools {
+				served[tool.Name] = true
+			}
+			err = filepath.WalkDir(filepath.Join("skills", entry.Name()), func(path string, item os.DirEntry, err error) error {
+				if err != nil || item.IsDir() || filepath.Ext(path) != ".md" {
+					return err
+				}
+				content, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				for _, name := range skillToolNamePattern.FindAllString(string(content), -1) {
+					if !served[name] && !nonToolSkillIdentifier(name) {
+						t.Errorf("%s names %s, which last9-toolsets does not serve", path, name)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func nonToolSkillIdentifier(name string) bool {
+	return map[string]bool{
+		"add_panel": true, "create_dashboard_guide": true, "search_stats": true,
+		"set_title": true, "set_variable": true, "update_panel": true,
+	}[name]
 }
