@@ -12,6 +12,157 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func TestExecuteCodeReturnsStructuredInnerCallEvidence(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{
+		{Name: "get_alpha", Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(`{"items":[{"id":"alpha","value":7}]}`), nil
+		}},
+		{Name: "get_secret", Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(`{"token":"result-secret","payload":"` + strings.Repeat("x", 6000) + `"}`), nil
+		}},
+		{Name: "get_error", Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: `{"error":"bad input"}`}}}, nil
+		}},
+	})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `
+		last9.get_alpha({service: "api"});
+		last9.parallel([
+			{tool: "get_alpha", args: {service: "worker"}},
+			{tool: "get_secret", args: {authorization: "Bearer private", nested: {password: "hidden"}}}
+		]);
+		last9.get_error({query: "broken"});
+	`})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("execute code result is not an error")
+	}
+	b, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	var got ExecuteCodeEvidence
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("decode structured content: %v", err)
+	}
+	if got.Version != "last9.execute_code/v1" || len(got.Calls) != 4 {
+		t.Fatalf("structured evidence = %+v", got)
+	}
+	for i, call := range got.Calls {
+		if call.Sequence != i+1 {
+			t.Fatalf("call %d sequence = %d", i, call.Sequence)
+		}
+	}
+	if got.Calls[1].Tool != "get_alpha" || got.Calls[2].Tool != "get_secret" {
+		t.Fatalf("parallel call order = [%s, %s], want declared order", got.Calls[1].Tool, got.Calls[2].Tool)
+	}
+	if got.Calls[0].Tool != "get_alpha" || got.Calls[0].Arguments["service"] != "api" || got.Calls[0].Evidence == nil {
+		t.Fatalf("first call = %+v", got.Calls[0])
+	}
+	var secretCall CallRecord
+	for _, call := range got.Calls {
+		if call.Tool == "get_secret" {
+			secretCall = call
+		}
+	}
+	secretJSON, _ := json.Marshal(secretCall)
+	if strings.Contains(string(secretJSON), "private") || strings.Contains(string(secretJSON), "hidden") || strings.Contains(string(secretJSON), "result-secret") {
+		t.Fatalf("sensitive evidence was not redacted: %s", secretJSON)
+	}
+	if !secretCall.EvidenceTruncated {
+		t.Fatalf("bounded call = %+v, want truncated evidence", secretCall)
+	}
+	if !got.Calls[3].IsError || !got.Calls[3].Executed {
+		t.Fatalf("errored call = %+v", got.Calls[3])
+	}
+}
+
+func TestExecuteCodeRedactsCredentialKeyFormsInEvidence(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_logs",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(`{"body":"` + strings.Repeat("s", 600) + `","api_key":"leak-1","apiKey":"leak-2",` +
+				`"API-Key":"leak-3","headers":{"x-api-key":"leak-4","Set-Cookie":"leak-5"},"client.api.key":"leak-6",` +
+				`"clientSecret":"leak-7","max_tokens":"kept-1","monkey":"kept-2"}`), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `last9.get_logs({}); return "safe";`})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	b, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	for i := 1; i <= 7; i++ {
+		if leak := fmt.Sprintf("leak-%d", i); strings.Contains(string(b), leak) {
+			t.Errorf("structured evidence leaked %s: %s", leak, b)
+		}
+	}
+	for _, kept := range []string{"kept-1", "kept-2"} {
+		if !strings.Contains(string(b), kept) {
+			t.Errorf("structured evidence dropped non-credential %s: %s", kept, b)
+		}
+	}
+}
+
+func TestExecuteCodeRedactsCredentialsInsideEvidenceStrings(t *testing.T) {
+	longPrefix := strings.Repeat("s", 600)
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_logs",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			payload := map[string]any{
+				"body":   longPrefix + ` api_key=leak-1`,
+				"nested": map[string]any{"message": `apiKey: "leak-2"`},
+				"items": []any{
+					`client.api.key=leak-3`, `authorization: Bearer leak-4`,
+					`clientSecret=leak-5`, `Set-Cookie: leak-6`,
+				},
+				"safe": `monkey=kept-1 max_tokens=kept-2`,
+			}
+			b, _ := json.Marshal(payload)
+			return textResult(string(b)), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `last9.get_logs({}); return "safe";`})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	b, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	for i := 1; i <= 6; i++ {
+		if leak := fmt.Sprintf("leak-%d", i); strings.Contains(string(b), leak) {
+			t.Errorf("structured evidence leaked %s: %s", leak, b)
+		}
+	}
+	for _, kept := range []string{longPrefix, "kept-1", "kept-2"} {
+		if !strings.Contains(string(b), kept) {
+			t.Errorf("structured evidence dropped non-credential text: %q", kept)
+		}
+	}
+}
+
+func TestExecuteCodeRecordsCallsThatNeverExecute(t *testing.T) {
+	handler := NewExecuteCodeHandler(NewExecutor(NewRegistry(nil), Limits{}))
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `last9.call("missing", {token: "private"});`})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	evidence := result.StructuredContent.(ExecuteCodeEvidence)
+	if len(evidence.Calls) != 1 || evidence.Calls[0].Executed || !evidence.Calls[0].IsError {
+		t.Fatalf("calls = %+v", evidence.Calls)
+	}
+}
+
 func TestExecuteCodeBoundsSuccessfulResponseAfterCallSummary(t *testing.T) {
 	const maxOutputBytes = 1024
 	reg := NewRegistry([]ToolEntry{{
@@ -156,8 +307,8 @@ func TestExecuteCodeStructuredContentCarriesCallArgs(t *testing.T) {
 	if call.Tool != "get_test_data" {
 		t.Fatalf("call tool = %q, want get_test_data", call.Tool)
 	}
-	if call.Args["service_name"] != "checkout" {
-		t.Fatalf("call args = %v, want service_name checkout", call.Args)
+	if call.Arguments["service_name"] != "checkout" {
+		t.Fatalf("call args = %v, want service_name checkout", call.Arguments)
 	}
 }
 
@@ -214,7 +365,7 @@ func TestExecuteCodeStructuredContentCarriesFailedInnerCall(t *testing.T) {
 		t.Fatalf("calls = %+v, want one failed inner call", payload.Calls)
 	}
 	call := payload.Calls[0]
-	if call.Tool != "get_test_data" || !call.IsError || call.ResultPreview != "bad query syntax" {
+	if call.Tool != "get_test_data" || !call.IsError || call.Evidence != "bad query syntax" {
 		t.Fatalf("call = %+v, want failed get_test_data call with its result preview", call)
 	}
 }

@@ -5,26 +5,103 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
+
+	"last9-mcp/internal/utils"
 
 	"github.com/dop251/goja"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/errgroup"
 )
 
+// sensitiveEvidenceKey matches keys ending in a credential name after
+// isSensitiveEvidenceKey folds case and delimiters, so api_key, apiKey,
+// x-api-key, Set-Cookie and clientSecret all redact.
+var (
+	sensitiveEvidenceKey  = regexp.MustCompile(`(` + utils.CredentialKeyAlternation + `|cookie)$`)
+	sensitiveEvidenceText = regexp.MustCompile(
+		`(?i)\b[[:alnum:]_.-]*(` + utils.CredentialKeyAlternation + `|cookie)\b"?\s*[:=]\s*"?(?:bearer\s+)?[^"',}\]\s]+`,
+	)
+)
+
+func isSensitiveEvidenceKey(key string) bool {
+	folded := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return '_'
+	}, key)
+	return sensitiveEvidenceKey.MatchString(folded)
+}
+
+func redactMap(value map[string]any) map[string]any {
+	redacted, _ := redactValue(value).(map[string]any)
+	return redacted
+}
+
+func redactValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			if isSensitiveEvidenceKey(key) {
+				out[key] = "[REDACTED]"
+			} else {
+				out[key] = redactValue(item)
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i := range typed {
+			out[i] = redactValue(typed[i])
+		}
+		return out
+	case string:
+		return sensitiveEvidenceText.ReplaceAllString(typed, "$1=[REDACTED]")
+	default:
+		return value
+	}
+}
+
+func boundEvidence(value any, maxBytes int) (any, bool) {
+	b, err := json.Marshal(value)
+	if err != nil {
+		return "[unavailable]", true
+	}
+	if len(b) <= maxBytes {
+		return value, false
+	}
+	marker := fmt.Sprintf("[evidence truncated at %d bytes]", maxBytes)
+	return marker, true
+}
+
+func boundArguments(value map[string]any) map[string]any {
+	b, err := json.Marshal(value)
+	if err == nil && len(b) <= DefaultMaxArgumentsBytes {
+		return value
+	}
+	return map[string]any{"_truncated": true}
+}
+
 // Default execution bounds for one execute_code invocation.
 const (
-	DefaultTimeout        = 45 * time.Second
-	DefaultMaxCalls       = 20
-	DefaultMaxConcurrency = 5
-	DefaultMaxRawBytes    = 10 << 20 // 10 MiB cumulative tool output
-	DefaultMaxOutputBytes = 32 << 10 // 32 KiB returned to the model
-	DefaultMaxMemoryBytes = 64 << 20 // 64 MiB worker allocation headroom
+	DefaultTimeout           = 45 * time.Second
+	DefaultMaxCalls          = 20
+	DefaultMaxConcurrency    = 5
+	DefaultMaxRawBytes       = 10 << 20 // 10 MiB cumulative tool output
+	DefaultMaxOutputBytes    = 32 << 10 // 32 KiB returned to the model
+	DefaultMaxMemoryBytes    = 64 << 20 // 64 MiB worker allocation headroom
+	DefaultMaxEvidenceBytes  = 4 << 10
+	DefaultMaxArgumentsBytes = 4 << 10
 )
 
 // maxEnvOutputBytes bounds the env override for MaxOutputBytes: hosts that need
@@ -77,39 +154,14 @@ func (l Limits) withDefaults() Limits {
 
 // CallRecord summarizes one inner tool call made by a script.
 type CallRecord struct {
-	Tool          string         `json:"tool"`
-	Args          map[string]any `json:"args,omitempty"`
-	DurationMs    int64          `json:"duration_ms"`
-	IsError       bool           `json:"is_error,omitempty"`
-	ResultPreview string         `json:"result_preview,omitempty"`
-}
-
-// maxRecordedArgsBytes bounds the JSON size of one recorded call's args.
-const maxRecordedArgsBytes = 8 << 10
-
-// maxResultPreviewBytes bounds the recorded result preview of one inner call.
-const maxResultPreviewBytes = 512
-
-func recordArgs(args map[string]any) map[string]any {
-	if args == nil {
-		args = map[string]any{}
-	}
-	if b, err := json.Marshal(args); err != nil || len(b) > maxRecordedArgsBytes {
-		return map[string]any{"_truncated": true}
-	}
-	return args
-}
-
-func truncatePreview(raw string) string {
-	if len(raw) <= maxResultPreviewBytes {
-		return raw
-	}
-	const marker = "…"
-	cut := maxResultPreviewBytes - len(marker)
-	for cut > 0 && !utf8.ValidString(raw[:cut]) {
-		cut--
-	}
-	return raw[:cut] + marker
+	Sequence          int            `json:"sequence"`
+	Tool              string         `json:"tool"`
+	Arguments         map[string]any `json:"arguments"`
+	Executed          bool           `json:"executed"`
+	DurationMs        int64          `json:"duration_ms"`
+	IsError           bool           `json:"is_error,omitempty"`
+	Evidence          any            `json:"evidence,omitempty"`
+	EvidenceTruncated bool           `json:"evidence_truncated,omitempty"`
 }
 
 // RunResult is the bounded output and call trace of one script run.
@@ -134,6 +186,11 @@ func NewExecutor(registry *Registry, limits Limits) *Executor {
 }
 
 var errExecutionTimeout = errors.New("script execution timed out")
+
+type notExecutedError struct{ err error }
+
+func (e notExecutedError) Error() string { return e.err.Error() }
+func (e notExecutedError) Unwrap() error { return e.err }
 
 func (e *Executor) runInProcess(ctx context.Context, code string) (*RunResult, error) {
 	if strings.TrimSpace(code) == "" {
@@ -207,6 +264,7 @@ func (s *runState) result(output string) *RunResult {
 	s.mu.Lock()
 	calls := append([]CallRecord(nil), s.calls...)
 	s.mu.Unlock()
+	sort.Slice(calls, func(i, j int) bool { return calls[i].Sequence < calls[j].Sequence })
 	return &RunResult{
 		Output:    output,
 		Calls:     calls,
@@ -230,45 +288,94 @@ func boundOutput(output string, maxBytes int, label string) (string, bool) {
 }
 
 func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
+	admitted, sequence := s.reserveParallelCalls(1)
+	if admitted == 0 {
+		return nil, fmt.Errorf("exceeded maximum of %d tool calls per execute_code run", s.executor.limits.MaxCalls)
+	}
+	return s.invokeToolAt(name, args, sequence)
+}
+
+func (s *runState) reserveParallelCalls(requested int) (int, int) {
+	for {
+		used := s.callCount.Load()
+		remaining := int64(s.executor.limits.MaxCalls) - used
+		if remaining <= 0 {
+			return 0, int(used) + 1
+		}
+		admitted := min(requested, int(remaining))
+		if s.callCount.CompareAndSwap(used, used+int64(admitted)) {
+			return admitted, int(used) + 1
+		}
+	}
+}
+
+func (s *runState) invokeToolAt(name string, args map[string]any, sequence int) (any, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	rec := CallRecord{Sequence: sequence, Tool: name, Arguments: boundArguments(redactMap(args))}
+	s.mu.Lock()
+	s.calls = append(s.calls, rec)
+	callIndex := len(s.calls) - 1
+	s.mu.Unlock()
+	finish := func(outcome callOutcome) {
+		evidence, truncated := boundEvidence(redactValue(outcome.evidence), DefaultMaxEvidenceBytes)
+		s.mu.Lock()
+		s.calls[callIndex].Arguments = boundArguments(redactMap(args))
+		s.calls[callIndex].Executed = outcome.executed
+		s.calls[callIndex].IsError = outcome.isError
+		s.calls[callIndex].DurationMs = outcome.durationMs
+		s.calls[callIndex].Evidence = evidence
+		s.calls[callIndex].EvidenceTruncated = truncated
+		s.mu.Unlock()
+	}
 	entry, ok := s.executor.registry.Lookup(name)
 	if !ok {
 		msg := fmt.Sprintf("tool %q is not available in code mode (only read-only tools in the active toolset can be called; use search_tools to discover tools, or call write tools directly)", name)
 		if hints := suggestToolSignatures(s.executor.registry, name, 3); len(hints) > 0 {
 			msg += ". Did you mean: " + strings.Join(hints, "; ")
 		}
+		finish(callOutcome{isError: true, evidence: map[string]any{"error": msg}})
 		return nil, errors.New(msg)
 	}
-	n := s.callCount.Add(1)
-	if int(n) > s.executor.limits.MaxCalls {
-		return nil, fmt.Errorf("exceeded maximum of %d tool calls per execute_code run", s.executor.limits.MaxCalls)
-	}
-	if args == nil {
-		args = map[string]any{}
-	}
 	start := time.Now()
+	prepared, err := entry.prepare(args)
+	if err != nil {
+		finish(callOutcome{isError: true, durationMs: time.Since(start).Milliseconds(), evidence: map[string]any{"error": err.Error()}})
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	args = prepared
+	s.mu.Lock()
+	s.calls[callIndex].Arguments = boundArguments(redactMap(args))
+	s.mu.Unlock()
 	res, err := entry.call(s.execCtx, args)
 	dur := time.Since(start).Milliseconds()
 
-	rec := CallRecord{Tool: name, Args: recordArgs(args), DurationMs: dur, IsError: err != nil || (res != nil && res.IsError)}
 	if err != nil {
-		s.mu.Lock()
-		s.calls = append(s.calls, rec)
-		s.mu.Unlock()
+		var skipped notExecutedError
+		finish(callOutcome{executed: !errors.As(err, &skipped), isError: true, durationMs: dur, evidence: map[string]any{"error": err.Error()}})
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	raw := extractResultText(res)
-	rec.ResultPreview = truncatePreview(raw)
-	s.mu.Lock()
-	s.calls = append(s.calls, rec)
-	s.mu.Unlock()
+	parsed := parseToolOutput(raw)
 	totalBytes := s.rawBytes.Add(int64(len(raw)))
 	if totalBytes > s.executor.limits.MaxRawBytes {
+		finish(callOutcome{executed: true, isError: true, durationMs: dur, evidence: parsed})
 		return nil, fmt.Errorf("exceeded maximum cumulative tool payload (%d bytes); narrow your query or limit", s.executor.limits.MaxRawBytes)
 	}
 	if res != nil && res.IsError {
+		finish(callOutcome{executed: true, isError: true, durationMs: dur, evidence: parsed})
 		return nil, fmt.Errorf("%s returned error: %s\nExpected signature: %s", name, raw, FormatSignature(entry))
 	}
-	return parseToolOutput(raw), nil
+	finish(callOutcome{executed: true, durationMs: dur, evidence: parsed})
+	return parsed, nil
+}
+
+type callOutcome struct {
+	executed   bool
+	isError    bool
+	durationMs int64
+	evidence   any
 }
 
 func suggestToolSignatures(reg *Registry, query string, limit int) []string {
@@ -377,13 +484,15 @@ func runParallel(state *runState, arg goja.Value) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		out := make([]any, len(specs))
+		admitted, firstSequence := state.reserveParallelCalls(len(specs))
+		out := make([]any, admitted)
 		g, _ := errgroup.WithContext(state.execCtx)
 		g.SetLimit(state.executor.limits.MaxConcurrency)
-		for i, sp := range specs {
+		for i, sp := range specs[:admitted] {
 			idx, spec := i, sp
+			sequence := firstSequence + i
 			g.Go(func() error {
-				res, err := state.invokeTool(spec.tool, spec.args)
+				res, err := state.invokeToolAt(spec.tool, spec.args, sequence)
 				if err != nil {
 					return err
 				}
@@ -394,25 +503,34 @@ func runParallel(state *runState, arg goja.Value) (any, error) {
 		if err := g.Wait(); err != nil {
 			return nil, err
 		}
+		if admitted < len(specs) {
+			return nil, fmt.Errorf("exceeded maximum of %d tool calls per execute_code run", state.executor.limits.MaxCalls)
+		}
 		return out, nil
 	case map[string]any:
 		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
 		specs := make([]parallelSpec, 0, len(v))
-		for k, raw := range v {
+		for _, k := range keys {
+			raw := v[k]
 			sp, err := parseOneSpec(raw)
 			if err != nil {
 				return nil, fmt.Errorf("parallel[%q]: %w", k, err)
 			}
-			keys = append(keys, k)
 			specs = append(specs, sp)
 		}
-		results := make([]any, len(specs))
+		admitted, firstSequence := state.reserveParallelCalls(len(specs))
+		results := make([]any, admitted)
 		g, _ := errgroup.WithContext(state.execCtx)
 		g.SetLimit(state.executor.limits.MaxConcurrency)
-		for i, sp := range specs {
+		for i, sp := range specs[:admitted] {
 			idx, spec := i, sp
+			sequence := firstSequence + i
 			g.Go(func() error {
-				res, err := state.invokeTool(spec.tool, spec.args)
+				res, err := state.invokeToolAt(spec.tool, spec.args, sequence)
 				if err != nil {
 					return err
 				}
@@ -422,6 +540,9 @@ func runParallel(state *runState, arg goja.Value) (any, error) {
 		}
 		if err := g.Wait(); err != nil {
 			return nil, err
+		}
+		if admitted < len(specs) {
+			return nil, fmt.Errorf("exceeded maximum of %d tool calls per execute_code run", state.executor.limits.MaxCalls)
 		}
 		out := make(map[string]any, len(keys))
 		for i, k := range keys {
