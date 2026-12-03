@@ -12,7 +12,7 @@ Fetch log lines for one service (`service_name`, optional `severity_filters`, `b
 
 **Prefer `get_logs` when:** you need parse/aggregate/`window_aggregate`, multiple HTTP statuses in one `$or`, numeric/range comparisons, or an ad-hoc pipeline.
 
-**Lines:** A request for the last/first N lines needs `response_mode: "raw"` with `limit: N`; otherwise omit `response_mode`. Max 32000 bytes (truncates/errors); >20 lines default to summary.
+**Lines:** Requests for the last/first N lines need `response_mode: "raw"` with `limit: N`; otherwise omit `response_mode`. Max 32000 bytes (truncates/errors); >20 lines default to summary.
 
 **Time/index:** `lookback_minutes` default 60, min 1; `body_filters` requires explicit `lookback_minutes` or `start_time_iso`. Use `start_time_iso`+`end_time_iso` (RFC3339) for absolute windows. Use a named `index` (`physical_index:<name>` / `rehydration_index:<block>`) or one from `get_service_profile`. Match env via `log_index_envs`; query matching indexes separately. Omit `index` for `default` or unknown.
 
