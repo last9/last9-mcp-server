@@ -24,6 +24,13 @@ var errInvalidServiceChoiceState = errors.New("invalid service-name disambiguati
 
 type serviceCandidateResolver func(context.Context, string) ([]string, error)
 
+type serviceDisambiguator[In, Out any] struct {
+	confirmer *destructiveConfirmer
+	toolName  string
+	next      mcp.ToolHandlerFor[In, Out]
+	resolve   serviceCandidateResolver
+}
+
 type serviceChoiceState struct {
 	Tool       string          `json:"tool"`
 	Arguments  json.RawMessage `json:"arguments"`
@@ -31,13 +38,13 @@ type serviceChoiceState struct {
 	Nonce      string          `json:"nonce"`
 }
 
-func disambiguateService[In, Out any](confirmer *destructiveConfirmer, toolName string, next mcp.ToolHandlerFor[In, Out], resolve serviceCandidateResolver) mcp.ToolHandlerFor[In, Out] {
+func disambiguateService[In, Out any](d serviceDisambiguator[In, Out]) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		retry := req.Params.RequestState != "" || req.Params.InputResponses != nil
 		if retry {
-			state, ok := parseServiceChoiceState(req.Params.RequestState, confirmer.key)
+			state, ok := parseServiceChoiceState(req.Params.RequestState, d.confirmer.key)
 			arguments, err := json.Marshal(in)
-			if err != nil || !ok || state.Tool != toolName || !hmac.Equal(state.Arguments, arguments) || !confirmer.states.consume(req.Params.RequestState, utils.Now()) {
+			if err != nil || !ok || state.Tool != d.toolName || !hmac.Equal(state.Arguments, arguments) || !d.confirmer.states.consume(req.Params.RequestState, utils.Now()) {
 				return nil, *new(Out), errInvalidServiceChoiceState
 			}
 			response, ok := req.Params.InputResponses[serviceChoiceRequest].(*mcp.ElicitResult)
@@ -55,10 +62,10 @@ func disambiguateService[In, Out any](confirmer *destructiveConfirmer, toolName 
 			if err != nil {
 				return nil, *new(Out), err
 			}
-			return next(ctx, req, selected)
+			return d.next(ctx, req, selected)
 		}
 
-		result, out, err := next(ctx, req, in)
+		result, out, err := d.next(ctx, req, in)
 		if err != nil || !supportsFormElicitation(req) || !emptyServiceResult(result) {
 			return result, out, err
 		}
@@ -71,15 +78,15 @@ func disambiguateService[In, Out any](confirmer *destructiveConfirmer, toolName 
 			return result, out, nil
 		}
 		requested, _ := fields[serviceChoiceRequest].(string)
-		candidates, resolveErr := resolve(ctx, requested)
+		candidates, resolveErr := d.resolve(ctx, requested)
 		if resolveErr != nil || len(candidates) < 2 || len(candidates) > 3 {
 			return result, out, nil
 		}
-		state, err := newServiceChoiceState(toolName, arguments, candidates, confirmer.key)
+		state, err := newServiceChoiceState(serviceChoiceState{Tool: d.toolName, Arguments: arguments, Candidates: candidates}, d.confirmer.key)
 		if err != nil {
 			return nil, *new(Out), err
 		}
-		confirmer.states.issue(state, utils.Now())
+		d.confirmer.states.issue(state, utils.Now())
 		return serviceChoiceResult(requested, candidates, state), *new(Out), nil
 	}
 }
@@ -119,12 +126,13 @@ func replaceServiceName[In any](in In, choice string) (In, error) {
 	return selected, nil
 }
 
-func newServiceChoiceState(tool string, arguments json.RawMessage, candidates []string, key []byte) (string, error) {
+func newServiceChoiceState(state serviceChoiceState, key []byte) (string, error) {
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	payload, err := json.Marshal(serviceChoiceState{Tool: tool, Arguments: arguments, Candidates: candidates, Nonce: base64.RawURLEncoding.EncodeToString(nonce)})
+	state.Nonce = base64.RawURLEncoding.EncodeToString(nonce)
+	payload, err := json.Marshal(state)
 	if err != nil {
 		return "", err
 	}

@@ -45,6 +45,11 @@ type suggestAPIResponse struct {
 	Query       string           `json:"query"`
 }
 
+type suggestionSource struct {
+	client *http.Client
+	cfg    models.Config
+}
+
 // suggestRequest is the POST body sent to the API's /suggest endpoint.
 type suggestRequest struct {
 	Query    string `json:"q"`
@@ -56,6 +61,7 @@ type suggestRequest struct {
 
 // NewDidYouMeanHandler returns the handler for the did_you_mean MCP tool.
 func NewDidYouMeanHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, DidYouMeanArgs) (*mcp.CallToolResult, any, error) {
+	source := suggestionSource{client: client, cfg: cfg}
 	return func(ctx context.Context, req *mcp.CallToolRequest, args DidYouMeanArgs) (*mcp.CallToolResult, any, error) {
 		query := strings.TrimSpace(args.Query)
 		if query == "" {
@@ -73,7 +79,7 @@ func NewDidYouMeanHandler(client *http.Client, cfg models.Config) func(context.C
 			return result, nil, err
 		}
 
-		suggestions, err := fetchSuggestions(ctx, client, cfg, query, strings.TrimSpace(args.Type))
+		suggestions, err := source.fetch(ctx, query, strings.TrimSpace(args.Type))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -104,12 +110,16 @@ func NewDidYouMeanHandler(client *http.Client, cfg models.Config) func(context.C
 	}
 }
 
-// ServiceNameCandidates returns the same ranked service suggestions as did_you_mean.
-func ServiceNameCandidates(ctx context.Context, client *http.Client, cfg models.Config, query string) ([]string, error) {
-	if cfg.TokenManager == nil {
+func NewServiceNameResolver(client *http.Client, cfg models.Config) func(context.Context, string) ([]string, error) {
+	source := suggestionSource{client: client, cfg: cfg}
+	return source.serviceNameCandidates
+}
+
+func (s suggestionSource) serviceNameCandidates(ctx context.Context, query string) ([]string, error) {
+	if s.cfg.TokenManager == nil {
 		return nil, fmt.Errorf("token manager is not configured")
 	}
-	items, err := fetchSuggestions(ctx, client, cfg, strings.TrimSpace(query), "service")
+	items, err := s.fetch(ctx, strings.TrimSpace(query), "service")
 	if err != nil {
 		return nil, err
 	}
@@ -126,12 +136,12 @@ func ServiceNameCandidates(ctx context.Context, client *http.Client, cfg models.
 	return match.Candidates, nil
 }
 
-func fetchSuggestions(ctx context.Context, client *http.Client, cfg models.Config, query, entityType string) ([]suggestionItem, error) {
+func (s suggestionSource) fetch(ctx context.Context, query, entityType string) ([]suggestionItem, error) {
 	payload := suggestRequest{
 		Query:    query,
-		ReadURL:  cfg.PrometheusReadURL,
-		Username: cfg.PrometheusUsername,
-		Password: cfg.PrometheusPassword,
+		ReadURL:  s.cfg.PrometheusReadURL,
+		Username: s.cfg.PrometheusUsername,
+		Password: s.cfg.PrometheusPassword,
 	}
 	if entityType != "" {
 		payload.Type = entityType
@@ -142,7 +152,7 @@ func fetchSuggestions(ctx context.Context, client *http.Client, cfg models.Confi
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	apiURL := fmt.Sprintf("%s%s", cfg.APIBaseURL, constants.EndpointSuggest)
+	apiURL := fmt.Sprintf("%s%s", s.cfg.APIBaseURL, constants.EndpointSuggest)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
@@ -150,9 +160,9 @@ func fetchSuggestions(ctx context.Context, client *http.Client, cfg models.Confi
 
 	httpReq.Header.Set(constants.HeaderAccept, constants.HeaderAcceptJSON)
 	httpReq.Header.Set(constants.HeaderContentType, constants.HeaderContentTypeJSON)
-	httpReq.Header.Set(constants.HeaderXLast9APIToken, constants.BearerPrefix+cfg.TokenManager.GetAccessToken(ctx))
+	httpReq.Header.Set(constants.HeaderXLast9APIToken, constants.BearerPrefix+s.cfg.TokenManager.GetAccessToken(ctx))
 
-	resp, err := client.Do(httpReq)
+	resp, err := s.client.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch suggestions: %w", err)
 	}

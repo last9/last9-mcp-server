@@ -130,7 +130,7 @@ func TestServiceNameCandidatesReturnsOnlyAmbiguousMatches(t *testing.T) {
 			defer srv.Close()
 			cfg := models.Config{APIBaseURL: srv.URL, TokenManager: &auth.TokenManager{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour)}}
 
-			got, err := ServiceNameCandidates(context.Background(), srv.Client(), cfg, "checkout")
+			got, err := NewServiceNameResolver(srv.Client(), cfg)(context.Background(), "checkout")
 			if err != nil || !slices.Equal(got, tt.want) {
 				t.Fatalf("candidates=%v err=%v", got, err)
 			}
