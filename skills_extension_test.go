@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -213,5 +214,32 @@ func TestHTTPSkillsCatalogIsNotCachedAcrossToolsets(t *testing.T) {
 	}
 	if got.TTLMs != 0 {
 		t.Fatalf("skills/get ttlMs = %d, want 0", got.TTLMs)
+	}
+}
+
+func TestHTTPSkillsMethodsHandleOmittedParams(t *testing.T) {
+	ts, _ := newToolsetHTTPServer(t, "")
+
+	status, body := postRPC(t, ts, "", "", `{"jsonrpc":"2.0","id":1,"method":"skills/list"}`, nil)
+	if status != http.StatusOK || !strings.Contains(body, `"skills"`) {
+		t.Fatalf("skills/list: status %d body %q", status, body)
+	}
+
+	status, body = postRPC(t, ts, "", "", `{"jsonrpc":"2.0","id":2,"method":"skills/get"}`, nil)
+	if status != http.StatusOK || !strings.Contains(body, `"error"`) {
+		t.Fatalf("skills/get: status %d body %q", status, body)
+	}
+	status, body = postRPC(t, ts, "", "", `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`, nil)
+	if status != http.StatusOK || !strings.Contains(body, `"tools"`) {
+		t.Fatalf("tools/list after omitted params: status %d body %q", status, body)
+	}
+}
+
+func TestHTTPSkillsListReturnsEmptyArray(t *testing.T) {
+	ts, _ := newToolsetHTTPServer(t, "")
+
+	status, body := postRPC(t, ts, "alerts", "", `{"jsonrpc":"2.0","id":1,"method":"skills/list","params":{}}`, nil)
+	if status != http.StatusOK || !strings.Contains(body, `"skills":[]`) {
+		t.Fatalf("skills/list: status %d body %q", status, body)
 	}
 }
