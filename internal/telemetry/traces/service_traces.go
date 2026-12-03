@@ -282,6 +282,7 @@ func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(contex
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
+		jsonData = projectTraceJSON(req, jsonData)
 
 		// Build deep link URL
 		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)

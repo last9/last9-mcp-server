@@ -36,7 +36,7 @@ var descriptionBudgetOverrides = map[string]int{
 // servedSizeBudgets cap description plus compact input schema JSON for tools
 // whose hand-built schema weighs as much as their description.
 var servedSizeBudgets = map[string]int{
-	"get_logs": 8132,
+	"get_logs": 8236,
 }
 
 // maxSchemaDepth bounds input schema nesting (root = 1). The dashboard write
@@ -65,6 +65,8 @@ var legacyToolNames = map[string]bool{
 
 var resourceURIPattern = regexp.MustCompile(`last9://[A-Za-z0-9_./-]*[A-Za-z0-9_]`)
 
+var forbiddenRootSchemaKeywords = []string{"anyOf", "oneOf", "allOf", "enum", "const", "not"}
+
 // toolMetadataViolations returns every static metadata rule tool breaks.
 // resources is the set of registered resource URIs.
 func toolMetadataViolations(tool *mcp.Tool, resources map[string]bool) []string {
@@ -90,6 +92,16 @@ func toolMetadataViolations(tool *mcp.Tool, resources map[string]bool) []string 
 		}
 	}
 	schema := schemaAsAny(tool.InputSchema)
+	root, ok := schema.(map[string]any)
+	if !ok || root["type"] != "object" {
+		out = append(out, `input schema root must have type "object"`)
+	} else {
+		for _, keyword := range forbiddenRootSchemaKeywords {
+			if _, exists := root[keyword]; exists {
+				out = append(out, fmt.Sprintf("input schema root must not use %s", keyword))
+			}
+		}
+	}
 	for _, v := range schemaEnumValues(schema) {
 		if _, ok := v.(string); !ok {
 			out = append(out, fmt.Sprintf("schema enum value %v (%T) is not a string", v, v))
@@ -291,8 +303,15 @@ func TestToolMetadataViolationsCatchBadFixtures(t *testing.T) {
 		{name: "namespaced verb", tool: &mcp.Tool{Name: "grafana_list_fixtures", Description: "ok", InputSchema: okSchema}},
 		{name: "over default budget", tool: &mcp.Tool{Name: "get_fixture", Description: strings.Repeat("x", defaultDescriptionBudget+1), InputSchema: okSchema}, want: "budget 2500"},
 		{name: "over override budget", tool: &mcp.Tool{Name: "get_logs", Description: strings.Repeat("x", descriptionBudgetOverrides["get_logs"]+1), InputSchema: okSchema}, want: "budget 3866"},
-		{name: "over served-size budget", tool: &mcp.Tool{Name: "get_logs", Description: "ok", InputSchema: map[string]any{"description": strings.Repeat("x", servedSizeBudgets["get_logs"])}}, want: "served-size budget 8132"},
+		{name: "over served-size budget", tool: &mcp.Tool{Name: "get_logs", Description: "ok", InputSchema: map[string]any{"type": "object", "description": strings.Repeat("x", servedSizeBudgets["get_logs"])}}, want: "served-size budget 8236"},
 		{name: "unregistered resource", tool: &mcp.Tool{Name: "get_fixture", Description: "See last9://reference/nope.", InputSchema: okSchema}, want: "unregistered resource last9://reference/nope"},
+		{name: "non-object root", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "string"}}, want: `root must have type "object"`},
+		{name: "root anyOf", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "anyOf": []any{okSchema}}}, want: "root must not use anyOf"},
+		{name: "root oneOf", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "oneOf": []any{okSchema}}}, want: "root must not use oneOf"},
+		{name: "root allOf", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "allOf": []any{okSchema}}}, want: "root must not use allOf"},
+		{name: "root enum", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "enum": []any{"x"}}}, want: "root must not use enum"},
+		{name: "root const", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "const": map[string]any{}}}, want: "root must not use const"},
+		{name: "root not", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "not": okSchema}}, want: "root must not use not"},
 		{name: "integer enum", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 			"version": map[string]any{"type": "integer", "enum": []any{float64(1)}},
 		}}}, want: "enum value 1 (float64)"},

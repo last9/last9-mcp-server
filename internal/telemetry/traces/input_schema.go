@@ -72,7 +72,8 @@ func GetTracesInputSchema() map[string]interface{} {
 				"description": "Maximum number of traces to return (optional, default: 5000).",
 			},
 			"region": map[string]interface{}{
-				"type": []string{"string", "null"}, "description": "Region to query. Defaults to the configured region.",
+				"type":        []string{"string", "null"},
+				"description": "Optional region override; defaults to the configured datasource region.",
 			},
 		},
 		"required": []string{"tracejson_query"},

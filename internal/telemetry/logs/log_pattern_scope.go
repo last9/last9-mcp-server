@@ -55,9 +55,10 @@ type logPatternScope struct {
 	query      []map[string]interface{}
 	index      string
 	sampleSize int
+	projection serviceLogProjection
 }
 
-func newLogPatternScope(args LogPatternScopeArgs) (logPatternScope, error) {
+func newLogPatternScope(args LogPatternScopeArgs, messageFields ...string) (logPatternScope, error) {
 	service := strings.TrimSpace(args.ServiceName)
 	if service == "" {
 		return logPatternScope{}, fmt.Errorf("service_name is required")
@@ -71,9 +72,17 @@ func newLogPatternScope(args LogPatternScopeArgs) (logPatternScope, error) {
 		return logPatternScope{}, fmt.Errorf("invalid index: %w", err)
 	}
 	env := strings.TrimSpace(args.Env)
+	messageField := ""
+	if len(messageFields) > 0 {
+		messageField = messageFields[0]
+	}
+	projection, err := compileLogProjection(messageField, nil)
+	if err != nil {
+		return logPatternScope{}, err
+	}
 	query := buildServiceLogsQuery(service, args.SeverityFilters, args.BodyFilters)
 	query = addServiceLogsEnvFilter(query, env)
-	return logPatternScope{service: service, env: env, query: query, index: index, sampleSize: sampleSize}, nil
+	return logPatternScope{service: service, env: env, query: query, index: index, sampleSize: sampleSize, projection: projection}, nil
 }
 
 func (args LogPatternScopeArgs) timeRange() (time.Time, time.Time, error) {
@@ -99,7 +108,7 @@ func (args LogPatternScopeArgs) timeRange() (time.Time, time.Time, error) {
 }
 
 func (s logPatternScope) sample(ctx context.Context, client *http.Client, cfg models.Config, start, end time.Time) ([]LogEntry, LogPatternWindow, error) {
-	logs, err := fetchServiceLogs(ctx, client, cfg, s.service, start, end, s.sampleSize, cloneLogJSONQuery(s.query), s.index)
+	logs, err := fetchServiceLogs(ctx, client, cfg, s.service, start, end, s.sampleSize, cloneLogJSONQuery(s.query), s.index, s.projection)
 	if err != nil {
 		return nil, LogPatternWindow{}, fmt.Errorf("failed to sample logs: %w", err)
 	}
@@ -116,7 +125,7 @@ func (s logPatternScope) sampleChunks(ctx context.Context, client *http.Client, 
 			chunkStart = start
 		}
 		remaining := s.sampleSize - len(lines)
-		logs, err := fetchServiceLogs(ctx, client, cfg, s.service, chunkStart, currentEnd, remaining, cloneLogJSONQuery(s.query), s.index)
+		logs, err := fetchServiceLogs(ctx, client, cfg, s.service, chunkStart, currentEnd, remaining, cloneLogJSONQuery(s.query), s.index, s.projection)
 		if err != nil {
 			cause, _ := classifyScanError(err)
 			if len(lines) == 0 || cause != utils.GuidanceCauseTimeout {

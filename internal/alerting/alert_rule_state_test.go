@@ -31,8 +31,9 @@ func newAlertRuleStateTestConfig(serverURL string) models.Config {
 }
 
 type alertRuleStateDatapoint struct {
-	Timestamp int64 `json:"timestamp"`
-	IsFiring  int   `json:"is_firing"`
+	Timestamp      int64  `json:"timestamp"`
+	TimestampLocal string `json:"timestamp_local,omitempty"`
+	IsFiring       int    `json:"is_firing"`
 }
 
 func decodeAlertRuleStateResult(t *testing.T, result *mcp.CallToolResult) map[string][]alertRuleStateDatapoint {
@@ -129,6 +130,38 @@ func TestAlertRuleStateHandler_GroupsRulesAcrossTimestamps(t *testing.T) {
 	}
 	if rule2[0].IsFiring != 0 || rule2[1].IsFiring != 1 {
 		t.Errorf("Expected rule-2 to flip from 0 to 1, got %+v", rule2)
+	}
+}
+
+func TestAlertRuleStateHandler_PreservesRuleMapWithClientTimezone(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"timestamp": 1718000000,
+			"window": 60,
+			"alert_rules": [{"rule_id": "test-rule", "state": "firing"}]
+		}`))
+	}))
+	defer server.Close()
+
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}
+	result, _, err := NewAlertRuleStateHandler(server.Client(), newAlertRuleStateTestConfig(server.URL))(
+		context.Background(), req, AlertRuleStateRequest{
+			StartTime: ts(1718000000),
+			EndTime:   ts(1718000001),
+			Step:      60,
+		},
+	)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	decoded := decodeAlertRuleStateResult(t, result)
+	if len(decoded) != 1 {
+		t.Fatalf("Expected only the rule-ID entry, got keys: %v", mapKeys(decoded))
+	}
+	if got := decoded["test-rule"][0].TimestampLocal; got != "2024-06-10T11:43:20+05:30" {
+		t.Fatalf("Expected local timestamp, got %q", got)
 	}
 }
 

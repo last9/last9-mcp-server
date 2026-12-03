@@ -947,10 +947,14 @@ func decodeGetLogsBody(t *testing.T, result *mcp.CallToolResult) map[string]inte
 func TestGetLogsHandlerAcceptsSafeQuantileInputs(t *testing.T) {
 	field := "attributes['latency_ms']"
 	numericFilter, aggregate := testCanonicalNumericFilter(field), testQuantileAggregate(field)
-	requestCount := 0
+	var requestCount atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestCount++
+		requestCount.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == constants.EndpointLogsSeries {
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"latency_ms":"123"}]}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"dataframe","result":[]}}`))
 	}))
 	defer server.Close()
@@ -983,17 +987,20 @@ func TestGetLogsHandlerAcceptsSafeQuantileInputs(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
 				LogjsonQuery:    tc.stages,
 				LookbackMinutes: 5,
 			})
 			if err != nil {
 				t.Fatalf("handler rejected safe quantile pipeline: %v", err)
 			}
+			if result.IsError {
+				t.Fatalf("handler returned a tool error for safe quantile pipeline: %#v", result)
+			}
 		})
 	}
-	if requestCount != 3 {
-		t.Fatalf("expected one API request per safe case, got %d", requestCount)
+	if got := requestCount.Load(); got != 5 {
+		t.Fatalf("expected discovery and sampling before the unparsed indexed case, plus one query per safe case; got %d requests", got)
 	}
 }
 
@@ -1096,8 +1103,8 @@ func TestGetLogsHandlerPartialGroupedCountSkipsCountSanity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}
-	if logsRequests != 1 {
-		t.Fatalf("expected one logs request, got %d", logsRequests)
+	if logsRequests != 2 {
+		t.Fatalf("expected body sampling and the aggregate query, got %d logs requests", logsRequests)
 	}
 	if baselineRequests != 0 {
 		t.Fatalf("partial aggregate must skip count sanity baseline, got %d requests", baselineRequests)
