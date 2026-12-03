@@ -216,15 +216,25 @@ func loadSkillToolsets(t *testing.T) []skillToolsets {
 			t.Errorf("%s has no last9-toolsets metadata", path)
 			return nil
 		}
-		body, readErr := agentskills.Body(strings.TrimPrefix(path, "skills/"))
+		skill := skillToolsets{path: path, declared: strings.Fields(string(match[1]))}
+		skillDir := filepath.Dir(path)
+		readErr = filepath.WalkDir(skillDir, func(documentPath string, documentEntry os.DirEntry, walkErr error) error {
+			if walkErr != nil || documentEntry.IsDir() || filepath.Ext(documentPath) != ".md" {
+				return walkErr
+			}
+			body, bodyErr := agentskills.Body(strings.TrimPrefix(documentPath, "skills/"))
+			if bodyErr != nil {
+				return bodyErr
+			}
+			for _, name := range skillToolNamePattern.FindAllString(body, -1) {
+				if registered[name] {
+					skill.tools = append(skill.tools, name)
+				}
+			}
+			return nil
+		})
 		if readErr != nil {
 			return readErr
-		}
-		skill := skillToolsets{path: path, declared: strings.Fields(string(match[1]))}
-		for _, name := range skillToolNamePattern.FindAllString(body, -1) {
-			if registered[name] {
-				skill.tools = append(skill.tools, name)
-			}
 		}
 		skills = append(skills, skill)
 		return nil
