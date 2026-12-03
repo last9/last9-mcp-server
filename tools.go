@@ -199,6 +199,18 @@ func withStructuredJSON[In, Out any](handler mcp.ToolHandlerFor[In, any]) mcp.To
 	}
 }
 
+type structuredSeries[Item any] struct {
+	Series []Item `json:"series"`
+}
+
+func withStructuredSeries[In, Item any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandlerFor[In, structuredSeries[Item]] {
+	structured := withStructuredJSON[In, []Item](handler)
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, structuredSeries[Item], error) {
+		result, series, err := structured(ctx, req, in)
+		return result, structuredSeries[Item]{Series: series}, err
+	}
+}
+
 // withCallDeadline bounds one tool call as a whole: per-chunk timeouts alone let a chunk loop
 // run for hours. Read handlers can fold canceled requests into a result, so a read result at
 // this deadline is replaced unless it carries timeout guidance; a write's may name its verify call.
@@ -470,7 +482,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Run PromQL Range Query"),
 		Description: prompts.PromqlRangeQueryDetails,
 		InputSchema: apm.PromqlRangeQueryInputSchema(),
-	}, withStructuredJSON[apm.PromqlRangeQueryArgs, []apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(client, cfg))))
+	}, withStructuredSeries[apm.PromqlRangeQueryArgs, apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(client, cfg))))
 
 	// Register PromQL instant query tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -478,7 +490,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Run PromQL Instant Query"),
 		Description: prompts.PromqlInstantQueryDetails,
 		InputSchema: apm.PromqlInstantQueryInputSchema(),
-	}, withStructuredJSON[apm.PromqlInstantQueryArgs, []apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(client, cfg))))
+	}, withStructuredSeries[apm.PromqlInstantQueryArgs, apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(client, cfg))))
 
 	// Register PromQL label values tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{

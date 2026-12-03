@@ -71,7 +71,7 @@ func TestTypedPrometheusQueriesPreserveAmbiguousDatasourceCandidates(t *testing.
 	want := `datasource "prod" is not an exact name. No query was run; retry with one of these as datasource: prod-eu, prod-us.`
 
 	t.Run("range", func(t *testing.T) {
-		handler := withStructuredJSON[apm.PromqlRangeQueryArgs, []apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(http.DefaultClient, cfg))
+		handler := withStructuredSeries[apm.PromqlRangeQueryArgs, apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(http.DefaultClient, cfg))
 		result, structured, err := handler(context.Background(), &mcp.CallToolRequest{}, apm.PromqlRangeQueryArgs{Query: "up", LookbackMinutes: 5, Datasource: "prod"})
 		if err != nil {
 			t.Fatalf("handler error: %v", err)
@@ -79,13 +79,13 @@ func TestTypedPrometheusQueriesPreserveAmbiguousDatasourceCandidates(t *testing.
 		if got := toolResultText(result); got != want {
 			t.Fatalf("text = %q, want %q", got, want)
 		}
-		if len(structured) != 0 {
+		if len(structured.Series) != 0 {
 			t.Fatalf("structured content = %#v, want empty array", structured)
 		}
 	})
 
 	t.Run("instant", func(t *testing.T) {
-		handler := withStructuredJSON[apm.PromqlInstantQueryArgs, []apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(http.DefaultClient, cfg))
+		handler := withStructuredSeries[apm.PromqlInstantQueryArgs, apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(http.DefaultClient, cfg))
 		result, structured, err := handler(context.Background(), &mcp.CallToolRequest{}, apm.PromqlInstantQueryArgs{Query: "up", Datasource: "prod"})
 		if err != nil {
 			t.Fatalf("handler error: %v", err)
@@ -93,7 +93,7 @@ func TestTypedPrometheusQueriesPreserveAmbiguousDatasourceCandidates(t *testing.
 		if got := toolResultText(result); got != want {
 			t.Fatalf("text = %q, want %q", got, want)
 		}
-		if len(structured) != 0 {
+		if len(structured.Series) != 0 {
 			t.Fatalf("structured content = %#v, want empty array", structured)
 		}
 	})
@@ -225,8 +225,8 @@ func testTypedPrometheusContracts(t *testing.T, populated bool) {
 	server := typedPromServer(t, populated)
 	defer server.Close()
 	cfg := typedOutputConfig(server.URL)
-	assertRegisteredOutputContract(t, "prometheus_instant_query", withStructuredJSON[apm.PromqlInstantQueryArgs, []apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(server.Client(), cfg)), apm.PromqlInstantQueryArgs{Query: "up"})
-	assertRegisteredOutputContract(t, "prometheus_range_query", withStructuredJSON[apm.PromqlRangeQueryArgs, []apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(server.Client(), cfg)), apm.PromqlRangeQueryArgs{Query: "up", LookbackMinutes: 5})
+	assertRegisteredOutputContract(t, "prometheus_instant_query", withStructuredSeries[apm.PromqlInstantQueryArgs, apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(server.Client(), cfg)), apm.PromqlInstantQueryArgs{Query: "up"})
+	assertRegisteredOutputContract(t, "prometheus_range_query", withStructuredSeries[apm.PromqlRangeQueryArgs, apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(server.Client(), cfg)), apm.PromqlRangeQueryArgs{Query: "up", LookbackMinutes: 5})
 }
 
 func testTypedServiceContracts(t *testing.T, populated bool) {
