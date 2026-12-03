@@ -121,7 +121,9 @@ func (h *HTTPServer) Handler() http.Handler {
 	mux := http.NewServeMux()
 	sessions := withRequestLifetime(withClientSessions(withValidTelemetryHeaders(mcpHandler)))
 	mux.HandleFunc("GET /server-card", h.handleServerCard)
+	mux.HandleFunc("OPTIONS /server-card", h.handleServerCard)
 	mux.HandleFunc("GET /mcp/server-card", h.handleServerCard)
+	mux.HandleFunc("OPTIONS /mcp/server-card", h.handleServerCard)
 	mux.Handle("/", sessions)    // Root endpoint for standard MCP clients
 	mux.Handle("/mcp", sessions) // /mcp endpoint for explicit MCP usage
 	mux.HandleFunc("/health", h.handleHealth)
@@ -183,6 +185,10 @@ func (h *HTTPServer) handleServerCard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Methods", "GET")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, If-None-Match")
 	w.Header().Set("Access-Control-Expose-Headers", "ETag")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if r.Header.Get("If-None-Match") == h.serverCardETag {
 		w.WriteHeader(http.StatusNotModified)
 		return
