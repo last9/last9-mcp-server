@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Destructive `delete_*` tools ask for yes/no confirmation through MCP form elicitation when the client advertises it, read per request for 2026-07-28 clients; decline or cancel sends no write, and confirmations are signed, one-time, expiring and bound to the original arguments. Clients without elicitation, and pre-2026-07-28 clients over `--http`, retain their existing behavior. Operators whose clients already prompt can opt out with `--disable_elicitation` / `LAST9_DISABLE_ELICITATION=true` (#764).
 - Added a hosted MCP plugin package with portable Agent Plugins metadata, Claude and Cursor compatibility manifests, and Last9-owned marketplace indexes; vendor catalog submissions and authenticated client verification remain separate (#775).
 - Added official MCP Registry metadata for hosted browser-OAuth and local npm installations, with registry publication following successful npm releases and no runtime behavior change (#744).
 - `execute_code` returns a bounded structured trace of each inner tool call, including its arguments, duration, error status and result preview, so hosts and evaluators can inspect calls hidden behind the Code Mode wrapper (#742).
