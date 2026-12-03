@@ -103,7 +103,7 @@ func TestRegisteredDeleteReturnsInputRequired(t *testing.T) {
 
 func TestConfirmDestructiveWrite(t *testing.T) {
 	called := 0
-	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), newDestructiveConfirmationStore(), func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		called++
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "deleted"}}}, nil, nil
 	})
@@ -152,7 +152,7 @@ func TestConfirmDestructiveWrite(t *testing.T) {
 
 func TestConfirmDestructiveWriteFallbackAndTamper(t *testing.T) {
 	called := 0
-	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), newDestructiveConfirmationStore(), func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		called++
 		return &mcp.CallToolResult{}, nil, nil
 	})
@@ -173,6 +173,131 @@ func TestConfirmDestructiveWriteFallbackAndTamper(t *testing.T) {
 	}
 	if called != 1 {
 		t.Fatalf("calls = %d, want no write after tampering", called)
+	}
+}
+
+type widgetArgs struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	ChannelID int64  `json:"channel_id,omitempty"`
+}
+
+var formCapabilities = &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{Form: &mcp.FormElicitationCapabilities{}}}
+
+func acceptConfirmation() mcp.InputResponseMap {
+	return mcp.InputResponseMap{"confirm": &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}}
+}
+
+func countingDelete(called *int) mcp.ToolHandlerFor[widgetArgs, any] {
+	return func(context.Context, *mcp.CallToolRequest, widgetArgs) (*mcp.CallToolResult, any, error) {
+		*called++
+		return &mcp.CallToolResult{}, nil, nil
+	}
+}
+
+func TestConfirmDestructiveWriteRetryWithoutCapabilityStaysConfirmed(t *testing.T) {
+	called := 0
+	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), newDestructiveConfirmationStore(), countingDelete(&called))
+	args := widgetArgs{ID: "widget-7", Name: "primary"}
+	req := destructiveCallRequest(t, formCapabilities)
+	first, _, err := handler(context.Background(), req, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	retry := destructiveCallRequest(t, &mcp.ClientCapabilities{})
+	retry.Params.RequestState = first.RequestState
+	retry.Params.InputResponses = mcp.InputResponseMap{"confirm": &mcp.ElicitResult{Action: "decline"}}
+	if _, _, err := handler(context.Background(), retry, args); err != nil {
+		t.Fatal(err)
+	}
+	retry.Params.RequestState = "forged.state"
+	retry.Params.InputResponses = acceptConfirmation()
+	if _, _, err := handler(context.Background(), retry, args); err == nil {
+		t.Fatal("forged requestState from a client without elicitation accepted")
+	}
+	if called != 0 {
+		t.Fatalf("calls = %d, want no write after decline or forged state", called)
+	}
+}
+
+func TestConfirmDestructiveWriteSharesStateAcrossRegistrations(t *testing.T) {
+	called := 0
+	store := newDestructiveConfirmationStore()
+	issuer := confirmDestructiveWrite("delete_widget", []byte("secret"), store, countingDelete(&called))
+	confirmer := confirmDestructiveWrite("delete_widget", []byte("secret"), store, countingDelete(&called))
+	args := widgetArgs{ID: "widget-7", Name: "primary"}
+	req := destructiveCallRequest(t, formCapabilities)
+	first, _, err := issuer(context.Background(), req, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Params.RequestState = first.RequestState
+	req.Params.InputResponses = acceptConfirmation()
+	if _, _, err := confirmer(context.Background(), req, args); err != nil || called != 1 {
+		t.Fatalf("err = %v, calls = %d; want the other registration to accept the state once", err, called)
+	}
+	if _, _, err := issuer(context.Background(), req, args); err == nil || called != 1 {
+		t.Fatalf("err = %v, calls = %d; want replay through the issuer rejected", err, called)
+	}
+}
+
+func TestToolGatesShareConfirmationStore(t *testing.T) {
+	all, filtered := newToolGate(toolsets.Filter{}), newToolGate(toolsets.Filter{})
+	if all.confirmations == nil || all.confirmations != filtered.confirmations {
+		t.Fatal("toolset servers must share one destructive-confirmation store")
+	}
+}
+
+func TestConfirmDestructiveWriteReadsRequestCapabilities(t *testing.T) {
+	called := 0
+	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), newDestructiveConfirmationStore(), countingDelete(&called))
+	req := destructiveCallRequest(t, nil)
+	req.Params.Meta = mcp.Meta{mcp.MetaKeyClientCapabilities: map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}}
+	result, _, err := handler(context.Background(), req, widgetArgs{ID: "widget-7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called != 0 || result.InputRequests[destructiveConfirmationRequest] == nil {
+		t.Fatalf("result = %#v, calls = %d; want confirmation from request capabilities", result, called)
+	}
+}
+
+func TestConfirmDestructiveWriteAcceptsReorderedArguments(t *testing.T) {
+	called := 0
+	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), newDestructiveConfirmationStore(), countingDelete(&called))
+	args := widgetArgs{ID: "widget-7", Name: "primary"}
+	req := destructiveCallRequest(t, formCapabilities)
+	first, _, err := handler(context.Background(), req, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Params.Arguments = []byte(`{"name":"primary","id":"widget-7"}`)
+	req.Params.RequestState = first.RequestState
+	req.Params.InputResponses = acceptConfirmation()
+	if _, _, err := handler(context.Background(), req, args); err != nil || called != 1 {
+		t.Fatalf("err = %v, calls = %d; want reordered arguments accepted", err, called)
+	}
+
+	second, _, err := handler(context.Background(), destructiveCallRequest(t, formCapabilities), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Params.RequestState = second.RequestState
+	if _, _, err := handler(context.Background(), req, widgetArgs{ID: "widget-8", Name: "primary"}); err == nil || called != 1 {
+		t.Fatalf("err = %v, calls = %d; want a changed target rejected", err, called)
+	}
+}
+
+func TestConfirmDestructiveWriteShowsExactLargeChannelID(t *testing.T) {
+	handler := confirmDestructiveWrite("delete_notification_channel", []byte("secret"), newDestructiveConfirmationStore(), countingDelete(new(int)))
+	result, _, err := handler(context.Background(), destructiveCallRequest(t, formCapabilities), widgetArgs{ChannelID: 9007199254740993})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := result.InputRequests[destructiveConfirmationRequest].(*mcp.ElicitParams).Message
+	if !strings.Contains(message, "channel_id 9007199254740993") {
+		t.Fatalf("message %q missing exact channel_id", message)
 	}
 }
 

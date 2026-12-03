@@ -68,6 +68,7 @@ type toolGate struct {
 	pending            []func() error  // registrations of admitted tools, in offer order
 	codeMode           bool
 	confirmationKey    []byte
+	confirmations      *destructiveConfirmationStore
 	disableElicitation bool
 	codeEntries        []codemode.ToolEntry
 
@@ -76,10 +77,11 @@ type toolGate struct {
 
 func newToolGate(filter toolsets.Filter) *toolGate {
 	return &toolGate{
-		filter:      filter,
-		readOnly:    make(map[string]bool),
-		served:      make(toolsets.Set),
-		callTimeout: constants.ToolCallTimeout,
+		filter:        filter,
+		readOnly:      make(map[string]bool),
+		served:        make(toolsets.Set),
+		confirmations: processDestructiveConfirmations,
+		callTimeout:   constants.ToolCallTimeout,
 	}
 }
 
@@ -170,7 +172,7 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 		}
 		wrapped := withCallDeadline(gate.callTimeout, readOnly, handler)
 		if !gate.disableElicitation && tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_") {
-			wrapped = confirmDestructiveWrite(tool.Name, gate.confirmationKey, wrapped, targetResolvers...)
+			wrapped = confirmDestructiveWrite(tool.Name, gate.confirmationKey, gate.confirmations, wrapped, targetResolvers...)
 		}
 		return registerTool(server, tool, wrapped, gate.served.Allows)
 	})

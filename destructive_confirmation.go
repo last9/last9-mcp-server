@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -44,14 +45,31 @@ func deleteNotificationChannelTargetResolver(client *http.Client, cfg models.Con
 	}
 }
 
-func confirmDestructiveWrite[In, Out any](toolName string, key []byte, next mcp.ToolHandlerFor[In, Out], resolvers ...destructiveTargetResolver) mcp.ToolHandlerFor[In, Out] {
-	states := &destructiveConfirmationStore{issued: make(map[string]time.Time)}
+// processDestructiveConfirmations is shared by every registration in the
+// process, so a state issued by one toolset's server is accepted by another
+// serving the same tool. Replicas do not share it.
+var processDestructiveConfirmations = newDestructiveConfirmationStore()
+
+func newDestructiveConfirmationStore() *destructiveConfirmationStore {
+	return &destructiveConfirmationStore{issued: make(map[string]time.Time)}
+}
+
+func confirmDestructiveWrite[In, Out any](toolName string, key []byte, states *destructiveConfirmationStore, next mcp.ToolHandlerFor[In, Out], resolvers ...destructiveTargetResolver) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
-		if !supportsFormElicitation(req) {
+		// A retry carrying confirmation state is never a legacy call, whatever
+		// capabilities it now claims; otherwise a declined delete could run.
+		retry := req.Params.RequestState != "" || req.Params.InputResponses != nil
+		if !retry && !supportsFormElicitation(req) {
 			return next(ctx, req, in)
 		}
-		if req.Params.RequestState == "" {
-			state, err := newDestructiveState(toolName, req.Params.Arguments, key)
+		// Sign the validated arguments rather than the wire bytes, so member
+		// order and number spelling cannot invalidate a confirmation.
+		arguments, err := json.Marshal(in)
+		if err != nil {
+			return nil, *new(Out), fmt.Errorf("encode destructive-write arguments: %w", err)
+		}
+		if !retry {
+			state, err := newDestructiveState(toolName, arguments, key)
 			if err != nil {
 				return nil, *new(Out), fmt.Errorf("create destructive-write confirmation state: %w", err)
 			}
@@ -64,9 +82,9 @@ func confirmDestructiveWrite[In, Out any](toolName string, key []byte, next mcp.
 				target = resolved
 			}
 			states.issue(state, utils.Now())
-			return destructiveConfirmationResult(toolName, req.Params.Arguments, state, target), *new(Out), nil
+			return destructiveConfirmationResult(toolName, arguments, state, target), *new(Out), nil
 		}
-		if !validDestructiveState(req.Params.RequestState, toolName, req.Params.Arguments, key) || !states.consume(req.Params.RequestState, utils.Now()) {
+		if !validDestructiveState(req.Params.RequestState, toolName, arguments, key) || !states.consume(req.Params.RequestState, utils.Now()) {
 			return nil, *new(Out), errors.New("invalid destructive-write confirmation state")
 		}
 		response, ok := req.Params.InputResponses[destructiveConfirmationRequest].(*mcp.ElicitResult)
@@ -81,13 +99,16 @@ func confirmDestructiveWrite[In, Out any](toolName string, key []byte, next mcp.
 	}
 }
 
+// supportsFormElicitation reads the capabilities sent with the request, as
+// 2026-07-28 clients do; the SDK falls back to initialize for older clients.
+// An empty elicitation capability means form, per the earlier spec.
 func supportsFormElicitation(req *mcp.CallToolRequest) bool {
-	if req == nil || req.Session == nil {
+	if req == nil {
 		return false
 	}
-	params := req.Session.InitializeParams()
-	return params != nil && params.Capabilities != nil && params.Capabilities.Elicitation != nil &&
-		(params.Capabilities.Elicitation.Form != nil || params.Capabilities.Elicitation.URL == nil)
+	capabilities := req.ClientCapabilities()
+	return capabilities != nil && capabilities.Elicitation != nil &&
+		(capabilities.Elicitation.Form != nil || capabilities.Elicitation.URL == nil)
 }
 
 func newDestructiveState(toolName string, arguments json.RawMessage, key []byte) (string, error) {
@@ -149,7 +170,9 @@ func (s *destructiveConfirmationStore) consume(state string, now time.Time) bool
 
 func destructiveConfirmationResult(toolName string, arguments json.RawMessage, state, resolvedTarget string) *mcp.CallToolResult {
 	var fields map[string]any
-	_ = json.Unmarshal(arguments, &fields)
+	decoder := json.NewDecoder(bytes.NewReader(arguments))
+	decoder.UseNumber() // float64 would round IDs above 2^53
+	_ = decoder.Decode(&fields)
 	target := toolName
 	if resolvedTarget != "" {
 		target += " " + resolvedTarget
@@ -163,8 +186,8 @@ func destructiveConfirmationResult(toolName string, arguments json.RawMessage, s
 	if entityID, ok := fields["entity_id"].(string); ok && entityID != "" {
 		target += fmt.Sprintf(" (entity_id %s)", entityID)
 	}
-	if channelID, ok := fields["channel_id"].(float64); ok && channelID > 0 {
-		target += fmt.Sprintf(" (channel_id %.0f)", channelID)
+	if channelID, ok := fields["channel_id"].(json.Number); ok && channelID != "0" {
+		target += fmt.Sprintf(" (channel_id %s)", channelID)
 	}
 	return &mcp.CallToolResult{
 		InputRequests: mcp.InputRequestMap{destructiveConfirmationRequest: &mcp.ElicitParams{
