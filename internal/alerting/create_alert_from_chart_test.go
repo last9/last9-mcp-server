@@ -8,10 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
+	"last9-mcp/internal/last9api/alerts"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 )
@@ -223,6 +225,53 @@ func TestCreateAlertFromChartDuplicateNameGuidance(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("duplicate-name guidance missing %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestCreateAlertFromChartUnknownSignalListsValidKeys(t *testing.T) {
+	var operations []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request alerts.IntelligenceRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode request: %v", err)
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		operations = append(operations, request.Operation)
+		switch request.Operation {
+		case "create_from_chart":
+			http.Error(w, `{"message":"unknown signal key: response_time_median"}`, http.StatusBadRequest)
+		case "describe_chart":
+			_, _ = w.Write([]byte(`{"signals":[{"key":"response_time_p50"},{"key":"response_time_p95"},{"key":"response_time_p99"},{"key":"response_time_avg"},{"key":"response_time_max"}]}`))
+		default:
+			http.Error(w, "unexpected operation", http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	result, _, err := NewCreateAlertFromChartHandler(server.Client(), createAlertFromChartTestConfig(server.URL))(context.Background(), nil, CreateAlertFromChartArgs{
+		Surface: "discover-service", ChartKey: "response_time", ServiceName: "checkout",
+		SignalKey: "response_time_median", Name: "checkout-median-latency",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatalf("expected tool error, got: %s", resultText(result))
+	}
+	text := resultText(result)
+	for _, want := range []string{"response_time_median", "response_time_p50", "response_time_p95", "response_time_p99", "response_time_avg", "response_time_max", "closest match"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("unknown-signal guidance missing %q:\n%s", want, text)
+		}
+	}
+	for _, unwanted := range []string{"combination is not covered", "Genuinely uncataloged"} {
+		if strings.Contains(text, unwanted) {
+			t.Errorf("unknown-signal guidance calls the chart uncovered with %q:\n%s", unwanted, text)
+		}
+	}
+	if want := []string{"create_from_chart", "describe_chart"}; !reflect.DeepEqual(operations, want) {
+		t.Fatalf("operations = %v, want %v", operations, want)
 	}
 }
 
