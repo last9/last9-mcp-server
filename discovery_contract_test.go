@@ -79,6 +79,22 @@ func TestDiscoveryOrderAcrossEveryHTTPServerVariant(t *testing.T) {
 	}
 }
 
+func TestDiscoveryHelpersPrecedeRawQueryTools(t *testing.T) {
+	names := discoveryNames(t, testToolRegistrationConfig())
+	positions := make(map[string]int, len(names))
+	for i, name := range names {
+		positions[name] = i
+	}
+	for _, pair := range [][2]string{
+		{"get_log_attributes_for_pipeline", "get_logs"},
+		{"get_trace_attributes_for_pipeline", "get_traces"},
+	} {
+		if positions[pair[0]] >= positions[pair[1]] {
+			t.Errorf("%s position = %d, want before %s at %d", pair[0], positions[pair[0]], pair[1], positions[pair[1]])
+		}
+	}
+}
+
 func TestPromptAndResourceOrderIsRepeatable(t *testing.T) {
 	firstPrompts, firstResources := promptAndResourceNames(t)
 	secondPrompts, secondResources := promptAndResourceNames(t)
