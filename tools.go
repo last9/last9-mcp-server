@@ -487,6 +487,24 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.PromqlLabelsQueryDetails,
 	}, apm.NewPromqlLabelsHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_log_attributes",
+		Annotations: readOnlyTool("Get Log Attributes"),
+		Description: prompts.GetLogAttributesDescription,
+	}, logs.NewGetLogAttributesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_log_services",
+		Annotations: readOnlyTool("Get Log Services"),
+		Description: prompts.GetLogServicesDescription,
+	}, apm.NewGetLogServicesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_log_attributes_for_pipeline",
+		Annotations: readOnlyTool("Get Log Attributes for Pipeline"),
+		Description: prompts.GetLogAttributesForPipelineDescription,
+	}, logs.NewGetLogAttributesForPipelineHandler(client, cfg)))
+
 	// Register logs tool (enhanced with log query instructions + labels)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_logs",
@@ -715,6 +733,24 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		InputSchema: alerting.AlertRuleStateInputSchema(),
 	}, alerting.NewAlertRuleStateHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_trace_attributes",
+		Annotations: readOnlyTool("Get Trace Attributes"),
+		Description: prompts.GetTraceAttributesDescription,
+	}, traces.NewGetTraceAttributesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_trace_attributes_for_pipeline",
+		Annotations: readOnlyTool("Get Trace Attributes for Pipeline"),
+		Description: prompts.GetTraceAttributesForPipelineDescription,
+	}, traces.NewGetTraceAttributesForPipelineHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_trace_attribute_values",
+		Annotations: readOnlyTool("Get Trace Attribute Values"),
+		Description: prompts.GetTraceAttributeValuesDescription,
+	}, traces.NewGetTraceAttributeValuesHandler(client, cfg)))
+
 	// Register get traces tool (enhanced with trace query instructions)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_traces",
@@ -730,49 +766,6 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetServiceTracesDescription,
 		InputSchema: traces.GetServiceTracesInputSchema(),
 	}, traces.GetServiceTracesHandler(client, cfg)))
-
-	// Register log attributes tool
-	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_log_attributes",
-		Annotations: readOnlyTool("Get Log Attributes"),
-		Description: prompts.GetLogAttributesDescription,
-	}, logs.NewGetLogAttributesHandler(client, cfg)))
-
-	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_log_services",
-		Annotations: readOnlyTool("Get Log Services"),
-		Description: prompts.GetLogServicesDescription,
-	}, apm.NewGetLogServicesHandler(client, cfg)))
-
-	// Register pipeline-scoped log attributes tool (discovers fields actually
-	// present for a given pipeline via the series endpoint)
-	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_log_attributes_for_pipeline",
-		Annotations: readOnlyTool("Get Log Attributes for Pipeline"),
-		Description: prompts.GetLogAttributesForPipelineDescription,
-	}, logs.NewGetLogAttributesForPipelineHandler(client, cfg)))
-
-	// Register trace attributes tool
-	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_trace_attributes",
-		Annotations: readOnlyTool("Get Trace Attributes"),
-		Description: prompts.GetTraceAttributesDescription,
-	}, traces.NewGetTraceAttributesHandler(client, cfg)))
-
-	// Register pipeline-scoped trace attributes tool (discovers attributes actually
-	// present for a given pipeline via the series endpoint)
-	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_trace_attributes_for_pipeline",
-		Annotations: readOnlyTool("Get Trace Attributes for Pipeline"),
-		Description: prompts.GetTraceAttributesForPipelineDescription,
-	}, traces.NewGetTraceAttributesForPipelineHandler(client, cfg)))
-
-	// Register trace attribute values tool
-	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_trace_attribute_values",
-		Annotations: readOnlyTool("Get Trace Attribute Values"),
-		Description: prompts.GetTraceAttributeValuesDescription,
-	}, traces.NewGetTraceAttributeValuesHandler(client, cfg)))
 
 	// Register bounded cohort attribute deviation tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
