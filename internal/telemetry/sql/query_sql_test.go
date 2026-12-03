@@ -97,21 +97,46 @@ func TestQuerySQLSendsBoundedReadRequest(t *testing.T) {
 	}
 }
 
+func TestQuerySQLNormalizesRFC3339OffsetsToUTC(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body querySQLRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+			return
+		}
+		if body.StartTimeISO != "2026-12-02T18:30:00Z" || body.EndTimeISO != "2026-12-02T19:30:00Z" {
+			t.Errorf("time bounds = %q to %q, want UTC-normalized bounds", body.StartTimeISO, body.EndTimeISO)
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer server.Close()
+
+	args := validSQLArgs()
+	args.StartTimeISO = "2026-12-03T00:00:00+05:30"
+	args.EndTimeISO = "2026-12-03T01:00:00+05:30"
+	if _, _, err := NewQuerySQLHandler(server.Client(), sqlTestConfig(server.URL))(context.Background(), nil, args); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQuerySQLMapsUpstreamErrors(t *testing.T) {
 	tests := []struct {
 		status int
+		body   string
 		want   string
+		reject string
 	}{
-		{http.StatusBadRequest, "SQL query was rejected"},
-		{http.StatusNotFound, "SQL querying is not enabled"},
-		{http.StatusRequestTimeout, "SQL query exceeded its time budget"},
-		{http.StatusUnprocessableEntity, "SQL query could not be executed"},
+		{status: http.StatusBadRequest, body: `{"error":"unknown column SpnaName"}`, want: "unknown column SpnaName"},
+		{status: http.StatusNotFound, body: `{"error":"secret upstream detail"}`, want: "SQL querying is not enabled", reject: "secret upstream detail"},
+		{status: http.StatusRequestTimeout, body: `{"error":"secret upstream detail"}`, want: "SQL query exceeded its time budget", reject: "secret upstream detail"},
+		{status: http.StatusUnprocessableEntity, body: `{"error":"window exceeds query budget"}`, want: "window exceeds query budget"},
+		{status: http.StatusBadGateway, body: `{"error":"secret upstream detail"}`, want: "SQL query failed upstream", reject: "secret upstream detail"},
 	}
 	for _, tt := range tests {
 		t.Run(http.StatusText(tt.status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tt.status)
-				_, _ = io.WriteString(w, `{"error":"secret upstream detail"}`)
+				_, _ = io.WriteString(w, tt.body)
 			}))
 			defer server.Close()
 
@@ -120,10 +145,30 @@ func TestQuerySQLMapsUpstreamErrors(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := resultText(t, result)
-			if !result.IsError || !strings.Contains(text, tt.want) || strings.Contains(text, "secret upstream detail") {
-				t.Fatalf("result = %#v, want sanitized error containing %q", result, tt.want)
+			if !result.IsError || !strings.Contains(text, tt.want) || tt.reject != "" && strings.Contains(text, tt.reject) {
+				t.Fatalf("result = %#v, want error containing %q and excluding %q", result, tt.want, tt.reject)
 			}
 		})
+	}
+}
+
+func TestQuerySQLSanitizesAndBoundsValidationErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":"bad query https://internal.example/`+strings.Repeat("x", 800)+`?token=SECRET"}`)
+	}))
+	defer server.Close()
+
+	result, _, err := NewQuerySQLHandler(server.Client(), sqlTestConfig(server.URL))(context.Background(), nil, validSQLArgs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := resultText(t, result)
+	if !strings.Contains(text, "bad query") || !strings.Contains(text, "[redacted-url]") {
+		t.Fatalf("result = %q, want actionable sanitized message", text)
+	}
+	if strings.Contains(text, "SECRET") || len(text) > 700 {
+		t.Fatalf("result = %q, want bounded message without credentials", text)
 	}
 }
 

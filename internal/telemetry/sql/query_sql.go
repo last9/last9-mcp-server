@@ -30,8 +30,8 @@ var querySQLSlots = make(chan struct{}, maxConcurrentQuerySQL)
 
 type QuerySQLArgs struct {
 	SQL          string `json:"sql" jsonschema:"(Required) Single read-only ClickHouse SELECT over the logical logs or spans table"`
-	StartTimeISO string `json:"start_time_iso" jsonschema:"(Required) Inclusive RFC3339 UTC start bound"`
-	EndTimeISO   string `json:"end_time_iso" jsonschema:"(Required) Exclusive RFC3339 UTC end bound"`
+	StartTimeISO string `json:"start_time_iso" jsonschema:"(Required) Inclusive RFC3339 start bound; normalized to UTC"`
+	EndTimeISO   string `json:"end_time_iso" jsonschema:"(Required) Exclusive RFC3339 end bound; normalized to UTC"`
 	Limit        *int   `json:"limit,omitempty" jsonschema:"Maximum returned rows (default: 200, minimum: 1, maximum: 1000)"`
 	Region       string `json:"region,omitempty" jsonschema:"Optional region override; defaults to the configured datasource region"`
 }
@@ -65,7 +65,7 @@ func NewQuerySQLHandler(client *http.Client, cfg models.Config) func(context.Con
 			return nil, nil, err
 		}
 		if status < http.StatusOK || status >= http.StatusMultipleChoices {
-			return querySQLUpstreamError(status), nil, nil
+			return querySQLUpstreamError(status, body), nil, nil
 		}
 
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}, nil, nil
@@ -113,10 +113,6 @@ func parseRequiredRFC3339(name, value string) (time.Time, error) {
 	parsed, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("%s must be RFC3339: %w", name, err)
-	}
-	_, offset := parsed.Zone()
-	if offset != 0 {
-		return time.Time{}, fmt.Errorf("%s must be RFC3339 in UTC", name)
 	}
 	return parsed.UTC(), nil
 }
@@ -168,7 +164,7 @@ func executeQuerySQL(ctx context.Context, client *http.Client, cfg models.Config
 	return responseBody, resp.StatusCode, nil
 }
 
-func querySQLUpstreamError(status int) *mcp.CallToolResult {
+func querySQLUpstreamError(status int, body []byte) *mcp.CallToolResult {
 	message := "SQL query failed upstream. Retry later or narrow the query."
 	switch status {
 	case http.StatusBadRequest:
@@ -179,6 +175,16 @@ func querySQLUpstreamError(status int) *mcp.CallToolResult {
 		message = "SQL query exceeded its time budget. Reduce the time window or simplify the query."
 	case http.StatusUnprocessableEntity:
 		message = "SQL query could not be executed within its budget. Reduce the time window, row limit, or query complexity."
+	}
+	if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
+		var envelope struct {
+			Error string `json:"error"`
+		}
+		if len(body) <= 4<<10 && json.Unmarshal(body, &envelope) == nil {
+			if detail := utils.SanitizeUpstreamBody(envelope.Error); detail != "" {
+				message += " Upstream response: " + detail
+			}
+		}
 	}
 	return utils.ToolErrorResult(message)
 }
