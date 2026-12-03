@@ -29,6 +29,18 @@ func TestStrictReleaseGateRoutingRules(t *testing.T) {
 	}
 }
 
+func TestServiceLogsDescriptionPreservesInvestigationRouting(t *testing.T) {
+	for _, want := range []string{
+		"If results contradict the profile, use discovery tools (profile TTL: 15min)",
+		"For comparisons (`>`, `<`, ranges), grouping, or aggregation, use `get_logs` instead",
+		"Discover names with `get_log_attributes` / `get_log_attributes_for_pipeline` if unsure",
+	} {
+		if !strings.Contains(prompts.GetServiceLogsDescription, want) {
+			t.Errorf("missing proven investigation routing %q", want)
+		}
+	}
+}
+
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
 	const want = "c286db8f5ce7faef6e8574f0efec4d11d1faceb7ca9efd521c219f1fdde212a3"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
