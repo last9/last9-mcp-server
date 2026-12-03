@@ -88,7 +88,12 @@ def valid(value, schema, path="arguments"):
         reject(message)
 
 
-event = json.load(sys.stdin)
+try:
+    event = json.load(sys.stdin)
+except json.JSONDecodeError:
+    raise SystemExit(0)
+if not isinstance(event, dict):
+    raise SystemExit(0)
 name = event.get("tool_name", "").removeprefix("mcp__last9__")
 schemas = json.loads(pathlib.Path(__file__).with_name("write-tool-schemas.json").read_text())
 if name not in schemas:
