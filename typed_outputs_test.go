@@ -104,14 +104,8 @@ func TestCodeConsumedToolsDeclareObjectOutputSchemas(t *testing.T) {
 	for _, name := range typedOutputTools {
 		tool := toolByName(t, tools, name)
 		schema := schemaAsMap(t, tool.OutputSchema)
-		typeOK := schema["type"] == "object" || schema["type"] == "array"
-		if types, ok := schema["type"].([]any); ok {
-			for _, typ := range types {
-				typeOK = typeOK || typ == "object" || typ == "array"
-			}
-		}
-		if !typeOK {
-			t.Errorf("%s output schema = %#v, want object or array schema", name, tool.OutputSchema)
+		if schema["type"] != "object" {
+			t.Errorf("%s output schema = %#v, want object schema", name, tool.OutputSchema)
 		}
 	}
 }
@@ -151,6 +145,9 @@ func assertRegisteredOutputContract[In, Out any](t *testing.T, name string, hand
 	want := stableLegacyText(t, name, firstResultText(t, direct))
 	if got != want {
 		t.Fatalf("%s legacy text changed:\ngot  %q\nwant %q", name, got, want)
+	}
+	if len(result.Content) != len(direct.Content) {
+		t.Fatalf("%s content blocks = %d, want %d", name, len(result.Content), len(direct.Content))
 	}
 }
 
