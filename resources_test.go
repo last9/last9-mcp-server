@@ -347,6 +347,49 @@ process.exit(0);
 	}
 }
 
+func TestMetricChartRendersWithValidAndInvalidTimezones(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	module := strings.Replace(metricChartModule(t), "const App=qB;", `
+class App {
+  connect() { return Promise.resolve() }
+  getHostContext() { return {} }
+}
+`, 1)
+	prelude := `
+const context={scale(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fillText(){},measureText(){return {width:10}}};
+const elements={
+  '#chart':{clientWidth:800,clientHeight:260,getContext(){return context}},
+  '#query':{},'#range':{},'#reference':{},'#empty':{},
+  '#legend':{replaceChildren(){}}
+};
+const root={dataset:{},style:{setProperty(){}}};
+globalThis.devicePixelRatio=1;
+globalThis.getComputedStyle=()=>({getPropertyValue(){return ''},color:'#202124'});
+globalThis.window={addEventListener(){},parent:{postMessage(){}}};
+globalThis.document={documentElement:root,createElement(){return {style:{},append(){}}},querySelector(selector){return elements[selector]}};
+`
+	assertion := `
+const content={start_time:0,end_time:60,series:[{values:[{timestamp:0,value:1},{timestamp:60,value:2}]}]};
+for(const timezone of ['Asia/Kolkata','not/a-zone']){
+  elements['#range'].textContent='';
+  elements['#chart'].hidden=true;
+  render({structuredContent:{...content,timezone}});
+  if(!elements['#range'].textContent)throw new Error('range missing for '+timezone);
+  if(elements['#chart'].hidden)throw new Error('chart hidden for '+timezone);
+}
+process.exit(0);
+`
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(prelude + module + assertion)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("render metric chart timezones: %v: %s", err, output)
+	}
+}
+
 func metricChartModule(t *testing.T) string {
 	t.Helper()
 	body := strings.Replace(metricChartHTML, "/*__EXT_APPS_SDK__*/", extAppsSDK, 1)
