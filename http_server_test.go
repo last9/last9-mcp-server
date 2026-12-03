@@ -408,6 +408,69 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 	}
 }
 
+func TestServerCardConditionalRequestCORSPreflight(t *testing.T) {
+	server, err := buildServer(testToolRegistrationConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	ts := httptest.NewServer(NewHTTPServer(server, models.Config{}, nil).Handler())
+	defer ts.Close()
+
+	for _, path := range []string{"/server-card", "/mcp/server-card"} {
+		t.Run(path, func(t *testing.T) {
+			get, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+			get.Header.Set("Origin", "https://client.example")
+			resp, err := ts.Client().Do(get)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET status = %d, want 200", resp.StatusCode)
+			}
+			etag := resp.Header.Get("ETag")
+			if etag == "" {
+				t.Fatal("GET ETag is empty")
+			}
+
+			preflight, _ := http.NewRequest(http.MethodOptions, ts.URL+path, nil)
+			preflight.Header.Set("Origin", "https://client.example")
+			preflight.Header.Set("Access-Control-Request-Method", http.MethodGet)
+			preflight.Header.Set("Access-Control-Request-Headers", "if-none-match")
+			resp, err = ts.Client().Do(preflight)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("OPTIONS status = %d, want 204", resp.StatusCode)
+			}
+			if got := resp.Header.Get("Access-Control-Allow-Methods"); got != http.MethodGet {
+				t.Errorf("Access-Control-Allow-Methods = %q, want GET", got)
+			}
+			if got := resp.Header.Get("Access-Control-Allow-Headers"); !strings.Contains(strings.ToLower(got), "if-none-match") {
+				t.Errorf("Access-Control-Allow-Headers = %q, want If-None-Match", got)
+			}
+
+			conditional, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+			conditional.Header.Set("Origin", "https://client.example")
+			conditional.Header.Set("If-None-Match", etag)
+			resp, err = ts.Client().Do(conditional)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNotModified {
+				t.Errorf("conditional GET status = %d, want 304", resp.StatusCode)
+			}
+			if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "*" {
+				t.Errorf("conditional GET Access-Control-Allow-Origin = %q, want *", got)
+			}
+		})
+	}
+}
+
 // newToolsetHTTPServer serves --http with startup toolsets spec through
 // main's per-request builder and counts how many MCP servers it builds.
 func newToolsetHTTPServer(t *testing.T, spec string) (*httptest.Server, *atomic.Int32) {
