@@ -604,8 +604,9 @@ func TestLogPatternDescriptionsCriticalRules(t *testing.T) {
 		strings.Contains(prompts.ServiceLogsReference, "Report that there is no log novelty") {
 		t.Error("get_emerging_log_patterns must say an empty result rules out only changes above both thresholds")
 	}
-	if !strings.Contains(prompts.ServiceLogsReference, "absent from its sample, not absent from all logs") {
-		t.Error("get_emerging_log_patterns must say new/disappeared are presence-in-sample once a sample is capped")
+	if !strings.Contains(prompts.ServiceLogsReference, "new means absent from the baseline sample") ||
+		!strings.Contains(prompts.ServiceLogsReference, "disappeared means absent from the current sample") {
+		t.Error("get_emerging_log_patterns must tie sampled absence to the window used by each classification")
 	}
 	if !strings.Contains(prompts.ServiceLogsReference, "increased/decreased describe sample share, not event rate") {
 		t.Error("get_emerging_log_patterns must say share_of_sample changes are composition, not rate")
@@ -981,6 +982,8 @@ func TestAlertingReferenceCoversAuthoringContract(t *testing.T) {
 		"Viewer-role users may change only `mute_until` on its own",
 		"All other patches require editor access",
 		"An entity-level snooze can prevent rule-level mute changes",
+		"Start and end times must differ",
+		"an end before the start means the next day",
 		"Read the change back with `get_entity_alert_rules`",
 		"The whole recurring schedule is replaced",
 		"pauses the schedule but keeps its windows stored",
