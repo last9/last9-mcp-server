@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -135,6 +137,30 @@ func TestServiceDisambiguationPreservesLegacyResult(t *testing.T) {
 	got, _, err := handler(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{}}, logs.GetServiceLogsArgs{ServiceName: "checkout"})
 	if err != nil || got != want || resolverCalled {
 		t.Fatalf("got=%#v resolverCalled=%v err=%v", got, resolverCalled, err)
+	}
+}
+
+func TestServiceDisambiguationLogsResolverFailure(t *testing.T) {
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	want := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"count":0}`}}}
+	handler := disambiguateService(newTestServiceDisambiguator(newDestructiveConfirmer([]byte("key"), newDestructiveConfirmationStore()),
+		func(context.Context, *mcp.CallToolRequest, logs.GetServiceLogsArgs) (*mcp.CallToolResult, any, error) {
+			return want, nil, nil
+		},
+		func(context.Context, string) ([]string, error) {
+			return nil, errors.New("request failed for https://user:secret@example.com/suggest")
+		}))
+	got, _, err := handler(context.Background(), destructiveCallRequest(t, formCapabilities), logs.GetServiceLogsArgs{ServiceName: "checkout"})
+	if err != nil || got != want {
+		t.Fatalf("got=%#v err=%v", got, err)
+	}
+	logged := output.String()
+	if !strings.Contains(logged, "service-name suggestion fallback failed") || strings.Contains(logged, "secret") {
+		t.Fatalf("log = %q, want observable sanitized failure", logged)
 	}
 }
 

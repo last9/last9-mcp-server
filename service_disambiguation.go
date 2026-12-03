@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -79,7 +80,14 @@ func disambiguateService[In, Out any](d serviceDisambiguator[In, Out]) mcp.ToolH
 		}
 		requested, _ := fields[serviceChoiceRequest].(string)
 		candidates, resolveErr := d.resolve(ctx, requested)
-		if resolveErr != nil || len(candidates) < 2 || len(candidates) > 3 {
+		if resolveErr != nil {
+			slog.WarnContext(ctx, "service-name suggestion fallback failed",
+				"tool", d.toolName,
+				"error", utils.SanitizeUpstreamBody(resolveErr.Error()),
+			)
+			return result, out, nil
+		}
+		if len(candidates) < 2 || len(candidates) > 3 {
 			return result, out, nil
 		}
 		state, err := newServiceChoiceState(serviceChoiceState{Tool: d.toolName, Arguments: arguments, Candidates: candidates}, d.confirmer.key)
