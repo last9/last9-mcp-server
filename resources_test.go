@@ -282,6 +282,38 @@ process.exit(0);
 	}
 }
 
+func TestMetricChartLegendShowsUnitsWithoutSharedUnit(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	prelude := `
+const context={scale(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fillText(){},measureText(){return {width:10}}};
+const canvas={clientWidth:800,clientHeight:260,getContext(){return context}};
+const legend={replaceChildren(...items){this.items=items}};
+const element=()=>({style:{},children:[],append(...children){this.children.push(...children)}});
+globalThis.devicePixelRatio=1;
+globalThis.getComputedStyle=()=>({getPropertyValue(){return ''},color:'#202124'});
+globalThis.window={addEventListener(){},parent:{postMessage(){}}};
+globalThis.document={documentElement:{dataset:{},style:{setProperty(){}}},createElement:element,querySelector(selector){return selector==='#chart'?canvas:selector==='#legend'?legend:{}}};
+`
+	assertion := `
+const labels=()=>legend.items.map(item=>item.children[1]);
+const values=[{timestamp:1,value:1},{timestamp:2,value:2}];
+render({structuredContent:{series:[{metric:{job:'a',unit:'seconds'},values},{metric:{job:'b',unit:'bytes'},values}]}});
+if(labels().join('|')!=='job=a, unit=seconds|job=b, unit=bytes')throw new Error('mixed units hidden: '+labels().join('|'));
+render({structuredContent:{unit:'seconds',series:[{metric:{job:'a',unit:'seconds'},values}]}});
+if(labels().join('|')!=='job=a')throw new Error('shared unit repeated: '+labels().join('|'));
+process.exit(0);
+`
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(prelude + metricChartModule(t) + assertion)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("render metric chart legend: %v: %s", err, output)
+	}
+}
+
 func TestMetricChartAppliesHostTheme(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
