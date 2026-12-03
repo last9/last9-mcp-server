@@ -58,6 +58,9 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		if args.LookbackMinutes < 0 {
 			return nil, nil, fmt.Errorf("lookback_minutes must be at least 1")
 		}
+		if args.StartTimeISO != "" && args.EndTimeISO != "" && args.LookbackMinutes != 0 {
+			return nil, nil, fmt.Errorf("start_time_iso and end_time_iso already define the absolute window; omit lookback_minutes and retry")
+		}
 		if pipelineHasTraceIDFilter(args.TracejsonQuery) && args.StartTimeISO == "" && args.LookbackMinutes == 0 {
 			return nil, nil, fmt.Errorf("TraceId filters require an explicit window: set lookback_minutes or start_time_iso")
 		}
