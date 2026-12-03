@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
@@ -304,16 +303,18 @@ func TestGetLogsAllowsQueryWhenAttributeDiscoveryFails(t *testing.T) {
 	}
 }
 
-func TestDiscoverLogAttributesWaitsForBodySamplingWhenSeriesFails(t *testing.T) {
-	var sampled atomic.Int32
+func TestDiscoverLogAttributesCancelsBodySamplingWhenSeriesFails(t *testing.T) {
+	var inFlight atomic.Int32
+	canceled := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == constants.EndpointLogsSeries {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
-		sampled.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"query_result": streamsResult(nil)})
+		inFlight.Add(1)
+		defer inFlight.Add(-1)
+		<-r.Context().Done()
+		close(canceled)
 	}))
 	t.Cleanup(server.Close)
 
@@ -321,7 +322,12 @@ func TestDiscoverLogAttributesWaitsForBodySamplingWhenSeriesFails(t *testing.T) 
 	if err == nil {
 		t.Fatal("expected the series failure to surface")
 	}
-	if got := sampled.Load(); got != 1 {
-		t.Fatalf("body sampling requests finished before return = %d, want 1", got)
+	select {
+	case <-canceled:
+	default:
+		t.Fatal("body sampling context was not canceled before return")
+	}
+	if got := inFlight.Load(); got != 0 {
+		t.Fatalf("body sampling requests still in flight after return = %d, want 0", got)
 	}
 }
