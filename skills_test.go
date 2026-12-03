@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"last9-mcp/internal/toolsets"
 	agentskills "last9-mcp/skills"
@@ -72,7 +73,10 @@ func TestAgentSkillDescriptionLimit(t *testing.T) {
 	}
 }
 
-func validateSkillDescription(_ string, _ string) error {
+func validateSkillDescription(path string, description string) error {
+	if length := utf8.RuneCountInString(description); length > 1024 {
+		return fmt.Errorf("%s description has %d characters; maximum is 1024", path, length)
+	}
 	return nil
 }
 
