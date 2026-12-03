@@ -101,7 +101,11 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter) err
 		}
 	}
 	if err := mcp.AddReceivingCustomMethod(server.Server, "skills/list", func(_ context.Context, _ *mcp.ServerSession, params *listSkillsParams) (*listSkillsResult, error) {
-		start, err := decodeSkillCursor(params.Cursor)
+		var cursor string
+		if params != nil {
+			cursor = params.Cursor
+		}
+		start, err := decodeSkillCursor(cursor)
 		if err != nil || start < 0 || start > len(catalog) {
 			return nil, mcp.ResourceNotFoundError("invalid skills cursor")
 		}
@@ -115,6 +119,9 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter) err
 		return err
 	}
 	if err := mcp.AddReceivingCustomMethod(server.Server, "skills/get", func(_ context.Context, _ *mcp.ServerSession, params *getSkillParams) (*getSkillResult, error) {
+		if params == nil {
+			return nil, mcp.ResourceNotFoundError("")
+		}
 		skill, ok := byURI[params.URI]
 		if !ok {
 			return nil, mcp.ResourceNotFoundError(params.URI)
@@ -153,7 +160,7 @@ func loadSkillCatalog(filter toolsets.Filter) ([]skillEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	var catalog []skillEntry
+	catalog := make([]skillEntry, 0)
 	for _, dir := range dirs {
 		if !dir.IsDir() {
 			continue
