@@ -25,7 +25,12 @@ import (
 // sensitiveEvidenceKey matches keys ending in a credential name after
 // isSensitiveEvidenceKey folds case and delimiters, so api_key, apiKey,
 // x-api-key, Set-Cookie and clientSecret all redact.
-var sensitiveEvidenceKey = regexp.MustCompile(`(` + utils.CredentialKeyAlternation + `|cookie)$`)
+var (
+	sensitiveEvidenceKey  = regexp.MustCompile(`(` + utils.CredentialKeyAlternation + `|cookie)$`)
+	sensitiveEvidenceText = regexp.MustCompile(
+		`(?i)\b[[:alnum:]_.-]*(` + utils.CredentialKeyAlternation + `|cookie)\b"?\s*[:=]\s*"?(?:bearer\s+)?[^"',}\]\s]+`,
+	)
+)
 
 func isSensitiveEvidenceKey(key string) bool {
 	folded := strings.Map(func(r rune) rune {
@@ -60,6 +65,8 @@ func redactValue(value any) any {
 			out[i] = redactValue(typed[i])
 		}
 		return out
+	case string:
+		return sensitiveEvidenceText.ReplaceAllString(typed, "$1=[REDACTED]")
 	default:
 		return value
 	}

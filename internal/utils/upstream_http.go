@@ -30,7 +30,7 @@ var (
 // CredentialKeyAlternation is shared with the log sample-body sanitizer and the
 // Code Mode evidence redactor, which compile their own patterns but must
 // redact the same key names.
-const CredentialKeyAlternation = `token|api[_-]?key|secret|password|authorization`
+const CredentialKeyAlternation = `token|api[_.-]?key|secret|password|authorization`
 
 // SanitizeUpstreamBody redacts URLs/credentials, strips controls, and bounds size
 // so 400 bodies can be relayed to the model without leaking internals.
