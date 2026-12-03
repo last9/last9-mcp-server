@@ -529,13 +529,12 @@ func extractResultText(res *mcp.CallToolResult) string {
 	if res == nil {
 		return ""
 	}
-	var parts []string
 	for _, c := range res.Content {
 		if tc, ok := c.(*mcp.TextContent); ok {
-			parts = append(parts, tc.Text)
+			return tc.Text
 		}
 	}
-	return strings.Join(parts, "\n")
+	return ""
 }
 
 func parseToolOutput(raw string) any {
