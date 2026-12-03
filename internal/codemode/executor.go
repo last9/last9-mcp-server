@@ -318,13 +318,13 @@ func (s *runState) invokeToolAt(name string, args map[string]any, sequence int) 
 	s.calls = append(s.calls, rec)
 	callIndex := len(s.calls) - 1
 	s.mu.Unlock()
-	finish := func(executed, isError bool, duration int64, evidence any) {
-		evidence, truncated := boundEvidence(redactValue(evidence), DefaultMaxEvidenceBytes)
+	finish := func(outcome callOutcome) {
+		evidence, truncated := boundEvidence(redactValue(outcome.evidence), DefaultMaxEvidenceBytes)
 		s.mu.Lock()
 		s.calls[callIndex].Arguments = boundArguments(redactMap(args))
-		s.calls[callIndex].Executed = executed
-		s.calls[callIndex].IsError = isError
-		s.calls[callIndex].DurationMs = duration
+		s.calls[callIndex].Executed = outcome.executed
+		s.calls[callIndex].IsError = outcome.isError
+		s.calls[callIndex].DurationMs = outcome.durationMs
 		s.calls[callIndex].Evidence = evidence
 		s.calls[callIndex].EvidenceTruncated = truncated
 		s.mu.Unlock()
@@ -335,13 +335,13 @@ func (s *runState) invokeToolAt(name string, args map[string]any, sequence int) 
 		if hints := suggestToolSignatures(s.executor.registry, name, 3); len(hints) > 0 {
 			msg += ". Did you mean: " + strings.Join(hints, "; ")
 		}
-		finish(false, true, 0, map[string]any{"error": msg})
+		finish(callOutcome{isError: true, evidence: map[string]any{"error": msg}})
 		return nil, errors.New(msg)
 	}
 	start := time.Now()
 	prepared, err := entry.prepare(args)
 	if err != nil {
-		finish(false, true, time.Since(start).Milliseconds(), map[string]any{"error": err.Error()})
+		finish(callOutcome{isError: true, durationMs: time.Since(start).Milliseconds(), evidence: map[string]any{"error": err.Error()}})
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	args = prepared
@@ -353,22 +353,29 @@ func (s *runState) invokeToolAt(name string, args map[string]any, sequence int) 
 
 	if err != nil {
 		var skipped notExecutedError
-		finish(!errors.As(err, &skipped), true, dur, map[string]any{"error": err.Error()})
+		finish(callOutcome{executed: !errors.As(err, &skipped), isError: true, durationMs: dur, evidence: map[string]any{"error": err.Error()}})
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	raw := extractResultText(res)
 	parsed := parseToolOutput(raw)
 	totalBytes := s.rawBytes.Add(int64(len(raw)))
 	if totalBytes > s.executor.limits.MaxRawBytes {
-		finish(true, true, dur, parsed)
+		finish(callOutcome{executed: true, isError: true, durationMs: dur, evidence: parsed})
 		return nil, fmt.Errorf("exceeded maximum cumulative tool payload (%d bytes); narrow your query or limit", s.executor.limits.MaxRawBytes)
 	}
 	if res != nil && res.IsError {
-		finish(true, true, dur, parsed)
+		finish(callOutcome{executed: true, isError: true, durationMs: dur, evidence: parsed})
 		return nil, fmt.Errorf("%s returned error: %s\nExpected signature: %s", name, raw, FormatSignature(entry))
 	}
-	finish(true, false, dur, parsed)
+	finish(callOutcome{executed: true, durationMs: dur, evidence: parsed})
 	return parsed, nil
+}
+
+type callOutcome struct {
+	executed   bool
+	isError    bool
+	durationMs int64
+	evidence   any
 }
 
 func suggestToolSignatures(reg *Registry, query string, limit int) []string {
