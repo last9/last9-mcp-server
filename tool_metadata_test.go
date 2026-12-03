@@ -268,11 +268,8 @@ func TestToolDescriptionsFitClientCutoff(t *testing.T) {
 
 func TestAnthropicToolMetadata(t *testing.T) {
 	wantResultSize := map[string]int{
-		"get_logs":            32000,
-		"get_service_logs":    32000,
-		"get_traces":          500000,
-		"get_trace_waterfall": 500000,
-		"get_dashboard":       500000,
+		"get_logs":         32000,
+		"get_service_logs": 32000,
 	}
 	wantAlwaysLoad := map[string]bool{
 		"get_service_summary": true,
@@ -282,11 +279,14 @@ func TestAnthropicToolMetadata(t *testing.T) {
 	}
 	tools, _ := servedSurface(t)
 	for _, tool := range tools {
+		gotResultSize, hasResultSize := tool.Meta["anthropic/maxResultSizeChars"]
 		if want, ok := wantResultSize[tool.Name]; ok {
-			if got := tool.Meta["anthropic/maxResultSizeChars"]; got != float64(want) && got != want {
-				t.Errorf("%s max result size = %v, want %d", tool.Name, got, want)
+			if gotResultSize != float64(want) && gotResultSize != want {
+				t.Errorf("%s max result size = %v, want %d", tool.Name, gotResultSize, want)
 			}
 			delete(wantResultSize, tool.Name)
+		} else if hasResultSize {
+			t.Errorf("%s unexpectedly advertises max result size %v", tool.Name, gotResultSize)
 		}
 		if got, _ := tool.Meta["anthropic/alwaysLoad"].(bool); got != wantAlwaysLoad[tool.Name] {
 			t.Errorf("%s alwaysLoad = %v, want %v", tool.Name, got, wantAlwaysLoad[tool.Name])

@@ -694,7 +694,6 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	// Register get traces tool (enhanced with trace query instructions)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_traces",
-		Meta:        anthropicToolMeta(500000, false, nil),
 		Annotations: readOnlyTool("Get Traces"),
 		Description: prompts.GetTracesDescription,
 		InputSchema: traces.GetTracesInputSchema(),
@@ -761,7 +760,6 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	// Register exact-trace waterfall tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_trace_waterfall",
-		Meta:        anthropicToolMeta(500000, false, nil),
 		Annotations: readOnlyTool("Get Trace Waterfall"),
 		Description: prompts.GetTraceWaterfallDescription,
 		InputSchema: traces.GetTraceWaterfallInputSchema(),
@@ -856,7 +854,6 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_dashboard",
-		Meta:        anthropicToolMeta(500000, false, nil),
 		Annotations: readOnlyTool("Get Dashboard"),
 		Description: prompts.GetDashboardDescription,
 		InputSchema: dashboards.GetDashboardInputSchema(),
