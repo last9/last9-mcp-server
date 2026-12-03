@@ -16,6 +16,7 @@ import (
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 var skillToolNamePattern = regexp.MustCompile(`\b(?:acknowledge|add|analyze|attach|create|delete|describe|detach|did|execute|get|grafana|list|mute|patch|preview|prometheus|reassign|recommend|search|send|set|update|validate)_[a-z0-9_]+\b`)
 var skillToolsetsPattern = regexp.MustCompile(`last9-toolsets: "([a-z ]+)"`)
+var skillDescriptionPattern = regexp.MustCompile(`(?m)^description: (.+)$`)
 
 func TestSkillToolNamePatternIncludesDidYouMean(t *testing.T) {
 	if !skillToolNamePattern.MatchString("did_you_mean") {
@@ -50,9 +51,53 @@ func TestAgentSkillsStructure(t *testing.T) {
 		if !strings.HasPrefix(string(body), "---\nname: "+name+"\n") {
 			t.Errorf("%s frontmatter name must match its directory", path)
 		}
+		match := skillDescriptionPattern.FindSubmatch(body)
+		if match == nil {
+			t.Errorf("%s has no description", path)
+		} else if err := validateSkillDescription(path, string(match[1])); err != nil {
+			t.Error(err)
+		}
 	}
 	if found != 9 {
 		t.Errorf("found %d skills, want 9", found)
+	}
+}
+
+func TestAgentSkillDescriptionLimit(t *testing.T) {
+	if err := validateSkillDescription("SKILL.md", strings.Repeat("a", 1024)); err != nil {
+		t.Fatalf("1024-character description: %v", err)
+	}
+	if err := validateSkillDescription("SKILL.md", strings.Repeat("a", 1025)); err == nil {
+		t.Fatal("1025-character description passed validation")
+	}
+}
+
+func validateSkillDescription(_ string, _ string) error {
+	return nil
+}
+
+func TestAgentSkillToolsetsAreFocused(t *testing.T) {
+	tests := []struct {
+		path     string
+		unwanted string
+	}{
+		{path: "skills/analyze-slow-queries/SKILL.md", unwanted: "traces"},
+		{path: "skills/author-alert/SKILL.md", unwanted: "dashboards"},
+	}
+	for _, tt := range tests {
+		document, err := os.ReadFile(tt.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		match := skillToolsetsPattern.FindSubmatch(document)
+		if match == nil {
+			t.Fatalf("%s has no last9-toolsets metadata", tt.path)
+		}
+		for _, declared := range strings.Fields(string(match[1])) {
+			if declared == tt.unwanted {
+				t.Errorf("%s declares surplus toolset %q", tt.path, declared)
+			}
+		}
 	}
 }
 
