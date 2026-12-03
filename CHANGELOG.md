@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `get_service_logs` asks clients with MCP form elicitation to choose among two or three close service-name matches after an empty lookup, then retries with the selected exact name; signed, one-time state rejects altered choices, while legacy clients retain the existing empty-result response (#789).
+- Tool descriptions now fit client loading cutoffs; `get_service_logs` advertises its enforced 32,000-byte result limit, and four common entry points request eager loading in supporting clients (#769).
 - Destructive `delete_*` tools ask for yes/no confirmation through MCP form elicitation when the client advertises it, read per request for 2026-07-28 clients; decline or cancel sends no write, and confirmations are signed, one-time, expiring and bound to the original arguments. Clients without elicitation, and pre-2026-07-28 clients over `--http`, retain their existing behavior. Operators whose clients already prompt can opt out with `--disable_elicitation` / `LAST9_DISABLE_ELICITATION=true` (#764).
 - Added a hosted MCP plugin package with portable Agent Plugins metadata, Claude and Cursor compatibility manifests, and Last9-owned marketplace indexes; vendor catalog submissions and authenticated client verification remain separate (#775).
 - HTTP mode serves an MCP Server Card at `/server-card` and `/mcp/server-card`, with identity and protocol versions matching runtime discovery (#749).
