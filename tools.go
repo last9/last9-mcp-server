@@ -58,6 +58,20 @@ func writeTool(title string, destructive, idempotent bool) *mcp.ToolAnnotations 
 
 func boolPtr(b bool) *bool { return &b }
 
+func anthropicToolMeta(maxResultSizeChars int, alwaysLoad bool, extra mcp.Meta) mcp.Meta {
+	meta := mcp.Meta{}
+	for key, value := range extra {
+		meta[key] = value
+	}
+	if maxResultSizeChars > 0 {
+		meta["anthropic/maxResultSizeChars"] = maxResultSizeChars
+	}
+	if alwaysLoad {
+		meta["anthropic/alwaysLoad"] = true
+	}
+	return meta
+}
+
 // toolGate applies the served-tool filter and records every tool offered to
 // it, so --allow-write-tools names are checked against the real registry
 // rather than a hand-kept list. Admitted tools register only in
@@ -344,6 +358,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "search_docs",
+		Meta:        anthropicToolMeta(0, true, nil),
 		Annotations: readOnlyTool("Search Last9 Documentation"),
 		Description: prompts.SearchDocsDescription,
 	}, docs.NewSearchDocsHandler(client, cfg)))
@@ -366,6 +381,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	// Register service summary tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_service_summary",
+		Meta:        anthropicToolMeta(0, true, nil),
 		Annotations: readOnlyTool("Get Service Summary"),
 		Description: prompts.GetServiceSummaryDescription,
 		InputSchema: apm.GetServiceSummaryInputSchema(),
@@ -460,6 +476,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	// Register logs tool (enhanced with log query instructions + labels)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_logs",
+		Meta:        anthropicToolMeta(0, true, nil),
 		Annotations: readOnlyTool("Get Logs"),
 		Description: prompts.GetLogsDescription,
 		InputSchema: logs.GetLogsInputSchema(),
@@ -468,7 +485,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	// Register service logs tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_service_logs",
-		Meta:        mcp.Meta{"last9/coverage": true},
+		Meta:        anthropicToolMeta(32000, false, mcp.Meta{"last9/coverage": true}),
 		Annotations: readOnlyTool("Get Service Logs"),
 		Description: prompts.GetServiceLogsDescription,
 		InputSchema: logs.GetServiceLogsInputSchema(),
@@ -670,6 +687,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	// Register alerts tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_alerts",
+		Meta:        anthropicToolMeta(0, true, nil),
 		Annotations: readOnlyTool("Get Alerts"),
 		Description: prompts.GetAlertsDescription,
 		InputSchema: alerting.GetAlertsInputSchema(),
