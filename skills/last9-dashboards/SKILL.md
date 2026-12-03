@@ -1,7 +1,9 @@
 ---
 name: last9-dashboards
 description: Use when designing, validating, creating, or refining Last9 dashboards and dashboard panels.
-metadata: {last9-prompt: create_dashboard_guide, last9-toolsets: "dashboards investigate"}
+metadata:
+  last9-prompt: create_dashboard_guide
+  last9-toolsets: "dashboards investigate"
 ---
 # Create a dashboard
 

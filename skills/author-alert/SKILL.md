@@ -1,7 +1,9 @@
 ---
 name: author-alert
 description: Use when authoring or refining a Last9 alert rule, including alerts based on dashboard panels.
-metadata: {last9-prompt: author-alert, last9-toolsets: "alerts metrics"}
+metadata:
+  last9-prompt: author-alert
+  last9-toolsets: "alerts metrics"
 ---
 Workflow: author a Last9 alert rule for: {{.goal}}{{if .alert_group}} (alert group "{{.alert_group}}"){{end}}.
 

@@ -73,6 +73,22 @@ func TestAgentSkillDescriptionLimit(t *testing.T) {
 	}
 }
 
+func TestAgentSkillMetadataUsesBlockMapping(t *testing.T) {
+	entries, err := filepath.Glob("skills/*/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range entries {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(body), "metadata: {") {
+			t.Errorf("%s uses a flow mapping rejected by the reference validator", path)
+		}
+	}
+}
+
 func validateSkillDescription(path string, description string) error {
 	if length := utf8.RuneCountInString(description); length > 1024 {
 		return fmt.Errorf("%s description has %d characters; maximum is 1024", path, length)
