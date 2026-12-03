@@ -8,7 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Destructive `delete_*` tools ask for yes/no confirmation through MCP form elicitation when the client advertises it; decline or cancel sends no write, confirmations are signed, one-time, and bound to the original arguments, and clients without elicitation retain their existing behavior. Operators whose clients already prompt can opt out with `--disable_elicitation` / `LAST9_DISABLE_ELICITATION=true` (#764).
 - Added a hosted MCP plugin package with portable Agent Plugins metadata, Claude and Cursor compatibility manifests, and Last9-owned marketplace indexes; vendor catalog submissions and authenticated client verification remain separate (#775).
 - Added official MCP Registry metadata for hosted browser-OAuth and local npm installations, with registry publication following successful npm releases and no runtime behavior change (#744).
 - `execute_code` returns a bounded structured trace of each inner tool call, including its arguments, duration, error status and result preview, so hosts and evaluators can inspect calls hidden behind the Code Mode wrapper (#742).
@@ -81,7 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_alert_rule_state` rejects a range whose last scheduled sample (`start_time + n·step`) is after the current time before making any upstream call, naming that sample and the current time and asking for an earlier `end_time` (and an earlier `start_time` when it is not before now); it used to fetch the earlier samples and then fail on the upstream's future-timestamp error. An `end_time` past now is still accepted when no sample lands after now (#598).
 
 ### Changed
-- Missing required workflow prompt arguments now return JSON-RPC `-32602` before rendering, naming the missing argument; upgraded `github.com/modelcontextprotocol/go-sdk` 1.8.0 → 1.9.0 (#764).
+- Missing required workflow prompt arguments now return JSON-RPC `-32602` before rendering, naming the missing argument; upgraded `github.com/modelcontextprotocol/go-sdk` 1.8.0 → 1.9.0 (#761).
 - Bumped `github.com/last9/mcp-go-sdk` 0.1.6 → 0.1.7 (#698).
 - `get_logs` and `get_service_logs` now return raw entries under `rows` instead of `data.result` and `logs`, with readable UTC times and optional local times from `_meta.last9/client-timezone`; summaries rename `first_timestamp` and `last_timestamp` to `first_time` and `last_time`, and pattern samples are now `{time, text}` objects. Responses also distinguish consistent clocks embedded in messages and include bounded full-window outcome counts when a recognized status field is present (#693).
 - Database discovery now explains which fields to pass to slow-query tools, why its host must not be reused as a trace host filter, and how to use resolved labels to scope metric queries to one instance (#626).
