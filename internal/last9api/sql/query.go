@@ -9,7 +9,7 @@ import (
 
 const pathQuery = "/cat/api/sql/v1/query"
 
-const opQuery = "SQL query"
+const opQuery = "sql query"
 
 const MaxQuerySQLBytes = 10 << 20
 

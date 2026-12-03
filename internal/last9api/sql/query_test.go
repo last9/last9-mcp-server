@@ -87,4 +87,7 @@ func TestQuerySQLReturnsTypedUpstreamError(t *testing.T) {
 	if !errors.As(err, &upstream) || upstream.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("err = %v, want UpstreamHTTPError 422", err)
 	}
+	if !strings.HasPrefix(err.Error(), "sql query failed") {
+		t.Errorf("err = %q, want lowercase operation label", err)
+	}
 }
