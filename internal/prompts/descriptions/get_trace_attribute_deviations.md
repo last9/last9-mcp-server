@@ -26,3 +26,5 @@ Sanitized comparison evidence with ranked attribute/value cohorts, windows, qual
 
 ## Known traps
 Read `last9://reference/tool_recipes` before interpreting cohorts or choosing follow-up queries.
+
+Set `region` to the region used for trace attribute discovery; it defaults to the configured region.

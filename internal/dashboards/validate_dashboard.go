@@ -29,6 +29,7 @@ type ValidateDashboardArgs struct {
 	StartTimeISO        string         `json:"start_time_iso" jsonschema:"(Required) Start of the validation window in RFC3339/ISO8601"`
 	EndTimeISO          string         `json:"end_time_iso" jsonschema:"(Required) End of the validation window in RFC3339/ISO8601"`
 	Variables           map[string]any `json:"variables,omitempty"`
+	Region              string         `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
 }
 
 // GetValidateDashboardInputSchema returns the MCP-facing schema so nested
@@ -57,6 +58,9 @@ func GetValidateDashboardInputSchema() map[string]any {
 			"variables": map[string]any{
 				"type":        "object",
 				"description": "Optional variable values overriding dashboard defaults (scalars only).",
+			},
+			"region": map[string]any{
+				"type": "string", "description": "Region to query. Defaults to the configured region.",
 			},
 		},
 		"required": []string{"start_time_iso", "end_time_iso"},
@@ -173,6 +177,10 @@ func NewValidateDashboardHandler(client *http.Client, cfg models.Config) func(co
 				"error":   "invalid_input",
 				"detail":  errs,
 			})
+		}
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
 		}
 
 		exec := &validateExecutor{client: client, cfg: cfg}

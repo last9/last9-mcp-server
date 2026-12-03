@@ -53,6 +53,7 @@ type GetTraceAttributeDeviationsArgs struct {
 	MinimumCohortSize   int                      `json:"minimum_cohort_size,omitempty" jsonschema:"Minimum spans required in each cohort; default 100, minimum 20"`
 	MinimumValueSupport int                      `json:"minimum_value_support,omitempty" jsonschema:"Minimum pooled observations for a ranked value; default 20, minimum 10"`
 	Limit               int                      `json:"limit,omitempty" jsonschema:"Maximum ranked deviations; default 10, maximum 10"`
+	Region              string                   `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
 }
 
 type deviationAPIRequest struct {
@@ -114,6 +115,7 @@ type AttributeDeviations struct {
 
 func NewGetTraceAttributeDeviationsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTraceAttributeDeviationsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetTraceAttributeDeviationsArgs) (*mcp.CallToolResult, any, error) {
+		cfg := cfg.WithRegion(args.Region)
 		request, err := buildDeviationAPIRequest(args, utils.Now())
 		if err != nil {
 			return nil, nil, err
