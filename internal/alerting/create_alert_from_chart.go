@@ -137,6 +137,16 @@ func NewCreateAlertFromChartHandler(client *http.Client, cfg models.Config) func
 			var apiErr *utils.UpstreamHTTPError
 			var unknown *utils.WriteOutcomeUnknownError
 			if errors.As(err, &apiErr) && !errors.As(err, &unknown) {
+				if classifyAlertIntelligenceError(apiErr.StatusCode, apiErr.Body) == classUnknownSignal {
+					describedBody, describeErr := alerts.DescribeAlertChart(ctx, api, alerts.IntelligenceRequest{
+						Surface: req.Surface, ChartKey: req.ChartKey, Entity: req.Entity,
+					})
+					var described alerts.IntelligenceResponse
+					if describeErr == nil {
+						_ = json.Unmarshal(describedBody, &described)
+					}
+					return utils.ToolErrorResult(unknownSignalGuidance(apiErr, signalKey, described.Signals)), nil, nil
+				}
 				return utils.ToolErrorResult(alertIntelGuidance(apiErr)), nil, nil
 			}
 			return nil, nil, err

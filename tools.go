@@ -63,12 +63,14 @@ func boolPtr(b bool) *bool { return &b }
 // rather than a hand-kept list. Admitted tools register only in
 // registerAdmitted, once the served set is final.
 type toolGate struct {
-	filter      toolsets.Filter
-	readOnly    map[string]bool // every offered tool name → its readOnlyHint
-	served      toolsets.Set    // every admitted tool name
-	pending     []func() error  // registrations of admitted tools, in offer order
-	codeMode    bool
-	codeEntries []codemode.ToolEntry
+	filter             toolsets.Filter
+	readOnly           map[string]bool // every offered tool name → its readOnlyHint
+	served             toolsets.Set    // every admitted tool name
+	pending            []func() error  // registrations of admitted tools, in offer order
+	codeMode           bool
+	confirmer          *destructiveConfirmer
+	disableElicitation bool
+	codeEntries        []codemode.ToolEntry
 
 	callTimeout time.Duration // overall deadline of one tool call
 }
@@ -78,6 +80,7 @@ func newToolGate(filter toolsets.Filter) *toolGate {
 		filter:      filter,
 		readOnly:    make(map[string]bool),
 		served:      make(toolsets.Set),
+		confirmer:   newDestructiveConfirmer(nil, processDestructiveConfirmations),
 		callTimeout: constants.ToolCallTimeout,
 	}
 }
@@ -152,7 +155,7 @@ func (g *toolGate) directlyServed() toolsets.Set {
 // registerIfAllowed is the single registration gate: it queues a tool for
 // registerAdmitted only when the gate's filter admits it (toolset, and
 // read-only mode).
-func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out]) error {
+func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out], targetResolvers ...destructiveTargetResolver) error {
 	if !gate.admit(tool) {
 		return nil
 	}
@@ -167,7 +170,11 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 			gate.codeEntries = append(gate.codeEntries, entry)
 			return nil
 		}
-		return registerTool(server, tool, withCallDeadline(gate.callTimeout, readOnly, handler), gate.served.Allows)
+		wrapped := withCallDeadline(gate.callTimeout, readOnly, handler)
+		if !gate.disableElicitation && tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_") {
+			wrapped = confirmDestructiveWrite(gate.confirmer, tool.Name, wrapped, targetResolvers...)
+		}
+		return registerTool(server, tool, wrapped, gate.served.Allows)
 	})
 	return nil
 }
@@ -264,7 +271,7 @@ func alertToolSupportsDisabledState(toolName string) bool {
 // that shows whether a write landed, starting with the read tool's name; the agent gets
 // it whenever a failure leaves the outcome unknown, so a toolset serving the write tool
 // must serve that read tool too.
-func registerWriteTool[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, verify string, handler mcp.ToolHandlerFor[In, Out]) error {
+func registerWriteTool[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, verify string, handler mcp.ToolHandlerFor[In, Out], targetResolvers ...destructiveTargetResolver) error {
 	readTool := verifyToolName(verify)
 	if readTool == "" {
 		return fmt.Errorf("register %q: a write tool needs a verify call", tool.Name)
@@ -272,7 +279,7 @@ func registerWriteTool[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 	if gate.filter.Allows(tool.Name, false) && !gate.filter.Allows(readTool, true) {
 		return fmt.Errorf("register %q: its verify tool %q is not in the same toolsets", tool.Name, readTool)
 	}
-	return registerIfAllowed(server, gate, tool, checkBeforeRetry(tool.Name, verify, handler))
+	return registerIfAllowed(server, gate, tool, checkBeforeRetry(tool.Name, verify, handler), targetResolvers...)
 }
 
 // verifyToolName returns the read tool a verify call starts with.
@@ -313,6 +320,8 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, toolsets.Set, error) {
 	gate := newToolGate(cfg.ToolFilter)
 	gate.codeMode = cfg.CodeMode
+	gate.confirmer.key = []byte(cfg.RefreshToken)
+	gate.disableElicitation = cfg.DisableElicitation
 	var regErr error
 	reg := func(err error) {
 		if err != nil && regErr == nil {
@@ -597,7 +606,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: writeTool("Delete Notification Channel", true, false),
 		Description: prompts.DeleteNotificationChannelDescription,
 	}, "get_notification_channels with scope=channels; channel_id is no longer listed if the delete landed",
-		alerting.NewDeleteNotificationChannelHandler(client, cfg)))
+		alerting.NewDeleteNotificationChannelHandler(client, cfg), deleteNotificationChannelTargetResolver(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "validate_alert_expression",

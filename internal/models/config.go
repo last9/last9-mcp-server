@@ -47,11 +47,12 @@ type Config struct {
 	LogSearchTimeout time.Duration
 
 	// HTTP server configuration
-	HTTPMode          bool   // Enable HTTP server mode instead of STDIO
-	CodeMode          bool   // Serve search_tools + execute_code for read-only tools
-	UserTokenFallback bool   // Validate user tokens without using them for tool calls
-	Port              string // HTTP server port
-	Host              string // HTTP server host
+	HTTPMode           bool   // Enable HTTP server mode instead of STDIO
+	CodeMode           bool   // Serve search_tools + execute_code for read-only tools
+	DisableElicitation bool   // Disable server-initiated user questions
+	UserTokenFallback  bool   // Validate user tokens without using them for tool calls
+	Port               string // HTTP server port
+	Host               string // HTTP server host
 
 	OrgSlug    string // Organization slug for multi-tenant support
 	ActionURL  string
