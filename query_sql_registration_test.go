@@ -9,6 +9,7 @@ import (
 
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
+	"last9-mcp/internal/toolsets"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -59,6 +60,36 @@ func TestQuerySQLRegistrationIsOptIn(t *testing.T) {
 				if got, want := properties["limit"].(map[string]any)["type"], []any{"null", "integer"}; !reflect.DeepEqual(got, want) {
 					t.Errorf("limit type = %v, want %v", got, want)
 				}
+			}
+		})
+	}
+}
+
+func TestQuerySQLRegistrationHonorsToolsets(t *testing.T) {
+	for _, tt := range []struct {
+		toolset string
+		want    bool
+	}{
+		{toolset: "logs", want: true},
+		{toolset: "traces", want: true},
+		{toolset: "metrics"},
+	} {
+		t.Run(tt.toolset, func(t *testing.T) {
+			allowed, err := toolsets.Parse(tt.toolset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := testToolRegistrationConfig()
+			cfg.EnableSQLTool = true
+			cfg.ToolFilter = toolsets.Filter{Tools: allowed}
+			found := false
+			for _, tool := range registeredToolsForConfig(t, cfg) {
+				if tool.Name == "query_sql" {
+					found = true
+				}
+			}
+			if found != tt.want {
+				t.Fatalf("query_sql present = %v, want %v", found, tt.want)
 			}
 		})
 	}
