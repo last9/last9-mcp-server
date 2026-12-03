@@ -391,6 +391,7 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 		{"P99 `Duration` output remains nanoseconds", "must preserve Duration units"},
 		{"`filter`|`parse`|`transform`|`aggregate`|`window_aggregate`", "must list valid stage types up front"},
 		{"\"as\":[\"endpoint\"]", "must show transform as an array"},
+		{`[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","cart"]}]}},{"type":"transform",`, "must start a service-scoped transform pipeline with the service filter"},
 		{"`\"groupby\":{\"attributes['endpoint']\":\"endpoint\"}`", "must group by the qualified transform output; a bare key is HTTP 400"},
 		{"`$regex` (RE2: no lookaround)", "must state the accepted regexp flavor"},
 		{"Percentile over the whole lookback (p95 latency, last hour) → ONE `aggregate` stage", "must steer lookback percentiles to a single aggregate"},

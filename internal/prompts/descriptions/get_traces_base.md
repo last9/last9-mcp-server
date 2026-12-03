@@ -3,7 +3,7 @@
 **Filter:** `[{"type":"filter","query":{"$and":[{"$eq":["StatusCode","STATUS_CODE_ERROR"]}]}}]`
 `query`: `$and`/`$or` of `$eq`/`$neq`/`$contains`/`$regex`/`$gt` `[field,value]`; string values, `$and`-wrap. No filter_tags/tags.
 
-**Pattern:** wildcards like `checkout.*` → `$regex` (RE2: no lookaround). Trace ID substring → `$contains` on `TraceId`; exact ID → `get_service_traces`.
+**Pattern:** wildcards like `checkout.*` → `$regex` (RE2: no lookaround). Trace ID substring → `$contains` on `TraceId`.
 
 **Existence:** `{"$neq":["attributes['key']",""]}`; never `$exists`/`$notnull`.
 
@@ -15,7 +15,7 @@
 
 **Aggregate:** use `aggregates`+`groupby`. Average/mean→`{"function":{"$avg":["Duration"]}}`, not `$quantile`. `$quantile` is the general/default percentile operator. Compute from raw spans; never average percentile samples. `Duration` is numeric already; for `attributes[...]` percentiles, `$regex`-gate numeric values first.
 
-**Transform:** `"transforms":[{"function":{"$replace_regex":["SpanName","^HTTP","RPC"]},"as":["endpoint"]}]` → `"groupby":{"attributes['endpoint']":"endpoint"}`.
+**Transform (filter service first):** `[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","cart"]}]}},{"type":"transform","transforms":[{"function":{"$replace_regex":["SpanName","^HTTP","RPC"]},"as":["endpoint"]}]}]`; count `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}` + `"groupby":{"attributes['endpoint']":"endpoint"}`
 
 **Percentile over the whole lookback (p95 latency, last hour) → ONE `aggregate` stage:** `{"type":"aggregate","aggregates":[{"function":{"$quantile":[0.95,"Duration"]},"as":"p95"}]}` (+`groupby` per dimension).
 
@@ -24,8 +24,6 @@
 For calendar buckets, use explicit ISO bounds and time zone. P99 `Duration` output remains nanoseconds.
 
 **Order:** filter first (match-all TraceId/SpanId before aggregate). Show/find → filter only; analysis → aggregate.
-
-**Count:** `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}`.
 
 Manual: `last9://reference/tracejson`
 
@@ -46,4 +44,4 @@ Span filters, counts, averages or percentiles across services with a tracejson p
 Span rows for filter-only pipelines; aggregate rows when the pipeline aggregates.
 
 ## Known traps
-Filter values are strings (`STATUS_CODE_ERROR`). For trace-level questions, filter-only results contain one row per span: deduplicate by `TraceId`; fetch the complete trace with `get_service_traces`.
+For trace-level questions, filter-only results contain one row per span: deduplicate by `TraceId`; fetch the complete trace with `get_service_traces`.
