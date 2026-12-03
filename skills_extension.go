@@ -102,7 +102,7 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter) err
 	}
 	if err := mcp.AddReceivingCustomMethod(server.Server, "skills/list", func(_ context.Context, _ *mcp.ServerSession, params *listSkillsParams) (*listSkillsResult, error) {
 		start, err := decodeSkillCursor(params.Cursor)
-		if err != nil || start > len(catalog) {
+		if err != nil || start < 0 || start > len(catalog) {
 			return nil, mcp.ResourceNotFoundError("invalid skills cursor")
 		}
 		end := min(start+skillsPageSize, len(catalog))

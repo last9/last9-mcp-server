@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"testing"
@@ -140,6 +141,13 @@ func TestSkillsMethodsAndResources(t *testing.T) {
 	next, err := mcp.CallCustomMethod[*listSkillsParams, *listSkillsResult](context.Background(), cs, "skills/list", &listSkillsParams{Cursor: listed.NextCursor})
 	if err != nil || len(next.Skills) == 0 || next.Skills[0].URI == listed.Skills[0].URI {
 		t.Fatalf("second skills/list page = %#v, %v", next, err)
+	}
+	endCursor := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprint(len(listed.Skills) + len(next.Skills) + 1)))
+	if _, err := mcp.CallCustomMethod[*listSkillsParams, *listSkillsResult](context.Background(), cs, "skills/list", &listSkillsParams{Cursor: endCursor}); err != nil {
+		t.Fatalf("end skills/list cursor: %v", err)
+	}
+	if _, err := mcp.CallCustomMethod[*listSkillsParams, *listSkillsResult](context.Background(), cs, "skills/list", &listSkillsParams{Cursor: "LTE"}); err == nil {
+		t.Fatal("negative skills/list cursor succeeded")
 	}
 	got, err := mcp.CallCustomMethod[*getSkillParams, *getSkillResult](context.Background(), cs, "skills/get", &getSkillParams{URI: listed.Skills[0].URI})
 	if err != nil {
