@@ -40,17 +40,38 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 		}
 	}
 
-	logs, _ := toolsets.NewFilter("logs", false, "")
-	got, err := loadSkillCatalog(logs)
-	if err != nil {
-		t.Fatal(err)
+	wantByToolset := map[string][]string{
+		"logs":        {"scoped-log-attribute-discovery"},
+		"traces":      {},
+		"metrics":     {},
+		"alerts":      {},
+		"dashboards":  {},
+		"profiles":    {},
+		"grafana":     {},
+		"investigate": {"analyze-slow-queries", "diagnose-error-rate", "exception-root-cause-investigation", "investigate-latency-spike", "last9-query-languages", "on-call-runbook", "scoped-log-attribute-discovery"},
 	}
-	if len(got) != 1 || got[0].Frontmatter.Name != "scoped-log-attribute-discovery" {
-		t.Fatalf("logs skills = %#v", got)
+	for name, want := range wantByToolset {
+		t.Run(name, func(t *testing.T) {
+			filter, err := toolsets.NewFilter(name, false, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := loadSkillCatalog(filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotNames := make([]string, len(got))
+			for i := range got {
+				gotNames[i] = got[i].Frontmatter.Name
+			}
+			if fmt.Sprint(gotNames) != fmt.Sprint(want) {
+				t.Fatalf("skills = %v, want %v", gotNames, want)
+			}
+		})
 	}
 
 	readOnly, _ := toolsets.NewFilter("all", true, "")
-	got, err = loadSkillCatalog(readOnly)
+	got, err := loadSkillCatalog(readOnly)
 	if err != nil {
 		t.Fatal(err)
 	}

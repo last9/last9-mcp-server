@@ -207,17 +207,28 @@ func parseSkillFrontmatter(data []byte) (skillFrontmatter, error) {
 	return frontmatter, nil
 }
 
-var toolsetProbe = map[string]string{
-	"logs": "get_logs", "traces": "get_traces", "metrics": "prometheus_range_query", "alerts": "get_alerts", "dashboards": "get_dashboard", "profiles": "get_profile_summary", "grafana": "grafana_get_dashboard",
-	"investigate": "get_alert_coverage",
+var toolsetProbes = map[string][]string{
+	"logs":        {"get_logs"},
+	"traces":      {"get_traces"},
+	"metrics":     {"get_databases"},
+	"alerts":      {"get_alerts"},
+	"dashboards":  {"list_dashboards"},
+	"profiles":    {"get_profile_summary"},
+	"grafana":     {"grafana_get_dashboard"},
+	"investigate": {"get_logs", "get_traces", "get_databases", "get_profile_summary", "get_alert_coverage"},
 }
 
 func skillAllowed(frontmatter skillFrontmatter, filter toolsets.Filter) bool {
 	required, _ := frontmatter.Metadata["last9-toolsets"].(string)
 	for _, name := range strings.Fields(required) {
-		probe, ok := toolsetProbe[name]
-		if !ok || !filter.Tools.Allows(probe) {
+		probes, ok := toolsetProbes[name]
+		if !ok {
 			return false
+		}
+		for _, probe := range probes {
+			if !filter.Tools.Allows(probe) {
+				return false
+			}
 		}
 	}
 	return frontmatter.Name != "author-alert" || !filter.ReadOnly
