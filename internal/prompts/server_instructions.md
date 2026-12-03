@@ -159,7 +159,9 @@ Do not report routine query errors, empty results, or uncertainty about how to u
 
 ## Write tools
 An explicit request to create or change an object authorizes that write; proceed unless the operation is destructive.
+{{- if or (has "create_alert") (has "create_alert_from_chart") (has "update_alert") (has "patch_alert") (has "delete_alert")}}
 For alerts, carry an authorized alert request through create, read-back, refinement, enablement, and requested cleanup; do not stop after designing the rule.
+{{- end}}
 {{- with $create}}
 - Create once with {{.}} and keep the returned id; never create a second copy to change the first.
 {{- end}}
