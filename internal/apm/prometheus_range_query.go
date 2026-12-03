@@ -66,15 +66,10 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 		res = withMetricsLink(res, choice.cfg, metricsLink{StartSec: startTimeParam, EndSec: endTimeParam, Query: query})
 		if err == nil && res != nil && !res.IsError {
 			if series, parseErr := parsePromTimeSeries(raw); parseErr == nil {
-				chart := MetricChartResult{Query: query, StartTime: startTimeParam, EndTime: endTimeParam, Series: finiteTimeSeries(series)}
+				plotted := finiteTimeSeries(series)
+				chart := MetricChartResult{Query: query, StartTime: startTimeParam, EndTime: endTimeParam, Unit: sharedUnit(plotted), Series: plotted}
 				if req != nil && req.Params != nil {
 					chart.Timezone, _ = req.Params.Meta["last9/client-timezone"].(string)
-				}
-				for _, item := range series {
-					if unit := item.Metric["unit"]; unit != "" {
-						chart.Unit = unit
-						break
-					}
 				}
 				chart.ReferenceURL, _ = res.Meta["reference_url"].(string)
 				res.StructuredContent = chart
@@ -95,6 +90,22 @@ func finiteTimeSeries(series []TimeSeries) []TimeSeries {
 		}
 	}
 	return result
+}
+
+// sharedUnit returns the unit label every series with points agrees on, or ""
+// when units differ or one is missing, since one query can mix measurements.
+func sharedUnit(series []TimeSeries) string {
+	unit, seen := "", false
+	for _, item := range series {
+		if len(item.Values) == 0 {
+			continue
+		}
+		if seen && item.Metric["unit"] != unit {
+			return ""
+		}
+		unit, seen = item.Metric["unit"], true
+	}
+	return unit
 }
 
 // Prometheus rejects a range query resolving to more than 11,000 points per series.
