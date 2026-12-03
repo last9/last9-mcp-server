@@ -2,10 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/constants"
+	"last9-mcp/internal/models"
 	"last9-mcp/internal/telemetry/logs"
 	"last9-mcp/internal/toolsets"
 )
@@ -52,23 +61,39 @@ func TestServiceDisambiguationElicitsAndContinuesWithChoice(t *testing.T) {
 }
 
 func TestRegisteredServiceDisambiguationRoundTrip(t *testing.T) {
-	server := newRegisterTestServer(t)
-	gate := newToolGate(toolsets.Filter{})
-	gate.confirmer.key = []byte("test-key")
-	handler := disambiguateService(newTestServiceDisambiguator(gate.confirmer, func(_ context.Context, _ *mcp.CallToolRequest, in logs.GetServiceLogsArgs) (*mcp.CallToolResult, any, error) {
-		count := "0"
-		if in.ServiceName == "checkout-api" {
-			count = "1"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case constants.EndpointLogSearch:
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read log request: %v", err)
+			}
+			result := []any{}
+			if strings.Contains(string(body), "checkout-api") {
+				result = []any{map[string]any{"stream": map[string]any{}, "values": []any{[]any{"1700000000000000000", "line"}}}}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"query_result": map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": result}}})
+		case constants.EndpointSuggest:
+			_ = json.NewEncoder(w).Encode(map[string]any{"suggestions": []any{
+				map[string]any{"name": "checkout-api", "type": "service", "score": 0.9},
+				map[string]any{"name": "checkout-worker", "type": "service", "score": 0.8},
+			}})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusNotFound)
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"count":` + count + `}`}}}, nil, nil
-	}, func(context.Context, string) ([]string, error) {
-		return []string{"checkout-api", "checkout-worker"}, nil
 	}))
-	tool := &mcp.Tool{Name: "get_service_logs", Annotations: readOnlyTool("Get Service Logs")}
-	if err := registerIfAllowed(server, gate, tool, handler); err != nil {
-		t.Fatal(err)
+	t.Cleanup(upstream.Close)
+
+	server := newRegisterTestServer(t)
+	cfg := models.Config{
+		APIBaseURL:      upstream.URL,
+		RefreshToken:    "test-key",
+		UseLogSearchAPI: true,
+		TokenManager:    &auth.TokenManager{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)},
+		ToolFilter:      toolsets.Filter{Tools: toolsets.Set{"get_service_logs": {}}},
 	}
-	if err := gate.registerAdmitted(); err != nil {
+	if _, err := registerTools(server, cfg, upstream.Client()); err != nil {
 		t.Fatal(err)
 	}
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
@@ -94,7 +119,7 @@ func TestRegisteredServiceDisambiguationRoundTrip(t *testing.T) {
 		Name: "get_service_logs", Arguments: map[string]any{"service_name": "checkout"}, RequestState: first.RequestState,
 		InputResponses: mcp.InputResponseMap{serviceChoiceRequest: &mcp.ElicitResult{Action: "accept", Content: map[string]any{serviceChoiceRequest: "checkout-api"}}},
 	})
-	if err != nil || second.NeedsInput() || toolResultText(second) != `{"count":1}` {
+	if err != nil || second.NeedsInput() || !strings.Contains(toolResultText(second), `"count": 1`) {
 		t.Fatalf("second=%#v err=%v", second, err)
 	}
 }
