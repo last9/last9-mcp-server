@@ -68,6 +68,7 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 	fs.StringVar(&cfg.APIHost, "api_host", os.Getenv("LAST9_API_HOST"), "API host (defaults to app.last9.io)")
 	fs.BoolVar(&cfg.DisableTelemetry, "disable_telemetry", true, "Disable OpenTelemetry tracing/metrics")
 	fs.BoolVar(&cfg.UseLogSearchAPI, "use_log_search_api", false, "Route get_logs through the server-side log search API instead of client-side chunking")
+	fs.BoolVar(&cfg.EnableSQLTool, "enable_sql_tool", false, "Enable the experimental read-only query_sql tool")
 	fs.Float64Var(&cfg.RequestRateLimit, "rate", 1, "Requests per second limit")
 	fs.IntVar(&cfg.RequestRateBurst, "burst", 1, "Request burst capacity")
 	fs.IntVar(&cfg.MaxGetLogsEntries, "max_get_logs_entries", models.DefaultMaxGetLogsEntries, "Maximum number of entries returned by chunked raw get_logs requests")
@@ -161,17 +162,39 @@ func parseDumpToolFilter(args []string) (toolsets.Filter, error) {
 }
 
 func parseDumpArgs(args []string) (toolsets.Filter, bool, error) {
+	filter, codeMode, _, err := parseDumpArgsWithSQL(args)
+	return filter, codeMode, err
+}
+
+func parseDumpArgsWithSQL(args []string) (toolsets.Filter, bool, bool, error) {
 	_ = godotenv.Load()
 	fs := flag.NewFlagSet("dump-tools", flag.ContinueOnError)
 	flags, err := bindToolFilterFlags(fs)
 	if err != nil {
-		return toolsets.Filter{}, false, err
+		return toolsets.Filter{}, false, false, err
 	}
+	enableSQL, err := sqlToolEnabledFromEnv()
+	if err != nil {
+		return toolsets.Filter{}, false, false, err
+	}
+	fs.BoolVar(&enableSQL, "enable_sql_tool", enableSQL, "Enable the experimental read-only query_sql tool (env LAST9_ENABLE_SQL_TOOL)")
 	if err := fs.Parse(args); err != nil {
-		return toolsets.Filter{}, false, err
+		return toolsets.Filter{}, false, false, err
 	}
 	filter, err := flags.filter()
-	return filter, flags.codeMode, err
+	return filter, flags.codeMode, enableSQL, err
+}
+
+func sqlToolEnabledFromEnv() (bool, error) {
+	value := os.Getenv("LAST9_ENABLE_SQL_TOOL")
+	if value == "" {
+		return false, nil
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("LAST9_ENABLE_SQL_TOOL=%q is not a boolean; use true or false", value)
+	}
+	return enabled, nil
 }
 
 // Startup and narrowed HTTP servers share one user token middleware so
@@ -255,11 +278,11 @@ func run() int {
 	// It still honors --toolsets, --read-only and --allow-write-tools and
 	// their env vars (and loads .env) so snapshots match the served surface.
 	if len(os.Args) > 1 && os.Args[1] == "dump-tools" {
-		filter, codeMode, err := parseDumpArgs(os.Args[2:])
+		filter, codeMode, enableSQL, err := parseDumpArgsWithSQL(os.Args[2:])
 		if err != nil {
 			log.Fatalf("dump-tools failed: %v", err)
 		}
-		if err := dumpToolsWithMode(os.Stdout, filter, codeMode); err != nil {
+		if err := dumpToolsWithConfig(os.Stdout, filter, codeMode, enableSQL); err != nil {
 			log.Fatalf("dump-tools failed: %v", err)
 		}
 		return 0

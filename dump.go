@@ -36,6 +36,10 @@ func dumpTools(w io.Writer, filter toolsets.Filter) error {
 }
 
 func dumpToolsWithMode(w io.Writer, filter toolsets.Filter, codeMode bool) error {
+	return dumpToolsWithConfig(w, filter, codeMode, false)
+}
+
+func dumpToolsWithConfig(w io.Writer, filter toolsets.Filter, codeMode, enableSQL bool) error {
 	if codeMode {
 		if err := codemode.ValidatePlatform(); err != nil {
 			return err
@@ -48,6 +52,7 @@ func dumpToolsWithMode(w io.Writer, filter toolsets.Filter, codeMode bool) error
 	cfg.TokenManager = &auth.TokenManager{}
 	cfg.ToolFilter = filter
 	cfg.CodeMode = codeMode
+	cfg.EnableSQLTool = enableSQL
 
 	server, err := last9mcp.NewServerWithOptions("last9-mcp", Version, last9mcp.WithSkipProviderInit())
 	if err != nil {

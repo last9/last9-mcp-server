@@ -41,6 +41,7 @@ type Config struct {
 	// endpoint instead of the client-side chunk sweep. Off by default; the
 	// chunked path is deleted once this is proven in production.
 	UseLogSearchAPI bool
+	EnableSQLTool   bool
 	// LogSearchTimeout bounds one log search call; zero means
 	// constants.LogSearchTimeout.
 	LogSearchTimeout time.Duration

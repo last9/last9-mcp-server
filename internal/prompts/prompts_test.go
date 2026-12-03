@@ -97,6 +97,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_trace_waterfall.md":               prompts.GetTraceWaterfallDescription,
 	"get_workspace_overview.md":            prompts.GetWorkspaceOverviewDescription,
 	"get_traces_base.md":                   prompts.GetTracesDescription,
+	"query_sql.md":                         prompts.QuerySQLDescription,
 	"grafana_get_dashboard.md":             prompts.GrafanaGetDashboardDescription,
 	"grafana_list_datasources.md":          prompts.GrafanaListDatasourcesDescription,
 	"grafana_list_folder_dashboards.md":    prompts.GrafanaListFolderDashboardsDescription,

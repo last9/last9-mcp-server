@@ -32,6 +32,9 @@ var LogjsonReference string
 //go:embed references/tracejson.md
 var TracejsonReference string
 
+//go:embed references/sql.md
+var SQLReference string
+
 //go:embed references/service_logs.md
 var ServiceLogsReference string
 
@@ -289,6 +292,9 @@ var GetEmergingLogPatternsDescription string
 
 //go:embed descriptions/get_traces_base.md
 var GetTracesDescription string
+
+//go:embed descriptions/query_sql.md
+var QuerySQLDescription string
 
 //go:embed descriptions/get_service_traces.md
 var GetServiceTracesDescription string
