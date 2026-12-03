@@ -674,6 +674,8 @@ func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 	}()
 
 	names, err := fetchLogSeriesFieldNames(ctx, client, cfg, pipeline, queryParams)
+	// Join the sampler before any return so its request never outlives the call.
+	bodyAttributes := <-bodyCh
 	if err != nil {
 		return nil, err
 	}
@@ -713,7 +715,7 @@ func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 	// field literally named "level" would get its bare $eq hint hijacked
 	// into a two-stage parse+filter hint pointing at Body, even though the
 	// indexed field is directly filterable.
-	for _, attr := range <-bodyCh {
+	for _, attr := range bodyAttributes {
 		if _, dup := indexedFilterFields[attr.FilterField]; dup {
 			if attr.FilterField == "Body" && len(attr.SampleBodies) > 0 {
 				for i := range out {
