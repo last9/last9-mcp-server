@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -66,7 +67,7 @@ func TestGeneratedPluginsAreCurrent(t *testing.T) {
 	}
 }
 
-func TestAmpIncludesOnlyServedTools(t *testing.T) {
+func TestAmpIncludesServedToolsNamedBySkills(t *testing.T) {
 	var tools bytes.Buffer
 	if err := dumpTools(&tools, toolsets.Filter{}); err != nil {
 		t.Fatal(err)
@@ -94,10 +95,30 @@ func TestAmpIncludesOnlyServedTools(t *testing.T) {
 	if err := json.Unmarshal(data, &config); err != nil {
 		t.Fatal(err)
 	}
+	included := make(map[string]bool, len(config["last9"].IncludeTools))
 	for _, name := range config["last9"].IncludeTools {
+		included[name] = true
 		if !served[name] {
 			t.Errorf("includeTools contains unserved tool %q", name)
 		}
+	}
+	err = filepath.WalkDir(filepath.Join("plugins", "amp", "last9"), func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || filepath.Ext(path) != ".md" {
+			return err
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for name := range served {
+			if !included[name] && regexp.MustCompile(`\b`+name+`\b`).Match(body) {
+				t.Errorf("%s names served tool %q missing from includeTools", path, name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
