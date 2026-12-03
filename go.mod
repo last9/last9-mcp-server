@@ -7,7 +7,7 @@ require (
 	github.com/dop251/goja v0.0.0-20261127213540-516d13cfa287
 	github.com/google/jsonschema-go v0.4.3
 	github.com/joho/godotenv v1.5.1
-	github.com/last9/mcp-go-sdk v0.1.7
+	github.com/last9/mcp-go-sdk v0.1.8
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/peterbourgon/ff/v3 v3.4.0
 	go.opentelemetry.io/contrib/bridges/otelslog v0.20.1
