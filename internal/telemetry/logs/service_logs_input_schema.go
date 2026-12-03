@@ -26,7 +26,7 @@ func GetServiceLogsInputSchema() map[string]interface{} {
 			"index": map[string]interface{}{"type": []string{"string", "null"}, "description": "Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."},
 			// No schema enum: a nullable enum fails as an opaque anyOf, so
 			// validateLogResponseMode rejects unknown values, quoting them.
-			"response_mode":      map[string]interface{}{"type": []string{"string", "null"}, "description": `"summary" (default; over 20 lines, ≤4000 chars); "raw" only for exact text, max 32000 bytes (truncates/errors).`},
+			"response_mode":      map[string]interface{}{"type": []string{"string", "null"}, "description": `"summary" (default; >20 lines, ≤4000 chars). For last/first N lines, use response_mode: "raw" with limit: N; for exact text requests, use raw; for other requests, omit response_mode. Raw is capped at 32000 bytes (truncates/errors).`},
 			"message_field":      map[string]interface{}{"type": []string{"string", "null"}, "description": "Attribute used as message text, e.g. attributes['message']; empty values fall back to Body."},
 			"include_attributes": map[string]interface{}{"type": []string{"array", "null"}, "items": map[string]interface{}{"type": "string"}, "maxItems": maxIncludedLogAttributes, "description": "Attributes included in raw rows; summaries omit them. Accepts bare simple names, attributes['x'], or resources['x']. Maximum: 10 names, 1024 name bytes, and 4096 projected bytes per row; use raw mode for guaranteed rows."},
 		},
