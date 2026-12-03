@@ -10,7 +10,8 @@ const (
 	EndpointTraceDetails     = "/cat/api/traces/%s"
 	EndpointTraceTagValues   = "/cat/api/traces/v2/label/json/%s/values"
 	// EndpointTraceTags is the global trace tag catalog (scopes with prefixes stripped).
-	EndpointTraceTags = "/cat/api/search/tags"
+	EndpointTraceTags         = "/cat/api/search/tags"
+	EndpointTelemetrySQLQuery = "/cat/api/sql/v1/query"
 
 	// Logs API endpoints
 	EndpointLogsQueryRange = "/logs/api/v2/query_range/json"
