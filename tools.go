@@ -465,13 +465,19 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	}, logs.NewGetLogsHandler(client, cfg)))
 
 	// Register service logs tool
+	serviceLogsHandler := logs.NewGetServiceLogsHandler(client, cfg)
+	if !gate.disableElicitation {
+		serviceLogsHandler = disambiguateService(gate.confirmer, "get_service_logs", serviceLogsHandler, func(ctx context.Context, serviceName string) ([]string, error) {
+			return suggest.ServiceNameCandidates(ctx, client, cfg, serviceName)
+		})
+	}
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_service_logs",
 		Meta:        mcp.Meta{"last9/coverage": true},
 		Annotations: readOnlyTool("Get Service Logs"),
 		Description: prompts.GetServiceLogsDescription,
 		InputSchema: logs.GetServiceLogsInputSchema(),
-	}, logs.NewGetServiceLogsHandler(client, cfg)))
+	}, serviceLogsHandler))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_log_patterns",

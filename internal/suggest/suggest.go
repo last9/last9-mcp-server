@@ -14,6 +14,7 @@ import (
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/namematch"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -72,52 +73,12 @@ func NewDidYouMeanHandler(client *http.Client, cfg models.Config) func(context.C
 			return result, nil, err
 		}
 
-		payload := suggestRequest{
-			Query:    query,
-			ReadURL:  cfg.PrometheusReadURL,
-			Username: cfg.PrometheusUsername,
-			Password: cfg.PrometheusPassword,
-		}
-		if t := strings.TrimSpace(args.Type); t != "" {
-			payload.Type = t
-		}
-
-		bodyBytes, err := json.Marshal(payload)
+		suggestions, err := fetchSuggestions(ctx, client, cfg, query, strings.TrimSpace(args.Type))
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to marshal request: %w", err)
+			return nil, nil, err
 		}
 
-		apiURL := fmt.Sprintf("%s%s", cfg.APIBaseURL, constants.EndpointSuggest)
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to create request: %w", err)
-		}
-
-		httpReq.Header.Set(constants.HeaderAccept, constants.HeaderAcceptJSON)
-		httpReq.Header.Set(constants.HeaderContentType, constants.HeaderContentTypeJSON)
-		httpReq.Header.Set(constants.HeaderXLast9APIToken, constants.BearerPrefix+cfg.TokenManager.GetAccessToken(ctx))
-
-		resp, err := client.Do(httpReq)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to fetch suggestions: %w", err)
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			return nil, nil, utils.NewUpstreamHTTPError(resp, "suggest API")
-		}
-
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read response: %w", err)
-		}
-
-		var apiResp suggestAPIResponse
-		if err := json.Unmarshal(body, &apiResp); err != nil {
-			return nil, nil, fmt.Errorf("failed to parse response: %w", err)
-		}
-
-		if len(apiResp.Suggestions) == 0 {
+		if len(suggestions) == 0 {
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{
 					&mcp.TextContent{
@@ -127,7 +88,6 @@ func NewDidYouMeanHandler(client *http.Client, cfg models.Config) func(context.C
 			}, nil, nil
 		}
 
-		suggestions := rankSuggestions(query, apiResp.Suggestions)
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "Did you mean one of these for %q?\n\n", query)
 		for _, s := range suggestions[:min(len(suggestions), maxDidYouMeanSuggestions)] {
@@ -142,6 +102,76 @@ func NewDidYouMeanHandler(client *http.Client, cfg models.Config) func(context.C
 			},
 		}, nil, nil
 	}
+}
+
+// ServiceNameCandidates returns the same ranked service suggestions as did_you_mean.
+func ServiceNameCandidates(ctx context.Context, client *http.Client, cfg models.Config, query string) ([]string, error) {
+	if cfg.TokenManager == nil {
+		return nil, fmt.Errorf("token manager is not configured")
+	}
+	items, err := fetchSuggestions(ctx, client, cfg, strings.TrimSpace(query), "service")
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, min(len(items), maxDidYouMeanSuggestions))
+	for _, item := range items[:min(len(items), maxDidYouMeanSuggestions)] {
+		if !slices.Contains(names, item.Name) {
+			names = append(names, item.Name)
+		}
+	}
+	match := namematch.Resolve(query, names)
+	if match.Kind != namematch.Ambiguous {
+		return nil, nil
+	}
+	return match.Candidates, nil
+}
+
+func fetchSuggestions(ctx context.Context, client *http.Client, cfg models.Config, query, entityType string) ([]suggestionItem, error) {
+	payload := suggestRequest{
+		Query:    query,
+		ReadURL:  cfg.PrometheusReadURL,
+		Username: cfg.PrometheusUsername,
+		Password: cfg.PrometheusPassword,
+	}
+	if entityType != "" {
+		payload.Type = entityType
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	apiURL := fmt.Sprintf("%s%s", cfg.APIBaseURL, constants.EndpointSuggest)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	httpReq.Header.Set(constants.HeaderAccept, constants.HeaderAcceptJSON)
+	httpReq.Header.Set(constants.HeaderContentType, constants.HeaderContentTypeJSON)
+	httpReq.Header.Set(constants.HeaderXLast9APIToken, constants.BearerPrefix+cfg.TokenManager.GetAccessToken(ctx))
+
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch suggestions: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, utils.NewUpstreamHTTPError(resp, "suggest API")
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	var apiResp suggestAPIResponse
+	if err := json.Unmarshal(body, &apiResp); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+	return rankSuggestions(query, apiResp.Suggestions), nil
 }
 
 // rankSuggestions scores a name made of the query's words in another order

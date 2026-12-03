@@ -7,6 +7,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"last9-mcp/internal/telemetry/logs"
+	"last9-mcp/internal/toolsets"
 )
 
 func TestServiceDisambiguationElicitsAndContinuesWithChoice(t *testing.T) {
@@ -27,11 +28,11 @@ func TestServiceDisambiguationElicitsAndContinuesWithChoice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first == nil || !first.NeedsInput() {
+	if first == nil || len(first.InputRequests) == 0 {
 		t.Fatalf("result = %#v, want input_required", first)
 	}
 	input := first.InputRequests[serviceChoiceRequest].(*mcp.ElicitParams)
-	properties := input.RequestedSchema["properties"].(map[string]any)
+	properties := input.RequestedSchema.(map[string]any)["properties"].(map[string]any)
 	choice := properties[serviceChoiceRequest].(map[string]any)
 	if got := choice["enum"].([]string); len(got) != 3 || got[2] != serviceChoiceNone {
 		t.Fatalf("enum = %#v", got)
@@ -47,6 +48,54 @@ func TestServiceDisambiguationElicitsAndContinuesWithChoice(t *testing.T) {
 	result, _, err := handler(context.Background(), retry, logs.GetServiceLogsArgs{ServiceName: "checkout"})
 	if err != nil || result == nil || len(called) != 2 || called[1] != "checkout-api" {
 		t.Fatalf("result=%#v called=%v err=%v", result, called, err)
+	}
+}
+
+func TestRegisteredServiceDisambiguationRoundTrip(t *testing.T) {
+	server := newRegisterTestServer(t)
+	gate := newToolGate(toolsets.Filter{})
+	gate.confirmer.key = []byte("test-key")
+	handler := disambiguateService(gate.confirmer, "get_service_logs", func(_ context.Context, _ *mcp.CallToolRequest, in logs.GetServiceLogsArgs) (*mcp.CallToolResult, any, error) {
+		count := "0"
+		if in.ServiceName == "checkout-api" {
+			count = "1"
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"count":` + count + `}`}}}, nil, nil
+	}, func(context.Context, string) ([]string, error) {
+		return []string{"checkout-api", "checkout-worker"}, nil
+	})
+	tool := &mcp.Tool{Name: "get_service_logs", Annotations: readOnlyTool("Get Service Logs")}
+	if err := registerIfAllowed(server, gate, tool, handler); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.registerAdmitted(); err != nil {
+		t.Fatal(err)
+	}
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Server.Connect(context.Background(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serverSession.Close() })
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, &mcp.ClientOptions{
+		Capabilities:   formCapabilities,
+		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+	})
+	session, err := client.Connect(context.Background(), clientTransport, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	first, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_service_logs", Arguments: map[string]any{"service_name": "checkout"}})
+	if err != nil || !first.NeedsInput() {
+		t.Fatalf("first=%#v err=%v", first, err)
+	}
+	second, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "get_service_logs", Arguments: map[string]any{"service_name": "checkout"}, RequestState: first.RequestState,
+		InputResponses: mcp.InputResponseMap{serviceChoiceRequest: &mcp.ElicitResult{Action: "accept", Content: map[string]any{serviceChoiceRequest: "checkout-api"}}},
+	})
+	if err != nil || second.NeedsInput() || toolResultText(second) != `{"count":1}` {
+		t.Fatalf("second=%#v err=%v", second, err)
 	}
 }
 

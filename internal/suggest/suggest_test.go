@@ -97,6 +97,22 @@ func TestDidYouMeanHandler_Suggestions(t *testing.T) {
 	}
 }
 
+func TestServiceNameCandidatesReturnsOnlyAmbiguousMatches(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(suggestAPIResponse{Suggestions: []suggestionItem{
+			{Name: "checkout-api", Type: "service", Score: .9},
+			{Name: "checkout-worker", Type: "service", Score: .8},
+		}})
+	}))
+	defer srv.Close()
+	cfg := models.Config{APIBaseURL: srv.URL, TokenManager: &auth.TokenManager{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour)}}
+
+	got, err := ServiceNameCandidates(context.Background(), srv.Client(), cfg, "checkout")
+	if err != nil || len(got) != 2 || got[0] != "checkout-api" || got[1] != "checkout-worker" {
+		t.Fatalf("candidates=%v err=%v", got, err)
+	}
+}
+
 func TestDidYouMeanHandler_ReorderedNameRanksFirst(t *testing.T) {
 	tests := []struct {
 		name           string
