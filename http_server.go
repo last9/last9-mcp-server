@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,8 @@ const (
 	// is for clients that cannot set headers. A non-blank header wins over it.
 	toolsetsHeader     = "X-Last9-Toolsets"
 	toolsetsQueryParam = "toolsets"
+	modeHeader         = "X-Last9-Mode"
+	modeQueryParam     = "mode"
 	sessionIDHeader    = "Mcp-Session-Id"
 	// maxRequestBodyBytes bounds every POST body, both where we look for initialize and in the SDK.
 	maxRequestBodyBytes = mcp.DefaultMaxRequestBodyBytes
@@ -37,22 +40,37 @@ const (
 
 // HTTPServer wraps the MCP server for HTTP transport
 type HTTPServer struct {
-	server  *last9mcp.Last9MCPServer
-	config  models.Config
-	servers *toolsetServers
+	server         *last9mcp.Last9MCPServer
+	config         models.Config
+	serverCard     []byte
+	serverCardETag string
+	servers        *toolsetServers
+	codeServers    *toolsetServers
 }
 
 // NewHTTPServer creates a new HTTP-based MCP server. server serves the startup
 // toolsets; build creates a server for a narrower set a request asks for.
 func NewHTTPServer(server *last9mcp.Last9MCPServer, config models.Config, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+	card := newServerCard()
 	return &HTTPServer{
-		server: server,
-		config: config,
+		server:         server,
+		config:         config,
+		serverCard:     card,
+		serverCardETag: fmt.Sprintf(`"%x"`, sha256.Sum256(card)),
 		servers: &toolsetServers{
 			build:  build,
 			cached: map[string]*toolsetServer{},
 		},
 	}
+}
+
+// WithAlternateModeBuilder enables per-request X-Last9-Mode / ?mode= switching.
+func (h *HTTPServer) WithAlternateModeBuilder(build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+	h.codeServers = &toolsetServers{
+		build:  build,
+		cached: map[string]*toolsetServer{},
+	}
+	return h
 }
 
 // Handler routes MCP requests to the server for the request's toolsets.
@@ -65,6 +83,25 @@ func (h *HTTPServer) Handler() http.Handler {
 		allowed, narrowed, err := requestToolsets(r, h.config.ToolFilter.Tools)
 		if err != nil {
 			reject(w, r, err.Error(), http.StatusBadRequest)
+			return
+		}
+		wantCodeMode, err := requestCodeMode(r, h.config.CodeMode)
+		if err != nil {
+			reject(w, r, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if wantCodeMode != h.config.CodeMode {
+			if h.codeServers == nil {
+				reject(w, r, "per-request mode switching is not configured", http.StatusBadRequest)
+				return
+			}
+			handler, err := h.codeServers.handler(allowed)
+			if err != nil {
+				log.Printf("❌ build server for mode=%v: %v", wantCodeMode, err)
+				reject(w, r, "failed to build server for the requested mode", http.StatusInternalServerError)
+				return
+			}
+			handler.ServeHTTP(w, r)
 			return
 		}
 		if !narrowed {
@@ -83,10 +120,80 @@ func (h *HTTPServer) Handler() http.Handler {
 	// Register handlers on both root and /mcp paths for maximum client flexibility
 	mux := http.NewServeMux()
 	sessions := withRequestLifetime(withClientSessions(withValidTelemetryHeaders(mcpHandler)))
+	mux.HandleFunc("GET /server-card", h.handleServerCard)
+	mux.HandleFunc("OPTIONS /server-card", h.handleServerCard)
+	mux.HandleFunc("GET /mcp/server-card", h.handleServerCard)
+	mux.HandleFunc("OPTIONS /mcp/server-card", h.handleServerCard)
 	mux.Handle("/", sessions)    // Root endpoint for standard MCP clients
 	mux.Handle("/mcp", sessions) // /mcp endpoint for explicit MCP usage
 	mux.HandleFunc("/health", h.handleHealth)
 	return mux
+}
+
+type serverCard struct {
+	Schema      string             `json:"$schema"`
+	Name        string             `json:"name"`
+	Version     string             `json:"version"`
+	Description string             `json:"description"`
+	WebsiteURL  string             `json:"websiteUrl"`
+	Remotes     []serverCardRemote `json:"remotes"`
+}
+
+type serverCardRemote struct {
+	Type                      string                        `json:"type"`
+	URL                       string                        `json:"url"`
+	SupportedProtocolVersions []string                      `json:"supportedProtocolVersions"`
+	Variables                 map[string]serverCardVariable `json:"variables"`
+}
+
+type serverCardVariable struct {
+	Description string `json:"description"`
+	IsRequired  bool   `json:"isRequired"`
+}
+
+func newServerCard() []byte {
+	card := serverCard{
+		Schema:      "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+		Name:        "io.github.last9/last9-mcp-server",
+		Version:     serverVersion(Version, CommitSHA),
+		Description: "Query Last9 observability data, alerts, dashboards, and change events through MCP.",
+		WebsiteURL:  "https://last9.io/mcp/",
+		Remotes: []serverCardRemote{{
+			Type:                      "streamable-http",
+			URL:                       "https://app.last9.io/api/v4/organizations/{org_slug}/mcp",
+			SupportedProtocolVersions: mcp.SupportedProtocolVersions(),
+			Variables: map[string]serverCardVariable{
+				"org_slug": {
+					Description: "Last9 organization slug",
+					IsRequired:  true,
+				},
+			},
+		}},
+	}
+	body, err := json.Marshal(card)
+	if err != nil {
+		panic(err)
+	}
+	return body
+}
+
+func (h *HTTPServer) handleServerCard(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/mcp-server-card+json")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("ETag", h.serverCardETag)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, If-None-Match")
+	w.Header().Set("Access-Control-Expose-Headers", "ETag")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Header.Get("If-None-Match") == h.serverCardETag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(h.serverCard)
 }
 
 func withValidTelemetryHeaders(next http.Handler) http.Handler {
@@ -172,6 +279,15 @@ func stopWithRequest(ctx context.Context) (context.Context, context.CancelFunc) 
 	}
 }
 
+func cancelHTTPRequestsOn(shutdown context.Context, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer context.AfterFunc(shutdown, cancel)()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 // initializeClientInfo returns the clientInfo of a single initialize request, else nil.
 func initializeClientInfo(body []byte) *mcp.Implementation {
 	var msg struct {
@@ -236,15 +352,34 @@ func requestToolsetsSpec(r *http.Request) string {
 	return strings.Join(values, ",")
 }
 
+func requestCodeMode(r *http.Request, startup bool) (bool, error) {
+	spec := strings.TrimSpace(r.Header.Get(modeHeader))
+	if spec == "" {
+		spec = strings.TrimSpace(r.URL.Query().Get(modeQueryParam))
+	}
+	switch strings.ToLower(spec) {
+	case "":
+		return startup, nil
+	case "code":
+		return true, nil
+	case "standard":
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid mode %q: expected \"code\" or \"standard\"", spec)
+	}
+}
+
 // Start starts the HTTP server with streamable HTTP support
 func (h *HTTPServer) Start() error {
 	// url is host:port
 	url := h.config.Host + ":" + h.config.Port
 
 	// Create HTTP server with timeouts
+	requestLifetime, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	httpServer := &http.Server{
 		Addr:         url,
-		Handler:      h.Handler(),
+		Handler:      cancelHTTPRequestsOn(requestLifetime, h.Handler()),
 		ReadTimeout:  constants.DefaultHTTPTimeout,
 		WriteTimeout: constants.DefaultHTTPTimeout,
 		IdleTimeout:  60 * time.Second,
@@ -269,6 +404,7 @@ func (h *HTTPServer) Start() error {
 	// add signal chan
 	case sig := <-signalChan:
 		log.Printf("🛑 Received signal: %v, initiating graceful shutdown...", sig)
+		cancelRequests()
 
 	case err := <-serverErr:
 		log.Printf("❌ Server error: %v", err)
@@ -285,7 +421,11 @@ func (h *HTTPServer) Start() error {
 	}
 	log.Printf("✅ HTTP server shutdown complete")
 
-	if err := errors.Join(h.server.Shutdown(shutdownCtx), h.servers.shutdown(shutdownCtx)); err != nil {
+	var altErr error
+	if h.codeServers != nil {
+		altErr = h.codeServers.shutdown(shutdownCtx)
+	}
+	if err := errors.Join(h.server.Shutdown(shutdownCtx), h.servers.shutdown(shutdownCtx), altErr); err != nil {
 		log.Printf("❌ MCP server shutdown error: %v", err)
 		return err
 	}

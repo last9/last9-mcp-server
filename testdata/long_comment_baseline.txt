@@ -180,7 +180,6 @@ internal/telemetry/setup.go	5	// InitProviders initialises OTLP trace, metric, a
 internal/telemetry/traces/attributes.go	4	// fetchTraceTagNames GETs the global trace tag catalog and returns raw, prefixed
 internal/telemetry/traces/chunking_test.go	6	// Adaptive sizing rules (mirroring the dashboard's getVolumeQueryChunks):
 internal/telemetry/traces/chunking_test.go	4	// Regression: when every chunk returns an upstream error and no chunk
-internal/telemetry/traces/deviations.go	7	// deviationDisallowedFilterFields are top-level tracejson fields the attribute-
 internal/telemetry/traces/deviations_test.go	7	// The sanitizer must not forward a {"$and":[...]} logical operator as a single
 internal/telemetry/traces/deviations_test.go	4	// TraceId/SpanId/ParentSpanId/TraceState/Timestamp are valid get_traces fields
 internal/telemetry/traces/deviations_test.go	9	// Integration test against the live Last9 attribute-deviations endpoint. It is

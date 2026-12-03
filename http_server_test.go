@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -306,6 +307,167 @@ func TestHandleHealthReportsBuildVersion(t *testing.T) {
 	}
 	if got["version"] != sentinel {
 		t.Errorf("version = %q, want %q (the package-level Version var)", got["version"], sentinel)
+	}
+}
+
+func TestServerCardMatchesDiscovery(t *testing.T) {
+	const sentinel = "9.9.9-test-version"
+	orig := Version
+	Version = sentinel
+	t.Cleanup(func() { Version = orig })
+
+	server, err := buildServer(testToolRegistrationConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	ts := httptest.NewServer(NewHTTPServer(server, models.Config{}, nil).Handler())
+	defer ts.Close()
+
+	var discover struct {
+		SupportedVersions []string `json:"supportedVersions"`
+		Meta              struct {
+			ServerInfo mcp.Implementation `json:"io.modelcontextprotocol/serverInfo"`
+		} `json:"_meta"`
+	}
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "server/discover")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	payload := string(raw)
+	if i := strings.Index(payload, "data: "); i >= 0 {
+		payload = strings.SplitN(payload[i+len("data: "):], "\n", 2)[0]
+	}
+	var rpc struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(payload), &rpc); err != nil {
+		t.Fatalf("decode server/discover envelope %q: %v", raw, err)
+	}
+	if len(rpc.Result) == 0 {
+		t.Fatalf("server/discover returned no result: %s", raw)
+	}
+	if err := json.Unmarshal(rpc.Result, &discover); err != nil {
+		t.Fatalf("decode server/discover response: %v", err)
+	}
+
+	for _, path := range []string{"/server-card", "/mcp/server-card"} {
+		t.Run(path, func(t *testing.T) {
+			resp, err := ts.Client().Get(ts.URL + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				body, _ := io.ReadAll(resp.Body)
+				t.Fatalf("status = %d, want 200: %s", resp.StatusCode, body)
+			}
+			if got := resp.Header.Get("Content-Type"); got != "application/mcp-server-card+json" {
+				t.Errorf("Content-Type = %q", got)
+			}
+			if got := resp.Header.Get("ETag"); got == "" {
+				t.Error("ETag is empty")
+			}
+			var card struct {
+				Name        string `json:"name"`
+				Version     string `json:"version"`
+				Description string `json:"description"`
+				Remotes     []struct {
+					Type                      string   `json:"type"`
+					SupportedProtocolVersions []string `json:"supportedProtocolVersions"`
+					Variables                 map[string]struct {
+						Description string `json:"description"`
+						IsRequired  bool   `json:"isRequired"`
+					} `json:"variables"`
+				} `json:"remotes"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
+				t.Fatal(err)
+			}
+			if card.Name != discover.Meta.ServerInfo.Name || card.Version != discover.Meta.ServerInfo.Version {
+				t.Errorf("card identity = %s@%s, discover identity = %s@%s", card.Name, card.Version, discover.Meta.ServerInfo.Name, discover.Meta.ServerInfo.Version)
+			}
+			if len(card.Remotes) != 1 || card.Remotes[0].Type != "streamable-http" {
+				t.Fatalf("remotes = %+v", card.Remotes)
+			}
+			orgSlug, ok := card.Remotes[0].Variables["org_slug"]
+			if !ok || orgSlug.Description == "" || !orgSlug.IsRequired {
+				t.Errorf("org_slug variable = %+v, present = %t", orgSlug, ok)
+			}
+			if !slices.Equal(card.Remotes[0].SupportedProtocolVersions, discover.SupportedVersions) {
+				t.Errorf("card protocols = %v, discover protocols = %v", card.Remotes[0].SupportedProtocolVersions, discover.SupportedVersions)
+			}
+		})
+	}
+}
+
+func TestServerCardConditionalRequestCORSPreflight(t *testing.T) {
+	server, err := buildServer(testToolRegistrationConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	ts := httptest.NewServer(NewHTTPServer(server, models.Config{}, nil).Handler())
+	defer ts.Close()
+
+	for _, path := range []string{"/server-card", "/mcp/server-card"} {
+		t.Run(path, func(t *testing.T) {
+			get, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+			get.Header.Set("Origin", "https://client.example")
+			resp, err := ts.Client().Do(get)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET status = %d, want 200", resp.StatusCode)
+			}
+			etag := resp.Header.Get("ETag")
+			if etag == "" {
+				t.Fatal("GET ETag is empty")
+			}
+
+			preflight, _ := http.NewRequest(http.MethodOptions, ts.URL+path, nil)
+			preflight.Header.Set("Origin", "https://client.example")
+			preflight.Header.Set("Access-Control-Request-Method", http.MethodGet)
+			preflight.Header.Set("Access-Control-Request-Headers", "if-none-match")
+			resp, err = ts.Client().Do(preflight)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("OPTIONS status = %d, want 204", resp.StatusCode)
+			}
+			if got := resp.Header.Get("Access-Control-Allow-Methods"); got != http.MethodGet {
+				t.Errorf("Access-Control-Allow-Methods = %q, want GET", got)
+			}
+			if got := resp.Header.Get("Access-Control-Allow-Headers"); !strings.Contains(strings.ToLower(got), "if-none-match") {
+				t.Errorf("Access-Control-Allow-Headers = %q, want If-None-Match", got)
+			}
+
+			conditional, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+			conditional.Header.Set("Origin", "https://client.example")
+			conditional.Header.Set("If-None-Match", etag)
+			resp, err = ts.Client().Do(conditional)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNotModified {
+				t.Errorf("conditional GET status = %d, want 304", resp.StatusCode)
+			}
+			if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "*" {
+				t.Errorf("conditional GET Access-Control-Allow-Origin = %q, want *", got)
+			}
+		})
 	}
 }
 
@@ -797,6 +959,29 @@ func TestHTTPBodyLimitBeforeSessionInspection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCancelHTTPRequestsOnShutdown(t *testing.T) {
+	shutdown, cancel := context.WithCancel(context.Background())
+	requestCanceled := make(chan struct{})
+	handler := cancelHTTPRequestsOn(shutdown, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+		close(requestCanceled)
+	}))
+
+	done := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp", nil))
+		close(done)
+	}()
+	cancel()
+
+	select {
+	case <-requestCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight request was not canceled during shutdown")
+	}
+	<-done
 }
 
 // postMCP posts one JSON-RPC body, sending sessionID as Mcp-Session-Id when set, and returns
