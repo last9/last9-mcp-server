@@ -68,6 +68,29 @@ func TestGeneratedPluginsAreCurrent(t *testing.T) {
 	}
 }
 
+func TestAgentSkillValidationCIHasNoSecrets(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(".github", "workflows", "test.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow := string(raw)
+	start := strings.Index(workflow, "\n  skill-validation:\n")
+	end := strings.Index(workflow, "\n  test:\n")
+	if start < 0 || end < start {
+		t.Fatal("Agent Skill validation must run in its own job before the credentialed test job")
+	}
+	validationJob := workflow[start:end]
+	if strings.Contains(validationJob, "secrets.") {
+		t.Fatal("Agent Skill validation job must not receive repository secrets")
+	}
+	if !strings.Contains(validationJob, "skills-ref validate") {
+		t.Fatal("Agent Skill validation job must run skills-ref")
+	}
+	if strings.Contains(workflow[end:], "skills-ref") {
+		t.Fatal("credentialed test job must not install or execute skills-ref")
+	}
+}
+
 func TestAmpIncludesServedToolsNamedBySkills(t *testing.T) {
 	var tools bytes.Buffer
 	if err := dumpTools(&tools, toolsets.Filter{}); err != nil {
