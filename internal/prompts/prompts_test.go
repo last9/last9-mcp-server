@@ -794,6 +794,21 @@ func TestReferenceManualsEmbedded(t *testing.T) {
 	}
 }
 
+func TestSQLReferenceMatchesLogicalTableSchema(t *testing.T) {
+	if !strings.Contains(prompts.SQLReference, "`ServiceName`, `ScopeName`") {
+		t.Error("SQL reference missing logs ServiceName and ScopeName fields")
+	}
+	for _, value := range []string{
+		"STATUS_CODE_UNSET", "STATUS_CODE_OK", "STATUS_CODE_ERROR",
+		"SPAN_KIND_UNSPECIFIED", "SPAN_KIND_INTERNAL", "SPAN_KIND_SERVER",
+		"SPAN_KIND_CLIENT", "SPAN_KIND_PRODUCER", "SPAN_KIND_CONSUMER",
+	} {
+		if !strings.Contains(prompts.SQLReference, "`"+value+"`") {
+			t.Errorf("SQL reference missing enum value %s", value)
+		}
+	}
+}
+
 func TestAPMServiceDeviationsDescription(t *testing.T) {
 	description := strings.ToLower(prompts.GetAPMServiceDeviationsDescription)
 	checks := []struct {

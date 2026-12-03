@@ -8,6 +8,7 @@
 
 - `Timestamp` — UTC `DateTime64(9)`
 - `Body` — log body text
+- `ServiceName`, `ScopeName` — service and instrumentation scope names
 - `TraceId`, `SpanId` — lowercase hexadecimal identifiers when present
 - `SeverityText`, `SeverityNumber` — OpenTelemetry severity
 - `ResourceAttributes`, `LogAttributes` — `Map(String, String)`
@@ -18,8 +19,8 @@
 - `Duration` — span duration in nanoseconds
 - `TraceId`, `SpanId`, `ParentSpanId` — lowercase hexadecimal identifiers
 - `ServiceName`, `SpanName` — service and operation names
-- `StatusCode` — canonical `Unset`, `Ok`, or `Error`
-- `SpanKind` — canonical `Unspecified`, `Internal`, `Server`, `Client`, `Producer`, or `Consumer`
+- `StatusCode` — `STATUS_CODE_UNSET`, `STATUS_CODE_OK`, or `STATUS_CODE_ERROR`
+- `SpanKind` — `SPAN_KIND_UNSPECIFIED`, `SPAN_KIND_INTERNAL`, `SPAN_KIND_SERVER`, `SPAN_KIND_CLIENT`, `SPAN_KIND_PRODUCER`, or `SPAN_KIND_CONSUMER`
 - `ResourceAttributes`, `SpanAttributes` — `Map(String, String)`
 
 ## Dialect helpers
