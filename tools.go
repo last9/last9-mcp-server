@@ -466,7 +466,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	// Register logs tool (enhanced with log query instructions + labels)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_logs",
-		Meta:        anthropicToolMeta(32000, true, nil),
+		Meta:        anthropicToolMeta(0, true, nil),
 		Annotations: readOnlyTool("Get Logs"),
 		Description: prompts.GetLogsDescription,
 		InputSchema: logs.GetLogsInputSchema(),

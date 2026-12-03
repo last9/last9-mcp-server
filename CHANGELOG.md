@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Tool descriptions now fit client loading cutoffs; bounded large-result tools advertise their limits, and four common entry points request eager loading in supporting clients (#769).
+- Tool descriptions now fit client loading cutoffs; `get_service_logs` advertises its enforced 32,000-byte result limit, and four common entry points request eager loading in supporting clients (#769).
 - Added a hosted MCP plugin package with portable Agent Plugins metadata, Claude and Cursor compatibility manifests, and Last9-owned marketplace indexes; vendor catalog submissions and authenticated client verification remain separate (#775).
 - HTTP mode serves an MCP Server Card at `/server-card` and `/mcp/server-card`, with identity and protocol versions matching runtime discovery (#749).
 - Added official MCP Registry metadata for hosted browser-OAuth and local npm installations, with registry publication following successful npm releases and no runtime behavior change (#744).
