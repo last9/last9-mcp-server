@@ -282,6 +282,31 @@ func TestWorkerPreservesPlainTextToolResults(t *testing.T) {
 	}
 }
 
+func TestExecutorUsesFirstToolResultTextBlock(t *testing.T) {
+	const payload = `{"service":"checkout"}`
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_service",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{
+				&mcp.TextContent{Text: payload},
+				&mcp.TextContent{Text: "Datasource: prod-us"},
+			}}, nil
+		},
+	}})
+
+	res, err := NewExecutor(reg, Limits{}).Run(context.Background(), `return last9.get_service({});`)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if res.Output != "{\n  \"service\": \"checkout\"\n}" {
+		t.Fatalf("output = %q, want parsed payload only", res.Output)
+	}
+	wantEvidence := map[string]any{"service": "checkout"}
+	if len(res.Calls) != 1 || !reflect.DeepEqual(res.Calls[0].Evidence, wantEvidence) {
+		t.Fatalf("calls = %+v, want payload-only evidence %v", res.Calls, wantEvidence)
+	}
+}
+
 func TestExecutorParallel(t *testing.T) {
 	var inFlight atomic.Int32
 	var maxInFlight atomic.Int32
