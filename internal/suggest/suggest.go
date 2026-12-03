@@ -113,14 +113,14 @@ func ServiceNameCandidates(ctx context.Context, client *http.Client, cfg models.
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, min(len(items), maxDidYouMeanSuggestions))
-	for _, item := range items[:min(len(items), maxDidYouMeanSuggestions)] {
+	names := make([]string, 0, len(items))
+	for _, item := range items {
 		if !slices.Contains(names, item.Name) {
 			names = append(names, item.Name)
 		}
 	}
 	match := namematch.Resolve(query, names)
-	if match.Kind != namematch.Ambiguous {
+	if match.Kind != namematch.Ambiguous || len(match.Candidates) > maxDidYouMeanSuggestions {
 		return nil, nil
 	}
 	return match.Candidates, nil
