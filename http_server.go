@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,18 +40,23 @@ const (
 
 // HTTPServer wraps the MCP server for HTTP transport
 type HTTPServer struct {
-	server      *last9mcp.Last9MCPServer
-	config      models.Config
-	servers     *toolsetServers
-	codeServers *toolsetServers
+	server         *last9mcp.Last9MCPServer
+	config         models.Config
+	serverCard     []byte
+	serverCardETag string
+	servers        *toolsetServers
+	codeServers    *toolsetServers
 }
 
 // NewHTTPServer creates a new HTTP-based MCP server. server serves the startup
 // toolsets; build creates a server for a narrower set a request asks for.
 func NewHTTPServer(server *last9mcp.Last9MCPServer, config models.Config, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+	card := newServerCard()
 	return &HTTPServer{
-		server: server,
-		config: config,
+		server:         server,
+		config:         config,
+		serverCard:     card,
+		serverCardETag: fmt.Sprintf(`"%x"`, sha256.Sum256(card)),
 		servers: &toolsetServers{
 			build:  build,
 			cached: map[string]*toolsetServer{},
@@ -114,10 +120,80 @@ func (h *HTTPServer) Handler() http.Handler {
 	// Register handlers on both root and /mcp paths for maximum client flexibility
 	mux := http.NewServeMux()
 	sessions := withRequestLifetime(withClientSessions(withValidTelemetryHeaders(mcpHandler)))
+	mux.HandleFunc("GET /server-card", h.handleServerCard)
+	mux.HandleFunc("OPTIONS /server-card", h.handleServerCard)
+	mux.HandleFunc("GET /mcp/server-card", h.handleServerCard)
+	mux.HandleFunc("OPTIONS /mcp/server-card", h.handleServerCard)
 	mux.Handle("/", sessions)    // Root endpoint for standard MCP clients
 	mux.Handle("/mcp", sessions) // /mcp endpoint for explicit MCP usage
 	mux.HandleFunc("/health", h.handleHealth)
 	return mux
+}
+
+type serverCard struct {
+	Schema      string             `json:"$schema"`
+	Name        string             `json:"name"`
+	Version     string             `json:"version"`
+	Description string             `json:"description"`
+	WebsiteURL  string             `json:"websiteUrl"`
+	Remotes     []serverCardRemote `json:"remotes"`
+}
+
+type serverCardRemote struct {
+	Type                      string                        `json:"type"`
+	URL                       string                        `json:"url"`
+	SupportedProtocolVersions []string                      `json:"supportedProtocolVersions"`
+	Variables                 map[string]serverCardVariable `json:"variables"`
+}
+
+type serverCardVariable struct {
+	Description string `json:"description"`
+	IsRequired  bool   `json:"isRequired"`
+}
+
+func newServerCard() []byte {
+	card := serverCard{
+		Schema:      "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+		Name:        "io.github.last9/last9-mcp-server",
+		Version:     serverVersion(Version, CommitSHA),
+		Description: "Query Last9 observability data, alerts, dashboards, and change events through MCP.",
+		WebsiteURL:  "https://last9.io/mcp/",
+		Remotes: []serverCardRemote{{
+			Type:                      "streamable-http",
+			URL:                       "https://app.last9.io/api/v4/organizations/{org_slug}/mcp",
+			SupportedProtocolVersions: mcp.SupportedProtocolVersions(),
+			Variables: map[string]serverCardVariable{
+				"org_slug": {
+					Description: "Last9 organization slug",
+					IsRequired:  true,
+				},
+			},
+		}},
+	}
+	body, err := json.Marshal(card)
+	if err != nil {
+		panic(err)
+	}
+	return body
+}
+
+func (h *HTTPServer) handleServerCard(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/mcp-server-card+json")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("ETag", h.serverCardETag)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, If-None-Match")
+	w.Header().Set("Access-Control-Expose-Headers", "ETag")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Header.Get("If-None-Match") == h.serverCardETag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(h.serverCard)
 }
 
 func withValidTelemetryHeaders(next http.Handler) http.Handler {
