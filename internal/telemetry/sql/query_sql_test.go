@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	apisql "last9-mcp/internal/last9api/sql"
 	"last9-mcp/internal/models"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -99,7 +100,7 @@ func TestQuerySQLSendsBoundedReadRequest(t *testing.T) {
 
 func TestQuerySQLNormalizesRFC3339OffsetsToUTC(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body querySQLRequest
+		var body apisql.QuerySQLInput
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode body: %v", err)
 			return
@@ -174,7 +175,7 @@ func TestQuerySQLSanitizesAndBoundsValidationErrors(t *testing.T) {
 
 func TestQuerySQLRejectsOversizedResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, strings.Repeat("x", maxQuerySQLResponseBytes+1))
+		_, _ = io.WriteString(w, strings.Repeat("x", apisql.MaxQuerySQLBytes+1))
 	}))
 	defer server.Close()
 

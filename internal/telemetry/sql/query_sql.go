@@ -1,18 +1,16 @@
 package sql
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
-	"last9-mcp/internal/constants"
+	"last9-mcp/internal/last9api"
+	apisql "last9-mcp/internal/last9api/sql"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -20,10 +18,9 @@ import (
 )
 
 const (
-	defaultQuerySQLLimit     = 200
-	maxQuerySQLLimit         = 1000
-	maxQuerySQLResponseBytes = 10 << 20
-	maxConcurrentQuerySQL    = 3
+	defaultQuerySQLLimit  = 200
+	maxQuerySQLLimit      = 1000
+	maxConcurrentQuerySQL = 3
 )
 
 var querySQLSlots = make(chan struct{}, maxConcurrentQuerySQL)
@@ -34,13 +31,6 @@ type QuerySQLArgs struct {
 	EndTimeISO   string `json:"end_time_iso" jsonschema:"(Required) Exclusive RFC3339 end bound; normalized to UTC"`
 	Limit        *int   `json:"limit,omitempty" jsonschema:"Maximum returned rows (default: 200, minimum: 1, maximum: 1000)"`
 	Region       string `json:"region,omitempty" jsonschema:"Optional region override; defaults to the configured datasource region"`
-}
-
-type querySQLRequest struct {
-	SQL          string `json:"sql"`
-	StartTimeISO string `json:"start_time_iso"`
-	EndTimeISO   string `json:"end_time_iso"`
-	Limit        int    `json:"limit"`
 }
 
 func NewQuerySQLHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, QuerySQLArgs) (*mcp.CallToolResult, any, error) {
@@ -57,38 +47,41 @@ func NewQuerySQLHandler(client *http.Client, cfg models.Config) func(context.Con
 			return nil, nil, fmt.Errorf("query_sql is busy: %d concurrent query_sql calls were already running and none finished before this call's deadline: %w", maxConcurrentQuerySQL, ctx.Err())
 		}
 
-		body, status, err := executeQuerySQL(ctx, client, cfg, region, request)
-		if err != nil {
-			if errors.Is(err, errQuerySQLResponseTooLarge) {
-				return utils.ToolErrorResult("SQL query response exceeded the 10 MiB safety limit. Reduce the time window, row limit, or selected columns."), nil, nil
-			}
+		requestCfg := cfg
+		requestCfg.Region = region
+		body, err := apisql.QuerySQL(ctx, last9api.NewClient(client, requestCfg), request)
+		var tooLarge *last9api.ResponseTooLargeError
+		var upstream *utils.UpstreamHTTPError
+		switch {
+		case errors.As(err, &tooLarge):
+			return utils.ToolErrorResult("SQL query response exceeded the 10 MiB safety limit. Reduce the time window, row limit, or selected columns."), nil, nil
+		case errors.As(err, &upstream):
+			return querySQLUpstreamError(upstream), nil, nil
+		case err != nil:
 			return nil, nil, err
-		}
-		if status < http.StatusOK || status >= http.StatusMultipleChoices {
-			return querySQLUpstreamError(status, body), nil, nil
 		}
 
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}, nil, nil
 	}
 }
 
-func validateQuerySQLArgs(args QuerySQLArgs, defaultRegion string) (querySQLRequest, string, error) {
+func validateQuerySQLArgs(args QuerySQLArgs, defaultRegion string) (apisql.QuerySQLInput, string, error) {
 	if strings.TrimSpace(args.SQL) == "" {
-		return querySQLRequest{}, "", errors.New("sql is required")
+		return apisql.QuerySQLInput{}, "", errors.New("sql is required")
 	}
 	start, err := parseRequiredRFC3339("start_time_iso", args.StartTimeISO)
 	if err != nil {
-		return querySQLRequest{}, "", err
+		return apisql.QuerySQLInput{}, "", err
 	}
 	end, err := parseRequiredRFC3339("end_time_iso", args.EndTimeISO)
 	if err != nil {
-		return querySQLRequest{}, "", err
+		return apisql.QuerySQLInput{}, "", err
 	}
 	if !end.After(start) {
-		return querySQLRequest{}, "", errors.New("end_time_iso must be after start_time_iso")
+		return apisql.QuerySQLInput{}, "", errors.New("end_time_iso must be after start_time_iso")
 	}
 	if args.Limit != nil && (*args.Limit < 1 || *args.Limit > maxQuerySQLLimit) {
-		return querySQLRequest{}, "", fmt.Errorf("limit must be between 1 and %d", maxQuerySQLLimit)
+		return apisql.QuerySQLInput{}, "", fmt.Errorf("limit must be between 1 and %d", maxQuerySQLLimit)
 	}
 	limit := defaultQuerySQLLimit
 	if args.Limit != nil {
@@ -98,7 +91,7 @@ func validateQuerySQLArgs(args QuerySQLArgs, defaultRegion string) (querySQLRequ
 	if region == "" {
 		region = defaultRegion
 	}
-	return querySQLRequest{
+	return apisql.QuerySQLInput{
 		SQL:          strings.TrimSpace(args.SQL),
 		StartTimeISO: start.Format(time.RFC3339Nano),
 		EndTimeISO:   end.Format(time.RFC3339Nano),
@@ -117,56 +110,9 @@ func parseRequiredRFC3339(name, value string) (time.Time, error) {
 	return parsed.UTC(), nil
 }
 
-var errQuerySQLResponseTooLarge = errors.New("SQL query response too large")
-
-func executeQuerySQL(ctx context.Context, client *http.Client, cfg models.Config, region string, input querySQLRequest) ([]byte, int, error) {
-	if client == nil {
-		return nil, 0, errors.New("http client cannot be nil")
-	}
-	if strings.TrimSpace(cfg.APIBaseURL) == "" {
-		return nil, 0, errors.New("API base URL cannot be empty")
-	}
-	body, err := json.Marshal(input)
-	if err != nil {
-		return nil, 0, fmt.Errorf("marshal SQL query: %w", err)
-	}
-	endpoint, err := url.Parse(cfg.APIBaseURL + constants.EndpointTelemetrySQLQuery)
-	if err != nil {
-		return nil, 0, fmt.Errorf("parse SQL query URL: %w", err)
-	}
-	query := endpoint.Query()
-	query.Set("region", region)
-	endpoint.RawQuery = query.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
-	if err != nil {
-		return nil, 0, fmt.Errorf("create SQL query request: %w", err)
-	}
-	token := strings.TrimSpace(cfg.TokenManager.GetAccessToken(ctx))
-	if token == "" {
-		return nil, 0, errors.New("access token cannot be empty")
-	}
-	req.Header.Set(constants.HeaderAccept, constants.HeaderAcceptJSON)
-	req.Header.Set(constants.HeaderContentType, constants.HeaderContentTypeJSON)
-	req.Header.Set(constants.HeaderXLast9APIToken, constants.BearerPrefix+token)
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("SQL query request: %w", err)
-	}
-	defer resp.Body.Close()
-	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxQuerySQLResponseBytes+1))
-	if err != nil {
-		return nil, 0, fmt.Errorf("read SQL query response: %w", err)
-	}
-	if len(responseBody) > maxQuerySQLResponseBytes {
-		return nil, 0, errQuerySQLResponseTooLarge
-	}
-	return responseBody, resp.StatusCode, nil
-}
-
-func querySQLUpstreamError(status int, body []byte) *mcp.CallToolResult {
+func querySQLUpstreamError(upstream *utils.UpstreamHTTPError) *mcp.CallToolResult {
 	message := "SQL query failed upstream. Retry later or narrow the query."
-	switch status {
+	switch upstream.StatusCode {
 	case http.StatusBadRequest:
 		message = "SQL query was rejected. Check ClickHouse syntax, use only the logical logs or spans table, and remove SETTINGS, FORMAT, or multiple statements."
 	case http.StatusNotFound:
@@ -176,15 +122,22 @@ func querySQLUpstreamError(status int, body []byte) *mcp.CallToolResult {
 	case http.StatusUnprocessableEntity:
 		message = "SQL query could not be executed within its budget. Reduce the time window, row limit, or query complexity."
 	}
-	if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
-		var envelope struct {
-			Error string `json:"error"`
-		}
-		if len(body) <= 4<<10 && json.Unmarshal(body, &envelope) == nil {
-			if detail := utils.SanitizeUpstreamBody(envelope.Error); detail != "" {
-				message += " Upstream response: " + detail
-			}
+	if upstream.StatusCode == http.StatusBadRequest || upstream.StatusCode == http.StatusUnprocessableEntity {
+		if detail := validationDetail(upstream.Body); detail != "" {
+			message += " Upstream response: " + detail
 		}
 	}
 	return utils.ToolErrorResult(message)
+}
+
+// The shared client hands over the body already sanitized and truncated, so a long
+// error no longer parses as JSON; relay that bounded text rather than nothing.
+func validationDetail(body string) string {
+	var envelope struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(body), &envelope) == nil {
+		return utils.SanitizeUpstreamBody(envelope.Error)
+	}
+	return body
 }
