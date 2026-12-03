@@ -65,6 +65,7 @@ type toolGate struct {
 	filter             toolsets.Filter
 	readOnly           map[string]bool // every offered tool name → its readOnlyHint
 	served             toolsets.Set    // every admitted tool name
+	servedOrder        []string        // admitted names in offer order
 	pending            []func() error  // registrations of admitted tools, in offer order
 	codeMode           bool
 	confirmer          *destructiveConfirmer
@@ -92,6 +93,7 @@ func (g *toolGate) admit(tool *mcp.Tool) bool {
 		return false
 	}
 	g.served[tool.Name] = struct{}{}
+	g.servedOrder = append(g.servedOrder, tool.Name)
 	return true
 }
 
@@ -149,6 +151,19 @@ func (g *toolGate) directlyServed() toolsets.Set {
 		direct["execute_code"] = struct{}{}
 	}
 	return direct
+}
+
+func (g *toolGate) directlyServedOrder() []string {
+	order := make([]string, 0, len(g.servedOrder)+2)
+	for _, name := range g.servedOrder {
+		if !g.codeMode || !g.readOnly[name] || name == "send_feedback" {
+			order = append(order, name)
+		}
+	}
+	if g.codeMode {
+		order = append(order, "search_tools", "execute_code")
+	}
+	return order
 }
 
 // registerIfAllowed is the single registration gate: it queues a tool for
@@ -312,11 +327,11 @@ func registerAllTools(server *last9mcp.Last9MCPServer, cfg models.Config) (tools
 }
 
 func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, error) {
-	direct, _, err := registerToolsWithAvailable(server, cfg, client)
+	direct, _, _, err := registerToolsWithAvailable(server, cfg, client)
 	return direct, err
 }
 
-func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, toolsets.Set, error) {
+func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, toolsets.Set, []string, error) {
 	gate := newToolGate(cfg.ToolFilter)
 	gate.codeMode = cfg.CodeMode
 	gate.confirmer.key = []byte(cfg.RefreshToken)
@@ -952,14 +967,14 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 
 	reg(gate.checkAllowWrite())
 	if regErr != nil {
-		return nil, nil, regErr
+		return nil, nil, nil, regErr
 	}
 	if err := gate.registerAdmitted(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if gate.codeMode {
 		if err := registerCodeModeTools(server, gate.codeEntries, gate.served.Allows); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	available := gate.served
@@ -971,5 +986,5 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		available["search_tools"] = struct{}{}
 		available["execute_code"] = struct{}{}
 	}
-	return gate.directlyServed(), available, nil
+	return gate.directlyServed(), available, gate.directlyServedOrder(), nil
 }
