@@ -70,9 +70,9 @@ def invalid(value, schema, path="arguments"):
     elif expected == "null" and value is not None:
         return f"{path} must be null"
     elif expected in ("integer", "number"):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or (isinstance(value, float) and not math.isfinite(value)):
             return f"{path} must be a finite {expected}"
-        if expected == "integer" and not isinstance(value, int):
+        if expected == "integer" and isinstance(value, float) and not value.is_integer():
             return f"{path} must be an integer"
     if isinstance(value, (int, float)):
         if "minimum" in schema and value < schema["minimum"]:
