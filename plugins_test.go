@@ -83,6 +83,9 @@ func TestAgentSkillValidationCIHasNoSecrets(t *testing.T) {
 	if strings.Contains(validationJob, "secrets.") {
 		t.Fatal("Agent Skill validation job must not receive repository secrets")
 	}
+	if !strings.Contains(validationJob, "cache: false") {
+		t.Fatal("Agent Skill validation job must not share writable Go caches with credentialed tests")
+	}
 	if !strings.Contains(validationJob, "skills-ref validate") {
 		t.Fatal("Agent Skill validation job must run skills-ref")
 	}
