@@ -80,26 +80,34 @@ func validateSkillDescription(path string, description string) error {
 	return nil
 }
 
+// Every declared toolset must be the only one serving at least one named tool,
+// so dropping any of them would leave the workflow short of a tool. A single
+// declared toolset is exempt: an empty spec means every toolset.
 func TestAgentSkillToolsetsAreFocused(t *testing.T) {
-	tests := []struct {
-		path     string
-		unwanted string
-	}{
-		{path: "skills/analyze-slow-queries/SKILL.md", unwanted: "traces"},
-		{path: "skills/author-alert/SKILL.md", unwanted: "dashboards"},
-	}
-	for _, tt := range tests {
-		document, err := os.ReadFile(tt.path)
-		if err != nil {
-			t.Fatal(err)
+	for _, skill := range loadSkillToolsets(t) {
+		if len(skill.declared) < 2 {
+			continue
 		}
-		match := skillToolsetsPattern.FindSubmatch(document)
-		if match == nil {
-			t.Fatalf("%s has no last9-toolsets metadata", tt.path)
-		}
-		for _, declared := range strings.Fields(string(match[1])) {
-			if declared == tt.unwanted {
-				t.Errorf("%s declares surplus toolset %q", tt.path, declared)
+		for _, dropped := range skill.declared {
+			var rest []string
+			for _, declared := range skill.declared {
+				if declared != dropped {
+					rest = append(rest, declared)
+				}
+			}
+			set, err := toolsets.Parse(strings.Join(rest, ","))
+			if err != nil {
+				t.Fatal(err)
+			}
+			needed := false
+			for _, name := range skill.tools {
+				if !set.Allows(name) {
+					needed = true
+					break
+				}
+			}
+			if !needed {
+				t.Errorf("%s declares surplus toolset %q", skill.path, dropped)
 			}
 		}
 	}
@@ -172,7 +180,29 @@ func TestAgentSkillsOnlyNameRegisteredTools(t *testing.T) {
 }
 
 func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
+	for _, skill := range loadSkillToolsets(t) {
+		set, err := toolsets.Parse(strings.Join(skill.declared, ","))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range skill.tools {
+			if !set.Allows(name) {
+				t.Errorf("%s names %q but its declared toolsets do not serve it", skill.path, name)
+			}
+		}
+	}
+}
+
+type skillToolsets struct {
+	path     string
+	declared []string
+	tools    []string // registered tools named in the workflow body
+}
+
+func loadSkillToolsets(t *testing.T) []skillToolsets {
+	t.Helper()
 	registered := registeredToolNamesFromSource(t)
+	var skills []skillToolsets
 	err := filepath.WalkDir("skills", func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || filepath.Base(path) != "SKILL.md" {
 			return err
@@ -186,24 +216,23 @@ func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
 			t.Errorf("%s has no last9-toolsets metadata", path)
 			return nil
 		}
-		set, parseErr := toolsets.Parse(strings.ReplaceAll(string(match[1]), " ", ","))
-		if parseErr != nil {
-			return parseErr
-		}
 		body, readErr := agentskills.Body(strings.TrimPrefix(path, "skills/"))
 		if readErr != nil {
 			return readErr
 		}
+		skill := skillToolsets{path: path, declared: strings.Fields(string(match[1]))}
 		for _, name := range skillToolNamePattern.FindAllString(body, -1) {
-			if registered[name] && !set.Allows(name) {
-				t.Errorf("%s names %q but its declared toolsets do not serve it", path, name)
+			if registered[name] {
+				skill.tools = append(skill.tools, name)
 			}
 		}
+		skills = append(skills, skill)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return skills
 }
 
 func registeredToolNamesFromSource(t *testing.T) map[string]bool {
