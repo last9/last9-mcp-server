@@ -127,27 +127,33 @@ func TestCodeConsumedToolOutputContracts(t *testing.T) {
 	}
 }
 
-func assertRegisteredOutputContract[In, Out any](t *testing.T, name string, handler mcp.ToolHandlerFor[In, Out], args In) {
+type registeredOutputContract[In, Out any] struct {
+	name    string
+	handler mcp.ToolHandlerFor[In, Out]
+	args    In
+}
+
+func assertRegisteredOutputContract[In, Out any](t *testing.T, fixture registeredOutputContract[In, Out]) {
 	t.Helper()
-	direct, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
+	direct, _, err := fixture.handler(context.Background(), &mcp.CallToolRequest{}, fixture.args)
 	if err != nil {
-		t.Fatalf("direct %s: %v", name, err)
+		t.Fatalf("direct %s: %v", fixture.name, err)
 	}
 	tools, _ := servedSurface(t)
-	tool := toolByName(t, tools, name)
+	tool := toolByName(t, tools, fixture.name)
 	fixtureTool := *tool
-	session := connectToolFixture(t, registeredToolFixture{tool: &fixtureTool, timeout: time.Second}, handler)
-	result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: name, Arguments: args})
+	session := connectToolFixture(t, registeredToolFixture{tool: &fixtureTool, timeout: time.Second}, fixture.handler)
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: fixture.name, Arguments: fixture.args})
 	if result.StructuredContent == nil {
-		t.Fatalf("%s structured content is nil", name)
+		t.Fatalf("%s structured content is nil", fixture.name)
 	}
-	got := stableLegacyText(t, name, firstResultText(t, result))
-	want := stableLegacyText(t, name, firstResultText(t, direct))
+	got := stableLegacyText(t, fixture.name, firstResultText(t, result))
+	want := stableLegacyText(t, fixture.name, firstResultText(t, direct))
 	if got != want {
-		t.Fatalf("%s legacy text changed:\ngot  %q\nwant %q", name, got, want)
+		t.Fatalf("%s legacy text changed:\ngot  %q\nwant %q", fixture.name, got, want)
 	}
 	if len(result.Content) != len(direct.Content) {
-		t.Fatalf("%s content blocks = %d, want %d", name, len(result.Content), len(direct.Content))
+		t.Fatalf("%s content blocks = %d, want %d", fixture.name, len(result.Content), len(direct.Content))
 	}
 }
 
@@ -225,8 +231,12 @@ func testTypedPrometheusContracts(t *testing.T, populated bool) {
 	server := typedPromServer(t, populated)
 	defer server.Close()
 	cfg := typedOutputConfig(server.URL)
-	assertRegisteredOutputContract(t, "prometheus_instant_query", withStructuredSeries[apm.PromqlInstantQueryArgs, apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(server.Client(), cfg)), apm.PromqlInstantQueryArgs{Query: "up"})
-	assertRegisteredOutputContract(t, "prometheus_range_query", withStructuredSeries[apm.PromqlRangeQueryArgs, apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(server.Client(), cfg)), apm.PromqlRangeQueryArgs{Query: "up", LookbackMinutes: 5})
+	assertRegisteredOutputContract(t, registeredOutputContract[apm.PromqlInstantQueryArgs, structuredSeries[apm.PromInstantResponse]]{
+		name: "prometheus_instant_query", handler: withStructuredSeries[apm.PromqlInstantQueryArgs, apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(server.Client(), cfg)), args: apm.PromqlInstantQueryArgs{Query: "up"},
+	})
+	assertRegisteredOutputContract(t, registeredOutputContract[apm.PromqlRangeQueryArgs, structuredSeries[apm.PromRangeResponse]]{
+		name: "prometheus_range_query", handler: withStructuredSeries[apm.PromqlRangeQueryArgs, apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(server.Client(), cfg)), args: apm.PromqlRangeQueryArgs{Query: "up", LookbackMinutes: 5},
+	})
 }
 
 func testTypedServiceContracts(t *testing.T, populated bool) {
@@ -234,8 +244,12 @@ func testTypedServiceContracts(t *testing.T, populated bool) {
 	server := typedPromServer(t, populated)
 	defer server.Close()
 	cfg := typedOutputConfig(server.URL)
-	assertRegisteredOutputContract(t, "get_service_summary", withStructuredJSON[apm.ServiceSummaryArgs, apm.ServiceSummaryResult](apm.NewServiceSummaryHandler(server.Client(), cfg)), apm.ServiceSummaryArgs{LookbackMinutes: 5})
-	assertRegisteredOutputContract(t, "get_service_operations_summary", withStructuredJSON[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse](apm.NewServiceOperationsSummaryHandler(server.Client(), cfg)), apm.ServiceOperationsSummaryArgs{ServiceName: "checkout", LookbackMinutes: 5})
+	assertRegisteredOutputContract(t, registeredOutputContract[apm.ServiceSummaryArgs, apm.ServiceSummaryResult]{
+		name: "get_service_summary", handler: withStructuredJSON[apm.ServiceSummaryArgs, apm.ServiceSummaryResult](apm.NewServiceSummaryHandler(server.Client(), cfg)), args: apm.ServiceSummaryArgs{LookbackMinutes: 5},
+	})
+	assertRegisteredOutputContract(t, registeredOutputContract[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse]{
+		name: "get_service_operations_summary", handler: withStructuredJSON[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse](apm.NewServiceOperationsSummaryHandler(server.Client(), cfg)), args: apm.ServiceOperationsSummaryArgs{ServiceName: "checkout", LookbackMinutes: 5},
+	})
 }
 
 func testTypedAlertContract(t *testing.T, populated bool) {
@@ -249,7 +263,9 @@ func testTypedAlertContract(t *testing.T, populated bool) {
 	}))
 	defer server.Close()
 	cfg := typedOutputConfig(server.URL)
-	assertRegisteredOutputContract(t, "get_alerts", withStructuredJSON[alerting.GetAlertsArgs, alerting.AlertsResponse](alerting.NewGetAlertsHandler(server.Client(), cfg)), alerting.GetAlertsArgs{TimeISO: "2023-11-14T22:13:20Z"})
+	assertRegisteredOutputContract(t, registeredOutputContract[alerting.GetAlertsArgs, alerting.AlertsResponse]{
+		name: "get_alerts", handler: withStructuredJSON[alerting.GetAlertsArgs, alerting.AlertsResponse](alerting.NewGetAlertsHandler(server.Client(), cfg)), args: alerting.GetAlertsArgs{TimeISO: "2023-11-14T22:13:20Z"},
+	})
 }
 
 func testTypedExceptionsContract(t *testing.T, populated bool) {
@@ -259,7 +275,9 @@ func testTypedExceptionsContract(t *testing.T, populated bool) {
 	cfg := typedOutputConfig(server.URL)
 	start := "2023-11-14T22:08:20Z"
 	args := traces.GetExceptionsArgs{StartTimeISO: &start, EndTimeISO: "2023-11-14T22:13:20Z"}
-	assertRegisteredOutputContract(t, "get_exceptions", withStructuredJSON[traces.GetExceptionsArgs, traces.ExceptionsResult](traces.NewGetExceptionsHandler(server.Client(), cfg)), args)
+	assertRegisteredOutputContract(t, registeredOutputContract[traces.GetExceptionsArgs, traces.ExceptionsResult]{
+		name: "get_exceptions", handler: withStructuredJSON[traces.GetExceptionsArgs, traces.ExceptionsResult](traces.NewGetExceptionsHandler(server.Client(), cfg)), args: args,
+	})
 }
 
 func testTypedDatasourceContract(t *testing.T, populated bool) {
@@ -268,7 +286,9 @@ func testTypedDatasourceContract(t *testing.T, populated bool) {
 	if populated {
 		cfg.Datasources = []models.DatasourceInfo{{Name: "prod", IsDefault: true}}
 	}
-	assertRegisteredOutputContract(t, "list_datasources", apm.NewListDatasourcesHandler(cfg), apm.ListDatasourcesArgs{})
+	assertRegisteredOutputContract(t, registeredOutputContract[apm.ListDatasourcesArgs, any]{
+		name: "list_datasources", handler: apm.NewListDatasourcesHandler(cfg), args: apm.ListDatasourcesArgs{},
+	})
 }
 
 func testTypedWorkspaceContract(t *testing.T, populated bool) {
@@ -310,5 +330,7 @@ func testTypedWorkspaceContract(t *testing.T, populated bool) {
 	}))
 	defer server.Close()
 	cfg := typedOutputConfig(server.URL)
-	assertRegisteredOutputContract(t, "get_workspace_overview", workspace.NewGetWorkspaceOverviewHandler(server.Client(), cfg), workspace.GetWorkspaceOverviewArgs{})
+	assertRegisteredOutputContract(t, registeredOutputContract[workspace.GetWorkspaceOverviewArgs, any]{
+		name: "get_workspace_overview", handler: workspace.NewGetWorkspaceOverviewHandler(server.Client(), cfg), args: workspace.GetWorkspaceOverviewArgs{},
+	})
 }
