@@ -8,14 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 )
 
 const serverURL = "https://app.last9.io/api/v4/organizations/${LAST9_ORG_SLUG}/mcp"
 
-var toolName = regexp.MustCompile(`\b(?:acknowledge|add|analyze|attach|create|delete|describe|detach|execute|get|grafana|list|mute|patch|preview|prometheus|reassign|recommend|search|send|set|update|validate)_[a-z0-9_]+\b`)
+// identifier matches every snake_case word; generateAmp keeps only served tool names.
+var identifier = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
 
 var generatedClients = []string{"amp", "claude", "codex", "cursor"}
 
@@ -152,8 +152,8 @@ func generateAmp(dst, toolsPath string) error {
 			if err != nil {
 				return err
 			}
-			for _, name := range toolName.FindAllString(string(body), -1) {
-				if !seen[name] {
+			for _, name := range identifier.FindAllString(string(body), -1) {
+				if served[name] && !seen[name] {
 					seen[name] = true
 					tools = append(tools, name)
 				}
@@ -166,7 +166,6 @@ func generateAmp(dst, toolsPath string) error {
 	}
 	sort.Strings(names)
 	sort.Strings(tools)
-	tools = slices.DeleteFunc(tools, func(name string) bool { return !served[name] })
 	body := "---\nname: last9\ndescription: Use Last9 telemetry and workflows to investigate incidents, query observability data, build dashboards, and author alerts.\n---\n\nLoad the focused skill under `references/skills/` that matches the task. Available skills:\n\n"
 	for _, name := range names {
 		body += "- `" + name + "`\n"
