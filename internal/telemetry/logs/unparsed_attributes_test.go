@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
@@ -299,5 +301,27 @@ func TestGetLogsAllowsQueryWhenAttributeDiscoveryFails(t *testing.T) {
 	}
 	if got := queries.Load(); got != 1 {
 		t.Errorf("real query requests = %d, want 1", got)
+	}
+}
+
+func TestDiscoverLogAttributesWaitsForBodySamplingWhenSeriesFails(t *testing.T) {
+	var sampled atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == constants.EndpointLogsSeries {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+		sampled.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"query_result": streamsResult(nil)})
+	}))
+	t.Cleanup(server.Close)
+
+	_, err := discoverLogAttributes(context.Background(), server.Client(), testLogsConfig(server.URL), nil, 1700000000, 1700000600, "", url.Values{})
+	if err == nil {
+		t.Fatal("expected the series failure to surface")
+	}
+	if got := sampled.Load(); got != 1 {
+		t.Fatalf("body sampling requests finished before return = %d, want 1", got)
 	}
 }
