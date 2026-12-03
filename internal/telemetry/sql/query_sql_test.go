@@ -188,26 +188,7 @@ func TestQuerySQLRejectsOversizedResponse(t *testing.T) {
 }
 
 func TestQuerySQLCapsConcurrentCalls(t *testing.T) {
-	arrived := make(chan struct{}, maxConcurrentQuerySQL+1)
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		arrived <- struct{}{}
-		<-release
-		_, _ = io.WriteString(w, `{}`)
-	}))
-	defer server.Close()
-	handler := NewQuerySQLHandler(server.Client(), sqlTestConfig(server.URL))
-
-	for range maxConcurrentQuerySQL {
-		go func() { _, _, _ = handler(context.Background(), nil, validSQLArgs()) }()
-	}
-	for range maxConcurrentQuerySQL {
-		select {
-		case <-arrived:
-		case <-time.After(time.Second):
-			t.Fatal("held call did not reach upstream")
-		}
-	}
+	handler, arrived := holdAllQuerySQLSlots(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
@@ -220,7 +201,52 @@ func TestQuerySQLCapsConcurrentCalls(t *testing.T) {
 		t.Fatal("call over concurrency cap reached upstream")
 	default:
 	}
-	close(release)
+}
+
+func TestQuerySQLValidatesArgumentsWhileAllSlotsAreHeld(t *testing.T) {
+	handler, arrived := holdAllQuerySQLSlots(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	args := validSQLArgs()
+	args.EndTimeISO = args.StartTimeISO
+	_, _, err := handler(ctx, nil, args)
+	if err == nil || !strings.Contains(err.Error(), "end_time_iso must be after start_time_iso") {
+		t.Fatalf("error = %v, want the validation error rather than a busy error", err)
+	}
+	select {
+	case <-arrived:
+		t.Fatal("invalid call reached upstream")
+	default:
+	}
+}
+
+// holdAllQuerySQLSlots parks maxConcurrentQuerySQL calls in the test server until the
+// test ends, and returns a channel that receives once per further upstream request.
+func holdAllQuerySQLSlots(t *testing.T) (func(context.Context, *mcp.CallToolRequest, QuerySQLArgs) (*mcp.CallToolResult, any, error), <-chan struct{}) {
+	t.Helper()
+	arrived := make(chan struct{}, maxConcurrentQuerySQL+1)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		arrived <- struct{}{}
+		<-release
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	handler := NewQuerySQLHandler(server.Client(), sqlTestConfig(server.URL))
+
+	for range maxConcurrentQuerySQL {
+		go func() { _, _, _ = handler(context.Background(), nil, validSQLArgs()) }()
+	}
+	for range maxConcurrentQuerySQL {
+		select {
+		case <-arrived:
+		case <-time.After(time.Second):
+			t.Fatal("held call did not reach upstream")
+		}
+	}
+	return handler, arrived
 }
 
 func validSQLArgs() QuerySQLArgs {
