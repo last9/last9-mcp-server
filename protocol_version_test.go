@@ -138,7 +138,7 @@ func TestStdioDiscoveryAndConcurrentRequestMetadata(t *testing.T) {
 	for _, tc := range calls {
 		found := false
 		for _, span := range spans {
-			if span.Name == "mcp tools/call get_current_time" && span.TraceID == tc.traceID {
+			if span.Name == "tools/call get_current_time" && span.TraceID == tc.traceID {
 				found = span.ParentID == tc.parentID && span.Attributes["mcp.turn.id"] == tc.traceID
 			}
 		}
