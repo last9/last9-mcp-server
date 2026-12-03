@@ -103,6 +103,8 @@ func NewCreateAlertFromChartHandler(client *http.Client, cfg models.Config) func
 		if args.OnNoData != "" && args.OnNoData != "alert" {
 			return utils.ToolErrorResult("on_no_data must be alert or omitted"), nil, nil
 		}
+		ctx, cancel := newAlertWriteContext(ctx)
+		defer cancel()
 
 		req := alerts.IntelligenceRequest{
 			Surface:    surface,
