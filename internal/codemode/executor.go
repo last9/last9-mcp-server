@@ -5,21 +5,36 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
+
+	"last9-mcp/internal/utils"
 
 	"github.com/dop251/goja"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/errgroup"
 )
 
-var sensitiveEvidenceKeys = map[string]struct{}{
-	"authorization": {}, "cookie": {}, "password": {}, "secret": {}, "token": {},
+// sensitiveEvidenceKey matches keys ending in a credential name after
+// isSensitiveEvidenceKey folds case and delimiters, so api_key, apiKey,
+// x-api-key, Set-Cookie and clientSecret all redact.
+var sensitiveEvidenceKey = regexp.MustCompile(`(` + utils.CredentialKeyAlternation + `|cookie)$`)
+
+func isSensitiveEvidenceKey(key string) bool {
+	folded := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return '_'
+	}, key)
+	return sensitiveEvidenceKey.MatchString(folded)
 }
 
 func redactMap(value map[string]any) map[string]any {
@@ -32,15 +47,7 @@ func redactValue(value any) any {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for key, item := range typed {
-			lower := strings.ToLower(key)
-			redact := false
-			for sensitive := range sensitiveEvidenceKeys {
-				if lower == sensitive || strings.HasSuffix(lower, "_"+sensitive) {
-					redact = true
-					break
-				}
-			}
-			if redact {
+			if isSensitiveEvidenceKey(key) {
 				out[key] = "[REDACTED]"
 			} else {
 				out[key] = redactValue(item)
