@@ -72,6 +72,7 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 	fs.IntVar(&cfg.RequestRateBurst, "burst", 1, "Request burst capacity")
 	fs.IntVar(&cfg.MaxGetLogsEntries, "max_get_logs_entries", models.DefaultMaxGetLogsEntries, "Maximum number of entries returned by chunked raw get_logs requests")
 	fs.BoolVar(&cfg.HTTPMode, "http", false, "Run as HTTP server instead of STDIO")
+	fs.BoolVar(&cfg.DisableElicitation, "disable_elicitation", false, "Disable server-initiated user questions")
 	cfg.UserTokenFallback = userTokenFallbackFromEnv()
 	fs.StringVar(&cfg.Port, "port", "8080", "HTTP server port")
 	fs.StringVar(&cfg.Host, "host", "localhost", "HTTP server host")
@@ -198,7 +199,7 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 			return nil, err
 		}
 	}
-	info := &mcp.Implementation{Name: "last9-mcp", Version: serverVersion(Version, CommitSHA)}
+	info := &mcp.Implementation{Name: "io.github.last9/last9-mcp-server", Version: serverVersion(Version, CommitSHA)}
 	cfg.MCPServerInfo = info
 	server, err := last9mcp.NewServerWithOptions(info.Name, info.Version, last9mcp.WithSkipProviderInit())
 	if err != nil {

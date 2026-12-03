@@ -239,6 +239,7 @@ The NPM route is easier on Windows — no path management.
 | `LAST9_TOOLSETS`             | all tools            | Comma-separated toolsets to expose (`logs`, `traces`, `metrics`, `alerts`, `dashboards`, `profiles`, `grafana`, `investigate`, `all`). Alias: `LAST9_MCP_TOOLSETS` |
 | `LAST9_MCP_READ_ONLY`        | `false`              | Set `true` to serve only read-only tools; see [Read-only mode](#read-only-mode). A value that is not a boolean is a startup error. Alias: `LAST9_READ_ONLY` |
 | `LAST9_MCP_ALLOW_WRITE_TOOLS`| —                    | Comma-separated write tools still served in read-only mode. Alias: `LAST9_ALLOW_WRITE_TOOLS` |
+| `LAST9_DISABLE_ELICITATION`  | `false`              | Set `true` to disable server-side confirmation prompts for destructive `delete_*` tools. Clients without MCP elicitation support keep their existing behavior |
 | `LAST9_MAX_GET_LOGS_ENTRIES` | `5000`               | Max entries for chunked `get_logs` requests |
 | `LAST9_USE_LOG_SEARCH_API`   | `false`              | Set `true` to answer `get_logs` and `get_service_logs` with one server-side search call instead of client-side chunking. Each call gets 90 seconds, then returns advice to narrow the window; a 502 or 503 is retried once within it |
 | `LAST9_DEBUG_CHUNKING`       | `false`              | Set `true` to log chunk-planning details for `get_logs`, `get_service_logs`, `get_traces` |
@@ -291,6 +292,8 @@ last9-mcp --read-only --allow-write-tools=acknowledge_alert,mute_alert_group
 - Read-only combines with `--toolsets`: a tool is served only when it passes both. `--toolsets=alerts --read-only --allow-write-tools=mute_alert_group` serves the alerts read tools plus `mute_alert_group`; an allowed write tool outside the chosen toolsets stays hidden.
 - `--http` mode and `dump-tools` honor the same flags and env vars: `go run . dump-tools --read-only` prints the read-only surface, with the server instructions it serves in `instructions`.
 - Read tools' descriptions, schemas and results, and the server instructions, never name a hidden write tool. An allowed write tool can still name its hidden siblings (`create_alert` creates a disabled rule that `patch_alert` enables), so allow such pairs together.
+
+Clients that advertise MCP form elicitation are asked to confirm destructive `delete_*` calls before Last9 is changed. Declining or dismissing the prompt sends no delete request. The confirmation state is signed and bound to the tool arguments; clients without form elicitation continue to rely on tool annotations and the calling agent's approval flow. In `--http` mode only 2026-07-28 clients, which send capabilities with each request, are asked; the stateless HTTP transport cannot elicit from older clients, so their deletes run without a server prompt. A confirmation is one-time and held in the issuing process: behind a load balancer with several replicas, route a client's calls to one replica, or a confirmation answered on another replica is rejected and nothing is deleted. Set `--disable_elicitation` or `LAST9_DISABLE_ELICITATION=true` when the client already provides its own destructive-action confirmation and a second prompt is undesirable.
 
 ---
 
