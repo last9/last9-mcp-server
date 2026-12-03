@@ -61,7 +61,7 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		"last9-query-languages/references/logjson.md":           "7dd248d44fc50d0ae225a6841fc397bee5900f12a17bd8f00a2934546d19849f",
 		"last9-query-languages/references/metrics.md":           "d07e4f4c260d7e5c769a17edf08532cd9869a54e140ef8196b0a237d30d3fd75",
 		"last9-query-languages/references/service_logs.md":      "da879a64c1af9ee5e6ba12489f368fb0e860d6ba3efcb511d0374588b02222cd",
-		"last9-query-languages/references/tracejson.md":         "c8fb08857392a1fd29045209e5acb7acbd7efca81ea566174f3ce456f32916ad",
+		"last9-query-languages/references/tracejson.md":         "762bf166227352dedf54273b31cb4a42ef1e1d97931f72f259760401e06254b0",
 		"on-call-runbook/SKILL.md":                              "8bd1f9c0d3ce9717759f5b8012c42bb33b47b3de7e08e4926097ddf9ea870e9c",
 		"on-call-runbook/references/tool_recipes.md":            "fa46d56d2485945461e81000f2053872158cbd0a626ed36ce0641412b584b100",
 		"scoped-log-attribute-discovery/SKILL.md":               "6470c0e42bc841585981db575252f61a097cc0aeb3710b3d5197129311df603d",
