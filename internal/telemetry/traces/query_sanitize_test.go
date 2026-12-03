@@ -30,6 +30,65 @@ func TestTraceGroupbyRequiresAggregate(t *testing.T) {
 	}
 }
 
+func TestTraceGroupbyRetryPreservesPipeline(t *testing.T) {
+	filter := func(field, value string) map[string]interface{} {
+		return map[string]interface{}{"type": "filter", "query": map[string]interface{}{
+			"$and": []interface{}{map[string]interface{}{"$eq": []interface{}{field, value}}},
+		}}
+	}
+	withGroupby := func(stage map[string]interface{}) map[string]interface{} {
+		stage["groupby"] = map[string]interface{}{"ServiceName": "service"}
+		return stage
+	}
+	tests := []struct {
+		name  string
+		query []map[string]interface{}
+		want  string
+	}{
+		{
+			name: "first",
+			query: []map[string]interface{}{
+				withGroupby(filter("ServiceName", "checkout")),
+				{"type": "select", "limit": float64(10)},
+			},
+			want: `[{"query":{"$and":[{"$eq":["ServiceName","checkout"]}]},"type":"filter"},{"aggregates":[{"as":"count","function":{"$count":[]}}],"groupby":{"ServiceName":"service"},"type":"aggregate"},{"limit":10,"type":"select"}]`,
+		},
+		{
+			name: "middle",
+			query: []map[string]interface{}{
+				filter("ServiceName", "checkout"),
+				withGroupby(filter("StatusCode", "STATUS_CODE_ERROR")),
+				{"type": "select", "limit": float64(10)},
+			},
+			want: `[{"query":{"$and":[{"$eq":["ServiceName","checkout"]}]},"type":"filter"},{"query":{"$and":[{"$eq":["StatusCode","STATUS_CODE_ERROR"]}]},"type":"filter"},{"aggregates":[{"as":"count","function":{"$count":[]}}],"groupby":{"ServiceName":"service"},"type":"aggregate"},{"limit":10,"type":"select"}]`,
+		},
+		{
+			name: "last",
+			query: []map[string]interface{}{
+				filter("ServiceName", "checkout"),
+				filter("SpanKind", "SPAN_KIND_SERVER"),
+				withGroupby(filter("StatusCode", "STATUS_CODE_ERROR")),
+			},
+			want: `[{"query":{"$and":[{"$eq":["ServiceName","checkout"]}]},"type":"filter"},{"query":{"$and":[{"$eq":["SpanKind","SPAN_KIND_SERVER"]}]},"type":"filter"},{"query":{"$and":[{"$eq":["StatusCode","STATUS_CODE_ERROR"]}]},"type":"filter"},{"aggregates":[{"as":"count","function":{"$count":[]}}],"groupby":{"ServiceName":"service"},"type":"aggregate"}]`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := SanitizeTraceJSONQuery(tt.query)
+			if err == nil || !strings.Contains(err.Error(), "retry with tracejson_query: "+tt.want) {
+				t.Fatalf("expected full-pipeline retry %s, got %v", tt.want, err)
+			}
+			var retry []map[string]interface{}
+			if err := json.Unmarshal([]byte(tt.want), &retry); err != nil {
+				t.Fatalf("decode suggested retry: %v", err)
+			}
+			if err := SanitizeTraceJSONQuery(retry); err != nil {
+				t.Fatalf("suggested retry must be valid: %v", err)
+			}
+		})
+	}
+}
+
 func TestSanitizeTraceJSONQuery_ValidPipelines(t *testing.T) {
 	tests := []struct {
 		name   string
