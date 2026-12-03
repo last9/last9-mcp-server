@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -165,6 +166,57 @@ func TestCodexWriteGuard(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCodexWriteGuardIntegerSemantics(t *testing.T) {
+	script := filepath.Join("plugins", "codex", "hooks", "validate_last9_write.py")
+	fields := []struct {
+		name     string
+		event    string
+		tooSmall string
+		tooLarge string
+	}{
+		{"acknowledge mute_until", `{"tool_name":"mcp__last9__acknowledge_alert","tool_input":{"alert_group_id":"g","rule_id":"r","rule_type":"metric","mute_until":%s}}`, "", ""},
+		{"attach channel_id", `{"tool_name":"mcp__last9__attach_notification_channel","tool_input":{"alert_group_id":"g","channel_id":%s,"severity":"breach"}}`, "", ""},
+		{"delete channel_id", `{"tool_name":"mcp__last9__delete_notification_channel","tool_input":{"channel_id":%s}}`, "", ""},
+		{"detach attachment_id", `{"tool_name":"mcp__last9__detach_notification_channel","tool_input":{"attachment_id":%s}}`, "", ""},
+		{"create panel version", `{"tool_name":"mcp__last9__create_dashboard","tool_input":{"dashboard":{"name":"x","panels":[{"name":"p","version":%s,"visualization":{"type":"section"}}]}}}`, "0", "2"},
+		{"create logs row_limit", `{"tool_name":"mcp__last9__create_dashboard","tool_input":{"dashboard":{"name":"x","panels":[{"name":"p","queries":[],"layout":{"x":0,"y":0,"w":1,"h":1},"visualization":{"type":"logs","logs_config":{"columns":[],"row_limit":%s}}}]}}}`, "0", "1001"},
+		{"update panel version", `{"tool_name":"mcp__last9__update_dashboard","tool_input":{"id":"d","dashboard":{"name":"x","panels":[{"name":"p","version":%s,"visualization":{"type":"section"}}]}}}`, "0", "2"},
+		{"update logs row_limit", `{"tool_name":"mcp__last9__update_dashboard","tool_input":{"id":"d","dashboard":{"name":"x","panels":[{"name":"p","queries":[],"layout":{"x":0,"y":0,"w":1,"h":1},"visualization":{"type":"logs","logs_config":{"columns":[],"row_limit":%s}}}]}}}`, "0", "1001"},
+	}
+	for _, field := range fields {
+		for _, value := range []struct {
+			name string
+			json string
+			code int
+		}{
+			{"integer literal", "1", 0},
+			{"equivalent decimal", "1.0", 0},
+			{"fraction", "1.5", 2},
+			{"boolean", "true", 2},
+			{"below minimum", field.tooSmall, 2},
+			{"above maximum", field.tooLarge, 2},
+		} {
+			if value.json == "" {
+				continue
+			}
+			t.Run(field.name+"/"+value.name, func(t *testing.T) {
+				cmd := exec.Command("python3", script)
+				cmd.Stdin = strings.NewReader(fmt.Sprintf(field.event, value.json))
+				output, err := cmd.CombinedOutput()
+				if value.code == 0 && err != nil {
+					t.Fatalf("valid value rejected: %v\n%s", err, output)
+				}
+				if value.code != 0 {
+					exit, ok := err.(*exec.ExitError)
+					if !ok || exit.ExitCode() != value.code {
+						t.Fatalf("exit = %v, want %d\n%s", err, value.code, output)
+					}
+				}
+			})
+		}
 	}
 }
 
