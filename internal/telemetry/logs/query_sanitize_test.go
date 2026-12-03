@@ -947,10 +947,14 @@ func decodeGetLogsBody(t *testing.T, result *mcp.CallToolResult) map[string]inte
 func TestGetLogsHandlerAcceptsSafeQuantileInputs(t *testing.T) {
 	field := "attributes['latency_ms']"
 	numericFilter, aggregate := testCanonicalNumericFilter(field), testQuantileAggregate(field)
-	requestCount := 0
+	var requestCount atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestCount++
+		requestCount.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == constants.EndpointLogsSeries {
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"latency_ms":"123"}]}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"dataframe","result":[]}}`))
 	}))
 	defer server.Close()
@@ -983,17 +987,20 @@ func TestGetLogsHandlerAcceptsSafeQuantileInputs(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
 				LogjsonQuery:    tc.stages,
 				LookbackMinutes: 5,
 			})
 			if err != nil {
 				t.Fatalf("handler rejected safe quantile pipeline: %v", err)
 			}
+			if result.IsError {
+				t.Fatalf("handler returned a tool error for safe quantile pipeline: %#v", result)
+			}
 		})
 	}
-	if requestCount != 3 {
-		t.Fatalf("expected one API request per safe case, got %d", requestCount)
+	if got := requestCount.Load(); got != 5 {
+		t.Fatalf("expected discovery and sampling before the unparsed indexed case, plus one query per safe case; got %d requests", got)
 	}
 }
 
@@ -1096,8 +1103,8 @@ func TestGetLogsHandlerPartialGroupedCountSkipsCountSanity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}
-	if logsRequests != 1 {
-		t.Fatalf("expected one logs request, got %d", logsRequests)
+	if logsRequests != 2 {
+		t.Fatalf("expected body sampling and the aggregate query, got %d logs requests", logsRequests)
 	}
 	if baselineRequests != 0 {
 		t.Fatalf("partial aggregate must skip count sanity baseline, got %d requests", baselineRequests)
@@ -1707,6 +1714,40 @@ func TestPrepareLogJSONQueryAcceptsDottedParseLabelKey(t *testing.T) {
 	}, "logjson_query")
 	if err != nil {
 		t.Fatalf("dotted label key http.status_code should be accepted, got: %v", err)
+	}
+}
+
+func TestQuotedJSONParseSourceKeys(t *testing.T) {
+	for _, tc := range []struct{ parser, key, alias, wantError string }{
+		{"json", "`@timestamp`", "parsed_timestamp", ""},
+		{"json", "`request-id`", "parsed_request_id", ""},
+		{"json", "@timestamp", "parsed_timestamp", "`@timestamp`"},
+		{"json", "`@timestamp", "parsed_timestamp", "invalid"},
+		{"json", "`@time``stamp`", "parsed_timestamp", "invalid"},
+		{"json", "``", "parsed_timestamp", "invalid"},
+		{"json", "`$invalid`", "parsed_timestamp", "invalid"},
+		{"json", "`.hidden`", "hidden", "invalid"},
+		{"json", "`-flag`", "flag", "invalid"},
+		{"json", "`/root`", "root", "invalid"},
+		{"logfmt", "`@timestamp`", "parsed_timestamp", "invalid"},
+		{"regexp", "`@timestamp`", "parsed_timestamp", "invalid"},
+	} {
+		t.Run(tc.parser+"/"+tc.key, func(t *testing.T) {
+			got, err := prepareLogJSONQuery([]map[string]interface{}{{
+				"type": "parse", "parser": tc.parser, "labels": map[string]interface{}{tc.key: tc.alias},
+			}}, "logjson_query")
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				labels := got[0]["labels"].(map[string]interface{})
+				if len(labels) != 1 || labels[tc.key] != tc.alias {
+					t.Fatalf("parse labels changed: got %#v, want {%q: %q}", labels, tc.key, tc.alias)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantError, err)
+			}
+		})
 	}
 }
 

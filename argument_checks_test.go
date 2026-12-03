@@ -16,6 +16,25 @@ import (
 
 const grafanaPanel = `{"title":"p","type":"timeseries","gridPos":{"x":0,"y":0,"w":24,"h":8},"queries":[{"legend":"l","query":"up","type":"prometheus"}]}`
 
+func TestMetricStatusPatternGuidance(t *testing.T) {
+	for _, discovery := range []bool{true, false} {
+		cfg := testToolRegistrationConfig()
+		cfg.ToolFilter.Tools = toolsets.Set{"get_metric_status": {}}
+		want := toolErrorExpectation{contains: []string{"metric_name_pattern", "metric", `{__name__=~"example_.+"}`, "window_minutes", "narrower selector", "smaller window"}, absent: []string{"private-pattern"}}
+		if discovery {
+			cfg.ToolFilter.Tools["prometheus_label_values"] = struct{}{}
+			want.contains = append(want.contains, "prometheus_label_values", "__name__", "match_query")
+		} else {
+			want.absent = append(want.absent, "prometheus_label_values")
+		}
+		session := connectTestSession(t, cfg, http.DefaultClient)
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{
+			Name: "get_metric_status", Arguments: json.RawMessage(`{"metric_name_pattern":"private-pattern","window_minutes":15}`),
+		})
+		assertToolError(t, result, want)
+	}
+}
+
 func TestDescribeAlertChartRuleIDGuidance(t *testing.T) {
 	session := newInMemoryClientSession(t)
 	for _, args := range []string{
@@ -27,6 +46,36 @@ func TestDescribeAlertChartRuleIDGuidance(t *testing.T) {
 			contains: []string{"get_alert_config", "same rule_id", "surface", "chart_key", "service_name"},
 			absent:   []string{"example-rule"},
 		})
+	}
+}
+
+func TestGetDashboardAcceptsEitherIDSpellingAndRejectsNeither(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		if !strings.HasSuffix(r.URL.Path, "/dash-1") {
+			t.Errorf("path = %q, want dashboard dash-1", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example"}}`))
+	}))
+	t.Cleanup(api.Close)
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	session := connectTestSession(t, cfg, api.Client())
+	for _, args := range []string{`{"id":"dash-1"}`, `{"dashboard_id":"dash-1"}`} {
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_dashboard", Arguments: json.RawMessage(args)})
+		if result.IsError {
+			t.Fatalf("get_dashboard(%s) returned an error: %v", args, result.Content)
+		}
+	}
+
+	for _, args := range []string{`{}`, `{"id":""}`, `{"dashboard_id":""}`} {
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_dashboard", Arguments: json.RawMessage(args)})
+		assertToolError(t, result, toolErrorExpectation{contains: []string{"id or dashboard_id is required"}})
+	}
+	if got := upstreamCalls.Load(); got != 2 {
+		t.Errorf("upstream calls = %d, want 2", got)
 	}
 }
 
@@ -68,6 +117,41 @@ func TestEntityNameGuidanceNamesOnlyServedTools(t *testing.T) {
 			})
 			assertToolError(t, result, toolErrorExpectation{contains: tc.contains, absent: tc.absent})
 		})
+	}
+}
+
+func TestGetTracesResponseModeExplainsNeutralRecoveryBeforeSchemaValidation(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamCalls.Add(1)
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	t.Cleanup(api.Close)
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	session := connectTestSession(t, cfg, api.Client())
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name: "get_traces",
+		Arguments: json.RawMessage(`{
+			"tracejson_query":[{"type":"filter","query":{"$eq":["ServiceName","synthetic-service"]}}],
+			"lookback_minutes":15,
+			"response_mode":"do-not-echo-this"
+		}`),
+	})
+
+	assertToolError(t, result, toolErrorExpectation{
+		contains: []string{
+			"omit response_mode",
+			"preserve the existing tracejson_query stages and time bounds",
+			"matching span rows",
+			"append an aggregate stage",
+			"count or percentile",
+		},
+		absent: []string{"do-not-echo-this"},
+	})
+	if got := upstreamCalls.Load(); got != 0 {
+		t.Errorf("upstream calls = %d, want 0", got)
 	}
 }
 

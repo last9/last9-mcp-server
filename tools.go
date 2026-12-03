@@ -14,6 +14,7 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/change_events"
 	"last9-mcp/internal/changeimpact"
+	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/dashboards"
 	"last9-mcp/internal/docs"
@@ -61,10 +62,12 @@ func boolPtr(b bool) *bool { return &b }
 // rather than a hand-kept list. Admitted tools register only in
 // registerAdmitted, once the served set is final.
 type toolGate struct {
-	filter   toolsets.Filter
-	readOnly map[string]bool // every offered tool name → its readOnlyHint
-	served   toolsets.Set    // every admitted tool name
-	pending  []func() error  // registrations of admitted tools, in offer order
+	filter      toolsets.Filter
+	readOnly    map[string]bool // every offered tool name → its readOnlyHint
+	served      toolsets.Set    // every admitted tool name
+	pending     []func() error  // registrations of admitted tools, in offer order
+	codeMode    bool
+	codeEntries []codemode.ToolEntry
 
 	callTimeout time.Duration // overall deadline of one tool call
 }
@@ -131,6 +134,20 @@ func (g *toolGate) registerAdmitted() error {
 	return nil
 }
 
+func (g *toolGate) directlyServed() toolsets.Set {
+	direct := make(toolsets.Set, len(g.served))
+	for name := range g.served {
+		if !g.codeMode || !g.readOnly[name] || name == "send_feedback" {
+			direct[name] = struct{}{}
+		}
+	}
+	if g.codeMode {
+		direct["search_tools"] = struct{}{}
+		direct["execute_code"] = struct{}{}
+	}
+	return direct
+}
+
 // registerIfAllowed is the single registration gate: it queues a tool for
 // registerAdmitted only when the gate's filter admits it (toolset, and
 // read-only mode).
@@ -141,6 +158,14 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 	gate.pending = append(gate.pending, func() error {
 		// Feedback is available in read-only mode, but delivery cannot safely be retried.
 		readOnly := gate.readOnly[tool.Name] && tool.Name != "send_feedback"
+		if gate.codeMode && readOnly {
+			entry, err := buildCodeModeEntry(tool, withCallDeadline(gate.callTimeout, true, handler), gate.served.Allows)
+			if err != nil {
+				return err
+			}
+			gate.codeEntries = append(gate.codeEntries, entry)
+			return nil
+		}
 		return registerTool(server, tool, withCallDeadline(gate.callTimeout, readOnly, handler), gate.served.Allows)
 	})
 	return nil
@@ -280,7 +305,13 @@ func registerAllTools(server *last9mcp.Last9MCPServer, cfg models.Config) (tools
 }
 
 func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, error) {
+	direct, _, err := registerToolsWithAvailable(server, cfg, client)
+	return direct, err
+}
+
+func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, toolsets.Set, error) {
 	gate := newToolGate(cfg.ToolFilter)
+	gate.codeMode = cfg.CodeMode
 	var regErr error
 	reg := func(err error) {
 		if err != nil && regErr == nil {
@@ -295,9 +326,10 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 	}, workspace.NewGetCurrentTimeHandler(utils.Now)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_workspace_overview",
-		Annotations: readOnlyTool("Get Workspace Overview"),
-		Description: prompts.GetWorkspaceOverviewDescription,
+		Name:         "get_workspace_overview",
+		Annotations:  readOnlyTool("Get Workspace Overview"),
+		Description:  prompts.GetWorkspaceOverviewDescription,
+		OutputSchema: workspace.WorkspaceOverviewOutputSchema(),
 	}, workspace.NewGetWorkspaceOverviewHandler(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -367,9 +399,10 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 
 	// Register list datasources tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "list_datasources",
-		Annotations: readOnlyTool("List Datasources"),
-		Description: prompts.ListDatasourcesDescription,
+		Name:         "list_datasources",
+		Annotations:  readOnlyTool("List Datasources"),
+		Description:  prompts.ListDatasourcesDescription,
+		OutputSchema: apm.ListDatasourcesOutputSchema(),
 	}, apm.NewListDatasourcesHandler(cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -910,7 +943,24 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 
 	reg(gate.checkAllowWrite())
 	if regErr != nil {
-		return nil, regErr
+		return nil, nil, regErr
 	}
-	return gate.served, gate.registerAdmitted()
+	if err := gate.registerAdmitted(); err != nil {
+		return nil, nil, err
+	}
+	if gate.codeMode {
+		if err := registerCodeModeTools(server, gate.codeEntries, gate.served.Allows); err != nil {
+			return nil, nil, err
+		}
+	}
+	available := gate.served
+	if gate.codeMode {
+		available = make(toolsets.Set, len(gate.served)+2)
+		for name := range gate.served {
+			available[name] = struct{}{}
+		}
+		available["search_tools"] = struct{}{}
+		available["execute_code"] = struct{}{}
+	}
+	return gate.directlyServed(), available, nil
 }

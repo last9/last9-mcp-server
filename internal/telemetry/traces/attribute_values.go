@@ -105,9 +105,9 @@ func NewGetTraceAttributeValuesHandler(client *http.Client, cfg models.Config) f
 
 		if resp.StatusCode != http.StatusOK {
 			if len(args.Pipeline) > 0 {
-				return traceToolErrorResult(newTracePipelineHTTPError(resp)), nil, nil
+				return traceToolErrorResult(newTracePipelineHTTPErrorForRegion(resp, region)), nil, nil
 			}
-			return traceToolErrorResult(newTraceHTTPError(resp)), nil, nil
+			return traceToolErrorResult(newTraceHTTPErrorForRegion(resp, region)), nil, nil
 		}
 
 		var apiResp traceTagValuesAPIResponse
