@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,15 @@ func TestAlertToolsReturnAlertingNotEnabledAsValidEmptyState(t *testing.T) {
 			}
 			if got := toolResultText(result); got != alertingNotEnabledMessage {
 				t.Fatalf("text = %q, want %q", got, alertingNotEnabledMessage)
+			}
+			if tt.tool == "get_alerts" {
+				raw, err := json.Marshal(result.StructuredContent)
+				if err != nil {
+					t.Fatalf("marshal structured content: %v", err)
+				}
+				if got := string(raw); got != `{"timestamp":0,"window":0,"alert_rules":[]}` {
+					t.Fatalf("structured content = %s, want alert_rules array", got)
+				}
 			}
 		})
 	}

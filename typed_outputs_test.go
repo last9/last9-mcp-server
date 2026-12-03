@@ -127,6 +127,48 @@ func TestCodeConsumedToolOutputContracts(t *testing.T) {
 	}
 }
 
+func TestTypedAlertsDisabledStateAcrossCodeModeRelays(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"error_details":{"code":"alerting_not_enabled"}}`)
+	}))
+	defer server.Close()
+	cfg := typedOutputConfig(server.URL)
+	handler := withStructuredJSON[alerting.GetAlertsArgs, alerting.AlertsResponse](alerting.NewGetAlertsHandler(server.Client(), cfg))
+	tools, _ := servedSurface(t)
+	tool := *toolByName(t, tools, "get_alerts")
+	entry, err := buildCodeModeEntry(&tool, handler, func(string) bool { return true })
+	if err != nil {
+		t.Fatalf("build Code Mode entry: %v", err)
+	}
+
+	result, err := entry.Call(context.Background(), map[string]any{"time_iso": "2023-11-14T22:13:20Z"})
+	if err != nil {
+		t.Fatalf("call Code Mode entry: %v", err)
+	}
+	assertEmptyAlertRules(t, result.StructuredContent)
+
+	execute := codemode.NewExecuteCodeHandler(codemode.NewExecutor(codemode.NewRegistry([]codemode.ToolEntry{entry}), codemode.Limits{}))
+	result, _, err = execute(context.Background(), nil, codemode.ExecuteCodeArgs{Code: `return last9.get_alerts({time_iso: "2023-11-14T22:13:20Z"}).alert_rules.length;`})
+	if err != nil {
+		t.Fatalf("execute Code Mode script: %v", err)
+	}
+	if got := firstResultText(t, result); !strings.HasPrefix(got, "0") {
+		t.Fatalf("Code Mode output = %q, want empty alert_rules array", got)
+	}
+}
+
+func assertEmptyAlertRules(t *testing.T, structured any) {
+	t.Helper()
+	raw, err := json.Marshal(structured)
+	if err != nil {
+		t.Fatalf("marshal structured alerts: %v", err)
+	}
+	if got := string(raw); got != `{"timestamp":0,"window":0,"alert_rules":[]}` {
+		t.Fatalf("structured alerts = %s, want empty alert_rules array", got)
+	}
+}
+
 type registeredOutputContract[In, Out any] struct {
 	name    string
 	handler mcp.ToolHandlerFor[In, Out]
