@@ -152,3 +152,13 @@ as unknown.
   "body_filters": ["connection reset by peer"]
 }
 ```
+
+## Emerging log patterns
+
+`get_emerging_log_patterns` compares `current` and `baseline` windows. Each window reports its range, sampled-line count, sample-limit status, and any exact total or truncation status. Changed templates include current/baseline counts, timestamps, severities, one sample line, and `ratio` when both frequencies are non-zero; they are ordered new, increased, decreased, disappeared. The response also reports unchanged patterns, changed patterns below `min_count`, changed patterns beyond `top_n`, and a `note` when the baseline sample is empty.
+
+Use it instead of paging raw lines during novelty triage. Counts are within each window's `sample_size`; templates and samples are cut at 500 characters. `logs_truncated` means the search stopped early. Failed search chunks return a tool error. A truncated or capped search still returns a comparison with `sample_limit_reached`. Do not invent patterns, counts, or causes.
+
+Interpret `comparison_basis` exactly: `rate_per_minute` means both samples are complete; `estimated_rate_per_minute` scales a capped sample using its exact total; `share_of_sample` means at least one capped window has unknown volume. Under `share_of_sample`, increased/decreased describe sample share, not event rate. When the relevant window is capped, new means absent from the baseline sample and disappeared means absent from the current sample, not absent from all logs.
+
+An empty `patterns` list means no template crossed both `change_factor` and `min_count`, not that the windows are unchanged. `below_min_count_patterns`: templates that changed but did not meet the count threshold. Check it and `sample_limit_reached` before calling the windows unchanged. Do not lower thresholds merely to manufacture a finding. Quote the comparison basis and disclose sampling or truncation.
