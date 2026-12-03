@@ -152,7 +152,13 @@ func TestGetServiceLogsInputSchema_DocumentsResponseMode(t *testing.T) {
 		"description": prompts.GetServiceLogsDescription,
 		"schema":      prop["description"].(string),
 	} {
-		for _, want := range []string{"last/first N lines", `response_mode: "raw"`, "limit: N"} {
+		for _, want := range []string{
+			"last/first N lines",
+			`response_mode: "raw"`,
+			"limit: N",
+			"exact text requests",
+			"other requests, omit",
+		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s %q does not state %q", name, text, want)
 			}
