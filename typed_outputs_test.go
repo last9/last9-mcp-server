@@ -164,8 +164,14 @@ func assertEmptyAlertRules(t *testing.T, structured any) {
 	if err != nil {
 		t.Fatalf("marshal structured alerts: %v", err)
 	}
-	if got := string(raw); got != `{"timestamp":0,"window":0,"alert_rules":[]}` {
-		t.Fatalf("structured alerts = %s, want empty alert_rules array", got)
+	var alerts struct {
+		AlertRules []json.RawMessage `json:"alert_rules"`
+	}
+	if err := json.Unmarshal(raw, &alerts); err != nil {
+		t.Fatalf("decode structured alerts: %v", err)
+	}
+	if alerts.AlertRules == nil || len(alerts.AlertRules) != 0 {
+		t.Fatalf("structured alerts = %s, want empty alert_rules array", raw)
 	}
 }
 

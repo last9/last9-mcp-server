@@ -111,6 +111,9 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 
 		alertsResp, err := FetchAlertsMonitor(ctx, client, cfg, AlertsMonitorQuery{Timestamp: timestamp, Window: window, State: args.State})
 		if err != nil {
+			if message, ok := utils.ExpectedEmptyStateMessage(err); ok {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: message}}}, AlertsResponse{AlertRules: []AlertRuleData{}}, nil
+			}
 			return nil, nil, err
 		}
 

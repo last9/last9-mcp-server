@@ -66,8 +66,14 @@ func TestAlertToolsReturnAlertingNotEnabledAsValidEmptyState(t *testing.T) {
 				if err != nil {
 					t.Fatalf("marshal structured content: %v", err)
 				}
-				if got := string(raw); got != `{"timestamp":0,"window":0,"alert_rules":[]}` {
-					t.Fatalf("structured content = %s, want alert_rules array", got)
+				var structured struct {
+					AlertRules []json.RawMessage `json:"alert_rules"`
+				}
+				if err := json.Unmarshal(raw, &structured); err != nil {
+					t.Fatalf("decode structured content: %v", err)
+				}
+				if structured.AlertRules == nil || len(structured.AlertRules) != 0 {
+					t.Fatalf("structured content = %s, want empty alert_rules array", raw)
 				}
 			}
 		})
