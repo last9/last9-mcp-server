@@ -267,8 +267,9 @@ func TestToolDescriptionsFitClientCutoff(t *testing.T) {
 }
 
 func TestAnthropicToolMetadata(t *testing.T) {
+	// Advertise a result size only for tools whose every successful result is
+	// capped; get_logs aggregates (matrix/dataframe) bypass the raw-log cap.
 	wantResultSize := map[string]int{
-		"get_logs":         32000,
 		"get_service_logs": 32000,
 	}
 	wantAlwaysLoad := map[string]bool{
