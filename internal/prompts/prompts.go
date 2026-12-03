@@ -20,6 +20,12 @@ var SendFeedbackDescription string
 //go:embed descriptions/get_workspace_overview.md
 var GetWorkspaceOverviewDescription string
 
+//go:embed descriptions/search_tools.md
+var SearchToolsDescription string
+
+//go:embed descriptions/execute_code.md
+var ExecuteCodeDescription string
+
 //go:embed references/logjson.md
 var LogjsonReference string
 
@@ -64,6 +70,9 @@ var ListDatasourcesDescription string
 
 //go:embed descriptions/get_metric_status.md
 var GetMetricStatusDescription string
+
+//go:embed descriptions/describe_metric.md
+var DescribeMetricDescription string
 
 //go:embed descriptions/prometheus_instant_query.md
 var PromqlInstantQueryDetails string
@@ -166,6 +175,9 @@ var CreateAlertFromChartDescription string
 
 //go:embed descriptions/get_log_attributes.md
 var GetLogAttributesDescription string
+
+//go:embed descriptions/get_log_services.md
+var GetLogServicesDescription string
 
 //go:embed descriptions/get_log_attributes_for_pipeline.md
 var GetLogAttributesForPipelineDescription string

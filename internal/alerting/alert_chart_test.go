@@ -15,6 +15,7 @@ import (
 func TestAlertIntelErrorClassStrings(t *testing.T) {
 	for class, want := range map[alertIntelErrorClass]string{
 		classCoverageMiss:   "coverage_miss",
+		classUnknownSignal:  "unknown_signal",
 		classPermissions:    "permissions",
 		classDuplicateName:  "duplicate_name",
 		classUpstream:       "upstream",
@@ -34,7 +35,7 @@ func TestClassifyAlertIntelligenceError(t *testing.T) {
 		want       alertIntelErrorClass
 	}{
 		{"unknown chart key", http.StatusBadRequest, `{"message":"unknown chart key: latency_p95"}`, classCoverageMiss},
-		{"unknown signal key", http.StatusBadRequest, `{"message":"unknown signal key: p95"}`, classCoverageMiss},
+		{"unknown signal key", http.StatusBadRequest, `{"message":"unknown signal key: p95"}`, classUnknownSignal},
 		{"invalid chart entity", http.StatusBadRequest, `{"message":"invalid chart entity"}`, classCoverageMiss},
 		{"other 400", http.StatusBadRequest, `{"message":"invalid payload"}`, classInvalidRequest},
 		{"422", http.StatusUnprocessableEntity, `{"message":"invalid payload"}`, classInvalidRequest},
@@ -61,7 +62,7 @@ func TestDescribeAlertChartUpstreamErrorsAreClassified(t *testing.T) {
 		want       alertIntelErrorClass
 	}{
 		{"coverage miss chart", http.StatusBadRequest, `{"message":"unknown chart key: latency_p95"}`, classCoverageMiss},
-		{"coverage miss signal", http.StatusBadRequest, `{"message":"unknown signal key: p95"}`, classCoverageMiss},
+		{"unknown signal", http.StatusBadRequest, `{"message":"unknown signal key: p95"}`, classUnknownSignal},
 		{"invalid request 400", http.StatusBadRequest, `{"message":"invalid payload"}`, classInvalidRequest},
 		{"permissions", http.StatusForbidden, "Not allowed for viewer role", classPermissions},
 		{"duplicate", http.StatusConflict, "duplicate rule name", classDuplicateName},

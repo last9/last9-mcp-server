@@ -398,6 +398,19 @@ func TestDumpTools(t *testing.T) {
 	if !strings.Contains(excDesc, "not verified samples") {
 		t.Fatal("get_exceptions must prevent exact-trace inference")
 	}
+	for _, phrase := range []string{
+		"hashing `exception_type:service_name:span_name`, identical to the fingerprint Discover Exceptions shows",
+		"stays stable across deploys",
+		"plus `-<env>` only when `env` is not given",
+		"summed from trace-derived exception counters",
+		"first and last query step inside the window",
+		"Base steps round up to whole minutes",
+		"tail bucket is evaluated at the window end",
+	} {
+		if !strings.Contains(excDesc, phrase) {
+			t.Fatalf("get_exceptions must document its row identity and time semantics: missing %q", phrase)
+		}
+	}
 
 	if !strings.Contains(logsDesc, "get_service_logs") {
 		t.Fatal("get_logs whale must name get_service_logs as the structured HTTP-status alternative")
@@ -851,8 +864,18 @@ func TestDumpToolsInvestigate(t *testing.T) {
 			t.Errorf("investigate dump should exclude %q", deny)
 		}
 	}
-	if len(out.Tools) >= 45 {
-		t.Fatalf("investigate should expose fewer than full surface; got %d", len(out.Tools))
+	var all bytes.Buffer
+	if err := dumpTools(&all, toolsets.Filter{}); err != nil {
+		t.Fatalf("dumpTools(all) failed: %v", err)
+	}
+	var full struct {
+		Tools []json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(all.Bytes(), &full); err != nil {
+		t.Fatalf("full output is not valid JSON: %v", err)
+	}
+	if len(out.Tools) >= len(full.Tools) {
+		t.Fatalf("investigate should expose fewer than full surface; got %d of %d", len(out.Tools), len(full.Tools))
 	}
 }
 
@@ -957,17 +980,26 @@ func TestDumpToolsServesCoreToolsUnderEveryToolset(t *testing.T) {
 				Tools []struct {
 					Name        string `json:"name"`
 					Description string `json:"description"`
+					InputSchema struct {
+						Properties map[string]struct {
+							Description string `json:"description"`
+						} `json:"properties"`
+					} `json:"inputSchema"`
 				} `json:"tools"`
 			}
 			if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
 				t.Fatalf("output is not valid JSON: %v", err)
 			}
 			descriptions := map[string]string{}
+			var currentTimeTimezoneSchema string
 			for _, tool := range out.Tools {
 				descriptions[tool.Name] = tool.Description
+				if tool.Name == "get_current_time" {
+					currentTimeTimezoneSchema = tool.InputSchema.Properties["timezone"].Description
+				}
 			}
 			wants := map[string][]string{
-				"get_current_time":       {"`range`", "`timezone`", "since <point>", "IST = Asia/Kolkata", "epoch_seconds"},
+				"get_current_time":       {"`range`", "`timezone`", "since <point>", "IST = Asia/Kolkata", "epoch_seconds", "Omitting it uses `_meta.last9/client-timezone`; UTC is the fallback"},
 				"get_workspace_overview": {"Recommended first call when a request names no service or tool", "names a service, signal or tool: call its tool directly", "`telemetry`", "`errors`", "`null`, which means unknown"},
 				"search_docs":            {"Searches Last9 product docs", "cite only URLs returned by this tool"},
 			}
@@ -977,6 +1009,9 @@ func TestDumpToolsServesCoreToolsUnderEveryToolset(t *testing.T) {
 						t.Errorf("%s description missing %q", tool, want)
 					}
 				}
+			}
+			if want := "Omitting it uses _meta.last9/client-timezone; UTC is the fallback"; !strings.Contains(currentTimeTimezoneSchema, want) {
+				t.Errorf("get_current_time timezone schema missing %q", want)
 			}
 		})
 	}

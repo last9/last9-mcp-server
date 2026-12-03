@@ -14,6 +14,7 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/change_events"
 	"last9-mcp/internal/changeimpact"
+	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/dashboards"
 	"last9-mcp/internal/docs"
@@ -61,10 +62,14 @@ func boolPtr(b bool) *bool { return &b }
 // rather than a hand-kept list. Admitted tools register only in
 // registerAdmitted, once the served set is final.
 type toolGate struct {
-	filter   toolsets.Filter
-	readOnly map[string]bool // every offered tool name → its readOnlyHint
-	served   toolsets.Set    // every admitted tool name
-	pending  []func() error  // registrations of admitted tools, in offer order
+	filter             toolsets.Filter
+	readOnly           map[string]bool // every offered tool name → its readOnlyHint
+	served             toolsets.Set    // every admitted tool name
+	pending            []func() error  // registrations of admitted tools, in offer order
+	codeMode           bool
+	confirmer          *destructiveConfirmer
+	disableElicitation bool
+	codeEntries        []codemode.ToolEntry
 
 	callTimeout time.Duration // overall deadline of one tool call
 }
@@ -74,6 +79,7 @@ func newToolGate(filter toolsets.Filter) *toolGate {
 		filter:      filter,
 		readOnly:    make(map[string]bool),
 		served:      make(toolsets.Set),
+		confirmer:   newDestructiveConfirmer(nil, processDestructiveConfirmations),
 		callTimeout: constants.ToolCallTimeout,
 	}
 }
@@ -131,17 +137,43 @@ func (g *toolGate) registerAdmitted() error {
 	return nil
 }
 
+func (g *toolGate) directlyServed() toolsets.Set {
+	direct := make(toolsets.Set, len(g.served))
+	for name := range g.served {
+		if !g.codeMode || !g.readOnly[name] || name == "send_feedback" {
+			direct[name] = struct{}{}
+		}
+	}
+	if g.codeMode {
+		direct["search_tools"] = struct{}{}
+		direct["execute_code"] = struct{}{}
+	}
+	return direct
+}
+
 // registerIfAllowed is the single registration gate: it queues a tool for
 // registerAdmitted only when the gate's filter admits it (toolset, and
 // read-only mode).
-func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out]) error {
+func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out], targetResolvers ...destructiveTargetResolver) error {
 	if !gate.admit(tool) {
 		return nil
 	}
 	gate.pending = append(gate.pending, func() error {
 		// Feedback is available in read-only mode, but delivery cannot safely be retried.
 		readOnly := gate.readOnly[tool.Name] && tool.Name != "send_feedback"
-		return registerTool(server, tool, withCallDeadline(gate.callTimeout, readOnly, handler), gate.served.Allows)
+		if gate.codeMode && readOnly {
+			entry, err := buildCodeModeEntry(tool, withCallDeadline(gate.callTimeout, true, handler), gate.served.Allows)
+			if err != nil {
+				return err
+			}
+			gate.codeEntries = append(gate.codeEntries, entry)
+			return nil
+		}
+		wrapped := withCallDeadline(gate.callTimeout, readOnly, handler)
+		if !gate.disableElicitation && tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_") {
+			wrapped = confirmDestructiveWrite(gate.confirmer, tool.Name, wrapped, targetResolvers...)
+		}
+		return registerTool(server, tool, wrapped, gate.served.Allows)
 	})
 	return nil
 }
@@ -195,8 +227,13 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 		return fmt.Errorf("register %q: %w", tool.Name, regErr)
 	}
 	// Middleware added later runs first, so integer coercion precedes the check.
-	if check, ok := argumentChecks[tool.Name]; ok {
-		server.Server.AddReceivingMiddleware(argumentCheckMiddleware(tool.Name, check))
+	check := argumentChecks[tool.Name]
+	if tool.Name == "get_log_patterns" {
+		properties := tool.InputSchema.(map[string]any)["properties"].(map[string]any)
+		check = logPatternArgumentCheck(properties)
+	}
+	if check != nil {
+		server.Server.AddReceivingMiddleware(argumentCheckMiddleware(tool.Name, check, served))
 	}
 	if coerceErr := addIntegerArgsCoercion[In](server.Server, tool); coerceErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, coerceErr)
@@ -233,7 +270,7 @@ func alertToolSupportsDisabledState(toolName string) bool {
 // that shows whether a write landed, starting with the read tool's name; the agent gets
 // it whenever a failure leaves the outcome unknown, so a toolset serving the write tool
 // must serve that read tool too.
-func registerWriteTool[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, verify string, handler mcp.ToolHandlerFor[In, Out]) error {
+func registerWriteTool[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, verify string, handler mcp.ToolHandlerFor[In, Out], targetResolvers ...destructiveTargetResolver) error {
 	readTool := verifyToolName(verify)
 	if readTool == "" {
 		return fmt.Errorf("register %q: a write tool needs a verify call", tool.Name)
@@ -241,7 +278,7 @@ func registerWriteTool[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 	if gate.filter.Allows(tool.Name, false) && !gate.filter.Allows(readTool, true) {
 		return fmt.Errorf("register %q: its verify tool %q is not in the same toolsets", tool.Name, readTool)
 	}
-	return registerIfAllowed(server, gate, tool, checkBeforeRetry(tool.Name, verify, handler))
+	return registerIfAllowed(server, gate, tool, checkBeforeRetry(tool.Name, verify, handler), targetResolvers...)
 }
 
 // verifyToolName returns the read tool a verify call starts with.
@@ -275,7 +312,15 @@ func registerAllTools(server *last9mcp.Last9MCPServer, cfg models.Config) (tools
 }
 
 func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, error) {
+	direct, _, err := registerToolsWithAvailable(server, cfg, client)
+	return direct, err
+}
+
+func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, toolsets.Set, error) {
 	gate := newToolGate(cfg.ToolFilter)
+	gate.codeMode = cfg.CodeMode
+	gate.confirmer.key = []byte(cfg.RefreshToken)
+	gate.disableElicitation = cfg.DisableElicitation
 	var regErr error
 	reg := func(err error) {
 		if err != nil && regErr == nil {
@@ -290,9 +335,10 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 	}, workspace.NewGetCurrentTimeHandler(utils.Now)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_workspace_overview",
-		Annotations: readOnlyTool("Get Workspace Overview"),
-		Description: prompts.GetWorkspaceOverviewDescription,
+		Name:         "get_workspace_overview",
+		Annotations:  readOnlyTool("Get Workspace Overview"),
+		Description:  prompts.GetWorkspaceOverviewDescription,
+		OutputSchema: workspace.WorkspaceOverviewOutputSchema(),
 	}, workspace.NewGetWorkspaceOverviewHandler(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -362,9 +408,10 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 
 	// Register list datasources tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "list_datasources",
-		Annotations: readOnlyTool("List Datasources"),
-		Description: prompts.ListDatasourcesDescription,
+		Name:         "list_datasources",
+		Annotations:  readOnlyTool("List Datasources"),
+		Description:  prompts.ListDatasourcesDescription,
+		OutputSchema: apm.ListDatasourcesOutputSchema(),
 	}, apm.NewListDatasourcesHandler(cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -372,6 +419,12 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Annotations: readOnlyTool("Get Metric Liveness and Cadence"),
 		Description: prompts.GetMetricStatusDescription,
 	}, apm.NewGetMetricStatusHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "describe_metric",
+		Annotations: readOnlyTool("Describe APM Metric Query Recipe"),
+		Description: prompts.DescribeMetricDescription,
+	}, apm.NewDescribeMetricHandler(client, cfg)))
 
 	// Register PromQL range query tool (enhanced with metrics instructions)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -552,7 +605,7 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Annotations: writeTool("Delete Notification Channel", true, false),
 		Description: prompts.DeleteNotificationChannelDescription,
 	}, "get_notification_channels with scope=channels; channel_id is no longer listed if the delete landed",
-		alerting.NewDeleteNotificationChannelHandler(client, cfg)))
+		alerting.NewDeleteNotificationChannelHandler(client, cfg), deleteNotificationChannelTargetResolver(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "validate_alert_expression",
@@ -618,6 +671,7 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Name:        "get_alerts",
 		Annotations: readOnlyTool("Get Alerts"),
 		Description: prompts.GetAlertsDescription,
+		InputSchema: alerting.GetAlertsInputSchema(),
 	}, alerting.NewGetAlertsHandler(client, cfg)))
 
 	// Register get alert rule state tool
@@ -650,6 +704,12 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Annotations: readOnlyTool("Get Log Attributes"),
 		Description: prompts.GetLogAttributesDescription,
 	}, logs.NewGetLogAttributesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_log_services",
+		Annotations: readOnlyTool("Get Log Services"),
+		Description: prompts.GetLogServicesDescription,
+	}, apm.NewGetLogServicesHandler(client, cfg)))
 
 	// Register pipeline-scoped log attributes tool (discovers fields actually
 	// present for a given pipeline via the series endpoint)
@@ -892,7 +952,24 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 
 	reg(gate.checkAllowWrite())
 	if regErr != nil {
-		return nil, regErr
+		return nil, nil, regErr
 	}
-	return gate.served, gate.registerAdmitted()
+	if err := gate.registerAdmitted(); err != nil {
+		return nil, nil, err
+	}
+	if gate.codeMode {
+		if err := registerCodeModeTools(server, gate.codeEntries, gate.served.Allows); err != nil {
+			return nil, nil, err
+		}
+	}
+	available := gate.served
+	if gate.codeMode {
+		available = make(toolsets.Set, len(gate.served)+2)
+		for name := range gate.served {
+			available[name] = struct{}{}
+		}
+		available["search_tools"] = struct{}{}
+		available["execute_code"] = struct{}{}
+	}
+	return gate.directlyServed(), available, nil
 }

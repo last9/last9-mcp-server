@@ -8,12 +8,14 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -343,6 +345,60 @@ func TestGetAlertsHandler_TimeISOPrecedence(t *testing.T) {
 	}
 }
 
+func TestGetAlertsHandler_FutureSnapshot(t *testing.T) {
+	now := time.Date(2026, 1, 7, 12, 0, 0, 0, time.UTC)
+	pinAlertRuleStateClock(t, now)
+	future := now.Add(time.Second)
+	for _, tc := range []struct {
+		name              string
+		args              GetAlertsArgs
+		expectedTimestamp int64
+		reject            bool
+	}{
+		{"future ISO beyond clock skew", GetAlertsArgs{TimeISO: now.Add(6 * time.Second).Format(time.RFC3339), Timestamp: float64(now.Unix())}, 0, true},
+		{"future Unix beyond clock skew", GetAlertsArgs{Timestamp: float64(now.Add(6 * time.Second).Unix())}, 0, true},
+		{"future ISO within clock skew", GetAlertsArgs{TimeISO: future.Format(time.RFC3339)}, future.Unix(), false},
+		{"future Unix within clock skew", GetAlertsArgs{Timestamp: float64(future.Unix())}, future.Unix(), false},
+		{"current second ISO wins", GetAlertsArgs{TimeISO: now.Add(900 * time.Millisecond).Format(time.RFC3339Nano), Timestamp: float64(future.Unix())}, now.Unix(), false},
+		{"current second Unix", GetAlertsArgs{Timestamp: float64(now.Unix())}, now.Unix(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.URL.Query().Get("timestamp") != strconv.FormatInt(tc.expectedTimestamp, 10) {
+					t.Errorf("unexpected upstream timestamp %s", r.URL.Query().Get("timestamp"))
+				}
+				_, _ = io.WriteString(w, `{"alert_rules":[]}`)
+			}))
+			defer server.Close()
+			handler := NewGetAlertsHandler(server.Client(), testAlertMutationConfig(server.URL))
+			_, _, err := handler(context.Background(), nil, tc.args)
+			if tc.reject {
+				if err == nil || !strings.Contains(err.Error(), "in the future") || calls.Load() != 0 {
+					t.Fatalf("expected future-time error before upstream call, got %v and %d calls", err, calls.Load())
+				}
+			} else if err != nil || calls.Load() != 1 {
+				t.Fatalf("expected current-second snapshot, got %v and %d calls", err, calls.Load())
+			}
+		})
+	}
+}
+
+func TestGetAlertsInputSchemaDocumentsSnapshotTimes(t *testing.T) {
+	const allowance = "up to 5 seconds of clock skew"
+	schema := GetAlertsInputSchema()
+	for _, name := range []string{"time_iso", "timestamp"} {
+		description := schema.Properties[name].Description
+		if !strings.Contains(description, allowance) || !strings.Contains(description, "omit") {
+			t.Errorf("%s description does not explain the upper bound and default: %q", name, description)
+		}
+	}
+	if !strings.Contains(prompts.GetAlertsDescription, allowance) {
+		t.Errorf("tool description does not explain the clock-skew allowance")
+	}
+}
+
 func TestGetAlertsHandler_InvalidTimeISO(t *testing.T) {
 	cfg := models.Config{
 		APIBaseURL: "http://example.com",
@@ -391,6 +447,30 @@ func TestGetAlertsHandler_FormatsClaim(t *testing.T) {
 	}
 }
 
+func TestGetAlertsProjectsClaimTimesIntoCallerTimezone(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"timestamp":1700000000,"window":900,"alert_rules":[{"rule_id":"claimed","claim":{"claimed_at":1700000100,"muted_until":1700003600}}]}`)
+	}))
+	defer server.Close()
+
+	cfg := models.Config{APIBaseURL: server.URL, TokenManager: &auth.TokenManager{AccessToken: "mock-token", ExpiresAt: time.Now().Add(time.Hour)}}
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}
+	result, _, err := NewGetAlertsHandler(server.Client(), cfg)(context.Background(), req, GetAlertsArgs{})
+	if err != nil {
+		t.Fatalf("handler returned error: %v", err)
+	}
+	text := utils.GetTextContent(t, result)
+	for _, want := range []string{
+		"Claimed At Local: 2023-11-15T03:45:00+05:30",
+		"Muted Until Local: 2023-11-15T04:43:20+05:30",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestGetAlertsHandler_ShowsReassignIdentity(t *testing.T) {
 	const groupID = "11111111-2222-4333-8444-555555555555"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -408,5 +488,75 @@ func TestGetAlertsHandler_ShowsReassignIdentity(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("get_alerts output missing reassign_alert identity field %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestGetAlertsStateFiltersInstancesBeforeGrouping(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, wantRuleState string
+		wantInstances              int
+		invalid                    bool
+	}{
+		{"empty direct-handler state is omission", "", "firing", 2, false},
+		{"firing", "firing", "firing", 1, false},
+		{"normal", "normal", "normal", 1, false},
+		{"pending is invalid", "pending", "", 0, true},
+		{"resolved is invalid", "resolved", "", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				q := r.URL.Query()
+				state := q.Get("state")
+				if q.Has("state") != (tc.state != "") || state != tc.state {
+					t.Errorf("unexpected query %v", q)
+				}
+				if q.Get("timestamp") != "1700000000" || q.Get("window") != "60" {
+					t.Errorf("changed window or evaluation time: %v", q)
+				}
+				rule := AlertRuleData{RuleID: "shared-rule", State: "normal"}
+				for _, inst := range []AlertInstance{{State: "normal", LabelHash: "first"}, {State: "firing", LabelHash: "second"}} {
+					if state != "" && inst.State != state {
+						continue
+					}
+					rule.Alerts = append(rule.Alerts, inst)
+					if inst.State == "firing" {
+						rule.State = "firing"
+					}
+				}
+				_ = json.NewEncoder(w).Encode(AlertsResponse{Timestamp: 1700000000, Window: 60, AlertRules: []AlertRuleData{rule}})
+			}))
+			defer srv.Close()
+			result, _, err := NewGetAlertsHandler(srv.Client(), alertsMonitorTestConfig(srv.URL))(context.Background(), nil, GetAlertsArgs{State: tc.state, Timestamp: 1700000000, Window: 60})
+			if tc.invalid {
+				if err == nil || !strings.Contains(err.Error(), "firing or normal") || calls.Load() != 0 {
+					t.Fatalf("err=%v upstream calls=%d", err, calls.Load())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := result.Content[0].(*mcp.TextContent).Text
+			if !strings.Contains(out, "Found 1 alert rule(s) with "+strconv.Itoa(tc.wantInstances)+" alert instance(s)") || !strings.Contains(out, "\n  State: "+tc.wantRuleState+"\n") {
+				t.Errorf("incorrect instance count or rule state: %s", out)
+			}
+			for _, state := range []string{"firing", "normal"} {
+				if strings.Contains(out, "\n      State: "+state+"\n") != (tc.state == "" || tc.state == state) {
+					t.Errorf("unexpected instances for state %q: %s", state, out)
+				}
+			}
+		})
+	}
+}
+func TestGetAlertsInputSchemaRequiresPositiveLimit(t *testing.T) {
+	schema := GetAlertsInputSchema()
+	limit := schema.Properties["limit"]
+	if limit == nil {
+		t.Fatal("limit property is missing")
+	}
+	if limit.Minimum == nil || *limit.Minimum != 1 {
+		t.Errorf("limit minimum = %v, want 1", limit.Minimum)
 	}
 }
