@@ -115,8 +115,16 @@ func TestCodexWriteGuard(t *testing.T) {
 		{"invalid nullable array", `{"tool_name":"mcp__last9__add_drop_rule","tool_input":{"name":"drop debug","filters":"not-an-array"}}`, 2},
 		{"conditional requires layout", `{"tool_name":"mcp__last9__create_dashboard","tool_input":{"dashboard":{"name":"x","panels":[{"name":"chart","queries":[],"visualization":{"type":"line"}}]}}}`, 2},
 		{"read unaffected", `{"tool_name":"mcp__last9__get_alerts","tool_input":{}}`, 0},
+		{"other server tool unaffected", `{"tool_name":"mcp__other__create_dashboard","tool_input":"not-an-object"}`, 0},
 		{"empty input fails open", ``, 0},
 		{"malformed input fails open", `{`, 0},
+		{"array root fails open", `[]`, 0},
+		{"null root fails open", `null`, 0},
+		{"missing tool name fails open", `{"tool_input":{}}`, 0},
+		{"null tool name fails open", `{"tool_name":null,"tool_input":{}}`, 0},
+		{"numeric tool name fails open", `{"tool_name":5,"tool_input":{}}`, 0},
+		{"write without tool input fails open", `{"tool_name":"mcp__last9__acknowledge_alert"}`, 0},
+		{"write with non-object tool input fails open", `{"tool_name":"mcp__last9__acknowledge_alert","tool_input":"x"}`, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
