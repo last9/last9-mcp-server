@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/workflows"
@@ -31,12 +32,22 @@ import (
 // (eval harness, docs generation) should treat this as the canonical source
 // instead of maintaining parallel description files.
 func dumpTools(w io.Writer, filter toolsets.Filter) error {
+	return dumpToolsWithMode(w, filter, false)
+}
+
+func dumpToolsWithMode(w io.Writer, filter toolsets.Filter, codeMode bool) error {
+	if codeMode {
+		if err := codemode.ValidatePlatform(); err != nil {
+			return err
+		}
+	}
 	cfg := models.Config{}
 	// Purely defensive: registration and tools/list never dereference the
 	// token manager (only tools/call handlers do), but set it so a future
 	// handler constructor that touches it can't nil-panic on this path.
 	cfg.TokenManager = &auth.TokenManager{}
 	cfg.ToolFilter = filter
+	cfg.CodeMode = codeMode
 
 	server, err := last9mcp.NewServerWithOptions("last9-mcp", Version, last9mcp.WithSkipProviderInit())
 	if err != nil {

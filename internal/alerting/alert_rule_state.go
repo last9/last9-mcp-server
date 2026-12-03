@@ -151,8 +151,9 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		type Datapoint struct {
-			Timestamp int64 `json:"timestamp"`
-			IsFiring  int   `json:"is_firing"`
+			Timestamp      int64  `json:"timestamp"`
+			TimestampLocal string `json:"timestamp_local,omitempty"`
+			IsFiring       int    `json:"is_firing"`
 		}
 
 		api := last9api.NewClient(client, cfg)
@@ -224,13 +225,13 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			for i := int64(0); i < points; i++ {
 				t := startTime + i*args.Step
 				dps = append(dps, Datapoint{
-					Timestamp: t,
-					IsFiring:  tsMap[t],
+					Timestamp:      t,
+					TimestampLocal: utils.ProjectedTime(req, time.Unix(t, 0)),
+					IsFiring:       tsMap[t],
 				})
 			}
 			finalResults[ruleID] = dps
 		}
-
 		formattedBytes, err := json.MarshalIndent(finalResults, "", "  ")
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal results: %w", err)

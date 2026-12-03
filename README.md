@@ -15,12 +15,12 @@ Your AI agent doesn't know what's broken in production. This fixes that.
 
 No binary to install. No tokens to manage. One URL, OAuth in your browser, done.
 
-Find your org slug in your Last9 URL: `app.last9.io/<org_slug>/...`
+Use `https://app.last9.io/api/mcp` in your MCP client.
 
 ### Claude Code
 
 ```bash
-claude mcp add --transport http last9 https://app.last9.io/api/v4/organizations/<org_slug>/mcp
+claude mcp add --transport http last9 https://app.last9.io/api/mcp
 ```
 
 Type `/mcp`, select last9, authenticate. That's it.
@@ -34,7 +34,7 @@ Type `/mcp`, select last9, authenticate. That's it.
   "mcpServers": {
     "last9": {
       "type": "http",
-      "url": "https://app.last9.io/api/v4/organizations/<org_slug>/mcp"
+      "url": "https://app.last9.io/api/mcp"
     }
   }
 }
@@ -54,7 +54,7 @@ Or directly in `settings.json`:
     "servers": {
       "last9": {
         "type": "http",
-        "url": "https://app.last9.io/api/v4/organizations/<org_slug>/mcp"
+        "url": "https://app.last9.io/api/mcp"
       }
     }
   }
@@ -69,7 +69,7 @@ Or directly in `settings.json`:
 {
   "mcpServers": {
     "last9": {
-      "serverUrl": "https://app.last9.io/api/v4/organizations/<org_slug>/mcp"
+      "serverUrl": "https://app.last9.io/api/mcp"
     }
   }
 }
@@ -224,6 +224,7 @@ The NPM route is easier on Windows — no path management.
 | `LAST9_TOOLSETS`             | all tools            | Comma-separated toolsets to expose (`logs`, `traces`, `metrics`, `alerts`, `dashboards`, `profiles`, `grafana`, `investigate`, `all`). Alias: `LAST9_MCP_TOOLSETS` |
 | `LAST9_MCP_READ_ONLY`        | `false`              | Set `true` to serve only read-only tools; see [Read-only mode](#read-only-mode). A value that is not a boolean is a startup error. Alias: `LAST9_READ_ONLY` |
 | `LAST9_MCP_ALLOW_WRITE_TOOLS`| —                    | Comma-separated write tools still served in read-only mode. Alias: `LAST9_ALLOW_WRITE_TOOLS` |
+| `LAST9_DISABLE_ELICITATION`  | `false`              | Set `true` to disable server-side confirmation prompts for destructive `delete_*` tools. Clients without MCP elicitation support keep their existing behavior |
 | `LAST9_MAX_GET_LOGS_ENTRIES` | `5000`               | Max entries for chunked `get_logs` requests |
 | `LAST9_USE_LOG_SEARCH_API`   | `false`              | Set `true` to answer `get_logs` and `get_service_logs` with one server-side search call instead of client-side chunking. Each call gets 90 seconds, then returns advice to narrow the window; a 502 or 503 is retried once within it |
 | `LAST9_DEBUG_CHUNKING`       | `false`              | Set `true` to log chunk-planning details for `get_logs`, `get_service_logs`, `get_traces` |
@@ -276,6 +277,8 @@ last9-mcp --read-only --allow-write-tools=acknowledge_alert,mute_alert_group
 - Read-only combines with `--toolsets`: a tool is served only when it passes both. `--toolsets=alerts --read-only --allow-write-tools=mute_alert_group` serves the alerts read tools plus `mute_alert_group`; an allowed write tool outside the chosen toolsets stays hidden.
 - `--http` mode and `dump-tools` honor the same flags and env vars: `go run . dump-tools --read-only` prints the read-only surface, with the server instructions it serves in `instructions`.
 - Read tools' descriptions, schemas and results, and the server instructions, never name a hidden write tool. An allowed write tool can still name its hidden siblings (`create_alert` creates a disabled rule that `patch_alert` enables), so allow such pairs together.
+
+Clients that advertise MCP form elicitation are asked to confirm destructive `delete_*` calls before Last9 is changed. Declining or dismissing the prompt sends no delete request. The confirmation state is signed and bound to the tool arguments; clients without form elicitation continue to rely on tool annotations and the calling agent's approval flow. In `--http` mode only 2026-07-28 clients, which send capabilities with each request, are asked; the stateless HTTP transport cannot elicit from older clients, so their deletes run without a server prompt. A confirmation is one-time and held in the issuing process: behind a load balancer with several replicas, route a client's calls to one replica, or a confirmation answered on another replica is rejected and nothing is deleted. Set `--disable_elicitation` or `LAST9_DISABLE_ELICITATION=true` when the client already provides its own destructive-action confirmation and a second prompt is undesirable.
 
 ---
 
@@ -557,6 +560,8 @@ Returns `feedback_id` only after a complete acknowledgement. A failed call may s
 - `service_name` (string, optional): Filter by service.
 - `span_name` (string, optional): Filter by span name.
 - `env` (string, optional): Filter by environment.
+
+Each row carries `fingerprint` (8 hex chars hashing `exception_type:service_name:span_name`, identical to Discover Exceptions and stable across deploys), `exception_id` (`<fingerprint>-<service_name>-<span_name>`, plus `-<env>` only when `env` is not given), `url` (opens the row in Discover Exceptions for the window), `count` (summed trace-derived exception counters), and optionally `first_seen` / `last_seen` (first and last query step inside the window with occurrences, using at most 60 steps; base steps round up to whole minutes to keep the cap, and a shorter tail bucket is evaluated at the window end; the queried and reported window is normalized inward to whole seconds so the link covers the same evidence; omitted when unavailable).
 
 ### get_service_summary
 
@@ -859,11 +864,13 @@ Returns the trace service's `investigation-evidence/v1` envelope unchanged; the 
 - `env` (string, optional)
 - `event_name` (string, optional): Call without this first to get `available_event_names`.
 
+Broad results over 30,000 bytes are refused; narrow the window or add a service, environment, or event-name filter. `lookback_minutes` must be positive when provided.
+
 ### analyze_change_impact
 
 Pass exactly one of `change_event` or `service` + `timestamp`.
 
-- `change_event` (object, optional): One element of `get_change_events` `change_events[]`, unchanged. Uses `metric.service`, `metric.deployment_environment` and the earliest `values[].timestamp`.
+- `change_event` (object, optional): One element of `get_change_events` `change_events[]`, unchanged. Uses `metric.service_name` (falling back to legacy `metric.service`), `metric.deployment_environment` and the earliest `values[].timestamp` as fractional Unix seconds.
 - `service` (string, optional): Required with `timestamp` when `change_event` is omitted.
 - `timestamp` (string, optional): RFC3339 or unix seconds, rounded down to the minute.
 - `env` (string, optional): Exact environment. Default: the event's, else all.
@@ -1302,6 +1309,37 @@ if err := <-errs; err != nil {
 The analyzer catches direct calls in `go func` closures; it is not a general
 interprocedural check for assertions hidden behind arbitrary helper calls.
 Integration tests skip unless `TEST_REFRESH_TOKEN` is set.
+
+## MCP Registry publishing
+
+`server.json` defines the registry entry `io.github.last9/last9-mcp-server`:
+hosted Streamable HTTP at `https://app.last9.io/api/mcp` with browser OAuth,
+plus local npm installation with a required secret `LAST9_REFRESH_TOKEN`.
+The matching `mcpName` in `package.json` verifies npm package ownership.
+
+The release workflow publishes registry metadata after npm succeeds on a merged
+version-bump PR. Both jobs check out the release tag. The registry job replaces
+the manifest's server and package versions with that release version, verifies
+the pinned publisher binary's Sigstore signature, validates the manifest, and
+authenticates through GitHub Actions OIDC. No additional publishing secret is needed.
+
+The checked-in manifest is a template; its versions are rendered during release.
+Adding this configuration without bumping `package.json` does not publish anything.
+The first registry publication needs a new npm release containing `mcpName`;
+do not manually publish the template against an older npm release without that marker.
+If registry publication fails after npm succeeds, rerun the failed registry job
+for the same release rather than cutting another package release.
+
+Validate metadata without authenticating or publishing using the pinned
+`mcp-publisher` version from the release workflow:
+
+```bash
+mcp-publisher validate
+```
+
+See the [official publishing guide](https://modelcontextprotocol.io/registry/github-actions)
+for publisher installation and verification. Registry metadata does not replace
+hosted OAuth, tenant authorization, or client-specific marketplace review.
 
 ---
 

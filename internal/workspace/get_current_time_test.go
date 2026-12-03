@@ -13,8 +13,12 @@ import (
 func fixedClock(t time.Time) func() time.Time { return func() time.Time { return t } }
 
 func callCurrentTime(t *testing.T, now time.Time, args GetCurrentTimeArgs) (map[string]any, error) {
+	return callCurrentTimeWithRequest(t, now, &mcp.CallToolRequest{}, args)
+}
+
+func callCurrentTimeWithRequest(t *testing.T, now time.Time, req *mcp.CallToolRequest, args GetCurrentTimeArgs) (map[string]any, error) {
 	t.Helper()
-	res, _, err := NewGetCurrentTimeHandler(fixedClock(now))(context.Background(), &mcp.CallToolRequest{}, args)
+	res, _, err := NewGetCurrentTimeHandler(fixedClock(now))(context.Background(), req, args)
 	if err != nil {
 		return nil, err
 	}
@@ -23,6 +27,36 @@ func callCurrentTime(t *testing.T, now time.Time, args GetCurrentTimeArgs) (map[
 		t.Fatalf("result is not JSON: %v", err)
 	}
 	return out, nil
+}
+
+func TestGetCurrentTimeUsesClientTimezone(t *testing.T) {
+	now := time.Date(2026, 10, 16, 19, 0, 0, 0, time.UTC)
+	request := func(value any) *mcp.CallToolRequest {
+		return &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": value}}}
+	}
+
+	out, err := callCurrentTimeWithRequest(t, now, request("Asia/Kolkata"), GetCurrentTimeArgs{Range: "today"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["timezone"] != "Asia/Kolkata" || out["start"].(map[string]any)["iso"] != "2026-10-16T18:30:00Z" {
+		t.Fatalf("client timezone result = %v", out)
+	}
+
+	out, err = callCurrentTimeWithRequest(t, now, request("Asia/Kolkata"), GetCurrentTimeArgs{Range: "today", Timezone: "UTC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["timezone"] != "UTC" || out["start"].(map[string]any)["iso"] != "2026-10-16T00:00:00Z" {
+		t.Fatalf("explicit timezone result = %v", out)
+	}
+
+	for _, value := range []any{"", "Local", "not/a-zone", 42} {
+		out, err = callCurrentTimeWithRequest(t, now, request(value), GetCurrentTimeArgs{})
+		if err != nil || out["timezone"] != "UTC" {
+			t.Fatalf("invalid client timezone %v: result=%v err=%v", value, out, err)
+		}
+	}
 }
 
 func TestGetCurrentTime(t *testing.T) {
