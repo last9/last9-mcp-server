@@ -59,9 +59,10 @@ func TestStructuredJSONPreservesLegacyText(t *testing.T) {
 	if got := toolResultText(result); got != legacy {
 		t.Fatalf("text changed: got %q, want %q", got, legacy)
 	}
-	structured, ok := result.StructuredContent.(map[string]any)
-	if !ok || structured["count"] != float64(3) {
-		t.Fatalf("structured content = %#v", result.StructuredContent)
+	// Compare wire JSON: the client may decode numbers as float64 or json.Number.
+	structured, err := json.Marshal(result.StructuredContent)
+	if err != nil || string(structured) != `{"count":3}` {
+		t.Fatalf("structured content = %s (%v), want {\"count\":3}", structured, err)
 	}
 }
 
