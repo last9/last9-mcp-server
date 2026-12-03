@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_traces` and the `last9://reference/tracejson` manual show grouping by a transform output with its qualified key, `"groupby":{"attributes['endpoint']":"endpoint"}`; the bare output name is rejected with HTTP 400. The `get_traces` transform example now starts with the requested `ServiceName` filter (#613).
+- Log and alert descriptions now direct last/first-N and exact-text line requests to raw mode, use weekday names in recurring mute schedules, and scope percentile aggregations to the named service (#743).
+- `execute_code` returns only a tool result's first text block to the sandbox and call preview, preserving JSON payloads when a tool appends informational text blocks (#779).
 - `list_datasources` and `get_workspace_overview` now advertise output schemas and return typed `structuredContent` alongside their existing JSON text, so code-mode clients can consume their orientation data (#736).
 - Alert write tools now return before typical MCP client timeouts: slow pre-write rule lookups report that nothing changed and can be retried, while interrupted mutations report an unknown outcome and direct callers to verify before retrying (#740).
 - Rejected policy-excluded `get_trace_attribute_deviations` filter fields locally with accepted-field and `get_traces` recovery guidance instead of forwarding them into an HTTP 422 (#723).
