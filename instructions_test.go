@@ -397,6 +397,16 @@ func TestServerInstructionsWriteSectionNamesOnlyWriteTools(t *testing.T) {
 	}
 }
 
+func TestAlertLifecycleInstructionRequiresAlertWriteTools(t *testing.T) {
+	const lifecycle = "carry an authorized alert request through create, read-back, refinement, enablement, and requested cleanup"
+	if got := renderInstructions(t, "create_dashboard"); strings.Contains(got, lifecycle) {
+		t.Fatalf("dashboard-only instructions contain alert lifecycle guidance:\n%s", got)
+	}
+	if got := renderInstructions(t, "create_alert"); !strings.Contains(got, lifecycle) {
+		t.Fatalf("alert write instructions omit lifecycle guidance:\n%s", got)
+	}
+}
+
 func renderInstructions(t *testing.T, tools ...string) string {
 	t.Helper()
 	allowed := toolsets.Set{}

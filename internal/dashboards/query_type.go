@@ -3,6 +3,7 @@ package dashboards
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -16,6 +17,8 @@ var queryTypesByTelemetry = map[string][]string{
 }
 
 var allQueryTypes = []string{"promql", "log_json", "log_ql", "log_raw", "trace_json", "trace_ql"}
+
+var logQLStreamSelector = regexp.MustCompile(`^\s*\{(?:[^{}"\\]|"(?:\\.|[^"\\])*")*\}`)
 
 func checkDashboardQueryTypes(dashboard map[string]any) error {
 	panels, _ := dashboard["panels"].([]any)
@@ -76,6 +79,12 @@ func checkQueryType(query map[string]any) error {
 	case !ok:
 		return errors.New("query_type must be a string; " + use)
 	case slices.Contains(valid, queryType):
+		if queryType == "log_ql" {
+			expr, _ := query["expr"].(string)
+			if !logQLStreamSelector.MatchString(expr) {
+				return errors.New(`start log_ql with a stream selector such as {service_name="api"}, then append filters`)
+			}
+		}
 		return nil
 	case known:
 		return fmt.Errorf("query_type '%s' is not valid for telemetry %s; %s", queryType, telemetry, use)

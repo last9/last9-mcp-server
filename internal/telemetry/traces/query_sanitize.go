@@ -51,7 +51,7 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 		stageType, _ := stage["type"].(string)
 		path := fmt.Sprintf("tracejson_query[%d]", i)
 
-		if err := validateStageKeys(stage, stageType, path); err != nil {
+		if err := validateStageKeys(stages, i, stageType, path); err != nil {
 			return err
 		}
 
@@ -547,7 +547,8 @@ var windowAggregateAllowedKeys = map[string]struct{}{
 	"groupby":  {},
 }
 
-func validateStageKeys(stage map[string]interface{}, stageType, path string) error {
+func validateStageKeys(stages []map[string]interface{}, index int, stageType, path string) error {
+	stage := stages[index]
 	if _, bad := stage["aggregations"]; bad {
 		return fmt.Errorf(
 			"%s (type=%q): invalid key \"aggregations\" — use \"aggregates\" instead. "+
@@ -576,7 +577,7 @@ func validateStageKeys(stage map[string]interface{}, stageType, path string) err
 			return err
 		}
 	}
-	return validateTraceStageKeyAllowlist(stage, stageType, path)
+	return validateTraceStageKeyAllowlist(stages, index, stageType, path)
 }
 
 func validateWindowAggregateStage(stage map[string]interface{}, path string) error {

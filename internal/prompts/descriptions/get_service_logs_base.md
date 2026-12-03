@@ -4,11 +4,11 @@ Fetch log lines for one service (`service_name`, optional `severity_filters`, `b
 
 **Use this tool when:** filtering a known service by severity, HTTP status, named attributes, or body text. Multiple `body_filters` match ANY term.
 
-**HTTP status:** Pass `http_status_class` (`5xx`) or `http_status_code` (`500`). Discovery checks at most the final hour. If the field is known, pass `http_status_field`; otherwise inspect a scoped raw sample. Severity is not an HTTP-error proxy (5xx often INFO)—do not use `severity_filters` for status.
+**HTTP status:** Pass `http_status_class` (`5xx`) or `http_status_code` (`500`). Discovery checks at most the final hour. If the field is known, pass `http_status_field`; otherwise inspect a scoped raw sample. Severity is not an HTTP-error proxy (5xx often INFO)—do not use `severity_filters` for status. Body-embedded HTTP status is not severity.
 
-**Named attributes:** `attribute_filters` is `[{field, value}]` equality. For comparisons (`>`, `<`, ranges), grouping, or aggregation, use `get_logs` instead. `field` uses logjson syntax (`attributes['user_id']`). Invalid syntax is rejected; unknown org fields are allowed. Discover names with `get_log_attributes` / `get_log_attributes_for_pipeline` if unsure.
+**Named attributes:** Structured field/value requests use attribute_filters, never body_filters. `attribute_filters` is `[{field, value}]` equality. For comparisons (`>`, `<`, ranges), grouping, or aggregation, use `get_logs` instead. `field` uses logjson syntax (`attributes['user_id']`). Invalid syntax is rejected; unknown org fields are allowed. Discover names with `get_log_attributes` / `get_log_attributes_for_pipeline` if unsure.
 
-**gRPC status:** use `attributes['rpc.grpc.status_code']` (e.g. `14` for UNAVAILABLE).
+**gRPC status:** use `attributes['rpc.grpc.status_code']`.
 
 **Prefer `get_logs` when:** you need parse/aggregate/`window_aggregate`, multiple HTTP statuses in one `$or`, numeric/range comparisons, or an ad-hoc pipeline.
 
@@ -31,7 +31,7 @@ Lines for one known service, filtered by severity, HTTP status, named attributes
 - `did_you_mean` (service spelling)
 
 ## Output shape
-Line summary, or `raw` entries (timestamp, message, severity) up to `limit`, with truncation and total-matching counts.
+Summary, or `raw` timestamp/message/severity entries up to `limit`, with truncation and total counts.
 
 ## Known traps
-A service whose logs live only in a named index returns nothing until `index` is set.
+Named-index-only logs require `index`.

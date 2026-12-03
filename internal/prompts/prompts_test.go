@@ -12,6 +12,35 @@ import (
 	"last9-mcp/internal/prompts"
 )
 
+func TestStrictReleaseGateRoutingRules(t *testing.T) {
+	checks := []struct{ name, text, want string }{
+		{"service logs attributes", prompts.GetServiceLogsDescription, "Structured field/value requests use attribute_filters, never body_filters"},
+		{"service logs status", prompts.GetServiceLogsDescription, "Body-embedded HTTP status is not severity"},
+		{"traces aggregate", prompts.GetTracesDescription, "Count or grouped results require an aggregate stage with aggregates and groupby"},
+		{"dashboard authorization", prompts.ServerInstructions, "An explicit request to create or change an object authorizes that write"},
+		{"alert lifecycle", prompts.ServerInstructions, "carry an authorized alert request through create, read-back, refinement, enablement, and requested cleanup"},
+	}
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			if !strings.Contains(check.text, check.want) {
+				t.Fatalf("missing deterministic routing rule %q", check.want)
+			}
+		})
+	}
+}
+
+func TestServiceLogsDescriptionPreservesInvestigationRouting(t *testing.T) {
+	for _, want := range []string{
+		"If results contradict the profile, use discovery tools (profile TTL: 15min)",
+		"For comparisons (`>`, `<`, ranges), grouping, or aggregation, use `get_logs` instead",
+		"Discover names with `get_log_attributes` / `get_log_attributes_for_pipeline` if unsure",
+	} {
+		if !strings.Contains(prompts.GetServiceLogsDescription, want) {
+			t.Errorf("missing proven investigation routing %q", want)
+		}
+	}
+}
+
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
 	const want = "c286db8f5ce7faef6e8574f0efec4d11d1faceb7ca9efd521c219f1fdde212a3"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))

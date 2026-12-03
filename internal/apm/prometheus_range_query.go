@@ -27,6 +27,9 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 		if query == "" {
 			return nil, nil, fmt.Errorf("query is required")
 		}
+		if args.StartTimeISO != "" && args.EndTimeISO != "" && args.LookbackMinutes != 0 {
+			return nil, nil, fmt.Errorf("start_time_iso and end_time_iso already define the absolute window; omit lookback_minutes and retry")
+		}
 
 		startTimeParam, endTimeParam, err := resolveTimeRange(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
 		if err != nil {

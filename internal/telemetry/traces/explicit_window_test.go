@@ -48,6 +48,17 @@ func TestGetTracesIDFilterRejectsNegativeLookback(t *testing.T) {
 	}
 }
 
+func TestGetTracesRejectsLookbackWithAbsoluteWindow(t *testing.T) {
+	handler := NewGetTracesHandler(nil, models.Config{})
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetTracesArgs{
+		TracejsonQuery: []map[string]any{{"type": "filter", "query": map[string]any{"$and": []any{}}}},
+		StartTimeISO:   "2026-03-01T00:00:00Z", EndTimeISO: "2026-03-01T06:00:00Z", LookbackMinutes: 30,
+	})
+	if err == nil || !strings.Contains(err.Error(), "omit lookback_minutes") {
+		t.Fatalf("expected correction to omit lookback_minutes, got %v", err)
+	}
+}
+
 func TestTraceIDFilterWindowValidationScope(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
