@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"last9-mcp/internal/prompts"
+	"last9-mcp/internal/utils"
 	"last9-mcp/internal/workflows"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
@@ -102,7 +103,7 @@ func mcpAppsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if err != nil {
 			return result, err
 		}
-		enabled := clientSupportsApps(req)
+		enabled := clientSupportsApps(ctx, req)
 		switch result := result.(type) {
 		case *mcp.ListToolsResult:
 			for i, tool := range result.Tools {
@@ -138,7 +139,10 @@ func mcpAppsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	}
 }
 
-func clientSupportsApps(req mcp.Request) bool {
+func clientSupportsApps(ctx context.Context, req mcp.Request) bool {
+	if utils.RequestSupportsApps(ctx) {
+		return true
+	}
 	if params := req.GetParams(); params != nil {
 		var advertised struct {
 			Capabilities *mcp.ClientCapabilities `json:"capabilities"`
@@ -162,6 +166,10 @@ func hasAppsCapability(capabilities *mcp.ClientCapabilities) bool {
 	if capabilities == nil {
 		return false
 	}
-	_, ok := capabilities.Extensions[mcpAppsExtension]
+	value, ok := capabilities.Extensions[mcpAppsExtension]
+	if !ok {
+		return false
+	}
+	_, ok = value.(map[string]any)
 	return ok
 }
