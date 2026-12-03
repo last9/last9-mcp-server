@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Added a hosted MCP plugin package with portable Agent Plugins metadata, Claude and Cursor compatibility manifests, and Last9-owned marketplace indexes; vendor catalog submissions and authenticated client verification remain separate (#775).
+- HTTP mode serves an MCP Server Card at `/server-card` and `/mcp/server-card`, with identity and protocol versions matching runtime discovery (#749).
 - Added official MCP Registry metadata for hosted browser-OAuth and local npm installations, with registry publication following successful npm releases and no runtime behavior change (#744).
 - `execute_code` returns a bounded structured trace of each inner tool call, including its arguments, duration, error status and result preview, so hosts and evaluators can inspect calls hidden behind the Code Mode wrapper (#742).
 - Added opt-in Linux-only Code Mode (`--code-mode` / `LAST9_MCP_CODE_MODE=true`, and per-request HTTP `X-Last9-Mode: code` / `?mode=code`): replaces individual read-only tools on `tools/list` with `search_tools` (typed signature discovery) and `execute_code` (pure-Go `goja` sandbox with `last9.<tool_name>(args)` and concurrent `last9.parallel(...)` fan-out, bounded by timeout, call count, and payload/output caps), while keeping write/mutation tools directly on `tools/list` so approval prompts remain intact (#721).
@@ -33,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Log and alert descriptions now direct last/first-N and exact-text line requests to raw mode, use weekday names in recurring mute schedules, and scope percentile aggregations to the named service (#743).
+- `execute_code` returns only a tool result's first text block to the sandbox and call preview, preserving JSON payloads when a tool appends informational text blocks (#779).
 - `list_datasources` and `get_workspace_overview` now advertise output schemas and return typed `structuredContent` alongside their existing JSON text, so code-mode clients can consume their orientation data (#736).
 - Alert write tools now return before typical MCP client timeouts: slow pre-write rule lookups report that nothing changed and can be retried, while interrupted mutations report an unknown outcome and direct callers to verify before retrying (#740).
 - Rejected policy-excluded `get_trace_attribute_deviations` filter fields locally with accepted-field and `get_traces` recovery guidance instead of forwarding them into an HTTP 422 (#723).
@@ -81,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_alert_rule_state` rejects a range whose last scheduled sample (`start_time + n·step`) is after the current time before making any upstream call, naming that sample and the current time and asking for an earlier `end_time` (and an earlier `start_time` when it is not before now); it used to fetch the earlier samples and then fail on the upstream's future-timestamp error. An `end_time` past now is still accepted when no sample lands after now (#598).
 
 ### Changed
+- Missing required workflow prompt arguments now return JSON-RPC `-32602` before rendering, naming the missing argument; upgraded `github.com/modelcontextprotocol/go-sdk` 1.8.0 → 1.9.0 (#761).
 - Bumped `github.com/last9/mcp-go-sdk` 0.1.6 → 0.1.7 (#698).
 - `get_logs` and `get_service_logs` now return raw entries under `rows` instead of `data.result` and `logs`, with readable UTC times and optional local times from `_meta.last9/client-timezone`; summaries rename `first_timestamp` and `last_timestamp` to `first_time` and `last_time`, and pattern samples are now `{time, text}` objects. Responses also distinguish consistent clocks embedded in messages and include bounded full-window outcome counts when a recognized status field is present (#693).
 - Database discovery now explains which fields to pass to slow-query tools, why its host must not be reused as a trace host filter, and how to use resolved labels to scope metric queries to one instance (#626).
