@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -98,18 +99,42 @@ func TestDidYouMeanHandler_Suggestions(t *testing.T) {
 }
 
 func TestServiceNameCandidatesReturnsOnlyAmbiguousMatches(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(suggestAPIResponse{Suggestions: []suggestionItem{
-			{Name: "checkout-api", Type: "service", Score: .9},
-			{Name: "checkout-worker", Type: "service", Score: .8},
-		}})
-	}))
-	defer srv.Close()
-	cfg := models.Config{APIBaseURL: srv.URL, TokenManager: &auth.TokenManager{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour)}}
+	tests := []struct {
+		name        string
+		suggestions []suggestionItem
+		want        []string
+	}{
+		{
+			name: "two close matches",
+			suggestions: []suggestionItem{
+				{Name: "checkout-api", Type: "service", Score: .9},
+				{Name: "checkout-worker", Type: "service", Score: .8},
+			},
+			want: []string{"checkout-api", "checkout-worker"},
+		},
+		{
+			name: "four close matches",
+			suggestions: []suggestionItem{
+				{Name: "checkout-api", Type: "service", Score: .9},
+				{Name: "checkout-worker", Type: "service", Score: .8},
+				{Name: "checkout-cron", Type: "service", Score: .7},
+				{Name: "checkout-admin", Type: "service", Score: .6},
+			},
+			want: nil,
+		},
+	}
 
-	got, err := ServiceNameCandidates(context.Background(), srv.Client(), cfg, "checkout")
-	if err != nil || len(got) != 2 || got[0] != "checkout-api" || got[1] != "checkout-worker" {
-		t.Fatalf("candidates=%v err=%v", got, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newSuggestTestServer(t, tt.suggestions, http.StatusOK)
+			defer srv.Close()
+			cfg := models.Config{APIBaseURL: srv.URL, TokenManager: &auth.TokenManager{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour)}}
+
+			got, err := ServiceNameCandidates(context.Background(), srv.Client(), cfg, "checkout")
+			if err != nil || !slices.Equal(got, tt.want) {
+				t.Fatalf("candidates=%v err=%v", got, err)
+			}
+		})
 	}
 }
 
