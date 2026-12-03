@@ -67,8 +67,7 @@ type toolGate struct {
 	served             toolsets.Set    // every admitted tool name
 	pending            []func() error  // registrations of admitted tools, in offer order
 	codeMode           bool
-	confirmationKey    []byte
-	confirmations      *destructiveConfirmationStore
+	confirmer          *destructiveConfirmer
 	disableElicitation bool
 	codeEntries        []codemode.ToolEntry
 
@@ -77,11 +76,11 @@ type toolGate struct {
 
 func newToolGate(filter toolsets.Filter) *toolGate {
 	return &toolGate{
-		filter:        filter,
-		readOnly:      make(map[string]bool),
-		served:        make(toolsets.Set),
-		confirmations: processDestructiveConfirmations,
-		callTimeout:   constants.ToolCallTimeout,
+		filter:      filter,
+		readOnly:    make(map[string]bool),
+		served:      make(toolsets.Set),
+		confirmer:   newDestructiveConfirmer(nil, processDestructiveConfirmations),
+		callTimeout: constants.ToolCallTimeout,
 	}
 }
 
@@ -172,7 +171,7 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 		}
 		wrapped := withCallDeadline(gate.callTimeout, readOnly, handler)
 		if !gate.disableElicitation && tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_") {
-			wrapped = confirmDestructiveWrite(tool.Name, gate.confirmationKey, gate.confirmations, wrapped, targetResolvers...)
+			wrapped = confirmDestructiveWrite(gate.confirmer, tool.Name, wrapped, targetResolvers...)
 		}
 		return registerTool(server, tool, wrapped, gate.served.Allows)
 	})
@@ -320,7 +319,7 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, toolsets.Set, error) {
 	gate := newToolGate(cfg.ToolFilter)
 	gate.codeMode = cfg.CodeMode
-	gate.confirmationKey = []byte(cfg.RefreshToken)
+	gate.confirmer.key = []byte(cfg.RefreshToken)
 	gate.disableElicitation = cfg.DisableElicitation
 	var regErr error
 	reg := func(err error) {

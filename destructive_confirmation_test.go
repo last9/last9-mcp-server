@@ -66,7 +66,7 @@ func TestDeleteNotificationChannelConfirmationResolvesName(t *testing.T) {
 func TestRegisteredDeleteReturnsInputRequired(t *testing.T) {
 	server := newRegisterTestServer(t)
 	gate := newToolGate(toolsets.Filter{})
-	gate.confirmationKey = []byte("secret")
+	gate.confirmer.key = []byte("secret")
 	tool := &mcp.Tool{Name: "delete_widget", Annotations: writeTool("Delete Widget", true, true)}
 	if err := registerIfAllowed(server, gate, tool, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		t.Fatal("delete ran before confirmation")
@@ -103,7 +103,7 @@ func TestRegisteredDeleteReturnsInputRequired(t *testing.T) {
 
 func TestConfirmDestructiveWrite(t *testing.T) {
 	called := 0
-	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), newDestructiveConfirmationStore(), func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		called++
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "deleted"}}}, nil, nil
 	})
@@ -152,7 +152,7 @@ func TestConfirmDestructiveWrite(t *testing.T) {
 
 func TestConfirmDestructiveWriteFallbackAndTamper(t *testing.T) {
 	called := 0
-	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), newDestructiveConfirmationStore(), func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		called++
 		return &mcp.CallToolResult{}, nil, nil
 	})
@@ -197,7 +197,7 @@ func countingDelete(called *int) mcp.ToolHandlerFor[widgetArgs, any] {
 
 func TestConfirmDestructiveWriteRetryWithoutCapabilityStaysConfirmed(t *testing.T) {
 	called := 0
-	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), newDestructiveConfirmationStore(), countingDelete(&called))
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called))
 	args := widgetArgs{ID: "widget-7", Name: "primary"}
 	req := destructiveCallRequest(t, formCapabilities)
 	first, _, err := handler(context.Background(), req, args)
@@ -224,8 +224,9 @@ func TestConfirmDestructiveWriteRetryWithoutCapabilityStaysConfirmed(t *testing.
 func TestConfirmDestructiveWriteSharesStateAcrossRegistrations(t *testing.T) {
 	called := 0
 	store := newDestructiveConfirmationStore()
-	issuer := confirmDestructiveWrite("delete_widget", []byte("secret"), store, countingDelete(&called))
-	confirmer := confirmDestructiveWrite("delete_widget", []byte("secret"), store, countingDelete(&called))
+	shared := newDestructiveConfirmer([]byte("secret"), store)
+	issuer := confirmDestructiveWrite(shared, "delete_widget", countingDelete(&called))
+	confirmer := confirmDestructiveWrite(shared, "delete_widget", countingDelete(&called))
 	args := widgetArgs{ID: "widget-7", Name: "primary"}
 	req := destructiveCallRequest(t, formCapabilities)
 	first, _, err := issuer(context.Background(), req, args)
@@ -244,14 +245,14 @@ func TestConfirmDestructiveWriteSharesStateAcrossRegistrations(t *testing.T) {
 
 func TestToolGatesShareConfirmationStore(t *testing.T) {
 	all, filtered := newToolGate(toolsets.Filter{}), newToolGate(toolsets.Filter{})
-	if all.confirmations == nil || all.confirmations != filtered.confirmations {
+	if all.confirmer == nil || all.confirmer.states != filtered.confirmer.states {
 		t.Fatal("toolset servers must share one destructive-confirmation store")
 	}
 }
 
 func TestConfirmDestructiveWriteReadsRequestCapabilities(t *testing.T) {
 	called := 0
-	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), newDestructiveConfirmationStore(), countingDelete(&called))
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called))
 	req := destructiveCallRequest(t, nil)
 	req.Params.Meta = mcp.Meta{mcp.MetaKeyClientCapabilities: map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}}
 	result, _, err := handler(context.Background(), req, widgetArgs{ID: "widget-7"})
@@ -265,7 +266,7 @@ func TestConfirmDestructiveWriteReadsRequestCapabilities(t *testing.T) {
 
 func TestConfirmDestructiveWriteAcceptsReorderedArguments(t *testing.T) {
 	called := 0
-	handler := confirmDestructiveWrite("delete_widget", []byte("secret"), newDestructiveConfirmationStore(), countingDelete(&called))
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called))
 	args := widgetArgs{ID: "widget-7", Name: "primary"}
 	req := destructiveCallRequest(t, formCapabilities)
 	first, _, err := handler(context.Background(), req, args)
@@ -290,7 +291,7 @@ func TestConfirmDestructiveWriteAcceptsReorderedArguments(t *testing.T) {
 }
 
 func TestConfirmDestructiveWriteShowsExactLargeChannelID(t *testing.T) {
-	handler := confirmDestructiveWrite("delete_notification_channel", []byte("secret"), newDestructiveConfirmationStore(), countingDelete(new(int)))
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_notification_channel", countingDelete(new(int)))
 	result, _, err := handler(context.Background(), destructiveCallRequest(t, formCapabilities), widgetArgs{ChannelID: 9007199254740993})
 	if err != nil {
 		t.Fatal(err)
@@ -317,4 +318,8 @@ func destructiveCallRequest(t *testing.T, capabilities *mcp.ClientCapabilities) 
 	}
 	t.Cleanup(func() { _ = clientSession.Close() })
 	return &mcp.CallToolRequest{Session: serverSession, Params: &mcp.CallToolParamsRaw{Name: "delete_widget", Arguments: []byte(`{"id":"widget-7","name":"primary"}`)}}
+}
+
+func testDestructiveConfirmer() *destructiveConfirmer {
+	return newDestructiveConfirmer([]byte("secret"), newDestructiveConfirmationStore())
 }

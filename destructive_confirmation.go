@@ -33,6 +33,11 @@ type destructiveConfirmationStore struct {
 	issued map[string]time.Time
 }
 
+type destructiveConfirmer struct {
+	key    []byte
+	states *destructiveConfirmationStore
+}
+
 type destructiveTargetResolver func(context.Context, json.RawMessage) (*mcp.CallToolResult, string, error)
 
 func deleteNotificationChannelTargetResolver(client *http.Client, cfg models.Config) destructiveTargetResolver {
@@ -54,7 +59,11 @@ func newDestructiveConfirmationStore() *destructiveConfirmationStore {
 	return &destructiveConfirmationStore{issued: make(map[string]time.Time)}
 }
 
-func confirmDestructiveWrite[In, Out any](toolName string, key []byte, states *destructiveConfirmationStore, next mcp.ToolHandlerFor[In, Out], resolvers ...destructiveTargetResolver) mcp.ToolHandlerFor[In, Out] {
+func newDestructiveConfirmer(key []byte, states *destructiveConfirmationStore) *destructiveConfirmer {
+	return &destructiveConfirmer{key: key, states: states}
+}
+
+func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolName string, next mcp.ToolHandlerFor[In, Out], resolvers ...destructiveTargetResolver) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		// A retry carrying confirmation state is never a legacy call, whatever
 		// capabilities it now claims; otherwise a declined delete could run.
@@ -69,7 +78,7 @@ func confirmDestructiveWrite[In, Out any](toolName string, key []byte, states *d
 			return nil, *new(Out), fmt.Errorf("encode destructive-write arguments: %w", err)
 		}
 		if !retry {
-			state, err := newDestructiveState(toolName, arguments, key)
+			state, err := newDestructiveState(toolName, arguments, confirmer.key)
 			if err != nil {
 				return nil, *new(Out), fmt.Errorf("create destructive-write confirmation state: %w", err)
 			}
@@ -81,10 +90,10 @@ func confirmDestructiveWrite[In, Out any](toolName string, key []byte, states *d
 				}
 				target = resolved
 			}
-			states.issue(state, utils.Now())
+			confirmer.states.issue(state, utils.Now())
 			return destructiveConfirmationResult(toolName, arguments, state, target), *new(Out), nil
 		}
-		if !validDestructiveState(req.Params.RequestState, toolName, arguments, key) || !states.consume(req.Params.RequestState, utils.Now()) {
+		if !validDestructiveState(req.Params.RequestState, toolName, arguments, confirmer.key) || !confirmer.states.consume(req.Params.RequestState, utils.Now()) {
 			return nil, *new(Out), errors.New("invalid destructive-write confirmation state")
 		}
 		response, ok := req.Params.InputResponses[destructiveConfirmationRequest].(*mcp.ElicitResult)
