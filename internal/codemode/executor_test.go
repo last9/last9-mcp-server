@@ -356,6 +356,33 @@ func TestExecutorParallelBoundsTraceAtCallLimit(t *testing.T) {
 	}
 }
 
+func TestExecutorSequentialBoundsTraceAtCallLimit(t *testing.T) {
+	var executions atomic.Int32
+	reg := NewRegistry([]ToolEntry{{
+		Name: "bounded_read",
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			executions.Add(1)
+			return textResult(`{"ok":true}`), nil
+		},
+	}})
+	exec := NewExecutor(reg, Limits{MaxCalls: 2})
+
+	res, err := exec.Run(context.Background(), `
+		for (let i = 0; i < 1000; i++) {
+			try { last9.bounded_read({}); } catch (_) {}
+		}
+	`)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if got := executions.Load(); got != 2 {
+		t.Fatalf("executions = %d, want 2", got)
+	}
+	if len(res.Calls) > 3 {
+		t.Fatalf("Calls = %d, want at most 3", len(res.Calls))
+	}
+}
+
 func TestExecutorSecurityAndLimits(t *testing.T) {
 	reg := testRegistry(t)
 

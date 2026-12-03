@@ -271,7 +271,11 @@ func boundOutput(output string, maxBytes int, label string) (string, bool) {
 }
 
 func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
-	return s.invokeToolAt(name, args, int(s.callCount.Add(1)))
+	admitted, sequence := s.reserveParallelCalls(1)
+	if admitted == 0 {
+		return nil, fmt.Errorf("exceeded maximum of %d tool calls per execute_code run", s.executor.limits.MaxCalls)
+	}
+	return s.invokeToolAt(name, args, sequence)
 }
 
 func (s *runState) reserveParallelCalls(requested int) (int, int) {
@@ -316,10 +320,6 @@ func (s *runState) invokeToolAt(name string, args map[string]any, sequence int) 
 		}
 		finish(false, true, 0, map[string]any{"error": msg})
 		return nil, errors.New(msg)
-	}
-	if sequence > s.executor.limits.MaxCalls {
-		finish(false, true, 0, map[string]any{"error": "call limit exceeded"})
-		return nil, fmt.Errorf("exceeded maximum of %d tool calls per execute_code run", s.executor.limits.MaxCalls)
 	}
 	start := time.Now()
 	prepared, err := entry.prepare(args)
