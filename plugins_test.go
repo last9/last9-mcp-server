@@ -115,12 +115,17 @@ func TestCodexWriteGuard(t *testing.T) {
 		{"invalid nullable array", `{"tool_name":"mcp__last9__add_drop_rule","tool_input":{"name":"drop debug","filters":"not-an-array"}}`, 2},
 		{"conditional requires layout", `{"tool_name":"mcp__last9__create_dashboard","tool_input":{"dashboard":{"name":"x","panels":[{"name":"chart","queries":[],"visualization":{"type":"line"}}]}}}`, 2},
 		{"read unaffected", `{"tool_name":"mcp__last9__get_alerts","tool_input":{}}`, 0},
+		{"empty input fails open", ``, 0},
+		{"malformed input fails open", `{`, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd := exec.Command("python3", script)
 			cmd.Stdin = strings.NewReader(tt.event)
-			err := cmd.Run()
+			output, err := cmd.CombinedOutput()
+			if strings.Contains(string(output), "Traceback") {
+				t.Fatalf("unexpected traceback:\n%s", output)
+			}
 			if tt.code == 0 && err != nil {
 				t.Fatal(err)
 			}
