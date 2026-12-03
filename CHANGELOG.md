@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Destructive `delete_*` tools ask for yes/no confirmation through MCP form elicitation when the client advertises it, read per request for 2026-07-28 clients; decline or cancel sends no write, and confirmations are signed, one-time, expiring and bound to the original arguments. Clients without elicitation, and pre-2026-07-28 clients over `--http`, retain their existing behavior. Operators whose clients already prompt can opt out with `--disable_elicitation` / `LAST9_DISABLE_ELICITATION=true` (#764).
 - Added a hosted MCP plugin package with portable Agent Plugins metadata, Claude and Cursor compatibility manifests, and Last9-owned marketplace indexes; vendor catalog submissions and authenticated client verification remain separate (#775).
 - HTTP mode serves an MCP Server Card at `/server-card` and `/mcp/server-card`, with identity and protocol versions matching runtime discovery (#749).
 - Added official MCP Registry metadata for hosted browser-OAuth and local npm installations, with registry publication following successful npm releases and no runtime behavior change (#744).
@@ -34,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_traces` and the `last9://reference/tracejson` manual show grouping by a transform output with its qualified key, `"groupby":{"attributes['endpoint']":"endpoint"}`; the bare output name is rejected with HTTP 400. The `get_traces` transform example now starts with the requested `ServiceName` filter (#613).
+- `create_alert_from_chart` now identifies an unknown `signal_key` as a signal error on a covered chart, lists that chart's valid keys, and suggests unambiguous median/mean aliases instead of calling the chart uncataloged (#737).
 - Log and alert descriptions now direct last/first-N and exact-text line requests to raw mode, use weekday names in recurring mute schedules, and scope percentile aggregations to the named service (#743).
 - `execute_code` returns only a tool result's first text block to the sandbox and call preview, preserving JSON payloads when a tool appends informational text blocks (#779).
 - `list_datasources` and `get_workspace_overview` now advertise output schemas and return typed `structuredContent` alongside their existing JSON text, so code-mode clients can consume their orientation data (#736).
