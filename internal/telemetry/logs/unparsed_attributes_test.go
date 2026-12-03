@@ -305,20 +305,22 @@ func TestGetLogsAllowsQueryWhenAttributeDiscoveryFails(t *testing.T) {
 
 func TestDiscoverLogAttributesCancelsBodySamplingWhenSeriesFails(t *testing.T) {
 	var inFlight atomic.Int32
+	started := make(chan struct{})
 	canceled := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := &http.Client{Transport: logsRoundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == constants.EndpointLogsSeries {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+			<-started
+			return jsonResponse(http.StatusServiceUnavailable, `{}`), nil
 		}
 		inFlight.Add(1)
 		defer inFlight.Add(-1)
+		close(started)
 		<-r.Context().Done()
 		close(canceled)
-	}))
-	t.Cleanup(server.Close)
+		return nil, r.Context().Err()
+	})}
 
-	_, err := discoverLogAttributes(context.Background(), server.Client(), testLogsConfig(server.URL), nil, 1700000000, 1700000600, "", url.Values{})
+	_, err := discoverLogAttributes(context.Background(), client, testLogsConfig("http://example.com"), nil, 1700000000, 1700000600, "", url.Values{})
 	if err == nil {
 		t.Fatal("expected the series failure to surface")
 	}

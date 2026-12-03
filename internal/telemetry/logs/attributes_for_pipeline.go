@@ -668,17 +668,20 @@ func fetchLogSeriesFieldNames(ctx context.Context, client *http.Client, cfg mode
 // discoverLogAttributes returns indexed plus body-derived attributes for a
 // pipeline, using the same merge rules as get_log_attributes_for_pipeline.
 func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.Config, pipeline []map[string]interface{}, startSec, endSec int64, index string, queryParams url.Values) ([]LogAttribute, error) {
+	sampleCtx, cancelSampling := context.WithCancel(ctx)
+	defer cancelSampling()
 	bodyCh := make(chan []LogAttribute, 1)
 	go func() {
-		bodyCh <- sampleBodyDerivedAttributes(ctx, client, cfg, pipeline, startSec, endSec, index)
+		bodyCh <- sampleBodyDerivedAttributes(sampleCtx, client, cfg, pipeline, startSec, endSec, index)
 	}()
 
 	names, err := fetchLogSeriesFieldNames(ctx, client, cfg, pipeline, queryParams)
-	// Join the sampler before any return so its request never outlives the call.
-	bodyAttributes := <-bodyCh
 	if err != nil {
+		cancelSampling()
+		<-bodyCh
 		return nil, err
 	}
+	bodyAttributes := <-bodyCh
 
 	out := make([]LogAttribute, 0, len(names))
 	indexedFilterFields := make(map[string]struct{}, len(names))
