@@ -199,7 +199,7 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 			return nil, err
 		}
 	}
-	info := &mcp.Implementation{Name: "last9-mcp", Version: serverVersion(Version, CommitSHA)}
+	info := &mcp.Implementation{Name: "io.github.last9/last9-mcp-server", Version: serverVersion(Version, CommitSHA)}
 	cfg.MCPServerInfo = info
 	server, err := last9mcp.NewServerWithOptions(info.Name, info.Version, last9mcp.WithSkipProviderInit())
 	if err != nil {
