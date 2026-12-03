@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `create_alert_from_chart` now identifies an unknown `signal_key` as a signal error on a covered chart, lists that chart's valid keys, and suggests unambiguous median/mean aliases instead of calling the chart uncataloged (#737).
+- Log and alert descriptions now direct last/first-N and exact-text line requests to raw mode, use weekday names in recurring mute schedules, and scope percentile aggregations to the named service (#743).
 - `execute_code` returns only a tool result's first text block to the sandbox and call preview, preserving JSON payloads when a tool appends informational text blocks (#779).
 - `list_datasources` and `get_workspace_overview` now advertise output schemas and return typed `structuredContent` alongside their existing JSON text, so code-mode clients can consume their orientation data (#736).
 - Alert write tools now return before typical MCP client timeouts: slow pre-write rule lookups report that nothing changed and can be retried, while interrupted mutations report an unknown outcome and direct callers to verify before retrying (#740).
