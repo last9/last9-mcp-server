@@ -36,6 +36,26 @@ func TestExecuteCodeBoundsSuccessfulResponseAfterCallSummary(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeUsesStructuredContent(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_test_data",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content:           []mcp.Content{&mcp.TextContent{Text: "legacy text"}},
+				StructuredContent: map[string]any{"count": 3},
+			}, nil
+		},
+	}})
+	result, _, err := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))(
+		context.Background(), nil, ExecuteCodeArgs{Code: `return last9.get_test_data({}).count;`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.Content[0].(*mcp.TextContent).Text; !strings.HasPrefix(got, "3") {
+		t.Fatalf("execute_code output = %q, want structured count", got)
+	}
+}
+
 func TestExecuteCodeBoundsScriptErrorOutput(t *testing.T) {
 	const maxOutputBytes = 1024
 	handler := NewExecuteCodeHandler(NewExecutor(NewRegistry(nil), Limits{MaxOutputBytes: maxOutputBytes}))

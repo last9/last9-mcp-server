@@ -62,19 +62,20 @@ const codeModeInstructionsNote = "\n\n## Code mode\n" +
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
 func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) error {
-	direct, available, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
+	direct, available, toolOrder, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
 	if err != nil {
 		return fmt.Errorf("register tools: %w", err)
 	}
 	if err := registerServerInstructions(server, available, direct, cfg.CodeMode); err != nil {
 		return fmt.Errorf("register server instructions: %w", err)
 	}
+	server.Server.AddReceivingMiddleware(discoveryOrderMiddleware(toolOrder))
 	return nil
 }
 
 // registerServerInstructions sends the policy in the initialize and discover
-// results. The SDK wrapper builds the server without ServerOptions, so the
-// instructions are set on the way out instead.
+// results. Instructions vary by the served tool surface, so they are set on
+// the way out after tool registration.
 func registerServerInstructions(server *last9mcp.Last9MCPServer, available, direct toolsets.Set, codeMode bool) error {
 	instructions, err := transportInstructions(available, direct)
 	if err != nil {

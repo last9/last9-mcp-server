@@ -195,15 +195,18 @@ func servedSurface(t *testing.T) ([]*mcp.Tool, map[string]bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	registerReferenceResources(server)
 	if _, err := registerAllTools(server, testToolRegistrationConfig()); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	if _, err := server.Server.Connect(ctx, serverTransport, nil); err != nil {
+	serverSession, err := server.Server.Connect(ctx, serverTransport, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = serverSession.Close() })
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "metadata-test", Version: "test"}, nil).Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -253,6 +256,49 @@ func TestServedToolMetadata(t *testing.T) {
 		if !served[name] {
 			t.Errorf("legacyToolNames names %q, which is not served", name)
 		}
+	}
+}
+
+func TestToolDescriptionsFitClientCutoff(t *testing.T) {
+	const maxDescriptionBytes = 4096
+	tools, _ := servedSurface(t)
+	for _, tool := range tools {
+		if len(tool.Description) > maxDescriptionBytes {
+			t.Errorf("%s description is %d bytes, client cutoff %d", tool.Name, len(tool.Description), maxDescriptionBytes)
+		}
+	}
+}
+
+func TestAnthropicToolMetadata(t *testing.T) {
+	// Advertise a result size only for tools whose every successful result is
+	// capped; get_logs aggregates (matrix/dataframe) bypass the raw-log cap.
+	wantResultSize := map[string]int{
+		"get_service_logs": 32000,
+	}
+	wantAlwaysLoad := map[string]bool{
+		"get_service_summary": true,
+		"get_logs":            true,
+		"get_alerts":          true,
+		"search_docs":         true,
+	}
+	tools, _ := servedSurface(t)
+	for _, tool := range tools {
+		gotResultSize, hasResultSize := tool.Meta["anthropic/maxResultSizeChars"]
+		if want, ok := wantResultSize[tool.Name]; ok {
+			if gotResultSize != float64(want) && gotResultSize != want {
+				t.Errorf("%s max result size = %v, want %d", tool.Name, gotResultSize, want)
+			}
+			delete(wantResultSize, tool.Name)
+		} else if hasResultSize {
+			t.Errorf("%s unexpectedly advertises max result size %v", tool.Name, gotResultSize)
+		}
+		if got, _ := tool.Meta["anthropic/alwaysLoad"].(bool); got != wantAlwaysLoad[tool.Name] {
+			t.Errorf("%s alwaysLoad = %v, want %v", tool.Name, got, wantAlwaysLoad[tool.Name])
+		}
+		delete(wantAlwaysLoad, tool.Name)
+	}
+	if len(wantResultSize) != 0 || len(wantAlwaysLoad) != 0 {
+		t.Fatalf("metadata names not served: result=%v alwaysLoad=%v", wantResultSize, wantAlwaysLoad)
 	}
 }
 
