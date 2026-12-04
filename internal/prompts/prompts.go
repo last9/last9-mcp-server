@@ -1,6 +1,10 @@
 package prompts
 
-import _ "embed"
+import (
+	_ "embed"
+
+	agentskills "last9-mcp/skills"
+)
 
 //go:embed descriptions/get_exceptions.md
 var GetExceptionsInstructions string
@@ -20,26 +24,19 @@ var SendFeedbackDescription string
 //go:embed descriptions/get_workspace_overview.md
 var GetWorkspaceOverviewDescription string
 
-//go:embed references/logjson.md
-var LogjsonReference string
+//go:embed descriptions/search_tools.md
+var SearchToolsDescription string
 
-//go:embed references/tracejson.md
-var TracejsonReference string
+//go:embed descriptions/execute_code.md
+var ExecuteCodeDescription string
 
-//go:embed references/service_logs.md
-var ServiceLogsReference string
-
-//go:embed references/metrics.md
-var MetricsReference string
-
-//go:embed references/investigation.md
-var InvestigationReference string
-
-//go:embed references/alerting.md
-var AlertingReference string
-
-//go:embed references/tool_recipes.md
-var ToolRecipesReference string
+var LogjsonReference = agentskills.MustBody("last9-query-languages/references/logjson.md")
+var TracejsonReference = agentskills.MustBody("last9-query-languages/references/tracejson.md")
+var ServiceLogsReference = agentskills.MustBody("last9-query-languages/references/service_logs.md")
+var MetricsReference = agentskills.MustBody("last9-query-languages/references/metrics.md")
+var InvestigationReference = agentskills.MustBody("investigate-latency-spike/references/investigation.md")
+var AlertingReference = agentskills.MustBody("author-alert/references/alerting.md")
+var ToolRecipesReference = agentskills.MustBody("on-call-runbook/references/tool_recipes.md")
 
 //go:embed descriptions/get_service_summary.md
 var GetServiceSummaryDescription string
@@ -64,6 +61,9 @@ var ListDatasourcesDescription string
 
 //go:embed descriptions/get_metric_status.md
 var GetMetricStatusDescription string
+
+//go:embed descriptions/describe_metric.md
+var DescribeMetricDescription string
 
 //go:embed descriptions/prometheus_instant_query.md
 var PromqlInstantQueryDetails string
@@ -166,6 +166,9 @@ var CreateAlertFromChartDescription string
 
 //go:embed descriptions/get_log_attributes.md
 var GetLogAttributesDescription string
+
+//go:embed descriptions/get_log_services.md
+var GetLogServicesDescription string
 
 //go:embed descriptions/get_log_attributes_for_pipeline.md
 var GetLogAttributesForPipelineDescription string
@@ -296,37 +299,17 @@ var GetTopFunctionsDescription string
 //go:embed descriptions/get_profile_summary.md
 var GetProfileSummaryDescription string
 
-//go:embed workflows/scoped_log_attribute_discovery.md
-var ScopedLogAttributeDiscoveryWorkflow string
-
-//go:embed workflows/exception_root_cause_investigation.md
-var ExceptionRootCauseInvestigationWorkflow string
-
-//go:embed workflows/investigate_latency_spike.md
-var InvestigateLatencySpikeWorkflow string
-
-//go:embed workflows/diagnose_error_rate.md
-var DiagnoseErrorRateWorkflow string
-
-//go:embed workflows/analyze_slow_queries.md
-var AnalyzeSlowQueriesWorkflow string
-
-//go:embed workflows/on_call_runbook.md
-var OnCallRunbookWorkflow string
-
-//go:embed workflows/author_alert.md
-var AuthorAlertWorkflow string
+var ScopedLogAttributeDiscoveryWorkflow = agentskills.MustBody("scoped-log-attribute-discovery/SKILL.md")
+var ExceptionRootCauseInvestigationWorkflow = agentskills.MustBody("exception-root-cause-investigation/SKILL.md")
+var InvestigateLatencySpikeWorkflow = agentskills.MustBody("investigate-latency-spike/SKILL.md")
+var DiagnoseErrorRateWorkflow = agentskills.MustBody("diagnose-error-rate/SKILL.md")
+var AnalyzeSlowQueriesWorkflow = agentskills.MustBody("analyze-slow-queries/SKILL.md")
+var OnCallRunbookWorkflow = agentskills.MustBody("on-call-runbook/SKILL.md")
+var AuthorAlertWorkflow = agentskills.MustBody("author-alert/SKILL.md")
 
 // WorkflowPartials holds the {{define}} blocks workflow templates share.
-//
-//go:embed workflows/partials.md
-var WorkflowPartials string
+var WorkflowPartials = agentskills.MustBody("scoped-log-attribute-discovery/references/partials.md")
 
-//go:embed workflows/create_dashboard_guide.md
-var CreateDashboardGuideWorkflow string
-
-//go:embed workflows/dashboard_examples.md
-var DashboardExamplesWorkflow string
-
-//go:embed workflows/query_guide.md
-var QueryGuideWorkflow string
+var CreateDashboardGuideWorkflow = agentskills.MustBody("last9-dashboards/SKILL.md")
+var DashboardExamplesWorkflow = agentskills.MustBody("last9-dashboards/references/dashboard_examples.md")
+var QueryGuideWorkflow = agentskills.MustBody("last9-query-languages/SKILL.md")

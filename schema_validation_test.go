@@ -21,6 +21,7 @@ func newInMemoryClientSession(t *testing.T) *mcp.ClientSession {
 	if err != nil {
 		t.Fatalf("NewServerWithOptions error = %v", err)
 	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 
 	if _, err := registerAllTools(server, cfg); err != nil {
 		t.Fatalf("registerAllTools error = %v", err)
@@ -29,9 +30,11 @@ func newInMemoryClientSession(t *testing.T) *mcp.ClientSession {
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
 	ctx := context.Background()
-	if _, err := server.Server.Connect(ctx, serverTransport, nil); err != nil {
+	serverSession, err := server.Server.Connect(ctx, serverTransport, nil)
+	if err != nil {
 		t.Fatalf("server.Connect error = %v", err)
 	}
+	t.Cleanup(func() { _ = serverSession.Close() })
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "test"}, nil)
 	session, err := client.Connect(ctx, clientTransport, nil)
@@ -58,6 +61,54 @@ func TestSchemaValidationSurfacesAsToolError(t *testing.T) {
 		arguments map[string]any
 		wantText  string // substring the surfaced error content should contain
 	}{
+		{name: "pattern body correction", tool: "get_log_patterns", arguments: map[string]any{"service_name": "example", "body": "timeout"}, wantText: `Use body_filters with an array of message substrings, for example ["timeout"]`},
+		{name: "pattern service correction", tool: "get_log_patterns", arguments: map[string]any{"service": "example"}, wantText: "Use service_name"},
+		{name: "pattern service case correction", tool: "get_log_patterns", arguments: map[string]any{"Service": "example"}, wantText: `Unknown argument "Service". Use service_name`},
+		{name: "pattern redundant service alias", tool: "get_log_patterns", arguments: map[string]any{"service": "example", "service_name": "example"}, wantText: `Unknown argument "service". service_name is already set; remove service.`},
+		{name: "pattern redundant body alias", tool: "get_log_patterns", arguments: map[string]any{"service_name": "example", "body": "timeout", "body_filters": []string{"timeout"}}, wantText: `Unknown argument "body". body_filters is already set; remove body.`},
+		{name: "all pattern corrections", tool: "get_log_patterns", arguments: map[string]any{"service": "example", "body": "timeout", "other": 1}, wantText: `Use body_filters with an array of message substrings, for example ["timeout"]. Unknown argument "other". Unknown argument "service". Use service_name`},
+		{
+			name:      "label values label name",
+			tool:      "prometheus_label_values",
+			arguments: map[string]any{"label_name": "job", "match_query": "up"},
+			wantText:  "unexpected additional properties [\"label_name\"]. Use label for the label name.",
+		},
+		{
+			name:      "label values selector",
+			tool:      "prometheus_label_values",
+			arguments: map[string]any{"label": "job", "matches": []string{"up"}},
+			wantText:  "unexpected additional properties [\"matches\"]. Use match_query for a single PromQL selector string.",
+		},
+		{
+			name:      "label values both keys",
+			tool:      "prometheus_label_values",
+			arguments: map[string]any{"label_name": "job", "matches": "up"},
+			wantText:  "Use label for the label name. Use match_query for a single PromQL selector string.",
+		},
+		{
+			name:      "label values hints preserve other unknown keys",
+			tool:      "prometheus_label_values",
+			arguments: map[string]any{"label_name": "job", "matches": "up", "foo": true},
+			wantText:  `unexpected additional properties ["foo" "label_name" "matches"]`,
+		},
+		{
+			name:      "service trace span name correction",
+			tool:      "get_service_traces",
+			arguments: map[string]any{"service_name": "example", "span_name": "example-operation"},
+			wantText:  `get_traces with tracejson_query=[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","<service_name>"]},{"$eq":["SpanName","<span_name>"]}]}}]`,
+		},
+		{
+			name:      "service environment filter correction",
+			tool:      "get_service_environments",
+			arguments: map[string]any{"service": "example"},
+			wantText:  "Use service_name to filter environments by service",
+		},
+		{
+			name:      "suggestion service name recovery",
+			tool:      "did_you_mean",
+			arguments: map[string]any{"service_name": "example"},
+			wantText:  `To look up a service name, pass it as query with type "service". To find a log attribute within a service, pass the attribute as query with type "log_attribute" and the service name as service.`,
+		},
 		{
 			name:      "unknown parameter name",
 			tool:      "prometheus_labels",
@@ -69,6 +120,12 @@ func TestSchemaValidationSurfacesAsToolError(t *testing.T) {
 			tool:      "get_alert_rule_state",
 			arguments: map[string]any{"start_time_iso": "2024-01-01T00:00:00Z", "end_time": "2024-01-01T00:01:00Z", "step": 60},
 			wantText:  "Use start_time for the beginning of the alert-history window. You can pass the same RFC3339 timestamp.",
+		},
+		{
+			name:      "KPI group name recovery",
+			tool:      "get_entity_kpis",
+			arguments: map[string]any{"entity_name": "example"},
+			wantText:  "Call get_alert_groups with alert_group_name, select the intended group, then pass its id as entity_id to get_entity_kpis.",
 		},
 		{
 			name:      "wrong value type",

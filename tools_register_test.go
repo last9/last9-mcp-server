@@ -21,6 +21,7 @@ func newRegisterTestServer(t *testing.T) *last9mcp.Last9MCPServer {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	return server
 }
 
