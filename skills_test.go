@@ -198,8 +198,19 @@ func TestAgentSkillsOnlyNameRegisteredTools(t *testing.T) {
 }
 
 func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
+	servedByToolsets := make(map[string]map[string]bool)
 	for _, skill := range loadSkillToolsets(t) {
-		set, err := toolsets.Parse(strings.Join(skill.declared, ","))
+		declared := strings.Join(skill.declared, ",")
+		served, ok := servedByToolsets[declared]
+		if ok {
+			for _, name := range skill.tools {
+				if !served[name] {
+					t.Errorf("%s names %q but its declared toolsets do not serve it", skill.path, name)
+				}
+			}
+			continue
+		}
+		set, err := toolsets.Parse(declared)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,10 +226,11 @@ func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
 		if err := json.Unmarshal(output.Bytes(), &dump); err != nil {
 			t.Fatal(err)
 		}
-		served := make(map[string]bool, len(dump.Tools))
+		served = make(map[string]bool, len(dump.Tools))
 		for _, tool := range dump.Tools {
 			served[tool.Name] = true
 		}
+		servedByToolsets[declared] = served
 		for _, name := range skill.tools {
 			if !served[name] {
 				t.Errorf("%s names %q but its declared toolsets do not serve it", skill.path, name)
