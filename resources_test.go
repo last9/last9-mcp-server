@@ -130,8 +130,11 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 		caps *mcp.ClientCapabilities
 		want bool
 	}{
-		{name: "standard client", caps: &mcp.ClientCapabilities{}},
-		{name: "apps client", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}, want: true},
+		{name: "absent capability", caps: &mcp.ClientCapabilities{}},
+		{name: "malformed capability", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: "yes"}}},
+		{name: "empty capability", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}},
+		{name: "unsupported MIME type", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{"mimeTypes": []any{"text/plain"}}}}},
+		{name: "Apps MIME type", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{"mimeTypes": []any{"text/html;profile=mcp-app"}}}}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newRegisterTestServer(t)
@@ -213,8 +216,11 @@ func TestMetricChartStructuredContentMatchesClientCapability(t *testing.T) {
 		caps *mcp.ClientCapabilities
 		apps bool
 	}{
-		{name: "standard client", caps: &mcp.ClientCapabilities{}},
-		{name: "apps client", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}, apps: true},
+		{name: "absent capability", caps: &mcp.ClientCapabilities{}},
+		{name: "malformed capability", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: "yes"}}},
+		{name: "empty capability", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}},
+		{name: "unsupported MIME type", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{"mimeTypes": []any{"text/plain"}}}}},
+		{name: "Apps MIME type", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{"mimeTypes": []any{"text/html;profile=mcp-app"}}}}, apps: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newRegisterTestServer(t)

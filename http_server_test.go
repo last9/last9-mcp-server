@@ -939,7 +939,7 @@ func TestHTTPAppsCapabilityComesFromInitializeSession(t *testing.T) {
 	server.Server.AddReceivingMiddleware(mcpAppsMiddleware)
 	ts := httptest.NewServer(NewHTTPServer(server, models.Config{}, nil).Handler())
 	t.Cleanup(ts.Close)
-	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{"extensions":{"io.modelcontextprotocol/ui":{}}},"clientInfo":{"name":"apps-test","version":"1"}}}`
+	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}},"clientInfo":{"name":"apps-test","version":"1"}}}`
 	status, sessionID, raw := postMCP(t, ts.URL+"/mcp", "", initialize)
 	if status != http.StatusOK || sessionID == "" {
 		t.Fatalf("initialize: status %d, Mcp-Session-Id %q, body %s", status, sessionID, raw)
@@ -973,7 +973,7 @@ func TestHTTPAppsCapabilityComesFromInitializeSession(t *testing.T) {
 	}
 }
 
-func TestHTTPMalformedAppsCapabilityDoesNotEnableApps(t *testing.T) {
+func TestHTTPUnsupportedAppsCapabilityDoesNotEnableApps(t *testing.T) {
 	server := newRegisterTestServer(t)
 	server.Server.AddTool(&mcp.Tool{Name: "prometheus_range_query", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return &mcp.CallToolResult{}, nil
@@ -982,15 +982,17 @@ func TestHTTPMalformedAppsCapabilityDoesNotEnableApps(t *testing.T) {
 	ts := httptest.NewServer(NewHTTPServer(server, models.Config{}, nil).Handler())
 	t.Cleanup(ts.Close)
 
-	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{"extensions":{"io.modelcontextprotocol/ui":"yes"}},"clientInfo":{"name":"apps-test","version":"1"}}}`
-	status, sessionID, raw := postMCP(t, ts.URL+"/mcp", "", initialize)
-	if status != http.StatusOK || sessionID == "" {
-		t.Fatalf("initialize: status %d, Mcp-Session-Id %q, body %s", status, sessionID, raw)
-	}
-	list := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
-	status, _, raw = postMCP(t, ts.URL+"/mcp", sessionID, list)
-	if status != http.StatusOK || strings.Contains(raw, `"resourceUri":"ui://last9/metric-chart"`) {
-		t.Fatalf("malformed Apps capability enabled Apps: status %d, body %s", status, raw)
+	for _, capability := range []string{`"yes"`, `{}`, `{"mimeTypes":["text/plain"]}`} {
+		initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{"extensions":{"io.modelcontextprotocol/ui":` + capability + `}},"clientInfo":{"name":"apps-test","version":"1"}}}`
+		status, sessionID, raw := postMCP(t, ts.URL+"/mcp", "", initialize)
+		if status != http.StatusOK || sessionID == "" {
+			t.Fatalf("initialize %s: status %d, Mcp-Session-Id %q, body %s", capability, status, sessionID, raw)
+		}
+		list := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
+		status, _, raw = postMCP(t, ts.URL+"/mcp", sessionID, list)
+		if status != http.StatusOK || strings.Contains(raw, `"resourceUri":"ui://last9/metric-chart"`) {
+			t.Fatalf("unsupported Apps capability %s enabled Apps: status %d, body %s", capability, status, raw)
+		}
 	}
 }
 
