@@ -131,9 +131,6 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 		want bool
 	}{
 		{name: "absent capability", caps: &mcp.ClientCapabilities{}},
-		{name: "malformed capability", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: "yes"}}},
-		{name: "empty capability", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}},
-		{name: "unsupported MIME type", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{"mimeTypes": []any{"text/plain"}}}}},
 		{name: "Apps MIME type", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{"mimeTypes": []any{"text/html;profile=mcp-app"}}}}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -207,6 +204,26 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 	}
 }
 
+func TestHasAppsCapability(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		caps *mcp.ClientCapabilities
+		want bool
+	}{
+		{name: "absent capability", caps: &mcp.ClientCapabilities{}},
+		{name: "malformed capability", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: "yes"}}},
+		{name: "empty capability", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}},
+		{name: "unsupported MIME type", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{"mimeTypes": []any{"text/plain"}}}}},
+		{name: "Apps MIME type", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{"mimeTypes": []any{mcpAppsMIMEType}}}}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasAppsCapability(tc.caps); got != tc.want {
+				t.Errorf("hasAppsCapability = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMetricChartStructuredContentMatchesClientCapability(t *testing.T) {
 	upstream := typedPromServer(t, true)
 	defer upstream.Close()
@@ -217,9 +234,6 @@ func TestMetricChartStructuredContentMatchesClientCapability(t *testing.T) {
 		apps bool
 	}{
 		{name: "absent capability", caps: &mcp.ClientCapabilities{}},
-		{name: "malformed capability", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: "yes"}}},
-		{name: "empty capability", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}},
-		{name: "unsupported MIME type", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{"mimeTypes": []any{"text/plain"}}}}},
 		{name: "Apps MIME type", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{"mimeTypes": []any{"text/html;profile=mcp-app"}}}}, apps: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
