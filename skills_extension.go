@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -191,6 +192,7 @@ func loadSkillCatalog(filter toolsets.Filter) ([]skillEntry, error) {
 		if !skillAllowed(frontmatter, filter) {
 			continue
 		}
+		referencesAllowed := true
 		entry := skillEntry{URI: "skill://" + root + "/SKILL.md", Frontmatter: frontmatter}
 		err = fs.WalkDir(last9skills.Files, root, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil || d.IsDir() {
@@ -200,12 +202,18 @@ func loadSkillCatalog(filter toolsets.Filter) ([]skillEntry, error) {
 			if err != nil {
 				return err
 			}
+			if !skillReferencesAllowed(contents, filter) {
+				referencesAllowed = false
+			}
 			sum := sha256.Sum256(contents)
 			entry.Resources = append(entry.Resources, skillResource{URI: "skill://" + path, Digest: fmt.Sprintf("sha256:%x", sum), Size: len(contents)})
 			return nil
 		})
 		if err != nil {
 			return nil, err
+		}
+		if !referencesAllowed {
+			continue
 		}
 		catalog = append(catalog, entry)
 	}
@@ -228,37 +236,21 @@ func parseSkillFrontmatter(data []byte) (skillFrontmatter, error) {
 	return frontmatter, nil
 }
 
-var toolsetProbes = map[string][]string{
-	"logs":        {"get_logs"},
-	"traces":      {"get_traces"},
-	"metrics":     {"get_databases"},
-	"alerts":      {"get_alerts"},
-	"dashboards":  {"list_dashboards"},
-	"profiles":    {"get_profile_summary"},
-	"grafana":     {"grafana_get_dashboard"},
-	"investigate": {"get_logs", "get_traces", "get_databases", "get_profile_summary", "get_alert_coverage"},
-}
-
 func skillAllowed(frontmatter skillFrontmatter, filter toolsets.Filter) bool {
 	required, _ := frontmatter.Metadata["last9-toolsets"].(string)
-	if strings.Contains(" "+required+" ", " investigate ") && toolsetAllowed("investigate", filter) {
-		return frontmatter.Name != "author-alert" || !filter.ReadOnly
-	}
 	for _, name := range strings.Fields(required) {
-		if !toolsetAllowed(name, filter) {
-			return false
+		if filter.Tools.Includes(name) {
+			return frontmatter.Name != "author-alert" || !filter.ReadOnly
 		}
 	}
-	return frontmatter.Name != "author-alert" || !filter.ReadOnly
+	return false
 }
 
-func toolsetAllowed(name string, filter toolsets.Filter) bool {
-	probes, ok := toolsetProbes[name]
-	if !ok {
-		return false
-	}
-	for _, probe := range probes {
-		if !filter.Tools.Allows(probe) {
+var skillToolReferencePattern = regexp.MustCompile(`\b[a-z][a-z0-9]*_[a-z0-9_]+\b`)
+
+func skillReferencesAllowed(contents []byte, filter toolsets.Filter) bool {
+	for _, name := range skillToolReferencePattern.FindAllString(string(contents), -1) {
+		if toolsets.IsKnownTool(name) && !filter.Tools.Allows(name) {
 			return false
 		}
 	}

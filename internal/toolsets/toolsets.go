@@ -168,6 +168,50 @@ func (s Set) Allows(toolName string) bool {
 	return ok
 }
 
+// Includes reports whether every tool in the named toolset is present.
+func (s Set) Includes(name string) bool {
+	if s == nil {
+		return true
+	}
+	if tools, ok := named[name]; ok {
+		for _, tool := range tools {
+			if !s.Allows(tool) {
+				return false
+			}
+		}
+		return true
+	}
+	required, err := Parse(name)
+	if err != nil || required == nil {
+		return false
+	}
+	for tool := range required {
+		if !s.Allows(tool) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsKnownTool reports whether name belongs to any served tool surface.
+func IsKnownTool(name string) bool {
+	for _, tools := range [][]string{core, feedback, investigateExtras} {
+		for _, tool := range tools {
+			if tool == name {
+				return true
+			}
+		}
+	}
+	for _, tools := range named {
+		for _, tool := range tools {
+			if tool == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Parse expands a comma-separated toolset spec into allowed tool names.
 // Empty / whitespace-only → nil (all tools). "all" supersedes other tokens.
 // Every non-nil result includes the core tools.
