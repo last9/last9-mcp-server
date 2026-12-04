@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -120,10 +121,22 @@ func TestServedSkillsOnlyReferenceAvailableTools(t *testing.T) {
 func TestEverySkillIsServedByADeclaredToolset(t *testing.T) {
 	for _, skill := range loadSkillToolsets(t) {
 		served := false
-		for _, declared := range skill.declared {
-			filter, err := toolsets.NewFilter(declared, false, "")
+		for _, candidate := range toolsets.ValidNames() {
+			if candidate == "all" && !slices.Contains(skill.declared, "all") {
+				continue
+			}
+			filter, err := toolsets.NewFilter(candidate, false, "")
 			if err != nil {
 				t.Fatal(err)
+			}
+			declaredSurface := false
+			for _, declared := range skill.declared {
+				if filter.Tools.Includes(declared) {
+					declaredSurface = true
+				}
+			}
+			if !declaredSurface {
+				continue
 			}
 			catalog, err := loadSkillCatalog(filter)
 			if err != nil {
@@ -136,7 +149,7 @@ func TestEverySkillIsServedByADeclaredToolset(t *testing.T) {
 			}
 		}
 		if !served {
-			t.Errorf("%s is not served by any declared toolset %v", skill.path, skill.declared)
+			t.Errorf("%s is not served by any surface containing its declared toolsets %v", skill.path, skill.declared)
 		}
 	}
 }

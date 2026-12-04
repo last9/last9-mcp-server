@@ -173,6 +173,9 @@ func (s Set) Includes(name string) bool {
 	if s == nil {
 		return true
 	}
+	if name == "all" {
+		return false
+	}
 	if tools, ok := named[name]; ok {
 		for _, tool := range tools {
 			if !s.Allows(tool) {
