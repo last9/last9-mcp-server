@@ -129,7 +129,7 @@ func TestDeviationDescriptionDistinguishesComparisonWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recipes, err := os.ReadFile(filepath.Clean("../../prompts/references/tool_recipes.md"))
+	recipes, err := os.ReadFile(filepath.Clean("../../../skills/on-call-runbook/references/tool_recipes.md"))
 	if err != nil {
 		t.Fatal(err)
 	}

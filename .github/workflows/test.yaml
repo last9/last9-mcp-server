@@ -29,6 +29,11 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      - name: Validate Agent Skills
+        run: |
+          python3 -m pip install "git+https://github.com/agentskills/agentskills.git#subdirectory=skills-ref"
+          scripts/validate-agent-skills.sh
+
       - name: Check changelog order
         if: github.event_name == 'pull_request'
         run: |
