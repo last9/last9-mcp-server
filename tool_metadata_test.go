@@ -195,15 +195,18 @@ func servedSurface(t *testing.T) ([]*mcp.Tool, map[string]bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	registerReferenceResources(server)
 	if _, err := registerAllTools(server, testToolRegistrationConfig()); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	if _, err := server.Server.Connect(ctx, serverTransport, nil); err != nil {
+	serverSession, err := server.Server.Connect(ctx, serverTransport, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = serverSession.Close() })
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "metadata-test", Version: "test"}, nil).Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatal(err)
