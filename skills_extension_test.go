@@ -45,12 +45,12 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 	wantByToolset := map[string][]string{
 		"logs":        {"scoped-log-attribute-discovery"},
 		"traces":      {},
-		"metrics":     {},
+		"metrics":     {"analyze-slow-queries"},
 		"alerts":      {},
 		"dashboards":  {},
 		"profiles":    {},
 		"grafana":     {},
-		"investigate": {"analyze-slow-queries", "diagnose-error-rate", "exception-root-cause-investigation", "investigate-latency-spike", "last9-query-languages", "on-call-runbook", "scoped-log-attribute-discovery"},
+		"investigate": {"analyze-slow-queries", "diagnose-error-rate", "exception-root-cause-investigation", "investigate-latency-spike", "scoped-log-attribute-discovery"},
 	}
 	for name, want := range wantByToolset {
 		t.Run(name, func(t *testing.T) {

@@ -11,8 +11,6 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"last9-mcp/internal/prompts"
 )
 
 // A verbatim copy of the endpoint's published example response. Shared artifact: if
@@ -131,7 +129,11 @@ func TestDeviationDescriptionDistinguishesComparisonWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{"description": string(description), "recipes": prompts.ToolRecipesReference} {
+	recipes, err := os.ReadFile(filepath.Clean("../../../skills/on-call-runbook/references/tool_recipes.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"description": string(description), "recipes": string(recipes)} {
 		for _, want := range []string{
 			"`latency` and `errors` split spans within the same target window",
 			"Only `time` compares separate target and baseline windows",

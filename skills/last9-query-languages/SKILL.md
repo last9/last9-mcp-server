@@ -1,7 +1,9 @@
 ---
 name: last9-query-languages
 description: Use when writing Last9 metric, log, trace, or service-log queries and choosing correct query semantics.
-metadata: {last9-prompt: query_guide, last9-toolsets: "logs traces metrics"}
+metadata:
+  last9-prompt: query_guide
+  last9-toolsets: "dashboards investigate"
 ---
 # Dashboard query guide
 
