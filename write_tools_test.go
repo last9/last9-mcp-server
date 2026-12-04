@@ -176,7 +176,6 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 		}
 		for _, fault := range writefault.All {
 			t.Run(name+"/"+string(fault), func(t *testing.T) {
-				t.Parallel()
 				var writesSeen atomic.Int32
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method != http.MethodGet {
@@ -276,7 +275,6 @@ func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 		fixture := writeToolFixtures[name]
 		for i, body := range bodies {
 			t.Run(fmt.Sprintf("%s/%d", name, i), func(t *testing.T) {
-				t.Parallel()
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method == http.MethodGet {
 						_, _ = w.Write([]byte(fixture.reads[r.URL.Path]))
