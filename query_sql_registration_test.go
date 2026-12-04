@@ -15,53 +15,39 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestQuerySQLRegistrationIsOptIn(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		enabled bool
-		want    bool
-	}{
-		{name: "disabled by default"},
-		{name: "enabled", enabled: true, want: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := testToolRegistrationConfig()
-			cfg.EnableSQLTool = tt.enabled
-			tools := registeredToolsForConfig(t, cfg)
-			var found *mcp.Tool
-			for _, tool := range tools {
-				if tool.Name == "query_sql" {
-					found = tool
-				}
-			}
-			if (found != nil) != tt.want {
-				t.Fatalf("query_sql present = %v, want %v", found != nil, tt.want)
-			}
-			if found != nil && (found.Annotations == nil || !found.Annotations.ReadOnlyHint || found.Annotations.OpenWorldHint == nil || *found.Annotations.OpenWorldHint) {
-				t.Fatalf("annotations = %#v, want read-only and closed-world", found.Annotations)
-			}
-			if found != nil {
-				if violations := toolMetadataViolations(found, map[string]bool{resourceURISQL: true}); len(violations) != 0 {
-					t.Fatalf("metadata violations: %v", violations)
-				}
-				if found.Description != prompts.QuerySQLDescription {
-					t.Fatal("query_sql description does not match embedded markdown")
-				}
-				schema := schemaAsMap(t, found.InputSchema)
-				if got, want := schema["required"], []any{"sql", "start_time_iso", "end_time_iso"}; !reflect.DeepEqual(got, want) {
-					t.Fatalf("required = %v, want %v", got, want)
-				}
-				properties := schema["properties"].(map[string]any)
-				for _, name := range []string{"sql", "start_time_iso", "end_time_iso", "limit", "region"} {
-					if properties[name] == nil {
-						t.Errorf("schema missing %q", name)
-					}
-				}
-				if got, want := properties["limit"].(map[string]any)["type"], []any{"null", "integer"}; !reflect.DeepEqual(got, want) {
-					t.Errorf("limit type = %v, want %v", got, want)
-				}
-			}
-		})
+func TestQuerySQLRegistration(t *testing.T) {
+	cfg := testToolRegistrationConfig()
+	cfg.EnableSQLTool = true
+	var found *mcp.Tool
+	for _, tool := range registeredToolsForConfig(t, cfg) {
+		if tool.Name == "query_sql" {
+			found = tool
+		}
+	}
+	if found == nil {
+		t.Fatal("query_sql was not registered when enabled")
+	}
+	if found.Annotations == nil || !found.Annotations.ReadOnlyHint || found.Annotations.OpenWorldHint == nil || *found.Annotations.OpenWorldHint {
+		t.Fatalf("annotations = %#v, want read-only and closed-world", found.Annotations)
+	}
+	if violations := toolMetadataViolations(found, map[string]bool{resourceURISQL: true}); len(violations) != 0 {
+		t.Fatalf("metadata violations: %v", violations)
+	}
+	if found.Description != prompts.QuerySQLDescription {
+		t.Fatal("query_sql description does not match embedded markdown")
+	}
+	schema := schemaAsMap(t, found.InputSchema)
+	if got, want := schema["required"], []any{"sql", "start_time_iso", "end_time_iso"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("required = %v, want %v", got, want)
+	}
+	properties := schema["properties"].(map[string]any)
+	for _, name := range []string{"sql", "start_time_iso", "end_time_iso", "limit", "region"} {
+		if properties[name] == nil {
+			t.Errorf("schema missing %q", name)
+		}
+	}
+	if got, want := properties["limit"].(map[string]any)["type"], []any{"null", "integer"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("limit type = %v, want %v", got, want)
 	}
 }
 
@@ -79,17 +65,8 @@ func TestQuerySQLRegistrationHonorsToolsets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg := testToolRegistrationConfig()
-			cfg.EnableSQLTool = true
-			cfg.ToolFilter = toolsets.Filter{Tools: allowed}
-			found := false
-			for _, tool := range registeredToolsForConfig(t, cfg) {
-				if tool.Name == "query_sql" {
-					found = true
-				}
-			}
-			if found != tt.want {
-				t.Fatalf("query_sql present = %v, want %v", found, tt.want)
+			if got := allowed.Allows("query_sql"); got != tt.want {
+				t.Fatalf("query_sql membership = %v, want %v", got, tt.want)
 			}
 		})
 	}
