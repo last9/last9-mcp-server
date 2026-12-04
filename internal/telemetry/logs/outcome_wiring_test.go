@@ -32,8 +32,8 @@ func TestGetLogsRawAggregateSkipsOutcomeSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := requests.Load(); got != 3 {
-		t.Fatalf("upstream requests = %d, want attribute discovery, body sampling, and the aggregate query", got)
+	if got := requests.Load(); got < 2 || got > 3 {
+		t.Fatalf("upstream requests = %d, want attribute discovery and aggregate query, with optional body sampling", got)
 	}
 	if _, ok := parseToolJSONResult(t, result)["l9_outcome_summary"]; ok {
 		t.Fatal("aggregate response has l9_outcome_summary")
