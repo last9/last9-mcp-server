@@ -3,7 +3,7 @@ name: diagnose-error-rate
 description: Use when diagnosing an elevated service error rate across metrics, exceptions, traces, logs, and dependencies.
 metadata:
   last9-prompt: diagnose-error-rate
-  last9-toolsets: traces metrics logs
+  last9-toolsets: "traces metrics logs"
 ---
 Workflow: diagnose an elevated error rate in {{.service}}{{if .env}} (env "{{.env}}"){{end}} over {{.time}}.
 

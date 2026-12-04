@@ -3,7 +3,7 @@ name: investigate-latency-spike
 description: Use when investigating a service latency spike across performance metrics, deviations, traces, logs, and dependencies.
 metadata:
   last9-prompt: investigate-latency-spike
-  last9-toolsets: traces metrics logs
+  last9-toolsets: "traces metrics logs"
 ---
 Workflow: investigate a latency spike in {{.service}}{{if .env}} (env "{{.env}}"){{end}} over {{.time}}.
 

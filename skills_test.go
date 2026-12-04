@@ -10,13 +10,22 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"last9-mcp/internal/toolsets"
 	agentskills "last9-mcp/skills"
 )
 
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
-var skillToolNamePattern = regexp.MustCompile(`\b(?:acknowledge|add|analyze|attach|create|delete|describe|detach|execute|get|grafana|list|mute|patch|preview|prometheus|reassign|recommend|search|send|set|update|validate)_[a-z0-9_]+\b`)
+var skillToolNamePattern = regexp.MustCompile(`\b(?:acknowledge|add|analyze|attach|create|delete|describe|detach|did|execute|get|grafana|list|mute|patch|preview|prometheus|reassign|recommend|search|send|set|update|validate)_[a-z0-9_]+\b`)
+var skillToolsetsPattern = regexp.MustCompile(`last9-toolsets: "([a-z ]+)"`)
+var skillDescriptionPattern = regexp.MustCompile(`(?m)^description: (.+)$`)
+
+func TestSkillToolNamePatternIncludesDidYouMean(t *testing.T) {
+	if !skillToolNamePattern.MatchString("did_you_mean") {
+		t.Fatal("skill tool scanner does not match did_you_mean")
+	}
+}
 
 func TestAgentSkillsStructure(t *testing.T) {
 	entries, err := os.ReadDir("skills")
@@ -45,12 +54,80 @@ func TestAgentSkillsStructure(t *testing.T) {
 		if !strings.HasPrefix(string(body), "---\nname: "+name+"\n") {
 			t.Errorf("%s frontmatter name must match its directory", path)
 		}
-		if strings.Contains(string(body), "\nmetadata: {") {
-			t.Errorf("%s frontmatter metadata must use a block mapping", path)
+		match := skillDescriptionPattern.FindSubmatch(body)
+		if match == nil {
+			t.Errorf("%s has no description", path)
+		} else if err := validateSkillDescription(path, string(match[1])); err != nil {
+			t.Error(err)
 		}
 	}
 	if found != 9 {
 		t.Errorf("found %d skills, want 9", found)
+	}
+}
+
+func TestAgentSkillDescriptionLimit(t *testing.T) {
+	if err := validateSkillDescription("SKILL.md", strings.Repeat("a", 1024)); err != nil {
+		t.Fatalf("1024-character description: %v", err)
+	}
+	if err := validateSkillDescription("SKILL.md", strings.Repeat("a", 1025)); err == nil {
+		t.Fatal("1025-character description passed validation")
+	}
+}
+
+func TestAgentSkillMetadataUsesBlockMapping(t *testing.T) {
+	entries, err := filepath.Glob("skills/*/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range entries {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(body), "metadata: {") {
+			t.Errorf("%s uses a flow mapping rejected by the reference validator", path)
+		}
+	}
+}
+
+func validateSkillDescription(path string, description string) error {
+	if length := utf8.RuneCountInString(description); length > 1024 {
+		return fmt.Errorf("%s description has %d characters; maximum is 1024", path, length)
+	}
+	return nil
+}
+
+// Every declared toolset must be the only one serving at least one named tool,
+// so dropping any of them would leave the workflow short of a tool. A single
+// declared toolset is exempt: an empty spec means every toolset.
+func TestAgentSkillToolsetsAreFocused(t *testing.T) {
+	for _, skill := range loadSkillToolsets(t) {
+		if len(skill.declared) < 2 {
+			continue
+		}
+		for _, dropped := range skill.declared {
+			var rest []string
+			for _, declared := range skill.declared {
+				if declared != dropped {
+					rest = append(rest, declared)
+				}
+			}
+			set, err := toolsets.Parse(strings.Join(rest, ","))
+			if err != nil {
+				t.Fatal(err)
+			}
+			needed := false
+			for _, name := range skill.tools {
+				if !set.Allows(name) {
+					needed = true
+					break
+				}
+			}
+			if !needed {
+				t.Errorf("%s declares surplus toolset %q", skill.path, dropped)
+			}
+		}
 	}
 }
 
@@ -121,69 +198,96 @@ func TestAgentSkillsOnlyNameRegisteredTools(t *testing.T) {
 }
 
 func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
-	entries, err := os.ReadDir("skills")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+	for _, skill := range loadSkillToolsets(t) {
+		set, err := toolsets.Parse(strings.Join(skill.declared, ","))
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Run(entry.Name(), func(t *testing.T) {
-			path := filepath.Join("skills", entry.Name(), "SKILL.md")
-			body, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
+		var output bytes.Buffer
+		if err := dumpTools(&output, toolsets.Filter{Tools: set}); err != nil {
+			t.Fatal(err)
+		}
+		var dump struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(output.Bytes(), &dump); err != nil {
+			t.Fatal(err)
+		}
+		served := make(map[string]bool, len(dump.Tools))
+		for _, tool := range dump.Tools {
+			served[tool.Name] = true
+		}
+		for _, name := range skill.tools {
+			if !served[name] {
+				t.Errorf("%s names %q but its declared toolsets do not serve it", skill.path, name)
 			}
-			match := regexp.MustCompile(`(?m)^  last9-toolsets: (.+)$`).FindSubmatch(body)
-			if match == nil {
-				t.Fatal("missing last9-toolsets metadata")
-			}
-			allowed, err := toolsets.Parse(strings.ReplaceAll(string(match[1]), " ", ","))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var tools bytes.Buffer
-			if err := dumpTools(&tools, toolsets.Filter{Tools: allowed}); err != nil {
-				t.Fatal(err)
-			}
-			var dump struct {
-				Tools []struct {
-					Name string `json:"name"`
-				} `json:"tools"`
-			}
-			if err := json.Unmarshal(tools.Bytes(), &dump); err != nil {
-				t.Fatal(err)
-			}
-			served := make(map[string]bool, len(dump.Tools))
-			for _, tool := range dump.Tools {
-				served[tool.Name] = true
-			}
-			err = filepath.WalkDir(filepath.Join("skills", entry.Name()), func(path string, item os.DirEntry, err error) error {
-				if err != nil || item.IsDir() || filepath.Ext(path) != ".md" {
-					return err
-				}
-				content, err := os.ReadFile(path)
-				if err != nil {
-					return err
-				}
-				for _, name := range skillToolNamePattern.FindAllString(string(content), -1) {
-					if !served[name] && !nonToolSkillIdentifier(name) {
-						t.Errorf("%s names %s, which last9-toolsets does not serve", path, name)
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-		})
+		}
 	}
 }
 
-func nonToolSkillIdentifier(name string) bool {
-	return map[string]bool{
-		"add_panel": true, "create_dashboard_guide": true, "search_stats": true,
-		"set_title": true, "set_variable": true, "update_panel": true,
-	}[name]
+type skillToolsets struct {
+	path     string
+	declared []string
+	tools    []string // registered tools named in the workflow body
+}
+
+func loadSkillToolsets(t *testing.T) []skillToolsets {
+	t.Helper()
+	registered := registeredToolNamesFromSource(t)
+	var skills []skillToolsets
+	err := filepath.WalkDir("skills", func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || filepath.Base(path) != "SKILL.md" {
+			return err
+		}
+		document, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		match := skillToolsetsPattern.FindSubmatch(document)
+		if match == nil {
+			t.Errorf("%s has no last9-toolsets metadata", path)
+			return nil
+		}
+		skill := skillToolsets{path: path, declared: strings.Fields(string(match[1]))}
+		skillDir := filepath.Dir(path)
+		readErr = filepath.WalkDir(skillDir, func(documentPath string, documentEntry os.DirEntry, walkErr error) error {
+			if walkErr != nil || documentEntry.IsDir() || filepath.Ext(documentPath) != ".md" {
+				return walkErr
+			}
+			body, bodyErr := agentskills.Body(strings.TrimPrefix(documentPath, "skills/"))
+			if bodyErr != nil {
+				return bodyErr
+			}
+			for _, name := range skillToolNamePattern.FindAllString(body, -1) {
+				if registered[name] {
+					skill.tools = append(skill.tools, name)
+				}
+			}
+			return nil
+		})
+		if readErr != nil {
+			return readErr
+		}
+		skills = append(skills, skill)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return skills
+}
+
+func registeredToolNamesFromSource(t *testing.T) map[string]bool {
+	t.Helper()
+	toolsSource, err := os.ReadFile("tools.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := map[string]bool{}
+	for _, match := range regexp.MustCompile(`Name:\s+"([a-z0-9_]+)"`).FindAllStringSubmatch(string(toolsSource), -1) {
+		registered[match[1]] = true
+	}
+	return registered
 }
