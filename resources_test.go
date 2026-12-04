@@ -307,6 +307,12 @@ func TestMetricChartModuleBindsApp(t *testing.T) {
 	}
 }
 
+func TestMetricChartBridgeDoesNotDispatchUntrustedMethodNames(t *testing.T) {
+	if strings.Contains(mcpAppsBridge, "handlers.get(message.method)") {
+		t.Fatal("bridge dispatches a host-controlled method name")
+	}
+}
+
 func TestMetricChartBridgeCompletesHandshake(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
