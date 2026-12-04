@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"last9-mcp/internal/constants"
@@ -33,16 +34,26 @@ type GetLogsArgs struct {
 	Limit           int                      `json:"limit,omitempty" jsonschema:"Maximum rows to return (optional; default: 1000 for aggregate/dataframe queries, 5000 for chunked raw queries)"`
 	Index           string                   `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
 	ResponseMode    string                   `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Optional region override; defaults to the configured datasource region"`
+	MessageField    string                   `json:"message_field,omitempty" jsonschema:"Attribute used as summary message text; empty values fall back to Body"`
 }
 
 // NewGetLogsHandler creates a handler for getting logs using logjson_query parameter
 func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogsArgs) (*mcp.CallToolResult, any, error) {
+	attributeCache := newAttributeDiscoveryCache()
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogsArgs) (*mcp.CallToolResult, any, error) {
+		requestCfg := cfg
+		if region := strings.TrimSpace(args.Region); region != "" {
+			requestCfg.Region = region
+		}
 		// Check if logjson_query is provided
 		if len(args.LogjsonQuery) == 0 {
 			return nil, nil, fmt.Errorf("logjson_query parameter is required. logjson_query is a JSON array of stages (filter/parse/aggregate/window_aggregate) — see last9://reference/logjson")
 		}
 		if err := validateLogResponseMode(args.ResponseMode); err != nil {
+			return nil, nil, err
+		}
+		if _, err := compileLogProjection(args.MessageField, nil); err != nil {
 			return nil, nil, err
 		}
 
@@ -62,7 +73,7 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 		}
 
 		// Handle logjson_query directly
-		result, err := handleLogJSONQuery(ctx, logJSONRequest{req: req, client: client, cfg: cfg, query: sanitizedQuery, args: args})
+		result, err := handleLogJSONQuery(ctx, logJSONRequest{req: req, client: client, cfg: requestCfg, query: sanitizedQuery, args: args, attributeCache: attributeCache})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -111,11 +122,12 @@ func conditionHasFieldOperator(value any, field string, operators map[string]str
 }
 
 type logJSONRequest struct {
-	req    *mcp.CallToolRequest
-	client *http.Client
-	cfg    models.Config
-	query  interface{}
-	args   GetLogsArgs
+	req            *mcp.CallToolRequest
+	client         *http.Client
+	cfg            models.Config
+	query          interface{}
+	args           GetLogsArgs
+	attributeCache *attributeDiscoveryCache
 }
 
 func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToolResult, error) {
@@ -130,6 +142,12 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		return nil, err
 	}
 	args.Index = normalizedIndex
+	if stages, ok := logjsonQuery.([]map[string]interface{}); ok {
+		check := unparsedAttributeCheck{client: client, cfg: cfg, stages: stages, startMs: startTime, endMs: endTime, index: normalizedIndex}
+		if rejection := input.attributeCache.check(ctx, check); rejection != nil {
+			return rejection, nil
+		}
+	}
 
 	hasExplicitIndex := normalizedIndex != ""
 	var cancelLink context.CancelFunc
@@ -158,7 +176,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 				return rangeResult, nil
 			}
 		}
-		if scanResult := scanErrorResult(err, getLogsScanSteps); scanResult != nil {
+		if scanResult := scanErrorResult(err, getLogsScanSteps, cfg.Region); scanResult != nil {
 			return scanResult, nil
 		}
 		return nil, err
@@ -191,24 +209,6 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	if defaultWindow {
 		setDefaultWindowEmptyGuidance(result, "logs", defaultGetLogsLookbackMinutes)
 	}
-	serialized := result
-	if args.ResponseMode != logResponseModeRaw {
-		processed := summarizeLogResult(result, startTime, endTime, truncated)
-		if _, summarized := processed["summary"]; summarized {
-			result, serialized = processed, processed
-			projectSummaryTimes(req, serialized)
-		} else {
-			serialized = mapsClone(result)
-			projectLogTimes(req, serialized)
-		}
-	} else {
-		serialized = mapsClone(result)
-		projectLogTimes(req, serialized)
-	}
-	text := formatJSON(serialized)
-	endProcess(nil)
-
-	// Build deep link URL
 	endLink := utils.StartToolPhase(ctx, "get_logs", "deep_link")
 	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
 	dashboardIndex := ""
@@ -220,8 +220,40 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	if !hasExplicitIndex || dashboardIndex != "" {
 		meta = deeplink.ToMeta(dashboardURL)
 	}
-
 	endLink(nil)
+
+	serialized := result
+	summarized := false
+	if args.ResponseMode != logResponseModeRaw {
+		kind, items, extractErr := extractResultItems(result)
+		rawResultOverBudget := false
+		var rawSerialized map[string]interface{}
+		if extractErr == nil && summaryModeNeedsRawSize(kind, countLogEntriesInResultItems(items)) {
+			rawSerialized = mapsClone(result)
+			projectLogTimes(req, rawSerialized)
+			rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(rawSerialized)}}}
+			rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
+			rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
+		}
+		processed := summarizeLogResultForWire(result, logSummaryScope{
+			startMs: startTime, endMs: endTime, truncated: truncated, rawResultOverBudget: rawResultOverBudget, messageField: args.MessageField,
+		})
+		if _, ok := processed["summary"]; ok {
+			result, serialized = processed, processed
+			projectSummaryTimes(req, serialized)
+			summarized = true
+		} else if rawSerialized != nil {
+			serialized = rawSerialized
+		} else {
+			serialized = mapsClone(result)
+			projectLogTimes(req, serialized)
+		}
+	} else {
+		serialized = mapsClone(result)
+		projectLogTimes(req, serialized)
+	}
+	text := formatJSON(serialized)
+	endProcess(nil)
 
 	// Return the result in MCP format with deep link
 	full := &mcp.CallToolResult{
@@ -232,12 +264,16 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 			},
 		},
 	}
+	if summarized {
+		return boundResult(full, cfg.MCPServerInfo)
+	}
 	kind, items, err := extractResultItems(result)
 	if err != nil || kind != "streams" {
 		return full, nil
 	}
 	count := countLogEntriesInResultItems(items)
-	return boundRawResult(full, count, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
+	budget := rawResultBudget{count: count, responseMode: args.ResponseMode}
+	return boundRawResult(full, budget, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
 		limited := mapsClone(result)
 		data := mapsClone(result["data"].(map[string]interface{}))
 		data["result"] = truncateResultItemsByEntryLimit(items, n)

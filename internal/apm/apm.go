@@ -82,6 +82,11 @@ type PromRangeResponse struct {
 	Values [][]any           `json:"values"`
 }
 
+type PromInstantResponse struct {
+	Metric map[string]string `json:"metric"`
+	Value  []any             `json:"value" jsonschema:"Pair of Unix timestamp in seconds and sample value"`
+}
+
 func parsePromTimeSeries(respBody []byte) ([]TimeSeries, error) {
 	var promResp []PromRangeResponse
 	var resp []TimeSeries
@@ -192,36 +197,6 @@ func NewServiceEnvironmentsHandler(client *http.Client, cfg models.Config) func(
 				&mcp.TextContent{
 					Text: string(responseBodyBytes),
 				},
-			},
-		}, nil, nil
-	}
-}
-
-// ListDatasourcesArgs has no required parameters.
-type ListDatasourcesArgs struct{}
-
-// NewListDatasourcesHandler returns a handler that serves the datasource list from
-// the in-memory cache populated at startup — no extra API call is made.
-// The response is serialized once at registration time since the list never changes.
-func NewListDatasourcesHandler(cfg models.Config) func(context.Context, *mcp.CallToolRequest, ListDatasourcesArgs) (*mcp.CallToolResult, any, error) {
-	type datasourceView struct {
-		Name      string `json:"name"`
-		IsDefault bool   `json:"is_default"`
-	}
-
-	views := make([]datasourceView, 0, len(cfg.Datasources))
-	for _, ds := range cfg.Datasources {
-		views = append(views, datasourceView{
-			Name:      ds.Name,
-			IsDefault: ds.IsDefault,
-		})
-	}
-	out, _ := json.Marshal(views) // slice of plain structs — cannot fail
-
-	return func(_ context.Context, _ *mcp.CallToolRequest, _ ListDatasourcesArgs) (*mcp.CallToolResult, any, error) {
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{
-				&mcp.TextContent{Text: string(out)},
 			},
 		}, nil, nil
 	}

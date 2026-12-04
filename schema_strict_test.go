@@ -58,8 +58,9 @@ func TestServedToolSchemasAreStrictProviderSafe(t *testing.T) {
 	}
 	var out struct {
 		Tools []struct {
-			Name        string         `json:"name"`
-			InputSchema map[string]any `json:"inputSchema"`
+			Name         string         `json:"name"`
+			InputSchema  map[string]any `json:"inputSchema"`
+			OutputSchema map[string]any `json:"outputSchema"`
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
@@ -70,6 +71,9 @@ func TestServedToolSchemasAreStrictProviderSafe(t *testing.T) {
 	}
 	for _, tool := range out.Tools {
 		for _, gap := range strictGaps(tool.InputSchema, "", false) {
+			t.Errorf("%s%s", tool.Name, gap)
+		}
+		for _, gap := range strictGaps(tool.OutputSchema, " output", false) {
 			t.Errorf("%s%s", tool.Name, gap)
 		}
 	}
@@ -86,8 +90,9 @@ func TestServedToolSchemaObjectRootsRejectUnknownProperties(t *testing.T) {
 	}
 	var out struct {
 		Tools []struct {
-			Name        string         `json:"name"`
-			InputSchema map[string]any `json:"inputSchema"`
+			Name         string         `json:"name"`
+			InputSchema  map[string]any `json:"inputSchema"`
+			OutputSchema map[string]any `json:"outputSchema"`
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
@@ -98,14 +103,16 @@ func TestServedToolSchemaObjectRootsRejectUnknownProperties(t *testing.T) {
 	}
 
 	for _, tool := range out.Tools {
-		if tool.InputSchema["type"] != "object" {
-			continue
-		}
-		if reason := schemaRootStrictnessOptOuts[tool.Name]; reason != "" {
-			continue
-		}
-		if additional, ok := tool.InputSchema["additionalProperties"].(bool); !ok || additional {
-			t.Errorf("%s: object root must set additionalProperties to false", tool.Name)
+		for label, schema := range map[string]map[string]any{"input": tool.InputSchema, "output": tool.OutputSchema} {
+			if schema["type"] != "object" {
+				continue
+			}
+			if reason := schemaRootStrictnessOptOuts[tool.Name]; reason != "" {
+				continue
+			}
+			if additional, ok := schema["additionalProperties"].(bool); !ok || additional {
+				t.Errorf("%s: %s object root must set additionalProperties to false", tool.Name, label)
+			}
 		}
 	}
 }

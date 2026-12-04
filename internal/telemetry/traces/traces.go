@@ -33,11 +33,16 @@ type GetTracesArgs struct {
 	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
 	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from current time (default: 60, minimum: 1)"`
 	Limit           int                      `json:"limit,omitempty" jsonschema:"Maximum number of traces to return (optional, default: 5000)"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Optional region override; defaults to the configured datasource region"`
 }
 
 // NewGetTracesHandler creates a handler for getting traces using tracejson_query parameter
 func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTracesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetTracesArgs) (*mcp.CallToolResult, any, error) {
+		requestCfg := cfg
+		if region := strings.TrimSpace(args.Region); region != "" {
+			requestCfg.Region = region
+		}
 		// Check if tracejson_query is provided
 		if len(args.TracejsonQuery) == 0 {
 			return nil, nil, fmt.Errorf("tracejson_query parameter is required. tracejson_query is a JSON array of stages (filter/parse/aggregate/window_aggregate) — see last9://reference/tracejson")
@@ -56,7 +61,7 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		if pipelineHasTraceIDFilter(args.TracejsonQuery) && args.StartTimeISO == "" && args.LookbackMinutes == 0 {
 			return nil, nil, fmt.Errorf("TraceId filters require an explicit window: set lookback_minutes or start_time_iso")
 		}
-		boundFinalSelectLimit(args.TracejsonQuery, effectiveGetTracesLimit(cfg, args.Limit))
+		boundFinalSelectLimit(args.TracejsonQuery, effectiveGetTracesLimit(requestCfg, args.Limit))
 		if _, _, err := parseTimeRangeFromArgs(args); err != nil {
 			return nil, nil, fmt.Errorf("failed to parse time range: %v", err)
 		}
@@ -72,7 +77,12 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		}
 
 		// Handle tracejson_query directly
-		result, err := handleTraceJSONQuery(ctx, client, cfg, args.TracejsonQuery, args)
+		result, err := handleTraceJSONQuery(ctx, client, traceJSONQueryInput{
+			req:   req,
+			cfg:   requestCfg,
+			query: args.TracejsonQuery,
+			args:  args,
+		})
 		if err != nil {
 			if isTraceUpstreamError(err) {
 				return traceToolErrorResult(err), nil, nil
@@ -113,19 +123,27 @@ func conditionReferencesTraceID(value any) bool {
 	return false
 }
 
-func handleTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, args GetTracesArgs) (*mcp.CallToolResult, error) {
+type traceJSONQueryInput struct {
+	req   *mcp.CallToolRequest
+	cfg   models.Config
+	query any
+	args  GetTracesArgs
+}
+
+func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJSONQueryInput) (*mcp.CallToolResult, error) {
+	args := input.args
 	// Determine time range from parameters
 	startTime, endTime, err := parseTimeRangeFromArgs(args)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
 	}
 
-	result, err := fetchTraceJSONQuery(ctx, client, cfg, tracejsonQuery, startTime, endTime, args)
+	result, err := fetchTraceJSONQuery(ctx, client, input.cfg, input.query, startTime, endTime, args)
 	if err != nil {
 		return nil, err
 	}
-	effectiveLimit := effectiveGetTracesLimit(cfg, args.Limit)
-	maxLimit := configuredMaxGetTracesEntries(cfg)
+	effectiveLimit := effectiveGetTracesLimit(input.cfg, args.Limit)
+	maxLimit := configuredMaxGetTracesEntries(input.cfg)
 	if selectLimit, ok := finalSelectLimit(args.TracejsonQuery); ok {
 		effectiveLimit = min(effectiveLimit, selectLimit)
 		maxLimit = min(maxLimit, maxSelectLimit)
@@ -142,10 +160,11 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.C
 		maxLimit:       maxLimit,
 	})
 	addDefaultTraceWindowMetadata(result, args)
+	projectTraceTimes(input.req, result)
 
 	// Build deep link URL
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-	dashboardURL := dlBuilder.BuildTracesLink(startTime, endTime, tracejsonQuery, "", "")
+	dlBuilder := deeplink.NewBuilder(input.cfg.OrgSlug, input.cfg.ClusterID)
+	dashboardURL := dlBuilder.BuildTracesLink(startTime, endTime, input.query, "", "")
 
 	// Return the result in MCP format with deep link
 	return &mcp.CallToolResult{
@@ -369,7 +388,7 @@ func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, newTracePipelineHTTPError(resp)
+		return nil, newTracePipelineHTTPErrorForRegion(resp, cfg.Region)
 	}
 
 	result, err := decodeTraceQueryResponse(resp.Body)

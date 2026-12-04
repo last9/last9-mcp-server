@@ -36,11 +36,13 @@ func FetchAlertsMonitor(ctx context.Context, client *http.Client, cfg models.Con
 // DefaultAlertsWindow is get_alerts' window when the caller sets none.
 const DefaultAlertsWindow = 15 * time.Minute
 
+const alertSnapshotClockSkew = 5 * time.Second
+
 type GetAlertsArgs struct {
 	Limit           *int    `json:"limit,omitempty" jsonschema:"Positive maximum number of alert instances to show across all rules after state filtering. Omit for all matches."`
 	State           string  `json:"state,omitempty" jsonschema:"Filter alert instances by firing or normal. For both states omit the state key entirely. Never send null or all."`
-	TimeISO         string  `json:"time_iso,omitempty" jsonschema:"Evaluation time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	Timestamp       float64 `json:"timestamp,omitempty" jsonschema:"Unix timestamp for query time (deprecated alias; defaults to current time)"`
+	TimeISO         string  `json:"time_iso,omitempty" jsonschema:"RFC3339 snapshot time, at or before now; up to 5 seconds of clock skew allowed. Preferred over timestamp; omit both for now."`
+	Timestamp       float64 `json:"timestamp,omitempty" jsonschema:"Unix seconds snapshot time, at or before now; up to 5 seconds of clock skew allowed. Deprecated alias; omit both for now."`
 	Window          float64 `json:"window,omitempty" jsonschema:"Time window in seconds (default: 900, range: 1-3600)"`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Time window in minutes (default: 15, range: 1-60). Used only when window is omitted."`
 }
@@ -94,7 +96,8 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 			defaultLookbackMinutes = 1
 		}
 
-		_, endTime, err := utils.GetTimeRange(timeParams, defaultLookbackMinutes)
+		now := utils.Now()
+		_, endTime, err := utils.GetTimeRangeAt(timeParams, defaultLookbackMinutes, now)
 		if err != nil {
 			if args.TimeISO != "" {
 				return nil, nil, fmt.Errorf("invalid time_iso format: %w", err)
@@ -102,15 +105,25 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 			return nil, nil, err
 		}
 		timestamp := endTime.Unix()
+		if timestamp > now.Add(alertSnapshotClockSkew).Unix() {
+			return nil, nil, fmt.Errorf("alert snapshot time is in the future. Omit time_iso and timestamp for a snapshot as of now, or supply a past time for a historical snapshot.")
+		}
 
 		alertsResp, err := FetchAlertsMonitor(ctx, client, cfg, AlertsMonitorQuery{Timestamp: timestamp, Window: window, State: args.State})
 		if err != nil {
+			if message, ok := utils.ExpectedEmptyStateMessage(err); ok {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: message}}}, AlertsResponse{AlertRules: []AlertRuleData{}}, nil
+			}
 			return nil, nil, err
 		}
 
 		// Format the response
 		timeStr := time.Unix(alertsResp.Timestamp, 0).UTC().Format("2006-01-02 15:04:05 UTC")
 		formattedResponse := fmt.Sprintf("Alerts for timestamp %s (window: %d seconds):\n", timeStr, alertsResp.Window)
+		if local := utils.ProjectedTime(req, time.Unix(alertsResp.Timestamp, 0)); local != "" {
+			metadata := utils.TimeProjectionMetadata(req, time.Unix(alertsResp.Timestamp, 0))
+			formattedResponse += fmt.Sprintf("Local timestamp: %s (zone: %s, offset: %s)\n", local, metadata["zone"], metadata["utc_offset"])
+		}
 
 		totalAlertInstances := 0
 		for _, rule := range alertsResp.AlertRules {
@@ -145,15 +158,21 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 				if rule.LastFiredAt > 0 {
 					lastFired := time.Unix(rule.LastFiredAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
 					formattedResponse += fmt.Sprintf("  Last Fired At: %s\n", lastFired)
+					if local := utils.ProjectedTime(req, time.Unix(rule.LastFiredAt, 0)); local != "" {
+						formattedResponse += fmt.Sprintf("  Last Fired At Local: %s\n", local)
+					}
 				}
 
 				if rule.Since > 0 {
 					since := time.Unix(rule.Since, 0).UTC().Format("2006-01-02 15:04:05 UTC")
 					formattedResponse += fmt.Sprintf("  Since: %s\n", since)
+					if local := utils.ProjectedTime(req, time.Unix(rule.Since, 0)); local != "" {
+						formattedResponse += fmt.Sprintf("  Since Local: %s\n", local)
+					}
 				}
 
 				if rule.Claim != nil {
-					formattedResponse += formatAlertClaim(rule.Claim)
+					formattedResponse += formatAlertClaim(req, rule.Claim)
 				}
 
 				if len(rule.RuleProperties) > 0 {
@@ -197,6 +216,7 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 		// Build deep link URL
 		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
 		dashboardURL := dlBuilder.BuildAlertingLink((timestamp-window)*1000, timestamp*1000, "", "")
+		alertsResp.AlertRules = rules
 
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),
@@ -205,7 +225,7 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 					Text: formattedResponse,
 				},
 			},
-		}, nil, nil
+		}, alertsResp, nil
 	}
 }
 
@@ -226,7 +246,7 @@ func firstAlertInstances(rules []AlertRuleData, limit int) []AlertRuleData {
 	return shown
 }
 
-func formatAlertClaim(c *AlertClaim) string {
+func formatAlertClaim(req *mcp.CallToolRequest, c *AlertClaim) string {
 	const layout = "2006-01-02 15:04:05 UTC"
 	out := "  Claim:\n"
 	out += fmt.Sprintf("    Owner User ID: %s\n", c.OwnerUserID)
@@ -239,9 +259,15 @@ func formatAlertClaim(c *AlertClaim) string {
 	out += fmt.Sprintf("    Claimed By User ID: %s\n", c.ClaimedByUserID)
 	if c.ClaimedAt > 0 {
 		out += fmt.Sprintf("    Claimed At: %s\n", time.Unix(c.ClaimedAt, 0).UTC().Format(layout))
+		if local := utils.ProjectedTime(req, time.Unix(c.ClaimedAt, 0)); local != "" {
+			out += fmt.Sprintf("    Claimed At Local: %s\n", local)
+		}
 	}
 	if c.MutedUntil > 0 {
 		out += fmt.Sprintf("    Muted Until: %s\n", time.Unix(c.MutedUntil, 0).UTC().Format(layout))
+		if local := utils.ProjectedTime(req, time.Unix(c.MutedUntil, 0)); local != "" {
+			out += fmt.Sprintf("    Muted Until Local: %s\n", local)
+		}
 	}
 	return out
 }
