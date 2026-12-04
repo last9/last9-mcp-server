@@ -36,6 +36,34 @@ type exceptionAggregate struct {
 	SeriesKey             string
 }
 
+type ExceptionRow struct {
+	Fingerprint           string  `json:"fingerprint"`
+	ExceptionID           string  `json:"exception_id"`
+	URL                   string  `json:"url"`
+	ServiceName           string  `json:"service_name"`
+	SpanName              string  `json:"span_name"`
+	ExceptionType         string  `json:"exception_type"`
+	DeploymentEnvironment string  `json:"deployment_environment"`
+	SpanKind              string  `json:"span_kind"`
+	Count                 float64 `json:"count" jsonschema:"Exception occurrences in the query window"`
+	FirstSeen             string  `json:"first_seen,omitempty" jsonschema:"First occurrence time in RFC3339 seconds"`
+	LastSeen              string  `json:"last_seen,omitempty" jsonschema:"Last occurrence time in RFC3339 seconds"`
+	FirstSeenLocal        string  `json:"first_seen_local,omitempty"`
+	LastSeenLocal         string  `json:"last_seen_local,omitempty"`
+}
+
+type ExceptionsResult struct {
+	Exceptions     []ExceptionRow    `json:"exceptions"`
+	Count          int               `json:"count"`
+	MatchedCount   int               `json:"matched_count"`
+	StartTime      string            `json:"start_time" jsonschema:"Query start time in RFC3339 nanoseconds"`
+	EndTime        string            `json:"end_time" jsonschema:"Query end time in RFC3339 nanoseconds"`
+	StartTimeLocal string            `json:"start_time_local,omitempty"`
+	EndTimeLocal   string            `json:"end_time_local,omitempty"`
+	L9Time         map[string]string `json:"l9_time,omitempty"`
+	Hint           string            `json:"hint,omitempty"`
+}
+
 // GetExceptionsArgs defines the input structure for getting exceptions
 type GetExceptionsArgs struct {
 	Limit           float64 `json:"limit,omitempty" jsonschema:"Maximum number of exceptions to return (optional, default: 20)"`
