@@ -1,3 +1,10 @@
+---
+name: last9-dashboards
+description: Use when designing, validating, creating, or refining Last9 dashboards and dashboard panels.
+metadata:
+  last9-prompt: create_dashboard_guide
+  last9-toolsets: "dashboards investigate"
+---
 # Create a dashboard
 
 Use this workflow for a net-new dashboard or to plan a targeted edit. It takes no prompt arguments; use the user's requested scope, purpose and time window. Only call tools available in this session; the full workflow needs the dashboards and investigate toolsets (`--toolsets=dashboards,investigate`; investigate serves the metric, log and trace tools plus `list_datasources`). If discovery, validation or writes are unavailable, explain what remains unverified or unsaved; do not claim completion. A name-only request creates an empty dashboard with `panels: []`, without inventing queries.
