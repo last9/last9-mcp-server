@@ -85,7 +85,7 @@ Or directly in `settings.json`:
 
 ## Agent Skills
 
-Compatible MCP clients discover Last9's bundled investigation, query, dashboard, and alert-authoring skills automatically. In Claude Code v2.1.334 or later, connect the server and use commands such as `/last9:investigate-latency-spike`; no separate skill installation is needed. Skills follow the server's selected toolsets, and write-oriented skills are hidden in read-only mode.
+Clients supporting the MCP skills extension discover Last9's bundled investigation, query, dashboard, and alert-authoring skills automatically. Claude Code v2.1.334 or later supports the extension; Team and Enterprise administrators must first enable MCP skills in managed settings. Once enabled, connect the server and use commands such as `/last9:investigate-latency-spike`; no separate skill installation is needed. Skills follow the server's selected toolsets, and write-oriented skills are hidden in read-only mode.
 
 ## Self-Hosted (STDIO)
 
