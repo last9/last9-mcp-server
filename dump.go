@@ -14,7 +14,6 @@ import (
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/workflows"
 
-	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -54,7 +53,7 @@ func dumpToolsWithConfig(w io.Writer, filter toolsets.Filter, codeMode, enableSQ
 	cfg.CodeMode = codeMode
 	cfg.EnableSQLTool = enableSQL
 
-	server, err := last9mcp.NewServerWithOptions("last9-mcp", Version, last9mcp.WithSkipProviderInit())
+	server, err := newMCPServer("last9-mcp", Version)
 	if err != nil {
 		return fmt.Errorf("failed to create server: %w", err)
 	}
@@ -106,7 +105,7 @@ func dumpToolsWithConfig(w io.Writer, filter toolsets.Filter, codeMode, enableSQ
 // name) to w by round-tripping over in-memory transports — same pattern as
 // dumpTools. No credentials needed; prompts aren't toolset-gated (no --toolsets).
 func dumpPrompts(w io.Writer) error {
-	server, err := last9mcp.NewServerWithOptions("last9-mcp", Version, last9mcp.WithSkipProviderInit())
+	server, err := newMCPServer("last9-mcp", Version)
 	if err != nil {
 		return fmt.Errorf("failed to create server: %w", err)
 	}
