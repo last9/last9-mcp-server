@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,11 +11,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"text/template"
 
+	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/toolsets"
 	last9skills "last9-mcp/skills"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.yaml.in/yaml/v3"
 )
@@ -107,7 +111,7 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter) err
 		}
 		start, err := decodeSkillCursor(cursor)
 		if err != nil || start < 0 || start > len(catalog) {
-			return nil, mcp.ResourceNotFoundError("invalid skills cursor")
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid skills cursor"}
 		}
 		end := min(start+skillsPageSize, len(catalog))
 		result := &listSkillsResult{ResultType: "complete", Skills: catalog[start:end], TTLMs: 0, CacheScope: "public"}
@@ -136,6 +140,14 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter) err
 
 func skillsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if initialized, ok := req.(*mcp.ServerRequest[*mcp.InitializedParams]); ok && initialized.Params == nil {
+			req = &mcp.ServerRequest[*mcp.InitializedParams]{
+				Session: initialized.Session,
+				Params:  &mcp.InitializedParams{},
+				Extra:   initialized.Extra,
+				ID:      initialized.ID,
+			}
+		}
 		result, err := next(ctx, method, req)
 		if err != nil {
 			return result, err
@@ -148,7 +160,9 @@ func skillsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 			capabilities = r.Capabilities
 		}
 		if capabilities != nil {
-			capabilities.Resources = &mcp.ResourceCapabilities{}
+			if capabilities.Resources == nil {
+				capabilities.Resources = &mcp.ResourceCapabilities{}
+			}
 			capabilities.AddExtension(skillsExtension, nil)
 		}
 		return result, nil
@@ -182,7 +196,7 @@ func loadSkillCatalog(filter toolsets.Filter) ([]skillEntry, error) {
 			if walkErr != nil || d.IsDir() {
 				return walkErr
 			}
-			contents, err := last9skills.Files.ReadFile(path)
+			contents, err := readSkillPath(path)
 			if err != nil {
 				return err
 			}
@@ -227,18 +241,28 @@ var toolsetProbes = map[string][]string{
 
 func skillAllowed(frontmatter skillFrontmatter, filter toolsets.Filter) bool {
 	required, _ := frontmatter.Metadata["last9-toolsets"].(string)
+	if strings.Contains(" "+required+" ", " investigate ") && toolsetAllowed("investigate", filter) {
+		return frontmatter.Name != "author-alert" || !filter.ReadOnly
+	}
 	for _, name := range strings.Fields(required) {
-		probes, ok := toolsetProbes[name]
-		if !ok {
+		if !toolsetAllowed(name, filter) {
 			return false
-		}
-		for _, probe := range probes {
-			if !filter.Tools.Allows(probe) {
-				return false
-			}
 		}
 	}
 	return frontmatter.Name != "author-alert" || !filter.ReadOnly
+}
+
+func toolsetAllowed(name string, filter toolsets.Filter) bool {
+	probes, ok := toolsetProbes[name]
+	if !ok {
+		return false
+	}
+	for _, probe := range probes {
+		if !filter.Tools.Allows(probe) {
+			return false
+		}
+	}
+	return true
 }
 
 func readSkillResource(uri string) ([]byte, error) {
@@ -249,7 +273,97 @@ func readSkillResource(uri string) ([]byte, error) {
 	if !fs.ValidPath(path) {
 		return nil, fs.ErrNotExist
 	}
-	return last9skills.Files.ReadFile(path)
+	return readSkillPath(path)
+}
+
+func readSkillPath(path string) ([]byte, error) {
+	contents, err := last9skills.Files.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	values := map[string]string{
+		"alert_group":  "<alert_group>",
+		"dashboard_id": "<dashboard_id>",
+		"db_system":    "<db_system>",
+		"env":          "<env>",
+		"goal":         "<goal>",
+		"host":         "<host>",
+		"panel":        "<panel>",
+		"service":      "<service>",
+		"symptom":      "<symptom>",
+		"time":         "<time>",
+	}
+	rendered, err := renderSkillTemplate(path, contents, values)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasSuffix(path, "/SKILL.md") {
+		return rendered, nil
+	}
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(string(rendered), "\n") {
+		seen[line] = true
+	}
+	var alternatives strings.Builder
+	for _, key := range []string{"alert_group", "dashboard_id", "db_system", "env", "host", "panel", "service"} {
+		variant := cloneSkillValues(values)
+		variant[key] = ""
+		if err := appendSkillVariant(&alternatives, seen, path, contents, variant); err != nil {
+			return nil, err
+		}
+	}
+	for _, symptom := range []string{"latency", "errors", "database"} {
+		variant := cloneSkillValues(values)
+		variant["symptom"] = symptom
+		if err := appendSkillVariant(&alternatives, seen, path, contents, variant); err != nil {
+			return nil, err
+		}
+	}
+	if alternatives.Len() > 0 {
+		rendered = append(rendered, []byte("\nAdditional rendered branches:\n")...)
+		rendered = append(rendered, []byte(alternatives.String())...)
+	}
+	return rendered, nil
+}
+
+func renderSkillTemplate(path string, contents []byte, values map[string]string) ([]byte, error) {
+	tmpl, err := template.New(path).Option("missingkey=zero").Parse(prompts.WorkflowPartials)
+	if err != nil {
+		return nil, fmt.Errorf("parse skill partials: %w", err)
+	}
+	tmpl, err = tmpl.Parse(string(contents))
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	var rendered bytes.Buffer
+	if err := tmpl.Execute(&rendered, values); err != nil {
+		return nil, fmt.Errorf("render %s: %w", path, err)
+	}
+	return rendered.Bytes(), nil
+}
+
+func cloneSkillValues(values map[string]string) map[string]string {
+	clone := make(map[string]string, len(values))
+	for key, value := range values {
+		clone[key] = value
+	}
+	return clone
+}
+
+func appendSkillVariant(out *strings.Builder, seen map[string]bool, path string, contents []byte, values map[string]string) error {
+	rendered, err := renderSkillTemplate(path, contents, values)
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(rendered), "\n") {
+		if line == "" || seen[line] {
+			continue
+		}
+		seen[line] = true
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	return nil
 }
 
 func resourceName(uri string) string {
