@@ -64,6 +64,8 @@ func TestDiscoveryOrderAcrossEveryHTTPServerVariant(t *testing.T) {
 			for _, readOnly := range []bool{false, true} {
 				name := key + "/code=" + strconv.FormatBool(codeMode) + "/read_only=" + strconv.FormatBool(readOnly)
 				t.Run(name, func(t *testing.T) {
+					// ponytail: ~1,100 server builds; run them across cores, sample fewer variants if CI is still tight.
+					t.Parallel()
 					cfg := testToolRegistrationConfig()
 					cfg.CodeMode = codeMode
 					cfg.ToolFilter = toolsets.Filter{Tools: allowed, ReadOnly: readOnly}
