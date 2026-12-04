@@ -117,6 +117,30 @@ func TestServedSkillsOnlyReferenceAvailableTools(t *testing.T) {
 	}
 }
 
+func TestEverySkillIsServedByADeclaredToolset(t *testing.T) {
+	for _, skill := range loadSkillToolsets(t) {
+		served := false
+		for _, declared := range skill.declared {
+			filter, err := toolsets.NewFilter(declared, false, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			catalog, err := loadSkillCatalog(filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range catalog {
+				if entry.URI == "skill://"+strings.TrimPrefix(skill.path, "skills/") {
+					served = true
+				}
+			}
+		}
+		if !served {
+			t.Errorf("%s is not served by any declared toolset %v", skill.path, skill.declared)
+		}
+	}
+}
+
 func TestServedSkillResourcesAreRendered(t *testing.T) {
 	catalog, err := loadSkillCatalog(toolsets.Filter{})
 	if err != nil {
