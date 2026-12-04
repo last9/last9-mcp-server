@@ -53,6 +53,7 @@ func TestMetricStatusMetricNameCorrectionAndRetry(t *testing.T) {
 
 	cfg := testToolRegistrationConfig()
 	cfg.APIBaseURL = api.URL
+	cfg.ToolFilter.Tools = toolsets.Set{"get_metric_status": {}}
 	session := connectTestSession(t, cfg, api.Client())
 	result := callRegisteredTool(t, session, &mcp.CallToolParams{
 		Name: "get_metric_status", Arguments: json.RawMessage(`{"metric_name":"up","window_minutes":5}`),
