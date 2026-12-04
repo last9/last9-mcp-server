@@ -166,13 +166,16 @@ func registeredToolsForConfig(t *testing.T, cfg models.Config) []*mcp.Tool {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	if _, err := registerAllTools(server, cfg); err != nil {
 		t.Fatal(err)
 	}
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	if _, err := server.Server.Connect(context.Background(), serverTransport, nil); err != nil {
+	serverSession, err := server.Server.Connect(context.Background(), serverTransport, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = serverSession.Close() })
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "test"}, nil).Connect(context.Background(), clientTransport, nil)
 	if err != nil {
 		t.Fatal(err)
