@@ -57,11 +57,15 @@ class qB {
       else pending.resolve(message.result);
       return;
     }
-    const handler = this.handlers.get(message.method);
-    if (!handler) return;
+    if (message.method === "ui/notifications/tool-result") {
+      const handler = this.handlers.get("ui/notifications/tool-result");
+      if (handler) handler(message.params);
+      return;
+    }
     if (message.method === "ui/notifications/host-context-changed") {
       this.hostContext = { ...this.hostContext, ...message.params };
+      const handler = this.handlers.get("ui/notifications/host-context-changed");
+      if (handler) handler(message.params);
     }
-    handler(message.params);
   }
 }
