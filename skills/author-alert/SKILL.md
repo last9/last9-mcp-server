@@ -1,3 +1,10 @@
+---
+name: author-alert
+description: Use when authoring or refining a Last9 alert rule, including alerts based on dashboard panels.
+metadata:
+  last9-prompt: author-alert
+  last9-toolsets: "alerts metrics"
+---
 Workflow: author a Last9 alert rule for: {{.goal}}{{if .alert_group}} (alert group "{{.alert_group}}"){{end}}.
 
 Before starting, confirm this session exposes the tools needed for this workflow: `get_alert_groups`, `get_entity_kpis`, `prometheus_range_query`, `recommend_alert_config`, `validate_alert_expression`, `create_alert`, `get_entity_alert_rules` and `patch_alert`. `create_kpi` is needed only if no suitable KPI exists; `get_dashboard` is also needed when `dashboard_id` is provided. If a required tool is unavailable, tell the user which toolset or permission is needed and stop without attempting that call.
