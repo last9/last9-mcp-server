@@ -21,6 +21,7 @@ func newInMemoryClientSession(t *testing.T) *mcp.ClientSession {
 	if err != nil {
 		t.Fatalf("NewServerWithOptions error = %v", err)
 	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 
 	if _, err := registerAllTools(server, cfg); err != nil {
 		t.Fatalf("registerAllTools error = %v", err)
@@ -29,9 +30,11 @@ func newInMemoryClientSession(t *testing.T) *mcp.ClientSession {
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
 	ctx := context.Background()
-	if _, err := server.Server.Connect(ctx, serverTransport, nil); err != nil {
+	serverSession, err := server.Server.Connect(ctx, serverTransport, nil)
+	if err != nil {
 		t.Fatalf("server.Connect error = %v", err)
 	}
+	t.Cleanup(func() { _ = serverSession.Close() })
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "test"}, nil)
 	session, err := client.Connect(ctx, clientTransport, nil)
