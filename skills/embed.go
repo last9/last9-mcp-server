@@ -11,14 +11,18 @@ import (
 //go:embed */SKILL.md */references/*.md
 var Files embed.FS
 
+var readFile = Files.ReadFile
+
 // Body returns a skill document without its YAML frontmatter.
 func Body(path string) (string, error) {
-	data, err := Files.ReadFile(path)
+	data, err := readFile(path)
 	if err != nil {
 		return "", err
 	}
-	const delimiter = "---\n"
-	if !strings.HasPrefix(string(data), delimiter) {
+	delimiter := "---\n"
+	if strings.HasPrefix(string(data), "---\r\n") {
+		delimiter = "---\r\n"
+	} else if !strings.HasPrefix(string(data), delimiter) {
 		return string(data), nil
 	}
 	parts := strings.SplitN(string(data), delimiter, 3)

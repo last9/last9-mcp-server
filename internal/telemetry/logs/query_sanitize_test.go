@@ -1063,16 +1063,18 @@ func TestPrepareLogJSONQueryRejectsNonMandatoryOrNonNumericRegexGuards(t *testin
 }
 
 func TestGetLogsHandlerPartialGroupedCountSkipsCountSanity(t *testing.T) {
-	logsRequests := 0
-	baselineRequests := 0
+	var logsRequests atomic.Int32
+	var baselineRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case constants.EndpointLogsQueryRange:
-			logsRequests++
+			logsRequests.Add(1)
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"dataframe","result":[{"metric":{"row_count":7,"route":"/a"},"values":[]},{"metric":{"row_count":11,"route":"/b"},"values":[]}]}}`))
+		case constants.EndpointLogsSeries:
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"example-service","route":"/a"}]}`))
 		case constants.EndpointPromQueryInstant:
-			baselineRequests++
+			baselineRequests.Add(1)
 			_, _ = w.Write([]byte(`[{"metric":{},"value":[1700000000,"100"]}]`))
 		default:
 			http.Error(w, "unexpected path", http.StatusNotFound)
@@ -1103,11 +1105,11 @@ func TestGetLogsHandlerPartialGroupedCountSkipsCountSanity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}
-	if logsRequests != 2 {
-		t.Fatalf("expected body sampling and the aggregate query, got %d logs requests", logsRequests)
+	if got := logsRequests.Load(); got != 2 {
+		t.Fatalf("expected body sampling and the aggregate query, got %d logs requests", got)
 	}
-	if baselineRequests != 0 {
-		t.Fatalf("partial aggregate must skip count sanity baseline, got %d requests", baselineRequests)
+	if got := baselineRequests.Load(); got != 0 {
+		t.Fatalf("partial aggregate must skip count sanity baseline, got %d requests", got)
 	}
 
 	body := decodeGetLogsBody(t, result)
