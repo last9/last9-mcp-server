@@ -341,6 +341,43 @@ process.exit(0);
 	}
 }
 
+func TestMetricChartReportsSizeAndAnswersTeardown(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	prelude := `
+let listener,resizeObserver;
+const messages=[];
+const parent={postMessage(message){
+  messages.push(message);
+  if(message.method==='ui/initialize')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{hostContext:{}}}}));
+}};
+const root={dataset:{},style:{setProperty(){}},getBoundingClientRect(){return {height:292}}};
+globalThis.requestAnimationFrame=callback=>callback();
+globalThis.ResizeObserver=class {constructor(callback){resizeObserver=callback}observe(){}};
+globalThis.window={innerWidth:800,addEventListener(name,handler){if(name==='message')listener=handler},parent};
+globalThis.document={documentElement:root,body:{},querySelector(){return {}}};
+`
+	assertion := `
+await new Promise(resolve=>setTimeout(resolve,0));
+const size=messages.find(message=>message.method==='ui/notifications/size-changed');
+if(size?.params?.width!==800||size?.params?.height!==292)throw new Error('size notification missing');
+listener({source:parent,data:{jsonrpc:'2.0',id:99,method:'ui/resource-teardown',params:{}}});
+await new Promise(resolve=>setTimeout(resolve,0));
+const teardown=messages.find(message=>message.id===99&&Object.hasOwn(message,'result'));
+if(!teardown||Object.keys(teardown.result).length)throw new Error('teardown response missing');
+resizeObserver();
+process.exit(0);
+`
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(prelude + metricChartModule(t) + assertion)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("complete metric chart lifecycle: %v: %s", err, output)
+	}
+}
+
 func TestMetricChartRendersManySeries(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
