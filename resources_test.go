@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
@@ -200,19 +203,27 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 	}
 }
 
-func TestMetricChartStructuredContentPreservedForAllClients(t *testing.T) {
+func TestMetricChartStructuredContentMatchesClientCapability(t *testing.T) {
+	upstream := typedPromServer(t, true)
+	defer upstream.Close()
+	cfg := typedOutputConfig(upstream.URL)
 	for _, tc := range []struct {
 		name string
 		caps *mcp.ClientCapabilities
+		apps bool
 	}{
 		{name: "standard client", caps: &mcp.ClientCapabilities{}},
-		{name: "apps client", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}},
+		{name: "apps client", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}, apps: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newRegisterTestServer(t)
-			server.Server.AddTool(&mcp.Tool{Name: "prometheus_range_query", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				return &mcp.CallToolResult{StructuredContent: map[string]any{"series": []any{}}}, nil
-			})
+			gate := newToolGate(toolsets.Filter{})
+			if err := registerIfAllowed(server, gate, &mcp.Tool{Name: "prometheus_range_query", InputSchema: apm.PromqlRangeQueryInputSchema()}, withStructuredRangeSeries(apm.NewPromqlRangeQueryHandler(upstream.Client(), cfg))); err != nil {
+				t.Fatal(err)
+			}
+			if err := gate.registerAdmitted(); err != nil {
+				t.Fatal(err)
+			}
 			server.Server.AddReceivingMiddleware(mcpAppsMiddleware)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -230,12 +241,20 @@ func TestMetricChartStructuredContentPreservedForAllClients(t *testing.T) {
 			}
 			defer session.Close()
 
-			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "prometheus_range_query", Arguments: map[string]any{}})
+			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "prometheus_range_query", Arguments: map[string]any{"query": "up", "lookback_minutes": 5}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.StructuredContent == nil {
-				t.Error("structured content was stripped")
+			raw, err := json.Marshal(result.StructuredContent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.apps {
+				if !bytes.Contains(raw, []byte(`"query":"up"`)) || !bytes.Contains(raw, []byte(`"timestamp":1700000000`)) {
+					t.Fatalf("Apps structured content = %s, want chart payload", raw)
+				}
+			} else if bytes.Contains(raw, []byte(`"query"`)) || !bytes.Contains(raw, []byte(`[1700000000,"4"]`)) {
+				t.Fatalf("ordinary structured content = %s, want raw typed series", raw)
 			}
 		})
 	}

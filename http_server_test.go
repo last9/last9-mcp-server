@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/models"
@@ -921,10 +922,16 @@ func TestHTTPSendFeedbackClientIdentityComesFromInitializeSession(t *testing.T) 
 }
 
 func TestHTTPAppsCapabilityComesFromInitializeSession(t *testing.T) {
+	upstream := typedPromServer(t, true)
+	defer upstream.Close()
 	server := newRegisterTestServer(t)
-	server.Server.AddTool(&mcp.Tool{Name: "prometheus_range_query", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return &mcp.CallToolResult{StructuredContent: map[string]any{"series": []any{}}}, nil
-	})
+	gate := newToolGate(toolsets.Filter{})
+	if err := registerIfAllowed(server, gate, &mcp.Tool{Name: "prometheus_range_query", InputSchema: apm.PromqlRangeQueryInputSchema()}, withStructuredRangeSeries(apm.NewPromqlRangeQueryHandler(upstream.Client(), typedOutputConfig(upstream.URL)))); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.registerAdmitted(); err != nil {
+		t.Fatal(err)
+	}
 	server.Server.AddReceivingMiddleware(mcpAppsMiddleware)
 	ts := httptest.NewServer(NewHTTPServer(server, models.Config{}, nil).Handler())
 	t.Cleanup(ts.Close)
@@ -951,13 +958,13 @@ func TestHTTPAppsCapabilityComesFromInitializeSession(t *testing.T) {
 		t.Fatalf("Apps capability leaked to a request without its session: %s", raw)
 	}
 
-	call := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"prometheus_range_query","arguments":{}}}`
+	call := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"prometheus_range_query","arguments":{"query":"up","lookback_minutes":5}}}`
 	status, _, raw = postMCP(t, ts.URL+"/mcp", sessionID, call)
-	if status != http.StatusOK || !strings.Contains(raw, `"structuredContent":{"series":[]}`) {
+	if status != http.StatusOK || !strings.Contains(raw, `"query":"up"`) || !strings.Contains(raw, `"timestamp":1700000000`) {
 		t.Fatalf("Apps tools/call: status %d, body %s", status, raw)
 	}
 	status, _, raw = postMCP(t, ts.URL+"/mcp", "", call)
-	if status != http.StatusOK || !strings.Contains(raw, `"structuredContent":{"series":[]}`) {
+	if status != http.StatusOK || strings.Contains(raw, `"query":"up"`) || !strings.Contains(raw, `[1700000000,"4"]`) {
 		t.Fatalf("non-Apps tools/call: status %d, body %s", status, raw)
 	}
 }
