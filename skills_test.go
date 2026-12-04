@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -201,8 +203,24 @@ func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		var output bytes.Buffer
+		if err := dumpTools(&output, toolsets.Filter{Tools: set}); err != nil {
+			t.Fatal(err)
+		}
+		var dump struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(output.Bytes(), &dump); err != nil {
+			t.Fatal(err)
+		}
+		served := make(map[string]bool, len(dump.Tools))
+		for _, tool := range dump.Tools {
+			served[tool.Name] = true
+		}
 		for _, name := range skill.tools {
-			if !set.Allows(name) {
+			if !served[name] {
 				t.Errorf("%s names %q but its declared toolsets do not serve it", skill.path, name)
 			}
 		}
