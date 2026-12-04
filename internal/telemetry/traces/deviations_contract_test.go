@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	agentskills "last9-mcp/skills"
 )
 
 // A verbatim copy of the endpoint's published example response. Shared artifact: if
@@ -129,7 +131,7 @@ func TestDeviationDescriptionDistinguishesComparisonWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recipes, err := os.ReadFile(filepath.Clean("../../../skills/on-call-runbook/references/tool_recipes.md"))
+	recipes, err := agentskills.Files.ReadFile("on-call-runbook/references/tool_recipes.md")
 	if err != nil {
 		t.Fatal(err)
 	}

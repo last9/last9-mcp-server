@@ -83,6 +83,21 @@ Or directly in `settings.json`:
 
 ---
 
+## Agent Skills and plugins
+
+The generated bundles in [`plugins/`](plugins/) combine the Last9 Agent Skills with the hosted MCP connection. Set `LAST9_ORG_SLUG` to the slug in your Last9 URL before installing; if a client does not expand environment variables in MCP URLs, replace `${LAST9_ORG_SLUG}` in its generated `.mcp.json`.
+
+- Claude Code: `claude --plugin-dir ./plugins/claude`
+- Cursor: import the repository as a marketplace, then install the `last9` plugin from **Customize**.
+- Codex: copy `plugins/codex/.agents` into the repository, or install the published skills with `npx skills add last9/agent-skills`.
+- Amp: import `plugins/amp/last9`; its MCP server loads lazily with only the tools referenced by the bundled skills.
+
+The Codex bundle includes an opt-in `PreToolUse` guard for Codex CLI 0.173.0 and newer. After installing the plugin, review and enable its hook when Codex asks you to trust it. The synchronous hook validates Last9 write arguments against schemas generated from `dump-tools` and explicitly denies arguments that fail validation. Read-only tools bypass the guard, and malformed hook events (invalid JSON, a missing or non-string `tool_name`, or a missing or non-object `tool_input`) are ignored without a traceback. Codex may continue a tool call if the hook crashes or exceeds its five-second timeout, so this guard is defense in depth: it does not replace server-side validation, OAuth scopes, or user approval.
+
+Regenerate all bundles with `make plugins`; generated files under `plugins/` must not be edited directly.
+
+---
+
 ## Self-Hosted (STDIO)
 
 Use this when your MCP client doesn't support HTTP transport, or when you need the server running locally.
