@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Added an opt-in MCP Apps metric chart and structured series output for `prometheus_range_query`, while preserving text-only results for other clients (#757).
+- Added an opt-in MCP Apps metric chart to `prometheus_range_query`; all clients retain its typed raw series and unchanged text, while chart-capable results add query, window, timezone, unit and absolute-link metadata (#757).
 - Added reusable Agent Skills for Last9 investigation, querying, dashboards and alert authoring; existing MCP prompts and reference resources are generated from the same skill files without changing their names, arguments, URIs or content (#772).
 - `get_alerts`, `get_exceptions`, both Prometheus query tools, both service summary tools, `list_datasources`, and `get_workspace_overview` now publish typed output schemas and return matching structured content alongside unchanged text; Code Mode signatures expose those outputs and scripts consume them directly (#768).
 - Tool descriptions now fit client loading cutoffs; `get_service_logs` advertises its enforced 32,000-byte result limit, and four common entry points request eager loading in supporting clients (#769).
