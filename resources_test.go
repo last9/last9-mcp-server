@@ -134,12 +134,13 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 		{name: "apps client", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server, err := last9mcp.NewServerWithOptions("last9-mcp", Version, last9mcp.WithSkipProviderInit())
-			if err != nil {
+			server := newRegisterTestServer(t)
+			registerReferenceResources(server)
+			gate := newToolGate(toolsets.Filter{})
+			if err := registerIfAllowed(server, gate, &mcp.Tool{Name: "prometheus_range_query", Annotations: readOnlyTool("Prometheus Range Query")}, noopHandler); err != nil {
 				t.Fatal(err)
 			}
-			registerReferenceResources(server)
-			if _, err := registerAllTools(server, models.Config{}); err != nil {
+			if err := gate.registerAdmitted(); err != nil {
 				t.Fatal(err)
 			}
 
