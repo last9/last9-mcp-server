@@ -50,7 +50,7 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 		"dashboards":  {},
 		"profiles":    {},
 		"grafana":     {},
-		"investigate": {"analyze-slow-queries", "diagnose-error-rate", "exception-root-cause-investigation", "investigate-latency-spike", "scoped-log-attribute-discovery"},
+		"investigate": {"analyze-slow-queries", "diagnose-error-rate", "exception-root-cause-investigation", "investigate-latency-spike", "last9-dashboards", "last9-query-languages", "on-call-runbook", "scoped-log-attribute-discovery"},
 	}
 	for name, want := range wantByToolset {
 		t.Run(name, func(t *testing.T) {
@@ -81,6 +81,42 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 		if skill.Frontmatter.Name == "author-alert" {
 			t.Fatal("author-alert served in read-only mode")
 		}
+	}
+}
+
+func TestServedSkillResourcesAreRendered(t *testing.T) {
+	catalog, err := loadSkillCatalog(toolsets.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, skill := range catalog {
+		for _, resource := range skill.Resources {
+			data, err := readSkillResource(resource.URI)
+			if err != nil {
+				t.Fatalf("read %s: %v", resource.URI, err)
+			}
+			if strings.Contains(string(data), "{{") {
+				t.Errorf("%s contains an unrendered template action", resource.URI)
+			}
+			if strings.HasSuffix(resource.URI, "/SKILL.md") {
+				raw, err := last9skills.Files.ReadFile(strings.TrimPrefix(resource.URI, "skill://"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, tool := range skillToolNamePattern.FindAllString(string(raw), -1) {
+					if !strings.Contains(string(data), tool) {
+						t.Errorf("%s omits workflow tool %s", resource.URI, tool)
+					}
+				}
+			}
+		}
+	}
+	diagnose, err := readSkillResource("skill://diagnose-error-rate/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(diagnose), "get_emerging_log_patterns") {
+		t.Fatal("diagnose-error-rate does not include the shared log novelty step")
 	}
 }
 
@@ -150,6 +186,9 @@ func TestSkillsMethodsAndResources(t *testing.T) {
 	if capabilities.Resources == nil || capabilities.Extensions[skillsExtension] == nil {
 		t.Fatalf("initialize capabilities = %#v", capabilities)
 	}
+	if !capabilities.Resources.ListChanged {
+		t.Fatal("skills extension cleared resources.listChanged")
+	}
 
 	listed, err := mcp.CallCustomMethod[*listSkillsParams, *listSkillsResult](context.Background(), cs, "skills/list", &listSkillsParams{})
 	if err != nil {
@@ -182,6 +221,35 @@ func TestSkillsMethodsAndResources(t *testing.T) {
 	read, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: got.Skill.Resources[0].URI})
 	if err != nil || len(read.Contents) != 1 || read.Contents[0].Text == "" {
 		t.Fatalf("resources/read = %#v, %v", read, err)
+	}
+}
+
+func TestHTTPSkillsListRejectsInvalidCursorAsInvalidParams(t *testing.T) {
+	ts, _ := newToolsetHTTPServer(t, "")
+
+	for _, cursor := range []string{"garbage", "LTE"} {
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"skills/list","params":{"cursor":%q}}`, cursor)
+		status, response := postRPC(t, ts, "", "", body, nil)
+		if status != http.StatusOK || !strings.Contains(response, `"code":-32602`) {
+			t.Errorf("cursor %q: status %d body %q", cursor, status, response)
+		}
+	}
+}
+
+func TestSkillsMiddlewareNormalizesOmittedInitializedParams(t *testing.T) {
+	handler := skillsCapabilitiesMiddleware(func(_ context.Context, _ string, req mcp.Request) (mcp.Result, error) {
+		req.GetParams().GetMeta()
+		return nil, nil
+	})
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			t.Fatalf("middleware panicked on omitted initialized params: %v", recovered)
+		}
+	}()
+	var params *mcp.InitializedParams
+	req := &mcp.ServerRequest[*mcp.InitializedParams]{Params: params}
+	if _, err := handler(context.Background(), "notifications/initialized", req); err != nil {
+		t.Fatal(err)
 	}
 }
 
