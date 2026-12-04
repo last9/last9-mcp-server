@@ -262,7 +262,8 @@ func TestMetricChartRendersManySeries(t *testing.T) {
 		t.Skip("node is unavailable")
 	}
 	prelude := `
-const context={scale(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fillText(){},measureText(){return {width:10}}};
+const labels=[];
+const context={scale(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fillText(text){labels.push(text)},measureText(){return {width:10}}};
 const canvas={clientWidth:800,clientHeight:260,getContext(){return context}};
 globalThis.devicePixelRatio=1;
 globalThis.getComputedStyle=()=>({getPropertyValue(){return ''},color:'#202124'});
@@ -360,7 +361,8 @@ class App {
 }
 `, 1)
 	prelude := `
-const context={scale(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fillText(){},measureText(){return {width:10}}};
+const labels=[];
+const context={scale(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fillText(text){labels.push(text)},measureText(){return {width:10}}};
 const elements={
   '#chart':{clientWidth:800,clientHeight:260,getContext(){return context}},
   '#query':{},'#range':{},'#reference':{},'#empty':{},
@@ -375,11 +377,15 @@ globalThis.document={documentElement:root,createElement(){return {style:{},appen
 	assertion := `
 const content={start_time:0,end_time:60,series:[{values:[{timestamp:0,value:1},{timestamp:60,value:2}]}]};
 for(const timezone of ['Asia/Kolkata','not/a-zone']){
+  labels.length=0;
   elements['#range'].textContent='';
   elements['#chart'].hidden=true;
   render({structuredContent:{...content,timezone}});
   if(!elements['#range'].textContent)throw new Error('range missing for '+timezone);
   if(elements['#chart'].hidden)throw new Error('chart hidden for '+timezone);
+  const axisLabels=labels.slice(-2);
+  const expected=[0,60000].map(timestamp=>{try{return new Date(timestamp).toLocaleTimeString(undefined,{timeZone:timezone})}catch(error){if(!(error instanceof RangeError))throw error;return new Date(timestamp).toLocaleTimeString()}});
+  if(axisLabels.join('|')!==expected.join('|'))throw new Error('axis timezone mismatch for '+timezone+': '+axisLabels.join('|'));
 }
 process.exit(0);
 `
