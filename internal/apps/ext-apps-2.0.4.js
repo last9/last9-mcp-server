@@ -5,6 +5,7 @@ class qB {
     this.handlers = new Map();
     this.pending = new Map();
     this.nextID = 1;
+    this.resizeObserver = undefined;
   }
 
   set ontoolresult(handler) {
@@ -43,12 +44,43 @@ class qB {
     });
     this.hostContext = initialized.hostContext;
     this.notify("ui/notifications/initialized");
+    this.observeSize();
+  }
+
+  observeSize() {
+    const root = document.documentElement;
+    if (typeof ResizeObserver !== "function" || typeof root?.getBoundingClientRect !== "function") return;
+    let scheduled = false;
+    let width;
+    let height;
+    const report = () => {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        const nextWidth = Math.ceil(window.innerWidth);
+        const nextHeight = Math.ceil(root.getBoundingClientRect().height);
+        if (nextWidth === width && nextHeight === height) return;
+        width = nextWidth;
+        height = nextHeight;
+        this.notify("ui/notifications/size-changed", { width, height });
+      });
+    };
+    report();
+    this.resizeObserver = new ResizeObserver(report);
+    this.resizeObserver.observe(root);
+    this.resizeObserver.observe(document.body);
   }
 
   receive(event) {
     if (event.source && event.source !== window.parent) return;
     const message = event.data;
     if (!message || message.jsonrpc !== "2.0") return;
+    if (Object.hasOwn(message, "id") && message.method === "ui/resource-teardown") {
+      this.resizeObserver?.disconnect();
+      window.parent.postMessage({ jsonrpc: "2.0", id: message.id, result: {} }, "*");
+      return;
+    }
     if (Object.hasOwn(message, "id")) {
       const pending = this.pending.get(message.id);
       if (!pending) return;

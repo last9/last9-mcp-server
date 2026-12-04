@@ -352,10 +352,11 @@ const messages=[];
 const parent={postMessage(message){
   messages.push(message);
   if(message.method==='ui/initialize')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{hostContext:{}}}}));
+  if(message.method==='ui/open-link')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{}}}));
 }};
 const root={dataset:{},style:{setProperty(){}},getBoundingClientRect(){return {height:292}}};
 globalThis.requestAnimationFrame=callback=>callback();
-globalThis.ResizeObserver=class {constructor(callback){resizeObserver=callback}observe(){}};
+globalThis.ResizeObserver=class {constructor(callback){resizeObserver=callback}observe(){}disconnect(){}};
 globalThis.window={innerWidth:800,addEventListener(name,handler){if(name==='message')listener=handler},parent};
 globalThis.document={documentElement:root,body:{},querySelector(){return {}}};
 `
@@ -363,6 +364,15 @@ globalThis.document={documentElement:root,body:{},querySelector(){return {}}};
 await new Promise(resolve=>setTimeout(resolve,0));
 const size=messages.find(message=>message.method==='ui/notifications/size-changed');
 if(size?.params?.width!==800||size?.params?.height!==292)throw new Error('size notification missing');
+let toolResult,hostContext;
+app.ontoolresult=result=>toolResult=result;
+app.onhostcontextchanged=context=>hostContext=context;
+listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-result',params:{structuredContent:{query:'up'}}}});
+listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/host-context-changed',params:{theme:'dark'}}});
+if(toolResult?.structuredContent?.query!=='up')throw new Error('tool result missing');
+if(hostContext?.theme!=='dark'||app.getHostContext().theme!=='dark')throw new Error('host context update missing');
+await app.openLink({url:'https://example.com'});
+if(!messages.some(message=>message.method==='ui/open-link'&&message.params.url==='https://example.com'))throw new Error('open-link request missing');
 listener({source:parent,data:{jsonrpc:'2.0',id:99,method:'ui/resource-teardown',params:{}}});
 await new Promise(resolve=>setTimeout(resolve,0));
 const teardown=messages.find(message=>message.id===99&&Object.hasOwn(message,'result'));
