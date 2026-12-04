@@ -169,6 +169,11 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 			if chartResource != tc.want {
 				t.Errorf("chart resource advertised = %v, want %v", chartResource, tc.want)
 			}
+			if !tc.want {
+				if _, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: resourceURIMetricChart}); err == nil {
+					t.Fatal("ordinary client read chart resource")
+				}
+			}
 			if tc.want {
 				read, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: resourceURIMetricChart})
 				if err != nil {
@@ -178,7 +183,10 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 					t.Fatalf("unexpected chart resource: %+v", read.Contents)
 				}
 				body := read.Contents[0].Text
-				for _, want := range []string{"@modelcontextprotocol/ext-apps 2.0.4", "structuredContent", "prefers-color-scheme:dark", "ui/initialize"} {
+				if len(body) > 32*1024 {
+					t.Errorf("chart resource body = %d bytes, want at most 32 KiB", len(body))
+				}
+				for _, want := range []string{"MCP Apps 2025-11-21 bridge", "structuredContent", "prefers-color-scheme:dark", "ui/initialize"} {
 					if !strings.Contains(body, want) {
 						t.Errorf("chart resource missing %q", want)
 					}
@@ -296,6 +304,34 @@ func TestMetricChartModuleBindsApp(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("execute assembled metric chart module: %v: %s", err, output)
+	}
+}
+
+func TestMetricChartBridgeCompletesHandshake(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	prelude := `
+let listener,initialized=false;
+const parent={postMessage(message){
+  if(message.method==='ui/initialize')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{hostContext:{theme:'dark'}}}}));
+  if(message.method==='ui/notifications/initialized')initialized=true;
+}};
+globalThis.window={addEventListener(name,handler){if(name==='message')listener=handler},parent};
+globalThis.document={documentElement:{dataset:{},style:{setProperty(){}}},querySelector(){return {}}};
+`
+	assertion := `
+await new Promise(resolve=>setTimeout(resolve,0));
+if(!initialized)throw new Error('initialized notification missing');
+if(app.getHostContext().theme!=='dark')throw new Error('host context missing');
+process.exit(0);
+`
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(prelude + metricChartModule(t) + assertion)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("complete metric chart bridge handshake: %v: %s", err, output)
 	}
 }
 
@@ -442,7 +478,7 @@ process.exit(0);
 
 func metricChartModule(t *testing.T) string {
 	t.Helper()
-	body := strings.Replace(metricChartHTML, "/*__EXT_APPS_SDK__*/", extAppsSDK, 1)
+	body := strings.Replace(metricChartHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1)
 	start := strings.Index(body, `<script type="module">`)
 	end := strings.Index(body, "</script>")
 	if start < 0 || end < 0 || end <= start {

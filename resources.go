@@ -30,7 +30,7 @@ const (
 var metricChartHTML string
 
 //go:embed internal/apps/ext-apps-2.0.4.js
-var extAppsSDK string
+var mcpAppsBridge string
 
 // registerReferenceResources registers whale tool manuals as MCP resources.
 // Always registered (not gated by toolsets) so a metrics-only session can still
@@ -90,7 +90,7 @@ func registerMetricChart(server *last9mcp.Last9MCPServer) {
 			return nil, mcp.ResourceNotFoundError(req.Params.URI)
 		}
 		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
-			URI: resourceURIMetricChart, MIMEType: mcpAppsMIMEType, Text: strings.Replace(metricChartHTML, "/*__EXT_APPS_SDK__*/", extAppsSDK, 1),
+			URI: resourceURIMetricChart, MIMEType: mcpAppsMIMEType, Text: strings.Replace(metricChartHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1),
 			Meta: mcp.Meta{"ui": map[string]any{"prefersBorder": true}},
 		}}}, nil
 	})
@@ -99,6 +99,12 @@ func registerMetricChart(server *last9mcp.Last9MCPServer) {
 
 func mcpAppsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method == "resources/read" {
+			read, ok := req.(*mcp.ReadResourceRequest)
+			if ok && read.Params != nil && read.Params.URI == resourceURIMetricChart && !clientSupportsApps(ctx, req) {
+				return nil, mcp.ResourceNotFoundError(read.Params.URI)
+			}
+		}
 		result, err := next(ctx, method, req)
 		if err != nil {
 			return result, err
