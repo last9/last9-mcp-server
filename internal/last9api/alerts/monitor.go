@@ -37,8 +37,8 @@ type GetMonitorResponse struct {
 }
 
 type GetMonitorDetailsResponse struct {
-	Timestamp  int64           `json:"timestamp"`
-	Window     int64           `json:"window"`
+	Timestamp  int64           `json:"timestamp" jsonschema:"Snapshot time in Unix seconds"`
+	Window     int64           `json:"window" jsonschema:"Alert evaluation window in seconds"`
 	AlertRules []AlertRuleData `json:"alert_rules"`
 }
 

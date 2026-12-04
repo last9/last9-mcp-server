@@ -42,10 +42,10 @@ type ServiceOperationSummary struct {
 	MessagingSystem string             `json:"messaging_system,omitempty"`
 	NetPeerName     string             `json:"net_peer_name,omitempty"`
 	RPCSystem       string             `json:"rpc_system,omitempty"`
-	Throughput      float64            `json:"throughput"`
-	ErrorRate       float64            `json:"error_rate"`
-	ResponseTime    map[string]float64 `json:"response_time"`
-	ErrorPercent    float64            `json:"error_percent"`
+	Throughput      float64            `json:"throughput" jsonschema:"Requests per minute in the query window"`
+	ErrorRate       float64            `json:"error_rate" jsonschema:"Errors as a percentage of requests"`
+	ResponseTime    map[string]float64 `json:"response_time" jsonschema:"Latency values in milliseconds, keyed by percentile"`
+	ErrorPercent    float64            `json:"error_percent" jsonschema:"Errors as a percentage of requests"`
 }
 
 func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ServiceOperationsSummaryArgs) (*mcp.CallToolResult, any, error) {
