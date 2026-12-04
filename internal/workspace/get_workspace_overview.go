@@ -60,7 +60,7 @@ type OverviewError struct {
 // the failure in Errors.
 type WorkspaceOverview struct {
 	CurrentTime      CurrentTime     `json:"current_time"`
-	LookbackMinutes  int             `json:"lookback_minutes"`
+	LookbackMinutes  int             `json:"lookback_minutes" jsonschema:"Telemetry lookback duration in minutes"`
 	Environments     []string        `json:"environments"`
 	Telemetry        Telemetry       `json:"telemetry"`
 	ServiceCount     *int            `json:"service_count"`
