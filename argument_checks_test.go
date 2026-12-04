@@ -35,6 +35,50 @@ func TestMetricStatusPatternGuidance(t *testing.T) {
 	}
 }
 
+func TestMetricStatusMetricNameCorrectionAndRetry(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	var query string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		var payload struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		query = payload.Query
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(api.Close)
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	session := connectTestSession(t, cfg, api.Client())
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name: "get_metric_status", Arguments: json.RawMessage(`{"metric_name":"up","window_minutes":5}`),
+	})
+	assertToolError(t, result, toolErrorExpectation{
+		contains: []string{`unknown argument "metric_name"`, "Use metric for the metric name or PromQL selector"},
+		absent:   []string{"up"},
+	})
+	if got := upstreamCalls.Load(); got != 0 {
+		t.Fatalf("upstream calls after correction = %d, want 0", got)
+	}
+
+	result = callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name: "get_metric_status", Arguments: json.RawMessage(`{"metric":"up","window_minutes":5}`),
+	})
+	if result.IsError {
+		t.Fatalf("corrected retry returned an error: %v", result.Content)
+	}
+	if got := upstreamCalls.Load(); got != 1 {
+		t.Fatalf("upstream calls after retry = %d, want 1", got)
+	}
+	if !strings.Contains(query, `count(last_over_time({__name__="up"}[5m]))`) {
+		t.Errorf("retry query = %q, want corrected metric", query)
+	}
+}
+
 func TestDescribeAlertChartRuleIDGuidance(t *testing.T) {
 	session := newInMemoryClientSession(t)
 	for _, args := range []string{
