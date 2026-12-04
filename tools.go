@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"last9-mcp/internal/alerting"
@@ -258,7 +259,9 @@ func (out structuredRangeSeries) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wire(out))
 }
 
-func structuredRangeOutputSchema() (any, error) {
+var structuredRangeOutputSchema = sync.OnceValues(buildStructuredRangeOutputSchema)
+
+func buildStructuredRangeOutputSchema() (any, error) {
 	schema, err := jsonschema.For[structuredRangeSeries](nil)
 	if err != nil {
 		return nil, err

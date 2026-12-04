@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,20 @@ var typedOutputTools = []string{
 	"list_datasources",
 	"prometheus_instant_query",
 	"prometheus_range_query",
+}
+
+func TestStructuredRangeOutputSchemaIsCached(t *testing.T) {
+	first, err := structuredRangeOutputSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := structuredRangeOutputSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reflect.ValueOf(first).Pointer() != reflect.ValueOf(second).Pointer() {
+		t.Fatal("structured range output schema was rebuilt")
+	}
 }
 
 func TestCodeModeSignaturesIncludeOutputTypes(t *testing.T) {
