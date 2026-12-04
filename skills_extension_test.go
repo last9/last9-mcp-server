@@ -84,6 +84,39 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 	}
 }
 
+func TestServedSkillsOnlyReferenceAvailableTools(t *testing.T) {
+	registered := registeredToolNamesFromSource(t)
+	for _, toolset := range toolsets.ValidNames() {
+		t.Run(toolset, func(t *testing.T) {
+			filter, err := toolsets.NewFilter(toolset, false, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			catalog, err := loadSkillCatalog(filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, skill := range catalog {
+				unavailable := make(map[string]bool)
+				for _, resource := range skill.Resources {
+					body, err := readSkillResource(resource.URI)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, name := range skillToolNamePattern.FindAllString(string(body), -1) {
+						if registered[name] && !filter.Tools.Allows(name) {
+							unavailable[name] = true
+						}
+					}
+				}
+				for name := range unavailable {
+					t.Errorf("%s references unavailable tool %q", skill.Frontmatter.Name, name)
+				}
+			}
+		})
+	}
+}
+
 func TestServedSkillResourcesAreRendered(t *testing.T) {
 	catalog, err := loadSkillCatalog(toolsets.Filter{})
 	if err != nil {
