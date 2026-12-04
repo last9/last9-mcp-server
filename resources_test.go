@@ -200,14 +200,13 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 	}
 }
 
-func TestMetricChartStructuredContentOnlyForAppsClients(t *testing.T) {
+func TestMetricChartStructuredContentPreservedForAllClients(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		caps *mcp.ClientCapabilities
-		want bool
 	}{
 		{name: "standard client", caps: &mcp.ClientCapabilities{}},
-		{name: "apps client", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}, want: true},
+		{name: "apps client", caps: &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newRegisterTestServer(t)
@@ -235,8 +234,8 @@ func TestMetricChartStructuredContentOnlyForAppsClients(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := result.StructuredContent != nil; got != tc.want {
-				t.Errorf("structured content present = %v, want %v", got, tc.want)
+			if result.StructuredContent == nil {
+				t.Error("structured content was stripped")
 			}
 		})
 	}
@@ -271,7 +270,7 @@ globalThis.window={addEventListener(){},parent:{postMessage(){}}};
 globalThis.document={documentElement:{},querySelector(selector){return selector==='#chart'?canvas:{}}};
 `
 	assertion := `
-const values=Array.from({length:11000},(_,i)=>({timestamp:i,value:i}));
+const values=Array.from({length:11000},(_,i)=>[i,String(i)]);
 if(!chart.draw(Array.from({length:20},()=>({values})),'ms'))throw new Error('chart did not render');
 if(new Set(Array.from({length:10},(_,i)=>chart.colors[i%chart.colors.length])).size!==10)throw new Error('colors repeat within ten series');
 process.exit(0);
@@ -301,7 +300,7 @@ globalThis.document={documentElement:{dataset:{},style:{setProperty(){}}},create
 `
 	assertion := `
 const labels=()=>legend.items.map(item=>item.children[1]);
-const values=[{timestamp:1,value:1},{timestamp:2,value:2}];
+const values=[[1,'1'],[2,'2']];
 render({structuredContent:{series:[{metric:{job:'a',unit:'seconds'},values},{metric:{job:'b',unit:'bytes'},values}]}});
 if(labels().join('|')!=='job=a, unit=seconds|job=b, unit=bytes')throw new Error('mixed units hidden: '+labels().join('|'));
 render({structuredContent:{unit:'seconds',series:[{metric:{job:'a',unit:'seconds'},values}]}});
@@ -375,7 +374,7 @@ globalThis.window={addEventListener(){},parent:{postMessage(){}}};
 globalThis.document={documentElement:root,createElement(){return {style:{},append(){}}},querySelector(selector){return elements[selector]}};
 `
 	assertion := `
-const content={start_time:0,end_time:60,series:[{values:[{timestamp:0,value:1},{timestamp:60,value:2}]}]};
+const content={start_time:0,end_time:60,series:[{values:[[0,'1'],[30,'NaN'],[60,'2']]}]};
 for(const timezone of ['Asia/Kolkata','not/a-zone']){
   labels.length=0;
   elements['#range'].textContent='';

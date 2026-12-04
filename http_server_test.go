@@ -957,7 +957,7 @@ func TestHTTPAppsCapabilityComesFromInitializeSession(t *testing.T) {
 		t.Fatalf("Apps tools/call: status %d, body %s", status, raw)
 	}
 	status, _, raw = postMCP(t, ts.URL+"/mcp", "", call)
-	if status != http.StatusOK || strings.Contains(raw, `"structuredContent"`) {
+	if status != http.StatusOK || !strings.Contains(raw, `"structuredContent":{"series":[]}`) {
 		t.Fatalf("non-Apps tools/call: status %d, body %s", status, raw)
 	}
 }

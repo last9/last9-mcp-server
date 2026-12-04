@@ -70,11 +70,33 @@ func TestPromqlRangeQueryHandler_StructuredChartContent(t *testing.T) {
 		t.Fatalf("unexpected chart points: %+v", got)
 	}
 	referenceURL, err := url.Parse(chart.ReferenceURL)
-	if err != nil || referenceURL.Scheme != "https" || referenceURL.Host != cfg.APIHost {
-		t.Fatalf("structured content reference URL = %q, want absolute URL for %q", chart.ReferenceURL, cfg.APIHost)
+	apiBaseURL, _ := url.Parse(cfg.APIBaseURL)
+	if err != nil || referenceURL.Scheme != "https" || referenceURL.Host != apiBaseURL.Host {
+		t.Fatalf("structured content reference URL = %q, want absolute URL for %q", chart.ReferenceURL, apiBaseURL.Host)
 	}
 	if got := utils.GetTextContent(t, result); !strings.HasPrefix(got, `[{"metric"`) {
 		t.Fatalf("text fallback changed: %s", got)
+	}
+}
+
+func TestPromqlRangeQueryHandler_ReferenceURLUsesAPIBaseURLHost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer server.Close()
+	cfg := linkTestConfig(server.URL)
+	cfg.APIHost = ""
+	result, _, err := NewPromqlRangeQueryHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+		Query: "up", StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T16:04:05Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart := result.StructuredContent.(MetricChartResult)
+	parsed, err := url.Parse(chart.ReferenceURL)
+	base, _ := url.Parse(cfg.APIBaseURL)
+	if err != nil || parsed.Host != base.Host {
+		t.Fatalf("reference URL = %q, want API base host", chart.ReferenceURL)
 	}
 }
 
