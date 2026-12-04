@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/prom"
@@ -71,12 +72,27 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 				if req != nil && req.Params != nil {
 					chart.Timezone, _ = req.Params.Meta["last9/client-timezone"].(string)
 				}
-				chart.ReferenceURL, _ = res.Meta["reference_url"].(string)
+				if referenceURL, ok := res.Meta["reference_url"].(string); ok {
+					chart.ReferenceURL = absoluteReferenceURL(choice.cfg.APIHost, referenceURL)
+				}
 				res.StructuredContent = chart
 			}
 		}
 		return res, out, err
 	}
+}
+
+func absoluteReferenceURL(apiHost, referenceURL string) string {
+	if apiHost == "" {
+		apiHost = "app.last9.io"
+	}
+	parsed, err := url.Parse(referenceURL)
+	if err != nil {
+		return ""
+	}
+	parsed.Scheme = "https"
+	parsed.Host = apiHost
+	return parsed.String()
 }
 
 func finiteTimeSeries(series []TimeSeries) []TimeSeries {
