@@ -17,9 +17,9 @@
 {{- $scoped := tools "get_service_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" -}}
 {{- $databases := tools "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" -}}
 {{- $profiles := tools "get_profile_summary" "get_top_functions" "get_flamegraph" -}}
-{{- $raw := tools "get_logs" "get_traces" -}}
+{{- $raw := tools "get_logs" "get_traces" "query_sql" -}}
 {{- $logInventory := "" -}}
-{{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{else}}{{$logInventory = tools "prometheus_instant_query"}}{{end -}}
+{{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces" "query_sql"}}{{else}}{{$logInventory = tools "prometheus_instant_query"}}{{end -}}
 {{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" -}}
 {{- $validate := tools "validate_dashboard" "preview_dashboard" -}}
 {{- $alertValidate := tools "validate_alert_expression" -}}
@@ -110,7 +110,7 @@ Use {{.}} only when no dedicated tool answers the question, and build each query
 Put the time window in `start_time_iso`/`end_time_iso` (or `lookback_minutes`), never as `Timestamp` filters in the pipeline.
 {{- end}}
 {{- end}}
-{{- if or (has "get_logs") (has "get_traces") (has "get_service_logs") (has "prometheus_range_query") (has "get_service_profile")}}
+{{- if or (has "get_logs") (has "get_traces") (has "query_sql") (has "get_service_logs") (has "prometheus_range_query") (has "get_service_profile")}}
 
 ## Reference manuals
 Read these resources before writing a non-trivial query{{if has "get_logs"}}. After a parse stage, reference extracted fields as attributes['name'], never as a bare name{{end}}:
@@ -119,6 +119,9 @@ Read these resources before writing a non-trivial query{{if has "get_logs"}}. Af
 {{- end}}
 {{- if has "get_traces"}}
 - `get_traces` pipelines: `last9://reference/tracejson`
+{{- end}}
+{{- if has "query_sql"}}
+- `query_sql` schemas and dialect: `last9://reference/sql`
 {{- end}}
 {{- if has "get_service_logs"}}
 - `get_service_logs` filters: `last9://reference/service_logs`

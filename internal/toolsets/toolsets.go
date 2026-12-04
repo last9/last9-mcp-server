@@ -22,6 +22,7 @@ var named = map[string][]string{
 		"get_log_attributes_for_pipeline",
 		"get_log_services",
 		"get_exceptions",
+		"query_sql",
 		"prometheus_instant_query",
 	},
 	"traces": {
@@ -34,6 +35,7 @@ var named = map[string][]string{
 		"get_trace_attribute_values",
 		"get_trace_attribute_deviations",
 		"get_trace_waterfall",
+		"query_sql",
 	},
 	"metrics": {
 		"did_you_mean",

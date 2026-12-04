@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added opt-in `query_sql` for bounded read-only SQL over logical logs and spans, with `last9://reference/sql` schema guidance (#784).
 - Added generated Claude, Cursor, Codex and Amp plugin bundles that package Agent Skills with the hosted MCP connection; each skill declares toolsets covering its workflow, Amp limits lazy-loaded tools to served tools named by the skills, and Codex can opt into a schema-generated write-argument guard that ignores malformed hook events cleanly (#778).
 - Added reusable Agent Skills for Last9 investigation, querying, dashboards and alert authoring; existing MCP prompts and reference resources are generated from the same skill files without changing their names, arguments, URIs or content (#772).
 - `get_alerts`, `get_exceptions`, both Prometheus query tools, both service summary tools, `list_datasources`, and `get_workspace_overview` now publish typed output schemas and return matching structured content alongside unchanged text; Code Mode signatures expose those outputs and scripts consume them directly (#768).

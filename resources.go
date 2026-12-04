@@ -13,6 +13,7 @@ import (
 const (
 	resourceURILogjson       = "last9://reference/logjson"
 	resourceURITracejson     = "last9://reference/tracejson"
+	resourceURISQL           = "last9://reference/sql"
 	resourceURIServiceLogs   = "last9://reference/service_logs"
 	resourceURIMetrics       = "last9://reference/metrics"
 	resourceURIInvestigation = "last9://reference/investigation"
@@ -35,6 +36,7 @@ func registerReferenceResources(server *last9mcp.Last9MCPServer) {
 		{"last9://reference/query_guide", "query_guide", workflows.QueryGuide.Description, prompts.QueryGuideWorkflow},
 		{resourceURILogjson, "logjson", "Full logjson pipeline reference for get_logs", prompts.LogjsonReference},
 		{resourceURITracejson, "tracejson", "Full tracejson pipeline reference for get_traces", prompts.TracejsonReference},
+		{resourceURISQL, "sql", "Logical telemetry tables and ClickHouse SQL reference for query_sql", prompts.SQLReference},
 		{resourceURIServiceLogs, "service_logs", "Extended guidance for get_service_logs", prompts.ServiceLogsReference},
 		{resourceURIMetrics, "metrics", "Prometheus range-query usage guide for prometheus_range_query", prompts.MetricsReference},
 		{resourceURIInvestigation, "investigation", "Service-scoped investigation orchestration: tri-state semantics, severity routing, profile bootstrap", prompts.InvestigationReference},

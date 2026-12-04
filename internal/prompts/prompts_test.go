@@ -104,6 +104,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_trace_waterfall.md":               prompts.GetTraceWaterfallDescription,
 	"get_workspace_overview.md":            prompts.GetWorkspaceOverviewDescription,
 	"get_traces_base.md":                   prompts.GetTracesDescription,
+	"query_sql.md":                         prompts.QuerySQLDescription,
 	"grafana_get_dashboard.md":             prompts.GrafanaGetDashboardDescription,
 	"grafana_list_datasources.md":          prompts.GrafanaListDatasourcesDescription,
 	"grafana_list_folder_dashboards.md":    prompts.GrafanaListFolderDashboardsDescription,
@@ -835,6 +836,21 @@ func TestReferenceManualsEmbedded(t *testing.T) {
 	} {
 		if len(body) < 1000 {
 			t.Errorf("%s reference too short (%d chars) — embed may be wrong", name, len(body))
+		}
+	}
+}
+
+func TestSQLReferenceMatchesLogicalTableSchema(t *testing.T) {
+	if !strings.Contains(prompts.SQLReference, "`ServiceName`, `ScopeName`") {
+		t.Error("SQL reference missing logs ServiceName and ScopeName fields")
+	}
+	for _, value := range []string{
+		"STATUS_CODE_UNSET", "STATUS_CODE_OK", "STATUS_CODE_ERROR",
+		"SPAN_KIND_UNSPECIFIED", "SPAN_KIND_INTERNAL", "SPAN_KIND_SERVER",
+		"SPAN_KIND_CLIENT", "SPAN_KIND_PRODUCER", "SPAN_KIND_CONSUMER",
+	} {
+		if !strings.Contains(prompts.SQLReference, "`"+value+"`") {
+			t.Errorf("SQL reference missing enum value %s", value)
 		}
 	}
 }

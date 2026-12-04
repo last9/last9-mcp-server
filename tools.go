@@ -28,6 +28,7 @@ import (
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/telemetry/logs"
 	"last9-mcp/internal/telemetry/profiles"
+	sqlquery "last9-mcp/internal/telemetry/sql"
 	"last9-mcp/internal/telemetry/traces"
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/utils"
@@ -817,6 +818,14 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetTracesDescription,
 		InputSchema: traces.GetTracesInputSchema(),
 	}, traces.NewGetTracesHandler(client, cfg)))
+
+	if cfg.EnableSQLTool {
+		reg(registerIfAllowed(server, gate, &mcp.Tool{
+			Name:        "query_sql",
+			Annotations: readOnlyTool("Query Telemetry with SQL"),
+			Description: prompts.QuerySQLDescription,
+		}, sqlquery.NewQuerySQLHandler(client, cfg)))
+	}
 
 	// Register service traces tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{

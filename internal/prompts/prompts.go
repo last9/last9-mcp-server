@@ -32,6 +32,7 @@ var ExecuteCodeDescription string
 
 var LogjsonReference = agentskills.MustBody("last9-query-languages/references/logjson.md")
 var TracejsonReference = agentskills.MustBody("last9-query-languages/references/tracejson.md")
+var SQLReference = agentskills.MustBody("last9-query-languages/references/sql.md")
 var ServiceLogsReference = agentskills.MustBody("last9-query-languages/references/service_logs.md")
 var MetricsReference = agentskills.MustBody("last9-query-languages/references/metrics.md")
 var InvestigationReference = agentskills.MustBody("investigate-latency-spike/references/investigation.md")
@@ -280,6 +281,9 @@ var GetEmergingLogPatternsDescription string
 
 //go:embed descriptions/get_traces_base.md
 var GetTracesDescription string
+
+//go:embed descriptions/query_sql.md
+var QuerySQLDescription string
 
 //go:embed descriptions/get_service_traces.md
 var GetServiceTracesDescription string

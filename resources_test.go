@@ -55,7 +55,7 @@ func TestReferenceResourcesAvailableUnderMetricsToolset(t *testing.T) {
 		}
 		found[res.URI] = true
 	}
-	for _, uri := range []string{resourceURILogjson, resourceURITracejson, resourceURIServiceLogs, resourceURIMetrics, resourceURIInvestigation, resourceURIAlerting} {
+	for _, uri := range []string{resourceURILogjson, resourceURITracejson, resourceURISQL, resourceURIServiceLogs, resourceURIMetrics, resourceURIInvestigation, resourceURIAlerting} {
 		if !found[uri] {
 			t.Errorf("resource %q missing under metrics toolset", uri)
 		}
@@ -80,6 +80,14 @@ func TestReferenceResourcesAvailableUnderMetricsToolset(t *testing.T) {
 	traceRead, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: resourceURITracejson})
 	if err != nil {
 		t.Fatalf("resources/read tracejson: %v", err)
+	}
+
+	sqlRead, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: resourceURISQL})
+	if err != nil {
+		t.Fatalf("resources/read sql: %v", err)
+	}
+	if len(sqlRead.Contents) == 0 || sqlRead.Contents[0].Text != prompts.SQLReference {
+		t.Fatalf("sql resource body does not match the embedded manual: %#v", sqlRead.Contents)
 	}
 	if len(traceRead.Contents) == 0 || len(traceRead.Contents[0].Text) < 1000 {
 		t.Fatalf("tracejson resource body too short: %#v", traceRead.Contents)
