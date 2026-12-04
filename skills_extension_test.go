@@ -238,6 +238,9 @@ func TestHTTPSkillsListRejectsInvalidCursorAsInvalidParams(t *testing.T) {
 
 func TestSkillsMiddlewareNormalizesOmittedInitializedParams(t *testing.T) {
 	handler := skillsCapabilitiesMiddleware(func(_ context.Context, _ string, req mcp.Request) (mcp.Result, error) {
+		if !mcp.HasParams(req) {
+			t.Fatal("downstream middleware received omitted initialized params")
+		}
 		req.GetParams().GetMeta()
 		return nil, nil
 	})

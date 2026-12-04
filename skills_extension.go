@@ -140,7 +140,7 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter) err
 
 func skillsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-		if initialized, ok := req.(*mcp.ServerRequest[*mcp.InitializedParams]); ok && initialized.Params == nil {
+		if initialized, ok := req.(*mcp.ServerRequest[*mcp.InitializedParams]); ok && !mcp.HasParams(req) {
 			req = &mcp.ServerRequest[*mcp.InitializedParams]{
 				Session: initialized.Session,
 				Params:  &mcp.InitializedParams{},
