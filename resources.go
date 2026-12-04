@@ -143,7 +143,7 @@ func clientSupportsApps(ctx context.Context, req mcp.Request) bool {
 		return hasAppsCapability(initialize.Params.Capabilities)
 	}
 	session, ok := req.GetSession().(*mcp.ServerSession)
-	if !ok {
+	if !ok || session == nil {
 		return false
 	}
 	params := session.InitializeParams()

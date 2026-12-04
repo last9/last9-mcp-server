@@ -926,7 +926,11 @@ func TestHTTPAppsCapabilityComesFromInitializeSession(t *testing.T) {
 	defer upstream.Close()
 	server := newRegisterTestServer(t)
 	gate := newToolGate(toolsets.Filter{})
-	if err := registerIfAllowed(server, gate, &mcp.Tool{Name: "prometheus_range_query", InputSchema: apm.PromqlRangeQueryInputSchema()}, withStructuredRangeSeries(apm.NewPromqlRangeQueryHandler(upstream.Client(), typedOutputConfig(upstream.URL)))); err != nil {
+	outputSchema, err := structuredRangeOutputSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registerIfAllowed(server, gate, &mcp.Tool{Name: "prometheus_range_query", InputSchema: apm.PromqlRangeQueryInputSchema(), OutputSchema: outputSchema}, withStructuredRangeSeries(apm.NewPromqlRangeQueryHandler(upstream.Client(), typedOutputConfig(upstream.URL)))); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.registerAdmitted(); err != nil {

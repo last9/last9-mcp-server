@@ -218,7 +218,11 @@ func TestMetricChartStructuredContentMatchesClientCapability(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newRegisterTestServer(t)
 			gate := newToolGate(toolsets.Filter{})
-			if err := registerIfAllowed(server, gate, &mcp.Tool{Name: "prometheus_range_query", InputSchema: apm.PromqlRangeQueryInputSchema()}, withStructuredRangeSeries(apm.NewPromqlRangeQueryHandler(upstream.Client(), cfg))); err != nil {
+			outputSchema, err := structuredRangeOutputSchema()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := registerIfAllowed(server, gate, &mcp.Tool{Name: "prometheus_range_query", InputSchema: apm.PromqlRangeQueryInputSchema(), OutputSchema: outputSchema}, withStructuredRangeSeries(apm.NewPromqlRangeQueryHandler(upstream.Client(), cfg))); err != nil {
 				t.Fatal(err)
 			}
 			if err := gate.registerAdmitted(); err != nil {
