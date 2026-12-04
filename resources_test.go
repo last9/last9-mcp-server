@@ -272,6 +272,7 @@ globalThis.document={documentElement:{},querySelector(selector){return selector=
 	assertion := `
 const values=Array.from({length:11000},(_,i)=>({timestamp:i,value:i}));
 if(!chart.draw(Array.from({length:20},()=>({values})),'ms'))throw new Error('chart did not render');
+if(new Set(Array.from({length:10},(_,i)=>chart.colors[i%chart.colors.length])).size!==10)throw new Error('colors repeat within ten series');
 process.exit(0);
 `
 	cmd := exec.Command(node, "--input-type=module")
