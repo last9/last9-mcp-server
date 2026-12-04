@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/models"
@@ -18,6 +19,31 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestCodeModePreservesExistingStructuredContent(t *testing.T) {
+	cfg := models.Config{Datasources: []models.DatasourceInfo{{Name: "prod", IsDefault: true}}}
+	handler := apm.NewListDatasourcesHandler(cfg)
+	direct, _, err := handler(context.Background(), &mcp.CallToolRequest{}, apm.ListDatasourcesArgs{})
+	if err != nil {
+		t.Fatalf("direct list_datasources: %v", err)
+	}
+	if direct.StructuredContent == nil {
+		t.Fatal("production handler returned no structured content")
+	}
+
+	tool := &mcp.Tool{Name: "list_datasources", OutputSchema: apm.ListDatasourcesOutputSchema()}
+	entry, err := buildCodeModeEntry(tool, handler, func(string) bool { return true })
+	if err != nil {
+		t.Fatalf("buildCodeModeEntry: %v", err)
+	}
+	result, err := entry.Call(context.Background(), map[string]any{})
+	if err != nil {
+		t.Fatalf("Code Mode list_datasources: %v", err)
+	}
+	if result.StructuredContent == nil {
+		t.Fatal("Code Mode discarded the production handler's structured content")
+	}
+}
 
 type codeModeValidationArgs struct {
 	Name   string `json:"name"`
@@ -229,6 +255,9 @@ func TestCodeModeEndToEndSearchAndExecute(t *testing.T) {
 	searchText := searchRes.Content[0].(*mcp.TextContent).Text
 	if !strings.Contains(searchText, "last9.list_datasources") {
 		t.Fatalf("search_tools output missing signature: %s", searchText)
+	}
+	if !strings.Contains(searchText, `) =\u003e `) || !strings.Contains(searchText, "is_default") {
+		t.Fatalf("search_tools output missing typed return: %s", searchText)
 	}
 
 	// 2. Call list_datasources and filter inside execute_code.
