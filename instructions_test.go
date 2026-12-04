@@ -540,6 +540,18 @@ func TestServerInstructionsOfferPrometheusQueriesOnlyWithMetricDiscovery(t *test
 	}
 }
 
+func TestServerInstructionsKeepSQLWithMetricDiscovery(t *testing.T) {
+	instructions := renderInstructions(t,
+		"query_sql",
+		"prometheus_labels",
+		"prometheus_label_values",
+	)
+	raw := lineNaming(instructions, "query_sql")
+	if !strings.HasPrefix(raw, "Use ") {
+		t.Fatalf("line naming query_sql is %q, want the raw-query line:\n%s", raw, instructions)
+	}
+}
+
 func TestServerInstructionsRawQueryLineReadsForOneOrManyTools(t *testing.T) {
 	tests := []struct {
 		name  string
