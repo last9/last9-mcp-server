@@ -73,7 +73,7 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 					chart.Timezone, _ = req.Params.Meta["last9/client-timezone"].(string)
 				}
 				if referenceURL, ok := res.Meta["reference_url"].(string); ok {
-					chart.ReferenceURL = absoluteReferenceURL(choice.cfg.APIHost, referenceURL)
+					chart.ReferenceURL = absoluteReferenceURL(choice.cfg.APIBaseURL, referenceURL)
 				}
 				res.StructuredContent = chart
 			}
@@ -82,16 +82,17 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 	}
 }
 
-func absoluteReferenceURL(apiHost, referenceURL string) string {
-	if apiHost == "" {
-		apiHost = "app.last9.io"
-	}
+func absoluteReferenceURL(apiBaseURL, referenceURL string) string {
 	parsed, err := url.Parse(referenceURL)
 	if err != nil {
 		return ""
 	}
+	base, err := url.Parse(apiBaseURL)
+	if err != nil || base.Host == "" {
+		return ""
+	}
 	parsed.Scheme = "https"
-	parsed.Host = apiHost
+	parsed.Host = base.Host
 	return parsed.String()
 }
 

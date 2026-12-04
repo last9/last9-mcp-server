@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"strings"
 
 	"last9-mcp/internal/prompts"
@@ -103,9 +102,15 @@ func mcpAppsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if err != nil {
 			return result, err
 		}
+		if method != "tools/list" && method != "resources/list" {
+			return result, nil
+		}
 		enabled := clientSupportsApps(ctx, req)
 		switch result := result.(type) {
 		case *mcp.ListToolsResult:
+			if !enabled {
+				break
+			}
 			for i, tool := range result.Tools {
 				if tool.Name != "prometheus_range_query" {
 					continue
@@ -113,11 +118,7 @@ func mcpAppsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 				copy := *tool
 				tool = &copy
 				result.Tools[i] = tool
-				if enabled {
-					tool.Meta = mcp.Meta{"ui": map[string]any{"resourceUri": resourceURIMetricChart, "visibility": []string{"model", "app"}}}
-				} else {
-					delete(tool.Meta, "ui")
-				}
+				tool.Meta = mcp.Meta{"ui": map[string]any{"resourceUri": resourceURIMetricChart, "visibility": []string{"model", "app"}}}
 			}
 		case *mcp.ListResourcesResult:
 			if !enabled {
@@ -129,11 +130,6 @@ func mcpAppsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 				}
 				result.Resources = resources
 			}
-		case *mcp.CallToolResult:
-			call, ok := req.(*mcp.CallToolRequest)
-			if !enabled && ok && call.Params != nil && call.Params.Name == "prometheus_range_query" {
-				result.StructuredContent = nil
-			}
 		}
 		return result, nil
 	}
@@ -143,13 +139,8 @@ func clientSupportsApps(ctx context.Context, req mcp.Request) bool {
 	if utils.RequestSupportsApps(ctx) {
 		return true
 	}
-	if params := req.GetParams(); params != nil {
-		var advertised struct {
-			Capabilities *mcp.ClientCapabilities `json:"capabilities"`
-		}
-		if data, err := json.Marshal(params); err == nil && json.Unmarshal(data, &advertised) == nil && hasAppsCapability(advertised.Capabilities) {
-			return true
-		}
+	if initialize, ok := req.(*mcp.InitializeRequest); ok && initialize.Params != nil {
+		return hasAppsCapability(initialize.Params.Capabilities)
 	}
 	session, ok := req.GetSession().(*mcp.ServerSession)
 	if !ok {

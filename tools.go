@@ -239,11 +239,40 @@ type structuredSeries[Item any] struct {
 	Series []Item `json:"series"`
 }
 
+type structuredRangeSeries struct {
+	Series       []apm.PromRangeResponse `json:"series"`
+	Query        string                  `json:"query,omitempty"`
+	StartTime    int64                   `json:"start_time,omitempty"`
+	EndTime      int64                   `json:"end_time,omitempty"`
+	Timezone     string                  `json:"timezone,omitempty"`
+	Unit         string                  `json:"unit,omitempty"`
+	ReferenceURL string                  `json:"reference_url,omitempty"`
+}
+
 func withStructuredSeries[In, Item any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandlerFor[In, structuredSeries[Item]] {
 	structured := withStructuredJSON[In, []Item](handler)
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, structuredSeries[Item], error) {
 		result, series, err := structured(ctx, req, in)
 		return result, structuredSeries[Item]{Series: series}, err
+	}
+}
+
+func withStructuredRangeSeries(handler mcp.ToolHandlerFor[apm.PromqlRangeQueryArgs, any]) mcp.ToolHandlerFor[apm.PromqlRangeQueryArgs, structuredRangeSeries] {
+	structured := withStructuredJSON[apm.PromqlRangeQueryArgs, []apm.PromRangeResponse](handler)
+	return func(ctx context.Context, req *mcp.CallToolRequest, in apm.PromqlRangeQueryArgs) (*mcp.CallToolResult, structuredRangeSeries, error) {
+		result, series, err := structured(ctx, req, in)
+		out := structuredRangeSeries{Series: series}
+		if result != nil {
+			if chart, ok := result.StructuredContent.(apm.MetricChartResult); ok {
+				out.Query = chart.Query
+				out.StartTime = chart.StartTime
+				out.EndTime = chart.EndTime
+				out.Timezone = chart.Timezone
+				out.Unit = chart.Unit
+				out.ReferenceURL = chart.ReferenceURL
+			}
+		}
+		return result, out, err
 	}
 }
 
@@ -522,7 +551,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Run PromQL Range Query"),
 		Description: prompts.PromqlRangeQueryDetails,
 		InputSchema: apm.PromqlRangeQueryInputSchema(),
-	}, withStructuredSeries[apm.PromqlRangeQueryArgs, apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(client, cfg))))
+	}, withStructuredRangeSeries(apm.NewPromqlRangeQueryHandler(client, cfg))))
 
 	// Register PromQL instant query tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
