@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `get_service_logs` asks clients with MCP form elicitation to choose among two or three close service-name matches after an empty lookup, then retries with the selected exact name; signed, one-time state rejects altered choices, while legacy clients retain the existing empty-result response (#789).
 - Added an opt-in MCP Apps metric chart to `prometheus_range_query`; all clients retain its typed raw series and unchanged text, while chart-capable results add query, window, timezone, unit and absolute-link metadata (#757).
 - Added generated Claude, Cursor, Codex and Amp plugin bundles that package Agent Skills with the hosted MCP connection; each skill declares toolsets covering its workflow, Amp limits lazy-loaded tools to served tools named by the skills, and Codex can opt into a schema-generated write-argument guard that ignores malformed hook events cleanly (#778).
 - Added reusable Agent Skills for Last9 investigation, querying, dashboards and alert authoring; existing MCP prompts and reference resources are generated from the same skill files without changing their names, arguments, URIs or content (#772).

@@ -59,6 +59,7 @@ func TestDiscoveryCacheHints(t *testing.T) {
 
 func TestDiscoveryOrderAcrossToolsetAndModeVariants(t *testing.T) {
 	wantOrder := toolOfferOrder(t)
+	buildSlots := make(chan struct{}, 2)
 	for key, allowed := range requestableToolsets(t) {
 		t.Run(key, func(t *testing.T) {
 			cfg := testToolRegistrationConfig()
@@ -76,6 +77,9 @@ func TestDiscoveryOrderAcrossToolsetAndModeVariants(t *testing.T) {
 			for _, readOnly := range []bool{false, true} {
 				name := toolSetKey(allowed) + "/code=" + strconv.FormatBool(codeMode) + "/read_only=" + strconv.FormatBool(readOnly)
 				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					buildSlots <- struct{}{}
+					defer func() { <-buildSlots }()
 					cfg := testToolRegistrationConfig()
 					cfg.CodeMode = codeMode
 					cfg.ToolFilter = toolsets.Filter{Tools: allowed, ReadOnly: readOnly}
