@@ -398,7 +398,7 @@ func TestHTTPSkillsMethodsHandleOmittedParams(t *testing.T) {
 	}
 
 	status, body = postRPC(t, ts, "", "", `{"jsonrpc":"2.0","id":2,"method":"skills/get"}`, nil)
-	if status != http.StatusOK || !strings.Contains(body, `"error"`) {
+	if status != http.StatusOK || !strings.Contains(body, `"code":-32602`) || !strings.Contains(body, `"message":"missing uri"`) {
 		t.Fatalf("skills/get: status %d body %q", status, body)
 	}
 	status, body = postRPC(t, ts, "", "", `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`, nil)

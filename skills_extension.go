@@ -129,8 +129,8 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter, reg
 		return err
 	}
 	if err := mcp.AddReceivingCustomMethod(server.Server, "skills/get", func(_ context.Context, _ *mcp.ServerSession, params *getSkillParams) (*getSkillResult, error) {
-		if params == nil {
-			return nil, mcp.ResourceNotFoundError("")
+		if params == nil || params.URI == "" {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing uri"}
 		}
 		skill, ok := byURI[params.URI]
 		if !ok {
