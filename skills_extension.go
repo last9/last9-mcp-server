@@ -86,8 +86,13 @@ type getSkillResult struct {
 	CacheScope string     `json:"cacheScope"`
 }
 
-func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter, served, known toolsets.Set) error {
-	catalog, err := loadSkillCatalog(filter, served, known)
+type skillCatalogContext struct {
+	served toolsets.Set
+	known  toolsets.Set
+}
+
+func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter, registry skillCatalogContext) error {
+	catalog, err := loadSkillCatalog(filter, registry.served, registry.known)
 	if err != nil {
 		return err
 	}

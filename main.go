@@ -212,7 +212,8 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the served surface: %w", err)
 	}
-	if err := registerSkills(server, cfg.ToolFilter, served, known); err != nil {
+	registry := skillCatalogContext{served: served, known: known}
+	if err := registerSkills(server, cfg.ToolFilter, registry); err != nil {
 		return nil, fmt.Errorf("failed to register skills: %w", err)
 	}
 	server.Server.AddReceivingMiddleware(middleware...)
