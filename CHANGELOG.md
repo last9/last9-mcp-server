@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Skill discovery serves fully rendered, self-contained workflows, preserves `resources.listChanged`, uses invalid-params errors for malformed cursors and exposes umbrella investigation skills under the `investigate` toolset (#777).
 - Skill discovery treats omitted method parameters as empty input without crashing and returns `skills: []` for an empty filtered catalog instead of `null` (#777).
 - Skill discovery rejects negative cursors instead of panicking and requires each skill's complete, non-overlapping toolset surface, so alerts-only servers no longer advertise investigation workflows (#777).
+- `get_alert_rule_state` now tells callers who pass `start_time_iso` to retry with `start_time` and the same RFC3339 timestamp (#654).
 - `get_metric_status` now points callers who send `metric_name` to the supported `metric` argument before running the lookup (#644).
 - The MCP Apps metric chart reports its rendered dimensions and answers resource teardown requests, so compliant hosts can size inline frames without clipping and close them cleanly (#765).
 - Initialized notifications with omitted parameters no longer panic in telemetry middleware, preserving compatibility with valid JSON-RPC clients (#778).
