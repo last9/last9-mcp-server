@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Served the bundled Last9 Agent Skills through the `io.modelcontextprotocol/skills` MCP extension, with stable file manifests, paginated discovery, resource reads and per-request toolset/read-only gating (#777).
+- Added an opt-in MCP Apps metric chart to `prometheus_range_query`; all clients retain its typed raw series and unchanged text, while chart-capable results add query, window, timezone, unit and absolute-link metadata (#757).
 - Added generated Claude, Cursor, Codex and Amp plugin bundles that package Agent Skills with the hosted MCP connection; each skill declares toolsets covering its workflow, Amp limits lazy-loaded tools to served tools named by the skills, and Codex can opt into a schema-generated write-argument guard that ignores malformed hook events cleanly (#778).
 - Added reusable Agent Skills for Last9 investigation, querying, dashboards and alert authoring; existing MCP prompts and reference resources are generated from the same skill files without changing their names, arguments, URIs or content (#772).
 - `get_alerts`, `get_exceptions`, both Prometheus query tools, both service summary tools, `list_datasources`, and `get_workspace_overview` now publish typed output schemas and return matching structured content alongside unchanged text; Code Mode signatures expose those outputs and scripts consume them directly (#768).
@@ -40,6 +42,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `prometheus_instant_query` accepts the Prometheus `time` argument as RFC3339 or positive Unix seconds and rejects non-positive or conflicting evaluation times (#625).
+- Generated Claude, Cursor, Codex and Amp plugin bundles now render Agent Skill templates with placeholder values and shared partials, so file-based clients receive complete workflow text without unresolved template actions (#799).
+- MCP Server Cards now advertise the canonical hosted `/api/mcp` endpoint from `server.json` without an obsolete organization slug variable (#798).
+- `get_alert_groups` rejects the ambiguous `query` argument with guidance to use `alert_group_name` for name searches or `team` and `tier` for those filters (#648).
+- `get_alert_rule_state` now tells callers who pass `start_time_iso` to retry with `start_time` and the same RFC3339 timestamp (#654).
+- Skill discovery now derives tool references from the final registered surface, so read-only servers no longer advertise workflows that require hidden write tools (#777).
+- Skill metadata now marks workflows that require the full tool surface accordingly, instead of advertising them under narrow toolsets that cannot serve them (#777).
+- Skill discovery serves fully rendered, self-contained workflows, preserves `resources.listChanged`, uses invalid-params errors for malformed cursors and exposes umbrella investigation skills under the `investigate` toolset (#777).
+- Skill discovery treats omitted method parameters as empty input without crashing and returns `skills: []` for an empty filtered catalog instead of `null` (#777).
+- Skill discovery rejects negative cursors instead of panicking and requires each skill's complete, non-overlapping toolset surface, so alerts-only servers no longer advertise investigation workflows (#777).
+- `get_metric_status` now points callers who send `metric_name` to the supported `metric` argument before running the lookup (#644).
+- The MCP Apps metric chart reports its rendered dimensions and answers resource teardown requests, so compliant hosts can size inline frames without clipping and close them cleanly (#765).
 - Initialized notifications with omitted parameters no longer panic in telemetry middleware, preserving compatibility with valid JSON-RPC clients (#778).
 - Workflow prompts built from Windows checkouts strip CRLF Agent Skill frontmatter instead of serving YAML metadata to clients (#778).
 - `get_traces` and the `last9://reference/tracejson` manual show grouping by a transform output with its qualified key, `"groupby":{"attributes['endpoint']":"endpoint"}`; the bare output name is rejected with HTTP 400. The `get_traces` transform example now starts with the requested `ServiceName` filter (#613).

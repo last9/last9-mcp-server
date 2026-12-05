@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	last9skills "last9-mcp/skills"
 )
 
 const serverURL = "https://app.last9.io/api/v4/organizations/${LAST9_ORG_SLUG}/mcp"
@@ -231,6 +233,10 @@ func copySkills(dst string) error {
 			return nil
 		}
 		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		data, err = last9skills.Render(filepath.ToSlash(rel), data)
 		if err != nil {
 			return err
 		}

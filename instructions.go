@@ -61,16 +61,16 @@ const codeModeInstructionsNote = "\n\n## Code mode\n" +
 
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
-func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) error {
-	direct, available, toolOrder, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
+func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) (toolsets.Set, toolsets.Set, error) {
+	surface, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
 	if err != nil {
-		return fmt.Errorf("register tools: %w", err)
+		return nil, nil, fmt.Errorf("register tools: %w", err)
 	}
-	if err := registerServerInstructions(server, available, direct, cfg.CodeMode); err != nil {
-		return fmt.Errorf("register server instructions: %w", err)
+	if err := registerServerInstructions(server, surface.available, surface.direct, cfg.CodeMode); err != nil {
+		return nil, nil, fmt.Errorf("register server instructions: %w", err)
 	}
-	server.Server.AddReceivingMiddleware(discoveryOrderMiddleware(toolOrder))
-	return nil
+	server.Server.AddReceivingMiddleware(discoveryOrderMiddleware(surface.order))
+	return surface.available, surface.known, nil
 }
 
 // registerServerInstructions sends the policy in the initialize and discover

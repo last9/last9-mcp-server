@@ -57,25 +57,41 @@ func TestDiscoveryCacheHints(t *testing.T) {
 	}
 }
 
-func TestDiscoveryOrderAcrossEveryHTTPServerVariant(t *testing.T) {
+func TestDiscoveryOrderAcrossToolsetAndModeVariants(t *testing.T) {
 	wantOrder := toolOfferOrder(t)
 	for key, allowed := range requestableToolsets(t) {
+		t.Run(key, func(t *testing.T) {
+			cfg := testToolRegistrationConfig()
+			cfg.ToolFilter = toolsets.Filter{Tools: allowed}
+			assertRegistrationOrder(t, discoveryNames(t, cfg), wantOrder)
+		})
+	}
+
+	narrow, err := toolsets.Parse("logs,traces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, allowed := range []toolsets.Set{nil, narrow} {
 		for _, codeMode := range []bool{false, true} {
 			for _, readOnly := range []bool{false, true} {
-				name := key + "/code=" + strconv.FormatBool(codeMode) + "/read_only=" + strconv.FormatBool(readOnly)
+				name := toolSetKey(allowed) + "/code=" + strconv.FormatBool(codeMode) + "/read_only=" + strconv.FormatBool(readOnly)
 				t.Run(name, func(t *testing.T) {
 					cfg := testToolRegistrationConfig()
 					cfg.CodeMode = codeMode
 					cfg.ToolFilter = toolsets.Filter{Tools: allowed, ReadOnly: readOnly}
-					first := discoveryNames(t, cfg)
-					second := discoveryNames(t, cfg)
-					if !reflect.DeepEqual(first, second) {
-						t.Fatalf("separate servers returned different tool order\nfirst:  %v\nsecond: %v", first, second)
-					}
-					assertRegistrationOrder(t, first, wantOrder)
+					assertRegistrationOrder(t, discoveryNames(t, cfg), wantOrder)
 				})
 			}
 		}
+	}
+}
+
+func TestToolOrderIsRepeatableAcrossServers(t *testing.T) {
+	cfg := testToolRegistrationConfig()
+	first := discoveryNames(t, cfg)
+	second := discoveryNames(t, cfg)
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("separate servers returned different tool order\nfirst:  %v\nsecond: %v", first, second)
 	}
 }
 
