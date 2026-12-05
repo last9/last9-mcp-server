@@ -29,31 +29,39 @@ var optionalRenderValues = map[string][]string{
 	"on-call-runbook":           {"env", "service"},
 }
 
+type renderer struct {
+	path     string
+	contents []byte
+	partials []byte
+	seen     map[string]bool
+}
+
 func Render(path string, contents []byte) ([]byte, error) {
 	partials, err := Files.ReadFile("scoped-log-attribute-discovery/references/partials.md")
 	if err != nil {
 		return nil, fmt.Errorf("read skill partials: %w", err)
 	}
-	rendered, err := renderTemplate(path, contents, partials, renderValues)
+	r := renderer{path: path, contents: contents, partials: partials}
+	rendered, err := r.render(renderValues)
 	if err != nil || !strings.HasSuffix(path, "/SKILL.md") {
 		return rendered, err
 	}
-	seen := make(map[string]bool)
+	r.seen = make(map[string]bool)
 	for _, line := range strings.Split(string(rendered), "\n") {
-		seen[line] = true
+		r.seen[line] = true
 	}
 	var alternatives strings.Builder
 	for _, key := range optionalRenderValues[pathpkg.Base(pathpkg.Dir(path))] {
 		variant := cloneValues(renderValues)
 		variant[key] = ""
-		if err := appendVariant(&alternatives, seen, path, contents, partials, variant); err != nil {
+		if err := r.appendVariant(&alternatives, variant); err != nil {
 			return nil, err
 		}
 	}
 	for _, symptom := range []string{"latency", "errors", "database"} {
 		variant := cloneValues(renderValues)
 		variant["symptom"] = symptom
-		if err := appendVariant(&alternatives, seen, path, contents, partials, variant); err != nil {
+		if err := r.appendVariant(&alternatives, variant); err != nil {
 			return nil, err
 		}
 	}
@@ -64,18 +72,18 @@ func Render(path string, contents []byte) ([]byte, error) {
 	return rendered, nil
 }
 
-func renderTemplate(path string, contents, partials []byte, values map[string]string) ([]byte, error) {
-	tmpl, err := template.New(path).Option("missingkey=zero").Parse(string(partials))
+func (r renderer) render(values map[string]string) ([]byte, error) {
+	tmpl, err := template.New(r.path).Option("missingkey=zero").Parse(string(r.partials))
 	if err != nil {
 		return nil, fmt.Errorf("parse skill partials: %w", err)
 	}
-	tmpl, err = tmpl.Parse(string(contents))
+	tmpl, err = tmpl.Parse(string(r.contents))
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, fmt.Errorf("parse %s: %w", r.path, err)
 	}
 	var rendered bytes.Buffer
 	if err := tmpl.Execute(&rendered, values); err != nil {
-		return nil, fmt.Errorf("render %s: %w", path, err)
+		return nil, fmt.Errorf("render %s: %w", r.path, err)
 	}
 	return rendered.Bytes(), nil
 }
@@ -88,16 +96,16 @@ func cloneValues(values map[string]string) map[string]string {
 	return clone
 }
 
-func appendVariant(out *strings.Builder, seen map[string]bool, path string, contents, partials []byte, values map[string]string) error {
-	rendered, err := renderTemplate(path, contents, partials, values)
+func (r renderer) appendVariant(out *strings.Builder, values map[string]string) error {
+	rendered, err := r.render(values)
 	if err != nil {
 		return err
 	}
 	for _, line := range strings.Split(string(rendered), "\n") {
-		if line == "" || seen[line] {
+		if line == "" || r.seen[line] {
 			continue
 		}
-		seen[line] = true
+		r.seen[line] = true
 		out.WriteString(line)
 		out.WriteByte('\n')
 	}
