@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,20 @@ var typedOutputTools = []string{
 	"list_datasources",
 	"prometheus_instant_query",
 	"prometheus_range_query",
+}
+
+func TestStructuredRangeOutputSchemaIsCached(t *testing.T) {
+	first, err := structuredRangeOutputSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := structuredRangeOutputSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reflect.ValueOf(first).Pointer() != reflect.ValueOf(second).Pointer() {
+		t.Fatal("structured range output schema was rebuilt")
+	}
 }
 
 func TestCodeModeSignaturesIncludeOutputTypes(t *testing.T) {
@@ -282,9 +297,18 @@ func testTypedPrometheusContracts(t *testing.T, populated bool) {
 	assertRegisteredOutputContract(t, registeredOutputContract[apm.PromqlInstantQueryArgs, structuredSeries[apm.PromInstantResponse]]{
 		name: "prometheus_instant_query", handler: withStructuredSeries[apm.PromqlInstantQueryArgs, apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(server.Client(), cfg)), args: apm.PromqlInstantQueryArgs{Query: "up"},
 	})
-	assertRegisteredOutputContract(t, registeredOutputContract[apm.PromqlRangeQueryArgs, structuredSeries[apm.PromRangeResponse]]{
-		name: "prometheus_range_query", handler: withStructuredSeries[apm.PromqlRangeQueryArgs, apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(server.Client(), cfg)), args: apm.PromqlRangeQueryArgs{Query: "up", LookbackMinutes: 5},
+	rangeHandler := withStructuredRangeSeries(apm.NewPromqlRangeQueryHandler(server.Client(), cfg))
+	assertRegisteredOutputContract(t, registeredOutputContract[apm.PromqlRangeQueryArgs, structuredRangeSeries]{
+		name: "prometheus_range_query", handler: rangeHandler, args: apm.PromqlRangeQueryArgs{Query: "up", LookbackMinutes: 5},
 	})
+	result, _, err := rangeHandler(context.Background(), &mcp.CallToolRequest{}, apm.PromqlRangeQueryArgs{Query: "up", LookbackMinutes: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart, ok := result.StructuredContent.(apm.MetricChartResult)
+	if !ok || chart.Query != "up" || chart.StartTime == 0 || chart.EndTime == 0 {
+		t.Fatalf("registered range chart fields = %#v", result.StructuredContent)
+	}
 }
 
 func testTypedServiceContracts(t *testing.T, populated bool) {

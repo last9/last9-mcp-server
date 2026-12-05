@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added an opt-in MCP Apps metric chart to `prometheus_range_query`; all clients retain its typed raw series and unchanged text, while chart-capable results add query, window, timezone, unit and absolute-link metadata (#757).
 - Added generated Claude, Cursor, Codex and Amp plugin bundles that package Agent Skills with the hosted MCP connection; each skill declares toolsets covering its workflow, Amp limits lazy-loaded tools to served tools named by the skills, and Codex can opt into a schema-generated write-argument guard that ignores malformed hook events cleanly (#778).
 - Added reusable Agent Skills for Last9 investigation, querying, dashboards and alert authoring; existing MCP prompts and reference resources are generated from the same skill files without changing their names, arguments, URIs or content (#772).
 - `get_alerts`, `get_exceptions`, both Prometheus query tools, both service summary tools, `list_datasources`, and `get_workspace_overview` now publish typed output schemas and return matching structured content alongside unchanged text; Code Mode signatures expose those outputs and scripts consume them directly (#768).
@@ -40,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_metric_status` now points callers who send `metric_name` to the supported `metric` argument before running the lookup (#644).
+- The MCP Apps metric chart reports its rendered dimensions and answers resource teardown requests, so compliant hosts can size inline frames without clipping and close them cleanly (#765).
 - Initialized notifications with omitted parameters no longer panic in telemetry middleware, preserving compatibility with valid JSON-RPC clients (#778).
 - Workflow prompts built from Windows checkouts strip CRLF Agent Skill frontmatter instead of serving YAML metadata to clients (#778).
 - `get_traces` and the `last9://reference/tracejson` manual show grouping by a transform output with its qualified key, `"groupby":{"attributes['endpoint']":"endpoint"}`; the bare output name is rejected with HTTP 400. The `get_traces` transform example now starts with the requested `ServiceName` filter (#613).
