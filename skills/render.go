@@ -3,6 +3,7 @@ package skills
 import (
 	"bytes"
 	"fmt"
+	pathpkg "path"
 	"strings"
 	"text/template"
 )
@@ -20,7 +21,14 @@ var renderValues = map[string]string{
 	"time":         "<time>",
 }
 
-// Render resolves a skill document with placeholders and all conditional branches.
+var optionalRenderValues = map[string][]string{
+	"analyze-slow-queries":      {"db_system", "host"},
+	"author-alert":              {"alert_group", "dashboard_id", "panel"},
+	"diagnose-error-rate":       {"env"},
+	"investigate-latency-spike": {"env"},
+	"on-call-runbook":           {"env", "service"},
+}
+
 func Render(path string, contents []byte) ([]byte, error) {
 	partials, err := Files.ReadFile("scoped-log-attribute-discovery/references/partials.md")
 	if err != nil {
@@ -35,7 +43,7 @@ func Render(path string, contents []byte) ([]byte, error) {
 		seen[line] = true
 	}
 	var alternatives strings.Builder
-	for _, key := range []string{"alert_group", "dashboard_id", "db_system", "env", "host", "panel", "service"} {
+	for _, key := range optionalRenderValues[pathpkg.Base(pathpkg.Dir(path))] {
 		variant := cloneValues(renderValues)
 		variant[key] = ""
 		if err := appendVariant(&alternatives, seen, path, contents, partials, variant); err != nil {

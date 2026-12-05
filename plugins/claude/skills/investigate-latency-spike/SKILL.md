@@ -21,7 +21,3 @@ Report the slowest operation, whether it is local or downstream, and the specifi
 Additional rendered branches:
 Workflow: investigate a latency spike in <service> over <time>.
 1. Pick env from profile.deployment.envs; if multiple or empty, call get_service_environments for <service> and pick the affected one — then call get_service_performance_details (service_name=<service>) over <time> to confirm the p99/p50 rise and locate the slow operation.
-Workflow: investigate a latency spike in  (env "<env>") over <time>.
-0. Call get_service_profile(service_name=). Use the result for all routing below — do not re-derive telemetry shape via PromQL or attribute probing.
-1. Call get_service_performance_details (service_name=, env=<env>) over <time> to confirm the p99/p50 rise and locate the slow operation.
-2. Call get_change_events (service_name=) over <time>; if a change precedes the spike, call analyze_change_impact with that event as change_event: `no significant change` rules the change out, so move on; `insufficient data` does not, so keep the change a suspect.
