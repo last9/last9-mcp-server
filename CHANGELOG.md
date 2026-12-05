@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Generated Claude, Cursor, Codex and Amp plugin bundles now render Agent Skill templates with placeholder values and shared partials, so file-based clients receive complete workflow text without unresolved template actions (#799).
+- `get_alert_groups` rejects the ambiguous `query` argument with guidance to use `alert_group_name` for name searches or `team` and `tier` for those filters (#648).
 - `get_alert_rule_state` now tells callers who pass `start_time_iso` to retry with `start_time` and the same RFC3339 timestamp (#654).
 - Skill discovery now derives tool references from the final registered surface, so read-only servers no longer advertise workflows that require hidden write tools (#777).
 - Skill metadata now marks workflows that require the full tool surface accordingly, instead of advertising them under narrow toolsets that cannot serve them (#777).
