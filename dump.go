@@ -9,11 +9,11 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/workflows"
 
-	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -31,14 +31,24 @@ import (
 // (eval harness, docs generation) should treat this as the canonical source
 // instead of maintaining parallel description files.
 func dumpTools(w io.Writer, filter toolsets.Filter) error {
+	return dumpToolsWithMode(w, filter, false)
+}
+
+func dumpToolsWithMode(w io.Writer, filter toolsets.Filter, codeMode bool) error {
+	if codeMode {
+		if err := codemode.ValidatePlatform(); err != nil {
+			return err
+		}
+	}
 	cfg := models.Config{}
 	// Purely defensive: registration and tools/list never dereference the
 	// token manager (only tools/call handlers do), but set it so a future
 	// handler constructor that touches it can't nil-panic on this path.
 	cfg.TokenManager = &auth.TokenManager{}
 	cfg.ToolFilter = filter
+	cfg.CodeMode = codeMode
 
-	server, err := last9mcp.NewServerWithOptions("last9-mcp", Version, last9mcp.WithSkipProviderInit())
+	server, err := newMCPServer("last9-mcp", Version)
 	if err != nil {
 		return fmt.Errorf("failed to create server: %w", err)
 	}
@@ -46,7 +56,7 @@ func dumpTools(w io.Writer, filter toolsets.Filter) error {
 	registerReferenceResources(server)
 	workflows.Register(server)
 
-	if err := registerToolsAndInstructions(server, cfg); err != nil {
+	if _, _, err := registerToolsAndInstructions(server, cfg); err != nil {
 		return err
 	}
 	// The round-trip is over in-memory transports and won't hang in practice,
@@ -90,7 +100,7 @@ func dumpTools(w io.Writer, filter toolsets.Filter) error {
 // name) to w by round-tripping over in-memory transports — same pattern as
 // dumpTools. No credentials needed; prompts aren't toolset-gated (no --toolsets).
 func dumpPrompts(w io.Writer) error {
-	server, err := last9mcp.NewServerWithOptions("last9-mcp", Version, last9mcp.WithSkipProviderInit())
+	server, err := newMCPServer("last9-mcp", Version)
 	if err != nil {
 		return fmt.Errorf("failed to create server: %w", err)
 	}

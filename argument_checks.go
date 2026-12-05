@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
 	"last9-mcp/internal/alerting"
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/dashboards"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/utils"
@@ -23,14 +26,52 @@ var argumentChecks = map[string]argumentCheck{
 	"get_service_environments": withoutToolContext(checkServiceEnvironmentArguments),
 	"get_traces":               withoutToolContext(checkGetTracesArguments),
 	"get_service_traces":       withoutToolContext(checkServiceTraceArguments),
+	"get_alert_rule_state":     withoutToolContext(alerting.PrepareAlertRuleStateArguments),
 	"get_alert_config":         withoutToolContext(alerting.PrepareAlertConfigArguments),
 	"did_you_mean":             withoutToolContext(suggest.PrepareArguments),
 	"get_dashboard":            withoutToolContext(dashboards.PrepareGetDashboardArguments),
+	"get_alert_groups":         withoutToolContext(checkAlertGroupArguments),
 	"create_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
 	"update_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
 	"get_entity_kpis":          checkEntityNameArguments("get_entity_kpis"),
 	"get_entity_alert_rules":   checkEntityNameArguments("get_entity_alert_rules"),
+	"prometheus_label_values":  withoutToolContext(checkLabelValueArguments),
 	"describe_alert_chart":     checkDescribeAlertChartArguments,
+}
+
+func checkLabelValueArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	unknown := make([]string, 0, len(fields))
+	argsType := reflect.TypeFor[apm.PromqlLabelValuesArgs]()
+	for name := range fields {
+		known := false
+		for i := range argsType.NumField() {
+			field := argsType.Field(i)
+			jsonName, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if jsonName == name {
+				known = true
+				break
+			}
+		}
+		if !known {
+			unknown = append(unknown, name)
+		}
+	}
+	slices.Sort(unknown)
+	const labelHint = "Use label for the label name."
+	const selectorHint = "Use match_query for a single PromQL selector string."
+	switch {
+	case fields["label_name"] != nil && fields["matches"] != nil:
+		return nil, fmt.Errorf("unexpected additional properties %q. %s %s", unknown, labelHint, selectorHint)
+	case fields["label_name"] != nil:
+		return nil, fmt.Errorf("unexpected additional properties %q. %s", unknown, labelHint)
+	case fields["matches"] != nil:
+		return nil, fmt.Errorf("unexpected additional properties %q. %s", unknown, selectorHint)
+	}
+	return raw, nil
 }
 
 func checkDescribeAlertChartArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
@@ -65,7 +106,13 @@ func checkGetTracesArguments(raw json.RawMessage) (json.RawMessage, error) {
 
 func checkMetricStatusArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil && fields["metric_name_pattern"] != nil {
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	if fields["metric_name"] != nil {
+		return nil, errors.New(`unknown argument "metric_name". Use metric for the metric name or PromQL selector.`)
+	}
+	if fields["metric_name_pattern"] != nil {
 		hint := `Unknown argument metric_name_pattern. To check status across matching series, put your regex in a PromQL selector in metric (for example {__name__=~"example_.+"}) and supply window_minutes. Use a narrower selector or smaller window if the query is too broad.`
 		if served("prometheus_label_values") {
 			hint += ` To list matching metric names, call prometheus_label_values with label "__name__" and the selector in match_query.`
@@ -79,6 +126,14 @@ func checkServiceEnvironmentArguments(raw json.RawMessage) (json.RawMessage, err
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) == nil && fields["service"] != nil {
 		return nil, errors.New("unknown argument \"service\". Use service_name to filter environments by service.")
+	}
+	return raw, nil
+}
+
+func checkAlertGroupArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil && fields["query"] != nil {
+		return nil, errors.New(`validating "arguments": validating root: unexpected additional properties ["query"]. To search by group name, pass alert_group_name. For team or tier, use team or tier.`)
 	}
 	return raw, nil
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"text/template"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/toolsets"
@@ -18,16 +19,28 @@ import (
 // served tools. served must be the registered names, not the --toolsets set:
 // read-only mode hides write tools that the toolsets include.
 func serverInstructions(served toolsets.Set) (string, error) {
+	return transportInstructions(served, served)
+}
+
+func transportInstructions(available, direct toolsets.Set) (string, error) {
 	funcs := template.FuncMap{
-		"has": served.Allows,
+		"has": available.Allows,
 		"tools": func(names ...string) string {
-			var named []string
+			var directNames, indirectNames []string
 			for _, name := range names {
-				if served.Allows(name) {
-					named = append(named, "`"+name+"`")
+				if !available.Allows(name) {
+					continue
+				}
+				if direct.Allows(name) {
+					directNames = append(directNames, "`"+name+"`")
+				} else {
+					indirectNames = append(indirectNames, "`last9."+name+"(args)`")
 				}
 			}
-			return strings.Join(named, ", ")
+			if len(indirectNames) > 0 {
+				directNames = append(directNames, "`execute_code` ("+strings.Join(indirectNames, ", ")+")")
+			}
+			return strings.Join(directNames, ", ")
 		},
 	}
 	tmpl, err := template.New("server_instructions").Funcs(funcs).Parse(prompts.ServerInstructions)
@@ -41,26 +54,35 @@ func serverInstructions(served toolsets.Set) (string, error) {
 	return strings.TrimSpace(b.String()), nil
 }
 
+const codeModeInstructionsNote = "\n\n## Code mode\n" +
+	"Read-only Last9 tools are served through `search_tools` and `execute_code` instead of individual tool definitions. " +
+	"Use `search_tools` to discover tool names and typed signatures, then run sandboxed JavaScript in `execute_code` calling `last9.<tool_name>(args)` or `last9.parallel(...)` to filter and aggregate before returning. " +
+	"Write/mutation tools remain direct MCP tools so approval prompts apply."
+
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
-func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) error {
-	served, err := registerAllTools(server, cfg)
+func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) (toolsets.Set, toolsets.Set, error) {
+	surface, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
 	if err != nil {
-		return fmt.Errorf("register tools: %w", err)
+		return nil, nil, fmt.Errorf("register tools: %w", err)
 	}
-	if err := registerServerInstructions(server, served); err != nil {
-		return fmt.Errorf("register server instructions: %w", err)
+	if err := registerServerInstructions(server, surface.available, surface.direct, cfg.CodeMode); err != nil {
+		return nil, nil, fmt.Errorf("register server instructions: %w", err)
 	}
-	return nil
+	server.Server.AddReceivingMiddleware(discoveryOrderMiddleware(surface.order))
+	return surface.available, surface.known, nil
 }
 
 // registerServerInstructions sends the policy in the initialize and discover
-// results. The SDK wrapper builds the server without ServerOptions, so the
-// instructions are set on the way out instead.
-func registerServerInstructions(server *last9mcp.Last9MCPServer, served toolsets.Set) error {
-	instructions, err := serverInstructions(served)
+// results. Instructions vary by the served tool surface, so they are set on
+// the way out after tool registration.
+func registerServerInstructions(server *last9mcp.Last9MCPServer, available, direct toolsets.Set, codeMode bool) error {
+	instructions, err := transportInstructions(available, direct)
 	if err != nil {
 		return err
+	}
+	if codeMode {
+		instructions += codeModeInstructionsNote
 	}
 	server.Server.AddReceivingMiddleware(instructionsMiddleware(instructions))
 	return nil
