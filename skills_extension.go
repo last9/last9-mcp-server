@@ -86,8 +86,8 @@ type getSkillResult struct {
 	CacheScope string     `json:"cacheScope"`
 }
 
-func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter) error {
-	catalog, err := loadSkillCatalog(filter)
+func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter, served, known toolsets.Set) error {
+	catalog, err := loadSkillCatalog(filter, served, known)
 	if err != nil {
 		return err
 	}
@@ -170,7 +170,7 @@ func skillsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	}
 }
 
-func loadSkillCatalog(filter toolsets.Filter) ([]skillEntry, error) {
+func loadSkillCatalog(filter toolsets.Filter, served, known toolsets.Set) ([]skillEntry, error) {
 	dirs, err := fs.ReadDir(last9skills.Files, ".")
 	if err != nil {
 		return nil, err
@@ -202,7 +202,7 @@ func loadSkillCatalog(filter toolsets.Filter) ([]skillEntry, error) {
 			if err != nil {
 				return err
 			}
-			if !skillReferencesAllowed(contents, filter) {
+			if !skillReferencesAllowed(contents, served, known) {
 				referencesAllowed = false
 			}
 			sum := sha256.Sum256(contents)
@@ -240,7 +240,7 @@ func skillAllowed(frontmatter skillFrontmatter, filter toolsets.Filter) bool {
 	required, _ := frontmatter.Metadata["last9-toolsets"].(string)
 	for _, name := range strings.Fields(required) {
 		if filter.Tools.Includes(name) {
-			return frontmatter.Name != "author-alert" || !filter.ReadOnly
+			return true
 		}
 	}
 	return false
@@ -248,9 +248,9 @@ func skillAllowed(frontmatter skillFrontmatter, filter toolsets.Filter) bool {
 
 var skillToolReferencePattern = regexp.MustCompile(`\b[a-z][a-z0-9]*_[a-z0-9_]+\b`)
 
-func skillReferencesAllowed(contents []byte, filter toolsets.Filter) bool {
+func skillReferencesAllowed(contents []byte, served, known toolsets.Set) bool {
 	for _, name := range skillToolReferencePattern.FindAllString(string(contents), -1) {
-		if toolsets.IsKnownTool(name) && !filter.Tools.Allows(name) {
+		if known.Allows(name) && !served.Allows(name) {
 			return false
 		}
 	}

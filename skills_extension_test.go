@@ -20,8 +20,22 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func loadSkillCatalogForTest(t *testing.T, filter toolsets.Filter) ([]skillEntry, error) {
+	t.Helper()
+	server, err := newMCPServer("skills-catalog-test", Version)
+	if err != nil {
+		return nil, err
+	}
+	cfg := models.Config{TokenManager: &auth.TokenManager{}, ToolFilter: filter}
+	surface, err := registerToolsWithAvailable(server, cfg, http.DefaultClient)
+	if err != nil {
+		return nil, err
+	}
+	return loadSkillCatalog(filter, surface.available, surface.known)
+}
+
 func TestSkillCatalogManifestAndGating(t *testing.T) {
-	all, err := loadSkillCatalog(toolsets.Filter{})
+	all, err := loadSkillCatalogForTest(t, toolsets.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +74,7 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := loadSkillCatalog(filter)
+			got, err := loadSkillCatalogForTest(t, filter)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -75,7 +89,7 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 	}
 
 	readOnly, _ := toolsets.NewFilter("all", true, "")
-	got, err := loadSkillCatalog(readOnly)
+	got, err := loadSkillCatalogForTest(t, readOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +124,7 @@ func TestServedSkillsOnlyReferenceAvailableTools(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			catalog, err := loadSkillCatalog(filter)
+			catalog, err := loadSkillCatalogForTest(t, filter)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -155,7 +169,7 @@ func TestEverySkillIsServedByADeclaredToolset(t *testing.T) {
 			if !declaredSurface {
 				continue
 			}
-			catalog, err := loadSkillCatalog(filter)
+			catalog, err := loadSkillCatalogForTest(t, filter)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -172,7 +186,7 @@ func TestEverySkillIsServedByADeclaredToolset(t *testing.T) {
 }
 
 func TestServedSkillResourcesAreRendered(t *testing.T) {
-	catalog, err := loadSkillCatalog(toolsets.Filter{})
+	catalog, err := loadSkillCatalogForTest(t, toolsets.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
