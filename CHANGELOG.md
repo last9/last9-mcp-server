@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - MCP Server Cards now advertise the canonical hosted `/api/mcp` endpoint from `server.json` without an obsolete organization slug variable (#797).
+- `get_metric_status` now points callers who send `metric_name` to the supported `metric` argument before running the lookup (#644).
 - The MCP Apps metric chart reports its rendered dimensions and answers resource teardown requests, so compliant hosts can size inline frames without clipping and close them cleanly (#765).
 - Initialized notifications with omitted parameters no longer panic in telemetry middleware, preserving compatibility with valid JSON-RPC clients (#778).
 - Workflow prompts built from Windows checkouts strip CRLF Agent Skill frontmatter instead of serving YAML metadata to clients (#778).
