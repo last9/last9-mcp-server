@@ -168,7 +168,6 @@ func (s Set) Allows(toolName string) bool {
 	return ok
 }
 
-// Includes reports whether every tool in the named toolset is present.
 func (s Set) Includes(name string) bool {
 	if s == nil {
 		return true
