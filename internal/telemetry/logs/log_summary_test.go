@@ -87,6 +87,28 @@ func TestSummarizeLogResult_KeepsAggregateResults(t *testing.T) {
 	}
 }
 
+func TestSummaryModeRawSizingDecision(t *testing.T) {
+	tests := []struct {
+		name  string
+		kind  string
+		lines int
+		want  bool
+	}{
+		{name: "get_logs small stream", kind: "streams", lines: maxRawLinesInSummaryMode, want: true},
+		{name: "get_logs summarized stream", kind: "streams", lines: maxRawLinesInSummaryMode + 1},
+		{name: "get_service_logs small stream", kind: "streams", lines: 1, want: true},
+		{name: "get_service_logs summarized stream", kind: "streams", lines: 100},
+		{name: "aggregate", kind: "matrix", lines: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := summaryModeNeedsRawSize(tt.kind, tt.lines); got != tt.want {
+				t.Fatalf("summaryModeNeedsRawSize(%q, %d) = %t, want %t", tt.kind, tt.lines, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSummarizeLogResult_SummarizesPastThreshold(t *testing.T) {
 	lines := repeatedLines(maxRawLinesInSummaryMode, "ERROR", func(i int) string {
 		return fmt.Sprintf("upstream timeout after %d ms", 100+i)

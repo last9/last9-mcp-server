@@ -22,12 +22,12 @@ const defaultDescriptionBudget = 2500
 // the PR that grows the description, and say why. These and servedSizeBudgets
 // are the only description size budgets; add none elsewhere.
 var descriptionBudgetOverrides = map[string]int{
-	"get_logs":                        3866,
+	"get_logs":                        3844,
 	"prometheus_range_query":          3150,
 	"get_log_attributes_for_pipeline": 2800,
 	"get_trace_waterfall":             2700,
 	"get_traces":                      3156,
-	"get_service_logs":                2802,
+	"get_service_logs":                2836,
 	"get_service_performance_details": 2800,
 	"get_alerts":                      2600,
 	"get_emerging_log_patterns":       2700,
@@ -36,7 +36,7 @@ var descriptionBudgetOverrides = map[string]int{
 // servedSizeBudgets cap description plus compact input schema JSON for tools
 // whose hand-built schema weighs as much as their description.
 var servedSizeBudgets = map[string]int{
-	"get_logs": 8028,
+	"get_logs": 8214,
 }
 
 // maxSchemaDepth bounds input schema nesting (root = 1). The dashboard write
@@ -65,6 +65,8 @@ var legacyToolNames = map[string]bool{
 
 var resourceURIPattern = regexp.MustCompile(`last9://[A-Za-z0-9_./-]*[A-Za-z0-9_]`)
 
+var forbiddenRootSchemaKeywords = []string{"anyOf", "oneOf", "allOf", "enum", "const", "not"}
+
 // toolMetadataViolations returns every static metadata rule tool breaks.
 // resources is the set of registered resource URIs.
 func toolMetadataViolations(tool *mcp.Tool, resources map[string]bool) []string {
@@ -90,6 +92,16 @@ func toolMetadataViolations(tool *mcp.Tool, resources map[string]bool) []string 
 		}
 	}
 	schema := schemaAsAny(tool.InputSchema)
+	root, ok := schema.(map[string]any)
+	if !ok || root["type"] != "object" {
+		out = append(out, `input schema root must have type "object"`)
+	} else {
+		for _, keyword := range forbiddenRootSchemaKeywords {
+			if _, exists := root[keyword]; exists {
+				out = append(out, fmt.Sprintf("input schema root must not use %s", keyword))
+			}
+		}
+	}
 	for _, v := range schemaEnumValues(schema) {
 		if _, ok := v.(string); !ok {
 			out = append(out, fmt.Sprintf("schema enum value %v (%T) is not a string", v, v))
@@ -183,15 +195,18 @@ func servedSurface(t *testing.T) ([]*mcp.Tool, map[string]bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	registerReferenceResources(server)
 	if _, err := registerAllTools(server, testToolRegistrationConfig()); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	if _, err := server.Server.Connect(ctx, serverTransport, nil); err != nil {
+	serverSession, err := server.Server.Connect(ctx, serverTransport, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = serverSession.Close() })
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "metadata-test", Version: "test"}, nil).Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -244,6 +259,49 @@ func TestServedToolMetadata(t *testing.T) {
 	}
 }
 
+func TestToolDescriptionsFitClientCutoff(t *testing.T) {
+	const maxDescriptionBytes = 4096
+	tools, _ := servedSurface(t)
+	for _, tool := range tools {
+		if len(tool.Description) > maxDescriptionBytes {
+			t.Errorf("%s description is %d bytes, client cutoff %d", tool.Name, len(tool.Description), maxDescriptionBytes)
+		}
+	}
+}
+
+func TestAnthropicToolMetadata(t *testing.T) {
+	// Advertise a result size only for tools whose every successful result is
+	// capped; get_logs aggregates (matrix/dataframe) bypass the raw-log cap.
+	wantResultSize := map[string]int{
+		"get_service_logs": 32000,
+	}
+	wantAlwaysLoad := map[string]bool{
+		"get_service_summary": true,
+		"get_logs":            true,
+		"get_alerts":          true,
+		"search_docs":         true,
+	}
+	tools, _ := servedSurface(t)
+	for _, tool := range tools {
+		gotResultSize, hasResultSize := tool.Meta["anthropic/maxResultSizeChars"]
+		if want, ok := wantResultSize[tool.Name]; ok {
+			if gotResultSize != float64(want) && gotResultSize != want {
+				t.Errorf("%s max result size = %v, want %d", tool.Name, gotResultSize, want)
+			}
+			delete(wantResultSize, tool.Name)
+		} else if hasResultSize {
+			t.Errorf("%s unexpectedly advertises max result size %v", tool.Name, gotResultSize)
+		}
+		if got, _ := tool.Meta["anthropic/alwaysLoad"].(bool); got != wantAlwaysLoad[tool.Name] {
+			t.Errorf("%s alwaysLoad = %v, want %v", tool.Name, got, wantAlwaysLoad[tool.Name])
+		}
+		delete(wantAlwaysLoad, tool.Name)
+	}
+	if len(wantResultSize) != 0 || len(wantAlwaysLoad) != 0 {
+		t.Fatalf("metadata names not served: result=%v alwaysLoad=%v", wantResultSize, wantAlwaysLoad)
+	}
+}
+
 func TestGetAlertsServedSchemaLimitsStateValues(t *testing.T) {
 	tools, _ := servedSurface(t)
 	for _, tool := range tools {
@@ -290,9 +348,16 @@ func TestToolMetadataViolationsCatchBadFixtures(t *testing.T) {
 		{name: "legacy name", tool: &mcp.Tool{Name: "prometheus_labels", Description: "ok", InputSchema: okSchema}},
 		{name: "namespaced verb", tool: &mcp.Tool{Name: "grafana_list_fixtures", Description: "ok", InputSchema: okSchema}},
 		{name: "over default budget", tool: &mcp.Tool{Name: "get_fixture", Description: strings.Repeat("x", defaultDescriptionBudget+1), InputSchema: okSchema}, want: "budget 2500"},
-		{name: "over override budget", tool: &mcp.Tool{Name: "get_logs", Description: strings.Repeat("x", descriptionBudgetOverrides["get_logs"]+1), InputSchema: okSchema}, want: "budget 3866"},
-		{name: "over served-size budget", tool: &mcp.Tool{Name: "get_logs", Description: "ok", InputSchema: map[string]any{"description": strings.Repeat("x", servedSizeBudgets["get_logs"])}}, want: "served-size budget 8028"},
+		{name: "over override budget", tool: &mcp.Tool{Name: "get_logs", Description: strings.Repeat("x", descriptionBudgetOverrides["get_logs"]+1), InputSchema: okSchema}, want: "budget 3844"},
+		{name: "over served-size budget", tool: &mcp.Tool{Name: "get_logs", Description: "ok", InputSchema: map[string]any{"type": "object", "description": strings.Repeat("x", servedSizeBudgets["get_logs"])}}, want: "served-size budget 8214"},
 		{name: "unregistered resource", tool: &mcp.Tool{Name: "get_fixture", Description: "See last9://reference/nope.", InputSchema: okSchema}, want: "unregistered resource last9://reference/nope"},
+		{name: "non-object root", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "string"}}, want: `root must have type "object"`},
+		{name: "root anyOf", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "anyOf": []any{okSchema}}}, want: "root must not use anyOf"},
+		{name: "root oneOf", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "oneOf": []any{okSchema}}}, want: "root must not use oneOf"},
+		{name: "root allOf", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "allOf": []any{okSchema}}}, want: "root must not use allOf"},
+		{name: "root enum", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "enum": []any{"x"}}}, want: "root must not use enum"},
+		{name: "root const", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "const": map[string]any{}}}, want: "root must not use const"},
+		{name: "root not", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "not": okSchema}}, want: "root must not use not"},
 		{name: "integer enum", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 			"version": map[string]any{"type": "integer", "enum": []any{float64(1)}},
 		}}}, want: "enum value 1 (float64)"},

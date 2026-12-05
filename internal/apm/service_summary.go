@@ -45,11 +45,11 @@ type ServiceSummaryRow struct {
 	Rank           int     `json:"rank"`
 	Service        string  `json:"service"`
 	Env            string  `json:"env"`
-	RequestCount   float64 `json:"request_count"`
-	ThroughputRPM  float64 `json:"throughput_rpm"`
-	HTTP4xxCount   float64 `json:"http_4xx_count"`
-	HTTP5xxCount   float64 `json:"http_5xx_count"`
-	GRPCErrorCount float64 `json:"grpc_error_count"`
+	RequestCount   float64 `json:"request_count" jsonschema:"Requests in the query window"`
+	ThroughputRPM  float64 `json:"throughput_rpm" jsonschema:"Requests per minute in the query window"`
+	HTTP4xxCount   float64 `json:"http_4xx_count" jsonschema:"HTTP 4xx responses in the query window"`
+	HTTP5xxCount   float64 `json:"http_5xx_count" jsonschema:"HTTP 5xx responses in the query window"`
+	GRPCErrorCount float64 `json:"grpc_error_count" jsonschema:"gRPC error responses in the query window"`
 }
 
 type ServiceSummaryResult struct {
@@ -61,7 +61,7 @@ type ServiceSummaryResult struct {
 	Truncated        bool                `json:"truncated"`
 	StartTime        string              `json:"start_time"`
 	EndTime          string              `json:"end_time"`
-	WindowMinutes    int                 `json:"window_minutes"`
+	WindowMinutes    int                 `json:"window_minutes" jsonschema:"Query window duration in minutes"`
 	EnvScope         string              `json:"env_scope"`
 	SortKeyUnit      string              `json:"sort_key_unit"`
 	QueryFingerprint string              `json:"query_fingerprint"`
