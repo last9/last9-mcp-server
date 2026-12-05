@@ -5,6 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"net/http"
 	"slices"
@@ -19,6 +22,33 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestSkillsExtensionFunctionParameterLimit(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "skills_extension.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, declaration := range file.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		parameters := 0
+		for _, field := range function.Type.Params.List {
+			selector, isSelector := field.Type.(*ast.SelectorExpr)
+			if isSelector {
+				packageName, isIdent := selector.X.(*ast.Ident)
+				if isIdent && packageName.Name == "context" && selector.Sel.Name == "Context" {
+					continue
+				}
+			}
+			parameters += max(1, len(field.Names))
+		}
+		if parameters > 3 {
+			t.Errorf("%s has %d parameters, want at most 3", function.Name.Name, parameters)
+		}
+	}
+}
 
 func loadSkillCatalogForTest(t *testing.T, filter toolsets.Filter) ([]skillEntry, error) {
 	t.Helper()
