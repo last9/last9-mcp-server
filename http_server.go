@@ -224,9 +224,8 @@ func reject(w http.ResponseWriter, r *http.Request, msg string, status int) {
 	http.Error(w, msg, status)
 }
 
-// withClientSessions keeps an old-protocol client's initialize clientInfo, which the stateless
-// SDK drops: initialize gets a session ID encoding it, and requests echoing that ID carry it
-// in their context for tools that report the client.
+// withClientSessions keeps initialize metadata that the stateless SDK drops:
+// initialize gets a session ID encoding it, and later requests restore it.
 func withClientSessions(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if sessionID := r.Header.Get(sessionIDHeader); sessionID != "" {
@@ -245,8 +244,8 @@ func withClientSessions(next http.Handler) http.Handler {
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
-			if info := initializeClientInfo(body); info != nil {
-				w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info))
+			if info, apps := initializeClientSession(body); info != nil {
+				w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info, apps))
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -288,18 +287,19 @@ func cancelHTTPRequestsOn(shutdown context.Context, next http.Handler) http.Hand
 	})
 }
 
-// initializeClientInfo returns the clientInfo of a single initialize request, else nil.
-func initializeClientInfo(body []byte) *mcp.Implementation {
+// initializeClientSession returns metadata from a single initialize request, else nil.
+func initializeClientSession(body []byte) (*mcp.Implementation, bool) {
 	var msg struct {
 		Method string `json:"method"`
 		Params struct {
-			ClientInfo *mcp.Implementation `json:"clientInfo"`
+			ClientInfo   *mcp.Implementation     `json:"clientInfo"`
+			Capabilities *mcp.ClientCapabilities `json:"capabilities"`
 		} `json:"params"`
 	}
 	if json.Unmarshal(body, &msg) != nil || msg.Method != "initialize" || msg.Params.ClientInfo == nil || msg.Params.ClientInfo.Name == "" {
-		return nil
+		return nil, false
 	}
-	return msg.Params.ClientInfo
+	return msg.Params.ClientInfo, hasAppsCapability(msg.Params.Capabilities)
 }
 
 // streamableOptions ties a tool call to its POST, so a client that cancels or
