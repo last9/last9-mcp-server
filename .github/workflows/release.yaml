@@ -228,9 +228,6 @@ jobs:
       - name: Validate registry metadata
         run: ./mcp-publisher validate
 
-      - name: Authenticate to MCP Registry
-        run: ./mcp-publisher login github-oidc
-
       - name: Wait for npm package to be visible
         run: |
           for i in $(seq 1 40); do
@@ -243,6 +240,10 @@ jobs:
           done
           echo "::error::@last9/mcp-server@${VERSION} not visible on npm after 10 minutes"
           exit 1
+
+      # Log in only after the wait: the registry JWT expires after five minutes.
+      - name: Authenticate to MCP Registry
+        run: ./mcp-publisher login github-oidc
 
       - name: Publish to MCP Registry
         run: ./mcp-publisher publish

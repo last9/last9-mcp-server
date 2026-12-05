@@ -313,8 +313,13 @@ func TestRegistryPublishWaitsForNpmPropagation(t *testing.T) {
 		`npm view "@last9/mcp-server@${VERSION}" version`,
 	)
 	wait := strings.Index(job, "name: Wait for npm package to be visible")
+	login := strings.Index(job, "name: Authenticate to MCP Registry")
 	publish := strings.Index(job, "name: Publish to MCP Registry")
 	if wait < 0 || publish < 0 || wait > publish {
 		t.Error("publish-mcp-registry must wait for the npm version before publishing; the registry 404s on propagation lag")
+	}
+	// The registry JWT lives five minutes and the wait can take ten.
+	if login < 0 || login < wait || login > publish {
+		t.Error("publish-mcp-registry must authenticate after the npm wait and before publishing; a token from before the wait can expire")
 	}
 }
