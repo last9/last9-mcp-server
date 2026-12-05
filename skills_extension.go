@@ -91,6 +91,13 @@ type skillCatalogContext struct {
 	known  toolsets.Set
 }
 
+type skillVariantRenderer struct {
+	path     string
+	contents []byte
+	seen     map[string]bool
+	output   strings.Builder
+}
+
 func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter, registry skillCatalogContext) error {
 	catalog, err := loadSkillCatalog(filter, registry.served, registry.known)
 	if err != nil {
@@ -297,28 +304,31 @@ func readSkillPath(path string) ([]byte, error) {
 	if !strings.HasSuffix(path, "/SKILL.md") {
 		return rendered, nil
 	}
-	seen := make(map[string]bool)
-	for _, line := range strings.Split(string(rendered), "\n") {
-		seen[line] = true
+	renderer := skillVariantRenderer{
+		path:     path,
+		contents: contents,
+		seen:     make(map[string]bool),
 	}
-	var alternatives strings.Builder
+	for _, line := range strings.Split(string(rendered), "\n") {
+		renderer.seen[line] = true
+	}
 	for _, key := range []string{"alert_group", "dashboard_id", "db_system", "env", "host", "panel", "service"} {
 		variant := cloneSkillValues(values)
 		variant[key] = ""
-		if err := appendSkillVariant(&alternatives, seen, path, contents, variant); err != nil {
+		if err := renderer.append(variant); err != nil {
 			return nil, err
 		}
 	}
 	for _, symptom := range []string{"latency", "errors", "database"} {
 		variant := cloneSkillValues(values)
 		variant["symptom"] = symptom
-		if err := appendSkillVariant(&alternatives, seen, path, contents, variant); err != nil {
+		if err := renderer.append(variant); err != nil {
 			return nil, err
 		}
 	}
-	if alternatives.Len() > 0 {
+	if renderer.output.Len() > 0 {
 		rendered = append(rendered, []byte("\nAdditional rendered branches:\n")...)
-		rendered = append(rendered, []byte(alternatives.String())...)
+		rendered = append(rendered, []byte(renderer.output.String())...)
 	}
 	return rendered, nil
 }
@@ -347,18 +357,18 @@ func cloneSkillValues(values map[string]string) map[string]string {
 	return clone
 }
 
-func appendSkillVariant(out *strings.Builder, seen map[string]bool, path string, contents []byte, values map[string]string) error {
-	rendered, err := renderSkillTemplate(path, contents, values)
+func (r *skillVariantRenderer) append(values map[string]string) error {
+	rendered, err := renderSkillTemplate(r.path, r.contents, values)
 	if err != nil {
 		return err
 	}
 	for _, line := range strings.Split(string(rendered), "\n") {
-		if line == "" || seen[line] {
+		if line == "" || r.seen[line] {
 			continue
 		}
-		seen[line] = true
-		out.WriteString(line)
-		out.WriteByte('\n')
+		r.seen[line] = true
+		r.output.WriteString(line)
+		r.output.WriteByte('\n')
 	}
 	return nil
 }
