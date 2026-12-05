@@ -12,6 +12,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
 	last9skills "last9-mcp/skills"
@@ -87,9 +88,25 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 
 func TestServedSkillsOnlyReferenceAvailableTools(t *testing.T) {
 	registered := registeredToolNamesFromSource(t)
-	for _, toolset := range toolsets.ValidNames() {
-		t.Run(toolset, func(t *testing.T) {
-			filter, err := toolsets.NewFilter(toolset, false, "")
+	variants := append(toolsets.ValidNames(), "all-read-only")
+	for _, variant := range variants {
+		t.Run(variant, func(t *testing.T) {
+			toolset := variant
+			readOnly := false
+			if variant == "all-read-only" {
+				toolset = "all"
+				readOnly = true
+			}
+			filter, err := toolsets.NewFilter(toolset, readOnly, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, err := newMCPServer("skills-test", Version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := models.Config{TokenManager: &auth.TokenManager{}, ToolFilter: filter}
+			served, err := registerAllTools(server, cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -105,7 +122,7 @@ func TestServedSkillsOnlyReferenceAvailableTools(t *testing.T) {
 						t.Fatal(err)
 					}
 					for _, name := range skillToolNamePattern.FindAllString(string(body), -1) {
-						if registered[name] && !filter.Tools.Allows(name) {
+						if registered[name] && !served.Allows(name) {
 							unavailable[name] = true
 						}
 					}
