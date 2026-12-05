@@ -3,7 +3,7 @@ name: on-call-runbook
 description: Use for symptom-routed on-call triage of latency, errors, databases, or fleet-wide incidents.
 metadata:
   last9-prompt: on-call-runbook
-  last9-toolsets: "alerts investigate"
+  last9-toolsets: "all"
 ---
 Workflow: on-call triage for symptom "{{.symptom}}"{{if .service}} on {{.service}}{{end}}{{if .env}} (env "{{.env}}"){{end}} over {{.time}}.
 

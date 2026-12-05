@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Served the bundled Last9 Agent Skills through the `io.modelcontextprotocol/skills` MCP extension, with stable file manifests, paginated discovery, resource reads and per-request toolset/read-only gating (#777).
 - Added an opt-in MCP Apps metric chart to `prometheus_range_query`; all clients retain its typed raw series and unchanged text, while chart-capable results add query, window, timezone, unit and absolute-link metadata (#757).
 - Added generated Claude, Cursor, Codex and Amp plugin bundles that package Agent Skills with the hosted MCP connection; each skill declares toolsets covering its workflow, Amp limits lazy-loaded tools to served tools named by the skills, and Codex can opt into a schema-generated write-argument guard that ignores malformed hook events cleanly (#778).
 - Added reusable Agent Skills for Last9 investigation, querying, dashboards and alert authoring; existing MCP prompts and reference resources are generated from the same skill files without changing their names, arguments, URIs or content (#772).
@@ -40,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - More tools now return a Last9 dashboard deep link in `_meta.reference_url`: Metrics for `prometheus_range_query`, `prometheus_instant_query`, `get_metric_status` and `get_change_events`; Logs for `get_log_attributes`; Traces for `get_trace_attributes`, `get_trace_attribute_values` and `get_trace_attribute_deviations`; Discover Services for `get_service_environments`, `get_service_profile` and `describe_alert_chart`; Discover Databases for `get_database_server_metrics`; Alert Groups for `get_alert_rule_state`; Profiles for `get_profile_services`, `get_profile_summary`, `get_flamegraph` and `get_top_functions`; and Grafana for `grafana_search_dashboards`, `grafana_list_folders`, `grafana_list_folder_dashboards` and `grafana_get_dashboard`. Metrics links use the cluster of the datasource the query ran on (#572).
 
 ### Fixed
+- Skill discovery now derives tool references from the final registered surface, so read-only servers no longer advertise workflows that require hidden write tools (#777).
+- Skill metadata now marks workflows that require the full tool surface accordingly, instead of advertising them under narrow toolsets that cannot serve them (#777).
+- Skill discovery serves fully rendered, self-contained workflows, preserves `resources.listChanged`, uses invalid-params errors for malformed cursors and exposes umbrella investigation skills under the `investigate` toolset (#777).
+- Skill discovery treats omitted method parameters as empty input without crashing and returns `skills: []` for an empty filtered catalog instead of `null` (#777).
+- Skill discovery rejects negative cursors instead of panicking and requires each skill's complete, non-overlapping toolset surface, so alerts-only servers no longer advertise investigation workflows (#777).
 - `get_alert_rule_state` now tells callers who pass `start_time_iso` to retry with `start_time` and the same RFC3339 timestamp (#654).
 - `get_metric_status` now points callers who send `metric_name` to the supported `metric` argument before running the lookup (#644).
 - The MCP Apps metric chart reports its rendered dimensions and answers resource teardown requests, so compliant hosts can size inline frames without clipping and close them cleanly (#765).
