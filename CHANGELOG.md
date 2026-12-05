@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-05
+
 ### Added
 - Served the bundled Last9 Agent Skills through the `io.modelcontextprotocol/skills` MCP extension, with stable file manifests, paginated discovery, resource reads and per-request toolset/read-only gating (#777).
 - Added an opt-in MCP Apps metric chart to `prometheus_range_query`; all clients retain its typed raw series and unchanged text, while chart-capable results add query, window, timezone, unit and absolute-link metadata (#757).
