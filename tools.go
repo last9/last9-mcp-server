@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"last9-mcp/internal/alerting"
@@ -239,11 +240,76 @@ type structuredSeries[Item any] struct {
 	Series []Item `json:"series"`
 }
 
+type structuredRangeSeries struct {
+	Series       []apm.PromRangeResponse `json:"series"`
+	Query        string                  `json:"query,omitempty"`
+	StartTime    int64                   `json:"start_time,omitempty"`
+	EndTime      int64                   `json:"end_time,omitempty"`
+	Timezone     string                  `json:"timezone,omitempty"`
+	Unit         string                  `json:"unit,omitempty"`
+	ReferenceURL string                  `json:"reference_url,omitempty"`
+	chart        *apm.MetricChartResult
+}
+
+func (out structuredRangeSeries) MarshalJSON() ([]byte, error) {
+	if out.chart != nil {
+		return json.Marshal(out.chart)
+	}
+	type wire structuredRangeSeries
+	return json.Marshal(wire(out))
+}
+
+var structuredRangeOutputSchema = sync.OnceValues(buildStructuredRangeOutputSchema)
+
+func buildStructuredRangeOutputSchema() (any, error) {
+	schema, err := jsonschema.For[structuredRangeSeries](nil)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	properties := out["properties"].(map[string]any)
+	series := properties["series"].(map[string]any)
+	item := series["items"].(map[string]any)
+	values := item["properties"].(map[string]any)["values"].(map[string]any)
+	values["items"] = map[string]any{
+		"type":  []any{"array", "object"},
+		"items": true,
+		"properties": map[string]any{
+			"timestamp": map[string]any{"type": "integer"},
+			"value":     map[string]any{"type": "number"},
+		},
+		"required":             []any{"timestamp", "value"},
+		"additionalProperties": false,
+	}
+	return out, nil
+}
+
 func withStructuredSeries[In, Item any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandlerFor[In, structuredSeries[Item]] {
 	structured := withStructuredJSON[In, []Item](handler)
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, structuredSeries[Item], error) {
 		result, series, err := structured(ctx, req, in)
 		return result, structuredSeries[Item]{Series: series}, err
+	}
+}
+
+func withStructuredRangeSeries(handler mcp.ToolHandlerFor[apm.PromqlRangeQueryArgs, any]) mcp.ToolHandlerFor[apm.PromqlRangeQueryArgs, structuredRangeSeries] {
+	structured := withStructuredJSON[apm.PromqlRangeQueryArgs, []apm.PromRangeResponse](handler)
+	return func(ctx context.Context, req *mcp.CallToolRequest, in apm.PromqlRangeQueryArgs) (*mcp.CallToolResult, structuredRangeSeries, error) {
+		result, series, err := structured(ctx, req, in)
+		out := structuredRangeSeries{Series: series}
+		if result != nil && clientSupportsApps(ctx, req) {
+			if chart, ok := result.StructuredContent.(apm.MetricChartResult); ok {
+				out.chart = &chart
+			}
+		}
+		return result, out, err
 	}
 }
 
@@ -416,6 +482,8 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		}
 	}
 
+	rangeOutputSchema, schemaErr := structuredRangeOutputSchema()
+	reg(schemaErr)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_current_time",
 		Annotations: readOnlyTool("Get Current Time"),
@@ -518,11 +586,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 
 	// Register PromQL range query tool (enhanced with metrics instructions)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "prometheus_range_query",
-		Annotations: readOnlyTool("Run PromQL Range Query"),
-		Description: prompts.PromqlRangeQueryDetails,
-		InputSchema: apm.PromqlRangeQueryInputSchema(),
-	}, withStructuredSeries[apm.PromqlRangeQueryArgs, apm.PromRangeResponse](apm.NewPromqlRangeQueryHandler(client, cfg))))
+		Name:         "prometheus_range_query",
+		Annotations:  readOnlyTool("Run PromQL Range Query"),
+		Description:  prompts.PromqlRangeQueryDetails,
+		InputSchema:  apm.PromqlRangeQueryInputSchema(),
+		OutputSchema: rangeOutputSchema,
+	}, withStructuredRangeSeries(apm.NewPromqlRangeQueryHandler(client, cfg))))
 
 	// Register PromQL instant query tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
