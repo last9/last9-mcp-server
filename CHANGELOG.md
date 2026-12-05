@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - More tools now return a Last9 dashboard deep link in `_meta.reference_url`: Metrics for `prometheus_range_query`, `prometheus_instant_query`, `get_metric_status` and `get_change_events`; Logs for `get_log_attributes`; Traces for `get_trace_attributes`, `get_trace_attribute_values` and `get_trace_attribute_deviations`; Discover Services for `get_service_environments`, `get_service_profile` and `describe_alert_chart`; Discover Databases for `get_database_server_metrics`; Alert Groups for `get_alert_rule_state`; Profiles for `get_profile_services`, `get_profile_summary`, `get_flamegraph` and `get_top_functions`; and Grafana for `grafana_search_dashboards`, `grafana_list_folders`, `grafana_list_folder_dashboards` and `grafana_get_dashboard`. Metrics links use the cluster of the datasource the query ran on (#572).
 
 ### Fixed
+- Passing `service_name` to `get_service_summary` now returns a validation error that directs single-service performance requests to `get_service_performance_details` (#649).
 - Generated Claude, Cursor, Codex and Amp plugin bundles now render Agent Skill templates with placeholder values and shared partials, so file-based clients receive complete workflow text without unresolved template actions (#799).
 - MCP Server Cards now advertise the canonical hosted `/api/mcp` endpoint from `server.json` without an obsolete organization slug variable (#798).
 - `get_alert_groups` rejects the ambiguous `query` argument with guidance to use `alert_group_name` for name searches or `team` and `tier` for those filters (#648).
@@ -79,7 +80,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_service_logs` reports the interval checked when HTTP status field discovery finds no match and flags earlier logs outside its one-hour discovery limit (#672).
 - `get_exceptions` deep links preserve exact `service_name` and `env` filters, including names with regex metacharacters, so opening a result no longer broadens the Exceptions page; links are omitted when a requested value is unsafe for its quoted filter syntax (#676).
 - Dashboard preview and validation now execute log queries against the physical or rehydration index selected by `index_type` and `index_name`. Dashboard tools reject a misplaced query-level `index` before it can silently select the default (#671).
-- Passing `service_name` to `get_service_summary` now returns a validation error that directs single-service performance requests to `get_service_performance_details` (#649).
 - When `get_metric_status` rejects `metric_name_pattern`, its error shows how to check matching series with a selector and how to list metric names when discovery is available (#665).
 - `get_log_patterns` now explains how to replace unsupported `service` and `body` arguments with `service_name` and an array of substrings in `body_filters`, including both corrections when needed (#660).
 - When `did_you_mean` receives `service_name`, its error now shows how to look up a service by name and how to scope a log attribute lookup to a service (#656).
