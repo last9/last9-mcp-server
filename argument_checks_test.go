@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/toolsets"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -77,6 +79,54 @@ func TestMetricStatusMetricNameCorrectionAndRetry(t *testing.T) {
 	}
 	if !strings.Contains(query, `count(last_over_time({__name__="up"}[5m]))`) {
 		t.Errorf("retry query = %q, want corrected metric", query)
+	}
+}
+
+func TestCodeModeMetricStatusMetricNameCorrectionAndRetry(t *testing.T) {
+	var calls atomic.Int32
+	var got apm.GetMetricStatusArgs
+	handler := func(_ context.Context, _ *mcp.CallToolRequest, in apm.GetMetricStatusArgs) (*mcp.CallToolResult, any, error) {
+		calls.Add(1)
+		got = in
+		return &mcp.CallToolResult{}, nil, nil
+	}
+	entry, err := buildCodeModeEntry(&mcp.Tool{Name: "get_metric_status"}, handler, func(string) bool { return true })
+	if err != nil {
+		t.Fatalf("buildCodeModeEntry: %v", err)
+	}
+
+	result, err := entry.Call(context.Background(), map[string]any{"metric_name": "up", "window_minutes": 5})
+	if err != nil {
+		t.Fatalf("Code Mode correction: %v", err)
+	}
+	if result == nil || !result.IsError {
+		t.Fatalf("want Code Mode tool error, got %+v", result)
+	}
+	text := toolResultText(result)
+	for _, want := range []string{`unknown argument "metric_name"`, "Use metric for the metric name or PromQL selector"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in Code Mode tool error %q", want, text)
+		}
+	}
+	if strings.Contains(text, "up") {
+		t.Errorf("Code Mode tool error leaked argument value: %q", text)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("handler calls after correction = %d, want 0", got)
+	}
+
+	result, err = entry.Call(context.Background(), map[string]any{"metric": "up", "window_minutes": 5})
+	if err != nil {
+		t.Fatalf("Code Mode corrected retry: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("corrected retry returned an error: %v", result.Content)
+	}
+	if gotCalls := calls.Load(); gotCalls != 1 {
+		t.Fatalf("handler calls after retry = %d, want 1", gotCalls)
+	}
+	if got.Metric != "up" || got.WindowMinutes != 5 {
+		t.Errorf("handler args = %+v, want metric up and 5-minute window", got)
 	}
 }
 
