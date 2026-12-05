@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-05
+
 ### Added
 - Served the bundled Last9 Agent Skills through the `io.modelcontextprotocol/skills` MCP extension, with stable file manifests, paginated discovery, resource reads and per-request toolset/read-only gating (#777).
 - Added an opt-in MCP Apps metric chart to `prometheus_range_query`; all clients retain its typed raw series and unchanged text, while chart-capable results add query, window, timezone, unit and absolute-link metadata (#757).
@@ -42,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Passing `service_name` to `get_service_summary` now returns a validation error that directs single-service performance requests to `get_service_performance_details` (#649).
+- `prometheus_instant_query` accepts the Prometheus `time` argument as RFC3339 or positive Unix seconds and rejects non-positive or conflicting evaluation times (#625).
 - Generated Claude, Cursor, Codex and Amp plugin bundles now render Agent Skill templates with placeholder values and shared partials, so file-based clients receive complete workflow text without unresolved template actions (#799).
 - MCP Server Cards now advertise the canonical hosted `/api/mcp` endpoint from `server.json` without an obsolete organization slug variable (#798).
 - `get_alert_groups` rejects the ambiguous `query` argument with guidance to use `alert_group_name` for name searches or `team` and `tier` for those filters (#648).
