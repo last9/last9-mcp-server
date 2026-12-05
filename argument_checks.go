@@ -26,6 +26,7 @@ var argumentChecks = map[string]argumentCheck{
 	"get_service_environments": withoutToolContext(checkServiceEnvironmentArguments),
 	"get_traces":               withoutToolContext(checkGetTracesArguments),
 	"get_service_traces":       withoutToolContext(checkServiceTraceArguments),
+	"get_alert_rule_state":     withoutToolContext(alerting.PrepareAlertRuleStateArguments),
 	"get_alert_config":         withoutToolContext(alerting.PrepareAlertConfigArguments),
 	"did_you_mean":             withoutToolContext(suggest.PrepareArguments),
 	"get_dashboard":            withoutToolContext(dashboards.PrepareGetDashboardArguments),
