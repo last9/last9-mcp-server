@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -359,6 +360,22 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 		t.Fatalf("decode server/discover response: %v", err)
 	}
 
+	manifestBody, err := os.ReadFile("server.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Remotes []struct {
+			URL string `json:"url"`
+		} `json:"remotes"`
+	}
+	if err := json.Unmarshal(manifestBody, &manifest); err != nil {
+		t.Fatalf("decode server.json: %v", err)
+	}
+	if len(manifest.Remotes) != 1 {
+		t.Fatalf("server.json remotes = %+v", manifest.Remotes)
+	}
+
 	for _, path := range []string{"/server-card", "/mcp/server-card"} {
 		t.Run(path, func(t *testing.T) {
 			resp, err := ts.Client().Get(ts.URL + path)
@@ -382,6 +399,7 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 				Description string `json:"description"`
 				Remotes     []struct {
 					Type                      string   `json:"type"`
+					URL                       string   `json:"url"`
 					SupportedProtocolVersions []string `json:"supportedProtocolVersions"`
 					Variables                 map[string]struct {
 						Description string `json:"description"`
@@ -398,9 +416,11 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 			if len(card.Remotes) != 1 || card.Remotes[0].Type != "streamable-http" {
 				t.Fatalf("remotes = %+v", card.Remotes)
 			}
-			orgSlug, ok := card.Remotes[0].Variables["org_slug"]
-			if !ok || orgSlug.Description == "" || !orgSlug.IsRequired {
-				t.Errorf("org_slug variable = %+v, present = %t", orgSlug, ok)
+			if card.Remotes[0].URL != manifest.Remotes[0].URL {
+				t.Errorf("card remote URL = %q, server.json remote URL = %q", card.Remotes[0].URL, manifest.Remotes[0].URL)
+			}
+			if len(card.Remotes[0].Variables) != 0 {
+				t.Errorf("card remote variables = %+v, want none", card.Remotes[0].Variables)
 			}
 			if !slices.Equal(card.Remotes[0].SupportedProtocolVersions, discover.SupportedVersions) {
 				t.Errorf("card protocols = %v, discover protocols = %v", card.Remotes[0].SupportedProtocolVersions, discover.SupportedVersions)
