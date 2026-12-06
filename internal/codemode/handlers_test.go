@@ -261,6 +261,41 @@ func TestExecuteCodeRedactsCredentialsInsideEvidenceStrings(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeRedactsCompleteQuotedCredentialsInsideEvidenceStrings(t *testing.T) {
+	longPrefix := strings.Repeat("s", 600)
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_logs",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			payload := map[string]any{
+				"body": longPrefix + ` password: "secret phrase!?" authorization='Bearer other secret, too' api_key="escaped \"secret\" value"`,
+			}
+			b, _ := json.Marshal(payload)
+			return textResult(string(b)), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `last9.get_logs({}); return "safe";`})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	structured, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	for _, response := range []string{text, string(structured)} {
+		for _, leaked := range []string{"phrase!?", "other secret", `secret\\\" value`} {
+			if strings.Contains(response, leaked) {
+				t.Errorf("execute_code response leaked %q: %s", leaked, response)
+			}
+		}
+		if got := strings.Count(response, "[REDACTED]"); got != 3 {
+			t.Errorf("execute_code response contains %d redaction markers, want 3: %s", got, response)
+		}
+	}
+}
+
 func TestExecuteCodeRecordsCallsThatNeverExecute(t *testing.T) {
 	handler := NewExecuteCodeHandler(NewExecutor(NewRegistry(nil), Limits{}))
 	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `last9.call("missing", {token: "private"});`})
