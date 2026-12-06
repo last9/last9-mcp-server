@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -402,6 +403,33 @@ func TestGetAlertsInputSchemaDocumentsSnapshotTimes(t *testing.T) {
 	}
 	if !strings.Contains(prompts.GetAlertsDescription, allowance) {
 		t.Errorf("tool description does not explain the clock-skew allowance")
+	}
+}
+
+func TestGetAlertsDescriptionGuidesIntervalRequests(t *testing.T) {
+	// Models see only the description: a bounded interval needs a worked
+	// end-plus-duration example, and an over-limit single snapshot needs an
+	// explicit no-call rule, or they shorten or split the interval.
+	example := regexp.MustCompile(`between (\d\d:\d\d) and (\d\d:\d\d) UTC → ` + "`" + `\{"time_iso":"([^"]+)","window":(\d+)\}` + "`").
+		FindStringSubmatch(prompts.GetAlertsDescription)
+	if example == nil {
+		t.Fatal("tool description has no bounded-interval time_iso/window example")
+	}
+	start, _ := time.Parse("15:04", example[1])
+	end, _ := time.Parse("15:04", example[2])
+	snapshot, err := time.Parse(time.RFC3339, example[3])
+	window, _ := strconv.Atoi(example[4])
+	if err != nil || snapshot.Format("15:04") != example[2] || window != int(end.Sub(start).Seconds()) || window > MaxAlertsMonitorWindowSeconds {
+		t.Errorf("example %q must end time_iso at %s and set window to the interval in seconds", example[0], example[2])
+	}
+	for _, want := range []string{
+		"single snapshot longer than 1 hour",
+		"do not call `get_alerts`",
+		"explain the 3600-second limit instead of shortening or splitting the interval",
+	} {
+		if !strings.Contains(prompts.GetAlertsDescription, want) {
+			t.Errorf("tool description does not contain %q", want)
+		}
 	}
 }
 
