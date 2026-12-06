@@ -9,7 +9,7 @@ var (
 	credentialTextPattern = regexp.MustCompile(
 		`(?i)\b([[:alnum:]_.-]*(` + CredentialKeyAlternation + `|cookie)\b(?:\\?["'])?\s*[:=]\s*)((?:\\?["'])?)(?:(?:bearer|basic)\s+)?`,
 	)
-	bareAuthorizationPattern = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[[:alnum:]_.~+/-]{8,}={0,2}`)
+	bareAuthorizationPattern = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[\p{L}\p{N}_.~+/-]{8,}={0,2}`)
 )
 
 // RedactCredentialText replaces credential values while retaining surrounding text.
