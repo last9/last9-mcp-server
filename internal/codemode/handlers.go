@@ -11,9 +11,10 @@ import (
 
 // SearchToolsArgs configures search_tools lookups in code mode.
 type SearchToolsArgs struct {
-	Query         string `json:"query,omitempty" jsonschema:"Keyword or exact tool name to search for (e.g. 'logs', 'prometheus', 'get_traces'). Omit or pass empty string to list available read-only tools in name order, up to limit."`
-	Limit         int    `json:"limit,omitempty" jsonschema:"Maximum number of matching tools to return (1-500, default 10)."`
-	IncludeSchema bool   `json:"include_schema,omitempty" jsonschema:"Include full description and JSON inputSchema for each match (always included for an exact tool name match)."`
+	Query         string            `json:"query,omitempty" jsonschema:"Keyword or exact tool name to search for (e.g. 'logs', 'prometheus', 'get_traces'). Omit or pass empty string to list available read-only tools in name order, up to limit."`
+	Limit         int               `json:"limit,omitempty" jsonschema:"Maximum number of matching tools to return (1-500, default 10)."`
+	IncludeSchema bool              `json:"include_schema,omitempty" jsonschema:"Legacy shortcut for detail_level=full. Ignored when detail_level is supplied."`
+	DetailLevel   SearchDetailLevel `json:"detail_level,omitempty" jsonschema:"Detail to return: names, signatures, or full. Defaults to signatures for searches and full for an exact name. Prefer this over include_schema when both are supplied."`
 }
 
 // ExecuteCodeArgs holds the JavaScript snippet to run in execute_code.
@@ -24,12 +25,19 @@ type ExecuteCodeArgs struct {
 // NewSearchToolsHandler builds the MCP handler for search_tools.
 func NewSearchToolsHandler(reg *Registry) mcp.ToolHandlerFor[SearchToolsArgs, any] {
 	return func(_ context.Context, _ *mcp.CallToolRequest, args SearchToolsArgs) (*mcp.CallToolResult, any, error) {
-		results := reg.Search(args.Query, args.Limit, args.IncludeSchema)
+		detail := args.DetailLevel
+		if detail == searchDetailDefault && args.IncludeSchema {
+			detail = SearchDetailFull
+		}
+		if detail != searchDetailDefault && detail != SearchDetailNames && detail != SearchDetailSignatures && detail != SearchDetailFull {
+			return nil, nil, fmt.Errorf("detail_level must be one of names, signatures, or full")
+		}
+		results := reg.Search(args.Query, args.Limit, detail)
 		payload := map[string]any{
 			"total_available": reg.Len(),
 			"matches":         results,
 		}
-		b, err := json.MarshalIndent(payload, "", "  ")
+		b, err := json.Marshal(payload)
 		if err != nil {
 			return nil, nil, fmt.Errorf("marshal search_tools result: %w", err)
 		}
