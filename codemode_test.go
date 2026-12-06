@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,10 +17,32 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/toolsets"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestSearchToolsSchemaAndDescriptionShareLimit(t *testing.T) {
+	schema, err := searchToolsInputSchema()
+	if err != nil {
+		t.Fatalf("search_tools schema: %v", err)
+	}
+	limit := schema.Properties["limit"]
+	if limit.Maximum == nil || *limit.Maximum != codemode.SearchToolsMaxResults {
+		t.Fatalf("limit maximum = %v, want %d", limit.Maximum, codemode.SearchToolsMaxResults)
+	}
+	if !strings.Contains(prompts.SearchToolsDescription, "maximum 500") {
+		t.Fatalf("search_tools description does not document maximum %d", codemode.SearchToolsMaxResults)
+	}
+	if !strings.Contains(prompts.SearchToolsDescription, "Start with `names` or `signatures`") {
+		t.Fatal("search_tools description does not guide callers toward compact discovery")
+	}
+	detail := schema.Properties["detail_level"]
+	if got := fmt.Sprint(detail.Enum); got != "[names signatures full]" {
+		t.Fatalf("detail_level enum = %s", got)
+	}
+}
 
 func TestCodeModePreservesExistingStructuredContent(t *testing.T) {
 	cfg := models.Config{Datasources: []models.DatasourceInfo{{Name: "prod", IsDefault: true}}}

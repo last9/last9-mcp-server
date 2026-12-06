@@ -103,21 +103,32 @@ func (r *Registry) Len() int {
 // SearchResult is one ranked match returned by Registry.Search.
 type SearchResult struct {
 	Name        string         `json:"name"`
-	Signature   string         `json:"signature"`
-	Summary     string         `json:"summary"`
+	Signature   string         `json:"signature,omitempty"`
+	Summary     string         `json:"summary,omitempty"`
 	Description string         `json:"description,omitempty"`
 	InputSchema map[string]any `json:"input_schema,omitempty"`
 }
 
+// SearchDetailLevel controls how much metadata Registry.Search returns.
+type SearchDetailLevel string
+
+const (
+	SearchDetailNames      SearchDetailLevel = "names"
+	SearchDetailSignatures SearchDetailLevel = "signatures"
+	SearchDetailFull       SearchDetailLevel = "full"
+	searchDetailDefault    SearchDetailLevel = ""
+	SearchToolsMaxResults                    = 500
+)
+
 // Search ranks registered tools against query. An empty query lists tools by name.
-func (r *Registry) Search(query string, limit int, includeSchema bool) []SearchResult {
+func (r *Registry) Search(query string, limit int, detail SearchDetailLevel) []SearchResult {
 	if limit <= 0 {
 		limit = 10
 	}
 	// 500 so one empty-query call can list the whole registry: hosts and
 	// evaluators need the full catalog to mirror the served surface.
-	if limit > 500 {
-		limit = 500
+	if limit > SearchToolsMaxResults {
+		limit = SearchToolsMaxResults
 	}
 	trimmed := strings.TrimSpace(query)
 	if trimmed == "" {
@@ -127,14 +138,14 @@ func (r *Registry) Search(query string, limit int, includeSchema bool) []SearchR
 		}
 		out := make([]SearchResult, 0, len(entries))
 		for _, e := range entries {
-			out = append(out, searchResult(e, includeSchema))
+			out = append(out, searchResult(e, resolvedSearchDetail(detail, false)))
 		}
 		return out
 	}
 
 	// Exact tool name match returns full details immediately.
 	if e, ok := r.byName[trimmed]; ok {
-		return []SearchResult{searchResult(e, true)}
+		return []SearchResult{searchResult(e, resolvedSearchDetail(detail, true))}
 	}
 
 	tokens := tokenize(trimmed)
@@ -160,18 +171,28 @@ func (r *Registry) Search(query string, limit int, includeSchema bool) []SearchR
 	}
 	out := make([]SearchResult, 0, len(matches))
 	for _, m := range matches {
-		out = append(out, searchResult(m.entry, includeSchema))
+		out = append(out, searchResult(m.entry, resolvedSearchDetail(detail, false)))
 	}
 	return out
 }
 
-func searchResult(entry ToolEntry, includeSchema bool) SearchResult {
-	result := SearchResult{
-		Name:      entry.Name,
-		Signature: FormatSignature(entry),
-		Summary:   firstLine(entry.Description),
+func resolvedSearchDetail(detail SearchDetailLevel, exact bool) SearchDetailLevel {
+	if detail != searchDetailDefault {
+		return detail
 	}
-	if includeSchema {
+	if exact {
+		return SearchDetailFull
+	}
+	return SearchDetailSignatures
+}
+
+func searchResult(entry ToolEntry, detail SearchDetailLevel) SearchResult {
+	result := SearchResult{Name: entry.Name}
+	if detail == SearchDetailSignatures || detail == SearchDetailFull {
+		result.Signature = FormatSignature(entry)
+		result.Summary = firstLine(entry.Description)
+	}
+	if detail == SearchDetailFull {
 		result.Description = entry.Description
 		result.InputSchema = entry.InputSchema
 	}

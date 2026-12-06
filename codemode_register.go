@@ -151,11 +151,16 @@ func schemaToMap(schema any) (map[string]any, error) {
 func registerCodeModeTools(server *last9mcp.Last9MCPServer, entries []codemode.ToolEntry, served func(string) bool) error {
 	reg := codemode.NewRegistry(entries)
 	exec := codemode.NewExecutor(reg, codemode.LimitsFromEnv(os.Getenv))
+	searchSchema, err := searchToolsInputSchema()
+	if err != nil {
+		return err
+	}
 
 	searchTool := &mcp.Tool{
 		Name:        "search_tools",
 		Annotations: readOnlyTool("Search Tools"),
 		Description: prompts.SearchToolsDescription,
+		InputSchema: searchSchema,
 	}
 	if err := registerTool(server, searchTool, codemode.NewSearchToolsHandler(reg), served); err != nil {
 		return err
@@ -168,6 +173,23 @@ func registerCodeModeTools(server *last9mcp.Last9MCPServer, entries []codemode.T
 		OutputSchema: codemode.ExecuteCodeOutputSchema(),
 	}
 	return registerTool(server, execTool, newExecuteCodeHandler(exec), served)
+}
+
+func searchToolsInputSchema() (*jsonschema.Schema, error) {
+	schema, err := jsonschema.For[codemode.SearchToolsArgs](nil)
+	if err != nil {
+		return nil, fmt.Errorf("search_tools schema: %w", err)
+	}
+	minimum := float64(1)
+	maximum := float64(codemode.SearchToolsMaxResults)
+	schema.Properties["limit"].Minimum = &minimum
+	schema.Properties["limit"].Maximum = &maximum
+	schema.Properties["detail_level"].Enum = []any{
+		string(codemode.SearchDetailNames),
+		string(codemode.SearchDetailSignatures),
+		string(codemode.SearchDetailFull),
+	}
+	return schema, nil
 }
 
 func newExecuteCodeHandler(exec *codemode.Executor) mcp.ToolHandlerFor[codemode.ExecuteCodeArgs, any] {

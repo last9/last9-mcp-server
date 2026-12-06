@@ -413,7 +413,7 @@ type callOutcome struct {
 }
 
 func suggestToolSignatures(reg *Registry, query string, limit int) []string {
-	matches := reg.Search(query, limit, false)
+	matches := reg.Search(query, limit, SearchDetailSignatures)
 	if len(matches) == 0 {
 		return nil
 	}
@@ -698,7 +698,7 @@ func formatJSValue(v goja.Value) string {
 	if s, ok := exported.(string); ok {
 		return s
 	}
-	b, err := json.MarshalIndent(exported, "", "  ")
+	b, err := json.Marshal(exported)
 	if err != nil {
 		return v.String()
 	}
