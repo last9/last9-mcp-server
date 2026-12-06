@@ -672,6 +672,22 @@ func TestLogPatternDescriptionsCriticalRules(t *testing.T) {
 	}
 }
 
+// Routing between log tools stays inline: agents that must open a reference
+// to learn when to call a tool skip it and guess filters instead.
+func TestEmergingLogPatternsDescriptionKeepsInlineRouting(t *testing.T) {
+	for _, phrase := range []string{
+		"Use it first in triage instead of paging raw lines with `get_service_logs` or `get_logs`",
+		"read raw lines only to drill into a template",
+		"For one window, use `get_log_patterns`",
+		"Do not invent patterns, counts or causes",
+		"last9://reference/service_logs",
+	} {
+		if !strings.Contains(prompts.GetEmergingLogPatternsDescription, phrase) {
+			t.Errorf("get_emerging_log_patterns description missing %q", phrase)
+		}
+	}
+}
+
 // The API rejects expression_args keys other than the bound KPI's own name.
 func TestAlertRuleDescriptionsRequireKPINames(t *testing.T) {
 	for name, desc := range map[string]string{
