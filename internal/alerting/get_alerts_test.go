@@ -386,12 +386,18 @@ func TestGetAlertsHandler_FutureSnapshot(t *testing.T) {
 }
 
 func TestGetAlertsInputSchemaDocumentsSnapshotTimes(t *testing.T) {
+	// The schema and the tool description are both served; a historical
+	// snapshot must not be told to omit the time fields by either of them.
 	const allowance = "up to 5 seconds of clock skew"
+	const currentOnly = "omit both only for a current-time snapshot"
 	schema := GetAlertsInputSchema()
 	for _, name := range []string{"time_iso", "timestamp"} {
 		description := schema.Properties[name].Description
-		if !strings.Contains(description, allowance) || !strings.Contains(description, "omit") {
-			t.Errorf("%s description does not explain the upper bound and default: %q", name, description)
+		if !strings.Contains(description, allowance) || !strings.Contains(description, currentOnly) {
+			t.Errorf("%s description does not explain the upper bound and current-time default: %q", name, description)
+		}
+		if !strings.Contains(prompts.GetAlertsDescription, "- "+name+": ") || !strings.Contains(prompts.GetAlertsDescription, currentOnly) {
+			t.Errorf("tool description does not give %s the current-time-only default", name)
 		}
 	}
 	if !strings.Contains(prompts.GetAlertsDescription, allowance) {
