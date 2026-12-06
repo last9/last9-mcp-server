@@ -28,7 +28,7 @@ import (
 var (
 	sensitiveEvidenceKey  = regexp.MustCompile(`(` + utils.CredentialKeyAlternation + `|cookie)$`)
 	sensitiveEvidenceText = regexp.MustCompile(
-		`(?i)\b[[:alnum:]_.-]*(` + utils.CredentialKeyAlternation + `|cookie)\b"?\s*[:=]\s*"?(?:bearer\s+)?[^"',}\]\s]+`,
+		`(?i)\b[[:alnum:]_.-]*(` + utils.CredentialKeyAlternation + `|cookie)\b"?\s*[:=]\s*(["']?)(?:bearer\s+)?`,
 	)
 )
 
@@ -66,10 +66,53 @@ func redactValue(value any) any {
 		}
 		return out
 	case string:
-		return sensitiveEvidenceText.ReplaceAllString(typed, "$1=[REDACTED]")
+		return redactSensitiveEvidenceText(typed)
 	default:
 		return value
 	}
+}
+
+func redactSensitiveEvidenceText(value string) string {
+	var redacted strings.Builder
+	for offset := 0; offset < len(value); {
+		match := sensitiveEvidenceText.FindStringSubmatchIndex(value[offset:])
+		if match == nil {
+			redacted.WriteString(value[offset:])
+			break
+		}
+		start, valueStart := offset+match[0], offset+match[1]
+		redacted.WriteString(value[offset:start])
+		redacted.WriteString(value[offset+match[2] : offset+match[3]])
+		redacted.WriteString("=[REDACTED]")
+
+		quote := byte(0)
+		if match[4] >= 0 && match[5] > match[4] {
+			quote = value[offset+match[4]]
+		}
+		valueEnd := sensitiveEvidenceValueEnd(value, valueStart, quote)
+		offset = valueEnd
+	}
+	return redacted.String()
+}
+
+func sensitiveEvidenceValueEnd(value string, start int, quote byte) int {
+	escaped := false
+	for i := start; i < len(value); i++ {
+		if quote != 0 {
+			if value[i] == quote && !escaped {
+				return i + 1
+			}
+			escaped = value[i] == '\\' && !escaped
+			if value[i] != '\\' {
+				escaped = false
+			}
+			continue
+		}
+		if strings.ContainsRune("\"',}]", rune(value[i])) || unicode.IsSpace(rune(value[i])) {
+			return i
+		}
+	}
+	return len(value)
 }
 
 func boundEvidence(value any, maxBytes int) (any, bool) {
