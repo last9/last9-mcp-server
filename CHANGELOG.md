@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `execute_code` independently enforces inner-call and payload limits in the parent process, returns narrowing guidance before forwarding an oversized result to the worker, and traces each inner call without recording its arguments or result body (#811).
 - `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and its description shows how to map a bounded interval to `time_iso` and `window` and to explain the one-hour snapshot limit instead of shortening or splitting a longer interval (#666).
 
 ### Changed

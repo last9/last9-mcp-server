@@ -13,8 +13,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 const WorkerArgument = "__last9_code_mode_worker"
@@ -96,6 +99,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 	enc := json.NewEncoder(stdin)
 	dec := json.NewDecoder(stdout)
 	var writeMu sync.Mutex
+	relay := parentRelay{executor: e}
 	if err := enc.Encode(workerMessage{Type: "run", Code: code, Names: e.registry.Names(), Signatures: e.registry.Signatures(), Limits: e.limits}); err != nil {
 		_ = cmd.Process.Kill()
 		return nil, fmt.Errorf("send script to worker: %w", err)
@@ -111,18 +115,15 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 		}
 		switch msg.Type {
 		case "call":
+			if relay.calls.Add(1) > int64(e.limits.MaxCalls) {
+				response := relay.call(execCtx, msg, false)
+				writeMu.Lock()
+				_ = enc.Encode(response)
+				writeMu.Unlock()
+				continue
+			}
 			go func(msg workerMessage) {
-				response := workerMessage{Type: "response", ID: msg.ID}
-				entry, ok := e.registry.Lookup(msg.Tool)
-				if !ok {
-					response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
-				} else if res, callErr := entry.call(execCtx, msg.Args); callErr != nil {
-					response.Error = callErr.Error()
-				} else if res != nil && res.IsError {
-					response.Error = extractResultText(res)
-				} else {
-					response.Result, _ = toolResultValue(res)
-				}
+				response := relay.call(execCtx, msg, true)
 				writeMu.Lock()
 				_ = enc.Encode(response)
 				writeMu.Unlock()
@@ -141,6 +142,64 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			return nil, fmt.Errorf("script worker sent unknown message %q", msg.Type)
 		}
 	}
+}
+
+type parentRelay struct {
+	executor *Executor
+	calls    atomic.Int64
+	rawBytes atomic.Int64
+}
+
+func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool) (response workerMessage) {
+	response = workerMessage{Type: "response", ID: msg.ID}
+	started := time.Now()
+	_, span := otel.Tracer("last9-mcp/codemode").Start(ctx, "code_mode inner tool call")
+	var resultBytes int64
+	defer func() {
+		span.SetAttributes(
+			attribute.String("last9.code_mode.tool", msg.Tool),
+			attribute.Float64("last9.code_mode.duration_ms", float64(time.Since(started))/float64(time.Millisecond)),
+			attribute.Bool("last9.code_mode.is_error", response.Error != ""),
+			attribute.Int64("last9.code_mode.result_bytes", resultBytes),
+		)
+		span.End()
+	}()
+
+	if !allowed {
+		response.Error = fmt.Sprintf("exceeded maximum of %d tool calls per execute_code run", r.executor.limits.MaxCalls)
+		return response
+	}
+	if r.rawBytes.Load() > r.executor.limits.MaxRawBytes {
+		response.Error = fmt.Sprintf("exceeded maximum cumulative tool payload (%d bytes); narrow your query or limit", r.executor.limits.MaxRawBytes)
+		return response
+	}
+	entry, ok := r.executor.registry.Lookup(msg.Tool)
+	if !ok {
+		response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
+		return response
+	}
+	res, err := entry.call(ctx, msg.Args)
+	if err != nil {
+		response.Error = err.Error()
+		return response
+	}
+	value, raw := toolResultValue(res)
+	resultBytes = int64(len(raw))
+	totalBytes := r.rawBytes.Add(resultBytes)
+	if resultBytes > r.executor.limits.MaxRawBytes {
+		response.Error = fmt.Sprintf("tool result too large (%d bytes; maximum %d bytes); narrow the query or time range", resultBytes, r.executor.limits.MaxRawBytes)
+		return response
+	}
+	if totalBytes > r.executor.limits.MaxRawBytes {
+		response.Error = fmt.Sprintf("exceeded maximum cumulative tool payload (%d bytes); narrow your query or limit", r.executor.limits.MaxRawBytes)
+		return response
+	}
+	if res != nil && res.IsError {
+		response.Error = raw
+		return response
+	}
+	response.Result = value
+	return response
 }
 
 // RunWorker serves one code-mode execution over stdin and stdout.
