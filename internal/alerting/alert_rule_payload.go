@@ -32,8 +32,8 @@ type AlertProperties struct {
 
 type AlertRulePayload struct {
 	PrimaryIndicator             string                        `json:"primary_indicator" jsonschema:"(Required) Primary KPI name; must be a key in expression_args"`
-	ExpressionArgs               map[string]AlertExpressionArg `json:"expression_args" jsonschema:"(Required) KPI name to KPI binding; each key must be the bound KPI's exact name (not a placeholder such as x), and all KPIs must belong to entity_id"`
-	Expression                   *string                       `json:"expression,omitempty" jsonschema:"Rule expression. Plain arithmetic over indicators (static) or adaptive_std_cmp(<primary_indicator>, sensitivity, window) (adaptive); clients cannot set algorithm directly."`
+	ExpressionArgs               map[string]AlertExpressionArg `json:"expression_args" jsonschema:"(Required) Exact KPI name to KPI binding"`
+	Expression                   *string                       `json:"expression,omitempty" jsonschema:"Static arithmetic or adaptive_std_cmp expression"`
 	Condition                    *string                       `json:"condition,omitempty" jsonschema:"Required for static rules; boolean expression over expr, for example expr > 100"`
 	AlertCondition               *string                       `json:"alert_condition,omitempty" jsonschema:"Required for static rules; firing window expression, for example count_true(result) >= 3"`
 	EvalWindow                   *int                          `json:"eval_window,omitempty" jsonschema:"Required for static rules; evaluation window in minutes, range 0-60"`
@@ -44,7 +44,7 @@ type AlertRulePayload struct {
 	MuteUntil                    *int64                        `json:"mute_until,omitempty" jsonschema:"Unix epoch mute deadline; use patch_alert for lifecycle-only changes"`
 	Properties                   *AlertProperties              `json:"properties,omitempty" jsonschema:"Description, runbook, annotations, and query mode"`
 	GroupTimeseriesNotifications *bool                         `json:"group_timeseries_notifications,omitempty" jsonschema:"Group notifications across matching time series"`
-	OnNoData                     *string                       `json:"on_no_data,omitempty" jsonschema:"alert fires a No data alert when the metric has no samples for 2x eval_window minutes; an empty string turns it off on update_alert; omit it to keep the current value on update_alert or leave it off on create_alert"`
+	OnNoData                     *string                       `json:"on_no_data,omitempty" jsonschema:"No-data policy: alert, empty to clear on update, or omit"`
 }
 
 func (r AlertRulePayload) MarshalJSON() ([]byte, error) {
