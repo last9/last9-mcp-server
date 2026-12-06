@@ -152,6 +152,32 @@ func TestExecuteCodeStopsWithStoredHTTPRequest(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeDeadlineKeepsCallTrace(t *testing.T) {
+	reg := codemode.NewRegistry([]codemode.ToolEntry{{
+		Name: "get_ok",
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"ok":true}`}}}, nil
+		},
+	}})
+	handler := withCallDeadline(500*time.Millisecond, true,
+		codemode.NewExecuteCodeHandler(codemode.NewExecutor(reg, codemode.Limits{})))
+
+	result, _, err := handler(context.Background(), nil, codemode.ExecuteCodeArgs{Code: `last9.get_ok({}); while (true) {}`})
+	if err != nil {
+		t.Fatalf("execute_code: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("execute_code past its deadline was not returned as a tool error")
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structuredContent: %v", err)
+	}
+	if want := `{"calls":[{"tool":"get_ok",`; !strings.HasPrefix(string(raw), want) {
+		t.Fatalf("structuredContent = %s, want the get_ok call trace", raw)
+	}
+}
+
 func TestCodeModeDumpToolsSurface(t *testing.T) {
 	var stdBuf, codeBuf, roCodeBuf bytes.Buffer
 	if err := dumpTools(&stdBuf, toolsets.Filter{}); err != nil {
