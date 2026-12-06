@@ -68,6 +68,37 @@ func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeKeepsUnencodableArgumentsAsObject(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_test_data",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(`{"status":"ok"}`), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{
+		Code: `try { last9.get_test_data({limit: parseInt("abc")}); } catch (_) {} return "done";`,
+	})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	b, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	var got ExecuteCodeEvidence
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("decode structured content: %v", err)
+	}
+	if len(got.Calls) != 1 {
+		t.Fatalf("calls = %+v, want one call", got.Calls)
+	}
+	if truncated, ok := got.Calls[0].Arguments["_truncated"].(bool); !ok || !truncated {
+		t.Fatalf("arguments = %#v, want truncation object", got.Calls[0].Arguments)
+	}
+}
+
 func TestExecuteCodeBoundsMirroredEnvelope(t *testing.T) {
 	const maxOutputBytes = 1024
 	reg := NewRegistry([]ToolEntry{{
