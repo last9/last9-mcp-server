@@ -423,6 +423,9 @@ func TestGetAlertsDescriptionGuidesIntervalRequests(t *testing.T) {
 		t.Errorf("example %q must end time_iso at %s and set window to the interval in seconds", example[0], example[2])
 	}
 	for _, want := range []string{
+		// A past interval within the limit must read as one plain call, or
+		// models narrate the limit before the call or skip it entirely.
+		"now or in any past interval up to 1 hour: always one call",
 		"single snapshot longer than 1 hour",
 		"do not call `get_alerts`",
 		"explain the 3600-second limit instead of shortening or splitting the interval",
