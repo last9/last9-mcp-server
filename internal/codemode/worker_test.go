@@ -2,6 +2,7 @@ package codemode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -10,7 +11,142 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
+
+func TestParentRelayEnforcesCallLimit(t *testing.T) {
+	responses := runFakeWorker(t, "calls", Limits{MaxCalls: 2}, textResult("ok"))
+	if got := responses[2].Error; !strings.Contains(got, "maximum of 2 tool calls") {
+		t.Fatalf("third response error = %q, want parent call-limit error", got)
+	}
+}
+
+func TestParentRelayEnforcesCumulativeByteLimit(t *testing.T) {
+	responses := runFakeWorker(t, "bytes", Limits{MaxRawBytes: 5}, textResult("abc"))
+	if got := responses[1].Error; !strings.Contains(got, "maximum cumulative tool payload (5 bytes)") {
+		t.Fatalf("second response error = %q, want parent byte-limit error", got)
+	}
+}
+
+func TestParentRelayRejectsOversizedSingleResult(t *testing.T) {
+	responses := runFakeWorker(t, "single", Limits{MaxRawBytes: 5}, textResult("abcdef"))
+	if got := responses[0].Error; !strings.Contains(got, "result too large") || !strings.Contains(got, "narrow the query or time range") {
+		t.Fatalf("response error = %q, want explicit oversized-result guidance", got)
+	}
+}
+
+func TestParentRelayEmitsPrivateInnerCallSpan(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(previous)
+		_ = provider.Shutdown(context.Background())
+	})
+
+	ctx, outer := provider.Tracer("test").Start(context.Background(), "execute_code")
+	secret := "customer-secret"
+	responses := runFakeWorkerContext(t, ctx, "single", Limits{}, textResult(secret))
+	outer.End()
+	if responses[0].Error != "" {
+		t.Fatalf("response error = %q", responses[0].Error)
+	}
+
+	var inner *tracetest.SpanStub
+	for _, span := range exporter.GetSpans() {
+		if span.Name == "code_mode inner tool call" {
+			copy := span
+			inner = &copy
+		}
+	}
+	if inner == nil {
+		t.Fatal("inner tool call span was not emitted")
+	}
+	if inner.Parent.SpanID() != outer.SpanContext().SpanID() {
+		t.Fatalf("inner parent = %s, want execute_code span %s", inner.Parent.SpanID(), outer.SpanContext().SpanID())
+	}
+	attrs := map[string]attribute.Value{}
+	for _, attr := range inner.Attributes {
+		attrs[string(attr.Key)] = attr.Value
+	}
+	if attrs["last9.code_mode.tool"].AsString() != "fake_read" || attrs["last9.code_mode.is_error"].AsBool() {
+		t.Fatalf("inner attributes = %#v", attrs)
+	}
+	if attrs["last9.code_mode.result_bytes"].AsInt64() != int64(len(secret)) {
+		t.Fatalf("result bytes = %d, want %d", attrs["last9.code_mode.result_bytes"].AsInt64(), len(secret))
+	}
+	if _, ok := attrs["last9.code_mode.duration_ms"]; !ok {
+		t.Fatalf("inner attributes = %#v, want duration", attrs)
+	}
+	for key, value := range attrs {
+		if strings.Contains(key, "arg") || strings.Contains(key, "result") && key != "last9.code_mode.result_bytes" || strings.Contains(value.Emit(), secret) {
+			t.Errorf("span exposed call data: %s=%s", key, value.Emit())
+		}
+	}
+}
+
+func runFakeWorker(t *testing.T, scenario string, limits Limits, result *mcp.CallToolResult) []workerMessage {
+	return runFakeWorkerContext(t, context.Background(), scenario, limits, result)
+}
+
+func runFakeWorkerContext(t *testing.T, ctx context.Context, scenario string, limits Limits, result *mcp.CallToolResult) []workerMessage {
+	t.Helper()
+	originalCommand := workerCommand
+	workerCommand = func(ctx context.Context) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFakeCodeModeWorker$", "--", scenario)
+		cmd.Env = append(os.Environ(), "LAST9_FAKE_CODE_MODE_WORKER=1")
+		return cmd
+	}
+	t.Cleanup(func() { workerCommand = originalCommand })
+
+	var responses []workerMessage
+	reg := NewRegistry([]ToolEntry{{Name: "fake_read", Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+		return result, nil
+	}}})
+	_, err := NewExecutor(reg, limits).Run(ctx, "return null")
+	if err == nil {
+		t.Fatal("fake worker run unexpectedly succeeded")
+	}
+	if decodeErr := json.Unmarshal([]byte(strings.TrimPrefix(err.Error(), "fake responses: ")), &responses); decodeErr != nil {
+		t.Fatalf("decode fake responses from %q: %v", err, decodeErr)
+	}
+	return responses
+}
+
+func TestFakeCodeModeWorker(t *testing.T) {
+	if os.Getenv("LAST9_FAKE_CODE_MODE_WORKER") != "1" {
+		return
+	}
+	dec := json.NewDecoder(os.Stdin)
+	enc := json.NewEncoder(os.Stdout)
+	var init workerMessage
+	if err := dec.Decode(&init); err != nil {
+		os.Exit(2)
+	}
+	count := 1
+	if os.Args[len(os.Args)-1] == "calls" {
+		count = 3
+	} else if os.Args[len(os.Args)-1] == "bytes" {
+		count = 2
+	}
+	responses := make([]workerMessage, 0, count)
+	for i := range count {
+		if err := enc.Encode(workerMessage{Type: "call", ID: int64(i + 1), Tool: "fake_read", Args: map[string]any{"secret": "not-on-span"}}); err != nil {
+			os.Exit(2)
+		}
+		var response workerMessage
+		if err := dec.Decode(&response); err != nil {
+			os.Exit(2)
+		}
+		responses = append(responses, response)
+	}
+	b, _ := json.Marshal(responses)
+	_ = enc.Encode(workerMessage{Type: "done", Error: "fake responses: " + string(b)})
+}
 
 func TestWorkerAdmissionBoundsAndReleasesSlots(t *testing.T) {
 	admission := newWorkerAdmission(2)
