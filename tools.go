@@ -466,11 +466,18 @@ func registerAllTools(server *last9mcp.Last9MCPServer, cfg models.Config) (tools
 }
 
 func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, error) {
-	direct, _, _, err := registerToolsWithAvailable(server, cfg, client)
-	return direct, err
+	surface, err := registerToolsWithAvailable(server, cfg, client)
+	return surface.direct, err
 }
 
-func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, toolsets.Set, []string, error) {
+type registeredToolSurface struct {
+	direct    toolsets.Set
+	available toolsets.Set
+	known     toolsets.Set
+	order     []string
+}
+
+func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (registeredToolSurface, error) {
 	gate := newToolGate(cfg.ToolFilter)
 	gate.codeMode = cfg.CodeMode
 	gate.confirmer.key = []byte(cfg.RefreshToken)
@@ -1115,14 +1122,14 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 
 	reg(gate.checkAllowWrite())
 	if regErr != nil {
-		return nil, nil, nil, regErr
+		return registeredToolSurface{}, regErr
 	}
 	if err := gate.registerAdmitted(); err != nil {
-		return nil, nil, nil, err
+		return registeredToolSurface{}, err
 	}
 	if gate.codeMode {
 		if err := registerCodeModeTools(server, gate.codeEntries, gate.served.Allows); err != nil {
-			return nil, nil, nil, err
+			return registeredToolSurface{}, err
 		}
 	}
 	available := gate.served
@@ -1134,5 +1141,14 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		available["search_tools"] = struct{}{}
 		available["execute_code"] = struct{}{}
 	}
-	return gate.directlyServed(), available, gate.directlyServedOrder(), nil
+	known := make(toolsets.Set, len(gate.readOnly))
+	for name := range gate.readOnly {
+		known[name] = struct{}{}
+	}
+	return registeredToolSurface{
+		direct:    gate.directlyServed(),
+		available: available,
+		known:     known,
+		order:     gate.directlyServedOrder(),
+	}, nil
 }

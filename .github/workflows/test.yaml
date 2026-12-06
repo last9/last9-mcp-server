@@ -30,7 +30,7 @@ jobs:
         run: go mod download
 
       - name: Install Agent Skills validator
-        run: python3 -m pip install "git+https://github.com/agentskills/agentskills.git#subdirectory=skills-ref"
+        run: python3 -m pip install "git+https://github.com/agentskills/agentskills.git@83021e2be457a9b6679148719c1f6074f0ad975e#subdirectory=skills-ref"
 
       - name: Validate Agent Skills
         run: find skills -mindepth 1 -maxdepth 1 -type d -exec skills-ref validate {} \;

@@ -56,7 +56,7 @@ func dumpToolsWithMode(w io.Writer, filter toolsets.Filter, codeMode bool) error
 	registerReferenceResources(server)
 	workflows.Register(server)
 
-	if err := registerToolsAndInstructions(server, cfg); err != nil {
+	if _, _, err := registerToolsAndInstructions(server, cfg); err != nil {
 		return err
 	}
 	// The round-trip is over in-memory transports and won't hang in practice,

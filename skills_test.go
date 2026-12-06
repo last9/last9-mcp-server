@@ -143,14 +143,14 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		"last9-query-languages/SKILL.md":                        "9ff863b3d2c12a626eb6cdc576b2cd030e61babb9d4e217cbfd367dc322bc704",
 		"last9-query-languages/references/logjson.md":           "7dd248d44fc50d0ae225a6841fc397bee5900f12a17bd8f00a2934546d19849f",
 		"last9-query-languages/references/metrics.md":           "d07e4f4c260d7e5c769a17edf08532cd9869a54e140ef8196b0a237d30d3fd75",
-		"last9-query-languages/references/service_logs.md":      "da879a64c1af9ee5e6ba12489f368fb0e860d6ba3efcb511d0374588b02222cd",
+		"last9-query-languages/references/service_logs.md":      "39f1fcc4a1f087ea5863eb6c8942fc987c3a45a8a43e57275258c452abb2f776",
 		"last9-query-languages/references/tracejson.md":         "762bf166227352dedf54273b31cb4a42ef1e1d97931f72f259760401e06254b0",
 		"on-call-runbook/SKILL.md":                              "8bd1f9c0d3ce9717759f5b8012c42bb33b47b3de7e08e4926097ddf9ea870e9c",
 		"on-call-runbook/references/tool_recipes.md":            "fa46d56d2485945461e81000f2053872158cbd0a626ed36ce0641412b584b100",
 		"scoped-log-attribute-discovery/SKILL.md":               "6470c0e42bc841585981db575252f61a097cc0aeb3710b3d5197129311df603d",
 		"scoped-log-attribute-discovery/references/partials.md": "f69fa92e593dd01f745c71d6a21ca0b53cf9baf775e9b6f16f0a5cfd8057cfd3",
 		"investigate-latency-spike/references/investigation.md": "91ea9857afee1fcb75a2a0b4f6bac76bcb5243168be6f11ad313e0e90e87ec87",
-		"author-alert/references/alerting.md":                   "aa4ae11f6c8a4e58a8b5011f8d7b4082d64b1b625a2e22eebca21f3738d81a9c",
+		"author-alert/references/alerting.md":                   "9e700035c7965414246205b3411883dbcc9e544049dcf4cadb43a8bed9c3ac1b",
 	}
 	for path, digest := range want {
 		body, err := agentskills.Body(path)
@@ -176,6 +176,7 @@ func TestAgentSkillsOnlyNameRegisteredTools(t *testing.T) {
 	nonTools := map[string]bool{
 		"add_panel": true, "create_dashboard_guide": true, "search_stats": true,
 		"set_title": true, "set_variable": true, "update_panel": true,
+		"mute_until": true,
 	}
 	err = filepath.WalkDir("skills", func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || filepath.Ext(path) != ".md" {
@@ -198,8 +199,19 @@ func TestAgentSkillsOnlyNameRegisteredTools(t *testing.T) {
 }
 
 func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
+	servedByToolsets := make(map[string]map[string]bool)
 	for _, skill := range loadSkillToolsets(t) {
-		set, err := toolsets.Parse(strings.Join(skill.declared, ","))
+		declared := strings.Join(skill.declared, ",")
+		served, ok := servedByToolsets[declared]
+		if ok {
+			for _, name := range skill.tools {
+				if !served[name] {
+					t.Errorf("%s names %q but its declared toolsets do not serve it", skill.path, name)
+				}
+			}
+			continue
+		}
+		set, err := toolsets.Parse(declared)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,10 +227,11 @@ func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
 		if err := json.Unmarshal(output.Bytes(), &dump); err != nil {
 			t.Fatal(err)
 		}
-		served := make(map[string]bool, len(dump.Tools))
+		served = make(map[string]bool, len(dump.Tools))
 		for _, tool := range dump.Tools {
 			served[tool.Name] = true
 		}
+		servedByToolsets[declared] = served
 		for _, name := range skill.tools {
 			if !served[name] {
 				t.Errorf("%s names %q but its declared toolsets do not serve it", skill.path, name)

@@ -210,7 +210,7 @@
             ]
           },
           "expression": {
-            "description": "Rule expression. Plain arithmetic over indicators (static) or adaptive_std_cmp(\u003cprimary_indicator\u003e, sensitivity, window) (adaptive); clients cannot set algorithm directly.",
+            "description": "Static arithmetic or adaptive_std_cmp expression",
             "type": [
               "null",
               "string"
@@ -246,7 +246,7 @@
               ],
               "type": "object"
             },
-            "description": "(Required) KPI name to KPI binding; each key must be the bound KPI's exact name (not a placeholder such as x), and all KPIs must belong to entity_id",
+            "description": "(Required) Exact KPI name to KPI binding",
             "properties": {},
             "type": "object"
           },
@@ -279,7 +279,7 @@
             ]
           },
           "on_no_data": {
-            "description": "alert fires a No data alert when the metric has no samples for 2x eval_window minutes; an empty string turns it off on update_alert; omit it to keep the current value on update_alert or leave it off on create_alert",
+            "description": "No-data policy: alert, empty to clear on update, or omit",
             "type": [
               "null",
               "string"
@@ -594,7 +594,7 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Every log_json expression must be a JSON pipeline with an aggregate stage; use log_ql for a raw logs panel. For log_json line, timeseries, or bar panels, include exactly one time-windowed aggregate (window_aggregate or aggregate with window); grouping by service or environment does not replace the window. Example: [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"checkout\"]},{\"$eq\":[\"resources['deployment.environment']\",\"prod\"]}]}},{\"type\":\"window_aggregate\",\"function\":{\"$count\":[]},\"as\":\"count\",\"window\":[\"1\",\"minutes\"]}].",
+                        "description": "Example: [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"checkout\"]},{\"$eq\":[\"resources['deployment.environment']\",\"prod\"]}]}},{\"type\":\"window_aggregate\",\"function\":{\"$count\":[]},\"as\":\"count\",\"window\":[\"1\",\"minutes\"]}].",
                         "type": "string"
                       },
                       "index_name": {
@@ -634,7 +634,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Use promql for metrics, log_json or log_ql for logs, log_raw or log_ql for raw log panels, and trace_json or trace_ql for traces.",
+                        "description": "Query language; match it to telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -1218,7 +1218,7 @@
             ]
           },
           "expression": {
-            "description": "Rule expression. Plain arithmetic over indicators (static) or adaptive_std_cmp(\u003cprimary_indicator\u003e, sensitivity, window) (adaptive); clients cannot set algorithm directly.",
+            "description": "Static arithmetic or adaptive_std_cmp expression",
             "type": [
               "null",
               "string"
@@ -1254,7 +1254,7 @@
               ],
               "type": "object"
             },
-            "description": "(Required) KPI name to KPI binding; each key must be the bound KPI's exact name (not a placeholder such as x), and all KPIs must belong to entity_id",
+            "description": "(Required) Exact KPI name to KPI binding",
             "properties": {},
             "type": "object"
           },
@@ -1287,7 +1287,7 @@
             ]
           },
           "on_no_data": {
-            "description": "alert fires a No data alert when the metric has no samples for 2x eval_window minutes; an empty string turns it off on update_alert; omit it to keep the current value on update_alert or leave it off on create_alert",
+            "description": "No-data policy: alert, empty to clear on update, or omit",
             "type": [
               "null",
               "string"
@@ -1521,7 +1521,7 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Every log_json expression must be a JSON pipeline with an aggregate stage; use log_ql for a raw logs panel. For log_json line, timeseries, or bar panels, include exactly one time-windowed aggregate (window_aggregate or aggregate with window); grouping by service or environment does not replace the window. Example: [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"checkout\"]},{\"$eq\":[\"resources['deployment.environment']\",\"prod\"]}]}},{\"type\":\"window_aggregate\",\"function\":{\"$count\":[]},\"as\":\"count\",\"window\":[\"1\",\"minutes\"]}].",
+                        "description": "Example: [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"checkout\"]},{\"$eq\":[\"resources['deployment.environment']\",\"prod\"]}]}},{\"type\":\"window_aggregate\",\"function\":{\"$count\":[]},\"as\":\"count\",\"window\":[\"1\",\"minutes\"]}].",
                         "type": "string"
                       },
                       "index_name": {
@@ -1561,7 +1561,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Use promql for metrics, log_json or log_ql for logs, log_raw or log_ql for raw log panels, and trace_json or trace_ql for traces.",
+                        "description": "Query language; match it to telemetry.",
                         "enum": [
                           "promql",
                           "log_json",

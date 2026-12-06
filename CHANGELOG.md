@@ -7,8 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `execute_code` keeps its `structuredContent.calls` trace when a script times out or its worker exits early, listing every inner call that finished; the timeout text now names next steps instead of the generic tool-call deadline message (#807).
+- `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and its description shows how to map a bounded interval to `time_iso` and `window` and to explain the one-hour snapshot limit instead of shortening or splitting a longer interval (#666).
+
+### Changed
+- Tool definitions are smaller: dashboard and alert authoring details and emerging-log comparison rules now live in reference resources, repeated schema prose is shorter, and CI caps both individual definitions and the full catalog to prevent token-cost regressions (#719).
+
+## [0.25.0] - 2026-12-05
+
 ### Added
 - `get_service_logs` asks clients with MCP form elicitation to choose among two or three close service-name matches after an empty lookup, then retries with the selected exact name; signed, one-time state rejects altered choices, while legacy clients retain the existing empty-result response (#789).
+- Served the bundled Last9 Agent Skills through the `io.modelcontextprotocol/skills` MCP extension, with stable file manifests, paginated discovery, resource reads and per-request toolset/read-only gating (#777).
 - Added an opt-in MCP Apps metric chart to `prometheus_range_query`; all clients retain its typed raw series and unchanged text, while chart-capable results add query, window, timezone, unit and absolute-link metadata (#757).
 - Added generated Claude, Cursor, Codex and Amp plugin bundles that package Agent Skills with the hosted MCP connection; each skill declares toolsets covering its workflow, Amp limits lazy-loaded tools to served tools named by the skills, and Codex can opt into a schema-generated write-argument guard that ignores malformed hook events cleanly (#778).
 - Added reusable Agent Skills for Last9 investigation, querying, dashboards and alert authoring; existing MCP prompts and reference resources are generated from the same skill files without changing their names, arguments, URIs or content (#772).
@@ -41,6 +51,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - More tools now return a Last9 dashboard deep link in `_meta.reference_url`: Metrics for `prometheus_range_query`, `prometheus_instant_query`, `get_metric_status` and `get_change_events`; Logs for `get_log_attributes`; Traces for `get_trace_attributes`, `get_trace_attribute_values` and `get_trace_attribute_deviations`; Discover Services for `get_service_environments`, `get_service_profile` and `describe_alert_chart`; Discover Databases for `get_database_server_metrics`; Alert Groups for `get_alert_rule_state`; Profiles for `get_profile_services`, `get_profile_summary`, `get_flamegraph` and `get_top_functions`; and Grafana for `grafana_search_dashboards`, `grafana_list_folders`, `grafana_list_folder_dashboards` and `grafana_get_dashboard`. Metrics links use the cluster of the datasource the query ran on (#572).
 
 ### Fixed
+- `get_alert_rule_state` skips queued HTTP requests after cancellation, a sampling timeout, or an upstream error by checking the shared context when a sampling slot opens (#655).
+- Passing `service_name` to `get_service_summary` now returns a validation error that directs single-service performance requests to `get_service_performance_details` (#649).
+- `prometheus_instant_query` accepts the Prometheus `time` argument as RFC3339 or positive Unix seconds and rejects non-positive or conflicting evaluation times (#625).
+- Generated Claude, Cursor, Codex and Amp plugin bundles now render Agent Skill templates with placeholder values and shared partials, so file-based clients receive complete workflow text without unresolved template actions (#799).
+- MCP Server Cards now advertise the canonical hosted `/api/mcp` endpoint from `server.json` without an obsolete organization slug variable (#798).
+- `get_alert_groups` rejects the ambiguous `query` argument with guidance to use `alert_group_name` for name searches or `team` and `tier` for those filters (#648).
+- `get_alert_rule_state` now tells callers who pass `start_time_iso` to retry with `start_time` and the same RFC3339 timestamp (#654).
+- Skill discovery now derives tool references from the final registered surface, so read-only servers no longer advertise workflows that require hidden write tools (#777).
+- Skill metadata now marks workflows that require the full tool surface accordingly, instead of advertising them under narrow toolsets that cannot serve them (#777).
+- Skill discovery serves fully rendered, self-contained workflows, preserves `resources.listChanged`, uses invalid-params errors for malformed cursors and exposes umbrella investigation skills under the `investigate` toolset (#777).
+- Skill discovery treats omitted method parameters as empty input without crashing and returns `skills: []` for an empty filtered catalog instead of `null` (#777).
+- Skill discovery rejects negative cursors instead of panicking and requires each skill's complete, non-overlapping toolset surface, so alerts-only servers no longer advertise investigation workflows (#777).
+- `get_metric_status` now points callers who send `metric_name` to the supported `metric` argument before running the lookup (#644).
 - The MCP Apps metric chart reports its rendered dimensions and answers resource teardown requests, so compliant hosts can size inline frames without clipping and close them cleanly (#765).
 - Initialized notifications with omitted parameters no longer panic in telemetry middleware, preserving compatibility with valid JSON-RPC clients (#778).
 - Workflow prompts built from Windows checkouts strip CRLF Agent Skill frontmatter instead of serving YAML metadata to clients (#778).

@@ -3,7 +3,7 @@
   "name": "io.github.last9/last9-mcp-server",
   "title": "Last9 Observability",
   "description": "Investigate production issues with Last9 logs, metrics, traces, alerts, and dashboards.",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "repository": {
     "url": "https://github.com/last9/last9-mcp-server",
     "source": "github"
@@ -19,7 +19,7 @@
     {
       "registryType": "npm",
       "identifier": "@last9/mcp-server",
-      "version": "0.24.0",
+      "version": "0.25.0",
       "transport": {
         "type": "stdio"
       },
