@@ -1,0 +1,59 @@
+package utils
+
+import (
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+var (
+	credentialTextPattern = regexp.MustCompile(
+		`(?i)\b([[:alnum:]_.-]*(` + CredentialKeyAlternation + `|cookie)\b"?\s*[:=]\s*)(["']?)(?:(?:bearer|basic)\s+)?`,
+	)
+	bareBearerPattern = regexp.MustCompile(`(?i)\b(bearer)\s+[^\s"',}]+`)
+)
+
+// RedactCredentialText replaces credential values while retaining surrounding text.
+func RedactCredentialText(value, replacement string) string {
+	var redacted strings.Builder
+	for offset := 0; offset < len(value); {
+		match := credentialTextPattern.FindStringSubmatchIndex(value[offset:])
+		if match == nil {
+			redacted.WriteString(value[offset:])
+			break
+		}
+		valueStart := offset + match[1]
+		redacted.WriteString(value[offset : offset+match[0]])
+		redacted.WriteString(value[offset+match[2] : offset+match[3]])
+		redacted.WriteString(replacement)
+
+		quote := byte(0)
+		if match[6] >= 0 && match[7] > match[6] {
+			quote = value[offset+match[6]]
+		}
+		offset = credentialTextValueEnd(value, valueStart, quote)
+	}
+	return bareBearerPattern.ReplaceAllStringFunc(redacted.String(), func(match string) string {
+		return match[:strings.IndexByte(match, ' ')+1] + replacement
+	})
+}
+
+func credentialTextValueEnd(value string, start int, quote byte) int {
+	escaped := false
+	for i := start; i < len(value); i++ {
+		if quote != 0 {
+			if value[i] == quote && !escaped {
+				return i + 1
+			}
+			escaped = value[i] == '\\' && !escaped
+			if value[i] != '\\' {
+				escaped = false
+			}
+			continue
+		}
+		if strings.ContainsRune("\"',}]", rune(value[i])) || unicode.IsSpace(rune(value[i])) {
+			return i
+		}
+	}
+	return len(value)
+}
