@@ -151,6 +151,26 @@ func TestExecutorIncludesWorkerStderrOnUnexpectedExit(t *testing.T) {
 	}
 }
 
+func TestCappedBufferBoundsWorkerStderr(t *testing.T) {
+	for _, size := range []int{maxWorkerStderrBytes - 1, maxWorkerStderrBytes, maxWorkerStderrBytes + 1} {
+		t.Run(fmt.Sprintf("size_%d", size), func(t *testing.T) {
+			buffer := &cappedBuffer{remaining: maxWorkerStderrBytes}
+			input := strings.Repeat("x", size)
+			written, err := buffer.Write([]byte(input))
+			if err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if written != size {
+				t.Fatalf("written = %d, want %d", written, size)
+			}
+			want := min(size, maxWorkerStderrBytes)
+			if buffer.Len() != want {
+				t.Fatalf("buffer length = %d, want %d", buffer.Len(), want)
+			}
+		})
+	}
+}
+
 func TestWorkerStderrHelper(t *testing.T) {
 	if os.Args[len(os.Args)-1] != "worker-stderr-helper" {
 		return
