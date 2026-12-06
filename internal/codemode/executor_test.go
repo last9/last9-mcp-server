@@ -93,12 +93,12 @@ func testRegistry(t *testing.T) *Registry {
 func TestRegistrySearchAndSignature(t *testing.T) {
 	reg := testRegistry(t)
 
-	all := reg.Search("", 10, false)
+	all := reg.Search("", 10, searchDetailDefault)
 	if len(all) != 3 {
 		t.Fatalf("empty query returned %d tools, want 3", len(all))
 	}
 
-	exact := reg.Search("get_logs", 10, false)
+	exact := reg.Search("get_logs", 10, searchDetailDefault)
 	if len(exact) != 1 || exact[0].Name != "get_logs" {
 		t.Fatalf("exact search = %+v, want get_logs", exact)
 	}
@@ -110,7 +110,7 @@ func TestRegistrySearchAndSignature(t *testing.T) {
 		t.Fatalf("signature = %q, want %q", exact[0].Signature, wantSig)
 	}
 
-	kw := reg.Search("metrics RED", 5, false)
+	kw := reg.Search("metrics RED", 5, searchDetailDefault)
 	if len(kw) == 0 || kw[0].Name != "get_service_summary" {
 		t.Fatalf("keyword search = %+v, want get_service_summary first", kw)
 	}
@@ -138,36 +138,40 @@ func TestRegistrySearchAppliesLimitToEveryQuery(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := len(reg.Search(tt.query, tt.limit, false)); got != tt.want {
+			if got := len(reg.Search(tt.query, tt.limit, searchDetailDefault)); got != tt.want {
 				t.Fatalf("Search(%q, %d) returned %d tools, want %d", tt.query, tt.limit, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestRegistrySearchShapesEveryQueryConsistently(t *testing.T) {
+func TestRegistrySearchDetailLevels(t *testing.T) {
 	reg := NewRegistry([]ToolEntry{
 		{Name: "get_logs", Description: "Query logs.\nFull details.", InputSchema: map[string]any{"type": "object"}},
 		{Name: "get_metrics", Description: "Query metrics.\nFull details.", InputSchema: map[string]any{"type": "object"}},
 	})
-	for _, query := range []string{"", "metrics", "get_logs"} {
-		t.Run(query, func(t *testing.T) {
-			withoutSchema := reg.Search(query, 1, false)
-			if len(withoutSchema) != 1 {
-				t.Fatalf("Search(%q) returned %d matches, want 1", query, len(withoutSchema))
-			}
-			if query != "get_logs" && (withoutSchema[0].Description != "" || withoutSchema[0].InputSchema != nil) {
-				t.Fatalf("Search(%q, includeSchema=false) included details: %+v", query, withoutSchema[0])
-			}
-
-			withSchema := reg.Search(query, 1, true)
-			if len(withSchema) != 1 {
-				t.Fatalf("Search(%q) returned %d matches, want 1", query, len(withSchema))
-			}
-			if withSchema[0].Description == "" || withSchema[0].InputSchema == nil {
-				t.Fatalf("Search(%q, includeSchema=true) omitted details: %+v", query, withSchema[0])
-			}
-		})
+	for _, tt := range []struct {
+		level           SearchDetailLevel
+		wantSignature   bool
+		wantDescription bool
+		wantInputSchema bool
+	}{
+		{level: SearchDetailNames},
+		{level: SearchDetailSignatures, wantSignature: true},
+		{level: SearchDetailFull, wantSignature: true, wantDescription: true, wantInputSchema: true},
+	} {
+		for _, query := range []string{"metrics", "get_metrics"} {
+			t.Run(string(tt.level)+"/"+query, func(t *testing.T) {
+				matches := reg.Search(query, 1, tt.level)
+				if len(matches) != 1 {
+					t.Fatalf("Search returned %d matches, want 1", len(matches))
+				}
+				got := matches[0]
+				if (got.Signature != "") != tt.wantSignature || (got.Description != "") != tt.wantDescription || (got.InputSchema != nil) != tt.wantInputSchema {
+					t.Fatalf("Search detail %q = %+v", tt.level, got)
+				}
+			})
+		}
 	}
 }
 
@@ -299,7 +303,7 @@ func TestExecutorUsesFirstToolResultTextBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run failed: %v", err)
 	}
-	if res.Output != "{\n  \"service\": \"checkout\"\n}" {
+	if res.Output != `{"service":"checkout"}` {
 		t.Fatalf("output = %q, want parsed payload only", res.Output)
 	}
 	if len(res.Calls) != 1 || res.Calls[0].ResultPreview != payload {
@@ -371,7 +375,7 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run failed: %v", err)
 		}
-		if !strings.Contains(res.Output, `"req": "undefined"`) || !strings.Contains(res.Output, `"proc": "undefined"`) {
+		if !strings.Contains(res.Output, `"req":"undefined"`) || !strings.Contains(res.Output, `"proc":"undefined"`) {
 			t.Fatalf("unexpected globals: %s", res.Output)
 		}
 	})

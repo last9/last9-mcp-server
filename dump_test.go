@@ -499,6 +499,56 @@ func TestDumpTools(t *testing.T) {
 	}
 }
 
+func TestDumpToolsCodeModeDirectTools(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpToolsWithCodeMode(
+		&buf,
+		toolsets.Filter{},
+		codeModeOptions{enabled: true, directTools: toolsets.Set{"list_datasources": {}}},
+	); err != nil {
+		t.Fatalf("dumpToolsWithCodeMode failed: %v", err)
+	}
+
+	var out struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	served := make(map[string]bool, len(out.Tools))
+	for _, tool := range out.Tools {
+		served[tool.Name] = true
+	}
+	for _, want := range []string{"execute_code", "list_datasources", "search_tools"} {
+		if !served[want] {
+			t.Errorf("code-mode dump missing %q", want)
+		}
+	}
+}
+
+func TestDumpToolsCodeModeOmitsDirectNoteWhenConfiguredToolIsFiltered(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpToolsWithCodeMode(
+		&buf,
+		toolsets.Filter{Tools: toolsets.Set{"get_logs": {}}},
+		codeModeOptions{enabled: true, directTools: toolsets.Set{"list_datasources": {}}},
+	); err != nil {
+		t.Fatalf("dumpToolsWithCodeMode failed: %v", err)
+	}
+
+	var out struct {
+		Instructions string `json:"instructions"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	if strings.Contains(out.Instructions, "Configured direct tools") {
+		t.Error("instructions claim a configured direct tool remains after toolset filtering")
+	}
+}
+
 func TestDumpToolsHonorsToolsetsFilter(t *testing.T) {
 	var buf bytes.Buffer
 	if err := dumpTools(&buf, toolsets.Filter{Tools: toolsets.Set{"get_exceptions": {}}}); err != nil {
