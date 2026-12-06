@@ -8,9 +8,9 @@ import (
 
 var (
 	credentialTextPattern = regexp.MustCompile(
-		`(?i)\b([[:alnum:]_.-]*(` + CredentialKeyAlternation + `|cookie)\b"?\s*[:=]\s*)((?:\\?["'])?)(?:(?:bearer|basic)\s+)?`,
+		`(?i)\b([[:alnum:]_.-]*(` + CredentialKeyAlternation + `|cookie)\b(?:\\?["'])?\s*[:=]\s*)((?:\\?["'])?)(?:(?:bearer|basic)\s+)?`,
 	)
-	bareBearerPattern = regexp.MustCompile(`(?i)\b(bearer)\s+[^\s"',}]+`)
+	bareAuthorizationPattern = regexp.MustCompile(`\b(Bearer|Basic)\s+[^\s"',}]+`)
 )
 
 // RedactCredentialText replaces credential values while retaining surrounding text.
@@ -36,7 +36,7 @@ func RedactCredentialText(value, replacement string) string {
 		}
 		offset = credentialTextValueEnd(value, valueStart, quote, escapedDelimiter)
 	}
-	return bareBearerPattern.ReplaceAllStringFunc(redacted.String(), func(match string) string {
+	return bareAuthorizationPattern.ReplaceAllStringFunc(redacted.String(), func(match string) string {
 		return match[:strings.IndexByte(match, ' ')+1] + replacement
 	})
 }

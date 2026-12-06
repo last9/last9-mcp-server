@@ -373,6 +373,33 @@ func TestExecuteCodeRedactsEscapedCredentialDelimiters(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeRedactsAuthorizationEdgeCasesInArguments(t *testing.T) {
+	const secret = "mcp-qa-credential"
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_logs",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(`{"ok":true}`), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	code := `last9.get_logs({escaped: '{\\\"password\\\":\\\"` + secret + `\\\"}', basic: 'Basic ` + secret + `', prose: 'the bearer of news basic idea'});`
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: code})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	b, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	if strings.Contains(string(b), secret) {
+		t.Fatalf("execute_code arguments leaked a credential: %s", b)
+	}
+	if !strings.Contains(string(b), "the bearer of news basic idea") {
+		t.Fatalf("execute_code arguments redacted ordinary prose: %s", b)
+	}
+}
+
 func TestExecuteCodeRecordsCallsThatNeverExecute(t *testing.T) {
 	handler := NewExecuteCodeHandler(NewExecutor(NewRegistry(nil), Limits{}))
 	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `last9.call("missing", {token: "private"});`})
