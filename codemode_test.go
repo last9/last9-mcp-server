@@ -232,8 +232,12 @@ func TestCodeModeDumpToolsSurface(t *testing.T) {
 		t.Error("code mode instructions missing Code mode section")
 	}
 	executeTool := roCodeOut.Tools[0]
-	if schema, ok := executeTool.OutputSchema.(map[string]any); !ok || schema["type"] != "object" {
+	schema, ok := executeTool.OutputSchema.(map[string]any)
+	if !ok || schema["type"] != "object" {
 		t.Fatalf("execute_code output schema = %#v, want object schema", executeTool.OutputSchema)
+	}
+	for _, gap := range strictGaps(schema, " output", false) {
+		t.Errorf("execute_code%s", gap)
 	}
 	searchSchema, err := json.Marshal(roCodeOut.Tools[1].InputSchema)
 	if err != nil {
@@ -310,7 +314,7 @@ func TestCodeModeEndToEndSearchAndExecute(t *testing.T) {
 		t.Fatalf("execute_code failed: err=%v res=%+v: %s", err, execRes, execRes.Content[0].(*mcp.TextContent).Text)
 	}
 	execText := execRes.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(execText, "prod-metrics") || !strings.Contains(execText, "list_datasources(") {
+	if !strings.Contains(execText, "prod-metrics") || !strings.Contains(execText, `"tool":"list_datasources"`) {
 		t.Fatalf("unexpected execute_code output: %s", execText)
 	}
 

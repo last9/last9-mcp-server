@@ -12,10 +12,23 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
+	schemaJSON, err := json.Marshal(ExecuteCodeOutputSchema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(schemaJSON, &schema); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name   string
 		limits Limits
@@ -44,6 +57,9 @@ func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
 			var structuredValue any
 			if err := json.Unmarshal(structuredJSON, &structuredValue); err != nil {
 				t.Fatalf("unmarshal structured content: %v", err)
+			}
+			if err := resolved.Validate(structuredValue); err != nil {
+				t.Fatalf("structured content does not match output schema: %v", err)
 			}
 			if !reflect.DeepEqual(textValue, structuredValue) {
 				t.Fatalf("text = %#v, structured content = %#v", textValue, structuredValue)
@@ -225,7 +241,7 @@ func TestExecuteCodeRecordsCallsThatNeverExecute(t *testing.T) {
 	}
 }
 
-func TestExecuteCodeBoundsSuccessfulResponseAfterCallSummary(t *testing.T) {
+func TestExecuteCodeBoundsSuccessfulScriptOutput(t *testing.T) {
 	const maxOutputBytes = 1024
 	reg := NewRegistry([]ToolEntry{{
 		Name: "get_test_data",
@@ -243,9 +259,12 @@ func TestExecuteCodeBoundsSuccessfulResponseAfterCallSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("execute code: %v", err)
 	}
-	got := result.Content[0].(*mcp.TextContent).Text
-	if len(got) > maxOutputBytes {
-		t.Fatalf("successful response length = %d, want at most %d\n%s", len(got), maxOutputBytes, fmt.Sprintf("suffix: %q", got[len(got)-100:]))
+	var evidence ExecuteCodeEvidence
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if len(evidence.Output) > maxOutputBytes {
+		t.Fatalf("script output length = %d, want at most %d", len(evidence.Output), maxOutputBytes)
 	}
 }
 
@@ -264,8 +283,12 @@ func TestExecuteCodeUsesStructuredContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := result.Content[0].(*mcp.TextContent).Text; !strings.HasPrefix(got, "3") {
-		t.Fatalf("execute_code output = %q, want structured count", got)
+	var evidence ExecuteCodeEvidence
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(evidence.Output, "3") {
+		t.Fatalf("execute_code output = %q, want structured count", evidence.Output)
 	}
 }
 
@@ -277,20 +300,26 @@ func TestExecuteCodeBoundsScriptErrorOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("small script error: %v", err)
 	}
-	if got := result.Content[0].(*mcp.TextContent).Text; !strings.Contains(got, "small diagnostic") {
-		t.Fatalf("small script error output = %q, want diagnostic", got)
+	var evidence ExecuteCodeEvidence
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(evidence.Output, "small diagnostic") {
+		t.Fatalf("small script error output = %q, want diagnostic", evidence.Output)
 	}
 
 	result, _, err = handler(context.Background(), nil, ExecuteCodeArgs{Code: `throw "x".repeat(64 * 1024);`})
 	if err != nil {
 		t.Fatalf("large script error: %v", err)
 	}
-	got := result.Content[0].(*mcp.TextContent).Text
-	if len(got) > maxOutputBytes {
-		t.Fatalf("large script error output length = %d, want at most %d", len(got), maxOutputBytes)
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &evidence); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(got, "error truncated at 1024 bytes") {
-		t.Fatalf("large script error output lacks truncation marker: %q", got)
+	if len(evidence.Output) > maxOutputBytes {
+		t.Fatalf("large script error output length = %d, want at most %d", len(evidence.Output), maxOutputBytes)
+	}
+	if !strings.Contains(evidence.Output, "error truncated at 1024 bytes") {
+		t.Fatalf("large script error output lacks truncation marker: %q", evidence.Output)
 	}
 }
 

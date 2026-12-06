@@ -32,13 +32,15 @@ func ExecuteCodeOutputSchema() map[string]any {
 	call := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"sequence":           map[string]any{"type": "integer"},
-			"tool":               map[string]any{"type": "string"},
-			"arguments":          map[string]any{"type": "object"},
-			"executed":           map[string]any{"type": "boolean"},
-			"duration_ms":        map[string]any{"type": "integer"},
-			"is_error":           map[string]any{"type": "boolean"},
-			"evidence":           map[string]any{},
+			"sequence":    map[string]any{"type": "integer"},
+			"tool":        map[string]any{"type": "string"},
+			"arguments":   map[string]any{"type": "object"},
+			"executed":    map[string]any{"type": "boolean"},
+			"duration_ms": map[string]any{"type": "integer"},
+			"is_error":    map[string]any{"type": "boolean"},
+			"evidence": map[string]any{"type": []string{
+				"object", "array", "string", "number", "boolean", "null",
+			}},
 			"evidence_truncated": map[string]any{"type": "boolean"},
 		},
 		"required":             []string{"sequence", "tool", "arguments", "executed", "duration_ms"},
@@ -82,8 +84,13 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 			ctx = withRequestMeta(ctx, req.Params.Meta)
 		}
 		res, err := exec.Run(ctx, args.Code)
-		text := formatExecuteCodeResponse(res, err, exec.limits.MaxOutputBytes)
-		evidence := executeCodeEvidence(res, text)
+		fallback := formatExecuteCodeResponse(res, err, exec.limits.MaxOutputBytes)
+		evidence := executeCodeEvidence(res, fallback, err != nil)
+		encoded, marshalErr := json.Marshal(evidence)
+		if marshalErr != nil {
+			return nil, nil, fmt.Errorf("marshal execute_code result: %w", marshalErr)
+		}
+		text := string(encoded)
 		if err != nil {
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: evidence}, nil, nil
 		}
@@ -91,12 +98,16 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 	}
 }
 
-func executeCodeEvidence(res *RunResult, fallback string) ExecuteCodeEvidence {
+func executeCodeEvidence(res *RunResult, fallback string, failed bool) ExecuteCodeEvidence {
 	evidence := ExecuteCodeEvidence{Version: "last9.execute_code/v1", Output: fallback, Calls: []CallRecord{}}
 	if res != nil {
-		evidence.Output = res.Output
+		if !failed {
+			evidence.Output = res.Output
+		}
 		evidence.OutputTruncated = res.Truncated
-		evidence.Calls = res.Calls
+		if len(res.Calls) > 0 {
+			evidence.Calls = res.Calls
+		}
 	}
 	return evidence
 }
