@@ -54,19 +54,19 @@ func GetTracesInputSchema() map[string]interface{} {
 			"tracejson_query": tracejsonQuerySchema(),
 			"start_time_iso": map[string]interface{}{
 				"type":        []string{"string", "null"},
-				"description": "RFC3339 window start; use with end_time_iso.",
+				"description": "Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z). Use with end_time_iso for absolute windows.",
 			},
 			"end_time_iso": map[string]interface{}{
 				"type":        []string{"string", "null"},
-				"description": "RFC3339 window end; defaults to now.",
+				"description": "End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z). Defaults to current time.",
 			},
 			"lookback_minutes": map[string]interface{}{
 				"type":        []string{"integer", "null"},
-				"description": "Relative window in minutes; default 60, minimum 1.",
+				"description": "Number of minutes to look back from current time (default: 60, minimum: 1). Use for relative windows.",
 			},
 			"limit": map[string]interface{}{
 				"type":        []string{"integer", "null"},
-				"description": "Maximum traces; default 5000.",
+				"description": "Maximum number of traces to return (optional, default: 5000).",
 			},
 			"region": map[string]interface{}{
 				"type":        []string{"string", "null"},
@@ -80,7 +80,7 @@ func GetTracesInputSchema() map[string]interface{} {
 func tracejsonQuerySchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "array",
-		"description": "(Required) Ordered tracejson stage array; see the tracejson reference.",
+		"description": "(Required) JSON pipeline query for traces. An ordered list of stages: filter → parse → transform → aggregate/window_aggregate. Each stage is an object with a 'type' field.",
 		"items": map[string]interface{}{
 			"oneOf": []interface{}{
 				filterStageSchema(),

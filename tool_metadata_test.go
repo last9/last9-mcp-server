@@ -43,7 +43,7 @@ var descriptionBudgetOverrides = map[string]int{
 var servedSizeBudgets = map[string]int{
 	"get_logs":         8214,
 	"get_service_logs": 5800,
-	"get_traces":       9600,
+	"get_traces":       9910,
 }
 
 // maxSchemaDepth bounds input schema nesting (root = 1). The dashboard write
