@@ -48,6 +48,18 @@ func redactMap(value map[string]any) map[string]any {
 }
 
 func redactValue(value any) any {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "[unavailable]"
+	}
+	var normalized any
+	if err := json.Unmarshal(encoded, &normalized); err != nil {
+		return "[unavailable]"
+	}
+	return redactJSONValue(normalized)
+}
+
+func redactJSONValue(value any) any {
 	switch typed := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
@@ -55,14 +67,14 @@ func redactValue(value any) any {
 			if isSensitiveEvidenceKey(key) {
 				out[key] = "[REDACTED]"
 			} else {
-				out[key] = redactValue(item)
+				out[key] = redactJSONValue(item)
 			}
 		}
 		return out
 	case []any:
 		out := make([]any, len(typed))
 		for i := range typed {
-			out[i] = redactValue(typed[i])
+			out[i] = redactJSONValue(typed[i])
 		}
 		return out
 	case string:
