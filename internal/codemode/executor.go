@@ -40,7 +40,10 @@ func isSensitiveEvidenceKey(key string) bool {
 }
 
 func redactMap(value map[string]any) map[string]any {
-	redacted, _ := redactValue(value).(map[string]any)
+	redacted, ok := redactValue(value).(map[string]any)
+	if !ok {
+		return map[string]any{"_truncated": true}
+	}
 	return redacted
 }
 
