@@ -3,6 +3,7 @@ package utils
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -36,11 +37,18 @@ func RedactCredentialText(value, replacement string) string {
 		offset = credentialTextValueEnd(value, valueStart, quote, escapedDelimiter)
 	}
 	return bareAuthorizationPattern.ReplaceAllStringFunc(redacted.String(), func(match string) string {
-		separator := strings.IndexByte(match, ' ')
-		if strings.EqualFold(match[:separator], "basic") && !strings.ContainsAny(match[separator+1:], "0123456789=") {
+		separator := strings.IndexFunc(match, unicode.IsSpace)
+		if separator < 0 {
 			return match
 		}
-		return match[:separator+1] + replacement
+		valueStart := separator
+		for valueStart < len(match) && isASCIIWhitespace(match[valueStart]) {
+			valueStart++
+		}
+		if strings.EqualFold(match[:separator], "basic") && !strings.ContainsAny(match[valueStart:], "0123456789=") {
+			return match
+		}
+		return match[:valueStart] + replacement
 	})
 }
 
