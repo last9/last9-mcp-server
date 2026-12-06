@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#810).
 ### Fixed
 - `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and its description shows how to map a bounded interval to `time_iso` and `window` and to explain the one-hour snapshot limit instead of shortening or splitting a longer interval (#666).
 
