@@ -24,22 +24,37 @@ const WorkerArgument = "__last9_code_mode_worker"
 
 const maxConcurrentWorkers = 4
 const maxWorkerStderrBytes = 4 << 10
+const workerStderrTruncatedMarker = "\n... [truncated]"
 
 type workerAdmission chan struct{}
 
 type cappedBuffer struct {
-	bytes.Buffer
+	buffer    bytes.Buffer
 	remaining int
+	truncated bool
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	written := len(p)
 	if len(p) > b.remaining {
 		p = p[:b.remaining]
+		b.truncated = true
 	}
-	_, _ = b.Buffer.Write(p)
+	_, _ = b.buffer.Write(p)
 	b.remaining -= len(p)
 	return written, nil
+}
+
+func (b *cappedBuffer) Len() int {
+	return b.buffer.Len()
+}
+
+func (b *cappedBuffer) String() string {
+	stderr := b.buffer.String()
+	if !b.truncated {
+		return stderr
+	}
+	return stderr[:len(stderr)-len(workerStderrTruncatedMarker)] + workerStderrTruncatedMarker
 }
 
 func newWorkerAdmission(limit int) workerAdmission {
