@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -151,6 +152,34 @@ func TestExecutorIncludesWorkerStderrOnUnexpectedExit(t *testing.T) {
 	}
 }
 
+func TestExecutorCapsWorkerStderrOnUnexpectedExit(t *testing.T) {
+	originalCommand := workerCommand
+	workerCommand = func(ctx context.Context) *exec.Cmd {
+		return exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWorkerStderrHelper$", "--", "worker-stderr-over-limit")
+	}
+	defer func() { workerCommand = originalCommand }()
+
+	executor := NewExecutor(NewRegistry(nil), Limits{Timeout: time.Second})
+	_, err := executor.Run(context.Background(), `return null;`)
+	if err == nil {
+		t.Fatal("worker error = nil, want unexpected exit")
+	}
+	_, quotedStderr, ok := strings.Cut(err.Error(), "; stderr: ")
+	if !ok {
+		t.Fatalf("worker error = %v, want stderr", err)
+	}
+	stderr, unquoteErr := strconv.Unquote(quotedStderr)
+	if unquoteErr != nil {
+		t.Fatalf("unquote stderr: %v", unquoteErr)
+	}
+	if len(stderr) > maxWorkerStderrBytes {
+		t.Fatalf("stderr length = %d, want at most %d", len(stderr), maxWorkerStderrBytes)
+	}
+	if !strings.HasSuffix(stderr, "\n... [truncated]") {
+		t.Fatalf("stderr suffix = %q, want truncation marker", stderr[len(stderr)-64:])
+	}
+}
+
 func TestCappedBufferBoundsWorkerStderr(t *testing.T) {
 	for _, size := range []int{maxWorkerStderrBytes - 1, maxWorkerStderrBytes, maxWorkerStderrBytes + 1} {
 		t.Run(fmt.Sprintf("size_%d", size), func(t *testing.T) {
@@ -172,9 +201,13 @@ func TestCappedBufferBoundsWorkerStderr(t *testing.T) {
 }
 
 func TestWorkerStderrHelper(t *testing.T) {
-	if os.Args[len(os.Args)-1] != "worker-stderr-helper" {
+	switch os.Args[len(os.Args)-1] {
+	case "worker-stderr-helper":
+		fmt.Fprintln(os.Stderr, "worker stderr sentinel")
+	case "worker-stderr-over-limit":
+		fmt.Fprint(os.Stderr, strings.Repeat("x", maxWorkerStderrBytes*4))
+	default:
 		return
 	}
-	fmt.Fprintln(os.Stderr, "worker stderr sentinel")
 	os.Exit(1)
 }
