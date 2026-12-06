@@ -268,6 +268,9 @@ func TestServedToolMetadata(t *testing.T) {
 	if len(serializedCatalog) > serializedCatalogSizeBudget {
 		t.Errorf("serialized tool catalog is %d bytes, budget %d", len(serializedCatalog), serializedCatalogSizeBudget)
 	}
+	// Report sizes from the guard itself, so published numbers match the caps.
+	t.Logf("catalog subtotal %d/%d bytes; serialized catalog %d/%d bytes",
+		catalogSize, catalogSubtotalSizeBudget, len(serializedCatalog), serializedCatalogSizeBudget)
 	for name := range descriptionBudgetOverrides {
 		if !served[name] {
 			t.Errorf("descriptionBudgetOverrides names %q, which is not served", name)
