@@ -42,7 +42,7 @@ func TestGetAlertsRangeGuidance(t *testing.T) {
 
 func TestAlertsRangeGuidanceUsesWindowLimit(t *testing.T) {
 	got := alertsRangeGuidance(42, true)
-	for _, want := range []string{"1-42", "42-second limit", "rule_name as an optional filter"} {
+	for _, want := range []string{"1-42", "42-second limit", "instead of shortening or splitting", "rule_name as an optional filter"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("alertsRangeGuidance() = %q, want it to contain %q", got, want)
 		}

@@ -120,7 +120,7 @@ func alertsRangeGuidance(maxWindowSeconds int64, historyToolServed bool) string 
 	if maxWindowSeconds == int64(time.Hour/time.Second) {
 		limit += " (one hour)"
 	}
-	hint := fmt.Sprintf("get_alerts takes a snapshot. For alert instances, set time_iso to end_time in RFC3339 and window to the interval length in seconds (1-%d). Explain the %s for longer intervals instead of shortening them.", maxWindowSeconds, limit)
+	hint := fmt.Sprintf("get_alerts takes a snapshot. For alert instances, set time_iso to end_time in RFC3339 and window to the interval length in seconds (1-%d). Explain the %s for longer intervals instead of shortening or splitting them.", maxWindowSeconds, limit)
 	if historyToolServed {
 		hint += " For sampled firing history, call get_alert_rule_state with the original start_time and end_time, a step in seconds, and rule_name as an optional filter."
 	}
