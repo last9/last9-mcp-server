@@ -1168,7 +1168,7 @@ func TestAlertCoverageDescription(t *testing.T) {
 func TestGetAlertsRoutingStatesDefaultWindow(t *testing.T) {
 	_, routing, _ := strings.Cut(prompts.GetAlertsDescription, "## When to use")
 	routing, _, _ = strings.Cut(routing, "##")
-	for _, phrase := range []string{"default 15 minutes", "at most 1 hour"} {
+	for _, phrase := range []string{"default window 15 minutes", "up to 1 hour"} {
 		if !strings.Contains(routing, phrase) {
 			t.Errorf("get_alerts When to use section missing %q:\n%s", phrase, routing)
 		}
