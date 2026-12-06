@@ -279,7 +279,10 @@ func TestSearchToolsListsWholeRegistry(t *testing.T) {
 func TestSearchToolsNamesOnlyAndCompactJSON(t *testing.T) {
 	reg := testRegistry(t)
 	handler := NewSearchToolsHandler(reg)
-	result, _, err := handler(context.Background(), nil, SearchToolsArgs{DetailLevel: SearchDetailNames})
+	result, _, err := handler(context.Background(), nil, SearchToolsArgs{
+		IncludeSchema: true,
+		DetailLevel:   SearchDetailNames,
+	})
 	if err != nil {
 		t.Fatalf("search_tools: %v", err)
 	}
@@ -295,6 +298,17 @@ func TestSearchToolsNamesOnlyAndCompactJSON(t *testing.T) {
 	}
 	if len(payload.Matches) != 3 || payload.Matches[0].Name != "failing_tool" {
 		t.Fatalf("matches = %+v, want three name-sorted tools", payload.Matches)
+	}
+}
+
+func TestSearchToolsRejectsInvalidDetailLevel(t *testing.T) {
+	handler := NewSearchToolsHandler(testRegistry(t))
+	result, _, err := handler(context.Background(), nil, SearchToolsArgs{DetailLevel: "summary"})
+	if err == nil || err.Error() != "detail_level must be one of names, signatures, or full" {
+		t.Fatalf("search_tools error = %v, want invalid detail_level diagnostic", err)
+	}
+	if result != nil {
+		t.Fatalf("search_tools result = %+v, want nil", result)
 	}
 }
 
