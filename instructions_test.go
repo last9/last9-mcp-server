@@ -47,7 +47,7 @@ func initializeWithMode(t *testing.T, filter toolsets.Filter, codeMode bool) (st
 		t.Fatal(err)
 	}
 	cfg := models.Config{TokenManager: &auth.TokenManager{}, ToolFilter: filter, CodeMode: codeMode}
-	if err := registerToolsAndInstructions(server, cfg); err != nil {
+	if _, _, err := registerToolsAndInstructions(server, cfg); err != nil {
 		t.Fatal(err)
 	}
 

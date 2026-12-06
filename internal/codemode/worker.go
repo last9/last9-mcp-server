@@ -121,7 +121,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 				} else if res != nil && res.IsError {
 					response.Error = extractResultText(res)
 				} else {
-					response.Result = parseToolOutput(extractResultText(res))
+					response.Result, _ = toolResultValue(res)
 				}
 				writeMu.Lock()
 				_ = enc.Encode(response)

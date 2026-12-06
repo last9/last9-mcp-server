@@ -10,9 +10,25 @@ on:
   push:
     branches:
       - "release-**"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Existing released version without v prefix, e.g. 0.25.0"
+        type: string
+        required: true
+      target:
+        description: "Which downstream publish to re-run"
+        type: choice
+        options:
+          - registry
+          - homebrew
+          - both
+        default: both
+        required: true
 
 jobs:
   test:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -96,17 +112,26 @@ jobs:
 
   dispatch-homebrew-tap:
     needs: tag-and-release
-    if: needs.tag-and-release.outputs.version_changed == 'true'
+    if: |
+      always() &&
+      ((needs.tag-and-release.result == 'success' && needs.tag-and-release.outputs.version_changed == 'true') ||
+       (github.event_name == 'workflow_dispatch' && (inputs.target == 'homebrew' || inputs.target == 'both')))
     runs-on: ubuntu-latest
     permissions: {}
+    env:
+      VERSION: ${{ needs.tag-and-release.outputs.new_version || inputs.version }}
     steps:
+      - name: Validate version input
+        if: github.event_name == 'workflow_dispatch'
+        run: '[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $VERSION"; exit 1; }'
+
       - name: Trigger homebrew-tap update workflow
         run: |
           curl -fsS -o /dev/null -X POST \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${{ secrets.HOMEBREW_TAP_TOKEN }}" \
             https://api.github.com/repos/last9/homebrew-tap/dispatches \
-            -d '{"event_type":"update-last9-mcp","client_payload":{"tag":"v${{ needs.tag-and-release.outputs.new_version }}"}}'
+            -d '{"event_type":"update-last9-mcp","client_payload":{"tag":"v'"$VERSION"'"}}'
 
   publish-npm:
     needs: tag-and-release
@@ -153,19 +178,26 @@ jobs:
 
   publish-mcp-registry:
     needs: [tag-and-release, publish-npm]
-    if: needs.tag-and-release.outputs.version_changed == 'true'
+    if: |
+      always() &&
+      ((needs.tag-and-release.outputs.version_changed == 'true' && needs.publish-npm.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && (inputs.target == 'registry' || inputs.target == 'both')))
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     env:
       MCP_PUBLISHER_VERSION: v1.8.1
-      VERSION: ${{ needs.tag-and-release.outputs.new_version }}
+      VERSION: ${{ needs.tag-and-release.outputs.new_version || inputs.version }}
     steps:
+      - name: Validate version input
+        if: github.event_name == 'workflow_dispatch'
+        run: '[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $VERSION"; exit 1; }'
+
       - name: Checkout release
         uses: actions/checkout@v4
         with:
-          ref: v${{ needs.tag-and-release.outputs.new_version }}
+          ref: v${{ needs.tag-and-release.outputs.new_version || inputs.version }}
 
       - name: Prepare registry metadata
         run: |
@@ -196,6 +228,20 @@ jobs:
       - name: Validate registry metadata
         run: ./mcp-publisher validate
 
+      - name: Wait for npm package to be visible
+        run: |
+          for i in $(seq 1 40); do
+            if [ "$(npm view "@last9/mcp-server@${VERSION}" version 2>/dev/null)" = "$VERSION" ]; then
+              echo "npm package @last9/mcp-server@${VERSION} is visible"
+              exit 0
+            fi
+            echo "Attempt $i/40: @last9/mcp-server@${VERSION} not visible on npm yet, retrying in 15s"
+            sleep 15
+          done
+          echo "::error::@last9/mcp-server@${VERSION} not visible on npm after 10 minutes"
+          exit 1
+
+      # Log in only after the wait: the registry JWT expires after five minutes.
       - name: Authenticate to MCP Registry
         run: ./mcp-publisher login github-oidc
 

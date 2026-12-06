@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,12 +10,44 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/toolsets"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const grafanaPanel = `{"title":"p","type":"timeseries","gridPos":{"x":0,"y":0,"w":24,"h":8},"queries":[{"legend":"l","query":"up","type":"prometheus"}]}`
+
+func TestGetAlertsRangeGuidance(t *testing.T) {
+	for _, history := range []bool{true, false} {
+		cfg := testToolRegistrationConfig()
+		cfg.ToolFilter.Tools = toolsets.Set{"get_alerts": {}}
+		want := toolErrorExpectation{contains: []string{"time_iso", "end_time", "window", "seconds", "3600", "longer"}, absent: []string{"private-rule"}}
+		if history {
+			cfg.ToolFilter.Tools["get_alert_rule_state"] = struct{}{}
+			want.contains = append(want.contains, "get_alert_rule_state", "start_time", "rule_name", "step")
+		} else {
+			want.absent = append(want.absent, "get_alert_rule_state")
+		}
+		session := connectTestSession(t, cfg, http.DefaultClient)
+		for _, args := range []string{
+			`{"start_time":10,"end_time":40}`,
+			`{"start_time":10,"end_time":7210,"rule_name":"private-rule"}`,
+		} {
+			result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_alerts", Arguments: json.RawMessage(args)})
+			assertToolError(t, result, want)
+		}
+	}
+}
+
+func TestAlertsRangeGuidanceUsesWindowLimit(t *testing.T) {
+	got := alertsRangeGuidance(42, true)
+	for _, want := range []string{"1-42", "42-second limit", "instead of shortening or splitting", "rule_name as an optional filter"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("alertsRangeGuidance() = %q, want it to contain %q", got, want)
+		}
+	}
+}
 
 func TestMetricStatusPatternGuidance(t *testing.T) {
 	for _, discovery := range []bool{true, false} {
@@ -32,6 +65,99 @@ func TestMetricStatusPatternGuidance(t *testing.T) {
 			Name: "get_metric_status", Arguments: json.RawMessage(`{"metric_name_pattern":"private-pattern","window_minutes":15}`),
 		})
 		assertToolError(t, result, want)
+	}
+}
+
+func TestMetricStatusMetricNameCorrectionAndRetry(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	var query string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		var payload struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		query = payload.Query
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(api.Close)
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	cfg.ToolFilter.Tools = toolsets.Set{"get_metric_status": {}}
+	session := connectTestSession(t, cfg, api.Client())
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name: "get_metric_status", Arguments: json.RawMessage(`{"metric_name":"up","window_minutes":5}`),
+	})
+	assertToolError(t, result, toolErrorExpectation{
+		contains: []string{`unknown argument "metric_name"`, "Use metric for the metric name or PromQL selector"},
+		absent:   []string{"up"},
+	})
+	if got := upstreamCalls.Load(); got != 0 {
+		t.Fatalf("upstream calls after correction = %d, want 0", got)
+	}
+
+	result = callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name: "get_metric_status", Arguments: json.RawMessage(`{"metric":"up","window_minutes":5}`),
+	})
+	if result.IsError {
+		t.Fatalf("corrected retry returned an error: %v", result.Content)
+	}
+	if got := upstreamCalls.Load(); got != 1 {
+		t.Fatalf("upstream calls after retry = %d, want 1", got)
+	}
+	if !strings.Contains(query, `count(last_over_time({__name__="up"}[5m]))`) {
+		t.Errorf("retry query = %q, want corrected metric", query)
+	}
+}
+
+func TestCodeModeMetricStatusMetricNameCorrectionAndRetry(t *testing.T) {
+	var calls atomic.Int32
+	var got apm.GetMetricStatusArgs
+	handler := func(_ context.Context, _ *mcp.CallToolRequest, in apm.GetMetricStatusArgs) (*mcp.CallToolResult, any, error) {
+		calls.Add(1)
+		got = in
+		return &mcp.CallToolResult{}, nil, nil
+	}
+	entry, err := buildCodeModeEntry(&mcp.Tool{Name: "get_metric_status"}, handler, func(string) bool { return true })
+	if err != nil {
+		t.Fatalf("buildCodeModeEntry: %v", err)
+	}
+
+	result, err := entry.Call(context.Background(), map[string]any{"metric_name": "up", "window_minutes": 5})
+	if err != nil {
+		t.Fatalf("Code Mode correction: %v", err)
+	}
+	if result == nil || !result.IsError {
+		t.Fatalf("want Code Mode tool error, got %+v", result)
+	}
+	text := toolResultText(result)
+	for _, want := range []string{`unknown argument "metric_name"`, "Use metric for the metric name or PromQL selector"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in Code Mode tool error %q", want, text)
+		}
+	}
+	if strings.Contains(text, "up") {
+		t.Errorf("Code Mode tool error leaked argument value: %q", text)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("handler calls after correction = %d, want 0", got)
+	}
+
+	result, err = entry.Call(context.Background(), map[string]any{"metric": "up", "window_minutes": 5})
+	if err != nil {
+		t.Fatalf("Code Mode corrected retry: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("corrected retry returned an error: %v", result.Content)
+	}
+	if gotCalls := calls.Load(); gotCalls != 1 {
+		t.Fatalf("handler calls after retry = %d, want 1", gotCalls)
+	}
+	if got.Metric != "up" || got.WindowMinutes != 5 {
+		t.Errorf("handler args = %+v, want metric up and 5-minute window", got)
 	}
 }
 

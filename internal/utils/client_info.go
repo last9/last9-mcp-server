@@ -21,12 +21,16 @@ const (
 
 type clientSessionKey struct{}
 
-// NewClientSessionID returns a unique session ID that encodes info's name and version, each
-// cut to 100 characters to bound the header.
-func NewClientSessionID(info mcp.Implementation) string {
-	payload, _ := json.Marshal(mcp.Implementation{
-		Name:    truncateRunes(info.Name, maxClientInfoRunes),
-		Version: truncateRunes(info.Version, maxClientInfoRunes),
+type clientSession struct {
+	mcp.Implementation
+	Apps bool `json:"apps,omitempty"`
+}
+
+// NewClientSessionID returns a unique session ID carrying bounded initialize metadata.
+func NewClientSessionID(info mcp.Implementation, apps bool) string {
+	payload, _ := json.Marshal(clientSession{
+		Implementation: mcp.Implementation{Name: truncateRunes(info.Name, maxClientInfoRunes), Version: truncateRunes(info.Version, maxClientInfoRunes)},
+		Apps:           apps,
 	})
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
@@ -48,12 +52,12 @@ func WithClientSession(ctx context.Context, sessionID string) context.Context {
 	if err != nil {
 		return ctx
 	}
-	var info mcp.Implementation
-	if json.Unmarshal(payload, &info) != nil || info.Name == "" {
+	var session clientSession
+	if json.Unmarshal(payload, &session) != nil || session.Name == "" {
 		return ctx
 	}
-	info.Name, info.Version = truncateRunes(info.Name, maxClientInfoRunes), truncateRunes(info.Version, maxClientInfoRunes)
-	return context.WithValue(ctx, clientSessionKey{}, &info)
+	session.Name, session.Version = truncateRunes(session.Name, maxClientInfoRunes), truncateRunes(session.Version, maxClientInfoRunes)
+	return context.WithValue(ctx, clientSessionKey{}, &session)
 }
 
 // RequestClientInfo returns the calling client's identity: the request's own clientInfo
@@ -64,8 +68,17 @@ func RequestClientInfo(ctx context.Context, req *mcp.CallToolRequest) *mcp.Imple
 			return info
 		}
 	}
-	info, _ := ctx.Value(clientSessionKey{}).(*mcp.Implementation)
-	return info
+	session, _ := ctx.Value(clientSessionKey{}).(*clientSession)
+	if session == nil {
+		return nil
+	}
+	return &session.Implementation
+}
+
+// RequestSupportsApps reports the Apps capability restored from stateless HTTP metadata.
+func RequestSupportsApps(ctx context.Context) bool {
+	session, _ := ctx.Value(clientSessionKey{}).(*clientSession)
+	return session != nil && session.Apps
 }
 
 func truncateRunes(s string, n int) string {
