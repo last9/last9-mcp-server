@@ -7,7 +7,7 @@ require (
 	github.com/dop251/goja v0.0.0-20261127213540-516d13cfa287
 	github.com/google/jsonschema-go v0.4.3
 	github.com/joho/godotenv v1.5.1
-	github.com/last9/mcp-go-sdk v0.1.7
+	github.com/last9/mcp-go-sdk v0.1.9
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/peterbourgon/ff/v3 v3.4.0
 	go.opentelemetry.io/contrib/bridges/otelslog v0.20.1
@@ -21,6 +21,7 @@ require (
 	go.opentelemetry.io/otel/sdk/log v1.47.0
 	go.opentelemetry.io/otel/sdk/metric v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
+	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/sync v0.24.0
 	golang.org/x/sys v0.49.0
 )

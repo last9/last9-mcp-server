@@ -3,10 +3,22 @@ package dashboards
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
+
+func TestDashboardQuerySchemaDocumentsDefaultIndex(t *testing.T) {
+	queryProperties := queriesArraySchema()["items"].(map[string]interface{})["properties"].(map[string]interface{})
+	descriptions := ""
+	for _, field := range []string{"index_type", "index_name"} {
+		descriptions += queryProperties[field].(map[string]any)["description"].(string)
+	}
+	if !strings.Contains(descriptions, "Omit both index fields for the default") {
+		t.Errorf("index descriptions do not document the default index: %q", descriptions)
+	}
+}
 
 func assertDashboardObjectSchema(t *testing.T, schema map[string]interface{}, requiredFields []string) {
 	t.Helper()

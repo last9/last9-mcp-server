@@ -61,20 +61,21 @@ const codeModeInstructionsNote = "\n\n## Code mode\n" +
 
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
-func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) error {
-	direct, available, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
+func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) (toolsets.Set, toolsets.Set, error) {
+	surface, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
 	if err != nil {
-		return fmt.Errorf("register tools: %w", err)
+		return nil, nil, fmt.Errorf("register tools: %w", err)
 	}
-	if err := registerServerInstructions(server, available, direct, cfg.CodeMode); err != nil {
-		return fmt.Errorf("register server instructions: %w", err)
+	if err := registerServerInstructions(server, surface.available, surface.direct, cfg.CodeMode); err != nil {
+		return nil, nil, fmt.Errorf("register server instructions: %w", err)
 	}
-	return nil
+	server.Server.AddReceivingMiddleware(discoveryOrderMiddleware(surface.order))
+	return surface.available, surface.known, nil
 }
 
 // registerServerInstructions sends the policy in the initialize and discover
-// results. The SDK wrapper builds the server without ServerOptions, so the
-// instructions are set on the way out instead.
+// results. Instructions vary by the served tool surface, so they are set on
+// the way out after tool registration.
 func registerServerInstructions(server *last9mcp.Last9MCPServer, available, direct toolsets.Set, codeMode bool) error {
 	instructions, err := transportInstructions(available, direct)
 	if err != nil {

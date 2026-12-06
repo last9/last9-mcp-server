@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/models"
@@ -18,6 +19,31 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestCodeModePreservesExistingStructuredContent(t *testing.T) {
+	cfg := models.Config{Datasources: []models.DatasourceInfo{{Name: "prod", IsDefault: true}}}
+	handler := apm.NewListDatasourcesHandler(cfg)
+	direct, _, err := handler(context.Background(), &mcp.CallToolRequest{}, apm.ListDatasourcesArgs{})
+	if err != nil {
+		t.Fatalf("direct list_datasources: %v", err)
+	}
+	if direct.StructuredContent == nil {
+		t.Fatal("production handler returned no structured content")
+	}
+
+	tool := &mcp.Tool{Name: "list_datasources", OutputSchema: apm.ListDatasourcesOutputSchema()}
+	entry, err := buildCodeModeEntry(tool, handler, func(string) bool { return true })
+	if err != nil {
+		t.Fatalf("buildCodeModeEntry: %v", err)
+	}
+	result, err := entry.Call(context.Background(), map[string]any{})
+	if err != nil {
+		t.Fatalf("Code Mode list_datasources: %v", err)
+	}
+	if result.StructuredContent == nil {
+		t.Fatal("Code Mode discarded the production handler's structured content")
+	}
+}
 
 type codeModeValidationArgs struct {
 	Name   string `json:"name"`
@@ -125,6 +151,32 @@ func TestExecuteCodeStopsWithStoredHTTPRequest(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeDeadlineKeepsCallTrace(t *testing.T) {
+	reg := codemode.NewRegistry([]codemode.ToolEntry{{
+		Name: "get_ok",
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"ok":true}`}}}, nil
+		},
+	}})
+	handler := withCallDeadline(500*time.Millisecond, true,
+		codemode.NewExecuteCodeHandler(codemode.NewExecutor(reg, codemode.Limits{})))
+
+	result, _, err := handler(context.Background(), nil, codemode.ExecuteCodeArgs{Code: `last9.get_ok({}); while (true) {}`})
+	if err != nil {
+		t.Fatalf("execute_code: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("execute_code past its deadline was not returned as a tool error")
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structuredContent: %v", err)
+	}
+	if want := `{"calls":[{"tool":"get_ok",`; !strings.HasPrefix(string(raw), want) {
+		t.Fatalf("structuredContent = %s, want the get_ok call trace", raw)
+	}
+}
+
 func TestCodeModeDumpToolsSurface(t *testing.T) {
 	var stdBuf, codeBuf, roCodeBuf bytes.Buffer
 	if err := dumpTools(&stdBuf, toolsets.Filter{}); err != nil {
@@ -229,6 +281,9 @@ func TestCodeModeEndToEndSearchAndExecute(t *testing.T) {
 	searchText := searchRes.Content[0].(*mcp.TextContent).Text
 	if !strings.Contains(searchText, "last9.list_datasources") {
 		t.Fatalf("search_tools output missing signature: %s", searchText)
+	}
+	if !strings.Contains(searchText, `) =\u003e `) || !strings.Contains(searchText, "is_default") {
+		t.Fatalf("search_tools output missing typed return: %s", searchText)
 	}
 
 	// 2. Call list_datasources and filter inside execute_code.

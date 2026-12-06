@@ -17,6 +17,12 @@ import (
 // tools/list carries all descriptions, so each byte costs every session.
 const defaultDescriptionBudget = 2500
 
+const (
+	defaultServedSizeBudget     = 5600
+	catalogSubtotalSizeBudget   = 237400
+	serializedCatalogSizeBudget = 268400
+)
+
 // descriptionBudgetOverrides lists the tools allowed past the default, each
 // near its current size so growth is a reviewed decision. Raise an entry in
 // the PR that grows the description, and say why. These and servedSizeBudgets
@@ -30,13 +36,13 @@ var descriptionBudgetOverrides = map[string]int{
 	"get_service_logs":                2836,
 	"get_service_performance_details": 2800,
 	"get_alerts":                      2600,
-	"get_emerging_log_patterns":       2700,
 }
 
-// servedSizeBudgets cap description plus compact input schema JSON for tools
-// whose hand-built schema weighs as much as their description.
+// servedSizeBudgets allow exceptional definitions above the catalog default.
 var servedSizeBudgets = map[string]int{
-	"get_logs": 8214,
+	"get_logs":         8214,
+	"get_service_logs": 5800,
+	"get_traces":       9910,
 }
 
 // maxSchemaDepth bounds input schema nesting (root = 1). The dashboard write
@@ -78,13 +84,15 @@ func toolMetadataViolations(tool *mcp.Tool, resources map[string]bool) []string 
 	if n := len(tool.Description); n > budget {
 		out = append(out, fmt.Sprintf("description is %d bytes, budget %d", n, budget))
 	}
-	if budget, ok := servedSizeBudgets[tool.Name]; ok {
-		schema, err := json.Marshal(tool.InputSchema)
-		if err != nil {
-			out = append(out, fmt.Sprintf("input schema does not encode: %v", err))
-		} else if n := len(tool.Description) + len(schema); n > budget {
-			out = append(out, fmt.Sprintf("description and input schema are %d bytes, served-size budget %d", n, budget))
-		}
+	servedBudget := defaultServedSizeBudget
+	if override, ok := servedSizeBudgets[tool.Name]; ok {
+		servedBudget = override
+	}
+	schemaJSON, err := json.Marshal(tool.InputSchema)
+	if err != nil {
+		out = append(out, fmt.Sprintf("input schema does not encode: %v", err))
+	} else if n := len(tool.Description) + len(schemaJSON); n > servedBudget {
+		out = append(out, fmt.Sprintf("description and input schema are %d bytes, served-size budget %d", n, servedBudget))
 	}
 	for _, uri := range resourceURIPattern.FindAllString(tool.Description, -1) {
 		if !resources[uri] {
@@ -195,15 +203,18 @@ func servedSurface(t *testing.T) ([]*mcp.Tool, map[string]bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	registerReferenceResources(server)
 	if _, err := registerAllTools(server, testToolRegistrationConfig()); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	if _, err := server.Server.Connect(ctx, serverTransport, nil); err != nil {
+	serverSession, err := server.Server.Connect(ctx, serverTransport, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = serverSession.Close() })
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "metadata-test", Version: "test"}, nil).Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -233,12 +244,33 @@ func TestServedToolMetadata(t *testing.T) {
 		t.Fatalf("served %d tools and %d resources", len(tools), len(resources))
 	}
 	served := map[string]bool{}
+	catalogSize := 0
 	for _, tool := range tools {
 		served[tool.Name] = true
+		schema, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Errorf("%s: input schema does not encode: %v", tool.Name, err)
+			continue
+		}
+		servedSize := len(tool.Description) + len(schema)
+		catalogSize += servedSize
 		for _, v := range toolMetadataViolations(tool, resources) {
 			t.Errorf("%s: %s", tool.Name, v)
 		}
 	}
+	if catalogSize > catalogSubtotalSizeBudget {
+		t.Errorf("tool catalog subtotal is %d bytes, budget %d", catalogSize, catalogSubtotalSizeBudget)
+	}
+	serializedCatalog, err := json.Marshal(tools)
+	if err != nil {
+		t.Fatalf("tool catalog does not encode: %v", err)
+	}
+	if len(serializedCatalog) > serializedCatalogSizeBudget {
+		t.Errorf("serialized tool catalog is %d bytes, budget %d", len(serializedCatalog), serializedCatalogSizeBudget)
+	}
+	// Report sizes from the guard itself, so published numbers match the caps.
+	t.Logf("catalog subtotal %d/%d bytes; serialized catalog %d/%d bytes",
+		catalogSize, catalogSubtotalSizeBudget, len(serializedCatalog), serializedCatalogSizeBudget)
 	for name := range descriptionBudgetOverrides {
 		if !served[name] {
 			t.Errorf("descriptionBudgetOverrides names %q, which is not served", name)
@@ -253,6 +285,49 @@ func TestServedToolMetadata(t *testing.T) {
 		if !served[name] {
 			t.Errorf("legacyToolNames names %q, which is not served", name)
 		}
+	}
+}
+
+func TestToolDescriptionsFitClientCutoff(t *testing.T) {
+	const maxDescriptionBytes = 4096
+	tools, _ := servedSurface(t)
+	for _, tool := range tools {
+		if len(tool.Description) > maxDescriptionBytes {
+			t.Errorf("%s description is %d bytes, client cutoff %d", tool.Name, len(tool.Description), maxDescriptionBytes)
+		}
+	}
+}
+
+func TestAnthropicToolMetadata(t *testing.T) {
+	// Advertise a result size only for tools whose every successful result is
+	// capped; get_logs aggregates (matrix/dataframe) bypass the raw-log cap.
+	wantResultSize := map[string]int{
+		"get_service_logs": 32000,
+	}
+	wantAlwaysLoad := map[string]bool{
+		"get_service_summary": true,
+		"get_logs":            true,
+		"get_alerts":          true,
+		"search_docs":         true,
+	}
+	tools, _ := servedSurface(t)
+	for _, tool := range tools {
+		gotResultSize, hasResultSize := tool.Meta["anthropic/maxResultSizeChars"]
+		if want, ok := wantResultSize[tool.Name]; ok {
+			if gotResultSize != float64(want) && gotResultSize != want {
+				t.Errorf("%s max result size = %v, want %d", tool.Name, gotResultSize, want)
+			}
+			delete(wantResultSize, tool.Name)
+		} else if hasResultSize {
+			t.Errorf("%s unexpectedly advertises max result size %v", tool.Name, gotResultSize)
+		}
+		if got, _ := tool.Meta["anthropic/alwaysLoad"].(bool); got != wantAlwaysLoad[tool.Name] {
+			t.Errorf("%s alwaysLoad = %v, want %v", tool.Name, got, wantAlwaysLoad[tool.Name])
+		}
+		delete(wantAlwaysLoad, tool.Name)
+	}
+	if len(wantResultSize) != 0 || len(wantAlwaysLoad) != 0 {
+		t.Fatalf("metadata names not served: result=%v alwaysLoad=%v", wantResultSize, wantAlwaysLoad)
 	}
 }
 

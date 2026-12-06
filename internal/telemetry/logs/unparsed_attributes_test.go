@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -299,5 +300,36 @@ func TestGetLogsAllowsQueryWhenAttributeDiscoveryFails(t *testing.T) {
 	}
 	if got := queries.Load(); got != 1 {
 		t.Errorf("real query requests = %d, want 1", got)
+	}
+}
+
+func TestDiscoverLogAttributesCancelsBodySamplingWhenSeriesFails(t *testing.T) {
+	var inFlight atomic.Int32
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	client := &http.Client{Transport: logsRoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == constants.EndpointLogsSeries {
+			<-started
+			return jsonResponse(http.StatusServiceUnavailable, `{}`), nil
+		}
+		inFlight.Add(1)
+		defer inFlight.Add(-1)
+		close(started)
+		<-r.Context().Done()
+		close(canceled)
+		return nil, r.Context().Err()
+	})}
+
+	_, err := discoverLogAttributes(context.Background(), client, testLogsConfig("http://example.com"), nil, 1700000000, 1700000600, "", url.Values{})
+	if err == nil {
+		t.Fatal("expected the series failure to surface")
+	}
+	select {
+	case <-canceled:
+	default:
+		t.Fatal("body sampling context was not canceled before return")
+	}
+	if got := inFlight.Load(); got != 0 {
+		t.Fatalf("body sampling requests still in flight after return = %d, want 0", got)
 	}
 }

@@ -201,17 +201,34 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 	}
 	info := &mcp.Implementation{Name: "io.github.last9/last9-mcp-server", Version: serverVersion(Version, CommitSHA)}
 	cfg.MCPServerInfo = info
-	server, err := last9mcp.NewServerWithOptions(info.Name, info.Version, last9mcp.WithSkipProviderInit())
+	server, err := newMCPServer(info.Name, info.Version)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create MCP server: %w", err)
 	}
+	server.Server.AddReceivingMiddleware(ensureInitializedParams)
 	registerReferenceResources(server)
 	workflows.Register(server)
-	if err := registerToolsAndInstructions(server, cfg); err != nil {
+	served, known, err := registerToolsAndInstructions(server, cfg)
+	if err != nil {
 		return nil, fmt.Errorf("failed to build the served surface: %w", err)
+	}
+	registry := skillCatalogContext{served: served, known: known}
+	if err := registerSkills(server, cfg.ToolFilter, registry); err != nil {
+		return nil, fmt.Errorf("failed to register skills: %w", err)
 	}
 	server.Server.AddReceivingMiddleware(middleware...)
 	return server, nil
+}
+
+func ensureInitializedParams(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method == "notifications/initialized" {
+			if initialized, ok := req.(*mcp.InitializedRequest); ok && initialized != nil && !mcp.HasParams(initialized) {
+				initialized.Params = &mcp.InitializedParams{}
+			}
+		}
+		return next(ctx, method, req)
+	}
 }
 
 func main() {

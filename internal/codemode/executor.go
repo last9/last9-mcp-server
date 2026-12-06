@@ -133,7 +133,7 @@ func NewExecutor(registry *Registry, limits Limits) *Executor {
 	}
 }
 
-var errExecutionTimeout = errors.New("script execution timed out")
+var errExecutionTimeout = errors.New("script execution timed out; narrow time ranges, add filters or make fewer tool calls before retrying")
 
 func (e *Executor) runInProcess(ctx context.Context, code string) (*RunResult, error) {
 	if strings.TrimSpace(code) == "" {
@@ -256,7 +256,7 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	raw := extractResultText(res)
+	value, raw := toolResultValue(res)
 	rec.ResultPreview = truncatePreview(raw)
 	s.mu.Lock()
 	s.calls = append(s.calls, rec)
@@ -268,7 +268,26 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 	if res != nil && res.IsError {
 		return nil, fmt.Errorf("%s returned error: %s\nExpected signature: %s", name, raw, FormatSignature(entry))
 	}
-	return parseToolOutput(raw), nil
+	return value, nil
+}
+
+// PreserveStructuredContent keeps handler-owned output ahead of an adapter fallback.
+func PreserveStructuredContent(result *mcp.CallToolResult, fallback any) {
+	if result != nil && result.StructuredContent == nil {
+		result.StructuredContent = fallback
+	}
+}
+
+func toolResultValue(result *mcp.CallToolResult) (any, string) {
+	raw := extractResultText(result)
+	if result == nil || result.StructuredContent == nil {
+		return parseToolOutput(raw), raw
+	}
+	value := result.StructuredContent
+	if structured, err := json.Marshal(value); err == nil {
+		raw = string(structured)
+	}
+	return value, raw
 }
 
 func suggestToolSignatures(reg *Registry, query string, limit int) []string {
