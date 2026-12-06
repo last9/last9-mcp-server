@@ -88,6 +88,29 @@ func AllowWriteSpecFromEnv() string {
 	return os.Getenv("LAST9_MCP_ALLOW_WRITE_TOOLS")
 }
 
+// CodeModeDirectSpecFromEnv returns the read tools kept direct in Code Mode.
+func CodeModeDirectSpecFromEnv() string {
+	if v := os.Getenv("LAST9_CODE_MODE_DIRECT_TOOLS"); v != "" {
+		return v
+	}
+	return os.Getenv("LAST9_MCP_CODE_MODE_DIRECT_TOOLS")
+}
+
+// ParseToolNames parses a comma-separated tool-name set.
+func ParseToolNames(spec string) Set {
+	var names Set
+	for _, name := range strings.Split(spec, ",") {
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		if names == nil {
+			names = make(Set)
+		}
+		names[name] = struct{}{}
+	}
+	return names
+}
+
 // CodeModeFromEnv returns the --code-mode default from the environment.
 func CodeModeFromEnv() (bool, error) {
 	for _, key := range []string{"LAST9_CODE_MODE", "LAST9_MCP_CODE_MODE"} {
