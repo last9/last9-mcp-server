@@ -61,22 +61,32 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 
 func formatExecuteCodeResponse(res *RunResult, runErr error, maxBytes int) string {
 	if runErr != nil {
-		text := runErr.Error()
-		if res != nil && len(res.Calls) > 0 {
-			text += "\n\n" + formatCallSummary(res.Calls)
+		var calls []CallRecord
+		if res != nil {
+			calls = res.Calls
 		}
-		text, _ = boundOutput(text, maxBytes, "error")
-		return text
+		return boundOutputWithCallSummary(runErr.Error(), calls, maxBytes, "error")
 	}
 	text := res.Output
 	if text == "" {
 		text = "(no output; return a value or call console.log(...) to emit results)"
 	}
-	if len(res.Calls) > 0 {
-		text += "\n\n" + formatCallSummary(res.Calls)
+	return boundOutputWithCallSummary(text, res.Calls, maxBytes, "output")
+}
+
+func boundOutputWithCallSummary(text string, calls []CallRecord, maxBytes int, label string) string {
+	if len(calls) == 0 {
+		text, _ = boundOutput(text, maxBytes, label)
+		return text
 	}
-	text, _ = boundOutput(text, maxBytes, "output")
-	return text
+	summary := formatCallSummary(calls)
+	if len(summary)+2 >= maxBytes {
+		summary, _ = boundOutput(summary, maxBytes, "call summary")
+		return summary
+	}
+	suffix := "\n\n" + summary
+	text, _ = boundOutput(text, maxBytes-len(suffix), label)
+	return text + suffix
 }
 
 type requestMetaKey struct{}

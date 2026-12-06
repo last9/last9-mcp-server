@@ -143,6 +143,17 @@ func TestFormatExecuteCodeResponseBoundsCompleteResponse(t *testing.T) {
 	}
 }
 
+func TestFormatExecuteCodeResponseBoundsSummaryLargerThanLimit(t *testing.T) {
+	const maxOutputBytes = 40
+	got := formatExecuteCodeResponse(&RunResult{
+		Output: "output",
+		Calls:  []CallRecord{{Tool: "get_test_data"}},
+	}, nil, maxOutputBytes)
+	if len(got) > maxOutputBytes {
+		t.Fatalf("response length = %d, want at most %d", len(got), maxOutputBytes)
+	}
+}
+
 func utf8Text(size, boundary int) string {
 	const emoji = "🙂"
 	prefix := 0
