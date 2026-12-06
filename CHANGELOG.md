@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and reports the one-hour snapshot limit instead of suggesting a shorter interval (#666).
+
 ## [0.25.0] - 2026-12-05
 
 ### Added
@@ -43,7 +46,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - More tools now return a Last9 dashboard deep link in `_meta.reference_url`: Metrics for `prometheus_range_query`, `prometheus_instant_query`, `get_metric_status` and `get_change_events`; Logs for `get_log_attributes`; Traces for `get_trace_attributes`, `get_trace_attribute_values` and `get_trace_attribute_deviations`; Discover Services for `get_service_environments`, `get_service_profile` and `describe_alert_chart`; Discover Databases for `get_database_server_metrics`; Alert Groups for `get_alert_rule_state`; Profiles for `get_profile_services`, `get_profile_summary`, `get_flamegraph` and `get_top_functions`; and Grafana for `grafana_search_dashboards`, `grafana_list_folders`, `grafana_list_folder_dashboards` and `grafana_get_dashboard`. Metrics links use the cluster of the datasource the query ran on (#572).
 
 ### Fixed
-- `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and reports the one-hour snapshot limit instead of suggesting a shorter interval (#666).
 - `get_alert_rule_state` skips queued HTTP requests after cancellation, a sampling timeout, or an upstream error by checking the shared context when a sampling slot opens (#655).
 - Passing `service_name` to `get_service_summary` now returns a validation error that directs single-service performance requests to `get_service_performance_details` (#649).
 - `prometheus_instant_query` accepts the Prometheus `time` argument as RFC3339 or positive Unix seconds and rejects non-positive or conflicting evaluation times (#625).
