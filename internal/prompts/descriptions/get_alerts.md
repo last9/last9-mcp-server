@@ -4,9 +4,9 @@
 	Parameters:
 	- limit: Optional positive integer. Show the first N matching instances across rules in their returned order. Omit for all. Counts show displayed and total matches.
 	- state: Filter alert instances by `firing` or `normal` before grouping by rule. For all states, omit the state key entirely (e.g. `{"window":900}`). Never send null or "all". A normal instance fired in the window but is no longer firing.
-	- time_iso: RFC3339 snapshot; up to 5 seconds of clock skew allowed. Preferred over timestamp; omit both only for a snapshot at the current time.
-	- timestamp: Unix-seconds snapshot; up to 5 seconds of clock skew allowed. Deprecated alias; omit both only for a snapshot at the current time.
-	- window: Time window in seconds to look back for alerts (defaults to 900 seconds = 15 minutes, range: 1-3600). For a snapshot between two times, set time_iso to the end and window to the interval length in seconds.
+	- time_iso: RFC3339 snapshot; up to 5 seconds of clock skew allowed. Preferred over timestamp; omit both only for a current-time snapshot.
+	- timestamp: Unix-seconds snapshot; up to 5 seconds of clock skew allowed. Deprecated alias; omit both only for a current-time snapshot.
+	- window: Seconds to look back for alerts (defaults to 900 seconds = 15 minutes, range: 1-3600). For a snapshot between two times, set time_iso to the end and window to the interval in seconds.
 	- lookback_minutes: Relative time window in minutes (range: 1-60). Used only when window is not provided.
 	
 	Uses the datasource configured in the server config (or default if not specified).
@@ -37,4 +37,4 @@
 	Text listing each alert rule with its group, state, severity and alert instances.
 
 	## Known traps
-	A snapshot covers at most one hour. For longer requested intervals, explain the limit instead of silently shortening the interval.
+	A snapshot covers at most one hour. For longer intervals, explain the limit instead of silently shortening it.
