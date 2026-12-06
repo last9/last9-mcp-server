@@ -196,7 +196,11 @@ func TestExecuteCodeDeadlineKeepsCallTrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal structuredContent: %v", err)
 	}
-	if want := `{"calls":[{"tool":"get_ok",`; !strings.HasPrefix(string(raw), want) {
+	var evidence codemode.ExecuteCodeEvidence
+	if err := json.Unmarshal(raw, &evidence); err != nil {
+		t.Fatalf("unmarshal structuredContent: %v", err)
+	}
+	if len(evidence.Calls) != 1 || evidence.Calls[0].Tool != "get_ok" {
 		t.Fatalf("structuredContent = %s, want the get_ok call trace", raw)
 	}
 }
