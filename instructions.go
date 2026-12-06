@@ -55,7 +55,7 @@ func transportInstructions(available, direct toolsets.Set) (string, error) {
 }
 
 const codeModeInstructionsNote = "\n\n## Code mode\n" +
-	"Read-only Last9 tools are served through `search_tools` and `execute_code` instead of individual tool definitions. " +
+	"Read-only Last9 tools are available through `search_tools` and `execute_code`; configured direct tools also remain on `tools/list` and call the same implementation. " +
 	"Use `search_tools` to discover tool names and typed signatures, then run sandboxed JavaScript in `execute_code` calling `last9.<tool_name>(args)` or `last9.parallel(...)` to filter and aggregate before returning. " +
 	"Write/mutation tools remain direct MCP tools so approval prompts apply."
 

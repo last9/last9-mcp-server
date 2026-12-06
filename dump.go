@@ -35,6 +35,13 @@ func dumpTools(w io.Writer, filter toolsets.Filter) error {
 }
 
 func dumpToolsWithMode(w io.Writer, filter toolsets.Filter, codeMode bool) error {
+	return dumpToolsWithCodeMode(w, filter, codeMode, nil)
+}
+
+func dumpToolsWithCodeMode(w io.Writer, filter toolsets.Filter, codeMode bool, directTools toolsets.Set) error {
+	if len(directTools) > 0 && !codeMode {
+		return fmt.Errorf("--code-mode-direct-tools requires --code-mode")
+	}
 	if codeMode {
 		if err := codemode.ValidatePlatform(); err != nil {
 			return err
@@ -47,6 +54,7 @@ func dumpToolsWithMode(w io.Writer, filter toolsets.Filter, codeMode bool) error
 	cfg.TokenManager = &auth.TokenManager{}
 	cfg.ToolFilter = filter
 	cfg.CodeMode = codeMode
+	cfg.CodeModeDirectTools = directTools
 
 	server, err := newMCPServer("last9-mcp", Version)
 	if err != nil {

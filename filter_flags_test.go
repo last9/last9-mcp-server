@@ -16,8 +16,26 @@ func clearFilterEnv(t *testing.T) {
 		"LAST9_TOOLSETS", "LAST9_MCP_TOOLSETS",
 		"LAST9_READ_ONLY", "LAST9_MCP_READ_ONLY",
 		"LAST9_ALLOW_WRITE_TOOLS", "LAST9_MCP_ALLOW_WRITE_TOOLS",
+		"LAST9_CODE_MODE", "LAST9_MCP_CODE_MODE",
+		"LAST9_CODE_MODE_DIRECT_TOOLS", "LAST9_MCP_CODE_MODE_DIRECT_TOOLS",
 	} {
 		t.Setenv(key, "")
+	}
+}
+
+func TestSetupConfigCodeModeDirectTools(t *testing.T) {
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+	clearFilterEnv(t)
+	os.Args = []string{"last9-mcp", "--code-mode", "--code-mode-direct-tools=list_datasources, get_current_time"}
+
+	cfg, err := SetupConfig(models.Config{RefreshToken: "test-token"})
+	if err != nil {
+		t.Fatalf("SetupConfig: %v", err)
+	}
+	want := toolsets.Set{"list_datasources": {}, "get_current_time": {}}
+	if !reflect.DeepEqual(cfg.CodeModeDirectTools, want) {
+		t.Fatalf("CodeModeDirectTools = %v, want %v", cfg.CodeModeDirectTools, want)
 	}
 }
 

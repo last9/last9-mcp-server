@@ -117,6 +117,10 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 
 	cfg.Toolsets = filterFlags.toolsets
 	cfg.CodeMode = filterFlags.codeMode
+	cfg.CodeModeDirectTools = toolsets.ParseToolNames(filterFlags.codeModeDirect)
+	if len(cfg.CodeModeDirectTools) > 0 && !cfg.CodeMode && !cfg.HTTPMode {
+		return cfg, errors.New("--code-mode-direct-tools requires --code-mode unless --http enables per-request mode switching")
+	}
 	if cfg.ToolFilter, err = filterFlags.filter(); err != nil {
 		return cfg, err
 	}
@@ -127,10 +131,11 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 // toolFilterFlags holds the flags that decide the served tool surface. Serving
 // and dump-tools both bind them, so a dump matches what a deployment serves.
 type toolFilterFlags struct {
-	toolsets   string
-	readOnly   bool
-	allowWrite string
-	codeMode   bool
+	toolsets       string
+	readOnly       bool
+	allowWrite     string
+	codeMode       bool
+	codeModeDirect string
 }
 
 func bindToolFilterFlags(fs *flag.FlagSet) (*toolFilterFlags, error) {
@@ -147,6 +152,7 @@ func bindToolFilterFlags(fs *flag.FlagSet) (*toolFilterFlags, error) {
 	fs.BoolVar(&f.readOnly, "read-only", readOnly, "Serve only read-only tools (env LAST9_MCP_READ_ONLY)")
 	fs.StringVar(&f.allowWrite, "allow-write-tools", toolsets.AllowWriteSpecFromEnv(), "Comma-separated write tools still served with --read-only (env LAST9_MCP_ALLOW_WRITE_TOOLS)")
 	fs.BoolVar(&f.codeMode, "code-mode", codeMode, "Serve search_tools and execute_code for read-only tools instead of individual read tools; Linux only (env LAST9_MCP_CODE_MODE)")
+	fs.StringVar(&f.codeModeDirect, "code-mode-direct-tools", toolsets.CodeModeDirectSpecFromEnv(), "Comma-separated read tools also served directly in Code Mode (env LAST9_MCP_CODE_MODE_DIRECT_TOOLS)")
 	return f, nil
 }
 
@@ -157,22 +163,22 @@ func (f *toolFilterFlags) filter() (toolsets.Filter, error) {
 // parseDumpToolFilter loads .env then parses the tool filter flags and env for
 // dump-tools (which short-circuits before SetupConfig and needs no credentials).
 func parseDumpToolFilter(args []string) (toolsets.Filter, error) {
-	filter, _, err := parseDumpArgs(args)
+	filter, _, _, err := parseDumpArgs(args)
 	return filter, err
 }
 
-func parseDumpArgs(args []string) (toolsets.Filter, bool, error) {
+func parseDumpArgs(args []string) (toolsets.Filter, bool, toolsets.Set, error) {
 	_ = godotenv.Load()
 	fs := flag.NewFlagSet("dump-tools", flag.ContinueOnError)
 	flags, err := bindToolFilterFlags(fs)
 	if err != nil {
-		return toolsets.Filter{}, false, err
+		return toolsets.Filter{}, false, nil, err
 	}
 	if err := fs.Parse(args); err != nil {
-		return toolsets.Filter{}, false, err
+		return toolsets.Filter{}, false, nil, err
 	}
 	filter, err := flags.filter()
-	return filter, flags.codeMode, err
+	return filter, flags.codeMode, toolsets.ParseToolNames(flags.codeModeDirect), err
 }
 
 // Startup and narrowed HTTP servers share one user token middleware so
@@ -273,11 +279,11 @@ func run() int {
 	// It still honors --toolsets, --read-only and --allow-write-tools and
 	// their env vars (and loads .env) so snapshots match the served surface.
 	if len(os.Args) > 1 && os.Args[1] == "dump-tools" {
-		filter, codeMode, err := parseDumpArgs(os.Args[2:])
+		filter, codeMode, directTools, err := parseDumpArgs(os.Args[2:])
 		if err != nil {
 			log.Fatalf("dump-tools failed: %v", err)
 		}
-		if err := dumpToolsWithMode(os.Stdout, filter, codeMode); err != nil {
+		if err := dumpToolsWithCodeMode(os.Stdout, filter, codeMode, directTools); err != nil {
 			log.Fatalf("dump-tools failed: %v", err)
 		}
 		return 0
