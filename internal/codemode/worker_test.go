@@ -18,21 +18,21 @@ import (
 )
 
 func TestParentRelayEnforcesCallLimit(t *testing.T) {
-	responses := runFakeWorker(t, "calls", Limits{MaxCalls: 2}, textResult("ok"))
+	responses := runFakeWorker(t, fakeWorkerFixture{"calls", Limits{MaxCalls: 2}, textResult("ok")})
 	if got := responses[2].Error; !strings.Contains(got, "maximum of 2 tool calls") {
 		t.Fatalf("third response error = %q, want parent call-limit error", got)
 	}
 }
 
 func TestParentRelayEnforcesCumulativeByteLimit(t *testing.T) {
-	responses := runFakeWorker(t, "bytes", Limits{MaxRawBytes: 5}, textResult("abc"))
+	responses := runFakeWorker(t, fakeWorkerFixture{"bytes", Limits{MaxRawBytes: 5}, textResult("abc")})
 	if got := responses[1].Error; !strings.Contains(got, "maximum cumulative tool payload (5 bytes)") {
 		t.Fatalf("second response error = %q, want parent byte-limit error", got)
 	}
 }
 
 func TestParentRelayRejectsOversizedSingleResult(t *testing.T) {
-	responses := runFakeWorker(t, "single", Limits{MaxRawBytes: 5}, textResult("abcdef"))
+	responses := runFakeWorker(t, fakeWorkerFixture{"single", Limits{MaxRawBytes: 5}, textResult("abcdef")})
 	if got := responses[0].Error; !strings.Contains(got, "result too large") || !strings.Contains(got, "narrow the query or time range") {
 		t.Fatalf("response error = %q, want explicit oversized-result guidance", got)
 	}
@@ -50,7 +50,7 @@ func TestParentRelayEmitsPrivateInnerCallSpan(t *testing.T) {
 
 	ctx, outer := provider.Tracer("test").Start(context.Background(), "execute_code")
 	secret := "customer-secret"
-	responses := runFakeWorkerContext(t, ctx, "single", Limits{}, textResult(secret))
+	responses := runFakeWorkerContext(t, ctx, fakeWorkerFixture{"single", Limits{}, textResult(secret)})
 	outer.End()
 	if responses[0].Error != "" {
 		t.Fatalf("response error = %q", responses[0].Error)
@@ -89,15 +89,21 @@ func TestParentRelayEmitsPrivateInnerCallSpan(t *testing.T) {
 	}
 }
 
-func runFakeWorker(t *testing.T, scenario string, limits Limits, result *mcp.CallToolResult) []workerMessage {
-	return runFakeWorkerContext(t, context.Background(), scenario, limits, result)
+type fakeWorkerFixture struct {
+	scenario string
+	limits   Limits
+	result   *mcp.CallToolResult
 }
 
-func runFakeWorkerContext(t *testing.T, ctx context.Context, scenario string, limits Limits, result *mcp.CallToolResult) []workerMessage {
+func runFakeWorker(t *testing.T, fixture fakeWorkerFixture) []workerMessage {
+	return runFakeWorkerContext(t, context.Background(), fixture)
+}
+
+func runFakeWorkerContext(t *testing.T, ctx context.Context, fixture fakeWorkerFixture) []workerMessage {
 	t.Helper()
 	originalCommand := workerCommand
 	workerCommand = func(ctx context.Context) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFakeCodeModeWorker$", "--", scenario)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFakeCodeModeWorker$", "--", fixture.scenario)
 		cmd.Env = append(os.Environ(), "LAST9_FAKE_CODE_MODE_WORKER=1")
 		return cmd
 	}
@@ -105,9 +111,9 @@ func runFakeWorkerContext(t *testing.T, ctx context.Context, scenario string, li
 
 	var responses []workerMessage
 	reg := NewRegistry([]ToolEntry{{Name: "fake_read", Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
-		return result, nil
+		return fixture.result, nil
 	}}})
-	_, err := NewExecutor(reg, limits).Run(ctx, "return null")
+	_, err := NewExecutor(reg, fixture.limits).Run(ctx, "return null")
 	if err == nil {
 		t.Fatal("fake worker run unexpectedly succeeded")
 	}
