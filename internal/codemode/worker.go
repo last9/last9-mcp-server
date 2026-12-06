@@ -152,7 +152,9 @@ type parentRelay struct {
 	executor *Executor
 	calls    atomic.Int64
 	rawBytes atomic.Int64
-	trace    callTrace
+	// trace stands in for the worker's trace when it exits before reporting its
+	// completed calls.
+	trace callTrace
 }
 
 func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool) (response workerMessage) {
