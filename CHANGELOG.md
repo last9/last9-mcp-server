@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- `execute_code` preserves its trailing inner-tool call summary when bounding large successful or error output, so clients without structured-content support can still record which tools ran (#808).
+- `execute_code` preserves its trailing inner-tool call summary when bounding large successful or error output, so clients without structured-content support can still record which tools ran (#823).
+- `execute_code` keeps its `structuredContent.calls` trace when a script times out or its worker exits early, listing every inner call that finished; the timeout text now names next steps instead of the generic tool-call deadline message (#807).
 - `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and its description shows how to map a bounded interval to `time_iso` and `window` and to explain the one-hour snapshot limit instead of shortening or splitting a longer interval (#666).
 
 ### Changed
