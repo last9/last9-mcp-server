@@ -100,6 +100,27 @@ func TestExecuteCodeBoundsMirroredEnvelope(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeClampsOutputLimitToMinimumEnvelope(t *testing.T) {
+	const minOutputBytes = 128
+	exec := NewExecutor(NewRegistry(nil), Limits{MaxOutputBytes: 32})
+	if exec.limits.MaxOutputBytes != minOutputBytes {
+		t.Fatalf("effective output limit = %d, want %d", exec.limits.MaxOutputBytes, minOutputBytes)
+	}
+	handler := NewExecuteCodeHandler(exec)
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `return "x".repeat(128);`})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	if len(text) > minOutputBytes {
+		t.Fatalf("mirrored response length = %d, want at most minimum limit %d", len(text), minOutputBytes)
+	}
+	if !strings.Contains(text, `"output_truncated":true`) {
+		t.Fatalf("bounded response does not mark output truncation: %s", text)
+	}
+}
+
 func TestExecuteCodeEvidenceShapeFixture(t *testing.T) {
 	want, err := os.ReadFile("testdata/execute_code_result.json")
 	if err != nil {
