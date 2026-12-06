@@ -5,12 +5,74 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
+	tests := []struct {
+		name   string
+		limits Limits
+		code   string
+	}{
+		{name: "success", code: `return "done";`},
+		{name: "script error", code: `throw "broken";`},
+		{name: "timeout", limits: Limits{Timeout: time.Millisecond}, code: `while (true) {}`},
+		{name: "truncated output", limits: Limits{MaxOutputBytes: 32}, code: `return "x".repeat(128);`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, _, err := NewExecuteCodeHandler(NewExecutor(NewRegistry(nil), tt.limits))(
+				context.Background(), nil, ExecuteCodeArgs{Code: tt.code})
+			if err != nil {
+				t.Fatalf("execute code: %v", err)
+			}
+			var textValue any
+			if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &textValue); err != nil {
+				t.Fatalf("text is not structured JSON: %v", err)
+			}
+			structuredJSON, err := json.Marshal(result.StructuredContent)
+			if err != nil {
+				t.Fatalf("marshal structured content: %v", err)
+			}
+			var structuredValue any
+			if err := json.Unmarshal(structuredJSON, &structuredValue); err != nil {
+				t.Fatalf("unmarshal structured content: %v", err)
+			}
+			if !reflect.DeepEqual(textValue, structuredValue) {
+				t.Fatalf("text = %#v, structured content = %#v", textValue, structuredValue)
+			}
+		})
+	}
+}
+
+func TestExecuteCodeEvidenceShapeFixture(t *testing.T) {
+	want, err := os.ReadFile("testdata/execute_code_result.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.MarshalIndent(ExecuteCodeEvidence{
+		Version: "last9.execute_code/v1",
+		Output:  "done",
+		Calls: []CallRecord{{
+			Sequence: 1, Tool: "get_logs", Arguments: map[string]any{"service": "checkout"},
+			Executed: true, DurationMs: 12, Evidence: map[string]any{"count": float64(3)},
+		}},
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	if string(got) != string(want) {
+		t.Fatalf("execute_code result fixture drifted:\ngot:  %s\nwant: %s", got, want)
+	}
+}
 
 func TestExecuteCodeReturnsStructuredInnerCallEvidence(t *testing.T) {
 	reg := NewRegistry([]ToolEntry{
