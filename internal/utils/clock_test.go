@@ -68,6 +68,7 @@ func TestNoRawTimeNowInQueryWindows(t *testing.T) {
 		"tool_phase.go":                 true, // elapsed-time measurement
 		"validate_dashboard_execute.go": true, // elapsed-time measurement
 		"executor.go":                   true, // elapsed-time measurement
+		"worker.go":                     true, // elapsed-time measurement
 		"test_helpers.go":               true, // fixture token expiry
 		"user_token_verifier.go":        true, // token expiry
 		"user_token_middleware.go":      true, // token expiry
