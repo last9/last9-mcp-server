@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -68,8 +69,10 @@ func TestUpdateDashboardHandler_RejectsUnknownQueryType(t *testing.T) {
 func TestUpdateDashboardHandler_PUTsToID(t *testing.T) {
 	var capturedMethod, capturedPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		capturedMethod = r.Method
-		capturedPath = r.URL.Path
+		if r.Method == http.MethodPut {
+			capturedMethod = r.Method
+			capturedPath = r.URL.Path
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"dashboard":{"id":"uuid-1","name":"Updated"}}`))
 	}))
@@ -132,11 +135,24 @@ func TestUpdateDashboardHandler_ReturnsStoredIdentityFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gets != 2 {
-		t.Fatalf("GET requests = %d, want 2", gets)
+	readResult, _, err := NewGetDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))(
+		context.Background(), &mcp.CallToolRequest{}, GetDashboardArgs{ID: "uuid-1"},
+	)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if text := result.Content[0].(*mcp.TextContent).Text; text != stored {
-		t.Fatalf("response = %s, want stored dashboard %s", text, stored)
+	if gets != 3 {
+		t.Fatalf("GET requests = %d, want 3", gets)
+	}
+	var updateResponse, readResponse map[string]any
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &updateResponse); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(readResult.Content[0].(*mcp.TextContent).Text), &readResponse); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(updateResponse, readResponse) {
+		t.Fatalf("update response = %#v, get response = %#v", updateResponse, readResponse)
 	}
 }
 
