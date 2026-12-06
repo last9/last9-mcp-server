@@ -100,6 +100,46 @@ func TestUpdateDashboardHandler_PUTsToID(t *testing.T) {
 	}
 }
 
+func TestUpdateDashboardHandler_ReturnsStoredIdentityFields(t *testing.T) {
+	const stored = `{"dashboard":{"id":"uuid-1","name":"Updated","created_by":"user-7","created_at":1735689600},"metadata":{"_category":"custom","_type":"metrics"}}`
+	var gets int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			gets++
+			if gets == 1 {
+				_, _ = w.Write([]byte(`{"dashboard":{"id":"uuid-1","readonly":false}}`))
+				return
+			}
+			_, _ = w.Write([]byte(stored))
+		case http.MethodPut:
+			_, _ = w.Write([]byte(`{"dashboard":{"id":"uuid-1","name":"Updated","created_by":"","created_at":0},"metadata":null}`))
+		default:
+			t.Errorf("method = %s", r.Method)
+		}
+	}))
+	defer srv.Close()
+
+	handler := NewUpdateDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, UpdateDashboardArgs{
+		ID: "uuid-1",
+		DashboardRequest: DashboardRequest{
+			Dashboard: json.RawMessage(`{"name":"Updated","panels":[]}`),
+			Metadata:  json.RawMessage(`{"_category":"custom","_type":"metrics"}`),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gets != 2 {
+		t.Fatalf("GET requests = %d, want 2", gets)
+	}
+	if text := result.Content[0].(*mcp.TextContent).Text; text != stored {
+		t.Fatalf("response = %s, want stored dashboard %s", text, stored)
+	}
+}
+
 func TestUpdateDashboardHandler_PreservesLiteralHTMLCharacters(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"dashboard":{"id":"uuid-1","name":"a\u003cb\u003e\u0026c"}}`))
