@@ -276,6 +276,73 @@ func TestSearchToolsListsWholeRegistry(t *testing.T) {
 	}
 }
 
+func TestSearchToolsNamesOnlyAndCompactJSON(t *testing.T) {
+	reg := testRegistry(t)
+	handler := NewSearchToolsHandler(reg)
+	result, _, err := handler(context.Background(), nil, SearchToolsArgs{
+		IncludeSchema: true,
+		DetailLevel:   SearchDetailNames,
+	})
+	if err != nil {
+		t.Fatalf("search_tools: %v", err)
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(text, "\n") || strings.Contains(text, `"signature"`) || strings.Contains(text, `"summary"`) {
+		t.Fatalf("names-only response contains extra detail or whitespace: %s", text)
+	}
+	var payload struct {
+		Matches []SearchResult `json:"matches"`
+	}
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		t.Fatalf("unmarshal search_tools result: %v", err)
+	}
+	if len(payload.Matches) != 3 || payload.Matches[0].Name != "failing_tool" {
+		t.Fatalf("matches = %+v, want three name-sorted tools", payload.Matches)
+	}
+}
+
+func TestSearchToolsRejectsInvalidDetailLevel(t *testing.T) {
+	handler := NewSearchToolsHandler(testRegistry(t))
+	result, _, err := handler(context.Background(), nil, SearchToolsArgs{DetailLevel: "summary"})
+	if err == nil || err.Error() != "detail_level must be one of names, signatures, or full" {
+		t.Fatalf("search_tools error = %v, want invalid detail_level diagnostic", err)
+	}
+	if result != nil {
+		t.Fatalf("search_tools result = %+v, want nil", result)
+	}
+}
+
+func TestSearchToolsResponseSizes(t *testing.T) {
+	reg := testRegistry(t)
+	handler := NewSearchToolsHandler(reg)
+	for _, query := range []string{"", "logs"} {
+		result, _, err := handler(context.Background(), nil, SearchToolsArgs{Query: query})
+		if err != nil {
+			t.Fatalf("search_tools default: %v", err)
+		}
+		compact := result.Content[0].(*mcp.TextContent).Text
+		var payload any
+		if err := json.Unmarshal([]byte(compact), &payload); err != nil {
+			t.Fatalf("unmarshal default result: %v", err)
+		}
+		before, err := json.MarshalIndent(payload, "", "  ")
+		if err != nil {
+			t.Fatalf("marshal old result: %v", err)
+		}
+		namesResult, _, err := handler(context.Background(), nil, SearchToolsArgs{Query: query, DetailLevel: SearchDetailNames})
+		if err != nil {
+			t.Fatalf("search_tools names: %v", err)
+		}
+		names := namesResult.Content[0].(*mcp.TextContent).Text
+		if len(names) >= len(compact) {
+			t.Errorf("query=%q names response = %d bytes, want less than compact response %d", query, len(names), len(compact))
+		}
+		if len(compact) >= len(before) {
+			t.Errorf("query=%q compact response = %d bytes, want less than indented response %d", query, len(compact), len(before))
+		}
+	}
+}
+
 func TestLimitsFromEnvOutputOverride(t *testing.T) {
 	get := func(v string) func(string) string {
 		return func(string) string { return v }
