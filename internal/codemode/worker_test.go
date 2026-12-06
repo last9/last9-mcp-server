@@ -3,6 +3,7 @@ package codemode
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -96,4 +97,26 @@ func TestExecutorWorkerAdmissionAcrossRuns(t *testing.T) {
 	if _, err := executor.Run(context.Background(), `return null;`); err != nil {
 		t.Fatalf("run after worker crash: %v", err)
 	}
+}
+
+func TestExecutorIncludesWorkerStderrOnUnexpectedExit(t *testing.T) {
+	originalCommand := workerCommand
+	workerCommand = func(ctx context.Context) *exec.Cmd {
+		return exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWorkerStderrHelper$", "--", "worker-stderr-helper")
+	}
+	defer func() { workerCommand = originalCommand }()
+
+	executor := NewExecutor(NewRegistry(nil), Limits{Timeout: time.Second})
+	_, err := executor.Run(context.Background(), `return null;`)
+	if err == nil || !strings.Contains(err.Error(), "worker stderr sentinel") {
+		t.Fatalf("worker error = %v, want stderr", err)
+	}
+}
+
+func TestWorkerStderrHelper(t *testing.T) {
+	if os.Args[len(os.Args)-1] != "worker-stderr-helper" {
+		return
+	}
+	fmt.Fprintln(os.Stderr, "worker stderr sentinel")
+	os.Exit(1)
 }
