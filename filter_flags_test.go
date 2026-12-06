@@ -97,7 +97,8 @@ func codeModeRouteToolNames(t *testing.T, entrypoint string, args []string) []st
 			t.Fatalf("parseDumpArgs: %v", err)
 		}
 		var buf bytes.Buffer
-		if err := dumpToolsWithCodeMode(&buf, filter, codeMode, direct); err != nil {
+		mode := codeModeOptions{enabled: codeMode, directTools: direct}
+		if err := dumpToolsWithCodeMode(&buf, filter, mode); err != nil {
 			t.Fatalf("dumpToolsWithCodeMode: %v", err)
 		}
 		var out struct {

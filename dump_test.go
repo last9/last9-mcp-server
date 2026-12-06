@@ -504,8 +504,7 @@ func TestDumpToolsCodeModeDirectTools(t *testing.T) {
 	if err := dumpToolsWithCodeMode(
 		&buf,
 		toolsets.Filter{},
-		true,
-		toolsets.Set{"list_datasources": {}},
+		codeModeOptions{enabled: true, directTools: toolsets.Set{"list_datasources": {}}},
 	); err != nil {
 		t.Fatalf("dumpToolsWithCodeMode failed: %v", err)
 	}
@@ -534,8 +533,7 @@ func TestDumpToolsCodeModeOmitsDirectNoteWhenConfiguredToolIsFiltered(t *testing
 	if err := dumpToolsWithCodeMode(
 		&buf,
 		toolsets.Filter{Tools: toolsets.Set{"get_logs": {}}},
-		true,
-		toolsets.Set{"list_datasources": {}},
+		codeModeOptions{enabled: true, directTools: toolsets.Set{"list_datasources": {}}},
 	); err != nil {
 		t.Fatalf("dumpToolsWithCodeMode failed: %v", err)
 	}

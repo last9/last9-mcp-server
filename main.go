@@ -283,7 +283,8 @@ func run() int {
 		if err != nil {
 			log.Fatalf("dump-tools failed: %v", err)
 		}
-		if err := dumpToolsWithCodeMode(os.Stdout, filter, codeMode, directTools); err != nil {
+		mode := codeModeOptions{enabled: codeMode, directTools: directTools}
+		if err := dumpToolsWithCodeMode(os.Stdout, filter, mode); err != nil {
 			log.Fatalf("dump-tools failed: %v", err)
 		}
 		return 0
