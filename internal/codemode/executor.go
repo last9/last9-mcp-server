@@ -133,7 +133,7 @@ func NewExecutor(registry *Registry, limits Limits) *Executor {
 	}
 }
 
-var errExecutionTimeout = errors.New("script execution timed out")
+var errExecutionTimeout = errors.New("script execution timed out; narrow time ranges, add filters or make fewer tool calls before retrying")
 
 func (e *Executor) runInProcess(ctx context.Context, code string) (*RunResult, error) {
 	if strings.TrimSpace(code) == "" {

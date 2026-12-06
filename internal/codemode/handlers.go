@@ -3,8 +3,11 @@ package codemode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -59,11 +62,17 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 		if res != nil && len(res.Calls) > 0 {
 			structured["calls"] = res.Calls
 		}
-		return &mcp.CallToolResult{
+		result := &mcp.CallToolResult{
 			IsError:           err != nil,
 			Content:           []mcp.Content{&mcp.TextContent{Text: text}},
 			StructuredContent: structured,
-		}, nil, nil
+		}
+		if errors.Is(err, errExecutionTimeout) {
+			// Keeps the call trace: the tool-call deadline would otherwise
+			// replace this result with generic text.
+			result.Meta = mcp.Meta{utils.GuidanceCauseMetaKey: utils.GuidanceCauseTimeout}
+		}
+		return result, nil, nil
 	}
 }
 
