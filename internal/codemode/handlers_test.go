@@ -320,7 +320,12 @@ func TestSearchToolsResponseSizes(t *testing.T) {
 			t.Fatalf("search_tools names: %v", err)
 		}
 		names := namesResult.Content[0].(*mcp.TextContent).Text
-		t.Logf("query=%q before=%d compact=%d names=%d bytes", query, len(before), len(compact), len(names))
+		if len(names) >= len(compact) {
+			t.Errorf("query=%q names response = %d bytes, want less than compact response %d", query, len(names), len(compact))
+		}
+		if len(compact) >= len(before) {
+			t.Errorf("query=%q compact response = %d bytes, want less than indented response %d", query, len(compact), len(before))
+		}
 	}
 }
 
