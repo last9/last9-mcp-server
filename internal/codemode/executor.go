@@ -145,6 +145,7 @@ const (
 	DefaultMaxMemoryBytes    = 64 << 20 // 64 MiB worker allocation headroom
 	DefaultMaxEvidenceBytes  = 4 << 10
 	DefaultMaxArgumentsBytes = 4 << 10
+	minOutputBytes           = 128
 )
 
 // maxEnvOutputBytes bounds the env override for MaxOutputBytes: hosts that need
@@ -188,6 +189,8 @@ func (l Limits) withDefaults() Limits {
 	}
 	if l.MaxOutputBytes <= 0 {
 		l.MaxOutputBytes = DefaultMaxOutputBytes
+	} else if l.MaxOutputBytes < minOutputBytes {
+		l.MaxOutputBytes = minOutputBytes
 	}
 	if l.MaxMemoryBytes <= 0 {
 		l.MaxMemoryBytes = DefaultMaxMemoryBytes

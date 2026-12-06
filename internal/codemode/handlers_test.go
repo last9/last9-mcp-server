@@ -101,7 +101,6 @@ func TestExecuteCodeBoundsMirroredEnvelope(t *testing.T) {
 }
 
 func TestExecuteCodeClampsOutputLimitToMinimumEnvelope(t *testing.T) {
-	const minOutputBytes = 128
 	exec := NewExecutor(NewRegistry(nil), Limits{MaxOutputBytes: 32})
 	if exec.limits.MaxOutputBytes != minOutputBytes {
 		t.Fatalf("effective output limit = %d, want %d", exec.limits.MaxOutputBytes, minOutputBytes)

@@ -463,7 +463,7 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run failed: %v", err)
 		}
-		if !res.Truncated || !strings.Contains(res.Output, "output truncated at 40 bytes") {
+		if !res.Truncated || !strings.Contains(res.Output, "output truncated at 128 bytes") {
 			t.Fatalf("expected truncated output, got: %+v", res)
 		}
 	})
