@@ -34,6 +34,9 @@ func TestSearchToolsSchemaAndDescriptionShareLimit(t *testing.T) {
 	if !strings.Contains(prompts.SearchToolsDescription, "maximum 500") {
 		t.Fatalf("search_tools description does not document maximum %d", codemode.SearchToolsMaxResults)
 	}
+	if !strings.Contains(prompts.SearchToolsDescription, "Start with `names` or `signatures`") {
+		t.Fatal("search_tools description does not guide callers toward compact discovery")
+	}
 	detail := schema.Properties["detail_level"]
 	if got := fmt.Sprint(detail.Enum); got != "[names signatures full]" {
 		t.Fatalf("detail_level enum = %s", got)
