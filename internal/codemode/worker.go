@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -118,6 +119,9 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 	enc := json.NewEncoder(stdin)
 	dec := json.NewDecoder(stdout)
 	var writeMu sync.Mutex
+	// served traces the calls this process ran for the worker; it stands in for
+	// the worker's own trace when the worker is killed before reporting it.
+	var served callTrace
 	if err := enc.Encode(workerMessage{Type: "run", Code: code, Names: e.registry.Names(), Signatures: e.registry.Signatures(), Limits: e.limits}); err != nil {
 		_ = cmd.Process.Kill()
 		return nil, fmt.Errorf("send script to worker: %w", err)
@@ -126,15 +130,18 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 		var msg workerMessage
 		if err := dec.Decode(&msg); err != nil {
 			waitErr := cmd.Wait()
+			partial := &RunResult{Calls: served.snapshot()}
 			if execCtx.Err() != nil {
-				return nil, errExecutionTimeout
+				return partial, errExecutionTimeout
 			}
-			return nil, unexpectedWorkerExit(waitErr, stderr.String())
+			return partial, unexpectedWorkerExit(waitErr, stderr.String())
 		}
 		switch msg.Type {
 		case "call":
 			go func(msg workerMessage) {
 				response := workerMessage{Type: "response", ID: msg.ID}
+				start := time.Now()
+				var preview string
 				entry, ok := e.registry.Lookup(msg.Tool)
 				if !ok {
 					response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
@@ -142,9 +149,17 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 					response.Error = callErr.Error()
 				} else if res != nil && res.IsError {
 					response.Error = extractResultText(res)
+					preview = response.Error
 				} else {
-					response.Result, _ = toolResultValue(res)
+					response.Result, preview = toolResultValue(res)
 				}
+				served.add(CallRecord{
+					Tool:          msg.Tool,
+					Args:          recordArgs(msg.Args),
+					DurationMs:    time.Since(start).Milliseconds(),
+					IsError:       response.Error != "",
+					ResultPreview: truncatePreview(preview),
+				})
 				writeMu.Lock()
 				_ = enc.Encode(response)
 				writeMu.Unlock()
@@ -153,6 +168,9 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			_ = stdin.Close()
 			if err := cmd.Wait(); err != nil {
 				return nil, unexpectedWorkerExit(err, stderr.String())
+			}
+			if msg.Error == errExecutionTimeout.Error() {
+				return msg.Run, errExecutionTimeout
 			}
 			if msg.Error != "" {
 				return msg.Run, errors.New(msg.Error)
@@ -171,6 +189,23 @@ func unexpectedWorkerExit(waitErr error, stderr string) error {
 		message += "; stderr: " + strconv.Quote(stderr)
 	}
 	return errors.New(message)
+}
+
+type callTrace struct {
+	mu    sync.Mutex
+	calls []CallRecord
+}
+
+func (t *callTrace) add(rec CallRecord) {
+	t.mu.Lock()
+	t.calls = append(t.calls, rec)
+	t.mu.Unlock()
+}
+
+func (t *callTrace) snapshot() []CallRecord {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]CallRecord{}, t.calls...)
 }
 
 // RunWorker serves one code-mode execution over stdin and stdout.

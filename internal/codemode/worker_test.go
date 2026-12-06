@@ -2,6 +2,7 @@ package codemode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,43 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestExecutorReturnsCompletedCallsWhenWorkerExits(t *testing.T) {
+	if os.Args[len(os.Args)-1] == "worker-exit-after-call" {
+		workerExitAfterCall()
+	}
+
+	originalCommand := workerCommand
+	workerCommand = func(ctx context.Context) *exec.Cmd {
+		return exec.CommandContext(ctx, os.Args[0], "-test.run=^TestExecutorReturnsCompletedCallsWhenWorkerExits$", "--", "worker-exit-after-call")
+	}
+	defer func() { workerCommand = originalCommand }()
+
+	executor := NewExecutor(NewRegistry([]ToolEntry{testToolEntry("get_ok", `{"ok":true}`)}), Limits{})
+	result, err := executor.Run(context.Background(), `return last9.get_ok({});`)
+	if err == nil || !strings.Contains(err.Error(), "exited unexpectedly") {
+		t.Fatalf("worker exit error = %v, want exited unexpectedly", err)
+	}
+	if result == nil || len(result.Calls) != 1 || result.Calls[0].Tool != "get_ok" || result.Calls[0].IsError {
+		t.Fatalf("worker exit calls = %+v, want one successful get_ok call", result)
+	}
+}
+
+func workerExitAfterCall() {
+	dec := json.NewDecoder(os.Stdin)
+	enc := json.NewEncoder(os.Stdout)
+	var msg workerMessage
+	if dec.Decode(&msg) != nil {
+		os.Exit(2)
+	}
+	if enc.Encode(workerMessage{Type: "call", ID: 1, Tool: "get_ok", Args: map[string]any{}}) != nil {
+		os.Exit(2)
+	}
+	if dec.Decode(&msg) != nil || msg.Type != "response" || msg.Error != "" {
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
 
 func TestWorkerAdmissionBoundsAndReleasesSlots(t *testing.T) {
 	admission := newWorkerAdmission(2)
