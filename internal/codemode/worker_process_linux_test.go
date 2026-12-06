@@ -41,13 +41,14 @@ func TestWorkerDiesWithParent(t *testing.T) {
 	_ = cmd.Wait()
 
 	deadline := time.Now().Add(2 * time.Second)
-	for processRunning(workerPID) && time.Now().Before(deadline) {
+	for time.Now().Before(deadline) {
+		if !processRunning(workerPID) {
+			return
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if processRunning(workerPID) {
-		stopProcess(workerPID)
-		t.Fatalf("worker %d outlived parent", workerPID)
-	}
+	stopProcess(workerPID)
+	t.Fatalf("worker %d outlived parent", workerPID)
 }
 
 func TestWorkerParentHelper(t *testing.T) {
@@ -68,17 +69,30 @@ func TestWorkerParentHelper(t *testing.T) {
 	}()
 	<-entered
 
-	childrenPath := fmt.Sprintf("/proc/%d/task/%d/children", os.Getpid(), os.Getpid())
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		children, err := os.ReadFile(childrenPath)
-		if err == nil && strings.TrimSpace(string(children)) != "" {
-			fmt.Println(strings.Fields(string(children))[0])
+		workerPID := firstChildPID(os.Getpid())
+		if workerPID != "" {
+			fmt.Println(workerPID)
 			select {}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	os.Exit(2)
+}
+
+func firstChildPID(pid int) string {
+	tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+	if err != nil {
+		return ""
+	}
+	for _, task := range tasks {
+		children, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/children", pid, task.Name()))
+		if err == nil && strings.TrimSpace(string(children)) != "" {
+			return strings.Fields(string(children))[0]
+		}
+	}
+	return ""
 }
 
 func startWorkerParent(t *testing.T) (*exec.Cmd, int) {
