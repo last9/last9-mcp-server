@@ -9,12 +9,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/models"
@@ -306,6 +309,186 @@ func TestHandleHealthReportsBuildVersion(t *testing.T) {
 	}
 	if got["version"] != sentinel {
 		t.Errorf("version = %q, want %q (the package-level Version var)", got["version"], sentinel)
+	}
+}
+
+func TestServerCardMatchesDiscovery(t *testing.T) {
+	const sentinel = "9.9.9-test-version"
+	orig := Version
+	Version = sentinel
+	t.Cleanup(func() { Version = orig })
+
+	server, err := buildServer(testToolRegistrationConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	ts := httptest.NewServer(NewHTTPServer(server, models.Config{}, nil).Handler())
+	defer ts.Close()
+
+	var discover struct {
+		SupportedVersions []string `json:"supportedVersions"`
+		Meta              struct {
+			ServerInfo mcp.Implementation `json:"io.modelcontextprotocol/serverInfo"`
+		} `json:"_meta"`
+	}
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "server/discover")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	payload := string(raw)
+	if i := strings.Index(payload, "data: "); i >= 0 {
+		payload = strings.SplitN(payload[i+len("data: "):], "\n", 2)[0]
+	}
+	var rpc struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(payload), &rpc); err != nil {
+		t.Fatalf("decode server/discover envelope %q: %v", raw, err)
+	}
+	if len(rpc.Result) == 0 {
+		t.Fatalf("server/discover returned no result: %s", raw)
+	}
+	if err := json.Unmarshal(rpc.Result, &discover); err != nil {
+		t.Fatalf("decode server/discover response: %v", err)
+	}
+
+	manifestBody, err := os.ReadFile("server.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Remotes []struct {
+			URL string `json:"url"`
+		} `json:"remotes"`
+	}
+	if err := json.Unmarshal(manifestBody, &manifest); err != nil {
+		t.Fatalf("decode server.json: %v", err)
+	}
+	if len(manifest.Remotes) != 1 {
+		t.Fatalf("server.json remotes = %+v", manifest.Remotes)
+	}
+
+	for _, path := range []string{"/server-card", "/mcp/server-card"} {
+		t.Run(path, func(t *testing.T) {
+			resp, err := ts.Client().Get(ts.URL + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				body, _ := io.ReadAll(resp.Body)
+				t.Fatalf("status = %d, want 200: %s", resp.StatusCode, body)
+			}
+			if got := resp.Header.Get("Content-Type"); got != "application/mcp-server-card+json" {
+				t.Errorf("Content-Type = %q", got)
+			}
+			if got := resp.Header.Get("ETag"); got == "" {
+				t.Error("ETag is empty")
+			}
+			var card struct {
+				Name        string `json:"name"`
+				Version     string `json:"version"`
+				Description string `json:"description"`
+				Remotes     []struct {
+					Type                      string   `json:"type"`
+					URL                       string   `json:"url"`
+					SupportedProtocolVersions []string `json:"supportedProtocolVersions"`
+					Variables                 map[string]struct {
+						Description string `json:"description"`
+						IsRequired  bool   `json:"isRequired"`
+					} `json:"variables"`
+				} `json:"remotes"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
+				t.Fatal(err)
+			}
+			if card.Name != discover.Meta.ServerInfo.Name || card.Version != discover.Meta.ServerInfo.Version {
+				t.Errorf("card identity = %s@%s, discover identity = %s@%s", card.Name, card.Version, discover.Meta.ServerInfo.Name, discover.Meta.ServerInfo.Version)
+			}
+			if len(card.Remotes) != 1 || card.Remotes[0].Type != "streamable-http" {
+				t.Fatalf("remotes = %+v", card.Remotes)
+			}
+			if card.Remotes[0].URL != manifest.Remotes[0].URL {
+				t.Errorf("card remote URL = %q, server.json remote URL = %q", card.Remotes[0].URL, manifest.Remotes[0].URL)
+			}
+			if len(card.Remotes[0].Variables) != 0 {
+				t.Errorf("card remote variables = %+v, want none", card.Remotes[0].Variables)
+			}
+			if !slices.Equal(card.Remotes[0].SupportedProtocolVersions, discover.SupportedVersions) {
+				t.Errorf("card protocols = %v, discover protocols = %v", card.Remotes[0].SupportedProtocolVersions, discover.SupportedVersions)
+			}
+		})
+	}
+}
+
+func TestServerCardConditionalRequestCORSPreflight(t *testing.T) {
+	server, err := buildServer(testToolRegistrationConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	ts := httptest.NewServer(NewHTTPServer(server, models.Config{}, nil).Handler())
+	defer ts.Close()
+
+	for _, path := range []string{"/server-card", "/mcp/server-card"} {
+		t.Run(path, func(t *testing.T) {
+			get, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+			get.Header.Set("Origin", "https://client.example")
+			resp, err := ts.Client().Do(get)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET status = %d, want 200", resp.StatusCode)
+			}
+			etag := resp.Header.Get("ETag")
+			if etag == "" {
+				t.Fatal("GET ETag is empty")
+			}
+
+			preflight, _ := http.NewRequest(http.MethodOptions, ts.URL+path, nil)
+			preflight.Header.Set("Origin", "https://client.example")
+			preflight.Header.Set("Access-Control-Request-Method", http.MethodGet)
+			preflight.Header.Set("Access-Control-Request-Headers", "if-none-match")
+			resp, err = ts.Client().Do(preflight)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("OPTIONS status = %d, want 204", resp.StatusCode)
+			}
+			if got := resp.Header.Get("Access-Control-Allow-Methods"); got != http.MethodGet {
+				t.Errorf("Access-Control-Allow-Methods = %q, want GET", got)
+			}
+			if got := resp.Header.Get("Access-Control-Allow-Headers"); !strings.Contains(strings.ToLower(got), "if-none-match") {
+				t.Errorf("Access-Control-Allow-Headers = %q, want If-None-Match", got)
+			}
+
+			conditional, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+			conditional.Header.Set("Origin", "https://client.example")
+			conditional.Header.Set("If-None-Match", etag)
+			resp, err = ts.Client().Do(conditional)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNotModified {
+				t.Errorf("conditional GET status = %d, want 304", resp.StatusCode)
+			}
+			if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "*" {
+				t.Errorf("conditional GET Access-Control-Allow-Origin = %q, want *", got)
+			}
+		})
 	}
 }
 
@@ -755,6 +938,81 @@ func TestHTTPSendFeedbackClientIdentityComesFromInitializeSession(t *testing.T) 
 	body := <-bodies
 	if want := strings.Repeat("n", 100); body["client_name"] != want || body["client_version"] != "v-http-2" {
 		t.Errorf("client_name=%v client_version=%v, want the name cut to 100 characters and v-http-2", body["client_name"], body["client_version"])
+	}
+}
+
+func TestHTTPAppsCapabilityComesFromInitializeSession(t *testing.T) {
+	upstream := typedPromServer(t, true)
+	defer upstream.Close()
+	server := newRegisterTestServer(t)
+	gate := newToolGate(toolsets.Filter{})
+	outputSchema, err := structuredRangeOutputSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registerIfAllowed(server, gate, &mcp.Tool{Name: "prometheus_range_query", InputSchema: apm.PromqlRangeQueryInputSchema(), OutputSchema: outputSchema}, withStructuredRangeSeries(apm.NewPromqlRangeQueryHandler(upstream.Client(), typedOutputConfig(upstream.URL)))); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.registerAdmitted(); err != nil {
+		t.Fatal(err)
+	}
+	server.Server.AddReceivingMiddleware(mcpAppsMiddleware)
+	ts := httptest.NewServer(NewHTTPServer(server, models.Config{}, nil).Handler())
+	t.Cleanup(ts.Close)
+	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}},"clientInfo":{"name":"apps-test","version":"1"}}}`
+	status, sessionID, raw := postMCP(t, ts.URL+"/mcp", "", initialize)
+	if status != http.StatusOK || sessionID == "" {
+		t.Fatalf("initialize: status %d, Mcp-Session-Id %q, body %s", status, sessionID, raw)
+	}
+
+	list := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
+	status, _, raw = postMCP(t, ts.URL+"/mcp", sessionID, list)
+	if status != http.StatusOK {
+		t.Fatalf("tools/list: status %d, body %s", status, raw)
+	}
+	if !strings.Contains(raw, `"resourceUri":"ui://last9/metric-chart"`) {
+		t.Fatalf("tools/list did not retain Apps capability: %s", raw)
+	}
+
+	status, _, raw = postMCP(t, ts.URL+"/mcp", "", list)
+	if status != http.StatusOK {
+		t.Fatalf("non-Apps tools/list: status %d, body %s", status, raw)
+	}
+	if strings.Contains(raw, `"resourceUri":"ui://last9/metric-chart"`) {
+		t.Fatalf("Apps capability leaked to a request without its session: %s", raw)
+	}
+
+	call := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"prometheus_range_query","arguments":{"query":"up","lookback_minutes":5}}}`
+	status, _, raw = postMCP(t, ts.URL+"/mcp", sessionID, call)
+	if status != http.StatusOK || !strings.Contains(raw, `"query":"up"`) || !strings.Contains(raw, `"timestamp":1700000000`) {
+		t.Fatalf("Apps tools/call: status %d, body %s", status, raw)
+	}
+	status, _, raw = postMCP(t, ts.URL+"/mcp", "", call)
+	if status != http.StatusOK || strings.Contains(raw, `"query":"up"`) || !strings.Contains(raw, `[1700000000,"4"]`) {
+		t.Fatalf("non-Apps tools/call: status %d, body %s", status, raw)
+	}
+}
+
+func TestHTTPUnsupportedAppsCapabilityDoesNotEnableApps(t *testing.T) {
+	server := newRegisterTestServer(t)
+	server.Server.AddTool(&mcp.Tool{Name: "prometheus_range_query", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{}, nil
+	})
+	server.Server.AddReceivingMiddleware(mcpAppsMiddleware)
+	ts := httptest.NewServer(NewHTTPServer(server, models.Config{}, nil).Handler())
+	t.Cleanup(ts.Close)
+
+	for _, capability := range []string{`"yes"`, `{}`, `{"mimeTypes":["text/plain"]}`} {
+		initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{"extensions":{"io.modelcontextprotocol/ui":` + capability + `}},"clientInfo":{"name":"apps-test","version":"1"}}}`
+		status, sessionID, raw := postMCP(t, ts.URL+"/mcp", "", initialize)
+		if status != http.StatusOK || sessionID == "" {
+			t.Fatalf("initialize %s: status %d, Mcp-Session-Id %q, body %s", capability, status, sessionID, raw)
+		}
+		list := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
+		status, _, raw = postMCP(t, ts.URL+"/mcp", sessionID, list)
+		if status != http.StatusOK || strings.Contains(raw, `"resourceUri":"ui://last9/metric-chart"`) {
+			t.Fatalf("unsupported Apps capability %s enabled Apps: status %d, body %s", capability, status, raw)
+		}
 	}
 }
 

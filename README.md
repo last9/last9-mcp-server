@@ -83,6 +83,25 @@ Or directly in `settings.json`:
 
 ---
 
+## Agent Skills
+
+Clients supporting the MCP skills extension discover Last9's bundled investigation, query, dashboard, and alert-authoring skills automatically. Claude Code v2.1.334 or later supports the extension; Team and Enterprise administrators must first enable MCP skills in managed settings. Once enabled, connect the server and use commands such as `/last9:investigate-latency-spike`; no separate skill installation is needed. Skills follow the server's selected toolsets, and write-oriented skills are hidden in read-only mode.
+
+### Plugins
+
+The generated bundles in [`plugins/`](plugins/) combine the Last9 Agent Skills with the hosted MCP connection. Set `LAST9_ORG_SLUG` to the slug in your Last9 URL before installing; if a client does not expand environment variables in MCP URLs, replace `${LAST9_ORG_SLUG}` in its generated `.mcp.json`.
+
+- Claude Code: `claude --plugin-dir ./plugins/claude`
+- Cursor: import the repository as a marketplace, then install the `last9` plugin from **Customize**.
+- Codex: copy `plugins/codex/.agents` into the repository, or install the published skills with `npx skills add last9/agent-skills`.
+- Amp: import `plugins/amp/last9`; its MCP server loads lazily with only the tools referenced by the bundled skills.
+
+The Codex bundle includes an opt-in `PreToolUse` guard for Codex CLI 0.173.0 and newer. After installing the plugin, review and enable its hook when Codex asks you to trust it. The synchronous hook validates Last9 write arguments against schemas generated from `dump-tools` and explicitly denies arguments that fail validation. Read-only tools bypass the guard, and malformed hook events (invalid JSON, a missing or non-string `tool_name`, or a missing or non-object `tool_input`) are ignored without a traceback. Codex may continue a tool call if the hook crashes or exceeds its five-second timeout, so this guard is defense in depth: it does not replace server-side validation, OAuth scopes, or user approval.
+
+Regenerate all bundles with `make plugins`; generated files under `plugins/` must not be edited directly.
+
+---
+
 ## Self-Hosted (STDIO)
 
 Use this when your MCP client doesn't support HTTP transport, or when you need the server running locally.
@@ -224,6 +243,7 @@ The NPM route is easier on Windows — no path management.
 | `LAST9_TOOLSETS`             | all tools            | Comma-separated toolsets to expose (`logs`, `traces`, `metrics`, `alerts`, `dashboards`, `profiles`, `grafana`, `investigate`, `all`). Alias: `LAST9_MCP_TOOLSETS` |
 | `LAST9_MCP_READ_ONLY`        | `false`              | Set `true` to serve only read-only tools; see [Read-only mode](#read-only-mode). A value that is not a boolean is a startup error. Alias: `LAST9_READ_ONLY` |
 | `LAST9_MCP_ALLOW_WRITE_TOOLS`| —                    | Comma-separated write tools still served in read-only mode. Alias: `LAST9_ALLOW_WRITE_TOOLS` |
+| `LAST9_DISABLE_ELICITATION`  | `false`              | Set `true` to disable server-side confirmation prompts for destructive `delete_*` tools. Clients without MCP elicitation support keep their existing behavior |
 | `LAST9_MAX_GET_LOGS_ENTRIES` | `5000`               | Max entries for chunked `get_logs` requests |
 | `LAST9_USE_LOG_SEARCH_API`   | `false`              | Set `true` to answer `get_logs` and `get_service_logs` with one server-side search call instead of client-side chunking. Each call gets 90 seconds, then returns advice to narrow the window; a 502 or 503 is retried once within it |
 | `LAST9_DEBUG_CHUNKING`       | `false`              | Set `true` to log chunk-planning details for `get_logs`, `get_service_logs`, `get_traces` |
@@ -276,6 +296,8 @@ last9-mcp --read-only --allow-write-tools=acknowledge_alert,mute_alert_group
 - Read-only combines with `--toolsets`: a tool is served only when it passes both. `--toolsets=alerts --read-only --allow-write-tools=mute_alert_group` serves the alerts read tools plus `mute_alert_group`; an allowed write tool outside the chosen toolsets stays hidden.
 - `--http` mode and `dump-tools` honor the same flags and env vars: `go run . dump-tools --read-only` prints the read-only surface, with the server instructions it serves in `instructions`.
 - Read tools' descriptions, schemas and results, and the server instructions, never name a hidden write tool. An allowed write tool can still name its hidden siblings (`create_alert` creates a disabled rule that `patch_alert` enables), so allow such pairs together.
+
+Clients that advertise MCP form elicitation are asked to confirm destructive `delete_*` calls before Last9 is changed. Declining or dismissing the prompt sends no delete request. The confirmation state is signed and bound to the tool arguments; clients without form elicitation continue to rely on tool annotations and the calling agent's approval flow. In `--http` mode only 2026-07-28 clients, which send capabilities with each request, are asked; the stateless HTTP transport cannot elicit from older clients, so their deletes run without a server prompt. A confirmation is one-time and held in the issuing process: behind a load balancer with several replicas, route a client's calls to one replica, or a confirmation answered on another replica is rejected and nothing is deleted. Set `--disable_elicitation` or `LAST9_DISABLE_ELICITATION=true` when the client already provides its own destructive-action confirmation and a second prompt is undesirable.
 
 ---
 
@@ -432,6 +454,8 @@ Read-only tools against the org's Grafana instance (via Last9's Grafana proxy). 
 **Deep links on every response.** Every tool returns a `deep_link` field — a direct URL into the Last9 dashboard for that exact query and time range. The agent can hand you the link; you click it; you're there.
 
 **Toolsets.** By default the server exposes every tool. Automation hosts that only need investigation (logs/traces/metrics/profiles) can set `LAST9_TOOLSETS=investigate` (or pass `--toolsets=investigate`) so `tools/list` stays small without client-side mass-disable. Named packs: `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `profiles`, `grafana`, `investigate`, `all`. Unknown names fail fast. `get_current_time` and `get_workspace_overview` are served under every toolset. In HTTP mode a request can narrow this further with the `X-Last9-Toolsets` header (see [Per-request toolsets](#per-request-toolsets)). The `alerts` pack also serves the read-only `prometheus_range_query` and `get_dashboard`, which the `author-alert` prompt calls. The `metrics` pack alone does **not** include `list_datasources` or `did_you_mean` — use `investigate` (or combine toolsets) when you need those discovery helpers.
+
+**Discovery caching.** `tools/list` and `server/discover` carry private five-minute cache hints because the served tool surface can depend on caller permissions, toolsets, read-only mode and Code Mode. Prompt and reference-resource lists and resource reads carry public one-hour hints because their content is identical for every caller and changes only when the server is deployed.
 
 **Tool reference resources.** Long logjson/tracejson/service-logs/metrics manuals are MCP resources (`last9://reference/logjson`, `last9://reference/tracejson`, `last9://reference/service_logs`, `last9://reference/metrics`, `last9://reference/investigation`, `last9://reference/alerting`), not always-on tool description text. The alerting manual covers the alert expression grammar, static vs adaptive fields, units, what `validate_alert_expression` checks, and latency / error-rate / saturation rule templates. Critical query rules stay on the tool description so agents that never call `resources/read` still get correct construction guidance. Discover org-specific fields with `get_log_attributes` / `get_log_attributes_for_pipeline` (and the trace equivalents)—they are not injected into descriptions.
 

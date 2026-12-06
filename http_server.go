@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,18 +40,23 @@ const (
 
 // HTTPServer wraps the MCP server for HTTP transport
 type HTTPServer struct {
-	server      *last9mcp.Last9MCPServer
-	config      models.Config
-	servers     *toolsetServers
-	codeServers *toolsetServers
+	server         *last9mcp.Last9MCPServer
+	config         models.Config
+	serverCard     []byte
+	serverCardETag string
+	servers        *toolsetServers
+	codeServers    *toolsetServers
 }
 
 // NewHTTPServer creates a new HTTP-based MCP server. server serves the startup
 // toolsets; build creates a server for a narrower set a request asks for.
 func NewHTTPServer(server *last9mcp.Last9MCPServer, config models.Config, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+	card := newServerCard()
 	return &HTTPServer{
-		server: server,
-		config: config,
+		server:         server,
+		config:         config,
+		serverCard:     card,
+		serverCardETag: fmt.Sprintf(`"%x"`, sha256.Sum256(card)),
 		servers: &toolsetServers{
 			build:  build,
 			cached: map[string]*toolsetServer{},
@@ -114,10 +120,68 @@ func (h *HTTPServer) Handler() http.Handler {
 	// Register handlers on both root and /mcp paths for maximum client flexibility
 	mux := http.NewServeMux()
 	sessions := withRequestLifetime(withClientSessions(withValidTelemetryHeaders(mcpHandler)))
+	mux.HandleFunc("GET /server-card", h.handleServerCard)
+	mux.HandleFunc("OPTIONS /server-card", h.handleServerCard)
+	mux.HandleFunc("GET /mcp/server-card", h.handleServerCard)
+	mux.HandleFunc("OPTIONS /mcp/server-card", h.handleServerCard)
 	mux.Handle("/", sessions)    // Root endpoint for standard MCP clients
 	mux.Handle("/mcp", sessions) // /mcp endpoint for explicit MCP usage
 	mux.HandleFunc("/health", h.handleHealth)
 	return mux
+}
+
+type serverCard struct {
+	Schema      string             `json:"$schema"`
+	Name        string             `json:"name"`
+	Version     string             `json:"version"`
+	Description string             `json:"description"`
+	WebsiteURL  string             `json:"websiteUrl"`
+	Remotes     []serverCardRemote `json:"remotes"`
+}
+
+type serverCardRemote struct {
+	Type                      string   `json:"type"`
+	URL                       string   `json:"url"`
+	SupportedProtocolVersions []string `json:"supportedProtocolVersions"`
+}
+
+func newServerCard() []byte {
+	card := serverCard{
+		Schema:      "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+		Name:        "io.github.last9/last9-mcp-server",
+		Version:     serverVersion(Version, CommitSHA),
+		Description: "Query Last9 observability data, alerts, dashboards, and change events through MCP.",
+		WebsiteURL:  "https://last9.io/mcp/",
+		Remotes: []serverCardRemote{{
+			Type:                      "streamable-http",
+			URL:                       "https://app.last9.io/api/mcp",
+			SupportedProtocolVersions: mcp.SupportedProtocolVersions(),
+		}},
+	}
+	body, err := json.Marshal(card)
+	if err != nil {
+		panic(err)
+	}
+	return body
+}
+
+func (h *HTTPServer) handleServerCard(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/mcp-server-card+json")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("ETag", h.serverCardETag)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, If-None-Match")
+	w.Header().Set("Access-Control-Expose-Headers", "ETag")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Header.Get("If-None-Match") == h.serverCardETag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(h.serverCard)
 }
 
 func withValidTelemetryHeaders(next http.Handler) http.Handler {
@@ -148,9 +212,8 @@ func reject(w http.ResponseWriter, r *http.Request, msg string, status int) {
 	http.Error(w, msg, status)
 }
 
-// withClientSessions keeps an old-protocol client's initialize clientInfo, which the stateless
-// SDK drops: initialize gets a session ID encoding it, and requests echoing that ID carry it
-// in their context for tools that report the client.
+// withClientSessions keeps initialize metadata that the stateless SDK drops:
+// initialize gets a session ID encoding it, and later requests restore it.
 func withClientSessions(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if sessionID := r.Header.Get(sessionIDHeader); sessionID != "" {
@@ -169,8 +232,8 @@ func withClientSessions(next http.Handler) http.Handler {
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
-			if info := initializeClientInfo(body); info != nil {
-				w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info))
+			if info, apps := initializeClientSession(body); info != nil {
+				w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info, apps))
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -212,18 +275,19 @@ func cancelHTTPRequestsOn(shutdown context.Context, next http.Handler) http.Hand
 	})
 }
 
-// initializeClientInfo returns the clientInfo of a single initialize request, else nil.
-func initializeClientInfo(body []byte) *mcp.Implementation {
+// initializeClientSession returns metadata from a single initialize request, else nil.
+func initializeClientSession(body []byte) (*mcp.Implementation, bool) {
 	var msg struct {
 		Method string `json:"method"`
 		Params struct {
-			ClientInfo *mcp.Implementation `json:"clientInfo"`
+			ClientInfo   *mcp.Implementation     `json:"clientInfo"`
+			Capabilities *mcp.ClientCapabilities `json:"capabilities"`
 		} `json:"params"`
 	}
 	if json.Unmarshal(body, &msg) != nil || msg.Method != "initialize" || msg.Params.ClientInfo == nil || msg.Params.ClientInfo.Name == "" {
-		return nil
+		return nil, false
 	}
-	return msg.Params.ClientInfo
+	return msg.Params.ClientInfo, hasAppsCapability(msg.Params.Capabilities)
 }
 
 // streamableOptions ties a tool call to its POST, so a client that cancels or

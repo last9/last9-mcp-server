@@ -111,6 +111,9 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 
 		alertsResp, err := FetchAlertsMonitor(ctx, client, cfg, AlertsMonitorQuery{Timestamp: timestamp, Window: window, State: args.State})
 		if err != nil {
+			if message, ok := utils.ExpectedEmptyStateMessage(err); ok {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: message}}}, AlertsResponse{AlertRules: []AlertRuleData{}}, nil
+			}
 			return nil, nil, err
 		}
 
@@ -213,6 +216,7 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 		// Build deep link URL
 		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
 		dashboardURL := dlBuilder.BuildAlertingLink((timestamp-window)*1000, timestamp*1000, "", "")
+		alertsResp.AlertRules = rules
 
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),
@@ -221,7 +225,7 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 					Text: formattedResponse,
 				},
 			},
-		}, nil, nil
+		}, alertsResp, nil
 	}
 }
 

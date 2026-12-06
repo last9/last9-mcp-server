@@ -82,6 +82,11 @@ type PromRangeResponse struct {
 	Values [][]any           `json:"values"`
 }
 
+type PromInstantResponse struct {
+	Metric map[string]string `json:"metric"`
+	Value  []any             `json:"value" jsonschema:"Pair of Unix timestamp in seconds and sample value"`
+}
+
 func parsePromTimeSeries(respBody []byte) ([]TimeSeries, error) {
 	var promResp []PromRangeResponse
 	var resp []TimeSeries
