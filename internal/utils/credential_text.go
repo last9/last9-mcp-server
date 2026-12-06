@@ -8,7 +8,7 @@ import (
 
 var (
 	credentialTextPattern = regexp.MustCompile(
-		`(?i)\b([[:alnum:]_.-]*(` + CredentialKeyAlternation + `|cookie)\b"?\s*[:=]\s*)(["']?)(?:(?:bearer|basic)\s+)?`,
+		`(?i)\b([[:alnum:]_.-]*(` + CredentialKeyAlternation + `|cookie)\b"?\s*[:=]\s*)((?:\\?["'])?)(?:(?:bearer|basic)\s+)?`,
 	)
 	bareBearerPattern = regexp.MustCompile(`(?i)\b(bearer)\s+[^\s"',}]+`)
 )
@@ -28,21 +28,24 @@ func RedactCredentialText(value, replacement string) string {
 		redacted.WriteString(replacement)
 
 		quote := byte(0)
+		escapedDelimiter := false
 		if match[6] >= 0 && match[7] > match[6] {
-			quote = value[offset+match[6]]
+			delimiter := value[offset+match[6] : offset+match[7]]
+			quote = delimiter[len(delimiter)-1]
+			escapedDelimiter = len(delimiter) == 2
 		}
-		offset = credentialTextValueEnd(value, valueStart, quote)
+		offset = credentialTextValueEnd(value, valueStart, quote, escapedDelimiter)
 	}
 	return bareBearerPattern.ReplaceAllStringFunc(redacted.String(), func(match string) string {
 		return match[:strings.IndexByte(match, ' ')+1] + replacement
 	})
 }
 
-func credentialTextValueEnd(value string, start int, quote byte) int {
+func credentialTextValueEnd(value string, start int, quote byte, escapedDelimiter bool) int {
 	escaped := false
 	for i := start; i < len(value); i++ {
 		if quote != 0 {
-			if value[i] == quote && !escaped {
+			if value[i] == quote && escaped == escapedDelimiter {
 				return i + 1
 			}
 			escaped = value[i] == '\\' && !escaped
