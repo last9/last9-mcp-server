@@ -1,0 +1,25 @@
+package utils
+
+import "testing"
+
+func TestRedactCredentialText(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "bearer", input: "Authorization: Bearer abc.def", want: "Authorization: [REDACTED]"},
+		{name: "basic", input: "Authorization: Basic dXNlcjpwYXNz", want: "Authorization: [REDACTED]"},
+		{name: "quoted", input: `password: "secret phrase!?"`, want: "password: [REDACTED]"},
+		{name: "unquoted", input: "client.api_key=secret next", want: "client.api_key=[REDACTED] next"},
+		{name: "escaped quote", input: `api_key="escaped \"secret\" value"`, want: "api_key=[REDACTED]"},
+		{name: "safe", input: "monkey=kept max_tokens=kept", want: "monkey=kept max_tokens=kept"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RedactCredentialText(tt.input, "[REDACTED]"); got != tt.want {
+				t.Fatalf("RedactCredentialText() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
