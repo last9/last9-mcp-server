@@ -52,6 +52,7 @@ type workerMessage struct {
 	Result     any               `json:"result,omitempty"`
 	Run        *RunResult        `json:"run,omitempty"`
 	Error      string            `json:"error,omitempty"`
+	Executed   bool              `json:"executed,omitempty"`
 	Limits     Limits            `json:"limits,omitempty"`
 	ID         int64             `json:"id,omitempty"`
 }
@@ -116,11 +117,18 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 				entry, ok := e.registry.Lookup(msg.Tool)
 				if !ok {
 					response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
-				} else if res, callErr := entry.call(execCtx, msg.Args); callErr != nil {
+				} else if prepared, prepareErr := entry.prepare(msg.Args); prepareErr != nil {
+					response.Error = prepareErr.Error()
+				} else if res, callErr := entry.call(execCtx, prepared); callErr != nil {
+					response.Executed = true
 					response.Error = callErr.Error()
 				} else if res != nil && res.IsError {
+					response.Executed = true
+					response.Args = prepared
 					response.Error = extractResultText(res)
 				} else {
+					response.Executed = true
+					response.Args = prepared
 					response.Result, _ = toolResultValue(res)
 				}
 				writeMu.Lock()
@@ -189,7 +197,16 @@ func RunWorker(in io.Reader, out io.Writer) error {
 				return nil, err
 			}
 			response := <-ch
+			if response.Args != nil {
+				clear(args)
+				for key, value := range response.Args {
+					args[key] = value
+				}
+			}
 			if response.Error != "" {
+				if !response.Executed {
+					return nil, notExecutedError{err: errors.New(response.Error)}
+				}
 				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: response.Error}}}, nil
 			}
 			text, ok := response.Result.(string)

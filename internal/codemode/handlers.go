@@ -21,6 +21,42 @@ type ExecuteCodeArgs struct {
 	Code string `json:"code" jsonschema:"JavaScript snippet to run in the Last9 code-mode sandbox. Call read-only tools via last9.<tool_name>(args) or last9.parallel(...), and return or console.log the distilled result."`
 }
 
+type ExecuteCodeEvidence struct {
+	Version         string       `json:"version"`
+	Output          string       `json:"output"`
+	OutputTruncated bool         `json:"output_truncated,omitempty"`
+	Calls           []CallRecord `json:"calls"`
+}
+
+func ExecuteCodeOutputSchema() map[string]any {
+	call := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"sequence":           map[string]any{"type": "integer"},
+			"tool":               map[string]any{"type": "string"},
+			"arguments":          map[string]any{"type": "object"},
+			"executed":           map[string]any{"type": "boolean"},
+			"duration_ms":        map[string]any{"type": "integer"},
+			"is_error":           map[string]any{"type": "boolean"},
+			"evidence":           map[string]any{},
+			"evidence_truncated": map[string]any{"type": "boolean"},
+		},
+		"required":             []string{"sequence", "tool", "arguments", "executed", "duration_ms"},
+		"additionalProperties": false,
+	}
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"version":          map[string]any{"type": "string"},
+			"output":           map[string]any{"type": "string"},
+			"output_truncated": map[string]any{"type": "boolean"},
+			"calls":            map[string]any{"type": "array", "items": call},
+		},
+		"required":             []string{"version", "output", "calls"},
+		"additionalProperties": false,
+	}
+}
+
 // NewSearchToolsHandler builds the MCP handler for search_tools.
 func NewSearchToolsHandler(reg *Registry) mcp.ToolHandlerFor[SearchToolsArgs, any] {
 	return func(_ context.Context, _ *mcp.CallToolRequest, args SearchToolsArgs) (*mcp.CallToolResult, any, error) {
@@ -47,16 +83,22 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 		}
 		res, err := exec.Run(ctx, args.Code)
 		text := formatExecuteCodeResponse(res, err, exec.limits.MaxOutputBytes)
-		structured := map[string]any{"calls": []CallRecord{}}
-		if res != nil && len(res.Calls) > 0 {
-			structured["calls"] = res.Calls
+		evidence := executeCodeEvidence(res, text)
+		if err != nil {
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: evidence}, nil, nil
 		}
-		return &mcp.CallToolResult{
-			IsError:           err != nil,
-			Content:           []mcp.Content{&mcp.TextContent{Text: text}},
-			StructuredContent: structured,
-		}, nil, nil
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: evidence}, nil, nil
 	}
+}
+
+func executeCodeEvidence(res *RunResult, fallback string) ExecuteCodeEvidence {
+	evidence := ExecuteCodeEvidence{Version: "last9.execute_code/v1", Output: fallback, Calls: []CallRecord{}}
+	if res != nil {
+		evidence.Output = res.Output
+		evidence.OutputTruncated = res.Truncated
+		evidence.Calls = res.Calls
+	}
+	return evidence
 }
 
 func formatExecuteCodeResponse(res *RunResult, runErr error, maxBytes int) string {
