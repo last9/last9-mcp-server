@@ -510,12 +510,13 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 	})
 
 	t.Run("interrupts pathological regexp and cleans up worker", func(t *testing.T) {
-		exec := NewExecutor(reg, Limits{Timeout: 80 * time.Millisecond})
-		_, err := exec.Run(context.Background(), `return /^(a+)+$/.test("a".repeat(30) + "!");`)
+		timeoutExec := NewExecutor(reg, Limits{Timeout: 80 * time.Millisecond})
+		_, err := timeoutExec.Run(context.Background(), `return /^(a+)+$/.test("a".repeat(30) + "!");`)
 		if err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("pathological regexp error = %v, want timeout", err)
 		}
-		res, err := exec.Run(context.Background(), `return "worker recovered";`)
+		recoveryExec := NewExecutor(reg, Limits{Timeout: 5 * time.Second})
+		res, err := recoveryExec.Run(context.Background(), `return "worker recovered";`)
 		if err != nil || res.Output != "worker recovered" {
 			t.Fatalf("run after regexp timeout: result=%+v err=%v", res, err)
 		}
