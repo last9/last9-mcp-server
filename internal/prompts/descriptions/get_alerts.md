@@ -20,7 +20,7 @@
 	- muted_until: mute deadline chosen while acknowledging (Unix seconds, shown as UTC); omitted without a mute
 
 	## When to use
-	Alerts firing now or recently: `window` is default 15 minutes, at most 1 hour.
+	Alerts now or in any past interval up to 1 hour: always one call (default window 15 minutes).
 
 	## When not to use
 	- A single snapshot longer than 1 hour (e.g. 90 minutes, 2 hours): do not call `get_alerts`; explain the 3600-second limit instead of shortening or splitting the interval
