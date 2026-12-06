@@ -34,6 +34,11 @@ func TestExecuteCodeBoundsSuccessfulResponseAfterCallSummary(t *testing.T) {
 	if len(got) > maxOutputBytes {
 		t.Fatalf("successful response length = %d, want at most %d\n%s", len(got), maxOutputBytes, fmt.Sprintf("suffix: %q", got[len(got)-100:]))
 	}
+	calls := result.StructuredContent.(map[string]any)["calls"].([]CallRecord)
+	wantSuffix := "\n\n" + formatCallSummary(calls)
+	if !strings.HasSuffix(got, wantSuffix) {
+		t.Fatalf("successful response suffix = %q, want %q", got[len(got)-100:], wantSuffix)
+	}
 }
 
 func TestExecuteCodeUsesStructuredContent(t *testing.T) {
@@ -124,6 +129,12 @@ func TestFormatExecuteCodeResponseBoundsCompleteResponse(t *testing.T) {
 						}
 						if delta <= 0 && len(got) != maxOutputBytes+delta {
 							t.Fatalf("response length = %d, want %d", len(got), maxOutputBytes+delta)
+						}
+						if callCount > 0 {
+							wantSuffix := "\n\n" + formatCallSummary(calls)
+							if !strings.HasSuffix(got, wantSuffix) {
+								t.Fatalf("response suffix = %q, want %q", got[len(got)-len(wantSuffix):], wantSuffix)
+							}
 						}
 					})
 				}
