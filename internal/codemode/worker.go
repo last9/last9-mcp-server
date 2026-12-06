@@ -108,10 +108,11 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 		var msg workerMessage
 		if err := dec.Decode(&msg); err != nil {
 			waitErr := cmd.Wait()
+			partial := &RunResult{Calls: relay.snapshot()}
 			if execCtx.Err() != nil {
-				return nil, errExecutionTimeout
+				return partial, errExecutionTimeout
 			}
-			return nil, fmt.Errorf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
+			return partial, fmt.Errorf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
 		}
 		switch msg.Type {
 		case "call":
@@ -133,6 +134,9 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			if err := cmd.Wait(); err != nil {
 				return nil, fmt.Errorf("script worker: %w", err)
 			}
+			if msg.Error == errExecutionTimeout.Error() {
+				return msg.Run, errExecutionTimeout
+			}
 			if msg.Error != "" {
 				return msg.Run, errors.New(msg.Error)
 			}
@@ -148,6 +152,7 @@ type parentRelay struct {
 	executor *Executor
 	calls    atomic.Int64
 	rawBytes atomic.Int64
+	trace    callTrace
 }
 
 func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool) (response workerMessage) {
@@ -155,6 +160,7 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 	started := time.Now()
 	_, span := otel.Tracer("last9-mcp/codemode").Start(ctx, "code_mode inner tool call")
 	var resultBytes int64
+	var preview string
 	defer func() {
 		span.SetAttributes(
 			attribute.String("last9.code_mode.tool", msg.Tool),
@@ -163,6 +169,13 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 			attribute.Int64("last9.code_mode.result_bytes", resultBytes),
 		)
 		span.End()
+		r.trace.add(CallRecord{
+			Tool:          msg.Tool,
+			Args:          recordArgs(msg.Args),
+			DurationMs:    time.Since(started).Milliseconds(),
+			IsError:       response.Error != "",
+			ResultPreview: truncatePreview(preview),
+		})
 	}()
 
 	if !allowed {
@@ -181,9 +194,11 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 	res, err := entry.call(ctx, msg.Args)
 	if err != nil {
 		response.Error = err.Error()
+		preview = response.Error
 		return response
 	}
 	value, raw := toolResultValue(res)
+	preview = raw
 	resultBytes = int64(len(raw))
 	totalBytes := r.rawBytes.Add(resultBytes)
 	if resultBytes > r.executor.limits.MaxRawBytes {
@@ -200,6 +215,27 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 	}
 	response.Result = value
 	return response
+}
+
+type callTrace struct {
+	mu    sync.Mutex
+	calls []CallRecord
+}
+
+func (t *callTrace) add(rec CallRecord) {
+	t.mu.Lock()
+	t.calls = append(t.calls, rec)
+	t.mu.Unlock()
+}
+
+func (t *callTrace) snapshot() []CallRecord {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]CallRecord{}, t.calls...)
+}
+
+func (r *parentRelay) snapshot() []CallRecord {
+	return r.trace.snapshot()
 }
 
 // RunWorker serves one code-mode execution over stdin and stdout.
