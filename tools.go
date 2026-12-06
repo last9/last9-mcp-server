@@ -86,6 +86,7 @@ type toolGate struct {
 	servedOrder        []string        // admitted names in offer order
 	pending            []func() error  // registrations of admitted tools, in offer order
 	codeMode           bool
+	codeModeDirect     toolsets.Set
 	confirmer          *destructiveConfirmer
 	disableElicitation bool
 	codeEntries        []codemode.ToolEntry
@@ -160,7 +161,7 @@ func (g *toolGate) registerAdmitted() error {
 func (g *toolGate) directlyServed() toolsets.Set {
 	direct := make(toolsets.Set, len(g.served))
 	for name := range g.served {
-		if !g.codeMode || !g.readOnly[name] || name == "send_feedback" {
+		if g.servesDirectly(name) {
 			direct[name] = struct{}{}
 		}
 	}
@@ -174,7 +175,7 @@ func (g *toolGate) directlyServed() toolsets.Set {
 func (g *toolGate) directlyServedOrder() []string {
 	order := make([]string, 0, len(g.servedOrder)+2)
 	for _, name := range g.servedOrder {
-		if !g.codeMode || !g.readOnly[name] || name == "send_feedback" {
+		if g.servesDirectly(name) {
 			order = append(order, name)
 		}
 	}
@@ -182,6 +183,29 @@ func (g *toolGate) directlyServedOrder() []string {
 		order = append(order, "search_tools", "execute_code")
 	}
 	return order
+}
+
+func (g *toolGate) servesDirectly(name string) bool {
+	_, configured := g.codeModeDirect[name]
+	return !g.codeMode || !g.readOnly[name] || name == "send_feedback" || configured
+}
+
+func (g *toolGate) checkCodeModeDirect() error {
+	var problems []string
+	for name := range g.codeModeDirect {
+		readOnly, known := g.readOnly[name]
+		switch {
+		case !known:
+			problems = append(problems, fmt.Sprintf("unknown tool %q", name))
+		case !readOnly:
+			problems = append(problems, fmt.Sprintf("%q is a write tool and already remains direct", name))
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	sort.Strings(problems)
+	return fmt.Errorf("--code-mode-direct-tools: %s", strings.Join(problems, "; "))
 }
 
 // registerIfAllowed is the single registration gate: it queues a tool for
@@ -195,12 +219,16 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 		// Feedback is available in read-only mode, but delivery cannot safely be retried.
 		readOnly := gate.readOnly[tool.Name] && tool.Name != "send_feedback"
 		if gate.codeMode && readOnly {
-			entry, err := buildCodeModeEntry(tool, withCallDeadline(gate.callTimeout, true, handler), gate.served.Allows)
+			wrapped := withCallDeadline(gate.callTimeout, true, handler)
+			entry, err := buildCodeModeEntry(tool, wrapped, gate.served.Allows)
 			if err != nil {
 				return err
 			}
 			gate.codeEntries = append(gate.codeEntries, entry)
-			return nil
+			if _, direct := gate.codeModeDirect[tool.Name]; !direct {
+				return nil
+			}
+			return registerTool(server, tool, wrapped, gate.served.Allows)
 		}
 		wrapped := withCallDeadline(gate.callTimeout, readOnly, handler)
 		if !gate.disableElicitation && tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_") {
@@ -480,6 +508,7 @@ type registeredToolSurface struct {
 func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (registeredToolSurface, error) {
 	gate := newToolGate(cfg.ToolFilter)
 	gate.codeMode = cfg.CodeMode
+	gate.codeModeDirect = cfg.CodeModeDirectTools
 	gate.confirmer.key = []byte(cfg.RefreshToken)
 	gate.disableElicitation = cfg.DisableElicitation
 	var regErr error
@@ -1112,6 +1141,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	}, grafana.NewListDatasourcesHandler(client, cfg)))
 
 	reg(gate.checkAllowWrite())
+	reg(gate.checkCodeModeDirect())
 	if regErr != nil {
 		return registeredToolSurface{}, regErr
 	}

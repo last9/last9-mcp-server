@@ -55,9 +55,16 @@ func transportInstructions(available, direct toolsets.Set) (string, error) {
 }
 
 const codeModeInstructionsNote = "\n\n## Code mode\n" +
-	"Read-only Last9 tools are served through `search_tools` and `execute_code` instead of individual tool definitions. " +
+	"Read-only Last9 tools are available through `search_tools` and `execute_code`. " +
 	"Use `search_tools` to discover tool names and typed signatures, then run sandboxed JavaScript in `execute_code` calling `last9.<tool_name>(args)` or `last9.parallel(...)` to filter and aggregate before returning. " +
 	"Write/mutation tools remain direct MCP tools so approval prompts apply."
+
+const codeModeDirectInstructionsNote = " Configured direct tools also remain on `tools/list` and call the same implementation."
+
+type codeModeOptions struct {
+	enabled     bool
+	directTools toolsets.Set
+}
 
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
@@ -66,7 +73,8 @@ func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Co
 	if err != nil {
 		return nil, nil, fmt.Errorf("register tools: %w", err)
 	}
-	if err := registerServerInstructions(server, surface.available, surface.direct, cfg.CodeMode); err != nil {
+	mode := codeModeOptions{enabled: cfg.CodeMode, directTools: cfg.CodeModeDirectTools}
+	if err := registerServerInstructions(server, surface, mode); err != nil {
 		return nil, nil, fmt.Errorf("register server instructions: %w", err)
 	}
 	server.Server.AddReceivingMiddleware(discoveryOrderMiddleware(surface.order))
@@ -76,13 +84,19 @@ func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Co
 // registerServerInstructions sends the policy in the initialize and discover
 // results. Instructions vary by the served tool surface, so they are set on
 // the way out after tool registration.
-func registerServerInstructions(server *last9mcp.Last9MCPServer, available, direct toolsets.Set, codeMode bool) error {
-	instructions, err := transportInstructions(available, direct)
+func registerServerInstructions(server *last9mcp.Last9MCPServer, surface registeredToolSurface, mode codeModeOptions) error {
+	instructions, err := transportInstructions(surface.available, surface.direct)
 	if err != nil {
 		return err
 	}
-	if codeMode {
+	if mode.enabled {
 		instructions += codeModeInstructionsNote
+		for name := range mode.directTools {
+			if surface.available.Allows(name) {
+				instructions += codeModeDirectInstructionsNote
+				break
+			}
+		}
 	}
 	server.Server.AddReceivingMiddleware(instructionsMiddleware(instructions))
 	return nil

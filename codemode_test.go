@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -276,6 +277,9 @@ func TestCodeModeDumpToolsSurface(t *testing.T) {
 	if !bytes.Contains(searchSchema, []byte("1-500")) {
 		t.Fatalf("search_tools input schema does not advertise limit 1-500: %s", searchSchema)
 	}
+	if strings.Contains(codeOut.Instructions, "Configured direct tools") {
+		t.Error("code mode instructions claim direct tools remain when none are configured")
+	}
 	if roCodeBuf.Len() >= stdBuf.Len()/10 {
 		t.Errorf("expected read-only code mode dump (%d bytes) to be <10%% of standard dump (%d bytes)",
 			roCodeBuf.Len(), stdBuf.Len())
@@ -289,8 +293,9 @@ func TestCodeModeEndToEndSearchAndExecute(t *testing.T) {
 			{Name: "prod-metrics", IsDefault: true},
 			{Name: "staging-metrics", IsDefault: false},
 		},
-		CodeMode:   true,
-		ToolFilter: toolsets.Filter{ReadOnly: true},
+		CodeMode:            true,
+		CodeModeDirectTools: toolsets.Set{"list_datasources": {}},
+		ToolFilter:          toolsets.Filter{ReadOnly: true},
 	}
 	server, err := buildServer(cfg)
 	if err != nil {
@@ -312,6 +317,20 @@ func TestCodeModeEndToEndSearchAndExecute(t *testing.T) {
 		t.Fatalf("client connect: %v", err)
 	}
 	defer session.Close()
+	if !strings.Contains(session.InitializeResult().Instructions, "Configured direct tools also remain on `tools/list`") {
+		t.Error("code mode instructions omit configured direct tools")
+	}
+
+	var directNames []string
+	for tool, err := range session.Tools(ctx, nil) {
+		if err != nil {
+			t.Fatalf("list tools: %v", err)
+		}
+		directNames = append(directNames, tool.Name)
+	}
+	if !slices.Contains(directNames, "list_datasources") {
+		t.Fatalf("direct code-mode tools = %v, want list_datasources", directNames)
+	}
 
 	// 1. Discover list_datasources via search_tools.
 	searchRes, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -361,12 +380,35 @@ func TestCodeModeEndToEndSearchAndExecute(t *testing.T) {
 	}
 }
 
+func TestCodeModeDirectToolsRejectInvalidNames(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		tool string
+		want string
+	}{
+		{name: "unknown", tool: "get_typo", want: `unknown tool "get_typo"`},
+		{name: "write", tool: "create_dashboard", want: `"create_dashboard" is a write tool`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := buildServer(models.Config{
+				CodeMode:            true,
+				CodeModeDirectTools: toolsets.Set{tt.tool: {}},
+				TokenManager:        &auth.TokenManager{},
+			})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("buildServer error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestHTTPRequestCodeModeSwitching(t *testing.T) {
 	cfg := models.Config{
-		HTTPMode:          true,
-		UserTokenFallback: true,
-		TokenManager:      &auth.TokenManager{},
-		ToolFilter:        toolsets.Filter{ReadOnly: true},
+		HTTPMode:            true,
+		UserTokenFallback:   true,
+		TokenManager:        &auth.TokenManager{},
+		ToolFilter:          toolsets.Filter{ReadOnly: true},
+		CodeModeDirectTools: toolsets.Set{"list_datasources": {}},
 	}
 	stdBuild := toolsetServerBuilder(cfg)
 	codeCfg := cfg
@@ -393,7 +435,7 @@ func TestHTTPRequestCodeModeSwitching(t *testing.T) {
 		t.Fatalf("invalid mode status = %d, want 400", resp.StatusCode)
 	}
 
-	// X-Last9-Mode: code switches to the 2-tool code mode surface.
+	// X-Last9-Mode: code switches to Code Mode and retains configured direct reads.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	client := mcp.NewClient(&mcp.Implementation{Name: "http-code-test", Version: "1.0"}, nil)
@@ -413,7 +455,7 @@ func TestHTTPRequestCodeModeSwitching(t *testing.T) {
 		}
 		names = append(names, tl.Name)
 	}
-	if len(names) != 3 {
-		t.Fatalf("?mode=code tools = %v, want 3 tools (execute_code, search_tools, send_feedback)", names)
+	if len(names) != 4 || !slices.Contains(names, "list_datasources") {
+		t.Fatalf("?mode=code tools = %v, want execute_code, search_tools, send_feedback, and list_datasources", names)
 	}
 }

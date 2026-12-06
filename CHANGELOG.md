@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
+
 ### Fixed
 - `execute_code` keeps its complete mirrored text and structured response within its effective output limit, clamps undersized limits to the minimum versioned envelope, and redacts quoted credential values through spaces, punctuation and escaped delimiters (#818).
 - `execute_code` keeps its `structuredContent.calls` trace when a script times out or its worker exits early, listing every inner call that finished; the timeout text now names next steps instead of the generic tool-call deadline message (#807).
