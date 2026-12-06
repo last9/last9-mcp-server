@@ -22,6 +22,7 @@ func TestRedactCredentialText(t *testing.T) {
 		{name: "non-ASCII bare bearer", input: "Bearer qa-dümmy-ünï-12345678", want: "Bearer [REDACTED]"},
 		{name: "uppercase bare bearer", input: "BEARER eyJhbGciOiJIUzI1NiJ9.payload.signature", want: "BEARER [REDACTED]"},
 		{name: "bearer prose", input: "the bearer of news basic idea", want: "the bearer of news basic idea"},
+		{name: "basic prose", input: "Basic authentication failed; basic configuration invalid", want: "Basic authentication failed; basic configuration invalid"},
 		{name: "safe", input: "monkey=kept max_tokens=kept", want: "monkey=kept max_tokens=kept"},
 	}
 	for _, tt := range tests {
