@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -26,6 +27,7 @@ type ExecuteCodeEvidence struct {
 	Output          string       `json:"output"`
 	OutputTruncated bool         `json:"output_truncated,omitempty"`
 	Calls           []CallRecord `json:"calls"`
+	CallsTruncated  bool         `json:"calls_truncated,omitempty"`
 }
 
 func ExecuteCodeOutputSchema() map[string]any {
@@ -53,6 +55,7 @@ func ExecuteCodeOutputSchema() map[string]any {
 			"output":           map[string]any{"type": "string"},
 			"output_truncated": map[string]any{"type": "boolean"},
 			"calls":            map[string]any{"type": "array", "items": call},
+			"calls_truncated":  map[string]any{"type": "boolean"},
 		},
 		"required":             []string{"version", "output", "calls"},
 		"additionalProperties": false,
@@ -86,7 +89,7 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 		res, err := exec.Run(ctx, args.Code)
 		fallback := formatExecuteCodeResponse(res, err, exec.limits.MaxOutputBytes)
 		evidence := executeCodeEvidence(res, fallback, err != nil)
-		encoded, marshalErr := json.Marshal(evidence)
+		evidence, encoded, marshalErr := boundExecuteCodeEvidence(evidence, exec.limits.MaxOutputBytes)
 		if marshalErr != nil {
 			return nil, nil, fmt.Errorf("marshal execute_code result: %w", marshalErr)
 		}
@@ -96,6 +99,70 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: evidence}, nil, nil
 	}
+}
+
+func boundExecuteCodeEvidence(evidence ExecuteCodeEvidence, maxBytes int) (ExecuteCodeEvidence, []byte, error) {
+	calls := make([]CallRecord, len(evidence.Calls))
+	copy(calls, evidence.Calls)
+	evidence.Calls = calls
+	encoded, err := json.Marshal(evidence)
+	if err != nil || len(encoded) <= maxBytes {
+		return evidence, encoded, err
+	}
+	for i := len(evidence.Calls) - 1; i >= 0 && len(encoded) > maxBytes; i-- {
+		call := &evidence.Calls[i]
+		if call.Evidence != nil {
+			call.Evidence = "[evidence truncated to fit response]"
+			call.EvidenceTruncated = true
+			encoded, err = json.Marshal(evidence)
+			if err != nil {
+				return evidence, nil, err
+			}
+		}
+		if len(encoded) > maxBytes && len(call.Arguments) > 0 {
+			call.Arguments = map[string]any{"_truncated": true}
+			encoded, err = json.Marshal(evidence)
+			if err != nil {
+				return evidence, nil, err
+			}
+		}
+	}
+	for len(encoded) > maxBytes && len(evidence.Calls) > 0 {
+		evidence.Calls = evidence.Calls[:len(evidence.Calls)-1]
+		evidence.CallsTruncated = true
+		encoded, err = json.Marshal(evidence)
+		if err != nil {
+			return evidence, nil, err
+		}
+	}
+	for len(encoded) > maxBytes && evidence.Output != "" {
+		target := len(evidence.Output) - (len(encoded) - maxBytes) - 1
+		evidence.Output = trimExecuteCodeOutput(evidence.Output, target)
+		evidence.OutputTruncated = true
+		encoded, err = json.Marshal(evidence)
+		if err != nil {
+			return evidence, nil, err
+		}
+	}
+	return evidence, encoded, err
+}
+
+func trimExecuteCodeOutput(output string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	suffix := ""
+	if marker := strings.LastIndex(output, "\n... ["); marker >= 0 {
+		suffix = output[marker:]
+	}
+	if len(suffix) >= maxBytes {
+		return suffix[len(suffix)-maxBytes:]
+	}
+	cut := min(len(output)-len(suffix), maxBytes-len(suffix))
+	for cut > 0 && !utf8.ValidString(output[:cut]) {
+		cut--
+	}
+	return output[:cut] + suffix
 }
 
 func executeCodeEvidence(res *RunResult, fallback string, failed bool) ExecuteCodeEvidence {
