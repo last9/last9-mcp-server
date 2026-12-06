@@ -17,7 +17,7 @@ func TestRedactCredentialText(t *testing.T) {
 		{name: "escaped quote", input: `api_key="escaped \"secret\" value"`, want: "api_key=[REDACTED]"},
 		{name: "escaped delimiters", input: `password=\"dummy one two\"`, want: "password=[REDACTED]"},
 		{name: "escaped JSON", input: `{\"password\":\"mcp-qa-credential\"}`, want: `{\"password\":[REDACTED]}`},
-		{name: "bare basic", input: "Basic mcp-qa-credential", want: "Basic [REDACTED]"},
+		{name: "bare basic", input: "Basic dXNlcjpwYXNzMQ==", want: "Basic [REDACTED]"},
 		{name: "lowercase bare bearer", input: "header bearer sk-live-9f8e7d6c sent", want: "header bearer [REDACTED] sent"},
 		{name: "non-ASCII bare bearer", input: "Bearer qa-dümmy-ünï-12345678", want: "Bearer [REDACTED]"},
 		{name: "uppercase bare bearer", input: "BEARER eyJhbGciOiJIUzI1NiJ9.payload.signature", want: "BEARER [REDACTED]"},

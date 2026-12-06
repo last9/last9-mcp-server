@@ -374,7 +374,7 @@ func TestExecuteCodeRedactsEscapedCredentialDelimiters(t *testing.T) {
 }
 
 func TestExecuteCodeRedactsAuthorizationEdgeCasesInArguments(t *testing.T) {
-	const secret = "mcp-qa-credential"
+	const secret = "bWNwLXFhLWNyZWRlbnRpYWwxMjM="
 	reg := NewRegistry([]ToolEntry{{
 		Name: "get_logs",
 		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {

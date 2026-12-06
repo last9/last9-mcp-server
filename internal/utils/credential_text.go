@@ -9,7 +9,7 @@ var (
 	credentialTextPattern = regexp.MustCompile(
 		`(?i)\b([[:alnum:]_.-]*(` + CredentialKeyAlternation + `|cookie)\b(?:\\?["'])?\s*[:=]\s*)((?:\\?["'])?)(?:(?:bearer|basic)\s+)?`,
 	)
-	bareAuthorizationPattern = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[\p{L}\p{N}_.~+/-]{8,}={0,2}`)
+	bareAuthorizationPattern = regexp.MustCompile(`(?i)\b(?:bearer\s+[\p{L}\p{N}_.~+/-]{8,}={0,2}|basic\s+[A-Za-z0-9+/]{12,}={0,2})`)
 )
 
 // RedactCredentialText replaces credential values while retaining surrounding text.
@@ -36,7 +36,11 @@ func RedactCredentialText(value, replacement string) string {
 		offset = credentialTextValueEnd(value, valueStart, quote, escapedDelimiter)
 	}
 	return bareAuthorizationPattern.ReplaceAllStringFunc(redacted.String(), func(match string) string {
-		return match[:strings.IndexByte(match, ' ')+1] + replacement
+		separator := strings.IndexByte(match, ' ')
+		if strings.EqualFold(match[:separator], "basic") && !strings.ContainsAny(match[separator+1:], "0123456789=") {
+			return match
+		}
+		return match[:separator+1] + replacement
 	})
 }
 
