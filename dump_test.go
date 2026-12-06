@@ -529,6 +529,28 @@ func TestDumpToolsCodeModeDirectTools(t *testing.T) {
 	}
 }
 
+func TestDumpToolsCodeModeOmitsDirectNoteWhenConfiguredToolIsFiltered(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpToolsWithCodeMode(
+		&buf,
+		toolsets.Filter{Tools: toolsets.Set{"get_logs": {}}},
+		true,
+		toolsets.Set{"list_datasources": {}},
+	); err != nil {
+		t.Fatalf("dumpToolsWithCodeMode failed: %v", err)
+	}
+
+	var out struct {
+		Instructions string `json:"instructions"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	if strings.Contains(out.Instructions, "Configured direct tools") {
+		t.Error("instructions claim a configured direct tool remains after toolset filtering")
+	}
+}
+
 func TestDumpToolsHonorsToolsetsFilter(t *testing.T) {
 	var buf bytes.Buffer
 	if err := dumpTools(&buf, toolsets.Filter{Tools: toolsets.Set{"get_exceptions": {}}}); err != nil {

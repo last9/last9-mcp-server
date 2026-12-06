@@ -234,6 +234,9 @@ func TestCodeModeDumpToolsSurface(t *testing.T) {
 	if !strings.Contains(codeOut.Instructions, "## Code mode") {
 		t.Error("code mode instructions missing Code mode section")
 	}
+	if strings.Contains(codeOut.Instructions, "Configured direct tools") {
+		t.Error("code mode instructions claim direct tools remain when none are configured")
+	}
 	if roCodeBuf.Len() >= stdBuf.Len()/10 {
 		t.Errorf("expected read-only code mode dump (%d bytes) to be <10%% of standard dump (%d bytes)",
 			roCodeBuf.Len(), stdBuf.Len())
@@ -271,6 +274,9 @@ func TestCodeModeEndToEndSearchAndExecute(t *testing.T) {
 		t.Fatalf("client connect: %v", err)
 	}
 	defer session.Close()
+	if !strings.Contains(session.InitializeResult().Instructions, "Configured direct tools also remain on `tools/list`") {
+		t.Error("code mode instructions omit configured direct tools")
+	}
 
 	var directNames []string
 	for tool, err := range session.Tools(ctx, nil) {

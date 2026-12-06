@@ -39,6 +39,23 @@ func TestSetupConfigCodeModeDirectTools(t *testing.T) {
 	}
 }
 
+func TestSetupConfigCodeModeDirectToolsFlagOverridesEnv(t *testing.T) {
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+	clearFilterEnv(t)
+	t.Setenv("LAST9_MCP_CODE_MODE_DIRECT_TOOLS", "get_current_time")
+	os.Args = []string{"last9-mcp", "--code-mode", "--code-mode-direct-tools=list_datasources"}
+
+	cfg, err := SetupConfig(models.Config{RefreshToken: "test-token"})
+	if err != nil {
+		t.Fatalf("SetupConfig: %v", err)
+	}
+	want := toolsets.Set{"list_datasources": {}}
+	if !reflect.DeepEqual(cfg.CodeModeDirectTools, want) {
+		t.Fatalf("CodeModeDirectTools = %v, want flag value %v", cfg.CodeModeDirectTools, want)
+	}
+}
+
 const allowWriteNeedsReadOnly = "--allow-write-tools requires --read-only"
 
 type filterFlagCase struct {
