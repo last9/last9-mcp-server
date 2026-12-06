@@ -3,7 +3,6 @@ package utils
 import (
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 var (
@@ -54,9 +53,18 @@ func credentialTextValueEnd(value string, start int, quote byte, escapedDelimite
 			}
 			continue
 		}
-		if strings.ContainsRune("\"',}]", rune(value[i])) || unicode.IsSpace(rune(value[i])) {
+		if strings.ContainsRune("\"',}]", rune(value[i])) || isASCIIWhitespace(value[i]) {
 			return i
 		}
 	}
 	return len(value)
+}
+
+func isASCIIWhitespace(value byte) bool {
+	switch value {
+	case ' ', '\t', '\n', '\v', '\f', '\r':
+		return true
+	default:
+		return false
+	}
 }
