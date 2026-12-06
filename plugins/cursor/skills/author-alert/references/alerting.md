@@ -147,6 +147,16 @@ Adaptive: fire when utilization leaves its learned 3-hour band.
 
 Add responder context to any template under `properties`: `description`, `runbook: {"link": "https://..."}`, and `annotations` (owner, service, environment, summary, dashboard).
 
+## No-data behavior
+
+Set `on_no_data: "alert"` to fire a distinct No data alert after 2x `eval_window` minutes without samples. Avoid it for event-style metrics where silence is normal and queries containing `or vector(0)`, which never look absent. Resolution takes about 11 minutes after data returns.
+
+On `update_alert`, omit `on_no_data` to preserve the current policy or send an empty string to clear it. `patch_alert` cannot change no-data behavior; use `update_alert`. Fetch the existing rule first: the update refuses the write when the rule is missing or belongs to another group.
+
+Viewer-role users may change only `mute_until` on its own with `patch_alert`. All other patches require editor access, including pausing a rule, changing its properties, or setting, clearing, or pausing a recurring mute schedule; unauthorized calls return a 403 tool error.
+
+An entity-level snooze can prevent rule-level mute changes. A recurring mute schedule contains an IANA timezone and 1-20 weekly windows, each with weekdays and local `HH:MM` start and end times. Start and end times must differ; an end before the start means the next day. The whole recurring schedule is replaced, so send every window to keep. Clearing removes it; setting `enabled:false` only pauses the schedule but keeps its windows stored. Read the change back with `get_entity_alert_rules`, which shows `mute_until`, `recurring_mute_schedule`, and responder properties.
+
 ## Lifecycle
 
 1. Find the alert group: `get_alert_groups` (or `get_alert_config` for an existing rule's `entity_id`).
