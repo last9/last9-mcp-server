@@ -68,6 +68,38 @@ func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeBoundsMirroredEnvelope(t *testing.T) {
+	const maxOutputBytes = 1024
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_test_data",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(`{"payload":"` + strings.Repeat("r", 900) + `"}`), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{MaxOutputBytes: maxOutputBytes}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{
+		Code: `for (let i = 0; i < 20; i++) last9.get_test_data({payload: "a".repeat(900), index: i});`,
+	})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	if len(text) > maxOutputBytes {
+		t.Fatalf("mirrored response length = %d, want at most %d", len(text), maxOutputBytes)
+	}
+	structured, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	if text != string(structured) {
+		t.Fatalf("text and structured content differ:\ntext: %s\nstructured: %s", text, structured)
+	}
+	if !strings.Contains(text, "truncated") {
+		t.Fatalf("bounded response does not mark truncation: %s", text)
+	}
+}
+
 func TestExecuteCodeEvidenceShapeFixture(t *testing.T) {
 	want, err := os.ReadFile("testdata/execute_code_result.json")
 	if err != nil {
