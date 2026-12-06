@@ -316,6 +316,32 @@ func TestExecuteCodeRedactsCompleteQuotedCredentialsInsideEvidenceStrings(t *tes
 	}
 }
 
+func TestExecuteCodeRedactsEscapedCredentialDelimiters(t *testing.T) {
+	const secret = "dummy one two"
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_logs",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return textResult(`{"body":"password=\\\"` + secret + `\\\""}`), nil
+		},
+	}})
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `last9.get_logs({});`})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	structured, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	for _, response := range []string{text, string(structured)} {
+		if strings.Contains(response, secret) {
+			t.Errorf("execute_code response leaked an escaped-delimiter credential: %s", response)
+		}
+	}
+}
+
 func TestExecuteCodeRecordsCallsThatNeverExecute(t *testing.T) {
 	handler := NewExecuteCodeHandler(NewExecutor(NewRegistry(nil), Limits{}))
 	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{Code: `last9.call("missing", {token: "private"});`})

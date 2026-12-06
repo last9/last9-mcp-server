@@ -13,6 +13,7 @@ func TestRedactCredentialText(t *testing.T) {
 		{name: "quoted", input: `password: "secret phrase!?"`, want: "password: [REDACTED]"},
 		{name: "unquoted", input: "client.api_key=secret next", want: "client.api_key=[REDACTED] next"},
 		{name: "escaped quote", input: `api_key="escaped \"secret\" value"`, want: "api_key=[REDACTED]"},
+		{name: "escaped delimiters", input: `password=\"dummy one two\"`, want: "password=[REDACTED]"},
 		{name: "safe", input: "monkey=kept max_tokens=kept", want: "monkey=kept max_tokens=kept"},
 	}
 	for _, tt := range tests {
