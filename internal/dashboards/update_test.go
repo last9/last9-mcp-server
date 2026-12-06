@@ -3,11 +3,14 @@ package dashboards
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -153,6 +156,46 @@ func TestUpdateDashboardHandler_ReturnsStoredIdentityFields(t *testing.T) {
 	}
 	if !reflect.DeepEqual(updateResponse, readResponse) {
 		t.Fatalf("update response = %#v, get response = %#v", updateResponse, readResponse)
+	}
+}
+
+func TestUpdateDashboardHandler_RejectsMissingDashboardOnReadback(t *testing.T) {
+	for _, readback := range []string{`{}`, `{"dashboard":null}`} {
+		t.Run(readback, func(t *testing.T) {
+			var gets int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method {
+				case http.MethodGet:
+					gets++
+					if gets == 1 {
+						_, _ = w.Write([]byte(`{"dashboard":{"id":"uuid-1","readonly":false}}`))
+						return
+					}
+					_, _ = w.Write([]byte(readback))
+				case http.MethodPut:
+					_, _ = w.Write([]byte(`{"dashboard":{"id":"uuid-1","name":"Updated"}}`))
+				default:
+					t.Errorf("method = %s", r.Method)
+				}
+			}))
+			defer srv.Close()
+
+			handler := NewUpdateDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, UpdateDashboardArgs{
+				ID: "uuid-1",
+				DashboardRequest: DashboardRequest{
+					Dashboard: json.RawMessage(`{"name":"Updated","panels":[]}`),
+				},
+			})
+			if result != nil {
+				t.Fatalf("result = %#v, want nil", result)
+			}
+			var unknown *utils.WriteOutcomeUnknownError
+			if !errors.As(err, &unknown) {
+				t.Fatalf("error = %v, want WriteOutcomeUnknownError", err)
+			}
+		})
 	}
 }
 

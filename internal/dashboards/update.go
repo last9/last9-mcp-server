@@ -3,6 +3,7 @@ package dashboards
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -59,6 +60,9 @@ func NewUpdateDashboardHandler(client *http.Client, cfg models.Config) func(cont
 		stored, err := apidashboards.GetDashboard(ctx, api, args.ID)
 		if err != nil {
 			return nil, nil, utils.MarkUnusableWriteResponse(fmt.Errorf("updated dashboard could not be read back: %w", mapDashboardFetchError(args.ID, err)))
+		}
+		if stored == nil || stored.Dashboard == nil {
+			return nil, nil, utils.MarkUnusableWriteResponse(errors.New("updated dashboard readback has no dashboard"))
 		}
 		storedBody, err := json.Marshal(stored)
 		if err != nil {
