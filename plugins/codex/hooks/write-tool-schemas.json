@@ -895,6 +895,23 @@
     ],
     "type": "object"
   },
+  "delete_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "confirm": {
+        "description": "Must be true, and only after the user confirmed the deletion. Default false",
+        "type": "boolean"
+      },
+      "loop_id": {
+        "description": "(Required) Loop id from list_loops",
+        "type": "string"
+      }
+    },
+    "required": [
+      "loop_id"
+    ],
+    "type": "object"
+  },
   "delete_notification_channel": {
     "additionalProperties": false,
     "properties": {
@@ -1182,6 +1199,32 @@
     ],
     "type": "object"
   },
+  "run_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "dry_run": {
+        "description": "true (default) walks the graph without sending actions; false runs it in the loop's action_mode",
+        "type": [
+          "null",
+          "boolean"
+        ]
+      },
+      "event": {
+        "additionalProperties": true,
+        "description": "Trigger payload the run starts from, e.g. a sample alert; omit to use the loop's default",
+        "properties": {},
+        "type": "object"
+      },
+      "loop_id": {
+        "description": "(Required) Loop id from list_loops or create_loop",
+        "type": "string"
+      }
+    },
+    "required": [
+      "loop_id"
+    ],
+    "type": "object"
+  },
   "set_dashboard_lock": {
     "additionalProperties": false,
     "properties": {
@@ -1200,6 +1243,45 @@
     "required": [
       "id",
       "locked"
+    ],
+    "type": "object"
+  },
+  "set_loop_lifecycle": {
+    "additionalProperties": false,
+    "properties": {
+      "action_mode": {
+        "description": "simulated (actions are recorded, not sent) or live (actions are sent); omit to keep",
+        "type": "string"
+      },
+      "confirm_live": {
+        "description": "Must be true to set action_mode=live, and only after the user confirmed. Default false",
+        "type": "boolean"
+      },
+      "enabled": {
+        "description": "true lets triggers start runs; false stops them; omit to keep",
+        "type": [
+          "null",
+          "boolean"
+        ]
+      },
+      "loop_id": {
+        "description": "(Required) Loop id from list_loops or create_loop",
+        "type": "string"
+      },
+      "status": {
+        "description": "draft or published; omit to keep the current status",
+        "type": "string"
+      },
+      "version": {
+        "description": "Loop version you last read; omit to use the current version from get_loop",
+        "type": [
+          "null",
+          "integer"
+        ]
+      }
+    },
+    "required": [
+      "loop_id"
     ],
     "type": "object"
   },

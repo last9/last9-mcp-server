@@ -1134,6 +1134,27 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetLoopDescription,
 	}, loops.NewGetLoopHandler(client, cfg)))
 
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "set_loop_lifecycle",
+		Annotations: writeTool("Set Loop Lifecycle", false, true),
+		Description: prompts.SetLoopLifecycleDescription,
+	}, "get_loop for loop_id; its status, enabled, action_mode and version show whether the change landed",
+		loops.NewSetLoopLifecycleHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "run_loop",
+		Annotations: writeTool("Run Loop", false, false),
+		Description: prompts.RunLoopDescription,
+	}, "get_loop for loop_id; its last_run shows whether the run started",
+		loops.NewRunLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "delete_loop",
+		Annotations: writeTool("Delete Loop", true, true),
+		Description: prompts.DeleteLoopDescription,
+	}, "get_loop for loop_id; a not-found error means the delete landed",
+		loops.NewDeleteLoopHandler(client, cfg)))
+
 	// Register Grafana read tools
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "grafana_search_dashboards",

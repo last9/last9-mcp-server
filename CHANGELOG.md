@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Loops lifecycle write tools (`loops` toolset): `set_loop_lifecycle` publishes, enables and switches `action_mode`, sending the loop's current `version` so concurrent edits return a re-read hint and graph validation failures list each node; `action_mode: "live"` is refused without `confirm_live: true`. `run_loop` dry-runs by default and returns `run_id`, `status`, `dry_run` and per-step `node_id`, `label`, `status`, `error` and `warning`. `delete_loop` is refused without `confirm: true`. `get_loop` and `list_loops` now include `version`.
 - Loops read tools (`loops` toolset): `get_loops_status`, `list_loop_templates`, `list_loops`, and `get_loop`. They call org Loops routes, map `LOOPS_NOT_ENABLED` to an actionable response, and redact secret-bearing graph fields and values, including Cookie headers, on `get_loop`. Create and lifecycle tools are follow-ups (#638).
 - `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#821).
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).

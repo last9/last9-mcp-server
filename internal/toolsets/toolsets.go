@@ -110,6 +110,9 @@ var named = map[string][]string{
 		"list_loop_templates",
 		"list_loops",
 		"get_loop",
+		"set_loop_lifecycle",
+		"run_loop",
+		"delete_loop",
 	},
 	"profiles": {
 		"get_profile_services",

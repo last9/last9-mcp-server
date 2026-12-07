@@ -573,6 +573,9 @@ func TestDumpToolsLoopsToolset(t *testing.T) {
 		"get_loops_status":    prompts.GetLoopsStatusDescription,
 		"list_loop_templates": prompts.ListLoopTemplatesDescription,
 		"list_loops":          prompts.ListLoopsDescription,
+		"set_loop_lifecycle":  prompts.SetLoopLifecycleDescription,
+		"run_loop":            prompts.RunLoopDescription,
+		"delete_loop":         prompts.DeleteLoopDescription,
 	}
 	for _, spec := range []string{"loops", "logs"} {
 		t.Run(spec, func(t *testing.T) {
@@ -610,8 +613,8 @@ func TestDumpToolsLoopsToolset(t *testing.T) {
 				if tool.Description != description {
 					t.Errorf("%s description differs from its embedded description", tool.Name)
 				}
-				if !tool.Annotations.ReadOnlyHint {
-					t.Errorf("%s must be served read-only", tool.Name)
+				if _, isWrite := writeTools[tool.Name]; tool.Annotations.ReadOnlyHint == isWrite {
+					t.Errorf("%s readOnlyHint = %v, want %v", tool.Name, tool.Annotations.ReadOnlyHint, !isWrite)
 				}
 			}
 			if spec == "loops" && len(found) != len(want) {
