@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	"last9-mcp/internal/auth"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -20,6 +22,7 @@ type createRecorder struct {
 	method string
 	path   string
 	body   map[string]any
+	auth   string
 }
 
 func newCreateServer(t *testing.T, status int, response string) (*httptest.Server, *createRecorder) {
@@ -28,7 +31,7 @@ func newCreateServer(t *testing.T, status int, response string) (*httptest.Serve
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		rec.mu.Lock()
-		rec.method, rec.path = r.Method, r.URL.Path
+		rec.method, rec.path, rec.auth = r.Method, r.URL.Path, r.Header.Get("X-LAST9-API-TOKEN")
 		if err := json.Unmarshal(raw, &rec.body); err != nil {
 			t.Errorf("decode request body: %v", err)
 		}
@@ -169,6 +172,26 @@ func TestCreateLoop_UnusableResponseIsUnknownOutcome(t *testing.T) {
 	result, err := callCreateLoop(t, srv, CreateLoopArgs{Name: "x"})
 	if err == nil && (result == nil || !result.IsError) {
 		t.Fatalf("want an error for a create response without an id, got %#v", result)
+	}
+}
+
+// The Loops API records the bearer's user as the loop's acting user, so a hosted
+// caller's token must be sent instead of the server's org token.
+func TestCreateLoop_SendsCallerTokenOverOrgToken(t *testing.T) {
+	srv, rec := newCreateServer(t, http.StatusCreated, createdLoopBody)
+
+	ctx := auth.WithRequestToken(context.Background(), "caller-token")
+	result, _, err := NewCreateLoopHandler(srv.Client(), testCfg(srv.URL))(ctx, nil, CreateLoopArgs{TemplateSlug: "investigate-last9-alert"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", resultText(t, result))
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.auth != "Bearer caller-token" {
+		t.Fatalf("X-LAST9-API-TOKEN = %q, want the caller's bearer token", rec.auth)
 	}
 }
 
