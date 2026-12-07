@@ -75,6 +75,41 @@ func TestGetMonitorForwardsFilters(t *testing.T) {
 	}
 }
 
+func TestGetMonitorDetailsReplacesNullMapsWithEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"alert_rules":[
+			{"rule_id":"null_maps","rule_properties":null,"alerts":[{"annotations":null,"group_labels":null}]},
+			{"rule_id":"absent_maps","alerts":[{}]},
+			{"rule_id":"set_maps","rule_properties":{"k":"v"},"alerts":[{"annotations":{"a":"1"},"group_labels":{"g":"2"}}]}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := models.Config{
+		APIBaseURL:   srv.URL,
+		TokenManager: &auth.TokenManager{AccessToken: "t", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+
+	resp, err := GetMonitorDetails(context.Background(), last9api.NewClient(srv.Client(), cfg), GetMonitorInput{Timestamp: 1700000000, Window: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := map[string]interface{}{}
+	want := map[string][3]map[string]interface{}{
+		"null_maps":   {empty, empty, empty},
+		"absent_maps": {empty, empty, empty},
+		"set_maps":    {{"k": "v"}, {"a": "1"}, {"g": "2"}},
+	}
+	for _, rule := range resp.AlertRules {
+		got := [3]map[string]interface{}{rule.RuleProperties, rule.Alerts[0].Annotations, rule.Alerts[0].GroupLabels}
+		// DeepEqual tells a nil map from an empty one, which is the point here.
+		if !reflect.DeepEqual(got, want[rule.RuleID]) {
+			t.Errorf("%s: rule_properties, annotations, group_labels = %#v, want %#v", rule.RuleID, got, want[rule.RuleID])
+		}
+	}
+	if len(resp.AlertRules) != len(want) {
+		t.Errorf("got %d rules, want %d", len(resp.AlertRules), len(want))
+	}
+}
+
 func TestGetMonitorRejectsMissingRules(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
