@@ -129,9 +129,11 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("start script worker: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
+	release, err := startWorkerProcess(cmd)
+	if err != nil {
 		return nil, fmt.Errorf("start script worker: %w", err)
 	}
+	defer release()
 	enc := json.NewEncoder(stdin)
 	dec := json.NewDecoder(stdout)
 	var writeMu sync.Mutex
@@ -317,7 +319,7 @@ func RunWorker(in io.Reader, out io.Writer) error {
 		return fmt.Errorf("initialize script runtime: %w", err)
 	}
 	runtime.GC()
-	if err := applyWorkerMemoryLimit(init.Limits.MaxMemoryBytes); err != nil {
+	if err := applyWorkerLimits(init.Limits.MaxMemoryBytes); err != nil {
 		return err
 	}
 	run, err := executor.runInProcess(context.Background(), init.Code)

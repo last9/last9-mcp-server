@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
+
+// workerMaxOpenFiles caps the worker's descriptors. It needs only its stdio
+// pipes and the Go runtime's poller, and scripts have no file API.
+const workerMaxOpenFiles = 16
 
 func ValidatePlatform() error {
 	return nil
@@ -21,7 +26,29 @@ func configureWorkerProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 }
 
-func applyWorkerMemoryLimit(headroom int64) error {
+// startWorkerProcess forks cmd from a locked thread with no_new_privs, which
+// is never unlocked so the server never reuses it. The thread stays alive until
+// release, because Pdeathsig fires when the forking thread exits.
+func startWorkerProcess(cmd *exec.Cmd) (release func(), err error) {
+	started := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		runtime.LockOSThread()
+		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+			started <- fmt.Errorf("set worker no_new_privs: %w", err)
+			return
+		}
+		started <- cmd.Start()
+		<-done
+	}()
+	if err := <-started; err != nil {
+		close(done)
+		return nil, err
+	}
+	return func() { close(done) }, nil
+}
+
+func applyWorkerLimits(headroom int64) error {
 	statm, err := os.ReadFile("/proc/self/statm")
 	if err != nil {
 		return fmt.Errorf("read worker memory usage: %w", err)
@@ -31,5 +58,11 @@ func applyWorkerMemoryLimit(headroom int64) error {
 		return fmt.Errorf("parse worker memory usage: %w", err)
 	}
 	limit := pages*uint64(os.Getpagesize()) + uint64(headroom) + uint64(workerRuntimeReserve)
-	return unix.Prlimit(0, unix.RLIMIT_AS, &unix.Rlimit{Cur: limit, Max: limit}, nil)
+	if err := unix.Prlimit(0, unix.RLIMIT_AS, &unix.Rlimit{Cur: limit, Max: limit}, nil); err != nil {
+		return fmt.Errorf("limit worker memory: %w", err)
+	}
+	if err := unix.Prlimit(0, unix.RLIMIT_NOFILE, &unix.Rlimit{Cur: workerMaxOpenFiles, Max: workerMaxOpenFiles}, nil); err != nil {
+		return fmt.Errorf("limit worker open files: %w", err)
+	}
+	return nil
 }
