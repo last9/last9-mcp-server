@@ -2,6 +2,7 @@ package loops
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"last9-mcp/internal/deeplink"
@@ -29,4 +30,9 @@ func loopsIndexLink(cfg models.Config) string {
 
 func loopsDetailLink(cfg models.Config, id string) string {
 	return deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildLoopLink(id)
+}
+
+func isUpstreamStatus(err error, status int) bool {
+	var upstream *utils.UpstreamHTTPError
+	return errors.As(err, &upstream) && upstream.StatusCode == status
 }
