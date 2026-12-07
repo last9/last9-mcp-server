@@ -178,11 +178,14 @@ func TestCreateLoop_MapsUpstreamErrorsToNextSteps(t *testing.T) {
 		status int
 		body   string
 		want   []string
+		reject []string
 	}{
-		{"not enabled", http.StatusNotFound, `{"error":{"code":"LOOPS_NOT_ENABLED","message":"off"}}`, []string{"not enabled"}},
-		{"unknown input", http.StatusUnprocessableEntity, `{"error":{"code":"invalid_request","message":"Unknown template input \"repo\".","field":"inputs.repo"}}`, []string{"inputs.repo", "list_loop_templates", `Unknown template input`}},
-		{"starter unavailable", http.StatusConflict, `{"error":{"code":"starter_unavailable","message":"This starter can't run here: connect GitHub."}}`, []string{"connect GitHub", "list_loop_templates", "Connectors"}},
-		{"forbidden", http.StatusForbidden, `{"error":{"code":"LOOP_EXCEEDS_ROLE","message":"role too low"}}`, []string{"permission", "admin"}},
+		{"not enabled", http.StatusNotFound, `{"error":{"code":"LOOPS_NOT_ENABLED","message":"off"}}`, []string{"not enabled"}, nil},
+		{"unknown input", http.StatusUnprocessableEntity, `{"error":{"code":"invalid_request","message":"Unknown template input \"repo\".","field":"inputs.repo"}}`, []string{"inputs.repo", "list_loop_templates", `Unknown template input`}, nil},
+		{"starter unavailable", http.StatusConflict, `{"error":{"code":"starter_unavailable","message":"This starter can't run here: connect GitHub."}}`, []string{"connect GitHub", "list_loop_templates", "Connectors"}, nil},
+		{"forbidden", http.StatusForbidden, `{"error":{"code":"LOOP_EXCEEDS_ROLE","message":"role too low"}}`, []string{"permission", "admin"}, nil},
+		// A viewer token can be refused before the Loops API sees it, without its envelope.
+		{"forbidden without envelope", http.StatusForbidden, `{"message":"Forbidden"}`, []string{"permission", "admin"}, []string{"loop: .", ":  "}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -198,6 +201,11 @@ func TestCreateLoop_MapsUpstreamErrorsToNextSteps(t *testing.T) {
 			for _, w := range tc.want {
 				if !strings.Contains(text, w) {
 					t.Fatalf("result %q missing %q", text, w)
+				}
+			}
+			for _, r := range tc.reject {
+				if strings.Contains(text, r) {
+					t.Fatalf("result %q contains %q", text, r)
 				}
 			}
 		})
