@@ -44,6 +44,13 @@ func panelObjectSchema() map[string]interface{} {
 							"severity_coloring": map[string]interface{}{"type": "boolean"},
 						},
 					},
+					"markdown_config": map[string]interface{}{
+						"type": "object", "required": []string{"content"},
+						"properties": map[string]interface{}{
+							"content": map[string]interface{}{"type": "string"},
+						},
+					},
+					"full_width": map[string]interface{}{"type": "boolean"},
 				},
 			},
 			"queries": queriesArraySchema(),
