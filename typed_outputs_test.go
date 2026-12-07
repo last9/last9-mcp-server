@@ -327,11 +327,12 @@ func testTypedServiceContracts(t *testing.T, populated bool) {
 func testTypedAlertContract(t *testing.T, populated bool) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		response := alerting.AlertsResponse{Timestamp: 1700000000, Window: 900, AlertRules: []alerting.AlertRuleData{}}
 		if populated {
-			response.AlertRules = []alerting.AlertRuleData{{RuleID: "rule-1", RuleName: "High errors", RuleProperties: map[string]any{}}}
+			// The alerts API sends null for a rule or instance without properties, labels, or annotations.
+			_, _ = io.WriteString(w, `{"timestamp":1700000000,"window":900,"alert_rules":[{"rule_id":"rule-1","rule_name":"High errors","state":"firing","rule_properties":null,"alerts":[{"state":"firing","annotations":null,"group_labels":null}]}]}`)
+			return
 		}
-		_ = json.NewEncoder(w).Encode(response)
+		_ = json.NewEncoder(w).Encode(alerting.AlertsResponse{Timestamp: 1700000000, Window: 900, AlertRules: []alerting.AlertRuleData{}})
 	}))
 	defer server.Close()
 	cfg := typedOutputConfig(server.URL)
