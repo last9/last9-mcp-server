@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sys/unix"
@@ -155,6 +156,26 @@ func TestWorkerSyscallFilterHelper(t *testing.T) {
 	}
 	if _, err := unix.ProcessVMReadv(os.Getpid(), nil, nil, 0); !errors.Is(err, syscall.EPERM) {
 		t.Fatalf("process_vm_readv under the filter: %v, want EPERM", err)
+	}
+	if _, err := unix.ProcessVMWritev(os.Getpid(), nil, nil, 0); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("process_vm_writev under the filter: %v, want EPERM", err)
+	}
+	// Unfiltered, an empty path without AT_EMPTY_PATH fails with ENOENT.
+	cwd := unix.AT_FDCWD
+	if _, _, errno := unix.Syscall6(unix.SYS_EXECVEAT, uintptr(cwd), uintptr(unsafe.Pointer(&[]byte{0}[0])), 0, 0, 0, 0); errno != unix.EPERM {
+		t.Fatalf("execveat under the filter: %v, want EPERM", errno)
+	}
+	// A clone without CLONE_THREAD is a fork. Should the filter let it through,
+	// the child exits before running any Go code.
+	if pid, _, errno := unix.RawSyscall6(unix.SYS_CLONE, uintptr(unix.SIGCHLD), 0, 0, 0, 0, 0); errno != unix.EPERM {
+		if pid == 0 {
+			unix.RawSyscall(unix.SYS_EXIT_GROUP, 0, 0, 0)
+		}
+		t.Fatalf("clone without CLONE_THREAD under the filter: pid %d, %v, want EPERM", pid, errno)
+	}
+	// Unfiltered, a zero-sized clone_args fails with EINVAL.
+	if _, _, errno := unix.RawSyscall(unix.SYS_CLONE3, 0, 0, 0); errno != unix.ENOSYS {
+		t.Fatalf("clone3 under the filter: %v, want ENOSYS", errno)
 	}
 	fmt.Println(syscallFilterHeld)
 }
