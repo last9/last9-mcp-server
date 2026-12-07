@@ -58,6 +58,9 @@ func lifecycleInput(id string, args SetLoopLifecycleArgs) (apiloops.UpdateLifecy
 	if id == "" {
 		return in, "loop_id is required"
 	}
+	if args.Version != nil && *args.Version < 0 {
+		return in, fmt.Sprintf("version %d is not valid; pass the version get_loop returned, or omit it", *args.Version)
+	}
 	status := strings.ToLower(strings.TrimSpace(args.Status))
 	mode := strings.ToLower(strings.TrimSpace(args.ActionMode))
 	switch status {
