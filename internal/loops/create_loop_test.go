@@ -181,6 +181,7 @@ func TestCreateLoop_MapsUpstreamErrorsToNextSteps(t *testing.T) {
 	}{
 		{"not enabled", http.StatusNotFound, `{"error":{"code":"LOOPS_NOT_ENABLED","message":"off"}}`, []string{"not enabled"}},
 		{"unknown input", http.StatusUnprocessableEntity, `{"error":{"code":"invalid_request","message":"Unknown template input \"repo\".","field":"inputs.repo"}}`, []string{"inputs.repo", "list_loop_templates", `Unknown template input`}},
+		{"client_request_id not accepted", http.StatusUnprocessableEntity, `{"error":{"code":"invalid_request","message":"clientRequestId: Unrecognized key: \"clientRequestId\"","field":"clientRequestId"}}`, []string{"Retry this create without client_request_id"}},
 		{"starter unavailable", http.StatusConflict, `{"error":{"code":"starter_unavailable","message":"This starter can't run here: connect GitHub."}}`, []string{"connect GitHub", "list_loop_templates", "Connectors"}},
 		{"forbidden", http.StatusForbidden, `{"error":{"code":"LOOP_EXCEEDS_ROLE","message":"role too low"}}`, []string{"permission", "admin"}},
 	}

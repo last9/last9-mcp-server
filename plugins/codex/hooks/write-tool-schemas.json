@@ -805,7 +805,7 @@
     "additionalProperties": false,
     "properties": {
       "client_request_id": {
-        "description": "Caller-chosen id, reused on retries of the same create so it is applied once",
+        "description": "Optional idempotency key; reuse only to retry this create. Omit if the API rejects it",
         "type": "string"
       },
       "inputs": {

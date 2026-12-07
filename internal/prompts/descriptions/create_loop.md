@@ -1,7 +1,7 @@
 Create a Loop (automation) as a disabled, simulated draft. Create once and keep the returned `loop_id`; never create another to change it.
 
 1. `list_loop_templates`: copy a `slug` and its exact input names.
-2. `create_loop` with `template_slug`, `inputs` and a new `client_request_id` (reuse it only to retry this create).
+2. `create_loop` with `template_slug` and `inputs`; optional `client_request_id`, reused only to retry this create.
 3. run_loop with `dry_run: true`.
 4. set_loop_lifecycle to go live, only after the user confirms.
 

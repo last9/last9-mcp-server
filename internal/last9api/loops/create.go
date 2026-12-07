@@ -26,6 +26,10 @@ type CreateLoopInput struct {
 	ClientRequestID string
 }
 
+// ClientRequestIDField is the wire name of the idempotency key. POST /loops validates its
+// body strictly, so until the API accepts this key it rejects it with this field named.
+const ClientRequestIDField = "clientRequestId"
+
 type createLoopBody struct {
 	Name            string         `json:"name,omitempty"`
 	TemplateSlug    string         `json:"templateSlug,omitempty"`

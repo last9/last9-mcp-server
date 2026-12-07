@@ -21,7 +21,7 @@ type CreateLoopArgs struct {
 	TemplateSlug    string         `json:"template_slug,omitempty" jsonschema:"Template slug from list_loop_templates (preferred)"`
 	Inputs          map[string]any `json:"inputs,omitempty" jsonschema:"Template inputs keyed by the exact input names list_loop_templates returns; requires template_slug"`
 	Name            string         `json:"name,omitempty" jsonschema:"Loop display name; required when template_slug is omitted"`
-	ClientRequestID string         `json:"client_request_id,omitempty" jsonschema:"Caller-chosen id, reused on retries of the same create so it is applied once"`
+	ClientRequestID string         `json:"client_request_id,omitempty" jsonschema:"Optional idempotency key; reuse only to retry this create. Omit if the API rejects it"`
 }
 
 // CreatedLoop is create_loop's compact, decision-ready result.
@@ -88,9 +88,12 @@ func createLoopError(err error) (*mcp.CallToolResult, any, error) {
 	}
 	switch rejection.StatusCode {
 	case http.StatusUnprocessableEntity, http.StatusBadRequest:
+		if rejection.Field == apiloops.ClientRequestIDField {
+			return utils.ToolErrorResult(fmt.Sprintf("The Loops API does not accept client_request_id yet: %s. Retry this create without client_request_id; nothing was created.", reason)), nil, nil
+		}
 		return utils.ToolErrorResult(fmt.Sprintf("The Loops API rejected the create: %s. Call list_loop_templates and use its exact slug and input names.", reason)), nil, nil
 	case http.StatusConflict:
-		return utils.ToolErrorResult(fmt.Sprintf("The Loops API refused the create: %s. Call list_loop_templates to check availability, finish setup under Connectors in the Loops app, or call list_loops if a retry with the same client_request_id may already have created it.", reason)), nil, nil
+		return utils.ToolErrorResult(fmt.Sprintf("The Loops API refused the create: %s. Call list_loop_templates to check availability, finish setup under Connectors in the Loops app, or call list_loops if an earlier attempt may already have created it.", reason)), nil, nil
 	case http.StatusForbidden:
 		return utils.ToolErrorResult(fmt.Sprintf("Your Last9 role lacks permission to create this loop: %s. Ask an org admin to create it or grant access.", reason)), nil, nil
 	}
