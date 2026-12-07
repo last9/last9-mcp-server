@@ -403,6 +403,7 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 			return fmt.Errorf("register %q output schema: %w", tool.Name, schemaErr)
 		}
 		normalizeSchema(normalized, false)
+		nullableMaps(normalized, true)
 		tool.OutputSchema = normalized
 	}
 	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, handler)); regErr != nil {

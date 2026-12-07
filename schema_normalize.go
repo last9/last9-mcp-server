@@ -53,6 +53,41 @@ func normalizeSchema(s map[string]any, needsType bool) {
 	}
 }
 
+// nullableMaps lets maps below the root of an output schema be null: nil maps and API
+// nulls encode as null, which a plain "object" makes the SDK reject. Structs set
+// additionalProperties to false and stay non-nullable.
+func nullableMaps(s map[string]any, root bool) {
+	props, _ := s["properties"].(map[string]any)
+	if extra, ok := s["additionalProperties"]; !root && ok && extra != false && s["type"] == "object" && len(props) == 0 {
+		s["type"] = []any{"null", "object"}
+	}
+	for _, v := range props {
+		if sub, ok := v.(map[string]any); ok {
+			nullableMaps(sub, false)
+		}
+	}
+	for _, key := range []string{"items", "additionalProperties"} {
+		if sub, ok := s[key].(map[string]any); ok {
+			nullableMaps(sub, false)
+		}
+	}
+	for _, key := range []string{"anyOf", "oneOf", "allOf"} {
+		branches, _ := s[key].([]any)
+		for _, b := range branches {
+			if sub, ok := b.(map[string]any); ok {
+				nullableMaps(sub, false)
+			}
+		}
+	}
+	if defs, ok := s["$defs"].(map[string]any); ok {
+		for _, v := range defs {
+			if sub, ok := v.(map[string]any); ok {
+				nullableMaps(sub, false)
+			}
+		}
+	}
+}
+
 func hasKey(s map[string]any, keys []string) bool {
 	for _, k := range keys {
 		if _, ok := s[k]; ok {

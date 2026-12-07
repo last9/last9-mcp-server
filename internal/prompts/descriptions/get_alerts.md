@@ -10,9 +10,6 @@
 	
 	Uses the configured (or default) datasource.
 	
-	Each rule includes its ID, name, state, severity and alert instances. Each instance includes
-	its state, label hash, current value, metric degradation, group labels and annotations.
-	
 	An acknowledged or owned rule also carries a claim block (omitted when unclaimed):
 	- owner_user_id / owner_name / owner_email: the responder who owns the rule
 	- claimed_by_user_id: the user who recorded the claim
