@@ -73,6 +73,35 @@ func TestWorkerOpenFilesAreLimited(t *testing.T) {
 	t.Fatal("worker limits lack an open-file limit")
 }
 
+func TestWorkerRunsUnderSyscallFilter(t *testing.T) {
+	cmd, workerPID := startWorkerParent(t)
+	defer stopProcess(cmd.Process)
+	defer stopProcess(workerPID)
+
+	if got, inherited := seccompFilters(t, workerPID), seccompFilters(t, os.Getpid()); got <= inherited {
+		t.Fatalf("worker has %d seccomp filters, want more than the %d it inherits", got, inherited)
+	}
+}
+
+func seccompFilters(t *testing.T, pid int) int {
+	t.Helper()
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		if value, ok := strings.CutPrefix(line, "Seccomp_filters:"); ok {
+			count, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return count
+		}
+	}
+	t.Fatal("kernel does not report seccomp filters")
+	return 0
+}
+
 const syscallFilterHeld = "worker syscall filter held"
 
 func TestWorkerSyscallFilterBlocksProcessCreation(t *testing.T) {

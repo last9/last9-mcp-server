@@ -85,5 +85,5 @@ func applyWorkerLimits(headroom int64) error {
 	if err := unix.Prlimit(0, unix.RLIMIT_NOFILE, &unix.Rlimit{Cur: workerMaxOpenFiles, Max: workerMaxOpenFiles}, nil); err != nil {
 		return fmt.Errorf("limit worker open files: %w", err)
 	}
-	return nil
+	return filterWorkerSyscalls()
 }
