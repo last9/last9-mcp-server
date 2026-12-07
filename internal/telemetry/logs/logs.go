@@ -42,10 +42,7 @@ type GetLogsArgs struct {
 func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogsArgs) (*mcp.CallToolResult, any, error) {
 	attributeCache := newAttributeDiscoveryCache()
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogsArgs) (*mcp.CallToolResult, any, error) {
-		requestCfg := cfg
-		if region := strings.TrimSpace(args.Region); region != "" {
-			requestCfg.Region = region
-		}
+		requestCfg := cfg.WithRegion(strings.TrimSpace(args.Region))
 		// Check if logjson_query is provided
 		if len(args.LogjsonQuery) == 0 {
 			return nil, nil, fmt.Errorf("logjson_query parameter is required. logjson_query is a JSON array of stages (filter/parse/aggregate/window_aggregate) — see last9://reference/logjson")

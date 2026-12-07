@@ -39,10 +39,7 @@ type GetTracesArgs struct {
 // NewGetTracesHandler creates a handler for getting traces using tracejson_query parameter
 func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTracesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetTracesArgs) (*mcp.CallToolResult, any, error) {
-		requestCfg := cfg
-		if region := strings.TrimSpace(args.Region); region != "" {
-			requestCfg.Region = region
-		}
+		requestCfg := cfg.WithRegion(strings.TrimSpace(args.Region))
 		// Check if tracejson_query is provided
 		if len(args.TracejsonQuery) == 0 {
 			return nil, nil, fmt.Errorf("tracejson_query parameter is required. tracejson_query is a JSON array of stages (filter/parse/aggregate/window_aggregate) — see last9://reference/tracejson")

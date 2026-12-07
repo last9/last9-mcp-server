@@ -41,7 +41,9 @@ const apmServerSpans = "domain_attributes_count{span_kind='SPAN_KIND_SERVER'}"
 // which also lists services whose last sample is outside the window.
 const serviceCountQuery = `sum by (service_name)(sum_over_time(` + apm.ServiceSummarySeries + `[60m]))`
 
-type GetWorkspaceOverviewArgs struct{}
+type GetWorkspaceOverviewArgs struct {
+	Region string `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
+}
 
 // Telemetry reports which signals were seen in the lookback; nil means the
 // probe failed.
@@ -87,7 +89,11 @@ func NewGetWorkspaceOverviewHandler(client *http.Client, cfg models.Config) func
 }
 
 func newWorkspaceOverviewHandler(client *http.Client, cfg models.Config, opts overviewOptions) func(context.Context, *mcp.CallToolRequest, GetWorkspaceOverviewArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, _ GetWorkspaceOverviewArgs) (*mcp.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetWorkspaceOverviewArgs) (*mcp.CallToolResult, any, error) {
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		now := opts.now()
 		current, err := resolveCurrentTime(now, "", "")
 		if err != nil {
