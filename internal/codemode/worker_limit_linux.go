@@ -5,14 +5,20 @@ package codemode
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
 
 func ValidatePlatform() error {
 	return nil
+}
+
+func configureWorkerProcess(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 }
 
 func applyWorkerMemoryLimit(headroom int64) error {
