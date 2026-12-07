@@ -25,6 +25,16 @@ func userTokenFallbackFromEnv() bool {
 	}
 }
 
+// callerAttributedTools are writes Loops attributes to the token's user (creator,
+// acting user, role), so they require a verified caller token even in fallback
+// mode and never run as the org token.
+var callerAttributedTools = map[string]bool{
+	"create_loop":        true,
+	"set_loop_lifecycle": true,
+	"run_loop":           true,
+	"delete_loop":        true,
+}
+
 func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Middleware {
 	expectedHost := tokenHost(cfg.APIBaseURL)
 	if expectedHost == "" {
@@ -49,7 +59,7 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 				result, exp = validateUserToken(token, expectedHost)
 			}
 			tool := safeToolName(call.Params.Name)
-			if cfg.UserTokenFallback {
+			if cfg.UserTokenFallback && !callerAttributedTools[call.Params.Name] {
 				log.Printf("user_token_shadow result=%s method=tools/call tool=%s", result, tool)
 				return next(ctx, method, req)
 			}
