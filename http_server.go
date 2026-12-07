@@ -136,7 +136,14 @@ type serverCard struct {
 	Version     string             `json:"version"`
 	Description string             `json:"description"`
 	WebsiteURL  string             `json:"websiteUrl"`
+	Icons       []serverCardIcon   `json:"icons,omitempty"`
 	Remotes     []serverCardRemote `json:"remotes"`
+}
+
+type serverCardIcon struct {
+	Src      string   `json:"src"`
+	MIMEType string   `json:"mimeType,omitempty"`
+	Sizes    []string `json:"sizes,omitempty"`
 }
 
 type serverCardRemote struct {
@@ -150,8 +157,13 @@ func newServerCard() []byte {
 		Schema:      "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
 		Name:        "io.github.last9/last9-mcp-server",
 		Version:     serverVersion(Version, CommitSHA),
-		Description: "Query Last9 observability data, alerts, dashboards, and change events through MCP.",
+		Description: "Query Last9 logs, metrics, traces, profiles, alerts, dashboards, and change events through MCP.",
 		WebsiteURL:  "https://last9.io/mcp/",
+		Icons: []serverCardIcon{{
+			Src:      "https://last9.io/favicon.png",
+			MIMEType: "image/png",
+			Sizes:    []string{"256x256"},
+		}},
 		Remotes: []serverCardRemote{{
 			Type:                      "streamable-http",
 			URL:                       "https://app.last9.io/api/mcp",

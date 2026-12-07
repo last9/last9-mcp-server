@@ -365,6 +365,11 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var manifest struct {
+		Icons []struct {
+			Src      string   `json:"src"`
+			MIMEType string   `json:"mimeType"`
+			Sizes    []string `json:"sizes"`
+		} `json:"icons"`
 		Remotes []struct {
 			URL string `json:"url"`
 		} `json:"remotes"`
@@ -374,6 +379,9 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 	}
 	if len(manifest.Remotes) != 1 {
 		t.Fatalf("server.json remotes = %+v", manifest.Remotes)
+	}
+	if len(manifest.Icons) != 1 {
+		t.Fatalf("server.json icons = %+v", manifest.Icons)
 	}
 
 	for _, path := range []string{"/server-card", "/mcp/server-card"} {
@@ -397,7 +405,12 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 				Name        string `json:"name"`
 				Version     string `json:"version"`
 				Description string `json:"description"`
-				Remotes     []struct {
+				Icons       []struct {
+					Src      string   `json:"src"`
+					MIMEType string   `json:"mimeType"`
+					Sizes    []string `json:"sizes"`
+				} `json:"icons"`
+				Remotes []struct {
 					Type                      string   `json:"type"`
 					URL                       string   `json:"url"`
 					SupportedProtocolVersions []string `json:"supportedProtocolVersions"`
@@ -412,6 +425,12 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 			}
 			if card.Name != discover.Meta.ServerInfo.Name || card.Version != discover.Meta.ServerInfo.Version {
 				t.Errorf("card identity = %s@%s, discover identity = %s@%s", card.Name, card.Version, discover.Meta.ServerInfo.Name, discover.Meta.ServerInfo.Version)
+			}
+			if !strings.Contains(strings.ToLower(card.Description), "profiles") {
+				t.Errorf("card description = %q, want profiles mentioned", card.Description)
+			}
+			if len(card.Icons) != 1 || card.Icons[0].Src != manifest.Icons[0].Src || card.Icons[0].MIMEType != manifest.Icons[0].MIMEType || !slices.Equal(card.Icons[0].Sizes, manifest.Icons[0].Sizes) {
+				t.Errorf("card icons = %+v, server.json icons = %+v", card.Icons, manifest.Icons)
 			}
 			if len(card.Remotes) != 1 || card.Remotes[0].Type != "streamable-http" {
 				t.Fatalf("remotes = %+v", card.Remotes)
