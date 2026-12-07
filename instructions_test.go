@@ -453,6 +453,39 @@ func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 	}
 }
 
+// run_loop never publishes or switches a loop to live, so it gets its own
+// line instead of sharing set_loop_lifecycle's.
+func TestServerInstructionsLoopLinesMatchEachToolsEffect(t *testing.T) {
+	const (
+		lifecycleLine        = "- Publish, enable or switch a loop to live with `set_loop_lifecycle`; pass confirm_live only after the user agrees to live actions."
+		lifecycleWithRunLine = "- Publish, enable or switch a loop to live with `set_loop_lifecycle`; dry-run it with `run_loop` first, and pass confirm_live only after the user agrees to live actions."
+		runLine              = "- Run a loop with `run_loop`; it dry-runs by default, so pass dry_run: false only when the user wants a real run."
+	)
+	tests := []struct {
+		name  string
+		tools []string
+		want  []string
+	}{
+		{name: "set_loop_lifecycle alone", tools: []string{"set_loop_lifecycle"}, want: []string{lifecycleLine}},
+		{name: "run_loop alone", tools: []string{"run_loop"}, want: []string{runLine}},
+		{name: "both", tools: []string{"set_loop_lifecycle", "run_loop"}, want: []string{lifecycleWithRunLine, runLine}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			instructions := renderInstructions(t, tt.tools...)
+			var got []string
+			for _, line := range strings.Split(instructions, "\n") {
+				if strings.Contains(line, " loop") {
+					got = append(got, line)
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("loop lines = %q, want %q:\n%s", got, tt.want, instructions)
+			}
+		})
+	}
+}
+
 // update_dashboard re-sends every panel, so a one-panel edit through it costs
 // the whole dashboard in model output and risks drifting the other panels.
 func TestServerInstructionsRoutePanelEditsToPatchDashboard(t *testing.T) {
