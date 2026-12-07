@@ -676,6 +676,9 @@
                 },
                 "visualization": {
                   "properties": {
+                    "full_width": {
+                      "type": "boolean"
+                    },
                     "logs_config": {
                       "description": "Required when type is logs. Choose one or more columns from timestamp, reason, severity, kind, service, body.",
                       "properties": {
@@ -711,6 +714,17 @@
                       },
                       "required": [
                         "columns"
+                      ],
+                      "type": "object"
+                    },
+                    "markdown_config": {
+                      "properties": {
+                        "content": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "content"
                       ],
                       "type": "object"
                     },
@@ -1603,6 +1617,9 @@
                 },
                 "visualization": {
                   "properties": {
+                    "full_width": {
+                      "type": "boolean"
+                    },
                     "logs_config": {
                       "description": "Required when type is logs. Choose one or more columns from timestamp, reason, severity, kind, service, body.",
                       "properties": {
@@ -1638,6 +1655,17 @@
                       },
                       "required": [
                         "columns"
+                      ],
+                      "type": "object"
+                    },
+                    "markdown_config": {
+                      "properties": {
+                        "content": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "content"
                       ],
                       "type": "object"
                     },

@@ -153,7 +153,7 @@ func TestDashboardInputSchema_PinsPanelVersionToOne(t *testing.T) {
 				"panels": []any{map[string]any{
 					"name": "Notes", "version": version,
 					"layout":        map[string]any{"x": 0, "y": 0, "w": 12, "h": 8},
-					"visualization": map[string]any{"type": "markdown", "markdown": "Synthetic notes"},
+					"visualization": map[string]any{"type": "markdown", "markdown_config": map[string]any{"content": "Synthetic notes"}},
 				}},
 			},
 		}
@@ -227,7 +227,7 @@ func TestDashboardInputSchema_AllowsSupportedPanelVariants(t *testing.T) {
 		{name: "markdown", panel: map[string]any{
 			"name": "Notes", "version": 1,
 			"layout":        map[string]any{"x": 0, "y": 1, "w": 24, "h": 3},
-			"visualization": map[string]any{"type": "markdown", "markdown": "Synthetic notes"},
+			"visualization": map[string]any{"type": "markdown", "full_width": true, "markdown_config": map[string]any{"content": "Synthetic notes"}},
 		}},
 		{name: "default_version", panel: map[string]any{
 			"name":          "Request rate",
@@ -443,6 +443,54 @@ func TestDashboardInputSchema_ValidatesRawLogsAndCSV(t *testing.T) {
 						t.Fatalf("validation error = %v, want error = %v", err, tc.wantErr)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestDashboardInputSchema_MarkdownConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		viz     map[string]any
+		wantErr bool
+	}{
+		{
+			name: "valid markdown_config and full_width",
+			viz: map[string]any{
+				"type":            "markdown",
+				"full_width":      true,
+				"markdown_config": map[string]any{"content": "## Guide"},
+			},
+		},
+		{
+			name:    "missing content in markdown_config",
+			viz:     map[string]any{"type": "markdown", "markdown_config": map[string]any{}},
+			wantErr: true,
+		},
+		{
+			name:    "non-string content in markdown_config",
+			viz:     map[string]any{"type": "markdown", "markdown_config": map[string]any{"content": 42}},
+			wantErr: true,
+		},
+		{
+			name:    "non-boolean full_width",
+			viz:     map[string]any{"type": "markdown", "full_width": "yes", "markdown_config": map[string]any{"content": "## Guide"}},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{
+				"dashboard": map[string]any{
+					"name": "Guide test",
+					"panels": []any{map[string]any{
+						"name": "Dashboard Guide", "version": 1,
+						"visualization": tc.viz,
+					}},
+				},
+			}
+			err := validateInputSchema(t, GetCreateDashboardInputSchema(), args)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validation error = %v, want error = %v", err, tc.wantErr)
 			}
 		})
 	}

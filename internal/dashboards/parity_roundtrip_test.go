@@ -26,7 +26,10 @@ const parityDefinition = `{
 		"id":"table-panel","name":"Top keys","version":1,
 		"visualization":{"type":"table","table_config":{"columnConfig":[{"id":"key","visible":true,"order":0},{"id":"Total","visible":true,"order":1}],"sorting":[{"id":"Total","desc":true}]}},
 		"queries":[{"name":"Total","type":"instant","telemetry":"metrics","query_type":"promql","expr":"topk(10, sum by (key) (requests_total))"}]
-	},{"id":"section-panel","name":"Details","collapsed":true,"visualization":{"type":"section"}}]
+	},{"id":"section-panel","name":"Details","collapsed":true,"visualization":{"type":"section"}},{
+		"id":"markdown-panel","name":"Dashboard Guide","version":1,
+		"visualization":{"type":"markdown","full_width":true,"markdown_config":{"content":"## Guide\nAuth success rate over 5m."}}
+	}]
 }`
 
 func parityDashboardServer(t *testing.T) *httptest.Server {
