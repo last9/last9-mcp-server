@@ -55,6 +55,7 @@ type workerMessage struct {
 	Result     any               `json:"result,omitempty"`
 	Run        *RunResult        `json:"run,omitempty"`
 	Error      string            `json:"error,omitempty"`
+	Executed   bool              `json:"executed,omitempty"`
 	Limits     Limits            `json:"limits,omitempty"`
 	ID         int64             `json:"id,omitempty"`
 }
@@ -171,12 +172,24 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 			attribute.Int64("last9.code_mode.result_bytes", resultBytes),
 		)
 		span.End()
+		args := msg.Args
+		if response.Args != nil {
+			args = response.Args
+		}
+		evidence := any(preview)
+		if response.Result != nil {
+			evidence = response.Result
+		}
+		evidence, evidenceTruncated := boundEvidence(redactValue(evidence), DefaultMaxEvidenceBytes)
 		r.trace.add(CallRecord{
-			Tool:          msg.Tool,
-			Args:          recordArgs(msg.Args),
-			DurationMs:    time.Since(started).Milliseconds(),
-			IsError:       response.Error != "",
-			ResultPreview: truncatePreview(preview),
+			Sequence:          int(msg.ID),
+			Tool:              msg.Tool,
+			Arguments:         boundArguments(redactMap(args)),
+			Executed:          response.Executed,
+			DurationMs:        time.Since(started).Milliseconds(),
+			IsError:           response.Error != "",
+			Evidence:          evidence,
+			EvidenceTruncated: evidenceTruncated,
 		})
 	}()
 
@@ -193,12 +206,18 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 		response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
 		return response
 	}
-	res, err := entry.call(ctx, msg.Args)
+	prepared, err := entry.prepare(msg.Args)
 	if err != nil {
 		response.Error = err.Error()
-		preview = response.Error
 		return response
 	}
+	res, err := entry.call(ctx, prepared)
+	response.Executed = true
+	if err != nil {
+		response.Error = err.Error()
+		return response
+	}
+	response.Args = prepared
 	value, raw := toolResultValue(res)
 	preview = raw
 	resultBytes = int64(len(raw))
@@ -212,7 +231,8 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 		return response
 	}
 	if res != nil && res.IsError {
-		response.Error = raw
+		response.Error = extractResultText(res)
+		preview = response.Error
 		return response
 	}
 	response.Result = value
@@ -286,7 +306,16 @@ func RunWorker(in io.Reader, out io.Writer) error {
 				return nil, err
 			}
 			response := <-ch
+			if response.Args != nil {
+				clear(args)
+				for key, value := range response.Args {
+					args[key] = value
+				}
+			}
 			if response.Error != "" {
+				if !response.Executed {
+					return nil, notExecutedError{err: errors.New(response.Error)}
+				}
 				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: response.Error}}}, nil
 			}
 			text, ok := response.Result.(string)

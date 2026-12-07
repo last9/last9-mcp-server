@@ -114,9 +114,7 @@ internal/grafana/types.go	4	// DashboardSummary is the filtered view served by g
 internal/prompts/prompts_test.go	5	// TestAPMServiceDeviationsDescriptionLookbackFloor pins one sentinel phrase of
 internal/telemetry/logs/attributes.go	7	// fetchLogLabels calls GET /logs/api/v1/labels and returns the attribute names.
 internal/telemetry/logs/attributes_for_pipeline.go	17	// LogAttribute is an enriched attribute entry returned by
-internal/telemetry/logs/attributes_for_pipeline.go	6	// sampleBodyURLPattern/sampleBodyBearerPattern/sampleBodyCredentialPattern
 internal/telemetry/logs/attributes_for_pipeline.go	7	// sampleBodyForModel transforms a raw sampled log line into a value safe to
-internal/telemetry/logs/attributes_for_pipeline.go	4	// Redact credential VALUES while preserving the key + separator, so the
 internal/telemetry/logs/attributes_for_pipeline.go	5	// collectSampleBodies walks lines in order, transforms each via
 internal/telemetry/logs/attributes_for_pipeline.go	6	// plaintextBodyHint renders a ONE-stage example that filters Body directly
 internal/telemetry/logs/attributes_for_pipeline.go	4	// logfmtKVPattern extracts key=value pairs from a logfmt-style line, e.g.
