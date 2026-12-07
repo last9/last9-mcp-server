@@ -435,6 +435,16 @@ func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 				dropRuleLine,
 			},
 		},
+		{
+			// delete_loop gets its own line beside the other loop write tools: growing
+			// the shared confirmation line moved log_query evals (#845).
+			name:  "delete_loop with an overwriting tool",
+			tools: []string{"delete_loop", "delete_dashboard"},
+			want: []string{
+				"- Confirm with the user before overwriting or removing data with `delete_dashboard`.",
+				"- Delete a loop with `delete_loop` only after the user confirms.",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
