@@ -82,17 +82,26 @@ func createLoopError(err error) (*mcp.CallToolResult, any, error) {
 	if !ok {
 		return nil, nil, err
 	}
-	reason := rejection.Message
-	if rejection.Field != "" {
-		reason = fmt.Sprintf("%s (field %s)", reason, rejection.Field)
-	}
+	reason := rejectionReason(rejection)
 	switch rejection.StatusCode {
 	case http.StatusUnprocessableEntity, http.StatusBadRequest:
-		return utils.ToolErrorResult(fmt.Sprintf("The Loops API rejected the create: %s. Call list_loop_templates and use its exact slug and input names.", reason)), nil, nil
+		return utils.ToolErrorResult(fmt.Sprintf("The Loops API rejected the create%s. Call list_loop_templates and use its exact slug and input names.", reason)), nil, nil
 	case http.StatusConflict:
-		return utils.ToolErrorResult(fmt.Sprintf("The Loops API refused the create: %s. Call list_loop_templates to check availability, finish setup under Connectors in the Loops app, or call list_loops if a retry with the same client_request_id may already have created it.", reason)), nil, nil
+		return utils.ToolErrorResult(fmt.Sprintf("The Loops API refused the create%s. Call list_loop_templates to check availability, finish setup under Connectors in the Loops app, or call list_loops if a retry with the same client_request_id may already have created it.", reason)), nil, nil
 	case http.StatusForbidden:
-		return utils.ToolErrorResult(fmt.Sprintf("Your Last9 role lacks permission to create this loop: %s. Ask an org admin to create it or grant access.", reason)), nil, nil
+		return utils.ToolErrorResult(fmt.Sprintf("Your Last9 role lacks permission to create this loop%s. Ask an org admin to create it or grant access.", reason)), nil, nil
 	}
 	return nil, nil, err
+}
+
+// rejectionReason renders the API's reason as a ": ..." suffix, or "" when the refusal
+// has no Loops error envelope (a viewer token refused before the Loops API, say).
+func rejectionReason(r apiloops.Rejection) string {
+	if r.Message == "" {
+		return ""
+	}
+	if r.Field != "" {
+		return fmt.Sprintf(": %s (field %s)", r.Message, r.Field)
+	}
+	return ": " + r.Message
 }
