@@ -96,7 +96,7 @@ func lifecycleErrorResult(id string, err error) (*mcp.CallToolResult, any, error
 	case errors.As(err, &unknown) || !errors.As(err, &upstream):
 		return nil, nil, err
 	case upstream.StatusCode == http.StatusNotFound:
-		return utils.ToolErrorResult(fmt.Sprintf("loop %q not found; list_loops lists loop ids", id)), nil, nil
+		return loopNotFoundResult(id), nil, nil
 	case upstream.StatusCode == http.StatusConflict:
 		return utils.ToolErrorResult(fmt.Sprintf("Not changed: loop %q was modified since the version you sent. "+
 			"Run get_loop to see its current state, then retry set_loop_lifecycle without version (or with the new one).", id)), nil, nil

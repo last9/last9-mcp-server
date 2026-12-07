@@ -2,7 +2,6 @@ package loops
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -36,7 +35,7 @@ func NewRunLoopHandler(client *http.Client, cfg models.Config) func(context.Cont
 				return utils.ToolErrorResult(err.Error()), nil, nil
 			}
 			if isUpstreamStatus(err, http.StatusNotFound) {
-				return utils.ToolErrorResult(fmt.Sprintf("loop %q not found; list_loops lists loop ids", id)), nil, nil
+				return loopNotFoundResult(id), nil, nil
 			}
 			return nil, nil, err
 		}
