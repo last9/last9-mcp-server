@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and its description shows how to map a bounded interval to `time_iso` and `window` and to explain the one-hour snapshot limit instead of shortening or splitting a longer interval (#666).
 
 ### Changed
-- MCP Server Cards and `server.json` now advertise profiles support and include the Last9 icon (`https://last9.io/favicon.png`).
+- The MCP Server Card (`/server-card`, `/mcp/server-card`) and the registry `server.json` now list profiles among the supported data and carry the Last9 icon (`https://last9.io/favicon.png`, 256×256 PNG) in `icons`, so registries and clients can display it (#830).
 - Tool definitions are smaller: dashboard and alert authoring details and emerging-log comparison rules now live in reference resources, repeated schema prose is shorter, and CI caps both individual definitions and the full catalog to prevent token-cost regressions (#719).
 
 ## [0.25.0] - 2026-12-05
