@@ -15,8 +15,8 @@ Optional filters (omit to include all matching rules):
 
 A rule absent from a sample is reported as is_firing=0: "not observed as firing", not a confirmed normal state.
 Samples = floor((end_time - start_time) / step) + 1, at most 100. Each is one upstream call for the state at its timestamp
-(lookback min(step, 3600) s), so a firing between two samples is missed: for "did it fire", use step
-ceil((end_time - start_time) / 99) and split longer ranges. The call gives up after 60s with retry guidance.
+(lookback min(step, 3600) s), so a firing between two samples is missed: for "did it fire", use the smallest
+allowed step, floor((end_time - start_time) / 100) + 1, and split longer ranges. The call gives up after 60s with retry guidance.
 
 ## When to use
 Whether alert rules were firing at each step of a past range.
