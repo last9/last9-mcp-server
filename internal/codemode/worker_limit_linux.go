@@ -26,26 +26,44 @@ func configureWorkerProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 }
 
-// startWorkerProcess forks cmd from a locked thread with no_new_privs, which
-// is never unlocked so the server never reuses it. The thread stays alive until
+// startWorkerProcess forks cmd from a locked thread with no_new_privs, which is
+// never unlocked so the runtime ends it instead of reusing it. It lives until
 // release, because Pdeathsig fires when the forking thread exits.
 func startWorkerProcess(cmd *exec.Cmd) (release func(), err error) {
 	started := make(chan error, 1)
 	done := make(chan struct{})
 	go func() {
 		runtime.LockOSThread()
-		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-			started <- fmt.Errorf("set worker no_new_privs: %w", err)
+		if unix.Gettid() != unix.Getpid() {
+			forkFromRestrictedThread(cmd, started, done)
 			return
 		}
-		started <- cmd.Start()
-		<-done
+		// The runtime never ends its main thread, so it must not carry
+		// no_new_privs. Holding it locked forces the fork onto another thread.
+		locked := make(chan struct{})
+		go func() {
+			runtime.LockOSThread()
+			close(locked)
+			forkFromRestrictedThread(cmd, started, done)
+		}()
+		<-locked
+		runtime.UnlockOSThread()
 	}()
 	if err := <-started; err != nil {
 		close(done)
 		return nil, err
 	}
 	return func() { close(done) }, nil
+}
+
+// forkFromRestrictedThread must run on a locked thread other than the main one.
+func forkFromRestrictedThread(cmd *exec.Cmd, started chan<- error, done <-chan struct{}) {
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		started <- fmt.Errorf("set worker no_new_privs: %w", err)
+		return
+	}
+	started <- cmd.Start()
+	<-done
 }
 
 func applyWorkerLimits(headroom int64) error {

@@ -90,6 +90,49 @@ func TestWorkerStartLeavesServerThreadsUnrestricted(t *testing.T) {
 	}
 }
 
+// The runtime never ends its main thread, so forking from it would leave the
+// server's main thread restricted for good. Unlike the no_new_privs checks,
+// this holds even when the test process inherited no_new_privs.
+func TestWorkerIsNeverForkedFromServerMainThread(t *testing.T) {
+	mainThread := strconv.Itoa(os.Getpid())
+	for range 20 {
+		cmd := exec.Command("sleep", "60")
+		release, err := startWorkerProcess(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forker := forkingThread(cmd.Process.Pid)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		release()
+		if forker == mainThread {
+			t.Fatal("worker was forked from the server's main thread")
+		}
+		if forker == "" {
+			t.Fatal("no server thread lists the worker as its child")
+		}
+	}
+}
+
+func forkingThread(childPID int) string {
+	tasks, err := os.ReadDir("/proc/self/task")
+	if err != nil {
+		return ""
+	}
+	for _, task := range tasks {
+		children, err := os.ReadFile(fmt.Sprintf("/proc/self/task/%s/children", task.Name()))
+		if err != nil {
+			continue
+		}
+		for _, child := range strings.Fields(string(children)) {
+			if child == strconv.Itoa(childPID) {
+				return task.Name()
+			}
+		}
+	}
+	return ""
+}
+
 func restrictedThread() string {
 	tasks, err := os.ReadDir("/proc/self/task")
 	if err != nil {
