@@ -801,6 +801,30 @@
     ],
     "type": "object"
   },
+  "create_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "client_request_id": {
+        "description": "Caller-chosen id, reused on retries of the same create so it is applied once",
+        "type": "string"
+      },
+      "inputs": {
+        "additionalProperties": true,
+        "description": "Template inputs keyed by the exact input names list_loop_templates returns; requires template_slug",
+        "properties": {},
+        "type": "object"
+      },
+      "name": {
+        "description": "Loop display name; required when template_slug is omitted",
+        "type": "string"
+      },
+      "template_slug": {
+        "description": "Template slug from list_loop_templates (preferred)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
   "create_notification_channel": {
     "additionalProperties": false,
     "properties": {

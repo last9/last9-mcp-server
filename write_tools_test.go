@@ -77,6 +77,7 @@ var writeToolFixtures = map[string]writeToolFixture{
 		args:  `{"channel_id":7}`,
 		reads: map[string]string{"/notification_settings/": `[{"id":7,"name":"oncall","type":"slack"}]`},
 	},
+	"create_loop":             {args: `{"template_slug":"investigate-last9-alert","client_request_id":"c1"}`},
 	"create_alert_from_chart": {args: `{"surface":"discover-service","chart_key":"error_rate","service_name":"checkout","signal_key":"error_rate","name":"checkout errors"}`},
 }
 
@@ -269,6 +270,7 @@ func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 		"update_alert":            {"", "{}", "<html>ok</html>"},
 		"create_kpi":              {"", "{}"},
 		"create_alert_from_chart": {"", "{}", "<html>ok</html>"},
+		"create_loop":             {"", "{}", `{"loop":null}`, "<html>ok</html>", oversized},
 		"create_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
 		"update_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
 	}

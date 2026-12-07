@@ -1134,6 +1134,13 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetLoopDescription,
 	}, loops.NewGetLoopHandler(client, cfg)))
 
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_loop",
+		Annotations: writeTool("Create Loop", false, false),
+		Description: prompts.CreateLoopDescription,
+	}, "list_loops with query set to the name you passed or the template's name",
+		loops.NewCreateLoopHandler(client, cfg)))
+
 	// Register Grafana read tools
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "grafana_search_dashboards",
