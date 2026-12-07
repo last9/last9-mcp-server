@@ -180,6 +180,52 @@ func TestWorkerSyscallFilterHelper(t *testing.T) {
 	fmt.Println(syscallFilterHeld)
 }
 
+const unfilteredWorkerRefused = "unfiltered worker refused to run script"
+
+func TestWorkerRefusesScriptWhenSyscallFilterFails(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWorkerFilterFailureHelper$", "-test.v")
+	cmd.Env = append(os.Environ(), "LAST9_WORKER_FILTER_FAILURE_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("filter-failure helper failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), unfilteredWorkerRefused) {
+		t.Fatalf("filter-failure helper did not finish its checks:\n%s", out)
+	}
+}
+
+// TestWorkerFilterFailureHelper makes the seccomp syscall fail in its own
+// process, then serves a script the worker must refuse to run.
+func TestWorkerFilterFailureHelper(t *testing.T) {
+	if os.Getenv("LAST9_WORKER_FILTER_FAILURE_HELPER") == "" {
+		return
+	}
+	denySeccomp := []unix.SockFilter{
+		{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: seccompDataNr},
+		{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 0, Jf: 1, K: unix.SYS_SECCOMP},
+		{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)},
+		{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW},
+	}
+	prog := unix.SockFprog{Len: uint16(len(denySeccomp)), Filter: &denySeccomp[0]}
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC, uintptr(unsafe.Pointer(&prog))); errno != 0 {
+		t.Fatal(errno)
+	}
+
+	var out strings.Builder
+	err := RunWorker(strings.NewReader(`{"type":"run","code":"return 1;","args":null}`), &out)
+	if err == nil || !strings.Contains(err.Error(), "install worker syscall filter") {
+		t.Fatalf("worker error = %v, want the filter install failure", err)
+	}
+	// A script that ran would have reported its result in a done message.
+	if out.Len() != 0 {
+		t.Fatalf("worker ran the script without its filter, sent %q", out.String())
+	}
+	fmt.Println(unfilteredWorkerRefused)
+}
+
 func TestWorkerStartLeavesServerThreadsUnrestricted(t *testing.T) {
 	skipIfInheritedNoNewPrivs(t)
 	executor := NewExecutor(NewRegistry(nil), Limits{})
