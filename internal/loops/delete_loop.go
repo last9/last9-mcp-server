@@ -19,6 +19,10 @@ type DeleteLoopArgs struct {
 	Confirm bool   `json:"confirm,omitempty" jsonschema:"Must be true, and only after the user confirmed the deletion. Default false"`
 }
 
+// ConfirmedByPrompt records that the user accepted the server's deletion
+// prompt, which stands in for confirm=true.
+func (a *DeleteLoopArgs) ConfirmedByPrompt() { a.Confirm = true }
+
 func NewDeleteLoopHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, DeleteLoopArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args DeleteLoopArgs) (*mcp.CallToolResult, any, error) {
 		id := strings.TrimSpace(args.LoopID)

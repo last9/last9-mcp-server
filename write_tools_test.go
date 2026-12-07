@@ -100,6 +100,13 @@ func writeToolTestConfig(baseURL string) models.Config {
 // connectTestSession serves every tool against cfg and client over in-memory transports.
 func connectTestSession(t *testing.T, cfg models.Config, client *http.Client) *mcp.ClientSession {
 	t.Helper()
+	return connectTestSessionAs(t, cfg, client, nil, nil)
+}
+
+// connectTestSessionAs is connectTestSession for a client with its own options,
+// such as elicitation capabilities or a protocol version.
+func connectTestSessionAs(t *testing.T, cfg models.Config, client *http.Client, clientOpts *mcp.ClientOptions, sessionOpts *mcp.ClientSessionOptions) *mcp.ClientSession {
+	t.Helper()
 	server, err := last9mcp.NewServerWithOptions("last9-mcp-write-test", Version, last9mcp.WithSkipProviderInit())
 	if err != nil {
 		t.Fatalf("new server: %v", err)
@@ -115,7 +122,7 @@ func connectTestSession(t *testing.T, cfg models.Config, client *http.Client) *m
 		t.Fatalf("connect server: %v", err)
 	}
 	t.Cleanup(func() { _ = serverSession.Close() })
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "write-test", Version: Version}, nil).Connect(ctx, clientTransport, nil)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "write-test", Version: Version}, clientOpts).Connect(ctx, clientTransport, sessionOpts)
 	if err != nil {
 		t.Fatalf("connect client: %v", err)
 	}
