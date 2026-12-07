@@ -2,13 +2,20 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.last9/last9-mcp-server",
   "title": "Last9 Observability",
-  "description": "Investigate production issues with Last9 logs, metrics, traces, alerts, and dashboards.",
+  "description": "Investigate production issues with Last9 logs, metrics, traces, profiles, alerts, and dashboards.",
   "version": "0.25.0",
   "repository": {
     "url": "https://github.com/last9/last9-mcp-server",
     "source": "github"
   },
   "websiteUrl": "https://last9.io/docs/ai/mcp",
+  "icons": [
+    {
+      "src": "https://last9.io/favicon.png",
+      "mimeType": "image/png",
+      "sizes": ["256x256"]
+    }
+  ],
   "remotes": [
     {
       "type": "streamable-http",
