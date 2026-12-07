@@ -28,7 +28,7 @@ type AlertRuleStateRequest struct {
 	AlertGroupID   string       `json:"alert_group_id,omitempty" jsonschema:"Optional filter by alert group ID"`
 	RuleName       string       `json:"rule_name,omitempty" jsonschema:"Optional regex filter by rule name"`
 	AlertGroupName string       `json:"alert_group_name,omitempty" jsonschema:"Optional regex filter by alert group name"`
-	LabelFilters   string       `json:"label_filters,omitempty" jsonschema:"Optional comma separated key-value label filters"`
+	LabelFilters   string       `json:"label_filters,omitempty" jsonschema:"Optional exact matches, comma-separated key=value, e.g. cluster=prod"`
 	State          string       `json:"state,omitempty" jsonschema:"Optional state filter (e.g. firing)"`
 	StartTime      TimestampArg `json:"start_time" jsonschema:"(Required) Start of the range (inclusive): Unix epoch seconds like 1718000000, or RFC3339 like 2024-06-10T06:13:20Z. Epoch milliseconds, microseconds and nanoseconds are converted to seconds."`
 	EndTime        TimestampArg `json:"end_time" jsonschema:"(Required) End of the range (inclusive), in the same formats as start_time"`
@@ -37,8 +37,23 @@ type AlertRuleStateRequest struct {
 
 func PrepareAlertRuleStateArguments(raw json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil && fields["start_time_iso"] != nil {
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	if fields["start_time_iso"] != nil {
 		return nil, errors.New(`unexpected additional properties ["start_time_iso"]. Use start_time for the beginning of the alert-history window. You can pass the same RFC3339 timestamp.`)
+	}
+	var missing []string
+	for _, name := range []string{"start_time", "end_time"} {
+		if fields[name] == nil {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		// The schema error alone names the arguments but not how to fill them,
+		// and agents read it as the history API being unavailable.
+		return nil, fmt.Errorf("missing required %s: get_alert_rule_state has no default window. For \"since T\", set start_time to T and end_time to now. %s.",
+			strings.Join(missing, " and "), timestampFormatHint)
 	}
 	return raw, nil
 }
@@ -110,6 +125,43 @@ func parseTimestampArg(name string, arg TimestampArg) (int64, error) {
 	return sec, nil
 }
 
+const labelFiltersHint = `label_filters takes exact matches as comma-separated key=value pairs, e.g. cluster=prod,env=staging. Regex (=~), negation (!=, !~) and alternatives (a|b) are not supported: make one call per value`
+
+// labelFiltersQuery validates label_filters and rewrites each key=value pair as
+// the key:value pair the monitor API parses. key:value is accepted as sent.
+func labelFiltersQuery(filters string) (string, error) {
+	if strings.TrimSpace(filters) == "" {
+		return "", nil
+	}
+	pairs := strings.Split(filters, ",")
+	for i, pair := range pairs {
+		key, value, ok := cutLabelPair(pair)
+		if !ok {
+			return "", fmt.Errorf("label_filters pair %q is not supported. %s", strings.TrimSpace(pair), labelFiltersHint)
+		}
+		pairs[i] = key + ":" + value
+	}
+	return strings.Join(pairs, ","), nil
+}
+
+// cutLabelPair splits pair at its first '=' or ':', so a value may contain
+// either (instance=host:9090).
+func cutLabelPair(pair string) (key, value string, ok bool) {
+	sep := strings.IndexAny(pair, "=:")
+	if sep < 0 {
+		return "", "", false
+	}
+	key = strings.TrimSpace(pair[:sep])
+	value = strings.TrimSpace(pair[sep+1:])
+	if unquoted, err := strconv.Unquote(value); err == nil {
+		value = unquoted
+	}
+	if key == "" || value == "" || strings.ContainsAny(key, "!~\" ") || strings.HasPrefix(value, "~") || strings.Contains(value, "|") {
+		return "", "", false
+	}
+	return key, value, true
+}
+
 func epochSeconds(n int64) int64 {
 	switch {
 	case n >= 1e17:
@@ -142,6 +194,10 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 		if args.Step <= 0 {
 			return utils.ToolErrorResult("step must be greater than 0"), nil, nil
 		}
+		labelFilters, err := labelFiltersQuery(args.LabelFilters)
+		if err != nil {
+			return utils.ToolErrorResult(err.Error()), nil, nil
+		}
 
 		// Cannot overflow: parseTimestampArg rejects times before 2000, so both ends are positive.
 		span := endTime - startTime
@@ -171,7 +227,7 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			AlertGroupID:   args.AlertGroupID,
 			RuleName:       args.RuleName,
 			AlertGroupName: args.AlertGroupName,
-			LabelFilters:   args.LabelFilters,
+			LabelFilters:   labelFilters,
 			State:          args.State,
 		}
 		samples := make([][]ruleState, points)
