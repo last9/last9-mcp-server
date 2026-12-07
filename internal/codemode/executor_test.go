@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -95,12 +95,12 @@ func testRegistry(t *testing.T) *Registry {
 func TestRegistrySearchAndSignature(t *testing.T) {
 	reg := testRegistry(t)
 
-	all := reg.Search("", 10, false)
+	all := reg.Search("", 10, searchDetailDefault)
 	if len(all) != 3 {
 		t.Fatalf("empty query returned %d tools, want 3", len(all))
 	}
 
-	exact := reg.Search("get_logs", 10, false)
+	exact := reg.Search("get_logs", 10, searchDetailDefault)
 	if len(exact) != 1 || exact[0].Name != "get_logs" {
 		t.Fatalf("exact search = %+v, want get_logs", exact)
 	}
@@ -112,7 +112,7 @@ func TestRegistrySearchAndSignature(t *testing.T) {
 		t.Fatalf("signature = %q, want %q", exact[0].Signature, wantSig)
 	}
 
-	kw := reg.Search("metrics RED", 5, false)
+	kw := reg.Search("metrics RED", 5, searchDetailDefault)
 	if len(kw) == 0 || kw[0].Name != "get_service_summary" {
 		t.Fatalf("keyword search = %+v, want get_service_summary first", kw)
 	}
@@ -140,36 +140,40 @@ func TestRegistrySearchAppliesLimitToEveryQuery(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := len(reg.Search(tt.query, tt.limit, false)); got != tt.want {
+			if got := len(reg.Search(tt.query, tt.limit, searchDetailDefault)); got != tt.want {
 				t.Fatalf("Search(%q, %d) returned %d tools, want %d", tt.query, tt.limit, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestRegistrySearchShapesEveryQueryConsistently(t *testing.T) {
+func TestRegistrySearchDetailLevels(t *testing.T) {
 	reg := NewRegistry([]ToolEntry{
 		{Name: "get_logs", Description: "Query logs.\nFull details.", InputSchema: map[string]any{"type": "object"}},
 		{Name: "get_metrics", Description: "Query metrics.\nFull details.", InputSchema: map[string]any{"type": "object"}},
 	})
-	for _, query := range []string{"", "metrics", "get_logs"} {
-		t.Run(query, func(t *testing.T) {
-			withoutSchema := reg.Search(query, 1, false)
-			if len(withoutSchema) != 1 {
-				t.Fatalf("Search(%q) returned %d matches, want 1", query, len(withoutSchema))
-			}
-			if query != "get_logs" && (withoutSchema[0].Description != "" || withoutSchema[0].InputSchema != nil) {
-				t.Fatalf("Search(%q, includeSchema=false) included details: %+v", query, withoutSchema[0])
-			}
-
-			withSchema := reg.Search(query, 1, true)
-			if len(withSchema) != 1 {
-				t.Fatalf("Search(%q) returned %d matches, want 1", query, len(withSchema))
-			}
-			if withSchema[0].Description == "" || withSchema[0].InputSchema == nil {
-				t.Fatalf("Search(%q, includeSchema=true) omitted details: %+v", query, withSchema[0])
-			}
-		})
+	for _, tt := range []struct {
+		level           SearchDetailLevel
+		wantSignature   bool
+		wantDescription bool
+		wantInputSchema bool
+	}{
+		{level: SearchDetailNames},
+		{level: SearchDetailSignatures, wantSignature: true},
+		{level: SearchDetailFull, wantSignature: true, wantDescription: true, wantInputSchema: true},
+	} {
+		for _, query := range []string{"metrics", "get_metrics"} {
+			t.Run(string(tt.level)+"/"+query, func(t *testing.T) {
+				matches := reg.Search(query, 1, tt.level)
+				if len(matches) != 1 {
+					t.Fatalf("Search returned %d matches, want 1", len(matches))
+				}
+				got := matches[0]
+				if (got.Signature != "") != tt.wantSignature || (got.Description != "") != tt.wantDescription || (got.InputSchema != nil) != tt.wantInputSchema {
+					t.Fatalf("Search detail %q = %+v", tt.level, got)
+				}
+			})
+		}
 	}
 }
 
@@ -199,22 +203,21 @@ func TestExecutorRunSyncAndAwait(t *testing.T) {
 }
 
 func TestRecordedCallFieldsStayJSONSafeAndByteBounded(t *testing.T) {
-	for _, size := range []int{maxResultPreviewBytes - 1, maxResultPreviewBytes, maxResultPreviewBytes + 1} {
-		for _, input := range []string{
-			strings.Repeat("x", size),
-			utf8Text(size, maxResultPreviewBytes-1),
-		} {
-			got := truncatePreview(input)
-			if !utf8.ValidString(got) {
-				t.Fatalf("truncatePreview returned invalid UTF-8: %q", got)
-			}
-			if len(got) > maxResultPreviewBytes {
-				t.Fatalf("truncatePreview returned %d bytes, want at most %d", len(got), maxResultPreviewBytes)
-			}
+	for _, size := range []int{DefaultMaxEvidenceBytes - 1, DefaultMaxEvidenceBytes, DefaultMaxEvidenceBytes + 1} {
+		got, truncated := boundEvidence(strings.Repeat("x", size), DefaultMaxEvidenceBytes)
+		encoded, err := json.Marshal(got)
+		if err != nil {
+			t.Fatalf("marshal bounded evidence: %v", err)
+		}
+		if len(encoded) > DefaultMaxEvidenceBytes+64 {
+			t.Fatalf("bounded evidence encoded to %d bytes", len(encoded))
+		}
+		if truncated != (size+2 > DefaultMaxEvidenceBytes) {
+			t.Fatalf("size %d truncated = %v", size, truncated)
 		}
 	}
 
-	got := recordArgs(map[string]any{"unsupported": func() {}})
+	got := boundArguments(map[string]any{"unsupported": func() {}})
 	if truncated, _ := got["_truncated"].(bool); !truncated {
 		t.Fatalf("recordArgs returned unmarshalable args: %#v", got)
 	}
@@ -301,11 +304,12 @@ func TestExecutorUsesFirstToolResultTextBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run failed: %v", err)
 	}
-	if res.Output != "{\n  \"service\": \"checkout\"\n}" {
+	if res.Output != `{"service":"checkout"}` {
 		t.Fatalf("output = %q, want parsed payload only", res.Output)
 	}
-	if len(res.Calls) != 1 || res.Calls[0].ResultPreview != payload {
-		t.Fatalf("calls = %+v, want payload-only result preview", res.Calls)
+	wantEvidence := map[string]any{"service": "checkout"}
+	if len(res.Calls) != 1 || !reflect.DeepEqual(res.Calls[0].Evidence, wantEvidence) {
+		t.Fatalf("calls = %+v, want payload-only evidence %v", res.Calls, wantEvidence)
 	}
 }
 
@@ -349,11 +353,64 @@ func TestExecutorParallel(t *testing.T) {
 		t.Fatalf("Calls = %d, want 3", len(res.Calls))
 	}
 	for _, call := range res.Calls {
-		id := call.Args["id"]
-		wantPreview := fmt.Sprintf(`{"id":%v}`, id)
-		if call.ResultPreview != wantPreview {
-			t.Errorf("call with args %v has preview %q, want %q", call.Args, call.ResultPreview, wantPreview)
+		id := call.Arguments["id"]
+		wantEvidence := map[string]any{"id": id}
+		if !reflect.DeepEqual(call.Evidence, wantEvidence) {
+			t.Errorf("call with arguments %v has evidence %#v, want %#v", call.Arguments, call.Evidence, wantEvidence)
 		}
+	}
+}
+
+func TestExecutorParallelBoundsTraceAtCallLimit(t *testing.T) {
+	var executions atomic.Int32
+	reg := NewRegistry([]ToolEntry{{
+		Name: "bounded_read",
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			executions.Add(1)
+			return textResult(`{"ok":true}`), nil
+		},
+	}})
+	exec := NewExecutor(reg, Limits{MaxCalls: 2})
+
+	res, err := exec.Run(context.Background(), `
+		const specs = Array.from({length: 1000}, () => ({tool: "bounded_read", args: {}}));
+		return last9.parallel(specs);
+	`)
+	if err == nil || !strings.Contains(err.Error(), "exceeded maximum of 2 tool calls") {
+		t.Fatalf("expected max-calls error, got: %v", err)
+	}
+	if got := executions.Load(); got != 2 {
+		t.Fatalf("executions = %d, want 2", got)
+	}
+	if len(res.Calls) != 2 {
+		t.Fatalf("Calls = %d, want 2", len(res.Calls))
+	}
+}
+
+func TestExecutorSequentialBoundsTraceAtCallLimit(t *testing.T) {
+	var executions atomic.Int32
+	reg := NewRegistry([]ToolEntry{{
+		Name: "bounded_read",
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			executions.Add(1)
+			return textResult(`{"ok":true}`), nil
+		},
+	}})
+	exec := NewExecutor(reg, Limits{MaxCalls: 2})
+
+	res, err := exec.Run(context.Background(), `
+		for (let i = 0; i < 1000; i++) {
+			try { last9.bounded_read({}); } catch (_) {}
+		}
+	`)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if got := executions.Load(); got != 2 {
+		t.Fatalf("executions = %d, want 2", got)
+	}
+	if len(res.Calls) > 3 {
+		t.Fatalf("Calls = %d, want at most 3", len(res.Calls))
 	}
 }
 
@@ -373,7 +430,7 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run failed: %v", err)
 		}
-		if !strings.Contains(res.Output, `"req": "undefined"`) || !strings.Contains(res.Output, `"proc": "undefined"`) {
+		if !strings.Contains(res.Output, `"req":"undefined"`) || !strings.Contains(res.Output, `"proc":"undefined"`) {
 			t.Fatalf("unexpected globals: %s", res.Output)
 		}
 	})
@@ -496,7 +553,7 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run failed: %v", err)
 		}
-		if !res.Truncated || !strings.Contains(res.Output, "output truncated at 40 bytes") {
+		if !res.Truncated || !strings.Contains(res.Output, "output truncated at 128 bytes") {
 			t.Fatalf("expected truncated output, got: %+v", res)
 		}
 	})

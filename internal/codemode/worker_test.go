@@ -2,6 +2,7 @@ package codemode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -11,6 +12,88 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+type typedWorkerEvidence struct {
+	Body     string `json:"body"`
+	Password string `json:"password"`
+}
+
+func TestExecutorReturnsCompletedCallsWhenWorkerExits(t *testing.T) {
+	if os.Getenv("LAST9_TEST_EXIT_AFTER_CALL") == "1" {
+		workerExitAfterCall()
+	}
+
+	originalCommand := workerCommand
+	workerCommand = func(ctx context.Context) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestExecutorReturnsCompletedCallsWhenWorkerExits$")
+		cmd.Env = append(os.Environ(), "LAST9_TEST_EXIT_AFTER_CALL=1")
+		return cmd
+	}
+	defer func() { workerCommand = originalCommand }()
+
+	executor := NewExecutor(NewRegistry([]ToolEntry{{
+		Name: "get_ok",
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{StructuredContent: []typedWorkerEvidence{{
+				Body: strings.Repeat("x", 600), Password: "typed-leak-456",
+			}}}, nil
+		},
+	}}), Limits{})
+	result, err := executor.Run(context.Background(), `return last9.get_ok({});`)
+	if err == nil || !strings.Contains(err.Error(), "exited unexpectedly") {
+		t.Fatalf("worker exit error = %v, want exited unexpectedly", err)
+	}
+	if result == nil || len(result.Calls) != 1 || result.Calls[0].Tool != "get_ok" || result.Calls[0].IsError {
+		t.Fatalf("worker exit calls = %+v, want one successful get_ok call", result)
+	}
+	encoded, err := json.Marshal(result.Calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "typed-leak-456") {
+		t.Fatalf("worker exit calls leaked typed credential: %s", encoded)
+	}
+}
+
+func TestExecutorTimeoutRedactsTypedCompletedCallEvidence(t *testing.T) {
+	registry := NewRegistry([]ToolEntry{{
+		Name: "get_ok",
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{StructuredContent: typedWorkerEvidence{
+				Body: strings.Repeat("x", 600), Password: "typed-timeout-leak-789",
+			}}, nil
+		},
+	}})
+	executor := NewExecutor(registry, Limits{Timeout: 500 * time.Millisecond})
+
+	result, err := executor.Run(context.Background(), `last9.get_ok({}); while (true) {}`)
+	if !errors.Is(err, errExecutionTimeout) {
+		t.Fatalf("run error = %v, want execution timeout", err)
+	}
+	encoded, marshalErr := json.Marshal(result.Calls)
+	if marshalErr != nil {
+		t.Fatal(marshalErr)
+	}
+	if strings.Contains(string(encoded), "typed-timeout-leak-789") {
+		t.Fatalf("timeout calls leaked typed credential: %s", encoded)
+	}
+}
+
+func workerExitAfterCall() {
+	dec := json.NewDecoder(os.Stdin)
+	enc := json.NewEncoder(os.Stdout)
+	var msg workerMessage
+	if dec.Decode(&msg) != nil {
+		os.Exit(2)
+	}
+	if enc.Encode(workerMessage{Type: "call", ID: 1, Tool: "get_ok", Args: map[string]any{}}) != nil {
+		os.Exit(2)
+	}
+	if dec.Decode(&msg) != nil || msg.Type != "response" || msg.Error != "" {
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
 
 func TestWorkerAdmissionBoundsAndReleasesSlots(t *testing.T) {
 	admission := newWorkerAdmission(2)

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -52,6 +53,7 @@ type workerMessage struct {
 	Result     any               `json:"result,omitempty"`
 	Run        *RunResult        `json:"run,omitempty"`
 	Error      string            `json:"error,omitempty"`
+	Executed   bool              `json:"executed,omitempty"`
 	Limits     Limits            `json:"limits,omitempty"`
 	ID         int64             `json:"id,omitempty"`
 }
@@ -96,6 +98,9 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 	enc := json.NewEncoder(stdin)
 	dec := json.NewDecoder(stdout)
 	var writeMu sync.Mutex
+	// served traces the calls this process ran for the worker; it stands in for
+	// the worker's own trace when the worker is killed before reporting it.
+	var served callTrace
 	if err := enc.Encode(workerMessage{Type: "run", Code: code, Names: e.registry.Names(), Signatures: e.registry.Signatures(), Limits: e.limits}); err != nil {
 		_ = cmd.Process.Kill()
 		return nil, fmt.Errorf("send script to worker: %w", err)
@@ -104,25 +109,55 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 		var msg workerMessage
 		if err := dec.Decode(&msg); err != nil {
 			waitErr := cmd.Wait()
+			partial := &RunResult{Calls: served.snapshot()}
 			if execCtx.Err() != nil {
-				return nil, errExecutionTimeout
+				return partial, errExecutionTimeout
 			}
-			return nil, fmt.Errorf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
+			return partial, fmt.Errorf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
 		}
 		switch msg.Type {
 		case "call":
 			go func(msg workerMessage) {
 				response := workerMessage{Type: "response", ID: msg.ID}
+				start := time.Now()
+				var preview string
 				entry, ok := e.registry.Lookup(msg.Tool)
 				if !ok {
 					response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
-				} else if res, callErr := entry.call(execCtx, msg.Args); callErr != nil {
+				} else if prepared, prepareErr := entry.prepare(msg.Args); prepareErr != nil {
+					response.Error = prepareErr.Error()
+				} else if res, callErr := entry.call(execCtx, prepared); callErr != nil {
+					response.Executed = true
 					response.Error = callErr.Error()
 				} else if res != nil && res.IsError {
+					response.Executed = true
+					response.Args = prepared
 					response.Error = extractResultText(res)
+					preview = response.Error
 				} else {
-					response.Result, _ = toolResultValue(res)
+					response.Executed = true
+					response.Args = prepared
+					response.Result, preview = toolResultValue(res)
 				}
+				args := msg.Args
+				if response.Args != nil {
+					args = response.Args
+				}
+				evidence := any(preview)
+				if response.Result != nil {
+					evidence = response.Result
+				}
+				evidence, evidenceTruncated := boundEvidence(redactValue(evidence), DefaultMaxEvidenceBytes)
+				served.add(CallRecord{
+					Sequence:          int(msg.ID),
+					Tool:              msg.Tool,
+					Arguments:         boundArguments(redactMap(args)),
+					Executed:          response.Executed,
+					DurationMs:        time.Since(start).Milliseconds(),
+					IsError:           response.Error != "",
+					Evidence:          evidence,
+					EvidenceTruncated: evidenceTruncated,
+				})
 				writeMu.Lock()
 				_ = enc.Encode(response)
 				writeMu.Unlock()
@@ -131,6 +166,9 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			_ = stdin.Close()
 			if err := cmd.Wait(); err != nil {
 				return nil, fmt.Errorf("script worker: %w", err)
+			}
+			if msg.Error == errExecutionTimeout.Error() {
+				return msg.Run, errExecutionTimeout
 			}
 			if msg.Error != "" {
 				return msg.Run, errors.New(msg.Error)
@@ -141,6 +179,23 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			return nil, fmt.Errorf("script worker sent unknown message %q", msg.Type)
 		}
 	}
+}
+
+type callTrace struct {
+	mu    sync.Mutex
+	calls []CallRecord
+}
+
+func (t *callTrace) add(rec CallRecord) {
+	t.mu.Lock()
+	t.calls = append(t.calls, rec)
+	t.mu.Unlock()
+}
+
+func (t *callTrace) snapshot() []CallRecord {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]CallRecord{}, t.calls...)
 }
 
 // RunWorker serves one code-mode execution over stdin and stdout.
@@ -189,7 +244,16 @@ func RunWorker(in io.Reader, out io.Writer) error {
 				return nil, err
 			}
 			response := <-ch
+			if response.Args != nil {
+				clear(args)
+				for key, value := range response.Args {
+					args[key] = value
+				}
+			}
 			if response.Error != "" {
+				if !response.Executed {
+					return nil, notExecutedError{err: errors.New(response.Error)}
+				}
 				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: response.Error}}}, nil
 			}
 			text, ok := response.Result.(string)

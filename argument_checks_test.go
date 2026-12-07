@@ -396,7 +396,7 @@ func TestRegisteredDashboardWritesAcceptRoundTripDefaults(t *testing.T) {
 			writes.Add(1)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example"}}`))
+		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example","created_by":"user-7"}}`))
 	}))
 	t.Cleanup(api.Close)
 	session := connectTestSession(t, writeToolTestConfig(api.URL), api.Client())
@@ -426,7 +426,10 @@ func TestRegisteredDashboardWritesAcceptRoundTripDefaults(t *testing.T) {
 				}
 				wantReads := readsBefore
 				if tool == "update_dashboard" {
-					wantReads++
+					wantReads += 2
+					if text := toolResultText(result); !strings.Contains(text, `"created_by":"user-7"`) {
+						t.Fatalf("update result did not use stored dashboard: %s", text)
+					}
 				}
 				if got := reads.Load(); got != wantReads {
 					t.Fatalf("upstream reads = %d, want %d", got, wantReads)
