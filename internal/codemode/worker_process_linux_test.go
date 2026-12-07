@@ -5,16 +5,20 @@ package codemode
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sys/unix"
 )
 
 const workerCanary = "LAST9_WORKER_ENV_CANARY=must-not-leak"
@@ -67,6 +71,62 @@ func TestWorkerOpenFilesAreLimited(t *testing.T) {
 		}
 	}
 	t.Fatal("worker limits lack an open-file limit")
+}
+
+const syscallFilterHeld = "worker syscall filter held"
+
+func TestWorkerSyscallFilterBlocksProcessCreation(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWorkerSyscallFilterHelper$", "-test.v")
+	cmd.Env = append(os.Environ(), "LAST9_WORKER_SYSCALL_FILTER_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("filtered helper failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), syscallFilterHeld) {
+		t.Fatalf("filtered helper did not finish its checks:\n%s", out)
+	}
+}
+
+// TestWorkerSyscallFilterHelper installs the filter in its own process, since a
+// seccomp filter can never be removed.
+func TestWorkerSyscallFilterHelper(t *testing.T) {
+	if os.Getenv("LAST9_WORKER_SYSCALL_FILTER_HELPER") == "" {
+		return
+	}
+	if err := filterWorkerSyscalls(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Goroutines locked to threads force the runtime to clone new threads,
+	// which the filter must still allow.
+	var locked sync.WaitGroup
+	release := make(chan struct{})
+	for range 8 {
+		locked.Add(1)
+		go func() {
+			runtime.LockOSThread()
+			locked.Done()
+			<-release
+		}()
+	}
+	locked.Wait()
+	close(release)
+
+	if err := exec.Command(os.Args[0], "-test.run=^$").Run(); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("starting a process under the filter: %v, want EPERM", err)
+	}
+	// On success this replaces the helper, which then never prints its marker.
+	if err := syscall.Exec(os.Args[0], []string{os.Args[0], "-test.run=^$"}, nil); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("exec under the filter: %v, want EPERM", err)
+	}
+	// Unfiltered, peeking at an untraced process fails with ESRCH instead.
+	if _, err := unix.PtracePeekData(os.Getpid(), 0, make([]byte, 8)); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("ptrace under the filter: %v, want EPERM", err)
+	}
+	if _, err := unix.ProcessVMReadv(os.Getpid(), nil, nil, 0); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("process_vm_readv under the filter: %v, want EPERM", err)
+	}
+	fmt.Println(syscallFilterHeld)
 }
 
 func TestWorkerStartLeavesServerThreadsUnrestricted(t *testing.T) {
