@@ -15,6 +15,10 @@ func ValidatePlatform() error {
 
 func configureWorkerProcess(*exec.Cmd) {}
 
-func applyWorkerMemoryLimit(int64) error {
+func startWorkerProcess(cmd *exec.Cmd) (release func(), err error) {
+	return func() {}, cmd.Start()
+}
+
+func applyWorkerLimits(int64) error {
 	return errUnsupportedPlatform
 }
