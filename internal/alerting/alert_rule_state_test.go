@@ -31,8 +31,9 @@ func newAlertRuleStateTestConfig(serverURL string) models.Config {
 }
 
 type alertRuleStateDatapoint struct {
-	Timestamp int64 `json:"timestamp"`
-	IsFiring  int   `json:"is_firing"`
+	Timestamp      int64  `json:"timestamp"`
+	TimestampLocal string `json:"timestamp_local,omitempty"`
+	IsFiring       int    `json:"is_firing"`
 }
 
 func decodeAlertRuleStateResult(t *testing.T, result *mcp.CallToolResult) map[string][]alertRuleStateDatapoint {
@@ -132,6 +133,38 @@ func TestAlertRuleStateHandler_GroupsRulesAcrossTimestamps(t *testing.T) {
 	}
 }
 
+func TestAlertRuleStateHandler_PreservesRuleMapWithClientTimezone(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"timestamp": 1718000000,
+			"window": 60,
+			"alert_rules": [{"rule_id": "test-rule", "state": "firing"}]
+		}`))
+	}))
+	defer server.Close()
+
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}
+	result, _, err := NewAlertRuleStateHandler(server.Client(), newAlertRuleStateTestConfig(server.URL))(
+		context.Background(), req, AlertRuleStateRequest{
+			StartTime: ts(1718000000),
+			EndTime:   ts(1718000001),
+			Step:      60,
+		},
+	)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	decoded := decodeAlertRuleStateResult(t, result)
+	if len(decoded) != 1 {
+		t.Fatalf("Expected only the rule-ID entry, got keys: %v", mapKeys(decoded))
+	}
+	if got := decoded["test-rule"][0].TimestampLocal; got != "2024-06-10T11:43:20+05:30" {
+		t.Fatalf("Expected local timestamp, got %q", got)
+	}
+}
+
 func TestAlertRuleStateHandler_ForwardsFilters(t *testing.T) {
 	var mu sync.Mutex
 	var captured url.Values
@@ -165,12 +198,40 @@ func TestAlertRuleStateHandler_ForwardsFilters(t *testing.T) {
 		"alert_group_id":   "group-7",
 		"rule_name":        ".*latency.*",
 		"alert_group_name": ".*api.*",
-		"label_filters":    "env=prod,team=core",
+		"label_filters":    "env:prod,team:core",
 		"state":            "firing",
 	}
 	for key, want := range expected {
 		if got := captured.Get(key); got != want {
 			t.Errorf("Expected query param %s=%q, got %q", key, want, got)
+		}
+	}
+}
+
+func TestLabelFiltersQuery(t *testing.T) {
+	accepted := map[string]string{
+		"cluster=a":                 "cluster:a",
+		"cluster:a":                 "cluster:a",
+		`cluster="a"`:               "cluster:a",
+		" env = prod , team=core ":  "env:prod,team:core",
+		"instance=host:9090":        "instance:host:9090",
+		"service.name=checkout-api": "service.name:checkout-api",
+		"":                          "",
+	}
+	for in, want := range accepted {
+		got, err := labelFiltersQuery(in)
+		if err != nil || got != want {
+			t.Errorf("labelFiltersQuery(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{`cluster=~"a|b|c"`, "cluster!=a", "cluster!~a", "cluster=a|b", "cluster", "=a", "cluster=", "a=1,,b=2"} {
+		_, err := labelFiltersQuery(in)
+		if err == nil {
+			t.Errorf("labelFiltersQuery(%q) accepted, want error", in)
+			continue
+		}
+		if !strings.Contains(err.Error(), "e.g. cluster=prod,env=staging") {
+			t.Errorf("labelFiltersQuery(%q) error %q does not show the expected form", in, err)
 		}
 	}
 }

@@ -28,8 +28,18 @@ func NewDeleteAlertHandler(client *http.Client, cfg models.Config) func(context.
 		if err := validateAlertRuleID(args.ID); err != nil {
 			return utils.ToolErrorResult(err.Error()), nil, nil
 		}
+		ctx, cancel := newAlertWriteContext(ctx)
+		defer cancel()
 		api := last9api.NewClient(client, cfg)
-		if _, refusal, err := requireRuleInGroup(ctx, api, args.EntityID, args.ID); refusal != nil || err != nil {
+		lookupCtx, cancelLookup := newAlertWriteLookupContext(ctx)
+		_, refusal, err := requireRuleInGroup(lookupCtx, api, args.EntityID, args.ID)
+		cancelLookup()
+		if refusal != nil || err != nil {
+			if err != nil {
+				if result, lookupErr := alertWriteLookupResult("delete_alert", lookupCtx, err); result != nil {
+					return result, nil, lookupErr
+				}
+			}
 			return refusal, nil, err
 		}
 		body, err := entities.DeleteAlertRule(ctx, api,

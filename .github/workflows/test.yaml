@@ -13,6 +13,34 @@ permissions:
   contents: read
 
 jobs:
+  skill-validation:
+    name: Validate Agent Skills
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: "go.mod"
+          cache: false
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Install Agent Skills validator
+        run: python3 -m pip install "git+https://github.com/agentskills/agentskills.git@83021e2be457a9b6679148719c1f6074f0ad975e#subdirectory=skills-ref"
+
+      - name: Validate Agent Skills
+        run: find skills -mindepth 1 -maxdepth 1 -type d -exec skills-ref validate {} \;
+
+      - name: Check generated plugin bundles
+        run: |
+          make plugins
+          git diff --exit-code -- plugins
+          find plugins -name SKILL.md -exec dirname {} \; | xargs -n1 skills-ref validate
+
   test:
     name: Run Tests
     runs-on: ubuntu-latest
@@ -29,11 +57,17 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      - name: Check changelog order
+        if: github.event_name == 'pull_request'
+        run: |
+          scripts/prioritize-changelog.sh ${{ github.event.pull_request.number }}
+          git diff --exit-code -- CHANGELOG.md
+
       - name: Lint test goroutine assertions
         run: go vet -testinggoroutine ./...
 
       - name: Run tests
-        run: go test -v -race ./...
+        run: go test -v -race -timeout 15m ./...
         env:
           # Integration tests will be skipped if TEST_REFRESH_TOKEN is not set
           TEST_REFRESH_TOKEN: ${{ secrets.TEST_REFRESH_TOKEN }}

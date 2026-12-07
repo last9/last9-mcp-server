@@ -100,10 +100,11 @@ tq-017/log_query gate run in the PR body.
 The four highest-token tools — `get_logs`, `get_traces`, `get_service_logs`,
 `prometheus_range_query` — serve a short `*_base.md` description (firing blurb + critical
 rules + a `last9://reference/...` pointer). Their full manuals live in
-`internal/prompts/references/` (`logjson.md`, `tracejson.md`, `service_logs.md`,
-`metrics.md`, `investigation.md`) and are registered as MCP resources in `resources.go`.
-`alerting.md` is the shared manual for the alert tools; their descriptions keep the critical
-rules and a one-line pointer to it.
+`skills/last9-query-languages/references/` (`logjson.md`, `tracejson.md`,
+`service_logs.md`, `metrics.md`) and are registered as MCP resources in `resources.go`.
+`investigation.md` lives in `skills/investigate-latency-spike/references/`.
+`skills/author-alert/references/alerting.md` is the shared manual for the alert tools; their
+descriptions keep the critical rules and a one-line pointer to it.
 
 - The `*_base.md` suffix means progressive disclosure and nothing else. A description with
   no manual of its own must not carry it.
@@ -179,6 +180,12 @@ asserts per-toolset membership and copy — update it in the same change.
 
 ### Prompts and resources
 
+**Guidance lives in `skills/`.** Agent Skill `SKILL.md` files and their one-level
+`references/` are the single source for workflow prompts and reference resources. The Go
+server embeds those files, strips skill frontmatter from prompt bodies, and preserves the
+existing MCP prompt names and `last9://reference/*` URIs. Change guidance in `skills/`, not
+in `internal/prompts`.
+
 **`workflows.Register` and `registerReferenceResources` are siblings of `registerAllTools`,
 at all three call sites.** They are not tools and must not be nested inside
 `registerAllTools`.
@@ -187,8 +194,8 @@ Three call sites: `buildServer` in `main.go` (stdio, and `--http` once per effec
 set), and `dump.go` twice — once for `dump-tools`, once for
 `dump-prompts`. Miss one and `dump_prompts_test.go` fails on a prompt count with no hint why.
 
-MCP prompts live one-per-file in `internal/workflows/`, with their text embedded in
-`internal/prompts/prompts.go` as `<Name>Workflow`.
+MCP prompt registration lives one-per-file in `internal/workflows/`; its text comes from
+the corresponding Agent Skill through `internal/prompts/prompts.go` as `<Name>Workflow`.
 
 ### Server instructions
 

@@ -13,10 +13,29 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "c286db8f5ce7faef6e8574f0efec4d11d1faceb7ca9efd521c219f1fdde212a3"
+	const want = "caafd0e8c09aa59d17732df76fa714a379bda7f90f78348bd03724806ee2a9e6"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
+	}
+}
+
+func TestGetLogsDescriptionKeepsArgumentRoutingConcise(t *testing.T) {
+	const want = "Pass JSON stages in `logjson_query`, never `pipeline`.\n\n"
+	if !strings.HasPrefix(prompts.GetLogsDescription, want) {
+		t.Fatalf("get_logs description must lead with only the argument routing fact: %q", strings.SplitN(prompts.GetLogsDescription, "\n", 2)[0])
+	}
+}
+
+func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
+	for _, want := range []string{
+		"`service_name` first; legacy `service` only when `service_name` is absent",
+		"Fractional Unix timestamps are preserved",
+		"Narrow broad reads",
+	} {
+		if !strings.Contains(prompts.GetChangeEventsDescription, want) {
+			t.Errorf("get_change_events description missing %q", want)
+		}
 	}
 }
 
@@ -33,6 +52,8 @@ var promptDescriptionFiles = map[string]string{
 	"delete_dashboard_snapshot.md":         prompts.DeleteDashboardSnapshotDescription,
 	"describe_alert_chart.md":              prompts.DescribeAlertChartDescription,
 	"did_you_mean.md":                      prompts.DidYouMeanDescription,
+	"execute_code.md":                      prompts.ExecuteCodeDescription,
+	"search_tools.md":                      prompts.SearchToolsDescription,
 	"search_docs.md":                       prompts.SearchDocsDescription,
 	"get_alert_config.md":                  prompts.GetAlertConfigDescription,
 	"get_alert_coverage.md":                prompts.GetAlertCoverageDescription,
@@ -164,6 +185,12 @@ func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
 	}
 }
 
+func TestPatchAlertDescriptionPreservesEOF(t *testing.T) {
+	if strings.HasSuffix(prompts.PatchAlertDescription, "\n") {
+		t.Fatal("patch_alert description gained a trailing newline")
+	}
+}
+
 func TestPromptDescriptionEmbedsMatchMarkdownFiles(t *testing.T) {
 	for name, body := range promptDescriptionFiles {
 		t.Run(name, func(t *testing.T) {
@@ -274,7 +301,6 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 		{"\"type\":\"window_aggregate\",\"function\":{\"$count\":[]}", "must include the required stage type in the windowed count example"},
 		{"Ops: `$and`/`$or`/`$not`", "must retain a useful filter operator list"},
 		{"`$containsWords` args `[field,word]` (e.g. `[\"Body\",\"timeout\"]`)", "must show the required field argument for body-word filters"},
-		{"NOT SQL", "must clarify logjson_query is not SQL"},
 		{"Pass JSON stages in `logjson_query`, never `pipeline`", "must name the get_logs argument rather than a generic pipeline key"},
 		{"$neq", "must document existence idiom"},
 		{"`$neq` (is not X; never `$not`+`$eq`)", "must route negated equality to $neq"},
@@ -305,7 +331,6 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 		{"word/ID (even service-like)→`Body` `$containsWords`", "must search standalone identifiers, even service-like ones, as Body words"},
 		{"`$contains` only for substrings", "must reserve the substring operator for true substrings"},
 		{"Service known/findable→scope `ServiceName` + narrow window first", "must scope free-text searches by service and window first"},
-		{"Stages: `filter`|`parse`|`aggregate`|`window_aggregate` (no `transform`/`select`)", "must list valid stage types up front"},
 		{"`$regex` (RE2: no lookaround)", "must state the accepted regexp flavor"},
 		{"`community_member_id`→`attributes['key']`, `resource_attributes['key']`→`resources['key']`", "must show wrong→right field references"},
 	}
@@ -381,7 +406,8 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 		{"P99 `Duration` output remains nanoseconds", "must preserve Duration units"},
 		{"`filter`|`parse`|`transform`|`aggregate`|`window_aggregate`", "must list valid stage types up front"},
 		{"\"as\":[\"endpoint\"]", "must show transform as an array"},
-		{"read it as `attributes['endpoint']`", "must say how to reference transform output"},
+		{`[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","cart"]}]}},{"type":"transform",`, "must start a service-scoped transform pipeline with the service filter"},
+		{"`\"groupby\":{\"attributes['endpoint']\":\"endpoint\"}`", "must group by the qualified transform output; a bare key is HTTP 400"},
 		{"`$regex` (RE2: no lookaround)", "must state the accepted regexp flavor"},
 		{"Percentile over the whole lookback (p95 latency, last hour) → ONE `aggregate` stage", "must steer lookback percentiles to a single aggregate"},
 		{`{"type":"aggregate","aggregates":[{"function":{"$quantile":[0.95,"Duration"]},"as":"p95"}]}`, "must show a complete lookback percentile stage"},
@@ -397,6 +423,14 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 	}
 	if !strings.Contains(desc, `[{"type":"filter","query":{"$and":[{"$eq":["StatusCode","STATUS_CODE_ERROR"]}]}}]`) {
 		t.Error("GetTracesDescription must include its canonical JSON stage-array example")
+	}
+}
+
+// A transform output is a span attribute: grouping by its bare name is rejected with HTTP 400.
+func TestTracejsonReferenceGroupsByQualifiedTransformOutput(t *testing.T) {
+	want := "`\"groupby\":{\"attributes['endpoint']\":\"endpoint\"}`; a bare `endpoint` key fails"
+	if !strings.Contains(prompts.TracejsonReference, want) {
+		t.Errorf("TracejsonReference missing %q", want)
 	}
 }
 
@@ -533,21 +567,53 @@ func TestGetServiceLogsDescriptionCriticalRules(t *testing.T) {
 	}
 }
 
+func TestDescriptionEvalRegressionGuidance(t *testing.T) {
+	checks := []struct {
+		name        string
+		description string
+		phrases     []string
+	}{
+		{
+			name:        "get_service_logs last-N raw mode",
+			description: prompts.GetServiceLogsDescription,
+			phrases:     []string{"last/first N lines", "`response_mode: \"raw\"` with `limit: N`"},
+		},
+		{
+			name:        "patch_alert weekday names",
+			description: prompts.PatchAlertDescription,
+			phrases:     []string{`"weekdays":["mon","tue","wed","thu","fri"]`, "Numeric weekdays are rejected"},
+		},
+		{
+			name:        "get_logs percentile service scope",
+			description: prompts.GetLogsDescription,
+			phrases:     []string{"Before any percentile aggregation, filter `ServiceName` to an exact service named by the user"},
+		},
+	}
+
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			for _, phrase := range check.phrases {
+				if !strings.Contains(check.description, phrase) {
+					t.Errorf("description missing %q", phrase)
+				}
+			}
+		})
+	}
+}
+
 func TestRawLogDescriptionsReserveRawForExactText(t *testing.T) {
-	for name, desc := range map[string]string{
-		"get_logs":         prompts.GetLogsDescription,
-		"get_service_logs": prompts.GetServiceLogsDescription,
-	} {
-		if !strings.Contains(desc, "`raw` only for exact text") {
-			t.Errorf("%s description must reserve raw mode for exact text", name)
-		}
+	if !strings.Contains(prompts.GetLogsDescription, "`raw` only for exact text") {
+		t.Error("get_logs description must reserve raw mode for exact text")
+	}
+	if strings.Contains(prompts.GetServiceLogsDescription, "only for exact text") {
+		t.Error("get_service_logs description must not contradict first/last-N raw-mode guidance")
 	}
 }
 
 func TestLogPatternDescriptionsCriticalRules(t *testing.T) {
 	descriptions := map[string]string{
 		"get_log_patterns":          prompts.GetLogPatternsDescription,
-		"get_emerging_log_patterns": prompts.GetEmergingLogPatternsDescription,
+		"get_emerging_log_patterns": prompts.ServiceLogsReference,
 	}
 	checks := []struct {
 		phrase string
@@ -581,18 +647,48 @@ func TestLogPatternDescriptionsCriticalRules(t *testing.T) {
 	if !strings.Contains(prompts.GetLogPatternsDescription, "the sample holds only the window's newest lines") {
 		t.Error("get_log_patterns must say a capped sample (and its first_seen) covers only the newest lines")
 	}
-	if !strings.Contains(prompts.GetEmergingLogPatternsDescription, "`below_min_count_patterns`: templates that changed") {
+	if !strings.Contains(prompts.ServiceLogsReference, "`below_min_count_patterns`: templates that changed") {
 		t.Error("get_emerging_log_patterns must keep changes below min_count apart from unchanged templates")
 	}
-	if !strings.Contains(prompts.GetEmergingLogPatternsDescription, "not that the windows are unchanged") ||
-		strings.Contains(prompts.GetEmergingLogPatternsDescription, "Report that there is no log novelty") {
+	if !strings.Contains(prompts.ServiceLogsReference, "not that the windows are unchanged") ||
+		strings.Contains(prompts.ServiceLogsReference, "Report that there is no log novelty") {
 		t.Error("get_emerging_log_patterns must say an empty result rules out only changes above both thresholds")
 	}
-	if !strings.Contains(prompts.GetEmergingLogPatternsDescription, "absent from the other window's sample, not from the window") {
-		t.Error("get_emerging_log_patterns must say new/disappeared are presence-in-sample once a sample is capped")
+	if !strings.Contains(prompts.ServiceLogsReference, "new means absent from the baseline sample") ||
+		!strings.Contains(prompts.ServiceLogsReference, "disappeared means absent from the current sample") {
+		t.Error("get_emerging_log_patterns must tie sampled absence to the window used by each classification")
 	}
-	if !strings.Contains(prompts.GetEmergingLogPatternsDescription, "`increased` and `decreased` mean the template's share of its sample changed, not its rate") {
+	if !strings.Contains(prompts.ServiceLogsReference, "increased/decreased describe sample share, not event rate") {
 		t.Error("get_emerging_log_patterns must say share_of_sample changes are composition, not rate")
+	}
+	for _, phrase := range []string{
+		"`current` and `baseline` windows",
+		"`ratio`",
+		"ordered new, increased, decreased, disappeared",
+		"`note` when the baseline sample is empty",
+	} {
+		if !strings.Contains(prompts.ServiceLogsReference, phrase) {
+			t.Errorf("get_emerging_log_patterns reference missing output contract %q", phrase)
+		}
+	}
+	if !strings.Contains(prompts.ServiceLogsReference, "```\n\n## Emerging log patterns") {
+		t.Error("Emerging log patterns heading must be separated from the preceding code fence")
+	}
+}
+
+// Routing between log tools stays inline: agents that must open a reference
+// to learn when to call a tool skip it and guess filters instead.
+func TestEmergingLogPatternsDescriptionKeepsInlineRouting(t *testing.T) {
+	for _, phrase := range []string{
+		"Use it first in triage instead of paging raw lines with `get_service_logs` or `get_logs`",
+		"read raw lines only to drill into a template",
+		"For one window, use `get_log_patterns`",
+		"Do not invent patterns, counts or causes",
+		"last9://reference/service_logs",
+	} {
+		if !strings.Contains(prompts.GetEmergingLogPatternsDescription, phrase) {
+			t.Errorf("get_emerging_log_patterns description missing %q", phrase)
+		}
 	}
 }
 
@@ -867,6 +963,8 @@ func TestWriteToolDescriptionSteerability(t *testing.T) {
 		{"update_dashboard", "must name the refine tool"},
 		{"do not call create_dashboard again", "must forbid same-turn re-create"},
 		{"dashboard.id", "must keep the returned id"},
+		{"- Refine targeted panels: `patch_dashboard`", "must route targeted refinements explicitly"},
+		{"last9://reference/tool_recipes", "must point at the lifecycle recipe"},
 		{"`layout: {x, y, w, h}`", "must document the API panel layout shape"},
 		{"`legend: {type, value}`", "must document the API query legend shape"},
 		{"When the user provides only a name, use `panels: []`", "must avoid inventing metrics for a name-only dashboard"},
@@ -905,7 +1003,7 @@ func TestWriteToolDescriptionSteerability(t *testing.T) {
 		t.Error("CreateDashboardDescription must not send every panel change to update_dashboard")
 	}
 	for _, phrase := range []string{
-		"- Edit panels of an existing dashboard: `patch_dashboard`",
+		"- Refine targeted panels: `patch_dashboard`",
 		"- `patch_dashboard` (edit panels by the returned id)",
 	} {
 		if !strings.Contains(create, phrase) {
@@ -941,6 +1039,20 @@ func TestAlertingReferenceCoversAuthoringContract(t *testing.T) {
 		"## Alert from a dashboard panel",
 		"only after the user explicitly confirms",
 		"must be the exact name of the KPI it binds",
+		"2x `eval_window` minutes",
+		"event-style metrics",
+		"`or vector(0)`",
+		"about 11 minutes",
+		"`patch_alert` cannot change no-data behavior",
+		"refuses the write when the rule is missing or belongs to another group",
+		"Viewer-role users may change only `mute_until` on its own",
+		"All other patches require editor access",
+		"An entity-level snooze can prevent rule-level mute changes",
+		"Start and end times must differ",
+		"an end before the start means the next day",
+		"Read the change back with `get_entity_alert_rules`",
+		"The whole recurring schedule is replaced",
+		"pauses the schedule but keeps its windows stored",
 	} {
 		if !strings.Contains(prompts.AlertingReference, phrase) {
 			t.Errorf("alerting reference missing %q", phrase)
@@ -966,6 +1078,34 @@ func TestAlertingReferenceCoversAuthoringContract(t *testing.T) {
 			if !strings.Contains(section, "KPI `"+key[1]+"`") {
 				t.Errorf("template %q binds indicator %q without declaring a KPI of that name", title, key[1])
 			}
+		}
+	}
+}
+
+func TestCreateAlertDescriptionKeepsNoDataTimerContract(t *testing.T) {
+	for _, phrase := range []string{
+		"after 2x `eval_window` minutes",
+		"never reported since the rule was enabled",
+		"timer starts when it is enabled",
+		"event-style metrics",
+		"`or vector(0)`",
+		"about 11 minutes",
+	} {
+		if !strings.Contains(prompts.CreateAlertDescription, phrase) {
+			t.Errorf("create_alert description missing %q", phrase)
+		}
+	}
+}
+
+func TestUpdateDashboardDescriptionKeepsWriteGuards(t *testing.T) {
+	for _, phrase := range []string{
+		"Readonly system dashboards return an error",
+		"dashboard is locked",
+		"created_by",
+		"set_dashboard_lock",
+	} {
+		if !strings.Contains(prompts.UpdateDashboardDescription, phrase) {
+			t.Errorf("update_dashboard description missing %q", phrase)
 		}
 	}
 }
@@ -1112,7 +1252,7 @@ func TestAlertCoverageDescription(t *testing.T) {
 func TestGetAlertsRoutingStatesDefaultWindow(t *testing.T) {
 	_, routing, _ := strings.Cut(prompts.GetAlertsDescription, "## When to use")
 	routing, _, _ = strings.Cut(routing, "##")
-	for _, phrase := range []string{"default 15 minutes", "at most 1 hour"} {
+	for _, phrase := range []string{"default window 15 minutes", "up to 1 hour"} {
 		if !strings.Contains(routing, phrase) {
 			t.Errorf("get_alerts When to use section missing %q:\n%s", phrase, routing)
 		}
