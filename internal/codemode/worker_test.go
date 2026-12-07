@@ -22,6 +22,9 @@ func TestParentRelayEnforcesCallLimit(t *testing.T) {
 	if got := responses[2].Error; !strings.Contains(got, "maximum of 2 tool calls") {
 		t.Fatalf("third response error = %q, want parent call-limit error", got)
 	}
+	if responses[2].Executed {
+		t.Fatal("call rejected by the parent limit reported executed")
+	}
 }
 
 func TestParentRelayEnforcesCumulativeByteLimit(t *testing.T) {
@@ -35,6 +38,9 @@ func TestParentRelayRejectsOversizedSingleResult(t *testing.T) {
 	responses := runFakeWorker(t, fakeWorkerFixture{"single", Limits{MaxRawBytes: 5}, textResult("abcdef")})
 	if got := responses[0].Error; !strings.Contains(got, "result too large") || !strings.Contains(got, "narrow the query or time range") {
 		t.Fatalf("response error = %q, want explicit oversized-result guidance", got)
+	}
+	if !responses[0].Executed {
+		t.Fatal("oversized result reported not executed, though the tool ran")
 	}
 }
 
