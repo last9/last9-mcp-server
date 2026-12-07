@@ -98,7 +98,8 @@ func seccompFilters(t *testing.T, pid int) int {
 			return count
 		}
 	}
-	t.Fatal("kernel does not report seccomp filters")
+	// Seccomp_filters appeared in Linux 5.9; older kernels still apply the filter.
+	t.Skip("kernel does not report seccomp filters")
 	return 0
 }
 
