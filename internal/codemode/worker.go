@@ -2,6 +2,7 @@ package codemode
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,8 +23,39 @@ import (
 const WorkerArgument = "__last9_code_mode_worker"
 
 const maxConcurrentWorkers = 4
+const maxWorkerStderrBytes = 4 << 10
+const workerStderrTruncatedMarker = "\n... [truncated]"
 
 type workerAdmission chan struct{}
+
+type cappedBuffer struct {
+	buffer    bytes.Buffer
+	remaining int
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	written := len(p)
+	if len(p) > b.remaining {
+		p = p[:b.remaining]
+		b.truncated = true
+	}
+	_, _ = b.buffer.Write(p)
+	b.remaining -= len(p)
+	return written, nil
+}
+
+func (b *cappedBuffer) Len() int {
+	return b.buffer.Len()
+}
+
+func (b *cappedBuffer) String() string {
+	stderr := b.buffer.String()
+	if !b.truncated {
+		return stderr
+	}
+	return stderr[:len(stderr)-len(workerStderrTruncatedMarker)] + workerStderrTruncatedMarker
+}
 
 func newWorkerAdmission(limit int) workerAdmission {
 	return make(workerAdmission, limit)
@@ -53,6 +86,7 @@ type workerMessage struct {
 	Result     any               `json:"result,omitempty"`
 	Run        *RunResult        `json:"run,omitempty"`
 	Error      string            `json:"error,omitempty"`
+	Executed   bool              `json:"executed,omitempty"`
 	Limits     Limits            `json:"limits,omitempty"`
 	ID         int64             `json:"id,omitempty"`
 }
@@ -83,6 +117,10 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 	}
 	defer codeModeWorkers.release()
 	cmd := workerCommand(execCtx)
+	cmd.Env = []string{}
+	configureWorkerProcess(cmd)
+	stderr := &cappedBuffer{remaining: maxWorkerStderrBytes}
+	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("start script worker: %w", err)
@@ -112,7 +150,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			if execCtx.Err() != nil {
 				return partial, errExecutionTimeout
 			}
-			return partial, fmt.Errorf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
+			return partial, unexpectedWorkerExit(waitErr, stderr.String())
 		}
 		switch msg.Type {
 		case "call":
@@ -123,20 +161,39 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 				entry, ok := e.registry.Lookup(msg.Tool)
 				if !ok {
 					response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
-				} else if res, callErr := entry.call(execCtx, msg.Args); callErr != nil {
+				} else if prepared, prepareErr := entry.prepare(msg.Args); prepareErr != nil {
+					response.Error = prepareErr.Error()
+				} else if res, callErr := entry.call(execCtx, prepared); callErr != nil {
+					response.Executed = true
 					response.Error = callErr.Error()
 				} else if res != nil && res.IsError {
+					response.Executed = true
+					response.Args = prepared
 					response.Error = extractResultText(res)
 					preview = response.Error
 				} else {
+					response.Executed = true
+					response.Args = prepared
 					response.Result, preview = toolResultValue(res)
 				}
+				args := msg.Args
+				if response.Args != nil {
+					args = response.Args
+				}
+				evidence := any(preview)
+				if response.Result != nil {
+					evidence = response.Result
+				}
+				evidence, evidenceTruncated := boundEvidence(redactValue(evidence), DefaultMaxEvidenceBytes)
 				served.add(CallRecord{
-					Tool:          msg.Tool,
-					Args:          recordArgs(msg.Args),
-					DurationMs:    time.Since(start).Milliseconds(),
-					IsError:       response.Error != "",
-					ResultPreview: truncatePreview(preview),
+					Sequence:          int(msg.ID),
+					Tool:              msg.Tool,
+					Arguments:         boundArguments(redactMap(args)),
+					Executed:          response.Executed,
+					DurationMs:        time.Since(start).Milliseconds(),
+					IsError:           response.Error != "",
+					Evidence:          evidence,
+					EvidenceTruncated: evidenceTruncated,
 				})
 				writeMu.Lock()
 				_ = enc.Encode(response)
@@ -145,7 +202,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 		case "done":
 			_ = stdin.Close()
 			if err := cmd.Wait(); err != nil {
-				return nil, fmt.Errorf("script worker: %w", err)
+				return nil, unexpectedWorkerExit(err, stderr.String())
 			}
 			if msg.Error == errExecutionTimeout.Error() {
 				return msg.Run, errExecutionTimeout
@@ -159,6 +216,14 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			return nil, fmt.Errorf("script worker sent unknown message %q", msg.Type)
 		}
 	}
+}
+
+func unexpectedWorkerExit(waitErr error, stderr string) error {
+	message := fmt.Sprintf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
+	if stderr = strings.TrimSpace(stderr); stderr != "" {
+		message += "; stderr: " + strconv.Quote(stderr)
+	}
+	return errors.New(message)
 }
 
 type callTrace struct {
@@ -224,7 +289,16 @@ func RunWorker(in io.Reader, out io.Writer) error {
 				return nil, err
 			}
 			response := <-ch
+			if response.Args != nil {
+				clear(args)
+				for key, value := range response.Args {
+					args[key] = value
+				}
+			}
 			if response.Error != "" {
+				if !response.Executed {
+					return nil, notExecutedError{err: errors.New(response.Error)}
+				}
 				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: response.Error}}}, nil
 			}
 			text, ok := response.Result.(string)

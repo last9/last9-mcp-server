@@ -12,12 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
 ### Fixed
 - `get_alert_rule_state` sends `label_filters` in the `key:value` form the API parses, so documented `key=value` filters no longer fail every sample; regex, negation and `a|b` values are rejected locally with the expected form, a call without `start_time`/`end_time` names them and how to fill them, and the description explains how `step` sets the sample count and what sparse sampling misses (#831).
+- Code Mode workers no longer inherit server environment variables, are killed when their Linux parent exits, and include bounded stderr in unexpected-exit diagnostics (#822).
+- `execute_code` now returns the same versioned, ordered inner-call trace in text and `structuredContent`, keeps the complete envelope within its effective output limit, clamps undersized limits to the minimum envelope, and recursively redacts credential fields and text values, including quoted, backslash-delimited and authorization-scheme values (#818).
 - `execute_code` preserves its trailing inner-tool call summary when bounding large successful or error output, so clients without structured-content support can still record which tools ran (#823).
 - `update_dashboard` now re-reads the stored dashboard after a successful write, so its `created_by`, `created_at` and `metadata` match `get_dashboard` instead of reflecting empty identity fields from the update response (#824).
 - `execute_code` keeps its `structuredContent.calls` trace when a script times out or its worker exits early, listing every inner call that finished; the timeout text now names next steps instead of the generic tool-call deadline message (#807).
 - `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and its description shows how to map a bounded interval to `time_iso` and `window` and to explain the one-hour snapshot limit instead of shortening or splitting a longer interval (#666).
 
 ### Changed
+- The MCP Server Card (`/server-card`, `/mcp/server-card`) and the registry `server.json` now list profiles among the supported data and carry the Last9 icon (`https://last9.io/favicon.png`, 256×256 PNG) in `icons`, so registries and clients can display it (#830).
 - Tool definitions are smaller: dashboard and alert authoring details and emerging-log comparison rules now live in reference resources, repeated schema prose is shorter, and CI caps both individual definitions and the full catalog to prevent token-cost regressions (#719).
 
 ## [0.25.0] - 2026-12-05
