@@ -48,6 +48,20 @@ func TestSetLoopLifecycle_ExplicitVersionSkipsRead(t *testing.T) {
 	}
 }
 
+func TestSetLoopLifecycle_NegativeVersionRefusedBeforeIO(t *testing.T) {
+	api, srv := newFakeLoopsAPI(t, nil)
+	result, _, err := NewSetLoopLifecycleHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, SetLoopLifecycleArgs{LoopID: "loop-1", Status: "draft", Version: int64Ptr(-1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := resultText(t, result); !result.IsError || !strings.Contains(text, "version") {
+		t.Fatalf("result = %s", text)
+	}
+	if n := len(api.seen()); n != 0 {
+		t.Fatalf("refused call sent %d requests", n)
+	}
+}
+
 func TestSetLoopLifecycle_EnableSurfacesGraphValidationNodes(t *testing.T) {
 	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
 		"GET /loops/loop-1": {body: loopV3},
