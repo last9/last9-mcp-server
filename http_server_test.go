@@ -365,7 +365,8 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var manifest struct {
-		Icons []struct {
+		Description string `json:"description"`
+		Icons       []struct {
 			Src      string   `json:"src"`
 			MIMEType string   `json:"mimeType"`
 			Sizes    []string `json:"sizes"`
@@ -382,6 +383,9 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 	}
 	if len(manifest.Icons) != 1 {
 		t.Fatalf("server.json icons = %+v", manifest.Icons)
+	}
+	if !strings.Contains(strings.ToLower(manifest.Description), "profiles") {
+		t.Errorf("server.json description = %q, want profiles mentioned", manifest.Description)
 	}
 
 	for _, path := range []string{"/server-card", "/mcp/server-card"} {
