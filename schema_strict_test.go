@@ -197,6 +197,51 @@ func TestNormalizeSchemaIsAdditive(t *testing.T) {
 	}
 }
 
+func TestNullableMapsOnlyLoosensNestedMaps(t *testing.T) {
+	const raw = `{
+	  "type":"object","additionalProperties":false,
+	  "properties":{
+	    "m":{"type":"object","additionalProperties":{"type":"object","additionalProperties":{}}},
+	    "s":{"type":"object","additionalProperties":false,"properties":{"k":{"type":"string"}}},
+	    "empty":{"type":"object","additionalProperties":false},
+	    "list":{"type":"array","items":{"type":"object","additionalProperties":true}},
+	    "either":{"anyOf":[{"type":"object","additionalProperties":{}}]}
+	  },
+	  "$defs":{"d":{"type":"object","additionalProperties":{"type":"string"}}}
+	}`
+	var s map[string]any
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatal(err)
+	}
+	nullableMaps(s, true)
+	// MCP requires an object result, so even a map-shaped root stays non-nullable.
+	mapRoot := map[string]any{"type": "object", "additionalProperties": map[string]any{}}
+	nullableMaps(mapRoot, true)
+
+	props := s["properties"].(map[string]any)
+	m := props["m"].(map[string]any)
+	nullable, object := []any{"null", "object"}, "object"
+	for _, tc := range []struct {
+		name string
+		got  any
+		want any
+	}{
+		{"root", s["type"], object},
+		{"map root", mapRoot["type"], object},
+		{"struct", props["s"].(map[string]any)["type"], object},
+		{"empty struct", props["empty"].(map[string]any)["type"], object},
+		{"map", m["type"], nullable},
+		{"map of maps", m["additionalProperties"].(map[string]any)["type"], nullable},
+		{"array items", props["list"].(map[string]any)["items"].(map[string]any)["type"], nullable},
+		{"anyOf branch", props["either"].(map[string]any)["anyOf"].([]any)[0].(map[string]any)["type"], nullable},
+		{"$defs map", s["$defs"].(map[string]any)["d"].(map[string]any)["type"], nullable},
+	} {
+		if !reflect.DeepEqual(tc.got, tc.want) {
+			t.Errorf("%s: type = %v, want %v", tc.name, tc.got, tc.want)
+		}
+	}
+}
+
 func TestServedOutputSchemasAcceptNullMaps(t *testing.T) {
 	var buf bytes.Buffer
 	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
