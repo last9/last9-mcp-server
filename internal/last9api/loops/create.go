@@ -1,6 +1,7 @@
 package loops
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -72,7 +73,9 @@ type Rejection struct {
 	Field      string
 }
 
-// RejectionOf extracts the API's error envelope from a 4xx write failure.
+// RejectionOf extracts the API's error envelope from a 4xx write failure. When the body
+// has no error.message (another envelope shape, or not JSON), Message falls back to the
+// sanitized, size-bounded body and then the status text, so a reason is never blank.
 func RejectionOf(err error) (Rejection, bool) {
 	var upstream *utils.UpstreamHTTPError
 	if !errors.As(err, &upstream) || upstream.StatusCode < 400 || upstream.StatusCode >= 500 {
@@ -86,10 +89,11 @@ func RejectionOf(err error) (Rejection, bool) {
 		} `json:"error"`
 	}
 	_ = json.Unmarshal([]byte(upstream.Body), &envelope)
+	message := cmp.Or(envelope.Error.Message, upstream.Body, http.StatusText(upstream.StatusCode))
 	return Rejection{
 		StatusCode: upstream.StatusCode,
 		Code:       envelope.Error.Code,
-		Message:    envelope.Error.Message,
+		Message:    message,
 		Field:      envelope.Error.Field,
 	}, true
 }
