@@ -168,8 +168,12 @@ func TestTypedAlertsDisabledStateAcrossCodeModeRelays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("execute Code Mode script: %v", err)
 	}
-	if got := firstResultText(t, result); !strings.HasPrefix(got, "0") {
-		t.Fatalf("Code Mode output = %q, want empty alert_rules array", got)
+	var evidence codemode.ExecuteCodeEvidence
+	if err := json.Unmarshal([]byte(firstResultText(t, result)), &evidence); err != nil {
+		t.Fatalf("decode Code Mode result: %v", err)
+	}
+	if !strings.HasPrefix(evidence.Output, "0") {
+		t.Fatalf("Code Mode output = %q, want empty alert_rules array", evidence.Output)
 	}
 }
 

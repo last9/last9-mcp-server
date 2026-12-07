@@ -1,0 +1,269 @@
+//go:build linux
+
+package codemode
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const workerCanary = "LAST9_WORKER_ENV_CANARY=must-not-leak"
+
+func TestWorkerDoesNotInheritEnvironment(t *testing.T) {
+	cmd, workerPID := startWorkerParent(t)
+	defer stopProcess(cmd.Process)
+	defer stopProcess(workerPID)
+
+	environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", workerPID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(environ), workerCanary) {
+		t.Fatal("worker inherited server environment canary")
+	}
+}
+
+func TestWorkerCannotGainPrivileges(t *testing.T) {
+	skipIfInheritedNoNewPrivs(t)
+	cmd, workerPID := startWorkerParent(t)
+	defer stopProcess(cmd.Process)
+	defer stopProcess(workerPID)
+
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", workerPID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(status), "NoNewPrivs:\t1\n") {
+		t.Fatal("worker runs without no_new_privs")
+	}
+}
+
+func TestWorkerOpenFilesAreLimited(t *testing.T) {
+	cmd, workerPID := startWorkerParent(t)
+	defer stopProcess(cmd.Process)
+	defer stopProcess(workerPID)
+
+	limits, err := os.ReadFile(fmt.Sprintf("/proc/%d/limits", workerPID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("Max open files %d %d files", workerMaxOpenFiles, workerMaxOpenFiles)
+	for _, line := range strings.Split(string(limits), "\n") {
+		if strings.HasPrefix(line, "Max open files") {
+			if got := strings.Join(strings.Fields(line), " "); got != want {
+				t.Fatalf("worker open-file limit = %q, want %q", got, want)
+			}
+			return
+		}
+	}
+	t.Fatal("worker limits lack an open-file limit")
+}
+
+func TestWorkerStartLeavesServerThreadsUnrestricted(t *testing.T) {
+	skipIfInheritedNoNewPrivs(t)
+	executor := NewExecutor(NewRegistry(nil), Limits{})
+	if _, err := executor.Run(context.Background(), `return 1;`); err != nil {
+		t.Fatal(err)
+	}
+
+	// The forking thread exits asynchronously once the worker is reaped.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		restricted := restrictedThread()
+		if restricted == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server thread %s kept no_new_privs after starting a worker", restricted)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The runtime never ends its main thread, so forking from it would leave the
+// server's main thread restricted for good. Unlike the no_new_privs checks,
+// this holds even when the test process inherited no_new_privs.
+func TestWorkerIsNeverForkedFromServerMainThread(t *testing.T) {
+	mainThread := strconv.Itoa(os.Getpid())
+	for range 20 {
+		cmd := exec.Command("sleep", "60")
+		release, err := startWorkerProcess(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forker := forkingThread(cmd.Process.Pid)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		release()
+		if forker == mainThread {
+			t.Fatal("worker was forked from the server's main thread")
+		}
+		if forker == "" {
+			t.Fatal("no server thread lists the worker as its child")
+		}
+	}
+}
+
+func forkingThread(childPID int) string {
+	tasks, err := os.ReadDir("/proc/self/task")
+	if err != nil {
+		return ""
+	}
+	for _, task := range tasks {
+		children, err := os.ReadFile(fmt.Sprintf("/proc/self/task/%s/children", task.Name()))
+		if err != nil {
+			continue
+		}
+		for _, child := range strings.Fields(string(children)) {
+			if child == strconv.Itoa(childPID) {
+				return task.Name()
+			}
+		}
+	}
+	return ""
+}
+
+func restrictedThread() string {
+	tasks, err := os.ReadDir("/proc/self/task")
+	if err != nil {
+		return ""
+	}
+	for _, task := range tasks {
+		status, err := os.ReadFile(fmt.Sprintf("/proc/self/task/%s/status", task.Name()))
+		if err == nil && strings.Contains(string(status), "NoNewPrivs:\t1\n") {
+			return task.Name()
+		}
+	}
+	return ""
+}
+
+// skipIfInheritedNoNewPrivs skips when a sandbox already set no_new_privs on
+// the test process: every worker inherits it, so the worker's own setting
+// cannot be observed.
+func skipIfInheritedNoNewPrivs(t *testing.T) {
+	t.Helper()
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(status), "NoNewPrivs:\t1\n") {
+		t.Skip("test process already runs with no_new_privs")
+	}
+}
+
+func TestWorkerDiesWithParent(t *testing.T) {
+	cmd, workerPID := startWorkerParent(t)
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !processRunning(workerPID) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stopProcess(workerPID)
+	t.Fatalf("worker %d outlived parent", workerPID)
+}
+
+func TestWorkerParentHelper(t *testing.T) {
+	if os.Getenv("LAST9_WORKER_PARENT_HELPER") == "" {
+		return
+	}
+
+	entered := make(chan struct{})
+	executor := NewExecutor(NewRegistry([]ToolEntry{{
+		Name: "block",
+		Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+			close(entered)
+			select {}
+		},
+	}}), Limits{Timeout: 30 * time.Second})
+	go func() {
+		_, _ = executor.Run(context.Background(), `return last9.block({});`)
+	}()
+	<-entered
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		workerPID := firstChildPID(os.Getpid())
+		if workerPID != "" {
+			fmt.Println(workerPID)
+			select {}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	os.Exit(2)
+}
+
+func firstChildPID(pid int) string {
+	tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+	if err != nil {
+		return ""
+	}
+	for _, task := range tasks {
+		children, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/children", pid, task.Name()))
+		if err == nil && strings.TrimSpace(string(children)) != "" {
+			return strings.Fields(string(children))[0]
+		}
+	}
+	return ""
+}
+
+func startWorkerParent(t *testing.T) (*exec.Cmd, int) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWorkerParentHelper$")
+	cmd.Env = append(os.Environ(), "LAST9_WORKER_PARENT_HELPER=1", workerCanary)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		stopProcess(cmd.Process)
+		t.Fatal(err)
+	}
+	workerPID, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		stopProcess(cmd.Process)
+		t.Fatalf("worker pid %q: %v", line, err)
+	}
+	return cmd, workerPID
+}
+
+func processRunning(pid int) bool {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if os.IsNotExist(err) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	fields := strings.Fields(string(stat))
+	return len(fields) < 3 || fields[2] != "Z"
+}
+
+func stopProcess(process any) {
+	switch value := process.(type) {
+	case *os.Process:
+		_ = value.Kill()
+	case int:
+		_ = syscall.Kill(value, syscall.SIGKILL)
+	}
+}
