@@ -152,6 +152,30 @@ func TestCodeModePreservesRequestMetadataForInnerTools(t *testing.T) {
 	}
 }
 
+func TestCodeModeEvidenceUsesValidatedArguments(t *testing.T) {
+	type args struct {
+		Count int `json:"count"`
+	}
+	handler := func(context.Context, *mcp.CallToolRequest, args) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"ok":true}`}}}, nil, nil
+	}
+	entry, err := buildCodeModeEntry(&mcp.Tool{Name: "get_example", InputSchema: map[string]any{
+		"type": "object", "properties": map[string]any{"count": map[string]any{"type": "integer"}},
+	}}, handler, func(string) bool { return true })
+	if err != nil {
+		t.Fatalf("buildCodeModeEntry: %v", err)
+	}
+	execute := codemode.NewExecuteCodeHandler(codemode.NewExecutor(codemode.NewRegistry([]codemode.ToolEntry{entry}), codemode.Limits{}))
+	result, _, err := execute(context.Background(), nil, codemode.ExecuteCodeArgs{Code: `return last9.get_example({count: "42"});`})
+	if err != nil || result.IsError {
+		t.Fatalf("execute_code: err=%v result=%+v", err, result)
+	}
+	evidence := result.StructuredContent.(codemode.ExecuteCodeEvidence)
+	if got := evidence.Calls[0].Arguments["count"]; got != float64(42) {
+		t.Fatalf("validated count = %#v, want 42", got)
+	}
+}
+
 func TestExecuteCodeStopsWithStoredHTTPRequest(t *testing.T) {
 	requestCtx, cancelRequest := context.WithCancel(context.Background())
 	detached := context.WithValue(context.Background(), requestLifetimeKey{}, requestCtx)
@@ -196,7 +220,11 @@ func TestExecuteCodeDeadlineKeepsCallTrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal structuredContent: %v", err)
 	}
-	if want := `{"calls":[{"tool":"get_ok",`; !strings.HasPrefix(string(raw), want) {
+	var evidence codemode.ExecuteCodeEvidence
+	if err := json.Unmarshal(raw, &evidence); err != nil {
+		t.Fatalf("unmarshal structuredContent: %v", err)
+	}
+	if len(evidence.Calls) != 1 || evidence.Calls[0].Tool != "get_ok" {
 		t.Fatalf("structuredContent = %s, want the get_ok call trace", raw)
 	}
 }
@@ -256,6 +284,21 @@ func TestCodeModeDumpToolsSurface(t *testing.T) {
 	}
 	if !strings.Contains(codeOut.Instructions, "## Code mode") {
 		t.Error("code mode instructions missing Code mode section")
+	}
+	executeTool := roCodeOut.Tools[0]
+	schema, ok := executeTool.OutputSchema.(map[string]any)
+	if !ok || schema["type"] != "object" {
+		t.Fatalf("execute_code output schema = %#v, want object schema", executeTool.OutputSchema)
+	}
+	for _, gap := range strictGaps(schema, " output", false) {
+		t.Errorf("execute_code%s", gap)
+	}
+	searchSchema, err := json.Marshal(roCodeOut.Tools[1].InputSchema)
+	if err != nil {
+		t.Fatalf("marshal search_tools input schema: %v", err)
+	}
+	if !bytes.Contains(searchSchema, []byte("1-500")) {
+		t.Fatalf("search_tools input schema does not advertise limit 1-500: %s", searchSchema)
 	}
 	if strings.Contains(codeOut.Instructions, "Configured direct tools") {
 		t.Error("code mode instructions claim direct tools remain when none are configured")
@@ -343,7 +386,7 @@ func TestCodeModeEndToEndSearchAndExecute(t *testing.T) {
 		t.Fatalf("execute_code failed: err=%v res=%+v: %s", err, execRes, execRes.Content[0].(*mcp.TextContent).Text)
 	}
 	execText := execRes.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(execText, "prod-metrics") || !strings.Contains(execText, "list_datasources(") {
+	if !strings.Contains(execText, "prod-metrics") || !strings.Contains(execText, `"tool":"list_datasources"`) {
 		t.Fatalf("unexpected execute_code output: %s", execText)
 	}
 
