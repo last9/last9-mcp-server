@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -433,11 +435,39 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 		}
 	})
 
+	t.Run("constructor cannot reach host objects or environment", func(t *testing.T) {
+		const canary = "code-mode-env-canary"
+		t.Setenv("LAST9_CODE_MODE_TEST_CANARY", canary)
+		exec := NewExecutor(reg, Limits{})
+		attacks := []string{
+			`return this.constructor.constructor("return process")().env.LAST9_CODE_MODE_TEST_CANARY;`,
+			`return ({}).constructor.constructor("return process")().env.LAST9_CODE_MODE_TEST_CANARY;`,
+		}
+		for _, attack := range attacks {
+			res, err := exec.Run(context.Background(), attack)
+			if err == nil {
+				t.Fatalf("constructor escape succeeded with output %q", res.Output)
+			}
+			if strings.Contains(err.Error(), canary) || (res != nil && strings.Contains(res.Output, canary)) {
+				t.Fatalf("constructor escape exposed environment canary: result=%+v err=%v", res, err)
+			}
+		}
+		if os.Getenv("LAST9_CODE_MODE_TEST_CANARY") != canary {
+			t.Fatal("test process environment canary was not set")
+		}
+	})
+
 	t.Run("blocks unknown or write tools", func(t *testing.T) {
 		exec := NewExecutor(reg, Limits{})
-		_, err := exec.Run(context.Background(), `return last9.call("create_dashboard", {});`)
-		if err == nil || !strings.Contains(err.Error(), "not available in code mode") {
-			t.Fatalf("expected not-available error, got: %v", err)
+		attacks := []string{
+			`return last9.call("create_dashboard", {});`,
+			`return last9.parallel([{tool: "create_dashboard", args: {}}]);`,
+		}
+		for _, attack := range attacks {
+			_, err := exec.Run(context.Background(), attack)
+			if err == nil || !strings.Contains(err.Error(), "not available in code mode") {
+				t.Fatalf("write-tool attack %q: expected not-available error, got: %v", attack, err)
+			}
 		}
 	})
 
@@ -461,6 +491,62 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 		}
 	})
 
+	t.Run("enforces concurrency and call cap under parallel", func(t *testing.T) {
+		var inFlight atomic.Int32
+		var maxInFlight atomic.Int32
+		var completed atomic.Int32
+		parallelReg := NewRegistry([]ToolEntry{{
+			Name: "bounded_read",
+			Call: func(ctx context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+				current := inFlight.Add(1)
+				defer inFlight.Add(-1)
+				for {
+					seen := maxInFlight.Load()
+					if current <= seen || maxInFlight.CompareAndSwap(seen, current) {
+						break
+					}
+				}
+				select {
+				case <-time.After(20 * time.Millisecond):
+					completed.Add(1)
+					return textResult(`{"ok":true}`), nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			},
+		}})
+		exec := NewExecutor(parallelReg, Limits{MaxCalls: 20, MaxConcurrency: 5})
+		_, err := exec.Run(context.Background(), `
+			return last9.parallel(Array.from({length: 21}, () => ({tool: "bounded_read", args: {}})));
+		`)
+		if err == nil || !strings.Contains(err.Error(), "exceeded maximum of 20 tool calls") {
+			t.Fatalf("parallel call-cap error = %v", err)
+		}
+		if got := maxInFlight.Load(); got != 5 {
+			t.Fatalf("maximum parallel calls = %d, want 5", got)
+		}
+		if got := completed.Load(); got != 20 {
+			t.Fatalf("completed parallel calls = %d, want 20", got)
+		}
+	})
+
+	t.Run("enforces byte cap under parallel", func(t *testing.T) {
+		payloadReg := NewRegistry([]ToolEntry{{
+			Name: "payload_read",
+			Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+				return textResult(strings.Repeat("x", 32)), nil
+			},
+		}})
+		exec := NewExecutor(payloadReg, Limits{MaxRawBytes: 63})
+		_, err := exec.Run(context.Background(), `return last9.parallel([
+			{tool: "payload_read", args: {}},
+			{tool: "payload_read", args: {}},
+		]);`)
+		if err == nil || !strings.Contains(err.Error(), "exceeded maximum cumulative tool payload") {
+			t.Fatalf("parallel byte-cap error = %v", err)
+		}
+	})
+
 	t.Run("truncates oversized output", func(t *testing.T) {
 		exec := NewExecutor(reg, Limits{MaxOutputBytes: 40})
 		res, err := exec.Run(context.Background(), `return "a".repeat(200);`)
@@ -477,6 +563,53 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 		_, err := exec.Run(context.Background(), `while (true) {}`)
 		if err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("expected timeout error, got: %v", err)
+		}
+	})
+
+	t.Run("interrupts pathological regexp and cleans up worker", func(t *testing.T) {
+		timeoutExec := NewExecutor(reg, Limits{Timeout: 80 * time.Millisecond})
+		_, err := timeoutExec.Run(context.Background(), `return /^(a+)+$/.test("a".repeat(30) + "!");`)
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("pathological regexp error = %v, want timeout", err)
+		}
+		recoveryExec := NewExecutor(reg, Limits{Timeout: 5 * time.Second})
+		res, err := recoveryExec.Run(context.Background(), `return "worker recovered";`)
+		if err != nil || res.Output != "worker recovered" {
+			t.Fatalf("run after regexp timeout: result=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("parallel failure waits for siblings and discards their results", func(t *testing.T) {
+		var completed atomic.Int32
+		var started sync.WaitGroup
+		started.Add(2)
+		parallelReg := NewRegistry([]ToolEntry{
+			{Name: "failed_read", Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+				return errResult("expected failure"), nil
+			}},
+			{Name: "sibling_read", Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
+				started.Done()
+				time.Sleep(40 * time.Millisecond)
+				completed.Add(1)
+				return textResult(`{"ok":true}`), nil
+			}},
+		})
+		exec := NewExecutor(parallelReg, Limits{MaxConcurrency: 3})
+		start := time.Now()
+		res, err := exec.Run(context.Background(), `return last9.parallel([
+			{tool: "failed_read", args: {}},
+			{tool: "sibling_read", args: {}},
+			{tool: "sibling_read", args: {}},
+		]);`)
+		started.Wait()
+		if err == nil || !strings.Contains(err.Error(), "expected failure") {
+			t.Fatalf("parallel failure error = %v", err)
+		}
+		if time.Since(start) < 40*time.Millisecond || completed.Load() != 2 {
+			t.Fatalf("parallel failure canceled siblings: elapsed=%s completed=%d", time.Since(start), completed.Load())
+		}
+		if res == nil || res.Output != "" || len(res.Calls) != 3 {
+			t.Fatalf("parallel failure result = %+v, want empty output and all three call records", res)
 		}
 	})
 
