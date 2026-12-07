@@ -2,6 +2,7 @@ package codemode
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,8 +23,39 @@ import (
 const WorkerArgument = "__last9_code_mode_worker"
 
 const maxConcurrentWorkers = 4
+const maxWorkerStderrBytes = 4 << 10
+const workerStderrTruncatedMarker = "\n... [truncated]"
 
 type workerAdmission chan struct{}
+
+type cappedBuffer struct {
+	buffer    bytes.Buffer
+	remaining int
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	written := len(p)
+	if len(p) > b.remaining {
+		p = p[:b.remaining]
+		b.truncated = true
+	}
+	_, _ = b.buffer.Write(p)
+	b.remaining -= len(p)
+	return written, nil
+}
+
+func (b *cappedBuffer) Len() int {
+	return b.buffer.Len()
+}
+
+func (b *cappedBuffer) String() string {
+	stderr := b.buffer.String()
+	if !b.truncated {
+		return stderr
+	}
+	return stderr[:len(stderr)-len(workerStderrTruncatedMarker)] + workerStderrTruncatedMarker
+}
 
 func newWorkerAdmission(limit int) workerAdmission {
 	return make(workerAdmission, limit)
@@ -84,6 +117,10 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 	}
 	defer codeModeWorkers.release()
 	cmd := workerCommand(execCtx)
+	cmd.Env = []string{}
+	configureWorkerProcess(cmd)
+	stderr := &cappedBuffer{remaining: maxWorkerStderrBytes}
+	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("start script worker: %w", err)
@@ -113,7 +150,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			if execCtx.Err() != nil {
 				return partial, errExecutionTimeout
 			}
-			return partial, fmt.Errorf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
+			return partial, unexpectedWorkerExit(waitErr, stderr.String())
 		}
 		switch msg.Type {
 		case "call":
@@ -165,7 +202,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 		case "done":
 			_ = stdin.Close()
 			if err := cmd.Wait(); err != nil {
-				return nil, fmt.Errorf("script worker: %w", err)
+				return nil, unexpectedWorkerExit(err, stderr.String())
 			}
 			if msg.Error == errExecutionTimeout.Error() {
 				return msg.Run, errExecutionTimeout
@@ -179,6 +216,14 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			return nil, fmt.Errorf("script worker sent unknown message %q", msg.Type)
 		}
 	}
+}
+
+func unexpectedWorkerExit(waitErr error, stderr string) error {
+	message := fmt.Sprintf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
+	if stderr = strings.TrimSpace(stderr); stderr != "" {
+		message += "; stderr: " + strconv.Quote(stderr)
+	}
+	return errors.New(message)
 }
 
 type callTrace struct {
