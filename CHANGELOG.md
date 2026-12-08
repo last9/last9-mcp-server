@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `create_loop` and launch job wrappers (`create_alert_investigation_loop`, `create_dashboard_report_loop`, `create_alert_health_loop`) in the `loops` toolset create disabled, simulated drafts via `POST /loops/loops`, map MCP `params` to API `inputs`, return `loop_id` plus `setup_gaps`/`next_steps` without graph or secret material, and verify via `get_loop` (#PR).
 - Loops read tools (`loops` toolset): `get_loops_status`, `list_loop_templates`, `list_loops`, and `get_loop`. They call org Loops routes, map `LOOPS_NOT_ENABLED` to an actionable response, and redact secret-bearing graph fields and values, including Cookie headers, on `get_loop`. Create and lifecycle tools are follow-ups (#638).
 - `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#821).
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).

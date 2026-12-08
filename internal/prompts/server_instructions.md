@@ -21,7 +21,7 @@
 {{- $raw := tools "get_logs" "get_traces" -}}
 {{- $logInventory := "" -}}
 {{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{else}}{{$logInventory = tools "prometheus_instant_query"}}{{end -}}
-{{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" -}}
+{{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" "create_loop" "create_alert_investigation_loop" "create_dashboard_report_loop" "create_alert_health_loop" -}}
 {{- $validate := tools "validate_dashboard" "preview_dashboard" -}}
 {{- $alertValidate := tools "validate_alert_expression" -}}
 {{- $alertDesign := tools "recommend_alert_config" "describe_alert_chart" -}}
@@ -167,6 +167,9 @@ Do not report routine query errors, empty results, or uncertainty about how to u
 {{- end}}
 {{- with tools "create_alert" "create_alert_from_chart"}}
 - Alert rules from {{.}} are created disabled{{with tools "patch_alert"}}; enable them with {{.}} after validating{{end}}.
+{{- end}}
+{{- with tools "create_loop" "create_alert_investigation_loop" "create_dashboard_report_loop" "create_alert_health_loop"}}
+- Loops from {{.}} are always draft, simulated and disabled; keep the returned loop_id and review it before any later lifecycle change.
 {{- end}}
 {{- with tools "create_alert_from_chart"}}
 - An alert on a Discover chart uses {{.}} with a catalog signal_key{{with tools "create_alert" "create_kpi"}}; never {{.}} even if the user pastes PromQL{{end}}.

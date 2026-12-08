@@ -110,6 +110,10 @@ var named = map[string][]string{
 		"list_loop_templates",
 		"list_loops",
 		"get_loop",
+		"create_loop",
+		"create_alert_investigation_loop",
+		"create_dashboard_report_loop",
+		"create_alert_health_loop",
 	},
 	"profiles": {
 		"get_profile_services",
