@@ -27,7 +27,7 @@ type CreateLoopInput struct {
 	ClientRequestID string
 }
 
-// ClientRequestIDField is the wire name of the idempotency key. POST /loops validates its
+// ClientRequestIDField is the wire name of the idempotency key. POST /loops/loops validates its
 // body strictly, so until the API accepts this key it rejects it with this field named.
 const ClientRequestIDField = "clientRequestId"
 
@@ -40,7 +40,7 @@ type createLoopBody struct {
 	ActionMode      string         `json:"actionMode"`
 }
 
-// CreateLoop calls POST /loops.
+// CreateLoop calls POST /loops/loops.
 func CreateLoop(ctx context.Context, c *last9api.Client, in CreateLoopInput) (*Detail, error) {
 	const op = "create loop"
 	body := createLoopBody{
