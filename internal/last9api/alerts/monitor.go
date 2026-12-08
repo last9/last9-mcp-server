@@ -99,7 +99,26 @@ func (in GetMonitorInput) query() url.Values {
 func GetMonitorDetails(ctx context.Context, c *last9api.Client, in GetMonitorInput) (GetMonitorDetailsResponse, error) {
 	var out GetMonitorDetailsResponse
 	err := c.Do(ctx, "alerts", last9api.Request{Method: http.MethodGet, Path: pathMonitor}, &out, last9api.WithQuery(in.query()), last9api.WithRequiredBody(), last9api.WithSuccessStatus(http.StatusOK))
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	// The alerts API sends null for an empty map. Callers index these fields.
+	for i := range out.AlertRules {
+		rule := &out.AlertRules[i]
+		if rule.RuleProperties == nil {
+			rule.RuleProperties = map[string]interface{}{}
+		}
+		for j := range rule.Alerts {
+			alert := &rule.Alerts[j]
+			if alert.Annotations == nil {
+				alert.Annotations = map[string]interface{}{}
+			}
+			if alert.GroupLabels == nil {
+				alert.GroupLabels = map[string]interface{}{}
+			}
+		}
+	}
+	return out, nil
 }
 
 // GetMonitor calls GET /alerts/monitor.
