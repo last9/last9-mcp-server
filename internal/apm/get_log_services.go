@@ -57,25 +57,25 @@ type logServicesResult struct {
 
 // NewGetLogServicesHandler lists services that send logs, from the log-index
 // service count metric, so log-only services absent from APM are included.
-func NewGetLogServicesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogServicesArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogServicesArgs) (*mcp.CallToolResult, any, error) {
+func NewGetLogServicesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogServicesArgs) (*mcp.CallToolResult, logServicesResult, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogServicesArgs) (*mcp.CallToolResult, logServicesResult, error) {
 		limit := defaultLogServicesLimit
 		if args.Limit != nil {
 			limit = *args.Limit
 		}
 		if limit < 1 || limit > maxLogServicesLimit {
-			return nil, nil, fmt.Errorf("limit must be between 1 and %d, got %d", maxLogServicesLimit, limit)
+			return nil, logServicesResult{}, fmt.Errorf("limit must be between 1 and %d, got %d", maxLogServicesLimit, limit)
 		}
 		window, err := resolveLabelWindow(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
 		if err != nil {
-			return nil, nil, err
+			return nil, logServicesResult{}, err
 		}
 		choice, err := chooseDatasource(cfg, args.Datasource)
 		if err != nil {
-			return nil, nil, err
+			return nil, logServicesResult{}, err
 		}
 		if choice.candidates != nil {
-			return ambiguousDatasourceResult(args.Datasource, choice), nil, nil
+			return ambiguousDatasourceResult(args.Datasource, choice), logServicesResult{Rows: []logServiceRow{}}, nil
 		}
 
 		api := last9api.NewClient(client, choice.cfg)
@@ -95,10 +95,10 @@ func NewGetLogServicesHandler(client *http.Client, cfg models.Config) func(conte
 		rows, err := fetch(window.start, window.end)
 		var upstream *utils.UpstreamHTTPError
 		if errors.As(err, &upstream) {
-			return utils.ToolErrorResult(err.Error()), nil, nil
+			return utils.ToolErrorResult(err.Error()), logServicesResult{}, nil
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, logServicesResult{}, err
 		}
 
 		var note string
@@ -106,7 +106,7 @@ func NewGetLogServicesHandler(client *http.Client, cfg models.Config) func(conte
 			wide, err := fetch(window.end-sparseLookbackMinutes*60, window.end)
 			switch {
 			case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-				return nil, nil, err
+				return nil, logServicesResult{}, err
 			case err != nil:
 				note = fmt.Sprintf("No log services in the last %d minutes, and retrying over the last 4 days failed, so discovery is incomplete: %v", utils.DefaultLookbackMinutes, err)
 			case len(wide) == 0:
@@ -123,9 +123,9 @@ func NewGetLogServicesHandler(client *http.Client, cfg models.Config) func(conte
 		result.Note = note
 		body, err := json.Marshal(result)
 		if err != nil {
-			return nil, nil, err
+			return nil, logServicesResult{}, err
 		}
-		return textResult(body, choice.note), nil, nil
+		return textResult(body, choice.note), result, nil
 	}
 }
 

@@ -63,25 +63,25 @@ type DescribeMetricResult struct {
 	Note               string                        `json:"note,omitempty"`
 }
 
-func NewDescribeMetricHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, DescribeMetricArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, req *mcp.CallToolRequest, args DescribeMetricArgs) (*mcp.CallToolResult, any, error) {
+func NewDescribeMetricHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, DescribeMetricArgs) (*mcp.CallToolResult, DescribeMetricResult, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args DescribeMetricArgs) (*mcp.CallToolResult, DescribeMetricResult, error) {
 		metric := strings.TrimSpace(args.Metric)
 		if !bareMetricName.MatchString(metric) {
-			return nil, nil, fmt.Errorf("metric must be a bare metric name such as trace_endpoint_count, not a PromQL selector or expression; got %q", args.Metric)
+			return nil, DescribeMetricResult{}, fmt.Errorf("metric must be a bare metric name such as trace_endpoint_count, not a PromQL selector or expression; got %q", args.Metric)
 		}
 		result, err := resolveMetricRecipe(ctx, last9api.NewClient(client, cfg), metric)
 		if err != nil {
-			return nil, nil, err
+			return nil, DescribeMetricResult{}, err
 		}
 		var payload bytes.Buffer
 		enc := json.NewEncoder(&payload)
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(result); err != nil {
-			return nil, nil, fmt.Errorf("failed to marshal describe_metric response: %w", err)
+			return nil, DescribeMetricResult{}, fmt.Errorf("failed to marshal describe_metric response: %w", err)
 		}
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: strings.TrimSuffix(payload.String(), "\n")}},
-		}, nil, nil
+		}, result, nil
 	}
 }
 

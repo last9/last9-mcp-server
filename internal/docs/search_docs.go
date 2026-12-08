@@ -49,35 +49,38 @@ type Hit struct {
 	Excerpt string `json:"excerpt"`
 }
 
+type searchDocsResult struct {
+	Results []Hit `json:"results"`
+}
+
 type SearchDocsArgs struct {
 	Query string `json:"query" jsonschema:"(Required) Search terms; must not be empty"`
 	Limit int    `json:"limit,omitempty" jsonschema:"Maximum pages to return; defaults to 5 and is clamped to 1..5"`
 }
 
-func NewSearchDocsHandler(client *http.Client, _ models.Config) func(context.Context, *mcp.CallToolRequest, SearchDocsArgs) (*mcp.CallToolResult, any, error) {
+func NewSearchDocsHandler(client *http.Client, _ models.Config) func(context.Context, *mcp.CallToolRequest, SearchDocsArgs) (*mcp.CallToolResult, searchDocsResult, error) {
 	return newSearchDocsHandler(NewFetcher(client, IndexURL))
 }
 
-func newSearchDocsHandler(fetcher *Fetcher) func(context.Context, *mcp.CallToolRequest, SearchDocsArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, args SearchDocsArgs) (*mcp.CallToolResult, any, error) {
+func newSearchDocsHandler(fetcher *Fetcher) func(context.Context, *mcp.CallToolRequest, SearchDocsArgs) (*mcp.CallToolResult, searchDocsResult, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, args SearchDocsArgs) (*mcp.CallToolResult, searchDocsResult, error) {
 		limit := args.Limit
 		if limit == 0 {
 			limit = 5
 		}
 		hits, err := fetcher.Search(ctx, args.Query, limit)
 		if err != nil {
-			return nil, nil, err
+			return nil, searchDocsResult{}, err
 		}
 		if len(hits) == 0 {
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "no matching Last9 documentation page"}}}, nil, nil
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "no matching Last9 documentation page"}}}, searchDocsResult{Results: []Hit{}}, nil
 		}
-		body, err := json.Marshal(struct {
-			Results []Hit `json:"results"`
-		}{Results: hits})
+		out := searchDocsResult{Results: hits}
+		body, err := json.Marshal(out)
 		if err != nil {
-			return nil, nil, fmt.Errorf("encode docs search results: %w", err)
+			return nil, searchDocsResult{}, fmt.Errorf("encode docs search results: %w", err)
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}, nil, nil
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}, out, nil
 	}
 }
 

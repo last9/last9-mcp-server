@@ -17,22 +17,22 @@ type GetCurrentTimeArgs struct {
 }
 
 // NewGetCurrentTimeHandler takes the clock so tests can pin now.
-func NewGetCurrentTimeHandler(now func() time.Time) func(context.Context, *mcp.CallToolRequest, GetCurrentTimeArgs) (*mcp.CallToolResult, any, error) {
-	return func(_ context.Context, req *mcp.CallToolRequest, args GetCurrentTimeArgs) (*mcp.CallToolResult, any, error) {
+func NewGetCurrentTimeHandler(now func() time.Time) func(context.Context, *mcp.CallToolRequest, GetCurrentTimeArgs) (*mcp.CallToolResult, CurrentTime, error) {
+	return func(_ context.Context, req *mcp.CallToolRequest, args GetCurrentTimeArgs) (*mcp.CallToolResult, CurrentTime, error) {
 		timezone := args.Timezone
 		if timezone == "" {
 			timezone, _ = utils.RequestLocation(req)
 		}
 		out, err := resolveCurrentTime(now(), args.Range, timezone)
 		if err != nil {
-			return nil, nil, err
+			return nil, CurrentTime{}, err
 		}
 		body, err := json.Marshal(out)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to encode current time: %w", err)
+			return nil, CurrentTime{}, fmt.Errorf("failed to encode current time: %w", err)
 		}
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: string(body)}},
-		}, nil, nil
+		}, out, nil
 	}
 }

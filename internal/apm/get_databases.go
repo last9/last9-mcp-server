@@ -42,16 +42,16 @@ type DatabaseSummary struct {
 	ResolvedLabels map[string]string   `json:"resolved_labels,omitempty"`
 }
 
-func NewGetDatabasesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetDatabasesArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, req *mcp.CallToolRequest, args GetDatabasesArgs) (*mcp.CallToolResult, any, error) {
+func NewGetDatabasesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetDatabasesArgs) (*mcp.CallToolResult, databasesResult, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args GetDatabasesArgs) (*mcp.CallToolResult, databasesResult, error) {
 		in, err := discoverInputFor(args)
 		if err != nil {
-			return nil, nil, err
+			return nil, databasesResult{}, err
 		}
 
 		resp, fieldErrs, err := databases.DiscoverDatabases(ctx, last9api.NewClient(client, cfg), in)
 		if err != nil {
-			return nil, nil, err
+			return nil, databasesResult{}, err
 		}
 
 		meta := deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildDatabasesLink())
@@ -59,17 +59,18 @@ func NewGetDatabasesHandler(client *http.Client, cfg models.Config) func(context
 			resp.Databases = slices.DeleteFunc(resp.Databases, func(row databases.DatabaseEntity) bool { return row.DBSystem != args.DBSystem })
 		}
 		if len(resp.Databases) == 0 && len(fieldErrs) == 0 {
-			return &mcp.CallToolResult{Meta: meta, Content: noDatabasesContent(args, in.TimeRange.From, in.TimeRange.To)}, nil, nil
+			return &mcp.CallToolResult{Meta: meta, Content: noDatabasesContent(args, in.TimeRange.From, in.TimeRange.To)}, databasesResult{Databases: []DatabaseSummary{}}, nil
 		}
 
-		payload, err := json.Marshal(buildPayload(resp.Databases, fieldErrs))
+		view := buildPayload(resp.Databases, fieldErrs)
+		payload, err := json.Marshal(view)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
+			return nil, databasesResult{}, fmt.Errorf("failed to marshal response: %w", err)
 		}
 		return &mcp.CallToolResult{
 			Meta:    meta,
 			Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}},
-		}, nil, nil
+		}, view, nil
 	}
 }
 
@@ -99,17 +100,20 @@ func noDatabasesContent(args GetDatabasesArgs, startUnix, endUnix int64) []mcp.C
 }
 
 // Order comes from the API so this tool and the Databases dashboard cannot drift.
-func buildPayload(rows []databases.DatabaseEntity, fieldErrs []databases.FieldError) map[string]any {
+type databasesResult struct {
+	Count     int               `json:"count"`
+	Databases []DatabaseSummary `json:"databases"`
+	Warnings  []string          `json:"_warnings,omitempty"`
+}
+
+func buildPayload(rows []databases.DatabaseEntity, fieldErrs []databases.FieldError) databasesResult {
 	summaries := make([]DatabaseSummary, 0, len(rows))
 	for _, row := range rows {
 		summaries = append(summaries, toDatabaseSummary(row))
 	}
-	payload := map[string]any{
-		"count":     len(summaries),
-		"databases": summaries,
-	}
+	payload := databasesResult{Count: len(summaries), Databases: summaries}
 	if len(fieldErrs) > 0 {
-		payload["_warnings"] = warningsFrom(fieldErrs)
+		payload.Warnings = warningsFrom(fieldErrs)
 	}
 	return payload
 }

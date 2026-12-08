@@ -404,6 +404,8 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 		}
 		normalizeSchema(normalized, false)
 		nullableMaps(normalized, true)
+		nullableJSONValues(normalized, true)
+		compactSchema(normalized)
 		tool.OutputSchema = normalized
 	}
 	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, handler)); regErr != nil {

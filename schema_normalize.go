@@ -87,6 +87,80 @@ func nullableMaps(s map[string]any, root bool) {
 	}
 }
 
+// compactSchema drops prose the tool description already carries. Output schemas
+// are repeated on every tools/list, and a description on a node does not change
+// what the API returns.
+func compactSchema(s map[string]any) {
+	delete(s, "description")
+	delete(s, "title")
+	delete(s, "$schema")
+	delete(s, "$comment")
+	if props, ok := s["properties"].(map[string]any); ok {
+		for _, v := range props {
+			if sub, ok := v.(map[string]any); ok {
+				compactSchema(sub)
+			}
+		}
+	}
+	for _, key := range []string{"items", "additionalProperties", "not", "if", "then", "else"} {
+		if sub, ok := s[key].(map[string]any); ok {
+			compactSchema(sub)
+		}
+	}
+	for _, key := range []string{"anyOf", "oneOf", "allOf", "prefixItems"} {
+		branches, _ := s[key].([]any)
+		for _, b := range branches {
+			if sub, ok := b.(map[string]any); ok {
+				compactSchema(sub)
+			}
+		}
+	}
+	if defs, ok := s["$defs"].(map[string]any); ok {
+		for _, v := range defs {
+			if sub, ok := v.(map[string]any); ok {
+				compactSchema(sub)
+			}
+		}
+	}
+}
+
+// nullableJSONValues lets a nil slice pass output validation. Encoding/json
+// writes a nil slice as null, and a plain "array" type rejects it.
+func nullableJSONValues(s map[string]any, root bool) {
+	if !root {
+		if s["type"] == "array" {
+			s["type"] = []any{"null", "array"}
+		}
+	}
+	if props, ok := s["properties"].(map[string]any); ok {
+		for _, v := range props {
+			if sub, ok := v.(map[string]any); ok {
+				nullableJSONValues(sub, false)
+			}
+		}
+	}
+	for _, key := range []string{"items", "additionalProperties"} {
+		if sub, ok := s[key].(map[string]any); ok {
+			nullableJSONValues(sub, false)
+		}
+	}
+	for _, key := range []string{"anyOf", "oneOf", "allOf"} {
+		branches, _ := s[key].([]any)
+		for _, b := range branches {
+			if sub, ok := b.(map[string]any); ok {
+				nullableJSONValues(sub, false)
+			}
+		}
+	}
+	if defs, ok := s["$defs"].(map[string]any); ok {
+		for _, v := range defs {
+			if sub, ok := v.(map[string]any); ok {
+				nullableJSONValues(sub, false)
+			}
+		}
+	}
+}
+
 func hasKey(s map[string]any, keys []string) bool {
 	for _, k := range keys {
 		if _, ok := s[k]; ok {

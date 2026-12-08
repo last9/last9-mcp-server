@@ -62,34 +62,35 @@ type listDashboardsPage struct {
 	NextCursor string             `json:"next_cursor,omitempty"`
 }
 
-func NewListDashboardsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ListDashboardsArgs) (*mcp.CallToolResult, any, error) {
+func NewListDashboardsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ListDashboardsArgs) (*mcp.CallToolResult, listDashboardsPage, error) {
 	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-	return func(ctx context.Context, _ *mcp.CallToolRequest, args ListDashboardsArgs) (*mcp.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, args ListDashboardsArgs) (*mcp.CallToolResult, listDashboardsPage, error) {
 		limit, err := listDashboardsLimit(args.Limit)
 		if err != nil {
-			return nil, nil, err
+			return nil, listDashboardsPage{}, err
 		}
 		name := strings.TrimSpace(args.Name)
 		offset, err := decodeListCursor(args.Cursor, name)
 		if err != nil {
-			return nil, nil, err
+			return nil, listDashboardsPage{}, err
 		}
 
 		u := cfg.APIBaseURL + constants.EndpointDashboards
 		body, _, err := doJSONRequest(ctx, client, cfg, http.MethodGet, u, nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, listDashboardsPage{}, err
 		}
 		var all []dashboardSummary
 		if err := json.Unmarshal(body, &all); err != nil {
-			return nil, nil, fmt.Errorf("decode dashboard list: %w", err)
+			return nil, listDashboardsPage{}, fmt.Errorf("decode dashboard list: %w", err)
 		}
 
-		page, err := json.Marshal(paginateDashboards(filterDashboards(all, name), offset, limit, name))
+		view := paginateDashboards(filterDashboards(all, name), offset, limit, name)
+		page, err := json.Marshal(view)
 		if err != nil {
-			return nil, nil, err
+			return nil, listDashboardsPage{}, err
 		}
-		return jsonTextResult(page, dlBuilder.BuildDashboardsIndexLink()), nil, nil
+		return jsonTextResult(page, dlBuilder.BuildDashboardsIndexLink()), view, nil
 	}
 }
 

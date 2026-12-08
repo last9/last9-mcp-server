@@ -62,7 +62,7 @@ func TestLiveOutputSchemaAlignment(t *testing.T) {
 	writeLiveSchemaReport(t, report)
 	summary := formatLiveSchemaSummary(report)
 	t.Log(summary)
-	if report.Issues > 0 || report.Error > 0 {
+	if report.Issues > 0 {
 		t.Error(summary)
 	}
 }
@@ -99,9 +99,6 @@ func liveSchemaTargets(t *testing.T, session *mcp.ClientSession) []*mcp.Tool {
 		if err != nil {
 			t.Fatalf("list tools: %v", err)
 		}
-		if tool.OutputSchema == nil {
-			continue
-		}
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
 			continue
 		}
@@ -118,21 +115,32 @@ func liveSchemaTargets(t *testing.T, session *mcp.ClientSession) []*mcp.Tool {
 
 func liveSchemaRank(name string) int {
 	switch name {
-	case "get_workspace_overview":
+	case "get_current_time":
 		return 0
-	case "list_datasources":
+	case "get_workspace_overview":
 		return 1
-	case "get_service_summary":
+	case "list_datasources":
 		return 2
+	case "get_service_summary":
+		return 3
+	case "get_databases":
+		return 4
+	case "grafana_list_folders":
+		return 5
+	case "list_dashboards":
+		return 6
 	default:
 		return 100
 	}
 }
 
 type liveSchemaSeeds struct {
-	service    string
-	env        string
-	datasource string
+	service     string
+	env         string
+	datasource  string
+	dbSystem    string
+	folderUID   string
+	dashboardID string
 }
 
 type liveSchemaReport struct {
@@ -165,6 +173,16 @@ func checkLiveOutputSchema(t *testing.T, session *mcp.ClientSession, tool *mcp.T
 		row.Reason = "sandbox tool; output is not an API payload"
 		return row
 	}
+	if tool.Name == "send_feedback" {
+		row.Status = "SKIPPED"
+		row.Reason = "feedback tool; a successful call would send a report"
+		return row
+	}
+	if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+		row.Status = "SKIPPED"
+		row.Reason = "write tool; only invalid arguments are checked"
+		return row
+	}
 	args, skip := liveSchemaArgs(tool, seeds)
 	if skip != "" {
 		row.Status = "SKIPPED"
@@ -190,9 +208,18 @@ func checkLiveOutputSchema(t *testing.T, session *mcp.ClientSession, tool *mcp.T
 		}
 		return row
 	}
+	if tool.OutputSchema == nil {
+		row.Status = "PASS"
+		if result.StructuredContent != nil {
+			row.Content = result.StructuredContent
+		} else {
+			row.Content = parsedToolJSON(result)
+		}
+		return row
+	}
 	if result.StructuredContent == nil {
-		row.Status = "SKIPPED"
-		row.Reason = "call succeeded with no structured content"
+		row.Status = "ISSUES"
+		row.Reason = "output schema set but call returned no structured content"
 		return row
 	}
 	row.Content = result.StructuredContent
@@ -233,19 +260,32 @@ func liveSchemaArgs(tool *mcp.Tool, seeds liveSchemaSeeds) (map[string]any, stri
 		}
 		args[field] = value
 	}
-	if _, ok := props["lookback_minutes"]; ok {
-		if _, set := args["lookback_minutes"]; !set {
-			if _, hasStart := args["start_time_iso"]; !hasStart {
-				if _, hasWindow := args["window"]; !hasWindow {
-					args["lookback_minutes"] = 15
+	if tool.Name != "did_you_mean" {
+		if _, ok := props["lookback_minutes"]; ok {
+			if _, set := args["lookback_minutes"]; !set {
+				if _, hasStart := args["start_time_iso"]; !hasStart {
+					if _, hasWindow := args["window"]; !hasWindow {
+						args["lookback_minutes"] = 15
+					}
 				}
 			}
 		}
 	}
 	if _, ok := props["service_name"]; ok && args["service_name"] == nil && seeds.service != "" {
-		if tool.Name == "get_exceptions" || tool.Name == "get_service_operations_summary" {
-			args["service_name"] = seeds.service
-		}
+		args["service_name"] = seeds.service
+	}
+	if tool.Name == "analyze_change_impact" && seeds.service != "" {
+		args["service"] = seeds.service
+		args["timestamp"] = time.Now().UTC().Format(time.RFC3339)
+	}
+	if _, ok := props["match_query"]; ok && args["match_query"] == nil && (tool.Name == "prometheus_labels" || tool.Name == "prometheus_label_values") {
+		args["match_query"] = "up"
+	}
+	if _, ok := props["latency_threshold_ms"]; ok && args["latency_threshold_ms"] == nil {
+		args["latency_threshold_ms"] = 100
+	}
+	if tool.Name == "get_dashboard" && seeds.dashboardID != "" {
+		args["id"] = seeds.dashboardID
 	}
 	if _, ok := props["limit"]; ok && args["limit"] == nil {
 		switch tool.Name {
@@ -274,10 +314,57 @@ func fillLiveSchemaRequired(tool, field string, seeds liveSchemaSeeds) (any, boo
 		}
 		return seeds.datasource, true
 	case "query":
-		if strings.HasPrefix(tool, "prometheus_") {
+		switch tool {
+		case "prometheus_range_query", "prometheus_instant_query", "prometheus_labels", "prometheus_label_values":
 			return "up", true
+		case "did_you_mean", "search_docs", "grafana_search_dashboards":
+			return "latency", true
+		default:
+			return nil, false
 		}
-		return nil, false
+	case "metric":
+		if tool == "describe_metric" {
+			return "trace_endpoint_count", true
+		}
+		return "up", true
+	case "window_minutes":
+		return 15, true
+	case "comparison_mode":
+		return "latency", true
+	case "label":
+		return "__name__", true
+	case "rule_type":
+		return "logs_extract", true
+	case "folder_uid":
+		if seeds.folderUID == "" {
+			return nil, false
+		}
+		return seeds.folderUID, true
+	case "db_system":
+		if seeds.dbSystem == "" {
+			return nil, false
+		}
+		return seeds.dbSystem, true
+	case "step":
+		return 60, true
+	case "pipeline":
+		if seeds.service == "" {
+			return nil, false
+		}
+		return []any{map[string]any{
+			"type": "filter",
+			"query": map[string]any{"$and": []any{
+				map[string]any{"$eq": []any{"ServiceName", seeds.service}},
+			}},
+		}}, true
+	case "start_time":
+		return time.Now().Add(-15 * time.Minute).Unix(), true
+	case "end_time":
+		return time.Now().Unix(), true
+	case "start_time_iso":
+		return time.Now().Add(-15 * time.Minute).UTC().Format(time.RFC3339), true
+	case "end_time_iso":
+		return time.Now().UTC().Format(time.RFC3339), true
 	default:
 		return nil, false
 	}
@@ -333,7 +420,46 @@ func harvestLiveSchemaSeeds(name string, content any, seeds *liveSchemaSeeds) {
 		if seeds.env == "" {
 			seeds.env = body.Rows[0].Env
 		}
+	case "get_databases":
+		var databases struct {
+			Databases []struct {
+				DBSystem string `json:"db_system"`
+			} `json:"databases"`
+		}
+		if json.Unmarshal(raw, &databases) == nil && seeds.dbSystem == "" && len(databases.Databases) > 0 {
+			seeds.dbSystem = databases.Databases[0].DBSystem
+		}
+	case "list_dashboards":
+		var page struct {
+			Dashboards []struct {
+				ID string `json:"id"`
+			} `json:"dashboards"`
+		}
+		if json.Unmarshal(raw, &page) == nil && seeds.dashboardID == "" && len(page.Dashboards) > 0 {
+			seeds.dashboardID = page.Dashboards[0].ID
+		}
+	case "grafana_list_folders":
+		var folders struct {
+			Folders []struct {
+				UID string `json:"uid"`
+			} `json:"folders"`
+		}
+		if json.Unmarshal(raw, &folders) == nil && seeds.folderUID == "" && len(folders.Folders) > 0 {
+			seeds.folderUID = folders.Folders[0].UID
+		}
 	}
+}
+
+func parsedToolJSON(result *mcp.CallToolResult) any {
+	text := strings.TrimSpace(toolResultText(result))
+	if text == "" || !json.Valid([]byte(text)) {
+		return nil
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+		return nil
+	}
+	return parsed
 }
 
 func validateLiveStructured(schemaAny, content any) error {

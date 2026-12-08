@@ -35,29 +35,29 @@ type GetMetricStatusResult struct {
 	Note                    string   `json:"note,omitempty"`
 }
 
-func NewGetMetricStatusHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetMetricStatusArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, req *mcp.CallToolRequest, args GetMetricStatusArgs) (*mcp.CallToolResult, any, error) {
+func NewGetMetricStatusHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetMetricStatusArgs) (*mcp.CallToolResult, GetMetricStatusResult, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args GetMetricStatusArgs) (*mcp.CallToolResult, GetMetricStatusResult, error) {
 		if err := validateGetMetricStatusArgs(args); err != nil {
-			return nil, nil, err
+			return nil, GetMetricStatusResult{}, err
 		}
 		choice, err := chooseDatasource(cfg, args.Datasource)
 		if err != nil {
-			return nil, nil, err
+			return nil, GetMetricStatusResult{}, err
 		}
 		if choice.candidates != nil {
-			return ambiguousDatasourceResult(args.Datasource, choice), nil, nil
+			return ambiguousDatasourceResult(args.Datasource, choice), GetMetricStatusResult{}, nil
 		}
 		endTime := utils.Now().UTC().Unix()
 		status, err := computeGetMetricStatus(ctx, client, choice.cfg, metricStatusRequest{Args: args, EndTime: endTime})
 		if err != nil {
-			return nil, nil, err
+			return nil, GetMetricStatusResult{}, err
 		}
 		// HTML escaping would show the note's <fragment> placeholder as <fragment>.
 		var payload bytes.Buffer
 		enc := json.NewEncoder(&payload)
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(status); err != nil {
-			return nil, nil, fmt.Errorf("failed to marshal get_metric_status response: %w", err)
+			return nil, GetMetricStatusResult{}, fmt.Errorf("failed to marshal get_metric_status response: %w", err)
 		}
 		startTime := endTime - int64(math.Round(args.WindowMinutes*60))
 		res := withDatasourceNote(&mcp.CallToolResult{
@@ -67,7 +67,7 @@ func NewGetMetricStatusHandler(client *http.Client, cfg models.Config) func(cont
 			StartSec: startTime,
 			EndSec:   endTime,
 			Query:    metricSelector(strings.TrimSpace(args.Metric)),
-		}), nil, nil
+		}), status, nil
 	}
 }
 
