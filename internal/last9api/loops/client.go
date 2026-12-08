@@ -147,6 +147,7 @@ func decodeTemplates(raw json.RawMessage) ([]Template, error) {
 }
 
 func decodeDetail(raw json.RawMessage) (*Detail, error) {
+	raw = unwrapObject(raw, "loop", "automation", "workflow")
 	var w wireLoop
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return nil, fmt.Errorf("decode loop: %w", err)
@@ -166,6 +167,25 @@ func unwrapArray(raw json.RawMessage, keys ...string) json.RawMessage {
 	}
 	for _, key := range keys {
 		if v, ok := obj[key]; ok {
+			return v
+		}
+	}
+	return raw
+}
+
+// unwrapObject returns the object under the first matching envelope key. A
+// body that carries its own "id" is already the bare object, so a loop field
+// that happens to share an envelope name is never mistaken for the envelope.
+func unwrapObject(raw json.RawMessage, keys ...string) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return raw
+	}
+	if _, ok := obj["id"]; ok {
+		return raw
+	}
+	for _, key := range keys {
+		if v, ok := obj[key]; ok && strings.HasPrefix(strings.TrimSpace(string(v)), "{") {
 			return v
 		}
 	}
