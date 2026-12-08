@@ -19,6 +19,9 @@ import (
 const workerMaxOpenFiles = 16
 
 func ValidatePlatform() error {
+	if workerAuditArch == 0 {
+		return fmt.Errorf("code mode has no worker syscall filter for linux/%s", runtime.GOARCH)
+	}
 	return nil
 }
 
@@ -82,5 +85,5 @@ func applyWorkerLimits(headroom int64) error {
 	if err := unix.Prlimit(0, unix.RLIMIT_NOFILE, &unix.Rlimit{Cur: workerMaxOpenFiles, Max: workerMaxOpenFiles}, nil); err != nil {
 		return fmt.Errorf("limit worker open files: %w", err)
 	}
-	return nil
+	return filterWorkerSyscalls()
 }

@@ -5,16 +5,21 @@ package codemode
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sys/unix"
 )
 
 const workerCanary = "LAST9_WORKER_ENV_CANARY=must-not-leak"
@@ -67,6 +72,158 @@ func TestWorkerOpenFilesAreLimited(t *testing.T) {
 		}
 	}
 	t.Fatal("worker limits lack an open-file limit")
+}
+
+func TestWorkerRunsUnderSyscallFilter(t *testing.T) {
+	cmd, workerPID := startWorkerParent(t)
+	defer stopProcess(cmd.Process)
+	defer stopProcess(workerPID)
+
+	if got, inherited := seccompFilters(t, workerPID), seccompFilters(t, os.Getpid()); got <= inherited {
+		t.Fatalf("worker has %d seccomp filters, want more than the %d it inherits", got, inherited)
+	}
+}
+
+func seccompFilters(t *testing.T, pid int) int {
+	t.Helper()
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		if value, ok := strings.CutPrefix(line, "Seccomp_filters:"); ok {
+			count, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return count
+		}
+	}
+	// Seccomp_filters appeared in Linux 5.9; older kernels still apply the filter.
+	t.Skip("kernel does not report seccomp filters")
+	return 0
+}
+
+const syscallFilterHeld = "worker syscall filter held"
+
+func TestWorkerSyscallFilterBlocksProcessCreation(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWorkerSyscallFilterHelper$", "-test.v")
+	cmd.Env = append(os.Environ(), "LAST9_WORKER_SYSCALL_FILTER_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("filtered helper failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), syscallFilterHeld) {
+		t.Fatalf("filtered helper did not finish its checks:\n%s", out)
+	}
+}
+
+// TestWorkerSyscallFilterHelper installs the filter in its own process, since a
+// seccomp filter can never be removed.
+func TestWorkerSyscallFilterHelper(t *testing.T) {
+	if os.Getenv("LAST9_WORKER_SYSCALL_FILTER_HELPER") == "" {
+		return
+	}
+	if err := filterWorkerSyscalls(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Goroutines locked to threads force the runtime to clone new threads,
+	// which the filter must still allow.
+	var locked sync.WaitGroup
+	release := make(chan struct{})
+	for range 8 {
+		locked.Add(1)
+		go func() {
+			runtime.LockOSThread()
+			locked.Done()
+			<-release
+		}()
+	}
+	locked.Wait()
+	close(release)
+
+	if err := exec.Command(os.Args[0], "-test.run=^$").Run(); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("starting a process under the filter: %v, want EPERM", err)
+	}
+	// On success this replaces the helper, which then never prints its marker.
+	if err := syscall.Exec(os.Args[0], []string{os.Args[0], "-test.run=^$"}, nil); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("exec under the filter: %v, want EPERM", err)
+	}
+	// Unfiltered, peeking at an untraced process fails with ESRCH instead.
+	if _, err := unix.PtracePeekData(os.Getpid(), 0, make([]byte, 8)); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("ptrace under the filter: %v, want EPERM", err)
+	}
+	if _, err := unix.ProcessVMReadv(os.Getpid(), nil, nil, 0); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("process_vm_readv under the filter: %v, want EPERM", err)
+	}
+	if _, err := unix.ProcessVMWritev(os.Getpid(), nil, nil, 0); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("process_vm_writev under the filter: %v, want EPERM", err)
+	}
+	// Unfiltered, an empty path without AT_EMPTY_PATH fails with ENOENT.
+	cwd := unix.AT_FDCWD
+	if _, _, errno := unix.Syscall6(unix.SYS_EXECVEAT, uintptr(cwd), uintptr(unsafe.Pointer(&[]byte{0}[0])), 0, 0, 0, 0); errno != unix.EPERM {
+		t.Fatalf("execveat under the filter: %v, want EPERM", errno)
+	}
+	// A clone without CLONE_THREAD is a fork. Should the filter let it through,
+	// the child exits before running any Go code.
+	if pid, _, errno := unix.RawSyscall6(unix.SYS_CLONE, uintptr(unix.SIGCHLD), 0, 0, 0, 0, 0); errno != unix.EPERM {
+		if pid == 0 {
+			unix.RawSyscall(unix.SYS_EXIT_GROUP, 0, 0, 0)
+		}
+		t.Fatalf("clone without CLONE_THREAD under the filter: pid %d, %v, want EPERM", pid, errno)
+	}
+	// Unfiltered, a zero-sized clone_args fails with EINVAL.
+	if _, _, errno := unix.RawSyscall(unix.SYS_CLONE3, 0, 0, 0); errno != unix.ENOSYS {
+		t.Fatalf("clone3 under the filter: %v, want ENOSYS", errno)
+	}
+	fmt.Println(syscallFilterHeld)
+}
+
+const unfilteredWorkerRefused = "unfiltered worker refused to run script"
+
+func TestWorkerRefusesScriptWhenSyscallFilterFails(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWorkerFilterFailureHelper$", "-test.v")
+	cmd.Env = append(os.Environ(), "LAST9_WORKER_FILTER_FAILURE_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("filter-failure helper failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), unfilteredWorkerRefused) {
+		t.Fatalf("filter-failure helper did not finish its checks:\n%s", out)
+	}
+}
+
+// TestWorkerFilterFailureHelper makes the seccomp syscall fail in its own
+// process, then serves a script the worker must refuse to run.
+func TestWorkerFilterFailureHelper(t *testing.T) {
+	if os.Getenv("LAST9_WORKER_FILTER_FAILURE_HELPER") == "" {
+		return
+	}
+	denySeccomp := []unix.SockFilter{
+		{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: seccompDataNr},
+		{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 0, Jf: 1, K: unix.SYS_SECCOMP},
+		{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)},
+		{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW},
+	}
+	prog := unix.SockFprog{Len: uint16(len(denySeccomp)), Filter: &denySeccomp[0]}
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC, uintptr(unsafe.Pointer(&prog))); errno != 0 {
+		t.Fatal(errno)
+	}
+
+	var out strings.Builder
+	err := RunWorker(strings.NewReader(`{"type":"run","code":"return 1;","args":null}`), &out)
+	if err == nil || !strings.Contains(err.Error(), "install worker syscall filter") {
+		t.Fatalf("worker error = %v, want the filter install failure", err)
+	}
+	// A script that ran would have reported its result in a done message.
+	if out.Len() != 0 {
+		t.Fatalf("worker ran the script without its filter, sent %q", out.String())
+	}
+	fmt.Println(unfilteredWorkerRefused)
 }
 
 func TestWorkerStartLeavesServerThreadsUnrestricted(t *testing.T) {
