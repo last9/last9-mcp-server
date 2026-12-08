@@ -78,6 +78,12 @@ var writeToolFixtures = map[string]writeToolFixture{
 		reads: map[string]string{"/notification_settings/": `[{"id":7,"name":"oncall","type":"slack"}]`},
 	},
 	"create_alert_from_chart": {args: `{"surface":"discover-service","chart_key":"error_rate","service_name":"checkout","signal_key":"error_rate","name":"checkout errors"}`},
+	"set_loop_lifecycle": {
+		args:  `{"loop_id":"loop-1","status":"published"}`,
+		reads: map[string]string{"/loops/loop-1": `{"id":"loop-1","name":"triage","version":3}`},
+	},
+	"run_loop":    {args: `{"loop_id":"loop-1"}`},
+	"delete_loop": {args: `{"loop_id":"loop-1","confirm":true}`},
 }
 
 func writeToolTestConfig(baseURL string) models.Config {
@@ -94,6 +100,13 @@ func writeToolTestConfig(baseURL string) models.Config {
 // connectTestSession serves every tool against cfg and client over in-memory transports.
 func connectTestSession(t *testing.T, cfg models.Config, client *http.Client) *mcp.ClientSession {
 	t.Helper()
+	return connectTestSessionAs(t, cfg, client, nil, nil)
+}
+
+// connectTestSessionAs is connectTestSession for a client with its own options,
+// such as elicitation capabilities or a protocol version.
+func connectTestSessionAs(t *testing.T, cfg models.Config, client *http.Client, clientOpts *mcp.ClientOptions, sessionOpts *mcp.ClientSessionOptions) *mcp.ClientSession {
+	t.Helper()
 	server, err := last9mcp.NewServerWithOptions("last9-mcp-write-test", Version, last9mcp.WithSkipProviderInit())
 	if err != nil {
 		t.Fatalf("new server: %v", err)
@@ -109,7 +122,7 @@ func connectTestSession(t *testing.T, cfg models.Config, client *http.Client) *m
 		t.Fatalf("connect server: %v", err)
 	}
 	t.Cleanup(func() { _ = serverSession.Close() })
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "write-test", Version: Version}, nil).Connect(ctx, clientTransport, nil)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "write-test", Version: Version}, clientOpts).Connect(ctx, clientTransport, sessionOpts)
 	if err != nil {
 		t.Fatalf("connect client: %v", err)
 	}
@@ -269,6 +282,8 @@ func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 		"update_alert":            {"", "{}", "<html>ok</html>"},
 		"create_kpi":              {"", "{}"},
 		"create_alert_from_chart": {"", "{}", "<html>ok</html>"},
+		"set_loop_lifecycle":      {"", "{}", "<html>ok</html>"},
+		"run_loop":                {"", "{}", "<html>ok</html>"},
 		"create_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
 		"update_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
 	}

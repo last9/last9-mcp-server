@@ -1,0 +1,1 @@
+Permanently delete a Loop with its graph and run history. Refused unless `confirm: true` (default `false`): ask the user first, then call again with the same `loop_id` and `confirm: true`. To stop a loop without deleting it, use `set_loop_lifecycle` with `enabled: false`.

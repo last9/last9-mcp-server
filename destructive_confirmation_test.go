@@ -24,6 +24,7 @@ func TestDestructiveConfirmationTarget(t *testing.T) {
 		{name: "channel", tool: "delete_notification_channel", arguments: `{"channel_id":42}`, want: []string{"channel_id 42"}},
 		{name: "dashboard", tool: "delete_dashboard", arguments: `{"id":"dashboard-3"}`, want: []string{"ID dashboard-3"}},
 		{name: "snapshot", tool: "delete_dashboard_snapshot", arguments: `{"id":"snapshot-4"}`, want: []string{"ID snapshot-4"}},
+		{name: "loop", tool: "delete_loop", arguments: `{"loop_id":"loop-1"}`, want: []string{"loop_id loop-1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -98,6 +99,44 @@ func TestRegisteredDeleteReturnsInputRequired(t *testing.T) {
 	}
 	if !result.NeedsInput() || result.InputRequests[destructiveConfirmationRequest] == nil {
 		t.Fatalf("result = %#v, want input_required confirmation", result)
+	}
+}
+
+func TestRegisteredDeleteLoopConfirmsNamedLoopOnce(t *testing.T) {
+	var deletes []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		deletes = append(deletes, r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(api.Close)
+	session := connectTestSessionAs(t, writeToolTestConfig(api.URL), api.Client(),
+		&mcp.ClientOptions{Capabilities: formCapabilities, MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true}},
+		&mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	ctx := context.Background()
+
+	first, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "delete_loop", Arguments: map[string]any{"loop_id": "loop-1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, _ := first.InputRequests[destructiveConfirmationRequest].(*mcp.ElicitParams)
+	if request == nil || !strings.Contains(request.Message, "loop_id loop-1") {
+		t.Fatalf("first result = %#v; want a confirmation naming loop_id loop-1", first)
+	}
+
+	accepted, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:           "delete_loop",
+		Arguments:      map[string]any{"loop_id": "loop-1"},
+		RequestState:   first.RequestState,
+		InputResponses: acceptConfirmation(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted.IsError || len(deletes) != 1 || !strings.HasSuffix(deletes[0], "/loops/loop-1") {
+		t.Fatalf("accepted result = %#v, deletes = %v; want one DELETE of loop-1 without a second confirmation", accepted, deletes)
 	}
 }
 

@@ -8,6 +8,7 @@
 {{- $alertRules := tools "get_alert_groups" "get_alert_config" "get_entity_alert_rules" "get_entity_kpis" "get_notification_channels" -}}
 {{- $dashboards := tools "list_dashboards" "list_dashboard_snapshots" "grafana_search_dashboards" "grafana_list_folders" "grafana_list_folder_dashboards" -}}
 {{- $dashboardReads := tools "get_dashboard" "get_dashboard_snapshot" "grafana_get_dashboard" -}}
+{{- $loops := tools "get_loops_status" "list_loop_templates" "list_loops" "get_loop" -}}
 {{- $serviceProfile := tools "get_service_profile" -}}
 {{- $health := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" -}}
 {{- $alerts := tools "get_alerts" "get_alert_rule_state" -}}
@@ -31,6 +32,9 @@
 {{- $addDropRule := tools "add_drop_rule" -}}
 {{- $addRemappingRule := tools "add_remapping_rule" -}}
 {{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
+{{- $loopLifecycle := tools "set_loop_lifecycle" -}}
+{{- $runLoop := tools "run_loop" -}}
+{{- $deleteLoop := tools "delete_loop" -}}
 Last9 observability for the caller's organization. Discover names first, answer with the most specific tool, and treat writes with care.
 {{- if or $overview $time}}
 
@@ -42,7 +46,7 @@ When a request names no service or tool, call {{.}} first: it returns environmen
 For today's date or a relative window ("since 9am IST"), call {{.}}.
 {{- end}}
 {{- end}}
-{{- if or $docs $services $attributes $metricNames $metricLookups $logInventory $alertRules $dashboards $dashboardReads}}
+{{- if or $docs $services $attributes $metricNames $metricLookups $logInventory $alertRules $dashboards $dashboardReads $loops}}
 
 ## Discover before you query
 Never guess service, environment, attribute, metric or label names, or dashboard ids; look them up and reuse the exact values.
@@ -69,6 +73,9 @@ Never guess service, environment, attribute, metric or label names, or dashboard
 {{- else}}{{with $dashboardReads}}
 - Open a dashboard by id with {{.}}.
 {{- end}}{{end}}
+{{- with $loops}}
+- Loops enablement, templates and existing loops: {{.}}. Prefer a template over a blank graph; create stays draft/simulated/disabled until a later lifecycle tool.
+{{- end}}
 {{- end}}
 {{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles}}
 
@@ -155,7 +162,7 @@ Do not report routine query errors, empty results, or uncertainty about how to u
 - List existing remapping rules of the same type with {{.}} before adding one.
 {{- end}}
 {{- end}}
-{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule}}
+{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule $loopLifecycle $runLoop $deleteLoop}}
 
 ## Write tools
 {{- with $create}}
@@ -187,5 +194,14 @@ Do not report routine query errors, empty results, or uncertainty about how to u
 {{- end}}
 {{- with $addRemappingRule}}
 - {{.}} rewrites attributes on future logs or traces: confirm with the user first.
+{{- end}}
+{{- with $loopLifecycle}}
+- Publish, enable or switch a loop to live with {{.}}; {{with $runLoop}}dry-run it with {{.}} first, and {{end}}pass confirm_live only after the user agrees to live actions.
+{{- end}}
+{{- with $runLoop}}
+- Run a loop with {{.}}; it dry-runs by default, so pass dry_run: false only when the user wants a real run.
+{{- end}}
+{{- with $deleteLoop}}
+- Delete a loop with {{.}} only after the user confirms.
 {{- end}}
 {{- end}}

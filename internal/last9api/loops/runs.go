@@ -1,0 +1,71 @@
+package loops
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+
+	"last9-mcp/internal/last9api"
+	"last9-mcp/internal/utils"
+)
+
+const pathLoopRuns = "/loops/%s/runs"
+
+// RunLoopInput is the POST body; Event is the trigger payload the run starts from.
+type RunLoopInput struct {
+	DryRun bool           `json:"dry_run"`
+	Event  map[string]any `json:"event,omitempty"`
+}
+
+// RunStep is one node's outcome in a run.
+type RunStep struct {
+	NodeID  string `json:"node_id"`
+	Label   string `json:"label,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Warning string `json:"warning,omitempty"`
+}
+
+// RunLoopResponse is run_loop output: the run and its step summaries, never node config.
+type RunLoopResponse struct {
+	RunID  string    `json:"run_id"`
+	Status string    `json:"status,omitempty"`
+	DryRun bool      `json:"dry_run"`
+	Steps  []RunStep `json:"steps"`
+}
+
+// RunLoop calls POST /loops/{id}/runs.
+func RunLoop(ctx context.Context, c *last9api.Client, id string, in RunLoopInput) (*RunLoopResponse, error) {
+	const op = "run loop"
+	path := fmt.Sprintf(pathLoopRuns, url.PathEscape(id))
+	var raw json.RawMessage
+	if err := c.Do(ctx, op, last9api.Request{Method: http.MethodPost, Path: path, Body: in}, &raw, last9api.WithMaxResponseBytes(maxResponseBytes)); err != nil {
+		return nil, mapError(err)
+	}
+	var wire struct {
+		ID     string    `json:"id"`
+		RunID  string    `json:"run_id"`
+		Status string    `json:"status"`
+		DryRun *bool     `json:"dry_run"`
+		Steps  []RunStep `json:"steps"`
+	}
+	if json.Unmarshal(raw, &wire) != nil || (wire.RunID == "" && wire.ID == "") {
+		return nil, utils.MarkUnusableWriteResponse(errors.New(op + ": response did not contain a run id"))
+	}
+	out := &RunLoopResponse{RunID: wire.RunID, Status: wire.Status, DryRun: in.DryRun, Steps: make([]RunStep, 0, len(wire.Steps))}
+	if out.RunID == "" {
+		out.RunID = wire.ID
+	}
+	if wire.DryRun != nil {
+		out.DryRun = *wire.DryRun
+	}
+	for _, s := range wire.Steps {
+		s.Error = utils.SanitizeUpstreamBody(s.Error)
+		s.Warning = utils.SanitizeUpstreamBody(s.Warning)
+		out.Steps = append(out.Steps, s)
+	}
+	return out, nil
+}
