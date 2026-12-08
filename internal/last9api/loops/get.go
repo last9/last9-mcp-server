@@ -10,9 +10,9 @@ import (
 	"last9-mcp/internal/last9api"
 )
 
-const pathLoopByID = "/loops/%s"
+const pathLoopByID = pathLoops + "/%s"
 
-// GetLoop calls GET /loops/{id}.
+// GetLoop calls GET /loops/loops/{id}.
 func GetLoop(ctx context.Context, c *last9api.Client, id string) (*Detail, error) {
 	const op = "get loop"
 	path := fmt.Sprintf(pathLoopByID, url.PathEscape(id))

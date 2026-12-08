@@ -9,9 +9,11 @@ import (
 	"last9-mcp/internal/last9api"
 )
 
-const pathLoops = "/loops"
+// last9-api mounts the Automations proxy at /loops and forwards the rest to
+// Automations /api/v1/*, so the Loops collection is /loops/loops.
+const pathLoops = "/loops/loops"
 
-// ListLoops calls GET /loops.
+// ListLoops calls GET /loops/loops.
 func ListLoops(ctx context.Context, c *last9api.Client, query string) ([]Summary, error) {
 	const op = "list loops"
 	var raw json.RawMessage

@@ -46,7 +46,7 @@ func newCreateServer(t *testing.T, status int, response string) (*httptest.Serve
 
 func callCreateLoop(t *testing.T, srv *httptest.Server, args CreateLoopArgs) (*mcp.CallToolResult, error) {
 	t.Helper()
-	result, _, err := NewCreateLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, args)
+	result, _, err := NewCreateLoopHandler(srv.Client(), testCfg(srv.URL+orgPrefix))(context.Background(), nil, args)
 	return result, err
 }
 
@@ -74,8 +74,8 @@ func TestCreateLoop_FromTemplateForwardsInputsWithSafeDefaults(t *testing.T) {
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	if rec.method != http.MethodPost || rec.path != "/loops" {
-		t.Fatalf("request = %s %s, want POST /loops", rec.method, rec.path)
+	if rec.method != http.MethodPost || rec.path != orgPrefix+"/loops/loops" {
+		t.Fatalf("request = %s %s, want POST %s", rec.method, rec.path, orgPrefix+"/loops/loops")
 	}
 	want := map[string]any{
 		"templateSlug":    "investigate-last9-alert",
@@ -181,7 +181,7 @@ func TestCreateLoop_SendsCallerTokenOverOrgToken(t *testing.T) {
 	srv, rec := newCreateServer(t, http.StatusCreated, createdLoopBody)
 
 	ctx := auth.WithRequestToken(context.Background(), "caller-token")
-	result, _, err := NewCreateLoopHandler(srv.Client(), testCfg(srv.URL))(ctx, nil, CreateLoopArgs{TemplateSlug: "investigate-last9-alert"})
+	result, _, err := NewCreateLoopHandler(srv.Client(), testCfg(srv.URL+orgPrefix))(ctx, nil, CreateLoopArgs{TemplateSlug: "investigate-last9-alert"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,7 +35,7 @@ type createLoopBody struct {
 	ActionMode      string         `json:"actionMode"`
 }
 
-// CreateLoop calls POST /loops.
+// CreateLoop calls POST /loops/loops.
 func CreateLoop(ctx context.Context, c *last9api.Client, in CreateLoopInput) (*Detail, error) {
 	const op = "create loop"
 	body := createLoopBody{
