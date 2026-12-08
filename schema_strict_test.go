@@ -234,3 +234,38 @@ func TestServedOutputSchemasAcceptNullMaps(t *testing.T) {
 	}
 	t.Fatal("get_alerts not served")
 }
+
+func TestServedOutputSchemasAcceptNullArrays(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
+		t.Fatalf("dumpTools: %v", err)
+	}
+	var out struct {
+		Tools []struct {
+			Name         string             `json:"name"`
+			OutputSchema *jsonschema.Schema `json:"outputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range out.Tools {
+		if tool.Name != "get_log_services" {
+			continue
+		}
+		resolved, err := tool.OutputSchema.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const doc = `{"rows":null,"total":0,"returned":0,"truncated":false}`
+		var value any
+		if err := json.Unmarshal([]byte(doc), &value); err != nil {
+			t.Fatal(err)
+		}
+		if err := resolved.Validate(value); err != nil {
+			t.Fatalf("get_log_services output schema rejects a null row list: %v", err)
+		}
+		return
+	}
+	t.Fatal("get_log_services not served")
+}

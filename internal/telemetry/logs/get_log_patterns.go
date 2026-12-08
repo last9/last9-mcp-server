@@ -48,23 +48,23 @@ type LogPatternOther struct {
 }
 
 // NewGetLogPatternsHandler creates the handler for the get_log_patterns tool.
-func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogPatternsArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetLogPatternsArgs) (*mcp.CallToolResult, any, error) {
+func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogPatternsArgs) (*mcp.CallToolResult, GetLogPatternsResponse, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetLogPatternsArgs) (*mcp.CallToolResult, GetLogPatternsResponse, error) {
 		requestCfg := cfg
 		if region := strings.TrimSpace(args.Region); region != "" {
 			requestCfg.Region = region
 		}
 		scope, err := newLogPatternScope(args.LogPatternScopeArgs, args.MessageField)
 		if err != nil {
-			return nil, nil, err
+			return nil, GetLogPatternsResponse{}, err
 		}
 		topN, err := boundedPatternLimit("top_n", args.TopN, defaultPatternTopN, maxPatternTopN)
 		if err != nil {
-			return nil, nil, err
+			return nil, GetLogPatternsResponse{}, err
 		}
 		start, end, err := args.timeRange()
 		if err != nil {
-			return nil, nil, err
+			return nil, GetLogPatternsResponse{}, err
 		}
 
 		linkCtx, cancelLink := context.WithCancel(ctx)
@@ -88,15 +88,15 @@ func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(conte
 			cancelLink()
 			<-metaCh
 			if scanResult := scanErrorResult(err, logPatternsScanSteps, requestCfg.Region); scanResult != nil {
-				return scanResult, nil, nil
+				return scanResult, GetLogPatternsResponse{}, nil
 			}
-			return nil, nil, err
+			return nil, GetLogPatternsResponse{}, err
 		}
 		endMine := utils.StartToolPhase(ctx, "get_log_patterns", "mine")
 		patterns, err := mineLogPatterns(lines)
 		endMine(err)
 		if err != nil {
-			return nil, nil, err
+			return nil, GetLogPatternsResponse{}, err
 		}
 		response := summariseLogPatterns(patterns, topN)
 		response.Service = scope.service
@@ -106,14 +106,14 @@ func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(conte
 
 		text, err := json.MarshalIndent(response, "", "  ")
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to format response: %w", err)
+			return nil, GetLogPatternsResponse{}, fmt.Errorf("failed to format response: %w", err)
 		}
 		meta := <-metaCh
 		endLink(nil)
 		return &mcp.CallToolResult{
 			Meta:    meta,
 			Content: []mcp.Content{&mcp.TextContent{Text: string(text)}},
-		}, nil, nil
+		}, response, nil
 	}
 }
 

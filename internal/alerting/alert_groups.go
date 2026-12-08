@@ -54,21 +54,21 @@ type alertRuleCounts struct {
 	Disabled int
 }
 
-func NewGetAlertGroupsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetAlertGroupsArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetAlertGroupsArgs) (*mcp.CallToolResult, any, error) {
+func NewGetAlertGroupsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetAlertGroupsArgs) (*mcp.CallToolResult, alertGroupsResponse, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetAlertGroupsArgs) (*mcp.CallToolResult, alertGroupsResponse, error) {
 		if err := validateGetAlertGroupsArgs(args); err != nil {
-			return nil, nil, err
+			return nil, alertGroupsResponse{}, err
 		}
 
 		query := alertGroupEntityQueryFromGroups(args)
 		entitiesByID, err := fetchAlertGroupEntities(ctx, client, cfg, query)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to fetch alert groups: %w", err)
+			return nil, alertGroupsResponse{}, fmt.Errorf("failed to fetch alert groups: %w", err)
 		}
 
 		rules, err := fetchAlertConfig(ctx, client, cfg)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to fetch alert rules: %w", err)
+			return nil, alertGroupsResponse{}, fmt.Errorf("failed to fetch alert rules: %w", err)
 		}
 
 		counts := countAlertRulesByEntity(rules)
@@ -84,12 +84,10 @@ func NewGetAlertGroupsHandler(client *http.Client, cfg models.Config) func(conte
 			return groups[i].ID < groups[j].ID
 		})
 
-		body, err := json.Marshal(alertGroupsResponse{
-			Count:  len(groups),
-			Groups: groups,
-		})
+		payload := alertGroupsResponse{Count: len(groups), Groups: groups}
+		body, err := json.Marshal(payload)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to encode alert groups: %w", err)
+			return nil, alertGroupsResponse{}, fmt.Errorf("failed to encode alert groups: %w", err)
 		}
 
 		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
@@ -98,7 +96,7 @@ func NewGetAlertGroupsHandler(client *http.Client, cfg models.Config) func(conte
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: string(body)},
 			},
-		}, nil, nil
+		}, payload, nil
 	}
 }
 

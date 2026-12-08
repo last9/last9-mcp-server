@@ -8,9 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `get_current_time`, `describe_metric`, `get_metric_status`, `get_log_services`, `get_log_patterns`, `get_emerging_log_patterns`, `get_databases`, `get_alert_groups`, `list_dashboards`, `search_docs`, and the four Grafana list and search tools now return typed structured content with compact output schemas. A nil slice encodes as null, and those array fields accept null instead of failing output validation. Output schema nodes no longer repeat description text. The serialized tool catalog budget is 278502 bytes: the catalog measured 278322 after these schemas, and the previous 180-byte headroom stays. `get_apm_service_deviations` has no output schema because that result document alone is 67798 bytes.
 - `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#821).
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
 ### Fixed
+- `get_service_dependency_graph` requires `service_name` in its input schema, and `get_log_attributes_for_pipeline` and `get_trace_attributes_for_pipeline` require `pipeline`. Those handlers already rejected a call that omitted them, while the served schema marked the fields optional.
 - `get_alerts` no longer fails output validation when the alerts API sends `null` for a rule's `rule_properties` or an instance's `annotations` or `group_labels`. Those maps come back as `{}`, and every typed tool output schema accepts `null` for a nested map field. (#843).
 - `create_dashboard` and `update_dashboard` schemas now declare a markdown panel's `visualization.markdown_config.content` and `full_width`, the fields the dashboard API stores, so callers no longer send an undeclared key whose content is silently dropped (#838).
 - Code Mode workers on Linux run with `no_new_privs`, so nothing they exec can gain privileges, and may hold at most 16 open files (#836).

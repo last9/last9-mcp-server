@@ -84,28 +84,28 @@ type emergingThresholds struct {
 }
 
 // NewGetEmergingLogPatternsHandler creates the handler for the get_emerging_log_patterns tool.
-func NewGetEmergingLogPatternsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetEmergingLogPatternsArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetEmergingLogPatternsArgs) (*mcp.CallToolResult, any, error) {
+func NewGetEmergingLogPatternsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetEmergingLogPatternsArgs) (*mcp.CallToolResult, GetEmergingLogPatternsResponse, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetEmergingLogPatternsArgs) (*mcp.CallToolResult, GetEmergingLogPatternsResponse, error) {
 		scope, err := newLogPatternScope(args.LogPatternScopeArgs)
 		if err != nil {
-			return nil, nil, err
+			return nil, GetEmergingLogPatternsResponse{}, err
 		}
 		thresholds, err := args.thresholds(scope.sampleSize)
 		if err != nil {
-			return nil, nil, err
+			return nil, GetEmergingLogPatternsResponse{}, err
 		}
 		start, end, err := args.timeRange()
 		if err != nil {
-			return nil, nil, err
+			return nil, GetEmergingLogPatternsResponse{}, err
 		}
 		baselineStart, baselineEnd, err := args.baselineRange(start, end)
 		if err != nil {
-			return nil, nil, err
+			return nil, GetEmergingLogPatternsResponse{}, err
 		}
 
 		samples, err := scope.sampleWindows(ctx, client, cfg, [][2]time.Time{{start, end}, {baselineStart, baselineEnd}})
 		if err != nil {
-			return nil, nil, err
+			return nil, GetEmergingLogPatternsResponse{}, err
 		}
 		current, baseline := samples[currentPatternWindow].window, samples[baselinePatternWindow].window
 
@@ -113,7 +113,7 @@ func NewGetEmergingLogPatternsHandler(client *http.Client, cfg models.Config) fu
 		// being triaged whenever the pattern appears there.
 		patterns, err := mineLogPatterns(samples[currentPatternWindow].lines, samples[baselinePatternWindow].lines)
 		if err != nil {
-			return nil, nil, err
+			return nil, GetEmergingLogPatternsResponse{}, err
 		}
 
 		comparison := newWindowComparison(current, baseline, end.Sub(start), baselineEnd.Sub(baselineStart))
@@ -126,12 +126,12 @@ func NewGetEmergingLogPatternsHandler(client *http.Client, cfg models.Config) fu
 
 		text, err := json.MarshalIndent(response, "", "  ")
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to format response: %w", err)
+			return nil, GetEmergingLogPatternsResponse{}, fmt.Errorf("failed to format response: %w", err)
 		}
 		return &mcp.CallToolResult{
 			Meta:    serviceLogsDeepLink(ctx, client, cfg, scope.search(start, end)),
 			Content: []mcp.Content{&mcp.TextContent{Text: string(text)}},
-		}, nil, nil
+		}, response, nil
 	}
 }
 

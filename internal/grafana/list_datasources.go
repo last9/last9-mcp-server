@@ -13,11 +13,15 @@ import (
 
 type ListDatasourcesArgs struct{}
 
-func NewListDatasourcesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ListDatasourcesArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, _ ListDatasourcesArgs) (*mcp.CallToolResult, any, error) {
+type datasourceList struct {
+	Datasources []Datasource `json:"datasources"`
+}
+
+func NewListDatasourcesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ListDatasourcesArgs) (*mcp.CallToolResult, datasourceList, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, _ ListDatasourcesArgs) (*mcp.CallToolResult, datasourceList, error) {
 		body, err := doJSONRequest(ctx, client, cfg, cfg.GrafanaAPIBaseURL+"/api/datasources")
 		if err != nil {
-			return nil, nil, err
+			return nil, datasourceList{}, err
 		}
 		// Decode into a private struct that only carries the safe projection;
 		// credential fields (user, password, basicAuthUser, secureJsonFields…)
@@ -34,7 +38,7 @@ func NewListDatasourcesHandler(client *http.Client, cfg models.Config) func(cont
 			IsReadOnly bool   `json:"isReadOnly,omitempty"`
 		}
 		if err := json.Unmarshal(body, &raw); err != nil {
-			return nil, nil, fmt.Errorf("failed to parse datasources response: %w", err)
+			return nil, datasourceList{}, fmt.Errorf("failed to parse datasources response: %w", err)
 		}
 		out := make([]Datasource, 0, len(raw))
 		for _, ds := range raw {
@@ -52,10 +56,10 @@ func NewListDatasourcesHandler(client *http.Client, cfg models.Config) func(cont
 		}
 		encoded, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
-			return nil, nil, err
+			return nil, datasourceList{}, err
 		}
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}},
-		}, nil, nil
+		}, datasourceList{Datasources: out}, nil
 	}
 }
