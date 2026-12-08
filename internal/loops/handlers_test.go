@@ -16,6 +16,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// orgPrefix mirrors the production APIBaseURL suffix so handler tests pin the
+// full last9-api route.
+const orgPrefix = "/api/v4/organizations/acme"
+
 func testCfg(baseURL string) models.Config {
 	return models.Config{
 		APIBaseURL: baseURL,
@@ -29,11 +33,16 @@ func testCfg(baseURL string) models.Config {
 
 func TestGetLoopsStatus_Enabled(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != orgPrefix+"/loops/loops" {
+			t.Errorf("path = %q", r.URL.Path)
+			http.Error(w, "unexpected path", http.StatusBadRequest)
+			return
+		}
 		_, _ = io.WriteString(w, `[]`)
 	}))
 	t.Cleanup(srv.Close)
 
-	result, _, err := NewGetLoopsStatusHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, emptyArgs{})
+	result, _, err := NewGetLoopsStatusHandler(srv.Client(), testCfg(srv.URL+orgPrefix))(context.Background(), nil, emptyArgs{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,11 +85,16 @@ func TestGetLoop_RequiresID(t *testing.T) {
 
 func TestListLoops_HappyPath(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != orgPrefix+"/loops/loops" {
+			t.Errorf("path = %q", r.URL.Path)
+			http.Error(w, "unexpected path", http.StatusBadRequest)
+			return
+		}
 		_, _ = io.WriteString(w, `[{"id":"aut1","name":"One","enabled":false,"status":"draft","action_mode":"simulated"}]`)
 	}))
 	t.Cleanup(srv.Close)
 
-	result, _, err := NewListLoopsHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, ListLoopsArgs{})
+	result, _, err := NewListLoopsHandler(srv.Client(), testCfg(srv.URL+orgPrefix))(context.Background(), nil, ListLoopsArgs{})
 	if err != nil {
 		t.Fatal(err)
 	}
