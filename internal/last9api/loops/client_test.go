@@ -17,12 +17,16 @@ import (
 	"last9-mcp/internal/utils"
 )
 
+// orgPrefix mirrors the production APIBaseURL suffix so path assertions pin
+// the full last9-api route, not just the part this package appends.
+const orgPrefix = "/api/v4/organizations/acme"
+
 func testClient(t *testing.T, handler http.HandlerFunc) *last9api.Client {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return last9api.NewClient(srv.Client(), models.Config{
-		APIBaseURL: srv.URL,
+		APIBaseURL: srv.URL + orgPrefix,
 		TokenManager: &auth.TokenManager{
 			AccessToken: "tok",
 			ExpiresAt:   time.Now().Add(time.Hour),
@@ -32,7 +36,9 @@ func testClient(t *testing.T, handler http.HandlerFunc) *last9api.Client {
 
 func TestProbeEnabled_NotEnabled(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/loops" {
+		// last9-api forwards /loops/* to Automations /api/v1/*, so the
+		// collection lives at /loops/loops.
+		if r.URL.Path != orgPrefix+"/loops/loops" {
 			t.Errorf("path = %q", r.URL.Path)
 			http.Error(w, "unexpected path", http.StatusBadRequest)
 			return
@@ -90,6 +96,11 @@ func TestList_RejectsOversizedResponse(t *testing.T) {
 
 func TestList_FiltersAndDecodes(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != orgPrefix+"/loops/loops" {
+			t.Errorf("path = %q", r.URL.Path)
+			http.Error(w, "unexpected path", http.StatusBadRequest)
+			return
+		}
 		_, _ = io.WriteString(w, `{"loops":[
 			{"id":"aut1","name":"Prod RCA","status":"draft","enabled":false,"actionMode":"simulated"},
 			{"id":"aut2","name":"Other","status":"published","enabled":true,"action_mode":"live"}
@@ -106,7 +117,7 @@ func TestList_FiltersAndDecodes(t *testing.T) {
 
 func TestGet_RedactsSecretsAndReportsGaps(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/loops/aut1" {
+		if r.URL.Path != orgPrefix+"/loops/loops/aut1" {
 			t.Errorf("path = %q", r.URL.Path)
 			http.Error(w, "unexpected path", http.StatusBadRequest)
 			return
@@ -162,7 +173,7 @@ func TestGet_RedactsSecretsAndReportsGaps(t *testing.T) {
 
 func TestListTemplates_CapabilityFilter(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/loops/templates" {
+		if r.URL.Path != orgPrefix+"/loops/templates" {
 			t.Errorf("path = %q", r.URL.Path)
 			http.Error(w, "unexpected path", http.StatusBadRequest)
 			return
