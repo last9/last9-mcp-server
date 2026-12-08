@@ -55,7 +55,7 @@ func CreateLoop(ctx context.Context, c *last9api.Client, in CreateLoopInput) (*D
 	if err := c.Do(ctx, op, last9api.Request{Method: http.MethodPost, Path: pathLoops, Body: body}, &raw, last9api.WithMaxResponseBytes(maxResponseBytes)); err != nil {
 		return nil, mapError(err)
 	}
-	detail, err := decodeDetail(unwrapObject(raw, "loop", "automation"))
+	detail, err := decodeDetail(raw)
 	if err != nil {
 		return nil, utils.MarkUnusableWriteResponse(fmt.Errorf("%s: %w", op, err))
 	}
@@ -96,17 +96,4 @@ func RejectionOf(err error) (Rejection, bool) {
 		Message:    message,
 		Field:      envelope.Error.Field,
 	}, true
-}
-
-func unwrapObject(raw json.RawMessage, keys ...string) json.RawMessage {
-	var obj map[string]json.RawMessage
-	if json.Unmarshal(raw, &obj) != nil {
-		return raw
-	}
-	for _, key := range keys {
-		if v, ok := obj[key]; ok && len(v) > 0 && string(v) != "null" {
-			return v
-		}
-	}
-	return raw
 }

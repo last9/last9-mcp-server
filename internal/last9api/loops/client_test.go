@@ -171,6 +171,44 @@ func TestGet_RedactsSecretsAndReportsGaps(t *testing.T) {
 	}
 }
 
+func TestGet_UnwrapsLoopEnvelope(t *testing.T) {
+	for _, key := range []string{"loop", "automation", "workflow"} {
+		t.Run(key, func(t *testing.T) {
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != orgPrefix+"/loops/loops/aut_x28jgevi9q9s" {
+					t.Errorf("path = %q", r.URL.Path)
+					http.Error(w, "unexpected path", http.StatusBadRequest)
+					return
+				}
+				_, _ = io.WriteString(w, `{"`+key+`":{
+					"id":"aut_x28jgevi9q9s","name":"Prod RCA","status":"published","enabled":true,"action_mode":"live",
+					"graph":{"nodes":[{"id":"n1","type":"trigger"},{"id":"n2","type":"slack","channel":"#ops"}]}
+				}}`)
+			})
+			detail, err := GetLoop(context.Background(), c, "aut_x28jgevi9q9s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if detail.ID != "aut_x28jgevi9q9s" || detail.Name != "Prod RCA" || detail.Status != "published" ||
+				!detail.Enabled || detail.ActionMode != "live" {
+				t.Fatalf("summary = %+v", detail.Summary)
+			}
+			if len(detail.SetupGaps) != 0 {
+				t.Fatalf("setup gaps = %v", detail.SetupGaps)
+			}
+			var graph struct {
+				Nodes []map[string]any `json:"nodes"`
+			}
+			if err := json.Unmarshal(detail.Graph, &graph); err != nil {
+				t.Fatal(err)
+			}
+			if len(graph.Nodes) != 2 || graph.Nodes[1]["channel"] != "#ops" {
+				t.Fatalf("graph = %s", detail.Graph)
+			}
+		})
+	}
+}
+
 func TestListTemplates_CapabilityFilter(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != orgPrefix+"/loops/templates" {
