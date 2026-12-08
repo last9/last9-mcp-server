@@ -331,17 +331,36 @@ func testTypedServiceContracts(t *testing.T, populated bool) {
 func testTypedAlertContract(t *testing.T, populated bool) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		response := alerting.AlertsResponse{Timestamp: 1700000000, Window: 900, AlertRules: []alerting.AlertRuleData{}}
 		if populated {
-			response.AlertRules = []alerting.AlertRuleData{{RuleID: "rule-1", RuleName: "High errors", RuleProperties: map[string]any{}}}
+			_, _ = io.WriteString(w, `{"timestamp":1700000000,"window":900,"alert_rules":[{"rule_id":"rule-1","rule_name":"High errors","state":"firing","rule_properties":null,"alerts":[{"state":"firing","annotations":null,"group_labels":null}]}]}`)
+			return
 		}
-		_ = json.NewEncoder(w).Encode(response)
+		_ = json.NewEncoder(w).Encode(alerting.AlertsResponse{Timestamp: 1700000000, Window: 900, AlertRules: []alerting.AlertRuleData{}})
 	}))
 	defer server.Close()
 	cfg := typedOutputConfig(server.URL)
+	handler := withStructuredJSON[alerting.GetAlertsArgs, alerting.AlertsResponse](alerting.NewGetAlertsHandler(server.Client(), cfg))
+	args := alerting.GetAlertsArgs{TimeISO: "2023-11-14T22:13:20Z"}
 	assertRegisteredOutputContract(t, registeredOutputContract[alerting.GetAlertsArgs, alerting.AlertsResponse]{
-		name: "get_alerts", handler: withStructuredJSON[alerting.GetAlertsArgs, alerting.AlertsResponse](alerting.NewGetAlertsHandler(server.Client(), cfg)), args: alerting.GetAlertsArgs{TimeISO: "2023-11-14T22:13:20Z"},
+		name: "get_alerts", handler: handler, args: args,
 	})
+	if !populated {
+		return
+	}
+	_, out, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
+	if err != nil {
+		t.Fatalf("populated alerts: %v", err)
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, field := range []string{`"rule_properties":{}`, `"annotations":{}`, `"group_labels":{}`} {
+		if !strings.Contains(text, field) {
+			t.Fatalf("populated alerts missing %s: %s", field, text)
+		}
+	}
 }
 
 func testTypedExceptionsContract(t *testing.T, populated bool) {
