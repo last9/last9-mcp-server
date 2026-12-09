@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `--http` mode accepts install attribution via `?ref=<surface>`, path aliases `/mcp/r/<ref>` and `/r/<ref>`, or `X-Last9-Ref`; persists `ref` in the `Mcp-Session-Id` across follow-up calls and records `mcp.install.ref` on tools/call spans (never prompt text, args, or results). Hosted `app.last9.io/api/mcp` still needs the API gateway to forward `ref`.
+- `--http` mode accepts install attribution via `?ref=<surface>`, path aliases `/mcp/r/<ref>` and `/r/<ref>`, or `X-Last9-Ref`; persists `ref` in the `Mcp-Session-Id` across follow-up calls and records `mcp.install.ref` on tools/call spans (never prompt text, args, or results). Hosted `app.last9.io/api/mcp` still needs the API gateway to forward `ref` (#852).
 - Loops read tools (`loops` toolset): `get_loops_status`, `list_loop_templates`, `list_loops`, and `get_loop`. They call org Loops routes, map `LOOPS_NOT_ENABLED` to an actionable response, and redact secret-bearing graph fields and values, including Cookie headers, on `get_loop`. Create and lifecycle tools are follow-ups (#638).
 - `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#821).
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
