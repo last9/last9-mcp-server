@@ -65,7 +65,7 @@ func TestGeminiExtensionManifest(t *testing.T) {
 	if server.Type != "http" {
 		t.Fatalf("type = %q, want http", server.Type)
 	}
-	if server.URL != "https://app.last9.io/api/mcp?ref=gemini-ext" {
-		t.Fatalf("url = %q, want hosted MCP with gemini-ext attribution", server.URL)
+	if server.URL != "https://app.last9.io/api/mcp?toolsets=investigate&ref=gemini-ext" {
+		t.Fatalf("url = %q, want investigate toolset with gemini-ext attribution", server.URL)
 	}
 }

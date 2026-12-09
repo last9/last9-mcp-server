@@ -4,7 +4,7 @@
   "description": "Production logs, metrics and traces from Last9 for Gemini CLI.",
   "mcpServers": {
     "last9": {
-      "url": "https://app.last9.io/api/mcp?ref=gemini-ext",
+      "url": "https://app.last9.io/api/mcp?toolsets=investigate&ref=gemini-ext",
       "type": "http"
     }
   }
