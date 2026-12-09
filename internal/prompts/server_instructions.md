@@ -1,16 +1,17 @@
 {{- $overview := tools "get_workspace_overview" -}}
 {{- $time := tools "get_current_time" -}}
-{{- $services := tools "did_you_mean" "get_service_environments" "get_profile_services" "list_datasources" "grafana_list_datasources" -}}
+{{- $docs := tools "search_docs" -}}
+{{- $services := tools "did_you_mean" "get_log_services" "get_service_environments" "get_profile_services" "list_datasources" "grafana_list_datasources" -}}
 {{- $attributes := tools "get_log_attributes" "get_log_attributes_for_pipeline" "get_trace_attributes" "get_trace_attributes_for_pipeline" "get_trace_attribute_values" -}}
 {{- $metricNames := tools "prometheus_labels" "prometheus_label_values" -}}
-{{- $metricLookups := tools "prometheus_labels" "prometheus_label_values" "get_metric_status" -}}
+{{- $metricLookups := tools "prometheus_labels" "prometheus_label_values" "get_metric_status" "describe_metric" -}}
 {{- $alertRules := tools "get_alert_groups" "get_alert_config" "get_entity_alert_rules" "get_entity_kpis" "get_notification_channels" -}}
 {{- $dashboards := tools "list_dashboards" "list_dashboard_snapshots" "grafana_search_dashboards" "grafana_list_folders" "grafana_list_folder_dashboards" -}}
 {{- $dashboardReads := tools "get_dashboard" "get_dashboard_snapshot" "grafana_get_dashboard" -}}
+{{- $loops := tools "get_loops_status" "list_loop_templates" "list_loops" "get_loop" -}}
 {{- $serviceProfile := tools "get_service_profile" -}}
 {{- $health := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" -}}
-{{- $alerts := tools "get_alerts" "get_alert_rule_state" "get_alert_hygiene" -}}
-{{- $alertOps := tools "get_alert_operations_summary" -}}
+{{- $alerts := tools "get_alerts" "get_alert_rule_state" -}}
 {{- $coverage := tools "get_alert_coverage" -}}
 {{- $changes := tools "get_change_events" "analyze_change_impact" -}}
 {{- $deviations := tools "get_apm_service_deviations" "get_trace_attribute_deviations" -}}
@@ -42,10 +43,13 @@ When a request names no service or tool, call {{.}} first: it returns environmen
 For today's date or a relative window ("since 9am IST"), call {{.}}.
 {{- end}}
 {{- end}}
-{{- if or $services $attributes $metricNames $metricLookups $logInventory $alertRules $dashboards $dashboardReads}}
+{{- if or $docs $services $attributes $metricNames $metricLookups $logInventory $alertRules $dashboards $dashboardReads $loops}}
 
 ## Discover before you query
 Never guess service, environment, attribute, metric or label names, or dashboard ids; look them up and reuse the exact values.
+{{- with $docs}}
+- Last9 documentation: {{.}}.
+{{- end}}
 {{- with $services}}
 - Services, environments and datasources: {{.}}.
 {{- end}}
@@ -66,8 +70,11 @@ Never guess service, environment, attribute, metric or label names, or dashboard
 {{- else}}{{with $dashboardReads}}
 - Open a dashboard by id with {{.}}.
 {{- end}}{{end}}
+{{- with $loops}}
+- Loops enablement, templates and existing loops: {{.}}. Prefer a template over a blank graph; create stays draft/simulated/disabled until a later lifecycle tool.
 {{- end}}
-{{- if or $serviceProfile $health $alerts $alertOps $coverage $changes $deviations $scoped $databases $profiles}}
+{{- end}}
+{{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles}}
 
 ## Prefer dedicated tools
 They return computed answers with the right scoping; reach for them before writing a query.
@@ -79,9 +86,6 @@ They return computed answers with the right scoping; reach for them before writi
 {{- end}}
 {{- with $alerts}}
 - Firing alerts and rule state: {{.}}.
-{{- end}}
-{{- with $alertOps}}
-- Alert counts and hygiene: {{.}}.
 {{- end}}
 {{- with $changes}}
 - Deploys and other changes: {{.}}.
@@ -129,6 +133,12 @@ Read these resources before writing a non-trivial query{{if has "get_logs"}}. Af
 {{- if has "get_service_profile"}}
 - Service investigations: `last9://reference/investigation`
 {{- end}}
+{{- end}}
+{{- with tools "send_feedback"}}
+
+## Feedback
+When a Last9 tool errors unexpectedly, returns data that looks wrong, misleads you, or cannot do what the user needs, report it once with {{.}}, then continue the task.
+Do not report routine query errors, empty results, or uncertainty about how to use a tool. Use feedback only after checking the tool's inputs and guidance reveals a clear Last9 MCP server defect or missing capability.
 {{- end}}
 {{- if or $validate $alertValidate $alertDesign $dropRules $remappingRules}}
 

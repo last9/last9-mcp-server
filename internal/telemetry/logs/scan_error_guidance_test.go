@@ -2,6 +2,7 @@ package logs
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,12 +25,53 @@ var wideParsePipeline = []map[string]interface{}{
 }
 
 func statusLogServer(t *testing.T, status int) *httptest.Server {
+	return statusLogServerWithBody(t, status, `{"error":"internal"}`)
+}
+
+func statusLogServerWithBody(t *testing.T, status int, body string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, `{"error":"internal"}`, status)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func TestGetLogsHandler_ConfigurationFailureNamesCodeAndRegionWithoutScanGuidance(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if got := body["region"]; got != "eu-west-1" {
+			t.Errorf("request region = %v, want eu-west-1", got)
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
+	}))
+	t.Cleanup(srv.Close)
+	result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+		LogjsonQuery: wideParsePipeline, LookbackMinutes: 60, Region: "eu-west-1",
+	})
+	if err != nil {
+		t.Fatalf("handler returned a bare error: %v", err)
+	}
+	if result.Meta[utils.ErrorTypeMetaKey] != utils.SystemErrorType {
+		t.Errorf("meta = %v, want the system_error tag kept", result.Meta)
+	}
+	text := utils.GetTextContent(t, result)
+	for _, want := range []string{"ERR_S3_CONFIG_MISSING", "eu-west-1", "configuration error", "retrying will not help", "pass `region`"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("error %q missing %q", text, want)
+		}
+	}
+	if strings.Contains(text, scanCauseFailed) || strings.Contains(text, "shorten the window") {
+		t.Errorf("configuration error has scan guidance: %s", text)
+	}
+	if _, ok := GetLogsInputSchema()["properties"].(map[string]interface{})["region"]; !ok {
+		t.Fatal("configuration guidance recommends region, but get_logs schema does not accept it")
+	}
 }
 
 func hangingLogServer(t *testing.T) *httptest.Server {
@@ -127,6 +169,39 @@ func TestGetLogPatterns_ScanFailureCarriesGuidance(t *testing.T) {
 		LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "checkout", LookbackMinutes: 7 * 24 * 60, SampleSize: 5000},
 	})
 	assertScanGuidance(t, result, err, "scan_failed", "`body_filters`", "shorten the window", "`sample_size`")
+}
+
+func TestGetLogPatternsConfigurationGuidanceUsesAcceptedRegionArgument(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if got := body["region"]; got != "eu-west-1" {
+			t.Errorf("request region = %v, want eu-west-1", got)
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := apiModeCfg(srv.URL)
+	result, _, err := NewGetLogPatternsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
+		LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "checkout", LookbackMinutes: 60},
+		Region:              "eu-west-1",
+	})
+	if err != nil {
+		t.Fatalf("handler returned a bare error: %v", err)
+	}
+	text := utils.GetTextContent(t, result)
+	if !strings.Contains(text, "pass `region`") {
+		t.Fatalf("configuration guidance does not recommend region: %s", text)
+	}
+	if !strings.Contains(text, "eu-west-1") {
+		t.Fatalf("configuration guidance does not name the attempted region: %s", text)
+	}
+	if _, ok := GetLogPatternsInputSchema().Properties["region"]; !ok {
+		t.Fatal("configuration guidance recommends region, but get_log_patterns schema does not accept it")
+	}
 }
 
 func TestGetLogPatterns_ScanTimeoutCarriesGuidance(t *testing.T) {

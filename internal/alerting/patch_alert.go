@@ -55,6 +55,8 @@ func NewPatchAlertHandler(client *http.Client, cfg models.Config) func(context.C
 				return utils.ToolErrorResult(err.Error()), nil, nil
 			}
 		}
+		ctx, cancel := newAlertWriteContext(ctx)
+		defer cancel()
 		body := alertPatchBody{IsDisabled: args.IsDisabled, MuteUntil: args.MuteUntil}
 		if args.ClearRecurringMuteSchedule {
 			body.RecurringMuteSchedule = json.RawMessage("null")
@@ -66,8 +68,15 @@ func NewPatchAlertHandler(client *http.Client, cfg models.Config) func(context.C
 			body.RecurringMuteSchedule = raw
 		}
 		api := last9api.NewClient(client, cfg)
-		stored, refusal, err := requireRuleInGroup(ctx, api, args.EntityID, args.ID)
+		lookupCtx, cancelLookup := newAlertWriteLookupContext(ctx)
+		stored, refusal, err := requireRuleInGroup(lookupCtx, api, args.EntityID, args.ID)
+		cancelLookup()
 		if refusal != nil || err != nil {
+			if err != nil {
+				if result, lookupErr := alertWriteLookupResult("patch_alert", lookupCtx, err); result != nil {
+					return result, nil, lookupErr
+				}
+			}
 			return refusal, nil, err
 		}
 		if args.Properties != nil {

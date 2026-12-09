@@ -50,6 +50,7 @@ func TestSampleBodyForModel(t *testing.T) {
 			"retry authorization=Bearer abc123def upstream=payments":                      "abc123def",
 			"denied Authorization: Basic dXNlcjpwYXNzd29yZA== path=/v1/charge":            "dXNlcjpwYXNzd29yZA==",
 			"header Bearer sk-live-9f8e7d6c sent":                                         "sk-live-9f8e7d6c",
+			"header Basic bWNwLXFhLWNyZWRlbnRpYWw= sent":                                  "bWNwLXFhLWNyZWRlbnRpYWw=",
 		}
 		for line, secret := range cases {
 			got, notes := sampleBodyForModel(line)
@@ -59,6 +60,13 @@ func TestSampleBodyForModel(t *testing.T) {
 			if !containsNote(notes, "credential-redacted") {
 				t.Errorf("expected note credential-redacted for %q, got: %v", line, notes)
 			}
+		}
+	})
+
+	t.Run("authorization prose is preserved", func(t *testing.T) {
+		line := "the bearer of news basic idea"
+		if got, _ := sampleBodyForModel(line); got != line {
+			t.Errorf("expected prose left byte-identical, got: %q", got)
 		}
 	})
 

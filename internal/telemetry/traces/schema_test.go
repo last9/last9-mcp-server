@@ -164,6 +164,31 @@ func TestGetTracesInputSchema_DocumentsSelectTimestampFormat(t *testing.T) {
 	}
 }
 
+// Agents retrying get_traces added `limit` once these hints were shortened,
+// so pin the retry-relevant wording.
+func TestGetTracesInputSchema_KeepsRetryGuidance(t *testing.T) {
+	properties := GetTracesInputSchema()["properties"].(map[string]interface{})
+	for name, want := range map[string]string{
+		"limit":           "(optional, default: 5000)",
+		"tracejson_query": "filter → parse → transform → aggregate/window_aggregate",
+	} {
+		description := properties[name].(map[string]interface{})["description"].(string)
+		if !strings.Contains(description, want) {
+			t.Errorf("%s description %q does not contain %q", name, description, want)
+		}
+	}
+}
+
+func TestGetTracesWindowAggregateSchemaListsDayUnits(t *testing.T) {
+	window := windowAggregateStageSchema()["properties"].(map[string]interface{})["window"].(map[string]interface{})
+	description := window["description"].(string)
+	for _, unit := range []string{"seconds", "minutes", "hours", "days"} {
+		if !strings.Contains(description, unit) {
+			t.Errorf("window description %q does not list unit %q", description, unit)
+		}
+	}
+}
+
 // TestGetTracesArgs_SchemaCompatibility ensures the generated JSON Schema for
 // GetTracesArgs does not contain "items": true for the tracejson_query field.
 //

@@ -401,7 +401,11 @@ func filterAlertConfigByRuleFields(
 	args GetAlertConfigArgs,
 ) AlertConfigResponse {
 	filtered := make(AlertConfigResponse, 0, len(alertConfig))
+	groupID := strings.TrimSpace(args.AlertGroupID)
 	for _, rule := range alertConfig {
+		if groupID != "" && !strings.EqualFold(rule.EntityID, groupID) {
+			continue
+		}
 		if ruleID := strings.TrimSpace(args.RuleID); ruleID != "" && !strings.EqualFold(rule.ID, ruleID) {
 			continue
 		}
@@ -764,6 +768,9 @@ func formatAlertConfigResponse(
 		formattedResponse += fmt.Sprintf("  Created: %s\n", createdTime)
 		formattedResponse += fmt.Sprintf("  Updated: %s\n", updatedTime)
 		formattedResponse += fmt.Sprintf("  Group Timeseries Notifications: %v\n", rule.GroupTimeseriesNotifications)
+		if rule.OnNoData != nil && *rule.OnNoData == "alert" {
+			formattedResponse += "  On No Data: alert\n"
+		}
 		formattedResponse += "\n"
 	}
 

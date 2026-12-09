@@ -100,10 +100,11 @@ tq-017/log_query gate run in the PR body.
 The four highest-token tools — `get_logs`, `get_traces`, `get_service_logs`,
 `prometheus_range_query` — serve a short `*_base.md` description (firing blurb + critical
 rules + a `last9://reference/...` pointer). Their full manuals live in
-`internal/prompts/references/` (`logjson.md`, `tracejson.md`, `service_logs.md`,
-`metrics.md`, `investigation.md`) and are registered as MCP resources in `resources.go`.
-`alerting.md` is the shared manual for the alert tools; their descriptions keep the critical
-rules and a one-line pointer to it.
+`skills/last9-query-languages/references/` (`logjson.md`, `tracejson.md`,
+`service_logs.md`, `metrics.md`) and are registered as MCP resources in `resources.go`.
+`investigation.md` lives in `skills/investigate-latency-spike/references/`.
+`skills/author-alert/references/alerting.md` is the shared manual for the alert tools; their
+descriptions keep the critical rules and a one-line pointer to it.
 
 - The `*_base.md` suffix means progressive disclosure and nothing else. A description with
   no manual of its own must not carry it.
@@ -179,6 +180,12 @@ asserts per-toolset membership and copy — update it in the same change.
 
 ### Prompts and resources
 
+**Guidance lives in `skills/`.** Agent Skill `SKILL.md` files and their one-level
+`references/` are the single source for workflow prompts and reference resources. The Go
+server embeds those files, strips skill frontmatter from prompt bodies, and preserves the
+existing MCP prompt names and `last9://reference/*` URIs. Change guidance in `skills/`, not
+in `internal/prompts`.
+
 **`workflows.Register` and `registerReferenceResources` are siblings of `registerAllTools`,
 at all three call sites.** They are not tools and must not be nested inside
 `registerAllTools`.
@@ -187,8 +194,8 @@ Three call sites: `buildServer` in `main.go` (stdio, and `--http` once per effec
 set), and `dump.go` twice — once for `dump-tools`, once for
 `dump-prompts`. Miss one and `dump_prompts_test.go` fails on a prompt count with no hint why.
 
-MCP prompts live one-per-file in `internal/workflows/`, with their text embedded in
-`internal/prompts/prompts.go` as `<Name>Workflow`.
+MCP prompt registration lives one-per-file in `internal/workflows/`; its text comes from
+the corresponding Agent Skill through `internal/prompts/prompts.go` as `<Name>Workflow`.
 
 ### Server instructions
 
@@ -229,7 +236,7 @@ one.
 ### Toolsets
 
 - CLI/env: `--toolsets` / `LAST9_TOOLSETS` (alias `LAST9_MCP_TOOLSETS`). Comma-separated:
-  `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `profiles`, `grafana`, `investigate`, `all`.
+  `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `grafana`, `investigate`, `all`.
 - Empty / unset / `all` → full surface. Unknown names fail fast with the valid list.
 - `core` tools in `toolsets.go` (`get_current_time`, `get_workspace_overview`) join every parsed
   set; add a tool there only when other tools' arguments depend on it or the server
@@ -240,6 +247,12 @@ one.
   with the startup set; `toolset_servers.go` caches one server per effective set.
 - `dump-tools` honors the same flags and env, and loads `.env` first. The canonical snapshot
   is unset/`all`; use `--toolsets=investigate` to measure the automation surface.
+
+### HTTP middleware
+
+**Register token middleware after per-tool middleware.** The SDK executes the last receiver
+first, so this keeps authentication outermost. Test that an invalid token is refused before
+malformed arguments are reported on both the default and per-request toolset servers.
 
 ## Calling the Last9 API
 
@@ -339,6 +352,12 @@ interface for it.
 OK:  srv := httptest.NewServer(handler); NewClient(srv.Client(), cfg)
 NO:  type Doer interface{ Do(*http.Request) (*http.Response, error) }
 ```
+HTTP fixture handlers report failures with `Errorf` and still write an error response;
+`Fatal` is only for the test goroutine. Protect recorders shared with handlers, wait for
+handlers to finish before asserting on them, and race-test cancellation paths.
+
+An integration test that claims successful upstream behavior fails on every handler error
+after credentials are available. Only unavailable credentials justify skipping it.
 
 **8. Exception: the OAuth access-token call stays in `internal/auth`.** It uses a different
 host, sends no auth header, and mints the token `last9api` depends on.
@@ -418,6 +437,10 @@ struct, unless a struct genuinely makes it less readable.
 **Validate arguments before taking a concurrency slot or calling the API.** An invalid
 call must fail with its own diagnostic, not wait on a semaphore or reach the upstream. Test
 it with every slot held, asserting the original error and zero upstream requests.
+
+**Track scope, completeness, metric status, and failures independently.** Missing
+attestations make a result partial, never complete. Test failed and partial retries and
+non-finite metric samples.
 
 **A shared predicate that reconciles a newer explicit field with a legacy fallback lets the
 explicit field win whenever it is set.** Normalize the legacy value once, inside the

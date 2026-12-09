@@ -46,10 +46,13 @@ type Config struct {
 	LogSearchTimeout time.Duration
 
 	// HTTP server configuration
-	HTTPMode          bool   // Enable HTTP server mode instead of STDIO
-	UserTokenFallback bool   // Validate user tokens without using them for tool calls
-	Port              string // HTTP server port
-	Host              string // HTTP server host
+	HTTPMode            bool         // Enable HTTP server mode instead of STDIO
+	CodeMode            bool         // Serve search_tools + execute_code for read-only tools
+	CodeModeDirectTools toolsets.Set // Read tools also served directly while Code Mode is enabled
+	DisableElicitation  bool         // Disable server-initiated user questions
+	UserTokenFallback   bool         // Validate user tokens without using them for tool calls
+	Port                string       // HTTP server port
+	Host                string       // HTTP server host
 
 	OrgSlug    string // Organization slug for multi-tenant support
 	ActionURL  string
@@ -67,6 +70,8 @@ type Config struct {
 	PrometheusPassword string // Password for Prometheus authentication
 
 	ClusterID string // Cluster ID from datasource (for dashboard deep links)
+
+	ServerVersion string // This binary's release version, sent with feedback
 
 	// Datasources holds all available datasources fetched at startup.
 	// Used to resolve per-query datasource credentials without an extra API call.

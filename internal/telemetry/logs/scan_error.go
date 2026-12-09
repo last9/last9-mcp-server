@@ -26,7 +26,10 @@ var logPatternsScanSteps = []string{
 	"lower `sample_size` (default 1000)",
 }
 
-func scanErrorResult(err error, steps []string) *mcp.CallToolResult {
+func scanErrorResult(err error, steps []string, region string) *mcp.CallToolResult {
+	if configErr, ok := utils.UpstreamConfigurationError(err, region); ok {
+		return utils.ErrorResult(configErr)
+	}
 	cause, message := classifyScanError(err)
 	if cause == "" {
 		return nil
@@ -52,6 +55,11 @@ func scanErrorResult(err error, steps []string) *mcp.CallToolResult {
 }
 
 func classifyScanError(err error) (cause, message string) {
+	// The caller ended the search; the scan itself neither failed nor ran long.
+	var stopped *utils.CallerStoppedError
+	if errors.As(err, &stopped) {
+		return "", ""
+	}
 	var upstream *utils.UpstreamHTTPError
 	if errors.As(err, &upstream) {
 		switch status := upstream.StatusCode; {

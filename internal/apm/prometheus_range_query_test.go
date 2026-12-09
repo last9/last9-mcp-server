@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,6 +42,119 @@ func TestPromqlRangeQueryHandler(t *testing.T) {
 	var details []TimeSeries
 	if err := json.Unmarshal([]byte(text), &details); err != nil {
 		t.Fatalf("failed to unmarshal response: %v", err)
+	}
+}
+
+func TestPromqlRangeQueryHandler_StructuredChartContent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `[{"metric":{"service":"api","unit":"requests/s"},"values":[[1770650000,"12.5"]]}]`)
+	}))
+	defer server.Close()
+	cfg := linkTestConfig(server.URL)
+	cfg.APIHost = "app.example.com"
+	handler := NewPromqlRangeQueryHandler(server.Client(), cfg)
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}, PromqlRangeQueryArgs{
+		Query: "sum(rate(requests_total[5m]))", StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T16:04:05Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart, ok := result.StructuredContent.(MetricChartResult)
+	if !ok {
+		t.Fatalf("structured content type = %T", result.StructuredContent)
+	}
+	if chart.Query != "sum(rate(requests_total[5m]))" || chart.Timezone != "Asia/Kolkata" || chart.Unit != "requests/s" || len(chart.Series) != 1 {
+		t.Fatalf("unexpected chart content: %+v", chart)
+	}
+	if got := chart.Series[0].Values; len(got) != 1 || got[0].Timestamp != 1770650000 || got[0].Value != 12.5 {
+		t.Fatalf("unexpected chart points: %+v", got)
+	}
+	referenceURL, err := url.Parse(chart.ReferenceURL)
+	apiBaseURL, _ := url.Parse(cfg.APIBaseURL)
+	if err != nil || referenceURL.Scheme != "https" || referenceURL.Host != apiBaseURL.Host {
+		t.Fatalf("structured content reference URL = %q, want absolute URL for %q", chart.ReferenceURL, apiBaseURL.Host)
+	}
+	if got := utils.GetTextContent(t, result); !strings.HasPrefix(got, `[{"metric"`) {
+		t.Fatalf("text fallback changed: %s", got)
+	}
+}
+
+func TestPromqlRangeQueryHandler_ReferenceURLUsesAPIBaseURLHost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer server.Close()
+	cfg := linkTestConfig(server.URL)
+	cfg.APIHost = ""
+	result, _, err := NewPromqlRangeQueryHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+		Query: "up", StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T16:04:05Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart := result.StructuredContent.(MetricChartResult)
+	parsed, err := url.Parse(chart.ReferenceURL)
+	base, _ := url.Parse(cfg.APIBaseURL)
+	if err != nil || parsed.Host != base.Host {
+		t.Fatalf("reference URL = %q, want API base host", chart.ReferenceURL)
+	}
+}
+
+func TestPromqlRangeQueryHandler_ChartUnitOnlyWhenPlottedSeriesAgree(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"same unit", `[{"metric":{"unit":"seconds"},"values":[[1770650000,"1"]]},{"metric":{"unit":"seconds"},"values":[[1770650000,"2"]]}]`, "seconds"},
+		{"mixed units", `[{"metric":{"unit":"seconds"},"values":[[1770650000,"1"]]},{"metric":{"unit":"bytes"},"values":[[1770650000,"2"]]}]`, ""},
+		{"one series without unit", `[{"metric":{"unit":"seconds"},"values":[[1770650000,"1"]]},{"metric":{"service":"api"},"values":[[1770650000,"2"]]}]`, ""},
+		{"unplotted series ignored", `[{"metric":{"unit":"bytes"},"values":[[1770650000,"NaN"]]},{"metric":{"unit":"seconds"},"values":[[1770650000,"2"]]}]`, "seconds"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+
+			handler := NewPromqlRangeQueryHandler(server.Client(), linkTestConfig(server.URL))
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+				Query: "metric_seconds or metric_bytes", StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T16:04:05Z",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chart, ok := result.StructuredContent.(MetricChartResult)
+			if !ok {
+				t.Fatalf("structured content type = %T", result.StructuredContent)
+			}
+			if chart.Unit != tt.want {
+				t.Fatalf("chart unit = %q, want %q", chart.Unit, tt.want)
+			}
+		})
+	}
+}
+
+func TestPromqlRangeQueryHandler_StructuredChartContentIsJSONSafe(t *testing.T) {
+	for _, value := range []string{"12.5", "NaN"} {
+		t.Run(value, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `[{"metric":{"service":"api"},"values":[[1770650000,"`+value+`"]]}]`)
+			}))
+			defer server.Close()
+
+			handler := NewPromqlRangeQueryHandler(server.Client(), linkTestConfig(server.URL))
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+				Query: "up", StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T16:04:05Z",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := json.Marshal(result); err != nil {
+				t.Fatalf("marshal tool result: %v", err)
+			}
+		})
 	}
 }
 
@@ -251,5 +365,149 @@ func TestPromqlRangeQueryRelays400AndDrains502(t *testing.T) {
 				t.Fatalf("error leaked %q: %s", tt.forbid, text)
 			}
 		})
+	}
+}
+
+func TestPromqlRangeQueryHandler_ExplicitStepSpacing(t *testing.T) {
+	cfg := utils.SetupTestConfigOrSkip(t)
+
+	handler := NewPromqlRangeQueryHandler(http.DefaultClient, *cfg)
+	end := time.Now().UTC().Truncate(time.Minute)
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+		Query:        "vector(1)",
+		StartTimeISO: end.Add(-10 * time.Minute).Format(time.RFC3339),
+		EndTimeISO:   end.Format(time.RFC3339),
+		Step:         120,
+	})
+	if err != nil {
+		t.Fatalf("handler returned error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("handler returned error result: %s", utils.GetTextContent(t, result))
+	}
+
+	var series []struct {
+		Values [][]json.Number `json:"values"`
+	}
+	dec := json.NewDecoder(strings.NewReader(utils.GetTextContent(t, result)))
+	dec.UseNumber()
+	if err := dec.Decode(&series); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(series) != 1 || len(series[0].Values) < 2 {
+		t.Fatalf("want one series with at least two samples, got %+v", series)
+	}
+	values := series[0].Values
+	for i := 1; i < len(values); i++ {
+		prev, _ := values[i-1][0].Float64()
+		cur, _ := values[i][0].Float64()
+		if cur-prev != 120 {
+			t.Fatalf("samples %d and %d are %vs apart, want 120s: %v", i-1, i, cur-prev, values)
+		}
+	}
+}
+
+func newStepCaptureServer(t *testing.T) (*httptest.Server, *[]map[string]any) {
+	t.Helper()
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		bodies = append(bodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(server.Close)
+	return server, &bodies
+}
+
+func stepTestConfig(baseURL string) models.Config {
+	return models.Config{
+		APIBaseURL:   baseURL,
+		TokenManager: &auth.TokenManager{AccessToken: "t", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+}
+
+func TestPromqlRangeHandler_ForwardsStep(t *testing.T) {
+	cases := []struct {
+		name     string
+		step     int64
+		wantStep any
+	}{
+		{name: "omitted or zero keeps backend default", step: 0, wantStep: nil},
+		{name: "explicit step in seconds", step: 120, wantStep: float64(120)},
+		{name: "step equal to the window", step: 600, wantStep: float64(600)},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			server, bodies := newStepCaptureServer(t)
+			handler := NewPromqlRangeQueryHandler(server.Client(), stepTestConfig(server.URL))
+
+			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+				Query:        "vector(1)",
+				StartTimeISO: "2025-06-23T16:00:00Z",
+				EndTimeISO:   "2025-06-23T16:10:00Z",
+				Step:         tt.step,
+			})
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			if len(*bodies) != 1 {
+				t.Fatalf("upstream requests = %d, want 1", len(*bodies))
+			}
+			step, present := (*bodies)[0]["step"]
+			if tt.wantStep == nil && present {
+				t.Fatalf("step sent as %v; omitted or zero must leave it to the backend", step)
+			}
+			if tt.wantStep != nil && step != tt.wantStep {
+				t.Fatalf("step = %v, want %v", step, tt.wantStep)
+			}
+		})
+	}
+}
+
+func TestPromqlRangeHandler_RejectsOutOfRangeStepBeforeQuery(t *testing.T) {
+	cases := []struct {
+		name    string
+		end     string
+		step    int64
+		wantErr string
+	}{
+		{name: "negative", end: "2025-06-23T16:10:00Z", step: -60, wantErr: "step must be a positive number of seconds"},
+		{name: "larger than the window", end: "2025-06-23T16:10:00Z", step: 601, wantErr: "at most the 600s query window"},
+		{name: "more than 11000 points", end: "2025-06-23T19:03:21Z", step: 1, wantErr: "set step to at least 2 seconds"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			server, bodies := newStepCaptureServer(t)
+			handler := NewPromqlRangeQueryHandler(server.Client(), stepTestConfig(server.URL))
+
+			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+				Query: "vector(1)", StartTimeISO: "2025-06-23T16:00:00Z", EndTimeISO: tt.end, Step: tt.step,
+			})
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
+			}
+			if len(*bodies) != 0 {
+				t.Fatalf("upstream requests = %d, want 0", len(*bodies))
+			}
+		})
+	}
+}
+
+func TestPromqlRangeHandler_AcceptsStepAt11000Points(t *testing.T) {
+	server, bodies := newStepCaptureServer(t)
+	handler := NewPromqlRangeQueryHandler(server.Client(), stepTestConfig(server.URL))
+
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+		Query: "vector(1)", StartTimeISO: "2025-06-23T16:00:00Z", EndTimeISO: "2025-06-23T19:03:20Z", Step: 1,
+	})
+	if err != nil {
+		t.Fatalf("a window of exactly 11000 steps must be accepted: %v", err)
+	}
+	if len(*bodies) != 1 || (*bodies)[0]["step"] != float64(1) {
+		t.Fatalf("bodies = %v, want one request with step 1", *bodies)
 	}
 }

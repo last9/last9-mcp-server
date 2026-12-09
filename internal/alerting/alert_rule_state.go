@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/alerts"
 	"last9-mcp/internal/models"
@@ -23,14 +24,38 @@ import (
 )
 
 type AlertRuleStateRequest struct {
+	RuleID         string       `json:"rule_id,omitempty" jsonschema:"Exact alert rule ID from get_alert_config or get_alerts. Omit to include all matching rules."`
 	AlertGroupID   string       `json:"alert_group_id,omitempty" jsonschema:"Optional filter by alert group ID"`
 	RuleName       string       `json:"rule_name,omitempty" jsonschema:"Optional regex filter by rule name"`
 	AlertGroupName string       `json:"alert_group_name,omitempty" jsonschema:"Optional regex filter by alert group name"`
-	LabelFilters   string       `json:"label_filters,omitempty" jsonschema:"Optional comma separated key-value label filters"`
+	LabelFilters   string       `json:"label_filters,omitempty" jsonschema:"Optional exact matches, comma-separated key=value, e.g. cluster=prod"`
 	State          string       `json:"state,omitempty" jsonschema:"Optional state filter (e.g. firing)"`
 	StartTime      TimestampArg `json:"start_time" jsonschema:"(Required) Start of the range (inclusive): Unix epoch seconds like 1718000000, or RFC3339 like 2024-06-10T06:13:20Z. Epoch milliseconds, microseconds and nanoseconds are converted to seconds."`
 	EndTime        TimestampArg `json:"end_time" jsonschema:"(Required) End of the range (inclusive), in the same formats as start_time"`
 	Step           int64        `json:"step" jsonschema:"(Required) Resolution step in seconds"`
+}
+
+func PrepareAlertRuleStateArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	if fields["start_time_iso"] != nil {
+		return nil, errors.New(`unexpected additional properties ["start_time_iso"]. Use start_time for the beginning of the alert-history window. You can pass the same RFC3339 timestamp.`)
+	}
+	var missing []string
+	for _, name := range []string{"start_time", "end_time"} {
+		if fields[name] == nil {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		// The schema error alone names the arguments but not how to fill them,
+		// and agents read it as the history API being unavailable.
+		return nil, fmt.Errorf("missing required %s: get_alert_rule_state has no default window. For \"since T\", set start_time to T and end_time to now. %s.",
+			strings.Join(missing, " and "), timestampFormatHint)
+	}
+	return raw, nil
 }
 
 // TimestampArg is a time argument as the caller sent it: a JSON integer or string.
@@ -100,6 +125,43 @@ func parseTimestampArg(name string, arg TimestampArg) (int64, error) {
 	return sec, nil
 }
 
+const labelFiltersHint = `label_filters takes exact matches as comma-separated key=value pairs, e.g. cluster=prod,env=staging. Regex (=~), negation (!=, !~) and alternatives (a|b) are not supported: make one call per value`
+
+// labelFiltersQuery validates label_filters and rewrites each key=value pair as
+// the key:value pair the monitor API parses. key:value is accepted as sent.
+func labelFiltersQuery(filters string) (string, error) {
+	if strings.TrimSpace(filters) == "" {
+		return "", nil
+	}
+	pairs := strings.Split(filters, ",")
+	for i, pair := range pairs {
+		key, value, ok := cutLabelPair(pair)
+		if !ok {
+			return "", fmt.Errorf("label_filters pair %q is not supported. %s", strings.TrimSpace(pair), labelFiltersHint)
+		}
+		pairs[i] = key + ":" + value
+	}
+	return strings.Join(pairs, ","), nil
+}
+
+// cutLabelPair splits pair at its first '=' or ':', so a value may contain
+// either (instance=host:9090).
+func cutLabelPair(pair string) (key, value string, ok bool) {
+	sep := strings.IndexAny(pair, "=:")
+	if sep < 0 {
+		return "", "", false
+	}
+	key = strings.TrimSpace(pair[:sep])
+	value = strings.TrimSpace(pair[sep+1:])
+	if unquoted, err := strconv.Unquote(value); err == nil {
+		value = unquoted
+	}
+	if key == "" || value == "" || strings.ContainsAny(key, "!~\" ") || strings.HasPrefix(value, "~") || strings.Contains(value, "|") {
+		return "", "", false
+	}
+	return key, value, true
+}
+
 func epochSeconds(n int64) int64 {
 	switch {
 	case n >= 1e17:
@@ -132,6 +194,10 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 		if args.Step <= 0 {
 			return utils.ToolErrorResult("step must be greater than 0"), nil, nil
 		}
+		labelFilters, err := labelFiltersQuery(args.LabelFilters)
+		if err != nil {
+			return utils.ToolErrorResult(err.Error()), nil, nil
+		}
 
 		// Cannot overflow: parseTimestampArg rejects times before 2000, so both ends are positive.
 		span := endTime - startTime
@@ -144,10 +210,14 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			return utils.ToolErrorResult(fmt.Sprintf("time range and step result in too many points. Maximum is %d samples; set step to at least %d seconds or narrow the range", alertRuleStateMaxPoints, minStep)), nil, nil
 		}
 		points := span/args.Step + 1
+		if msg := futureSampleError(startTime, startTime+(points-1)*args.Step, utils.Now().Unix()); msg != "" {
+			return utils.ToolErrorResult(msg), nil, nil
+		}
 
 		type Datapoint struct {
-			Timestamp int64 `json:"timestamp"`
-			IsFiring  int   `json:"is_firing"`
+			Timestamp      int64  `json:"timestamp"`
+			TimestampLocal string `json:"timestamp_local,omitempty"`
+			IsFiring       int    `json:"is_firing"`
 		}
 
 		api := last9api.NewClient(client, cfg)
@@ -157,7 +227,7 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			AlertGroupID:   args.AlertGroupID,
 			RuleName:       args.RuleName,
 			AlertGroupName: args.AlertGroupName,
-			LabelFilters:   args.LabelFilters,
+			LabelFilters:   labelFilters,
 			State:          args.State,
 		}
 		samples := make([][]ruleState, points)
@@ -172,7 +242,12 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 		// when the span arithmetic overflows.
 		for i := int64(0); i < points; i++ {
 			g.Go(func() error {
-				rules, err := fetchRuleStates(gctx, api, query, startTime+i*args.Step)
+				if err := gctx.Err(); err != nil {
+					return err
+				}
+				sample := query
+				sample.Timestamp = startTime + i*args.Step
+				rules, err := fetchRuleStates(gctx, api, sample, args.RuleID)
 				if err != nil {
 					return err
 				}
@@ -206,8 +281,8 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			}
 		}
 
-		if len(results) == 0 && (args.AlertGroupID != "" || args.RuleName != "" || args.AlertGroupName != "") {
-			return utils.ToolErrorResult("No alert rules matched the supplied filters in the sampled time range. Check alert_group_id, rule_name and alert_group_name with get_alert_config; broaden the time range or remove other filters. An empty history does not establish whether the group or rule exists."), nil, nil
+		if len(results) == 0 && (args.RuleID != "" || args.AlertGroupID != "" || args.RuleName != "" || args.AlertGroupName != "") {
+			return utils.ToolErrorResult("No alert rules matched the supplied filters in the sampled time range. Check rule_id, alert_group_id, rule_name and alert_group_name with get_alert_config; broaden the time range or remove other filters. An empty history does not establish whether the group or rule exists."), nil, nil
 		}
 
 		// Construct final continuous timeseries for all seen rules. Gaps are zero-filled; see tool description for caveats.
@@ -217,19 +292,20 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			for i := int64(0); i < points; i++ {
 				t := startTime + i*args.Step
 				dps = append(dps, Datapoint{
-					Timestamp: t,
-					IsFiring:  tsMap[t],
+					Timestamp:      t,
+					TimestampLocal: utils.ProjectedTime(req, time.Unix(t, 0)),
+					IsFiring:       tsMap[t],
 				})
 			}
 			finalResults[ruleID] = dps
 		}
-
 		formattedBytes, err := json.MarshalIndent(finalResults, "", "  ")
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal results: %w", err)
 		}
 
 		return &mcp.CallToolResult{
+			Meta: deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAlertingGroupsLink()),
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: string(formattedBytes),
@@ -239,6 +315,25 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 	}
 }
 
+// futureSampleError checks the last scheduled sample, not end_time: an end_time
+// past now is fine while no sample lands after it.
+func futureSampleError(start, lastSample, now int64) string {
+	if lastSample <= now {
+		return ""
+	}
+	remedy := fmt.Sprintf("set end_time to %d or earlier, or call get_current_time and use its value as end_time", now)
+	if start >= now {
+		// Moving end_time alone would put it at or before start_time.
+		remedy = fmt.Sprintf("set start_time before %d and end_time to %d or earlier, or call get_current_time and end the window at its value", now, now)
+	}
+	return fmt.Sprintf("sample at %d (%s) is in the future: the current time is %d (%s). The upstream only answers for past instants; %s.",
+		lastSample, formatUnixUTC(lastSample), now, formatUnixUTC(now), remedy)
+}
+
+func formatUnixUTC(sec int64) string {
+	return time.Unix(sec, 0).UTC().Format(time.RFC3339)
+}
+
 // ruleState is all a sample keeps of a rule, so completed samples do not hold
 // annotations and labels on the heap while the rest are fetched.
 type ruleState struct {
@@ -246,15 +341,16 @@ type ruleState struct {
 	firing bool
 }
 
-func fetchRuleStates(ctx context.Context, api *last9api.Client, in alerts.GetMonitorInput, t int64) ([]ruleState, error) {
-	in.Timestamp = t
+func fetchRuleStates(ctx context.Context, api *last9api.Client, in alerts.GetMonitorInput, ruleID string) ([]ruleState, error) {
 	resp, err := alerts.GetMonitor(ctx, api, in)
 	if err != nil {
-		return nil, fmt.Errorf("sample at timestamp %d: %w", t, err)
+		return nil, fmt.Errorf("sample at timestamp %d: %w", in.Timestamp, err)
 	}
-	states := make([]ruleState, len(resp.AlertRules))
-	for i, rule := range resp.AlertRules {
-		states[i] = ruleState{ruleID: rule.RuleID, firing: rule.State == "firing"}
+	var states []ruleState
+	for _, rule := range resp.AlertRules {
+		if ruleID == "" || rule.RuleID == ruleID {
+			states = append(states, ruleState{ruleID: rule.RuleID, firing: rule.State == "firing"})
+		}
 	}
 	return states, nil
 }

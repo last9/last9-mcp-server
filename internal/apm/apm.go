@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -36,14 +37,6 @@ type ServiceEnvironmentsArgs struct {
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
 	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Optional service name to filter environments for (e.g. my-api). When omitted, returns environments across all services."`
-}
-
-type ServiceOperationsSummaryArgs struct {
-	ServiceName     string  `json:"service_name" jsonschema:"(Required) Name of the service to get operations summary for"`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
-	Env             string  `json:"env,omitempty" jsonschema:"(Optional) Exact environment name, e.g. production. Default all environments (empty or .*). Anchored forms like ^production$ are accepted and matched exactly. Alternation (a|b) and wildcards (prod.*) are rejected; list names with get_service_environments, or use get_service_summary for regex matching."`
 }
 
 type ServiceDependencyGraphArgs struct {
@@ -87,6 +80,11 @@ type TimeSeries struct {
 type PromRangeResponse struct {
 	Metric map[string]string `json:"metric"`
 	Values [][]any           `json:"values"`
+}
+
+type PromInstantResponse struct {
+	Metric map[string]string `json:"metric"`
+	Value  []any             `json:"value" jsonschema:"Pair of Unix timestamp in seconds and sample value"`
 }
 
 func parsePromTimeSeries(respBody []byte) ([]TimeSeries, error) {
@@ -192,42 +190,13 @@ func NewServiceEnvironmentsHandler(client *http.Client, cfg models.Config) func(
 			return nil, nil, fmt.Errorf("failed to read response body: %w", err)
 		}
 
-		// Return the environments as the content
+		dashboardURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAPMServiceLink(startTimeParam*1000, endTimeParam*1000, "", "", "")
 		return &mcp.CallToolResult{
+			Meta: deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: string(responseBodyBytes),
 				},
-			},
-		}, nil, nil
-	}
-}
-
-// ListDatasourcesArgs has no required parameters.
-type ListDatasourcesArgs struct{}
-
-// NewListDatasourcesHandler returns a handler that serves the datasource list from
-// the in-memory cache populated at startup — no extra API call is made.
-// The response is serialized once at registration time since the list never changes.
-func NewListDatasourcesHandler(cfg models.Config) func(context.Context, *mcp.CallToolRequest, ListDatasourcesArgs) (*mcp.CallToolResult, any, error) {
-	type datasourceView struct {
-		Name      string `json:"name"`
-		IsDefault bool   `json:"is_default"`
-	}
-
-	views := make([]datasourceView, 0, len(cfg.Datasources))
-	for _, ds := range cfg.Datasources {
-		views = append(views, datasourceView{
-			Name:      ds.Name,
-			IsDefault: ds.IsDefault,
-		})
-	}
-	out, _ := json.Marshal(views) // slice of plain structs — cannot fail
-
-	return func(_ context.Context, _ *mcp.CallToolRequest, _ ListDatasourcesArgs) (*mcp.CallToolResult, any, error) {
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{
-				&mcp.TextContent{Text: string(out)},
 			},
 		}, nil, nil
 	}

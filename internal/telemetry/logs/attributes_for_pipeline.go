@@ -55,13 +55,15 @@ type logSeriesResponse struct {
 // byte-truncated with a marker on long lines. sample_notes reports which of
 // those transforms fired, deduplicated across the returned lines.
 type LogAttribute struct {
-	Name           string   `json:"name"`
-	FilterField    string   `json:"filter_field"`
-	Hint           string   `json:"hint"`
-	Source         string   `json:"source,omitempty"`
-	SampleCoverage string   `json:"sample_coverage,omitempty"`
-	SampleBodies   []string `json:"sample_bodies,omitempty"`
-	SampleNotes    []string `json:"sample_notes,omitempty"`
+	Name           string         `json:"name"`
+	FilterField    string         `json:"filter_field"`
+	Hint           string         `json:"hint"`
+	Source         string         `json:"source,omitempty"`
+	SampleCoverage string         `json:"sample_coverage,omitempty"`
+	Confidence     string         `json:"confidence,omitempty"`
+	SampleFormats  map[string]int `json:"sample_formats,omitempty"`
+	SampleBodies   []string       `json:"sample_bodies,omitempty"`
+	SampleNotes    []string       `json:"sample_notes,omitempty"`
 }
 
 const (
@@ -76,19 +78,9 @@ const (
 	maxSampleBodies = 3
 )
 
-// sampleBodyURLPattern/sampleBodyBearerPattern/sampleBodyCredentialPattern
-// mirror utils.SanitizeUpstreamBody's redaction patterns but are kept as a
-// separate, purpose-built copy for sampleBodyForModel: unlike the upstream
-// error-body sanitizer, this transform must preserve byte fidelity (no
-// whitespace collapsing) and preserve credential KEYS (redact only the
-// value), so it cannot share an implementation with SanitizeUpstreamBody.
 var (
-	sampleBodyURLPattern    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
-	sampleBodyBearerPattern = regexp.MustCompile(`(?i)\b(bearer)\s+[^\s"',}]+`)
-	// Optional scheme absorbs a Bearer/Basic prefix: without it the value class
-	// stops at the space and redacts only the scheme word, leaking the token.
-	sampleBodyCredentialPattern = regexp.MustCompile(`(?i)\b(` + utils.CredentialKeyAlternation + `)\b("?\s*[:=]\s*"?)(?:(?:bearer|basic)\s+)?[^"',}\s]+`)
-	sampleBodyEscaper           = strings.NewReplacer("\n", "\\n", "\t", "\\t", "\r", "\\r")
+	sampleBodyURLPattern = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
+	sampleBodyEscaper    = strings.NewReplacer("\n", "\\n", "\t", "\\t", "\r", "\\r")
 )
 
 // sampleBodyForModel transforms a raw sampled log line into a value safe to
@@ -128,11 +120,8 @@ func sampleBodyForModel(line string) (sample string, notes []string) {
 
 	// Redact credential VALUES while preserving the key + separator, so the
 	// model can still see that a token/secret param existed at all.
-	// Bearer first, as in SanitizeUpstreamBody: the credential pass would
-	// otherwise eat the scheme word and leave the token unmatchable.
 	before := s
-	s = sampleBodyBearerPattern.ReplaceAllString(s, "$1 [redacted]")
-	s = sampleBodyCredentialPattern.ReplaceAllString(s, "$1$2[redacted]")
+	s = utils.RedactCredentialText(s, "[redacted]")
 	if s != before {
 		addNote("credential-redacted")
 	}
@@ -206,25 +195,12 @@ func collectSampleBodies(lines []string, limit int) (samples []string, notes []s
 // backslashes would emit broken hints the model copies verbatim — skip them.
 var safeBodyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@/-]*$`)
 
-// bodyDerivedHint renders the two-stage example (parse Body, then filter on the
-// materialized key) via json.Marshal so key content can never break the JSON.
-func bodyDerivedHint(key string) string {
+// bodyDerivedHint renders the two-stage example (parse Body with a json or
+// logfmt parser, then filter on the materialized key) via json.Marshal so key
+// content can never break the JSON. The backend rejects such a parse without labels.
+func bodyDerivedHint(parser, key string) string {
 	stages := []map[string]interface{}{
-		{"type": "parse", "parser": "json", "field": "Body", "labels": map[string]string{key: key}},
-		{"type": "filter", "query": map[string]interface{}{"$eq": []string{fmt.Sprintf("attributes['%s']", key), "<value>"}}},
-	}
-	b, err := json.Marshal(stages)
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
-
-// logfmtBodyDerivedHint renders the two-stage example for a Body that is
-// logfmt-encoded (key=value pairs) rather than JSON.
-func logfmtBodyDerivedHint(key string) string {
-	stages := []map[string]interface{}{
-		{"type": "parse", "parser": "logfmt", "field": "Body"},
+		{"type": "parse", "parser": parser, "field": "Body", "labels": map[string]string{key: key}},
 		{"type": "filter", "query": map[string]interface{}{"$eq": []string{fmt.Sprintf("attributes['%s']", key), "<value>"}}},
 	}
 	b, err := json.Marshal(stages)
@@ -393,6 +369,7 @@ func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg m
 
 	freq := map[string]int{}       // JSON body-derived key frequency
 	logfmtFreq := map[string]int{} // logfmt body-derived key frequency
+	formats := map[string]int{}
 	var levelTSCount, levelBracketCount int
 	var firstLevelTSLine, firstLevelBracketLine string
 
@@ -411,6 +388,7 @@ func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg m
 				}
 				freq[key]++
 			}
+			formats["json"]++
 			continue
 		}
 
@@ -422,8 +400,10 @@ func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg m
 				}
 				logfmtFreq[key]++
 			}
+			formats["logfmt"]++
 			continue
 		}
+		formats["text"]++
 
 		// Not logfmt either: fall back to a well-known plaintext-inline
 		// severity token, preferring a timestamp-anchored match.
@@ -440,64 +420,13 @@ func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg m
 		}
 	}
 
-	// JSON path (unchanged, first priority): the original body-derived
-	// discovery for structured JSON bodies.
 	if len(freq) > 0 {
-		keys := make([]string, 0, len(freq))
-		for key := range freq {
-			keys = append(keys, key)
-		}
-		sort.Slice(keys, func(i, j int) bool {
-			if freq[keys[i]] != freq[keys[j]] {
-				return freq[keys[i]] > freq[keys[j]]
-			}
-			return keys[i] < keys[j]
-		})
-		if len(keys) > maxBodyDerivedKeys {
-			keys = keys[:maxBodyDerivedKeys]
-		}
-
-		out := make([]LogAttribute, 0, len(keys))
-		for _, key := range keys {
-			out = append(out, LogAttribute{
-				Name:           key,
-				FilterField:    fmt.Sprintf("attributes['%s']", key),
-				Hint:           bodyDerivedHint(key),
-				Source:         "body",
-				SampleCoverage: fmt.Sprintf("%d/%d", freq[key], len(lines)),
-			})
-		}
-		return out
+		return rankedBodyAttributes(freq, "json", formats)
 	}
-
 	// logfmt fallback: no line was JSON, but at least one line matched
 	// logfmt key=value pairs.
 	if len(logfmtFreq) > 0 {
-		keys := make([]string, 0, len(logfmtFreq))
-		for key := range logfmtFreq {
-			keys = append(keys, key)
-		}
-		sort.Slice(keys, func(i, j int) bool {
-			if logfmtFreq[keys[i]] != logfmtFreq[keys[j]] {
-				return logfmtFreq[keys[i]] > logfmtFreq[keys[j]]
-			}
-			return keys[i] < keys[j]
-		})
-		if len(keys) > maxBodyDerivedKeys {
-			keys = keys[:maxBodyDerivedKeys]
-		}
-
-		out := make([]LogAttribute, 0, len(keys))
-		for _, key := range keys {
-			out = append(out, LogAttribute{
-				Name:           key,
-				FilterField:    fmt.Sprintf("attributes['%s']", key),
-				Hint:           logfmtBodyDerivedHint(key),
-				Source:         "body",
-				SampleCoverage: fmt.Sprintf("%d/%d", logfmtFreq[key], len(lines)),
-			})
-		}
-		return out
+		return rankedBodyAttributes(logfmtFreq, "logfmt", formats)
 	}
 
 	// plaintext-inline fallback: neither JSON nor logfmt, but a severity
@@ -516,13 +445,8 @@ func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg m
 				sampleBody, sampleNotes = fallback[0], fallbackNotes
 			}
 		}
-		attr := LogAttribute{
-			Name:           "level",
-			FilterField:    "attributes['level']",
-			Hint:           regexpBodyDerivedHint(pattern, "level", "<value>"),
-			Source:         "body",
-			SampleCoverage: fmt.Sprintf("%d/%d", count, len(lines)),
-		}
+		attr := bodyAttribute("level", count, formats)
+		attr.Hint = regexpBodyDerivedHint(pattern, "level", "<value>")
 		if sampleBody != "" {
 			attr.SampleBodies = []string{sampleBody}
 			attr.SampleNotes = sampleNotes
@@ -532,7 +456,7 @@ func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg m
 
 	// Plaintext fallback: no recognized structure at all — the Body is
 	// neither JSON nor logfmt and carries no severity token, so a
-	// parser-based hint (bodyDerivedHint/logfmtBodyDerivedHint) would
+	// parser-based hint (bodyDerivedHint) would
 	// tell the model to guess a parser that matches nothing, producing the
 	// silent-zero failure this discovery exists to prevent. Instead, surface
 	// the real sample line (URLs/obvious credentials stripped, not PII-
@@ -553,6 +477,51 @@ func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg m
 	}
 
 	return nil
+}
+
+func rankedBodyAttributes(freq map[string]int, parser string, formats map[string]int) []LogAttribute {
+	keys := make([]string, 0, len(freq))
+	for key := range freq {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if freq[keys[i]] != freq[keys[j]] {
+			return freq[keys[i]] > freq[keys[j]]
+		}
+		return keys[i] < keys[j]
+	})
+	if len(keys) > maxBodyDerivedKeys {
+		keys = keys[:maxBodyDerivedKeys]
+	}
+
+	out := make([]LogAttribute, 0, len(keys))
+	for _, key := range keys {
+		attr := bodyAttribute(key, freq[key], formats)
+		attr.Hint = bodyDerivedHint(parser, key)
+		out = append(out, attr)
+	}
+	return out
+}
+
+// bodyAttribute builds a body-derived entry (without Hint) seen in count of the
+// sampled rows. Under half coverage its parser was inferred from a minority of
+// rows, so the entry is marked low confidence with every sampled row's format.
+func bodyAttribute(key string, count int, formats map[string]int) LogAttribute {
+	total := 0
+	for _, n := range formats {
+		total += n
+	}
+	attr := LogAttribute{
+		Name:           key,
+		FilterField:    fmt.Sprintf("attributes['%s']", key),
+		Source:         "body",
+		SampleCoverage: fmt.Sprintf("%d/%d", count, total),
+	}
+	if 2*count < total {
+		attr.Confidence = "low"
+		attr.SampleFormats = formats
+	}
+	return attr
 }
 
 // extractSampleBodyLines pulls the raw Body line of each sampled log entry from
@@ -651,9 +620,7 @@ func fetchLogSeriesFieldNames(ctx context.Context, client *http.Client, cfg mode
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		var errorBody map[string]interface{}
-		json.NewDecoder(resp.Body).Decode(&errorBody)
-		return nil, fmt.Errorf("API returned status %d: %v", resp.StatusCode, errorBody)
+		return nil, utils.NewUpstreamHTTPError(resp, "log series API")
 	}
 
 	var result logSeriesResponse
@@ -688,15 +655,20 @@ func fetchLogSeriesFieldNames(ctx context.Context, client *http.Client, cfg mode
 // discoverLogAttributes returns indexed plus body-derived attributes for a
 // pipeline, using the same merge rules as get_log_attributes_for_pipeline.
 func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.Config, pipeline []map[string]interface{}, startSec, endSec int64, index string, queryParams url.Values) ([]LogAttribute, error) {
+	sampleCtx, cancelSampling := context.WithCancel(ctx)
+	defer cancelSampling()
 	bodyCh := make(chan []LogAttribute, 1)
 	go func() {
-		bodyCh <- sampleBodyDerivedAttributes(ctx, client, cfg, pipeline, startSec, endSec, index)
+		bodyCh <- sampleBodyDerivedAttributes(sampleCtx, client, cfg, pipeline, startSec, endSec, index)
 	}()
 
 	names, err := fetchLogSeriesFieldNames(ctx, client, cfg, pipeline, queryParams)
 	if err != nil {
+		cancelSampling()
+		<-bodyCh
 		return nil, err
 	}
+	bodyAttributes := <-bodyCh
 
 	out := make([]LogAttribute, 0, len(names))
 	indexedFilterFields := make(map[string]struct{}, len(names))
@@ -733,7 +705,7 @@ func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 	// field literally named "level" would get its bare $eq hint hijacked
 	// into a two-stage parse+filter hint pointing at Body, even though the
 	// indexed field is directly filterable.
-	for _, attr := range <-bodyCh {
+	for _, attr := range bodyAttributes {
 		if _, dup := indexedFilterFields[attr.FilterField]; dup {
 			if attr.FilterField == "Body" && len(attr.SampleBodies) > 0 {
 				for i := range out {
@@ -773,28 +745,9 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 			return nil, nil, err
 		}
 
-		params := make(map[string]interface{})
-		if args.LookbackMinutes > 0 {
-			params["lookback_minutes"] = args.LookbackMinutes
-		}
-		if args.StartTimeISO != "" {
-			params["start_time_iso"] = args.StartTimeISO
-		}
-		if args.EndTimeISO != "" {
-			params["end_time_iso"] = args.EndTimeISO
-		}
-
-		const defaultLogAttributesLookback = 15
-		startTimeParsed, endTimeParsed, err := utils.GetTimeRange(params, defaultLogAttributesLookback)
+		startTime, endTime, err := logAttributeWindow(args.LookbackMinutes, args.StartTimeISO, args.EndTimeISO)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to parse time range: %w", err)
-		}
-		endTime := endTimeParsed.Unix()
-		startTime := startTimeParsed.Unix()
-		// Cap the window magnitude to keep server cost bounded, matching get_log_attributes.
-		maxWindowSeconds := int64(utils.MaxLogAttributeLookbackMinutes * 60)
-		if endTime-startTime > maxWindowSeconds {
-			startTime = endTime - maxWindowSeconds
+			return nil, nil, err
 		}
 
 		region := cfg.Region

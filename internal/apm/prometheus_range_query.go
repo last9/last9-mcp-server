@@ -3,7 +3,9 @@ package apm
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
+	"net/url"
 
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/prom"
@@ -17,7 +19,18 @@ type PromqlRangeQueryArgs struct {
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
+	Step            int64   `json:"step,omitempty" jsonschema:"Seconds between returned samples; omitted or 0 uses the default resolution."`
 	Datasource      string  `json:"datasource,omitempty" jsonschema:"Datasource name; omitted uses the default, a near miss its closest match (named in a second content block)."`
+}
+
+type MetricChartResult struct {
+	Query        string       `json:"query"`
+	StartTime    int64        `json:"start_time"`
+	EndTime      int64        `json:"end_time"`
+	Timezone     string       `json:"timezone,omitempty"`
+	Unit         string       `json:"unit,omitempty"`
+	Series       []TimeSeries `json:"series"`
+	ReferenceURL string       `json:"reference_url,omitempty"`
 }
 
 func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PromqlRangeQueryArgs) (*mcp.CallToolResult, any, error) {
@@ -31,20 +44,101 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 		if err != nil {
 			return nil, nil, err
 		}
+		window := endTimeParam - startTimeParam
+		if err := validateRangeStep(args.Step, window); err != nil {
+			return nil, nil, err
+		}
 
 		choice, err := chooseDatasource(cfg, args.Datasource)
 		if err != nil {
 			return nil, nil, err
 		}
 		if choice.candidates != nil {
-			return ambiguousDatasourceResult(args.Datasource, choice), nil, nil
+			return ambiguousDatasourceResult(args.Datasource, choice), []PromRangeResponse{}, nil
 		}
 		raw, err := prom.Query(ctx, last9api.NewClient(client, choice.cfg), prom.QueryInput{
 			Datasource: promDatasource(choice.cfg),
 			Query:      query,
-			Timestamp:  endTimeParam,
-			Window:     endTimeParam - startTimeParam,
+			Timestamp:  float64(endTimeParam),
+			Window:     float64(window),
+			Step:       args.Step,
 		})
-		return promToolResult(raw, err, choice.note)
+		res, out, err := promToolResult(raw, err, choice.note)
+		res = withMetricsLink(res, choice.cfg, metricsLink{StartSec: startTimeParam, EndSec: endTimeParam, Query: query})
+		if err == nil && res != nil && !res.IsError {
+			if series, parseErr := parsePromTimeSeries(raw); parseErr == nil {
+				plotted := finiteTimeSeries(series)
+				chart := MetricChartResult{Query: query, StartTime: startTimeParam, EndTime: endTimeParam, Unit: sharedUnit(plotted), Series: plotted}
+				if req != nil && req.Params != nil {
+					chart.Timezone, _ = req.Params.Meta["last9/client-timezone"].(string)
+				}
+				if referenceURL, ok := res.Meta["reference_url"].(string); ok {
+					chart.ReferenceURL = absoluteReferenceURL(choice.cfg.APIBaseURL, referenceURL)
+				}
+				res.StructuredContent = chart
+			}
+		}
+		return res, out, err
 	}
+}
+
+func absoluteReferenceURL(apiBaseURL, referenceURL string) string {
+	parsed, err := url.Parse(referenceURL)
+	if err != nil {
+		return ""
+	}
+	base, err := url.Parse(apiBaseURL)
+	if err != nil || base.Host == "" {
+		return ""
+	}
+	parsed.Scheme = "https"
+	parsed.Host = base.Host
+	return parsed.String()
+}
+
+func finiteTimeSeries(series []TimeSeries) []TimeSeries {
+	result := make([]TimeSeries, len(series))
+	for i, item := range series {
+		result[i] = TimeSeries{Metric: item.Metric, Values: make([]TimeSeriesPoint, 0, len(item.Values))}
+		for _, point := range item.Values {
+			if !math.IsNaN(point.Value) && !math.IsInf(point.Value, 0) {
+				result[i].Values = append(result[i].Values, point)
+			}
+		}
+	}
+	return result
+}
+
+// sharedUnit returns the unit label every series with points agrees on, or ""
+// when units differ or one is missing, since one query can mix measurements.
+func sharedUnit(series []TimeSeries) string {
+	unit, seen := "", false
+	for _, item := range series {
+		if len(item.Values) == 0 {
+			continue
+		}
+		if seen && item.Metric["unit"] != unit {
+			return ""
+		}
+		unit, seen = item.Metric["unit"], true
+	}
+	return unit
+}
+
+// Prometheus rejects a range query resolving to more than 11,000 points per series.
+const promRangeMaxPoints = 11000
+
+func validateRangeStep(step, window int64) error {
+	switch {
+	case step == 0:
+		return nil
+	case step < 0:
+		return fmt.Errorf("step must be a positive number of seconds, or 0/omitted for the default resolution; got %d", step)
+	case step > window:
+		return fmt.Errorf("step %ds must be at most the %ds query window; lower step or widen the window", step, window)
+	case window/step > promRangeMaxPoints:
+		minStep := (window + promRangeMaxPoints - 1) / promRangeMaxPoints
+		return fmt.Errorf("step %ds over a %ds window exceeds %d points per series; set step to at least %d seconds or narrow the window", step, window, promRangeMaxPoints, minStep)
+	}
+	return nil
 }

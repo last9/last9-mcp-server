@@ -166,6 +166,43 @@ func TestRegisterAllTools_ExposesDashboardObjectSchemas(t *testing.T) {
 	}
 }
 
+func TestRegisterAllToolsExposesOrientationOutputSchemas(t *testing.T) {
+	tools, _ := servedSurface(t)
+	for _, name := range []string{"list_datasources", "get_workspace_overview"} {
+		tool := toolByName(t, tools, name)
+		if tool.OutputSchema == nil {
+			t.Errorf("%s has no output schema", name)
+			continue
+		}
+		if got := schemaAsMap(t, tool.OutputSchema)["type"]; got != "object" {
+			t.Errorf("%s output schema type = %v, want object", name, got)
+		}
+	}
+}
+
+func TestGetDashboardSchemaAcceptsEitherIDSpelling(t *testing.T) {
+	tools, _ := servedSurface(t)
+	schema := schemaAsMap(t, toolByName(t, tools, "get_dashboard").InputSchema)
+	properties, ok := schema["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("get_dashboard InputSchema missing properties: %v", schema)
+	}
+	for _, name := range []string{"id", "dashboard_id"} {
+		property, ok := properties[name].(map[string]any)
+		if !ok || property["type"] != "string" {
+			t.Errorf("property %q must be a string: %v", name, property)
+		}
+	}
+	if required, exists := schema["required"]; exists {
+		t.Errorf("neither ID spelling can be unconditionally required: %v", required)
+	}
+	for _, keyword := range forbiddenRootSchemaKeywords {
+		if _, exists := schema[keyword]; exists {
+			t.Errorf("get_dashboard InputSchema root must not use %s", keyword)
+		}
+	}
+}
+
 func normalizedSchemaMap(t *testing.T, schema any) map[string]any {
 	t.Helper()
 	m := schemaAsMap(t, schema)

@@ -1,0 +1,17 @@
+{
+  "description": "Opt-in validation for Last9 write-tool arguments.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "python3 ${PLUGIN_ROOT}/hooks/validate_last9_write.py",
+            "timeout": 5,
+            "type": "command"
+          }
+        ],
+        "matcher": "^mcp__last9__"
+      }
+    ]
+  }
+}

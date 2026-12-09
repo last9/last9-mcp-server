@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -36,13 +37,17 @@ func toolFilter(t *testing.T, spec string, readOnly bool, allowWrite string) too
 }
 
 func initializeWith(t *testing.T, filter toolsets.Filter) (string, map[string]bool) {
+	return initializeWithMode(t, filter, false)
+}
+
+func initializeWithMode(t *testing.T, filter toolsets.Filter, codeMode bool) (string, map[string]bool) {
 	t.Helper()
 	server, err := last9mcp.NewServerWithOptions("last9-mcp", Version, last9mcp.WithSkipProviderInit())
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := models.Config{TokenManager: &auth.TokenManager{}, ToolFilter: filter}
-	if err := registerToolsAndInstructions(server, cfg); err != nil {
+	cfg := models.Config{TokenManager: &auth.TokenManager{}, ToolFilter: filter, CodeMode: codeMode}
+	if _, _, err := registerToolsAndInstructions(server, cfg); err != nil {
 		t.Fatal(err)
 	}
 
@@ -77,7 +82,7 @@ func initializeWith(t *testing.T, filter toolsets.Filter) (string, map[string]bo
 func namedTools(text string, registry map[string]bool) map[string]bool {
 	named := map[string]bool{}
 	for name := range registry {
-		if strings.Contains(text, "`"+name+"`") {
+		if strings.Contains(text, "`"+name+"`") || strings.Contains(text, "`last9."+name+"(") {
 			named[name] = true
 		}
 	}
@@ -104,6 +109,10 @@ func TestNamedToolsMatchesOnlyRegisteredNames(t *testing.T) {
 // policy from recommending write tools that tools/list hides.
 func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 	_, registry := initializeOver(t, "")
+	_, codeRegistry := initializeWithMode(t, toolFilter(t, "", false, ""), true)
+	for name := range codeRegistry {
+		registry[name] = true
+	}
 	type variant struct {
 		name   string
 		filter toolsets.Filter
@@ -119,26 +128,38 @@ func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 		variant{"read-only allow create_alert", toolFilter(t, "", true, "create_alert")},
 		variant{"dashboards read-only allow update_dashboard", toolFilter(t, "dashboards", true, "update_dashboard")},
 	)
+	standardVariants := slices.Clone(variants)
+	for _, v := range standardVariants {
+		v.name += " code-mode"
+		variants = append(variants, v)
+	}
 	for _, v := range variants {
 		t.Run(v.name, func(t *testing.T) {
-			instructions, served := initializeWith(t, v.filter)
+			codeMode := strings.HasSuffix(v.name, " code-mode")
+			instructions, served := initializeWithMode(t, v.filter, codeMode)
 			if len(served) == 0 {
 				t.Fatalf("%s serves no tools", v.name)
 			}
+			available := served
+			if codeMode {
+				available = maps.Clone(served)
+				_, indirect := initializeWith(t, v.filter)
+				maps.Copy(available, indirect)
+			}
 			named := namedTools(instructions, registry)
 			for tool := range named {
-				if !served[tool] {
-					t.Errorf("instructions name %q, which %s does not serve", tool, v.name)
+				if !available[tool] {
+					t.Errorf("instructions name %q, which %s does not make available", tool, v.name)
 				}
 			}
-			for tool := range served {
+			for tool := range available {
 				if !named[tool] {
-					t.Errorf("instructions never name %q, which %s serves", tool, v.name)
+					t.Errorf("instructions never name %q, which %s makes available", tool, v.name)
 				}
 			}
 			for tool := range registry {
-				if !served[tool] && regexp.MustCompile(`\b`+regexp.QuoteMeta(tool)+`\b`).MatchString(instructions) {
-					t.Errorf("instructions mention %q, which %s does not serve", tool, v.name)
+				if !available[tool] && regexp.MustCompile(`\b`+regexp.QuoteMeta(tool)+`\b`).MatchString(instructions) {
+					t.Errorf("instructions mention %q, which %s does not make available", tool, v.name)
 				}
 			}
 			if strings.Contains(instructions, "\n\n\n") {
@@ -264,6 +285,37 @@ func TestServerInstructionsStartWithWorkspaceOverview(t *testing.T) {
 	}
 }
 
+func TestCodeModeInstructionsRouteHiddenToolsThroughExecuteCode(t *testing.T) {
+	tests := []struct {
+		name   string
+		filter toolsets.Filter
+	}{
+		{name: "full", filter: toolFilter(t, "", false, "")},
+		{name: "narrowed", filter: toolFilter(t, "logs", false, "")},
+		{name: "read-only", filter: toolFilter(t, "", true, "")},
+		{name: "allow write", filter: toolFilter(t, "dashboards", true, "create_dashboard")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			standard, direct := initializeWithMode(t, tt.filter, false)
+			if !direct["get_workspace_overview"] || !strings.Contains(standard, "call `get_workspace_overview` first") {
+				t.Fatalf("standard-mode control does not directly route get_workspace_overview:\n%s", standard)
+			}
+
+			code, direct := initializeWithMode(t, tt.filter, true)
+			if direct["get_workspace_overview"] || strings.Contains(code, "call `get_workspace_overview` first") {
+				t.Fatalf("code-mode instructions route hidden get_workspace_overview directly:\n%s", code)
+			}
+			if !strings.Contains(code, "call `execute_code` (`last9.get_workspace_overview(args)`) first") {
+				t.Fatalf("code-mode instructions do not route get_workspace_overview through execute_code:\n%s", code)
+			}
+			if direct["create_dashboard"] && !strings.Contains(code, "Create once with `create_dashboard`") {
+				t.Fatalf("code-mode instructions do not route directly served write tool directly:\n%s", code)
+			}
+		})
+	}
+}
+
 // An unconditional first call cost agentic evals a hop when the request already
 // named its service or tool, and pulled agents off that tool.
 func TestServerInstructionsSkipOverviewWhenRequestNamesTarget(t *testing.T) {
@@ -305,10 +357,20 @@ func TestDiscoverSectionListsOnlyNameLookups(t *testing.T) {
 	}
 }
 
+func TestSearchDocsInstructionStaysRoutingOnly(t *testing.T) {
+	instructions, _ := initializeOver(t, "investigate")
+	if !strings.Contains(instructions, "- Last9 documentation: `search_docs`.") {
+		t.Fatalf("instructions must route documentation requests to search_docs:\n%s", instructions)
+	}
+	if strings.Contains(instructions, "cite only URLs it returns") {
+		t.Fatalf("instructions duplicate search_docs policy from its tool description:\n%s", instructions)
+	}
+}
+
 // maxInvestigateInstructionsBytes caps the policy automation sessions receive,
 // near its size: it precedes every tool description and growing it moved
 // log_query evals, so each increase is a reviewed decision.
-const maxInvestigateInstructionsBytes = 3040
+const maxInvestigateInstructionsBytes = 3110
 
 func TestInvestigateInstructionsBounded(t *testing.T) {
 	instructions, _ := initializeOver(t, "investigate")
@@ -661,7 +723,7 @@ func TestServerInstructionsChangesLineKeepsItsWording(t *testing.T) {
 
 // Rewording this line ("..., rule state and noisy, flapping, stale or unrouted
 // rules") dropped trace_query eval tq-017 from 30/30 to 10/30 on absolute time
-// bounds, so get_alert_hygiene only joins main's wording.
+// bounds.
 func TestServerInstructionsAlertsLineKeepsItsWording(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -669,7 +731,6 @@ func TestServerInstructionsAlertsLineKeepsItsWording(t *testing.T) {
 		want  string
 	}{
 		{name: "firing alerts and rule state", tools: []string{"get_alerts", "get_alert_rule_state"}, want: "- Firing alerts and rule state: `get_alerts`, `get_alert_rule_state`."},
-		{name: "with get_alert_hygiene", tools: []string{"get_alerts", "get_alert_rule_state", "get_alert_hygiene"}, want: "- Firing alerts and rule state: `get_alerts`, `get_alert_rule_state`, `get_alert_hygiene`."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

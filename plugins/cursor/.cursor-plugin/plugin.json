@@ -1,0 +1,11 @@
+{
+  "author": {
+    "name": "Last9"
+  },
+  "description": "Investigate production telemetry and manage Last9 observability resources.",
+  "homepage": "https://last9.io/mcp",
+  "license": "Apache-2.0",
+  "name": "last9",
+  "repository": "https://github.com/last9/last9-mcp-server",
+  "version": "0.1.0"
+}

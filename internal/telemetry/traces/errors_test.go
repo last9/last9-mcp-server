@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -84,6 +85,112 @@ func TestTraceUpstreamStatusGuidance(t *testing.T) {
 			message := newTraceHTTPError(response).Error()
 			if !strings.Contains(message, test.want) || !strings.Contains(message, strconv.Itoa(test.status)) {
 				t.Fatalf("unexpected guidance for %d: %s", test.status, message)
+			}
+		})
+	}
+}
+
+func TestGetTracesHandler_ConfigurationFailureNamesCodeAndRegion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+			t.Errorf("request region = %q, want eu-west-1", got)
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	result, _, err := NewGetTracesHandler(server.Client(), testChunkTracesConfig(server.URL))(
+		context.Background(), &mcp.CallToolRequest{}, GetTracesArgs{
+			TracejsonQuery: oneChunkTracesArgs().TracejsonQuery, LookbackMinutes: 1, Region: "eu-west-1",
+		},
+	)
+	if err != nil {
+		t.Fatalf("handler returned a bare error: %v", err)
+	}
+	if result.Meta[utils.ErrorTypeMetaKey] != utils.SystemErrorType {
+		t.Errorf("meta = %v, want the system_error tag kept", result.Meta)
+	}
+	text := utils.GetTextContent(t, result)
+	for _, want := range []string{"ERR_S3_CONFIG_MISSING", "eu-west-1", "configuration error", "retrying will not help", "pass `region`"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("error %q missing %q", text, want)
+		}
+	}
+	if strings.Contains(text, "temporarily unavailable") {
+		t.Errorf("configuration error advises retry: %s", text)
+	}
+	if _, ok := GetTracesInputSchema()["properties"].(map[string]interface{})["region"]; !ok {
+		t.Fatal("configuration guidance recommends region, but get_traces schema does not accept it")
+	}
+}
+
+func TestGetExceptionsConfigurationErrorDoesNotRecommendUnsupportedRegion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	result, _, err := NewGetExceptionsHandler(server.Client(), traceGuidanceConfig(server.URL))(
+		context.Background(), &mcp.CallToolRequest{}, GetExceptionsArgs{LookbackMinutes: 1},
+	)
+	if err != nil {
+		t.Fatalf("handler returned a bare error: %v", err)
+	}
+	text := utils.GetTextContent(t, result)
+	if strings.Contains(text, "`region`") {
+		t.Fatalf("get_exceptions cannot accept the recommended region argument: %s", text)
+	}
+	if !strings.Contains(text, "ERR_S3_CONFIG_MISSING") || !strings.Contains(text, "retrying will not help") {
+		t.Fatalf("configuration guidance lost the recognized failure: %s", text)
+	}
+}
+
+func TestTraceConfigurationRecoveryMatchesToolSchema(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+			t.Errorf("request region = %q, want eu-west-1", got)
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
+	}))
+	t.Cleanup(server.Close)
+	cfg := traceGuidanceConfig(server.URL)
+	filter := []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "checkout"}}}}
+
+	tests := []struct {
+		name   string
+		invoke func() (*mcp.CallToolResult, error)
+	}{
+		{name: "get_trace_attributes", invoke: func() (*mcp.CallToolResult, error) {
+			result, _, err := NewGetTraceAttributesHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetTraceAttributesArgs{LookbackMinutes: 1, Region: "eu-west-1"})
+			return result, err
+		}},
+		{name: "get_trace_attributes_for_pipeline", invoke: func() (*mcp.CallToolResult, error) {
+			result, _, err := NewGetTraceAttributesForPipelineHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetTraceAttributesForPipelineArgs{Pipeline: filter, LookbackMinutes: 1, Region: "eu-west-1"})
+			return result, err
+		}},
+		{name: "get_trace_attribute_values_without_pipeline", invoke: func() (*mcp.CallToolResult, error) {
+			result, _, err := NewGetTraceAttributeValuesHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetTraceAttributeValuesArgs{TagName: "http.method", LookbackMinutes: 1, Region: "eu-west-1"})
+			return result, err
+		}},
+		{name: "get_trace_attribute_values_with_pipeline", invoke: func() (*mcp.CallToolResult, error) {
+			result, _, err := NewGetTraceAttributeValuesHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetTraceAttributeValuesArgs{TagName: "http.method", Pipeline: filter, LookbackMinutes: 1, Region: "eu-west-1"})
+			return result, err
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := test.invoke()
+			if err != nil {
+				t.Fatalf("handler returned a bare error: %v", err)
+			}
+			message := utils.GetTextContent(t, result)
+			for _, want := range []string{"ERR_S3_CONFIG_MISSING", "pass `region`", "eu-west-1"} {
+				if !strings.Contains(message, want) {
+					t.Fatalf("configuration guidance %q missing %q", message, want)
+				}
 			}
 		})
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -22,7 +23,14 @@ const (
 	RouteDropRules            = "control-plane/%s/drop" // requires clusterId
 	RouteRemapping            = "control-plane/%s/remapping"
 	RouteDashboards           = "dashboards"
+	RouteLoops                = "loops"
+	RouteMetrics              = "metrics"
+	RouteProfiles             = "profiles"
+	RouteGrafana              = "grafana"
 )
+
+// grafanaProxyPrefix starts the Grafana page's url param.
+const grafanaProxyPrefix = "/api/gp"
 
 // Builder helps construct deep links
 type Builder struct {
@@ -77,15 +85,85 @@ func (b *Builder) BuildTracesLink(fromMs, toMs int64, pipeline any, traceID, spa
 	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteTraces, params.Encode())
 }
 
-// BuildExceptionsLink creates an exceptions dashboard deep link
-func (b *Builder) BuildExceptionsLink(fromMs, toMs int64) string {
+// ExceptionRow names one row of the exceptions page. The link narrows the page to Env (empty is
+// the dashboard's Not Set), so ID is the row's id without the env suffix the All view adds.
+type ExceptionRow struct {
+	ID  string
+	Env string
+}
+
+// BuildExceptionLink creates an exceptions deep link that opens one row's detail panel. The page
+// opens it only if the row is among those it loads for the window. The env filter is always set:
+// without one the page applies the environment the reader last picked, which can hide the row.
+func (b *Builder) BuildExceptionLink(fromMs, toMs int64, row ExceptionRow) string {
+	if row.Env != "" && safeFilterValue(row.Env) == "" {
+		return ""
+	}
+	params := b.exceptionsParams(fromMs, toMs)
+	params.Set("exception_id", row.ID)
+	if filterValue, err := json.Marshal([]string{fmt.Sprintf(`deployment_environment="%s"`, row.Env)}); err == nil {
+		params.Set("filter", string(filterValue))
+	}
+	return b.exceptionsLink(params)
+}
+
+type ExceptionsLinkOptions struct {
+	FromMs      int64
+	ToMs        int64
+	ServiceName string
+	Env         string
+}
+
+// BuildExceptionsLink creates an exceptions dashboard deep link.
+func (b *Builder) BuildExceptionsLink(options ExceptionsLinkOptions) string {
+	if options.ServiceName != "" && safeFilterValue(options.ServiceName) == "" ||
+		options.Env != "" && safeFilterValue(options.Env) == "" {
+		return ""
+	}
+	params := b.exceptionsParams(options.FromMs, options.ToMs)
+	var filters []string
+	if service := safeFilterValue(options.ServiceName); service != "" {
+		filters = append(filters, fmt.Sprintf(`service_name="%s"`, service))
+	}
+	if exceptionEnv := safeFilterValue(options.Env); exceptionEnv != "" {
+		filters = append(filters, fmt.Sprintf(`deployment_environment="%s"`, exceptionEnv))
+	}
+	if len(filters) > 0 {
+		if filterValue, err := json.Marshal(filters); err == nil {
+			params.Set("filter", string(filterValue))
+		}
+	}
+	return b.exceptionsLink(params)
+}
+
+func (b *Builder) exceptionsParams(fromMs, toMs int64) url.Values {
 	params := url.Values{}
 	params.Set("from", fmt.Sprintf("%d", fromMs/1000))
 	params.Set("to", fmt.Sprintf("%d", toMs/1000))
 	if b.clusterID != "" {
 		params.Set("cluster", b.clusterID)
 	}
+	return params
+}
+
+func (b *Builder) exceptionsLink(params url.Values) string {
 	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteExceptions, params.Encode())
+}
+
+// BuildMetricsLink creates a Metrics explorer deep link that opens the query in
+// code mode over the window.
+func (b *Builder) BuildMetricsLink(fromMs, toMs int64, query string) string {
+	params := url.Values{}
+	params.Set("from", fmt.Sprintf("%d", fromMs/1000))
+	params.Set("to", fmt.Sprintf("%d", toMs/1000))
+	if b.clusterID != "" {
+		params.Set("cluster", b.clusterID)
+	}
+	if query != "" {
+		params.Set("mode", "code")
+		params.Set("query", query)
+	}
+	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteMetrics, params.Encode())
 }
 
 // BuildAlertingLink creates an alerting dashboard deep link
@@ -129,6 +207,13 @@ func (b *Builder) BuildDropRulesLink() string {
 // apmCatalogEnvRegexMeta are characters that make an env argument a pattern,
 // not a single catalog filter value.
 const apmCatalogEnvRegexMeta = `.*+?()[]{}|\^$`
+
+func safeFilterValue(value string) string {
+	if value == "" || strings.ContainsRune(value, '"') || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return ""
+	}
+	return value
+}
 
 // APMCatalogEnvExact returns a catalog filter for callers that pass an exact
 // environment name (not a PromQL regex). Only empty and ".*" are screened out;
@@ -229,6 +314,58 @@ func (b *Builder) BuildDashboardLink(dashboardID string) string {
 // BuildDashboardSnapshotLink creates a deep link to a frozen dashboard snapshot by ID.
 func (b *Builder) BuildDashboardSnapshotLink(snapshotID string) string {
 	return fmt.Sprintf("/v2/organizations/%s/%s/snapshots/%s", b.orgSlug, RouteDashboards, url.PathEscape(snapshotID))
+}
+
+// BuildLoopsLink creates a deep link to the Loops list in the Last9 UI.
+func (b *Builder) BuildLoopsLink() string {
+	return fmt.Sprintf("/v2/organizations/%s/%s", b.orgSlug, RouteLoops)
+}
+
+// BuildLoopLink creates a deep link to a single Loop by id.
+func (b *Builder) BuildLoopLink(loopID string) string {
+	return fmt.Sprintf("/v2/organizations/%s/%s/%s", b.orgSlug, RouteLoops, url.PathEscape(loopID))
+}
+
+// ProfilesLinkParams are the Profiles page filters. Cluster is the k8s cluster
+// name (resources['k8s.cluster.name']), not the Last9 cluster ID.
+type ProfilesLinkParams struct {
+	Service     string
+	Env         string
+	Cluster     string
+	Namespace   string
+	Runtime     string
+	ProfileType string
+	ProfileTab  string
+}
+
+// BuildProfilesLink creates a deep link to the Profiles page. Only non-empty
+// params are set; the builder's cluster ID is never used here.
+func (b *Builder) BuildProfilesLink(fromMs, toMs int64, p ProfilesLinkParams) string {
+	params := url.Values{}
+	params.Set("from", fmt.Sprintf("%d", fromMs/1000))
+	params.Set("to", fmt.Sprintf("%d", toMs/1000))
+	for key, value := range map[string]string{
+		"service":     p.Service,
+		"env":         p.Env,
+		"cluster":     p.Cluster,
+		"namespace":   p.Namespace,
+		"runtime":     p.Runtime,
+		"profileType": p.ProfileType,
+		"profileTab":  p.ProfileTab,
+	} {
+		if value != "" {
+			params.Set(key, value)
+		}
+	}
+	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteProfiles, params.Encode())
+}
+
+// BuildGrafanaLink creates a deep link to the embedded Grafana page at the
+// given Grafana path (e.g. /dashboards or /d/<uid>).
+func (b *Builder) BuildGrafanaLink(grafanaPath string) string {
+	params := url.Values{}
+	params.Set("url", grafanaProxyPrefix+grafanaPath)
+	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteGrafana, params.Encode())
 }
 
 // ToMeta converts a dashboard URL to MCP Meta format

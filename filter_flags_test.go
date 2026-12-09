@@ -1,13 +1,22 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func clearFilterEnv(t *testing.T) {
@@ -16,9 +25,143 @@ func clearFilterEnv(t *testing.T) {
 		"LAST9_TOOLSETS", "LAST9_MCP_TOOLSETS",
 		"LAST9_READ_ONLY", "LAST9_MCP_READ_ONLY",
 		"LAST9_ALLOW_WRITE_TOOLS", "LAST9_MCP_ALLOW_WRITE_TOOLS",
+		"LAST9_CODE_MODE", "LAST9_MCP_CODE_MODE",
+		"LAST9_CODE_MODE_DIRECT_TOOLS", "LAST9_MCP_CODE_MODE_DIRECT_TOOLS",
 	} {
 		t.Setenv(key, "")
 	}
+}
+
+func TestSetupConfigCodeModeDirectTools(t *testing.T) {
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+	clearFilterEnv(t)
+	os.Args = []string{"last9-mcp", "--code-mode", "--code-mode-direct-tools=list_datasources, get_current_time"}
+
+	cfg, err := SetupConfig(models.Config{RefreshToken: "test-token"})
+	if err != nil {
+		t.Fatalf("SetupConfig: %v", err)
+	}
+	want := toolsets.Set{"list_datasources": {}, "get_current_time": {}}
+	if !reflect.DeepEqual(cfg.CodeModeDirectTools, want) {
+		t.Fatalf("CodeModeDirectTools = %v, want %v", cfg.CodeModeDirectTools, want)
+	}
+}
+
+func TestSetupConfigCodeModeDirectToolsFlagOverridesEnv(t *testing.T) {
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+	clearFilterEnv(t)
+	t.Setenv("LAST9_MCP_CODE_MODE_DIRECT_TOOLS", "get_current_time")
+	os.Args = []string{"last9-mcp", "--code-mode", "--code-mode-direct-tools=list_datasources"}
+
+	cfg, err := SetupConfig(models.Config{RefreshToken: "test-token"})
+	if err != nil {
+		t.Fatalf("SetupConfig: %v", err)
+	}
+	want := toolsets.Set{"list_datasources": {}}
+	if !reflect.DeepEqual(cfg.CodeModeDirectTools, want) {
+		t.Fatalf("CodeModeDirectTools = %v, want flag value %v", cfg.CodeModeDirectTools, want)
+	}
+}
+
+func TestCodeModeDirectToolsConfigurationRoutes(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		env        map[string]string
+		args       []string
+		entrypoint string
+		wantDirect bool
+	}{
+		{name: "flag only", args: []string{"--code-mode", "--code-mode-direct-tools=list_datasources"}, entrypoint: "serve", wantDirect: true},
+		{name: "environment only", env: map[string]string{"LAST9_MCP_CODE_MODE": "true", "LAST9_MCP_CODE_MODE_DIRECT_TOOLS": "list_datasources"}, entrypoint: "serve", wantDirect: true},
+		{name: "dump", args: []string{"--code-mode", "--code-mode-direct-tools=list_datasources"}, entrypoint: "dump", wantDirect: true},
+		{name: "filtered", args: []string{"--code-mode", "--code-mode-direct-tools=list_datasources", "--toolsets=logs"}, entrypoint: "serve", wantDirect: false},
+		{name: "HTTP mode switch", env: map[string]string{"LAST9_MCP_CODE_MODE_DIRECT_TOOLS": "list_datasources"}, args: []string{"--http"}, entrypoint: "http", wantDirect: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setFilterEnv(t, tt.env)
+			names := codeModeRouteToolNames(t, tt.entrypoint, tt.args)
+			if got := slices.Contains(names, "list_datasources"); got != tt.wantDirect {
+				t.Fatalf("tools/list = %v; list_datasources present = %t, want %t", names, got, tt.wantDirect)
+			}
+		})
+	}
+}
+
+func codeModeRouteToolNames(t *testing.T, entrypoint string, args []string) []string {
+	t.Helper()
+	if entrypoint == "dump" {
+		filter, codeMode, direct, err := parseDumpArgs(args)
+		if err != nil {
+			t.Fatalf("parseDumpArgs: %v", err)
+		}
+		var buf bytes.Buffer
+		mode := codeModeOptions{enabled: codeMode, directTools: direct}
+		if err := dumpToolsWithCodeMode(&buf, filter, mode); err != nil {
+			t.Fatalf("dumpToolsWithCodeMode: %v", err)
+		}
+		var out struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+			t.Fatalf("decode dump: %v", err)
+		}
+		names := make([]string, 0, len(out.Tools))
+		for _, tool := range out.Tools {
+			names = append(names, tool.Name)
+		}
+		return names
+	}
+
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+	os.Args = append([]string{"last9-mcp"}, args...)
+	cfg, err := SetupConfig(models.Config{RefreshToken: "test-token"})
+	if err != nil {
+		t.Fatalf("SetupConfig: %v", err)
+	}
+	cfg.TokenManager = &auth.TokenManager{}
+	if entrypoint == "http" {
+		return codeModeHTTPToolNames(t, cfg)
+	}
+	server, err := buildServer(cfg)
+	if err != nil {
+		t.Fatalf("buildServer: %v", err)
+	}
+	return registeredToolNames(t, server)
+}
+
+func codeModeHTTPToolNames(t *testing.T, cfg models.Config) []string {
+	t.Helper()
+	standardBuild := toolsetServerBuilder(cfg)
+	codeCfg := cfg
+	codeCfg.CodeMode = true
+	codeBuild := toolsetServerBuilder(codeCfg)
+	startup, err := standardBuild(cfg.ToolFilter.Tools)
+	if err != nil {
+		t.Fatalf("build startup server: %v", err)
+	}
+	server := httptest.NewServer(NewHTTPServer(startup, cfg, standardBuild).WithAlternateModeBuilder(codeBuild).Handler())
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	t.Cleanup(cancel)
+	client := mcp.NewClient(&mcp.Implementation{Name: "config-route-test", Version: "1.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp?mode=code"}, nil)
+	if err != nil {
+		t.Fatalf("connect HTTP Code Mode: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	var names []string
+	for tool, err := range session.Tools(ctx, nil) {
+		if err != nil {
+			t.Fatalf("tools/list: %v", err)
+		}
+		names = append(names, tool.Name)
+	}
+	return names
 }
 
 const allowWriteNeedsReadOnly = "--allow-write-tools requires --read-only"

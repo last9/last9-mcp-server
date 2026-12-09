@@ -68,6 +68,10 @@ func GetTracesInputSchema() map[string]interface{} {
 				"type":        []string{"integer", "null"},
 				"description": "Maximum number of traces to return (optional, default: 5000).",
 			},
+			"region": map[string]interface{}{
+				"type":        []string{"string", "null"},
+				"description": "Optional region override; defaults to the configured datasource region.",
+			},
 		},
 		"required": []string{"tracejson_query"},
 	}
@@ -168,7 +172,7 @@ func windowAggregateStageSchema() map[string]interface{} {
 			},
 			"window": map[string]interface{}{
 				"type":        "array",
-				"description": "Window duration as [\"duration\", \"unit\"]. Units: minutes, seconds, hours. Example: [\"5\", \"minutes\"]",
+				"description": "Window duration as [\"duration\", \"unit\"]. Units: minutes, seconds, hours, days. Example: [\"5\", \"minutes\"]",
 			},
 			"groupby": map[string]interface{}{
 				"type":        "object",
