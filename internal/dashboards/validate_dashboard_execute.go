@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 )
@@ -136,7 +137,7 @@ func (e *validateExecutor) runLogJSON(ctx context.Context, pipeline any, window 
 		return executionOutcome{status: "execution_error", tool: tool, errorText: err.Error()}
 	}
 	started := time.Now()
-	resolvedIndex, indexErr := utils.ResolveLogIndex(ctx, e.client, e.cfg, index)
+	resolvedIndex, indexErr := logindex.Resolve(ctx, e.client, e.cfg, index)
 	if indexErr != nil {
 		status := "execution_error"
 		if utils.IsSystemError(indexErr) {

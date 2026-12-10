@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -67,7 +68,7 @@ func newLogPatternScope(args LogPatternScopeArgs, messageFields ...string) (logP
 	if err != nil {
 		return logPatternScope{}, err
 	}
-	if err := utils.ValidateLogIndexInput(args.Index); err != nil {
+	if err := logindex.Validate(args.Index); err != nil {
 		return logPatternScope{}, fmt.Errorf("invalid index: %w", err)
 	}
 	env := strings.TrimSpace(args.Env)
@@ -85,7 +86,7 @@ func newLogPatternScope(args LogPatternScopeArgs, messageFields ...string) (logP
 }
 
 func (s *logPatternScope) resolveIndex(ctx context.Context, client *http.Client, cfg models.Config) error {
-	resolved, err := utils.ResolveLogIndex(ctx, client, cfg, s.index)
+	resolved, err := logindex.Resolve(ctx, client, cfg, s.index)
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -72,7 +73,7 @@ func fetchLogLabels(ctx context.Context, client *http.Client, cfg models.Config,
 // NewGetLogAttributesHandler creates a handler for fetching log attributes
 func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogAttributesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogAttributesArgs) (*mcp.CallToolResult, any, error) {
-		if err := utils.ValidateLogIndexInput(args.Index); err != nil {
+		if err := logindex.Validate(args.Index); err != nil {
 			return nil, nil, fmt.Errorf("invalid index: %w", err)
 		}
 
@@ -108,7 +109,7 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 
 		requestCfg := cfg
 		requestCfg.Region = region
-		resolvedIndex, err := utils.ResolveLogIndex(ctx, client, requestCfg, args.Index)
+		resolvedIndex, err := logindex.Resolve(ctx, client, requestCfg, args.Index)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -13,6 +13,7 @@ import (
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -104,7 +105,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("body_filters requires an explicit window: set lookback_minutes or start_time_iso")
 		}
 
-		if err := utils.ValidateLogIndexInput(args.Index); err != nil {
+		if err := logindex.Validate(args.Index); err != nil {
 			return nil, nil, fmt.Errorf("invalid index: %w", err)
 		}
 		if err := validateServiceLogsStructuredFilters(args); err != nil {
@@ -140,7 +141,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("invalid time range: %w", err)
 		}
 
-		resolvedIndex, err := utils.ResolveLogIndex(ctx, client, cfg, args.Index)
+		resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -381,7 +382,7 @@ type serviceLogsSearch struct {
 func serviceLogsDeepLink(ctx context.Context, client *http.Client, cfg models.Config, search serviceLogsSearch) mcp.Meta {
 	dashboardIndex := search.dashboardIndex
 	if dashboardIndex == "" && search.index != "" {
-		resolved, err := utils.ResolveLogIndexDashboardParam(ctx, client, cfg, search.index)
+		resolved, err := logindex.ResolveDashboardParam(ctx, client, cfg, search.index)
 		if err != nil || resolved == "" {
 			return nil
 		}

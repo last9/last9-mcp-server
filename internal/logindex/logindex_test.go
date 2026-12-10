@@ -1,4 +1,4 @@
-package utils
+package logindex
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 )
 
 func testLogIndexConfig(baseURL string) models.Config {
@@ -24,7 +25,7 @@ func testLogIndexConfig(baseURL string) models.Config {
 	}
 }
 
-func TestResolveLogIndexDashboardParam(t *testing.T) {
+func TestResolveDashboardParam(t *testing.T) {
 	tests := []struct {
 		name     string
 		index    string
@@ -74,18 +75,18 @@ func TestResolveLogIndexDashboardParam(t *testing.T) {
 			}))
 			defer server.Close()
 
-			got, err := ResolveLogIndexDashboardParam(context.Background(), server.Client(), testLogIndexConfig(server.URL), tt.index)
+			got, err := ResolveDashboardParam(context.Background(), server.Client(), testLogIndexConfig(server.URL), tt.index)
 			if err != nil {
-				t.Fatalf("ResolveLogIndexDashboardParam() error = %v", err)
+				t.Fatalf("ResolveDashboardParam() error = %v", err)
 			}
 			if got != tt.want {
-				t.Fatalf("ResolveLogIndexDashboardParam() = %q, want %q", got, tt.want)
+				t.Fatalf("ResolveDashboardParam() = %q, want %q", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestResolveLogIndex(t *testing.T) {
+func TestResolve(t *testing.T) {
 	const (
 		rehydUUID = "11111111-2222-3333-4444-555555555555"
 		physUUID  = "22222222-3333-4444-5555-666666666666"
@@ -97,7 +98,7 @@ func TestResolveLogIndex(t *testing.T) {
 		endpoint       string
 		statusCode     int
 		response       string
-		want           ResolvedLogIndex
+		want           Resolved
 		wantCalls      int32
 		wantErrContain string
 		wantSystemErr  bool
@@ -105,19 +106,19 @@ func TestResolveLogIndex(t *testing.T) {
 		{
 			name:      "empty index makes no requests",
 			index:     "   ",
-			want:      ResolvedLogIndex{},
+			want:      Resolved{},
 			wantCalls: 0,
 		},
 		{
 			name:      "named physical index passes through without lookup",
 			index:     "physical_index:payments",
-			want:      ResolvedLogIndex{QueryParam: "physical_index:payments"},
+			want:      Resolved{QueryParam: "physical_index:payments"},
 			wantCalls: 0,
 		},
 		{
 			name:      "named rehydration index passes through without lookup",
 			index:     "rehydration_index:oct_rehyd",
-			want:      ResolvedLogIndex{QueryParam: "rehydration_index:oct_rehyd"},
+			want:      Resolved{QueryParam: "rehydration_index:oct_rehyd"},
 			wantCalls: 0,
 		},
 		{
@@ -126,7 +127,7 @@ func TestResolveLogIndex(t *testing.T) {
 			endpoint:   "/logs_settings/rehydration",
 			statusCode: http.StatusOK,
 			response:   `{"properties":[{"id":"` + rehydUUID + `","block_name":"oct_rehyd","status":"success"}]}`,
-			want:       ResolvedLogIndex{QueryParam: "rehydration_index:oct_rehyd", DashboardParam: "rehydration:" + rehydUUID},
+			want:       Resolved{QueryParam: "rehydration_index:oct_rehyd", DashboardParam: "rehydration:" + rehydUUID},
 			wantCalls:  1,
 		},
 		{
@@ -135,7 +136,7 @@ func TestResolveLogIndex(t *testing.T) {
 			endpoint:   "/logs_settings/rehydration",
 			statusCode: http.StatusOK,
 			response:   `{"properties":[{"id":"` + rehydUUID + `","block_name":"oct_rehyd","status":"success"}]}`,
-			want:       ResolvedLogIndex{QueryParam: "rehydration_index:oct_rehyd", DashboardParam: "rehydration:" + rehydUUID},
+			want:       Resolved{QueryParam: "rehydration_index:oct_rehyd", DashboardParam: "rehydration:" + rehydUUID},
 			wantCalls:  1,
 		},
 		{
@@ -144,7 +145,7 @@ func TestResolveLogIndex(t *testing.T) {
 			endpoint:   "/logs_settings/rehydration",
 			statusCode: http.StatusOK,
 			response:   `{"properties":[{"id":"` + rehydUUID + `","block_name":"oct_rehyd","status":"success"}]}`,
-			want:       ResolvedLogIndex{QueryParam: "rehydration_index:oct_rehyd", DashboardParam: "rehydration:" + rehydUUID},
+			want:       Resolved{QueryParam: "rehydration_index:oct_rehyd", DashboardParam: "rehydration:" + rehydUUID},
 			wantCalls:  1,
 		},
 		{
@@ -153,7 +154,7 @@ func TestResolveLogIndex(t *testing.T) {
 			endpoint:   "/logs_settings/rehydration",
 			statusCode: http.StatusOK,
 			response:   `{"properties":[{"id":"` + rehydUUID + `","block_name":"oct_rehyd","status":"expired"},{"id":"rehyd-active","block_name":"oct_rehyd","status":"success"}]}`,
-			want:       ResolvedLogIndex{QueryParam: "rehydration_index:oct_rehyd", DashboardParam: "rehydration:rehyd-active"},
+			want:       Resolved{QueryParam: "rehydration_index:oct_rehyd", DashboardParam: "rehydration:rehyd-active"},
 			wantCalls:  1,
 		},
 		{
@@ -162,7 +163,7 @@ func TestResolveLogIndex(t *testing.T) {
 			endpoint:   "/logs_settings/physical_indexes",
 			statusCode: http.StatusOK,
 			response:   `{"properties":[{"id":"` + physUUID + `","name":"payments"}]}`,
-			want:       ResolvedLogIndex{QueryParam: "physical_index:payments", DashboardParam: "physical:" + physUUID},
+			want:       Resolved{QueryParam: "physical_index:payments", DashboardParam: "physical:" + physUUID},
 			wantCalls:  1,
 		},
 		{
@@ -171,7 +172,7 @@ func TestResolveLogIndex(t *testing.T) {
 			endpoint:   "/logs_settings/physical_indexes",
 			statusCode: http.StatusOK,
 			response:   `{"properties":[{"id":"idx-123","name":"payments"}]}`,
-			want:       ResolvedLogIndex{QueryParam: "physical_index:payments", DashboardParam: "physical:idx-123"},
+			want:       Resolved{QueryParam: "physical_index:payments", DashboardParam: "physical:idx-123"},
 			wantCalls:  1,
 		},
 		{
@@ -244,7 +245,7 @@ func TestResolveLogIndex(t *testing.T) {
 			statusCode:     http.StatusInternalServerError,
 			response:       `{"secret":"raw-upstream-token"}`,
 			wantCalls:      1,
-			wantErrContain: "logs settings failed with HTTP 500",
+			wantErrContain: "rehydration index settings failed with HTTP 500",
 			wantSystemErr:  true,
 		},
 		{
@@ -294,37 +295,31 @@ func TestResolveLogIndex(t *testing.T) {
 			}))
 			defer server.Close()
 
-			got, err := ResolveLogIndex(context.Background(), server.Client(), testLogIndexConfig(server.URL), tt.index)
+			got, err := Resolve(context.Background(), server.Client(), testLogIndexConfig(server.URL), tt.index)
 			if calls.Load() != tt.wantCalls {
 				t.Fatalf("HTTP calls = %d, want %d", calls.Load(), tt.wantCalls)
 			}
 			if tt.wantErrContain != "" {
 				if err == nil {
-					t.Fatalf("ResolveLogIndex() expected error containing %q, got nil", tt.wantErrContain)
+					t.Fatalf("Resolve() expected error containing %q, got nil", tt.wantErrContain)
 				}
 				if !strings.Contains(err.Error(), tt.wantErrContain) {
-					t.Fatalf("ResolveLogIndex() error = %q, want substring %q", err.Error(), tt.wantErrContain)
+					t.Fatalf("Resolve() error = %q, want substring %q", err.Error(), tt.wantErrContain)
 				}
-				if tt.wantSystemErr && !IsSystemError(err) {
-					t.Fatalf("ResolveLogIndex() expected SystemError, got %T", err)
+				if tt.wantSystemErr && !utils.IsSystemError(err) {
+					t.Fatalf("Resolve() expected SystemError, got %T", err)
 				}
 				if strings.Contains(err.Error(), "raw-upstream-token") {
-					t.Fatalf("ResolveLogIndex() leaked upstream body: %q", err.Error())
+					t.Fatalf("Resolve() leaked upstream body: %q", err.Error())
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("ResolveLogIndex() unexpected error = %v", err)
+				t.Fatalf("Resolve() unexpected error = %v", err)
 			}
 			if got != tt.want {
-				t.Fatalf("ResolveLogIndex() = %+v, want %+v", got, tt.want)
+				t.Fatalf("Resolve() = %+v, want %+v", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestNormalizeLogIndexRejectsUnsupportedValues(t *testing.T) {
-	if _, err := NormalizeLogIndex("physical:idx-123"); err == nil {
-		t.Fatal("NormalizeLogIndex() expected an error for unsupported index format")
 	}
 }

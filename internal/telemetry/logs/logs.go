@@ -13,6 +13,7 @@ import (
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -65,7 +66,7 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 			return nil, nil, err
 		}
 		args.LogjsonQuery = sanitizedQuery
-		if err := utils.ValidateLogIndexInput(args.Index); err != nil {
+		if err := logindex.Validate(args.Index); err != nil {
 			return nil, nil, err
 		}
 		if args.LookbackMinutes < 0 {
@@ -140,7 +141,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
 	}
-	resolvedIndex, err := utils.ResolveLogIndex(ctx, client, cfg, args.Index)
+	resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +163,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		defer cancelLink()
 		resolvedIndexCh = make(chan string, 1)
 		go func() {
-			resolved, _ := utils.ResolveLogIndexDashboardParam(linkCtx, client, cfg, resolvedIndex.QueryParam)
+			resolved, _ := logindex.ResolveDashboardParam(linkCtx, client, cfg, resolvedIndex.QueryParam)
 			resolvedIndexCh <- resolved
 		}()
 	}
