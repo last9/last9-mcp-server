@@ -21,13 +21,13 @@ func TestSearchPinsRequestAndDecodesCompleteResponse(t *testing.T) {
 		_, _ = w.Write([]byte(`{"results":[{"path":"tenant-skills/guide/SKILL.md","matches":[{"line":7,"text":"Field DE 48"}]}],"uploads_not_searchable":[{"topic":"guide","title":"Pending guide","status":"pending","submitted_at":null},{"topic":"runbook","title":"Failed runbook","status":"failed","submitted_at":"2026-12-10T12:00:00Z","error_code":"poll_timeout"}]}`))
 	}))
 	defer srv.Close()
-	cfg := models.Config{APIBaseURL: srv.URL, OrgSlug: "acme", TokenManager: &auth.TokenManager{AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)}}
+	cfg := models.Config{APIBaseURL: srv.URL + "/api/v4/organizations/acme", OrgSlug: "acme", TokenManager: &auth.TokenManager{AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)}}
 
 	got, err := Search(context.Background(), last9api.NewClient(srv.Client(), cfg), " DE 48 ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotMethod != http.MethodGet || gotPath != "/v4/organizations/acme/ai/knowledge/search" || gotQuery != " DE 48 " || gotToken != "Bearer token" {
+	if gotMethod != http.MethodGet || gotPath != "/api/v4/organizations/acme/ai/knowledge/search" || gotQuery != " DE 48 " || gotToken != "Bearer token" {
 		t.Errorf("request = %s %s?q=%q token=%q", gotMethod, gotPath, gotQuery, gotToken)
 	}
 	want := SearchResponse{
