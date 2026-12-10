@@ -101,7 +101,6 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			startTime = endTime - maxWindowSeconds
 		}
 
-		// Get time range, region, and resolved index before querying labels
 		region := cfg.Region
 		if r := strings.TrimSpace(args.Region); r != "" {
 			region = r

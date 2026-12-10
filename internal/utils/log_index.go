@@ -38,8 +38,6 @@ type parsedLogIndex struct {
 	idPrefix    bool
 }
 
-// ResolvedLogIndex holds the API query parameter and optional UI deep-link
-// parameter for a log index.
 type ResolvedLogIndex struct {
 	QueryParam     string
 	DashboardParam string
@@ -69,15 +67,11 @@ func NormalizeLogIndex(index string) (string, error) {
 	return parsed.value, nil
 }
 
-// ValidateLogIndexInput checks log index syntax without making upstream calls.
 func ValidateLogIndexInput(index string) error {
 	_, err := parseLogIndexInput(index)
 	return err
 }
 
-// ResolveLogIndex validates a log index and resolves UI IDs or UUIDs into the
-// physical_index:<name> or rehydration_index:<block_name> selector expected by
-// the logs APIs.
 func ResolveLogIndex(ctx context.Context, client *http.Client, cfg models.Config, index string) (ResolvedLogIndex, error) {
 	parsed, err := parseLogIndexInput(index)
 	if err != nil {
