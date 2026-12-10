@@ -1,4 +1,3 @@
-// Package logindex resolves log index selectors into the form the logs APIs accept.
 package logindex
 
 import (
