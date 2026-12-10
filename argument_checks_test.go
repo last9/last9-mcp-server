@@ -246,6 +246,25 @@ func TestEntityNameGuidanceNamesOnlyServedTools(t *testing.T) {
 	}
 }
 
+func TestGetLogsServiceLogArgumentsNameOnlyServedRetry(t *testing.T) {
+	args := json.RawMessage(`{"service_name":"example-checkout","body_filters":["payment declined"],"limit":20,"lookback_minutes":60}`)
+	for _, serviceLogs := range []bool{true, false} {
+		cfg := testToolRegistrationConfig()
+		cfg.ToolFilter.Tools = toolsets.Set{"get_logs": {}}
+		want := toolErrorExpectation{contains: []string{`unexpected additional properties ["body_filters" "service_name"]`, "no discovery call is needed first"}}
+		if serviceLogs {
+			cfg.ToolFilter.Tools["get_service_logs"] = struct{}{}
+			want.contains = append(want.contains, "Retry now with get_service_logs and the same arguments.")
+		} else {
+			want.contains = append(want.contains, "Retry now with get_logs", "logjson_query", "ServiceName", "$contains")
+			want.absent = []string{"Retry now with get_service_logs"}
+		}
+		session := connectTestSession(t, cfg, http.DefaultClient)
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_logs", Arguments: args})
+		assertToolError(t, result, want)
+	}
+}
+
 func TestGetTracesResponseModeExplainsNeutralRecoveryBeforeSchemaValidation(t *testing.T) {
 	var upstreamCalls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
