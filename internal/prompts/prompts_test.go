@@ -39,6 +39,12 @@ func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 	}
 }
 
+func TestCreateAlertGroupDescriptionDoesNotRouteDatasourceIDDiscovery(t *testing.T) {
+	if strings.Contains(prompts.CreateAlertGroupDescription, "`list_datasources`") {
+		t.Fatal("create_alert_group must not route data_source_id discovery to list_datasources, which does not return IDs")
+	}
+}
+
 var promptDescriptionFiles = map[string]string{
 	"add_drop_rule.md":                     prompts.AddDropRuleDescription,
 	"add_remapping_rule.md":                prompts.AddRemappingRuleDescription,
