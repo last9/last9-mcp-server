@@ -48,9 +48,11 @@ func NewGetRelatedLogsHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, err
 		}
-		sortRelatedEntries(out.Before)
-		sortRelatedEntries(out.After)
-		raw, err := json.Marshal(out)
+		response, err := relatedLogsResponse(out)
+		if err != nil {
+			return nil, nil, err
+		}
+		raw, err := json.Marshal(response)
 		if err != nil {
 			return nil, nil, fmt.Errorf("encode related logs response: %w", err)
 		}
@@ -132,14 +134,58 @@ func nonEmptyFilters(filters map[string]string) map[string]string {
 	return out
 }
 
-func sortRelatedEntries(entries []json.RawMessage) {
-	sort.SliceStable(entries, func(i, j int) bool { return relatedEntryTimestamp(entries[i]) < relatedEntryTimestamp(entries[j]) })
+type relatedLogEntry struct {
+	TimestampNS string            `json:"timestamp_ns"`
+	Body        string            `json:"body"`
+	Stream      map[string]string `json:"stream"`
 }
 
-func relatedEntryTimestamp(raw json.RawMessage) string {
-	var entry struct {
-		TimestampNS string `json:"timestamp_ns"`
+type relatedLogsOutput struct {
+	Before                []relatedLogEntry `json:"before"`
+	After                 []relatedLogEntry `json:"after"`
+	Partial               bool              `json:"partial"`
+	BeforeWindowExhausted bool              `json:"before_window_exhausted"`
+	AfterWindowExhausted  bool              `json:"after_window_exhausted"`
+	BeforeFailedChunks    int               `json:"before_failed_chunks"`
+	AfterFailedChunks     int               `json:"after_failed_chunks"`
+	FellBackToService     bool              `json:"fell_back_to_service"`
+	Errors                []string          `json:"errors"`
+}
+
+func relatedLogsResponse(in apilogs.GetRelatedLogsResponse) (relatedLogsOutput, error) {
+	before, err := flattenRelatedLogStreams(in.Before)
+	if err != nil {
+		return relatedLogsOutput{}, err
 	}
-	_ = json.Unmarshal(raw, &entry)
-	return fmt.Sprintf("%020s", entry.TimestampNS)
+	after, err := flattenRelatedLogStreams(in.After)
+	if err != nil {
+		return relatedLogsOutput{}, err
+	}
+	return relatedLogsOutput{
+		Before: before, After: after, Partial: in.Stats.Partial,
+		BeforeWindowExhausted: in.Stats.BeforeWindowExhausted, AfterWindowExhausted: in.Stats.AfterWindowExhausted,
+		BeforeFailedChunks: in.Stats.BeforeFailedChunks, AfterFailedChunks: in.Stats.AfterFailedChunks,
+		FellBackToService: in.Stats.FellBackToService, Errors: in.Stats.Errors,
+	}, nil
+}
+
+func flattenRelatedLogStreams(streams []apilogs.RelatedLogStream) ([]relatedLogEntry, error) {
+	entries := make([]relatedLogEntry, 0)
+	for _, stream := range streams {
+		for _, value := range stream.Values {
+			if len(value) != 2 {
+				return nil, fmt.Errorf("decode related logs response: stream value has %d fields, want 2", len(value))
+			}
+			if _, err := strconv.ParseInt(value[0], 10, 64); err != nil {
+				return nil, fmt.Errorf("decode related logs response timestamp %q: %w", value[0], err)
+			}
+			entries = append(entries, relatedLogEntry{TimestampNS: value[0], Body: value[1], Stream: stream.Stream})
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		left, _ := strconv.ParseInt(entries[i].TimestampNS, 10, 64)
+		right, _ := strconv.ParseInt(entries[j].TimestampNS, 10, 64)
+		return left < right
+	})
+	return entries, nil
 }
