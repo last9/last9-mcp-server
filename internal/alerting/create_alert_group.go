@@ -37,12 +37,13 @@ func NewCreateAlertGroupHandler(client *http.Client, cfg models.Config) func(con
 		if name == "" {
 			return utils.ToolErrorResult("name is required"), nil, nil
 		}
-		if refusal, err := refuseDuplicateAlertGroup(ctx, client, cfg, name); refusal != nil || err != nil {
-			return refusal, nil, err
-		}
 
 		writeCtx, cancel := newAlertWriteContext(ctx)
 		defer cancel()
+		if refusal, err := refuseDuplicateAlertGroup(writeCtx, client, cfg, name); refusal != nil || err != nil {
+			return refusal, nil, err
+		}
+
 		resp, err := entities.CreateEntity(writeCtx, last9api.NewClient(client, cfg), entities.CreateEntityInput{
 			Name: name, EntityClass: alertGroupEntityClassAlertManager, DataSourceID: dataSourceID,
 		})
