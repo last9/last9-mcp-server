@@ -212,6 +212,9 @@ var DidYouMeanDescription string
 //go:embed descriptions/search_docs.md
 var SearchDocsDescription string
 
+//go:embed descriptions/search_ai_knowledge.md
+var SearchAIKnowledgeDescription string
+
 //go:embed descriptions/get_service_profile.md
 var GetServiceProfileDescription string
 
