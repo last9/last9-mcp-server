@@ -49,12 +49,13 @@ type LogPatternWindow struct {
 }
 
 type logPatternScope struct {
-	service    string
-	env        string
-	query      []map[string]interface{}
-	index      string
-	sampleSize int
-	projection serviceLogProjection
+	service        string
+	env            string
+	query          []map[string]interface{}
+	index          string
+	dashboardIndex string
+	sampleSize     int
+	projection     serviceLogProjection
 }
 
 func newLogPatternScope(args LogPatternScopeArgs, messageFields ...string) (logPatternScope, error) {
@@ -66,8 +67,7 @@ func newLogPatternScope(args LogPatternScopeArgs, messageFields ...string) (logP
 	if err != nil {
 		return logPatternScope{}, err
 	}
-	index, err := utils.NormalizeLogIndex(args.Index)
-	if err != nil {
+	if err := utils.ValidateLogIndexInput(args.Index); err != nil {
 		return logPatternScope{}, fmt.Errorf("invalid index: %w", err)
 	}
 	env := strings.TrimSpace(args.Env)
@@ -81,7 +81,17 @@ func newLogPatternScope(args LogPatternScopeArgs, messageFields ...string) (logP
 	}
 	query := buildServiceLogsQuery(service, args.SeverityFilters, args.BodyFilters)
 	query = addServiceLogsEnvFilter(query, env)
-	return logPatternScope{service: service, env: env, query: query, index: index, sampleSize: sampleSize, projection: projection}, nil
+	return logPatternScope{service: service, env: env, query: query, index: strings.TrimSpace(args.Index), sampleSize: sampleSize, projection: projection}, nil
+}
+
+func (s *logPatternScope) resolveIndex(ctx context.Context, client *http.Client, cfg models.Config) error {
+	resolved, err := utils.ResolveLogIndex(ctx, client, cfg, s.index)
+	if err != nil {
+		return err
+	}
+	s.index = resolved.QueryParam
+	s.dashboardIndex = resolved.DashboardParam
+	return nil
 }
 
 func (args LogPatternScopeArgs) timeRange() (time.Time, time.Time, error) {
@@ -205,7 +215,7 @@ func (s logPatternScope) sampleWindows(ctx context.Context, client *http.Client,
 }
 
 func (s logPatternScope) search(start, end time.Time) serviceLogsSearch {
-	return serviceLogsSearch{s.query, serviceLogsScope{start, end, s.index}}
+	return serviceLogsSearch{s.query, serviceLogsScope{start, end, s.index}, s.dashboardIndex}
 }
 
 func boundedPatternLimit(name string, value, fallback, max int) (int, error) {

@@ -136,10 +136,23 @@ func (e *validateExecutor) runLogJSON(ctx context.Context, pipeline any, window 
 		return executionOutcome{status: "execution_error", tool: tool, errorText: err.Error()}
 	}
 	started := time.Now()
+	resolvedIndex, indexErr := utils.ResolveLogIndex(ctx, e.client, e.cfg, index)
+	if indexErr != nil {
+		status := "execution_error"
+		if utils.IsSystemError(indexErr) {
+			status = "source_unavailable"
+		}
+		return executionOutcome{
+			status:     status,
+			tool:       tool,
+			errorText:  clipError(indexErr.Error()),
+			durationMs: int(time.Since(started).Milliseconds()),
+		}
+	}
 	httpResp, callErr := utils.MakeLogsJSONQueryAPI(
 		ctx, e.client, e.cfg, pipeline,
 		start.UnixMilli(), end.UnixMilli(),
-		logsExecutionLimit, index,
+		logsExecutionLimit, resolvedIndex.QueryParam,
 	)
 	duration := int(time.Since(started).Milliseconds())
 	if callErr != nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"last9-mcp/internal/deeplink"
@@ -71,6 +72,10 @@ func fetchLogLabels(ctx context.Context, client *http.Client, cfg models.Config,
 // NewGetLogAttributesHandler creates a handler for fetching log attributes
 func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogAttributesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogAttributesArgs) (*mcp.CallToolResult, any, error) {
+		if err := utils.ValidateLogIndexInput(args.Index); err != nil {
+			return nil, nil, fmt.Errorf("invalid index: %w", err)
+		}
+
 		params := make(map[string]interface{})
 		if args.LookbackMinutes > 0 {
 			params["lookback_minutes"] = args.LookbackMinutes
@@ -96,26 +101,28 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			startTime = endTime - maxWindowSeconds
 		}
 
-		// Get region parameter or use default from config
+		// Get time range, region, and resolved index before querying labels
 		region := cfg.Region
-		if args.Region != "" {
-			region = args.Region
+		if r := strings.TrimSpace(args.Region); r != "" {
+			region = r
 		}
 
-		normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
+		requestCfg := cfg
+		requestCfg.Region = region
+		resolvedIndex, err := utils.ResolveLogIndex(ctx, client, requestCfg, args.Index)
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid index: %w", err)
+			return nil, nil, err
 		}
 
 		queryParams := url.Values{}
 		queryParams.Set("region", region)
 		queryParams.Set("start", fmt.Sprintf("%d", startTime))
 		queryParams.Set("end", fmt.Sprintf("%d", endTime))
-		if normalizedIndex != "" {
-			queryParams.Set("index", normalizedIndex)
+		if resolvedIndex.QueryParam != "" {
+			queryParams.Set("index", resolvedIndex.QueryParam)
 		}
 
-		data, err := fetchLogLabels(ctx, client, cfg, queryParams)
+		data, err := fetchLogLabels(ctx, client, requestCfg, queryParams)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -153,7 +160,7 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			}
 		}
 
-		dashboardURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildLogsLink(startTime*1000, endTime*1000, nil, "")
+		dashboardURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildLogsLink(startTime*1000, endTime*1000, nil, resolvedIndex.DashboardParam)
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{

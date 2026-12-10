@@ -104,6 +104,13 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("body_filters requires an explicit window: set lookback_minutes or start_time_iso")
 		}
 
+		if err := utils.ValidateLogIndexInput(args.Index); err != nil {
+			return nil, nil, fmt.Errorf("invalid index: %w", err)
+		}
+		if err := validateServiceLogsStructuredFilters(args); err != nil {
+			return nil, nil, err
+		}
+
 		// Set default values
 		limit := args.Limit
 		if limit == 0 {
@@ -133,10 +140,11 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("invalid time range: %w", err)
 		}
 
-		normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
+		resolvedIndex, err := utils.ResolveLogIndex(ctx, client, cfg, args.Index)
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid index: %w", err)
+			return nil, nil, err
 		}
+		normalizedIndex := resolvedIndex.QueryParam
 
 		extraConditions, parseStages, statusField, err := compileServiceLogsStructuredFilters(ctx, client, cfg, args, startTime, endTime, normalizedIndex)
 		if err != nil {
@@ -173,7 +181,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		addServiceLogsGuidance(logs, args, limit)
 
 		bounds := serviceLogsScope{startTime, endTime, normalizedIndex}
-		meta := serviceLogsDeepLink(ctx, client, cfg, serviceLogsSearch{logjsonQuery, bounds})
+		meta := serviceLogsDeepLink(ctx, client, cfg, serviceLogsSearch{logjsonQuery, bounds, resolvedIndex.DashboardParam})
 		if coverage := serviceLogsCoverage(logs, logjsonQuery, bounds); coverage != nil {
 			if meta == nil {
 				meta = mcp.Meta{}
@@ -364,14 +372,15 @@ func normalizeServiceLogsFilters(filters []string) []string {
 type serviceLogsSearch struct {
 	query []map[string]interface{}
 	serviceLogsScope
+	dashboardIndex string
 }
 
 // serviceLogsDeepLink links the dashboard logs view for a search. An explicit
 // index the dashboard cannot resolve gets no link: without it the view would
 // show the default index's lines instead.
 func serviceLogsDeepLink(ctx context.Context, client *http.Client, cfg models.Config, search serviceLogsSearch) mcp.Meta {
-	dashboardIndex := ""
-	if search.index != "" {
+	dashboardIndex := search.dashboardIndex
+	if dashboardIndex == "" && search.index != "" {
 		resolved, err := utils.ResolveLogIndexDashboardParam(ctx, client, cfg, search.index)
 		if err != nil || resolved == "" {
 			return nil
