@@ -134,7 +134,7 @@ func TestAgentSkillToolsetsAreFocused(t *testing.T) {
 func TestAgentSkillContentCompatibility(t *testing.T) {
 	want := map[string]string{
 		"analyze-slow-queries/SKILL.md":                         "b521510578715154d3a789013085caf5dc749cc4f8eedb1072fc9621df5e6c99",
-		"author-alert/SKILL.md":                                 "5233241dfa524403da5546c33b1aa18062408e4105ddd5a89c588efa6945a2c1",
+		"author-alert/SKILL.md":                                 "f71eb37a4030360a3b7695d56223d9501a8ea38a232a49b089f3d8f4395d7f4e",
 		"diagnose-error-rate/SKILL.md":                          "de7c6443c474af8119349e21e80b396a7ad9fd496be6479598c2d1135825c4a3",
 		"exception-root-cause-investigation/SKILL.md":           "8c570d11ed6baa5bb6321f84eeda44b78438942f75a0fd929ff903386d22f94a",
 		"investigate-latency-spike/SKILL.md":                    "5dad5bfb71b6391f4b75da6335abf0f8df07a379304f93c3efd0af21f265e15d",
@@ -150,7 +150,7 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		"scoped-log-attribute-discovery/SKILL.md":               "6470c0e42bc841585981db575252f61a097cc0aeb3710b3d5197129311df603d",
 		"scoped-log-attribute-discovery/references/partials.md": "f69fa92e593dd01f745c71d6a21ca0b53cf9baf775e9b6f16f0a5cfd8057cfd3",
 		"investigate-latency-spike/references/investigation.md": "91ea9857afee1fcb75a2a0b4f6bac76bcb5243168be6f11ad313e0e90e87ec87",
-		"author-alert/references/alerting.md":                   "9e700035c7965414246205b3411883dbcc9e544049dcf4cadb43a8bed9c3ac1b",
+		"author-alert/references/alerting.md":                   "97e4ae8cce95c3f4797703c2d7019642060d7b5aad5bd7887647fb6afa22eeb0",
 	}
 	for path, digest := range want {
 		body, err := agentskills.Body(path)

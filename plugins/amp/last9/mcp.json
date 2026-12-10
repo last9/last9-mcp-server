@@ -4,6 +4,7 @@
       "analyze_change_impact",
       "create_alert",
       "create_alert_from_chart",
+      "create_alert_group",
       "create_dashboard",
       "create_kpi",
       "describe_alert_chart",

@@ -45,6 +45,7 @@ var promptDescriptionFiles = map[string]string{
 	"analyze_change_impact.md":             prompts.AnalyzeChangeImpactDescription,
 	"create_alert.md":                      prompts.CreateAlertDescription,
 	"create_alert_from_chart.md":           prompts.CreateAlertFromChartDescription,
+	"create_alert_group.md":                prompts.CreateAlertGroupDescription,
 	"create_dashboard.md":                  prompts.CreateDashboardDescription,
 	"create_kpi.md":                        prompts.CreateKPIDescription,
 	"delete_alert.md":                      prompts.DeleteAlertDescription,
@@ -1118,6 +1119,7 @@ func TestAlertToolDescriptionsPointAtAlertingReference(t *testing.T) {
 		"recommend_alert_config":    prompts.RecommendAlertConfigDescription,
 		"get_entity_kpis":           prompts.GetEntityKPIsDescription,
 		"create_kpi":                prompts.CreateKPIDescription,
+		"create_alert_group":        prompts.CreateAlertGroupDescription,
 	} {
 		if !strings.Contains(body, "last9://reference/alerting") {
 			t.Errorf("%s description must point at last9://reference/alerting", name)
@@ -1182,6 +1184,11 @@ func TestKPIToolDescriptionsSteerAuthoring(t *testing.T) {
 			"Never call create_kpi again for the same query", "`get_dashboard`",
 			"rejects only a query that does not parse", "no MCP tool deletes or edits a KPI",
 		}},
+		"create_alert_group": {prompts.CreateAlertGroupDescription, []string{
+			"`get_alert_groups`", "`create_alert_from_chart`", "`list_datasources`", "Create once and keep the returned id",
+			"`create_kpi`", "`validate_alert_expression`", "`create_alert`", "`attach_notification_channel`",
+			"Never call create_alert_group again for the same group",
+		}},
 	} {
 		for _, phrase := range c.phrases {
 			if !strings.Contains(c.body, phrase) {
@@ -1208,6 +1215,7 @@ func TestCreateToolDescriptionsExplainUnknownOutcome(t *testing.T) {
 		"create_alert_from_chart":     {prompts.CreateAlertFromChartDescription, "get_alert_config (rule_name)"},
 		"create_dashboard":            {prompts.CreateDashboardDescription, "list_dashboards"},
 		"create_kpi":                  {prompts.CreateKPIDescription, "get_entity_kpis"},
+		"create_alert_group":          {prompts.CreateAlertGroupDescription, "get_alert_groups (alert_group_name)"},
 		"create_notification_channel": {prompts.CreateNotificationChannelDescription, "get_notification_channels (scope=channels)"},
 	} {
 		if !strings.Contains(c.desc, createRetrySentence(c.readCall)) {
