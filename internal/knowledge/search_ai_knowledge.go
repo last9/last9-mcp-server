@@ -33,6 +33,10 @@ func NewSearchAIKnowledgeHandler(client *http.Client, cfg models.Config) func(co
 		}
 		out, err := apiknowledge.Search(ctx, last9api.NewClient(client, cfg), args.Query)
 		if err != nil {
+			var tooLarge *last9api.ResponseTooLargeError
+			if errors.As(err, &tooLarge) {
+				return utils.ToolErrorResult("AI knowledge search returned too much data; narrow the query"), nil, nil
+			}
 			var upstream *utils.UpstreamHTTPError
 			if errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound {
 				return utils.ToolErrorResult("AI knowledge search is unavailable on this backend"), nil, nil

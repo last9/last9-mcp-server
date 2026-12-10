@@ -2,9 +2,12 @@ package knowledge
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +43,34 @@ func TestSearchPinsRequestAndDecodesCompleteResponse(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("response = %#v, want %#v", got, want)
 	}
+}
+
+func TestSearchBoundsResponse(t *testing.T) {
+	for _, size := range []int{1 << 20, 1<<20 + 1} {
+		t.Run(fmt.Sprintf("%d bytes", size), func(t *testing.T) {
+			body := `{"results":[]}` + strings.Repeat(" ", size-len(`{"results":[]}`))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+
+			got, err := Search(context.Background(), last9api.NewClient(srv.Client(), testConfig(srv.URL)), "e")
+			if size <= 1<<20 {
+				if err != nil || got.Results == nil {
+					t.Fatalf("Search() = %#v, %v", got, err)
+				}
+				return
+			}
+			var tooLarge *last9api.ResponseTooLargeError
+			if !errors.As(err, &tooLarge) || tooLarge.MaxBytes != 1<<20 {
+				t.Fatalf("Search() error = %#v, want 1 MiB response limit", err)
+			}
+		})
+	}
+}
+
+func testConfig(baseURL string) models.Config {
+	return models.Config{APIBaseURL: baseURL, TokenManager: &auth.TokenManager{AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)}}
 }
 
 func stringPtr(s string) *string { return &s }

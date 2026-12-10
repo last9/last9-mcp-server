@@ -68,6 +68,20 @@ func TestSearchAIKnowledgeMapsNotFoundToUnavailable(t *testing.T) {
 	}
 }
 
+func TestSearchAIKnowledgeGuidesOversizedResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[]}` + strings.Repeat(" ", 1<<20)))
+	}))
+	defer srv.Close()
+	result, _, err := NewSearchAIKnowledgeHandler(srv.Client(), knowledgeConfig(srv.URL))(context.Background(), nil, SearchAIKnowledgeArgs{Query: "e"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || !result.IsError || !strings.Contains(toolText(t, result), "narrow the query") {
+		t.Fatalf("result = %+v, want narrowing guidance", result)
+	}
+}
+
 func knowledgeConfig(baseURL string) models.Config {
 	return models.Config{APIBaseURL: baseURL, OrgSlug: "acme", TokenManager: &auth.TokenManager{AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)}}
 }

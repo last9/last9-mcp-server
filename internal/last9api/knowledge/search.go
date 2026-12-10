@@ -10,6 +10,9 @@ import (
 
 const pathSearch = "/ai/knowledge/search"
 
+// Search results are decoded and encoded again by the tool, so bound both copies to 1 MiB.
+const maxSearchResponseBytes = 1 << 20
+
 type SearchMatch struct {
 	Line int    `json:"line"`
 	Text string `json:"text"`
@@ -34,6 +37,7 @@ type SearchResponse struct {
 func Search(ctx context.Context, c *last9api.Client, query string) (SearchResponse, error) {
 	var out SearchResponse
 	err := c.Do(ctx, "search AI knowledge", last9api.Request{Method: http.MethodGet, Path: pathSearch}, &out,
-		last9api.WithQuery(url.Values{"q": {query}}), last9api.WithRequiredBody())
+		last9api.WithQuery(url.Values{"q": {query}}), last9api.WithRequiredBody(),
+		last9api.WithMaxResponseBytes(maxSearchResponseBytes))
 	return out, err
 }
