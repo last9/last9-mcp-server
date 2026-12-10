@@ -265,6 +265,19 @@ func TestGetLogsServiceLogArgumentsNameOnlyServedRetry(t *testing.T) {
 	}
 }
 
+func TestGetLogsArgumentCheckLeavesOtherShapesToTheSchema(t *testing.T) {
+	for _, args := range []string{
+		`{"logjson_query":[{"type":"filter","query":{"$eq":["ServiceName","api"]}}],"lookback_minutes":5}`,
+		`{"logjson_query":[],"foo":1}`,
+		`[]`,
+	} {
+		got, err := checkGetLogsArguments(json.RawMessage(args), func(string) bool { return true })
+		if err != nil || string(got) != args {
+			t.Errorf("checkGetLogsArguments(%s) = %s, %v; want arguments unchanged", args, got, err)
+		}
+	}
+}
+
 func TestGetTracesResponseModeExplainsNeutralRecoveryBeforeSchemaValidation(t *testing.T) {
 	var upstreamCalls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
