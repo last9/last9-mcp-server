@@ -31,7 +31,7 @@ func NewSearchAIKnowledgeHandler(client *http.Client, cfg models.Config) func(co
 		if utf8.RuneCountInString(args.Query) > maxQueryCharacters {
 			return utils.ToolErrorResult(fmt.Sprintf("query must be at most %d characters", maxQueryCharacters)), nil, nil
 		}
-		out, err := apiknowledge.Search(ctx, last9api.NewClient(client, cfg), args.Query)
+		out, err := apiknowledge.SearchKnowledge(ctx, last9api.NewClient(client, cfg), args.Query)
 		if err != nil {
 			var tooLarge *last9api.ResponseTooLargeError
 			if errors.As(err, &tooLarge) {

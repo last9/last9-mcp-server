@@ -33,8 +33,8 @@ type SearchResponse struct {
 	UploadsNotSearchable []UnsearchableUpload `json:"uploads_not_searchable,omitempty"`
 }
 
-// Search calls GET /ai/knowledge/search.
-func Search(ctx context.Context, c *last9api.Client, query string) (SearchResponse, error) {
+// SearchKnowledge calls GET /ai/knowledge/search.
+func SearchKnowledge(ctx context.Context, c *last9api.Client, query string) (SearchResponse, error) {
 	var out SearchResponse
 	err := c.Do(ctx, "search AI knowledge", last9api.Request{Method: http.MethodGet, Path: pathSearch}, &out,
 		last9api.WithQuery(url.Values{"q": {query}}), last9api.WithRequiredBody(),

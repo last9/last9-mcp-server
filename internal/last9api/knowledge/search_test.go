@@ -16,7 +16,7 @@ import (
 	"last9-mcp/internal/models"
 )
 
-func TestSearchPinsRequestAndDecodesCompleteResponse(t *testing.T) {
+func TestSearchKnowledgePinsRequestAndDecodesCompleteResponse(t *testing.T) {
 	var gotMethod, gotPath, gotQuery, gotToken string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod, gotPath, gotQuery = r.Method, r.URL.Path, r.URL.Query().Get("q")
@@ -26,7 +26,7 @@ func TestSearchPinsRequestAndDecodesCompleteResponse(t *testing.T) {
 	defer srv.Close()
 	cfg := models.Config{APIBaseURL: srv.URL + "/api/v4/organizations/acme", OrgSlug: "acme", TokenManager: &auth.TokenManager{AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)}}
 
-	got, err := Search(context.Background(), last9api.NewClient(srv.Client(), cfg), " DE 48 ")
+	got, err := SearchKnowledge(context.Background(), last9api.NewClient(srv.Client(), cfg), " DE 48 ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestSearchPinsRequestAndDecodesCompleteResponse(t *testing.T) {
 	}
 }
 
-func TestSearchBoundsResponse(t *testing.T) {
+func TestSearchKnowledgeBoundsResponse(t *testing.T) {
 	for _, size := range []int{1 << 20, 1<<20 + 1} {
 		t.Run(fmt.Sprintf("%d bytes", size), func(t *testing.T) {
 			body := `{"results":[]}` + strings.Repeat(" ", size-len(`{"results":[]}`))
@@ -54,16 +54,16 @@ func TestSearchBoundsResponse(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			got, err := Search(context.Background(), last9api.NewClient(srv.Client(), testConfig(srv.URL)), "e")
+			got, err := SearchKnowledge(context.Background(), last9api.NewClient(srv.Client(), testConfig(srv.URL)), "e")
 			if size <= 1<<20 {
 				if err != nil || got.Results == nil {
-					t.Fatalf("Search() = %#v, %v", got, err)
+					t.Fatalf("SearchKnowledge() = %#v, %v", got, err)
 				}
 				return
 			}
 			var tooLarge *last9api.ResponseTooLargeError
 			if !errors.As(err, &tooLarge) || tooLarge.MaxBytes != 1<<20 {
-				t.Fatalf("Search() error = %#v, want 1 MiB response limit", err)
+				t.Fatalf("SearchKnowledge() error = %#v, want 1 MiB response limit", err)
 			}
 		})
 	}
