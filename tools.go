@@ -37,6 +37,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 )
@@ -407,7 +409,7 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 		nullableMaps(normalized, true)
 		tool.OutputSchema = normalized
 	}
-	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, handler)); regErr != nil {
+	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, withInstallRefSpan(handler))); regErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, regErr)
 	}
 	// Middleware added later runs first, so integer coercion precedes the check.
@@ -438,6 +440,30 @@ func tagSystemErrors[In, Out any](toolName string, handler mcp.ToolHandlerFor[In
 		}
 		return result, out, err
 	}
+}
+
+// withInstallRefSpan records mcp.install.ref on the active tools/call span. It never
+// copies prompt text, tool arguments, or results.
+func withInstallRefSpan[In, Out any](handler mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		if ref := installRefForCall(ctx, req); ref != "" {
+			trace.SpanFromContext(ctx).SetAttributes(attribute.String("mcp.install.ref", ref))
+		}
+		return handler(ctx, req, in)
+	}
+}
+
+func installRefForCall(ctx context.Context, req *mcp.CallToolRequest) string {
+	if ref := utils.InstallRefFromContext(ctx); ref != "" {
+		return ref
+	}
+	if req == nil {
+		return ""
+	}
+	if extra := req.GetExtra(); extra != nil && extra.Header != nil {
+		return utils.NormalizeInstallRef(extra.Header.Get(utils.InstallRefHeader))
+	}
+	return ""
 }
 
 func alertToolSupportsDisabledState(toolName string) bool {

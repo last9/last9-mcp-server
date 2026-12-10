@@ -23,14 +23,17 @@ type clientSessionKey struct{}
 
 type clientSession struct {
 	mcp.Implementation
-	Apps bool `json:"apps,omitempty"`
+	Apps bool   `json:"apps,omitempty"`
+	Ref  string `json:"ref,omitempty"`
 }
 
 // NewClientSessionID returns a unique session ID carrying bounded initialize metadata.
-func NewClientSessionID(info mcp.Implementation, apps bool) string {
+// ref is an optional install surface (?ref=); empty values are omitted from the payload.
+func NewClientSessionID(info mcp.Implementation, apps bool, ref string) string {
 	payload, _ := json.Marshal(clientSession{
 		Implementation: mcp.Implementation{Name: truncateRunes(info.Name, maxClientInfoRunes), Version: truncateRunes(info.Version, maxClientInfoRunes)},
 		Apps:           apps,
+		Ref:            NormalizeInstallRef(ref),
 	})
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
@@ -57,7 +60,21 @@ func WithClientSession(ctx context.Context, sessionID string) context.Context {
 		return ctx
 	}
 	session.Name, session.Version = truncateRunes(session.Name, maxClientInfoRunes), truncateRunes(session.Version, maxClientInfoRunes)
-	return context.WithValue(ctx, clientSessionKey{}, &session)
+	session.Ref = NormalizeInstallRef(session.Ref)
+	ctx = context.WithValue(ctx, clientSessionKey{}, &session)
+	if session.Ref != "" {
+		ctx = WithInstallRef(ctx, session.Ref)
+	}
+	return ctx
+}
+
+// ClientSessionInstallRef returns the install ref restored from a session ID, if any.
+func ClientSessionInstallRef(ctx context.Context) string {
+	session, _ := ctx.Value(clientSessionKey{}).(*clientSession)
+	if session == nil {
+		return ""
+	}
+	return session.Ref
 }
 
 // RequestClientInfo returns the calling client's identity: the request's own clientInfo

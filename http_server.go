@@ -119,13 +119,17 @@ func (h *HTTPServer) Handler() http.Handler {
 
 	// Register handlers on both root and /mcp paths for maximum client flexibility
 	mux := http.NewServeMux()
-	sessions := withRequestLifetime(withClientSessions(withValidTelemetryHeaders(mcpHandler)))
+	// Client sessions restore first so withInstallRef can re-apply a persisted ?ref=.
+	sessions := withRequestLifetime(withClientSessions(withInstallRef(withValidTelemetryHeaders(mcpHandler))))
 	mux.HandleFunc("GET /server-card", h.handleServerCard)
 	mux.HandleFunc("OPTIONS /server-card", h.handleServerCard)
 	mux.HandleFunc("GET /mcp/server-card", h.handleServerCard)
 	mux.HandleFunc("OPTIONS /mcp/server-card", h.handleServerCard)
 	mux.Handle("/", sessions)    // Root endpoint for standard MCP clients
 	mux.Handle("/mcp", sessions) // /mcp endpoint for explicit MCP usage
+	// Path aliases for install attribution when a client strips ?ref=.
+	mux.Handle("/mcp/r/{ref}", rewriteInstallRefPath("/mcp", sessions))
+	mux.Handle("/r/{ref}", rewriteInstallRefPath("/", sessions))
 	mux.HandleFunc("/health", h.handleHealth)
 	return mux
 }
@@ -198,7 +202,7 @@ func (h *HTTPServer) handleServerCard(w http.ResponseWriter, r *http.Request) {
 
 func withValidTelemetryHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for _, name := range []string{"User-Agent", "X-Last9-Source", "X-Last9-User", "X-Last9-Token-Kind"} {
+		for _, name := range []string{"User-Agent", "X-Last9-Source", "X-Last9-User", "X-Last9-Token-Kind", utils.InstallRefHeader} {
 			values := r.Header.Values(name)
 			valid := true
 			for _, value := range values {
@@ -215,6 +219,52 @@ func withValidTelemetryHeaders(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// withInstallRef attaches ?ref= / X-Last9-Ref / session-restored install attribution
+// to the request context and echoes it as X-Last9-Ref for tools/call spans.
+func withInstallRef(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ref := requestInstallRef(r)
+		if ref == "" {
+			ref = utils.InstallRefFromContext(r.Context())
+		}
+		if ref == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		r = r.Clone(utils.WithInstallRef(r.Context(), ref))
+		r.Header.Set(utils.InstallRefHeader, ref)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// rewriteInstallRefPath serves MCP at dest after capturing /r/{ref} into context.
+func rewriteInstallRefPath(dest string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ref := utils.NormalizeInstallRef(r.PathValue("ref"))
+		if ref == "" {
+			reject(w, r, "invalid install ref", http.StatusBadRequest)
+			return
+		}
+		r = r.Clone(utils.WithInstallRef(r.Context(), ref))
+		u := *r.URL
+		u.Path = dest
+		u.RawPath = ""
+		r.URL = &u
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requestInstallRef prefers ?ref=, then X-Last9-Ref. Path aliases set context before this runs.
+func requestInstallRef(r *http.Request) string {
+	if ref := utils.NormalizeInstallRef(r.URL.Query().Get(utils.InstallRefQuery)); ref != "" {
+		return ref
+	}
+	if ref := utils.InstallRefFromContext(r.Context()); ref != "" {
+		return ref
+	}
+	return utils.NormalizeInstallRef(r.Header.Get(utils.InstallRefHeader))
 }
 
 // reject drains the body before answering: an unread body makes net/http
@@ -245,7 +295,8 @@ func withClientSessions(next http.Handler) http.Handler {
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			if info, apps := initializeClientSession(body); info != nil {
-				w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info, apps))
+				ref := requestInstallRef(r)
+				w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info, apps, ref))
 			}
 		}
 		next.ServeHTTP(w, r)
