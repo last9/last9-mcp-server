@@ -26,7 +26,10 @@ var logPatternsScanSteps = []string{
 	"lower `sample_size` (default 1000)",
 }
 
-func scanErrorResult(err error, steps []string) *mcp.CallToolResult {
+func scanErrorResult(err error, steps []string, region string) *mcp.CallToolResult {
+	if configErr, ok := utils.UpstreamConfigurationError(err, region); ok {
+		return utils.ErrorResult(configErr)
+	}
 	cause, message := classifyScanError(err)
 	if cause == "" {
 		return nil

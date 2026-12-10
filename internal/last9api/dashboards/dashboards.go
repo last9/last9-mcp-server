@@ -32,9 +32,13 @@ func GetDashboard(ctx context.Context, c *last9api.Client, id string) (*GetDashb
 }
 
 // UpdateDashboard calls PUT /dashboards/{id} with a {dashboard, metadata} body.
-func UpdateDashboard(ctx context.Context, c *last9api.Client, id string, body json.RawMessage) error {
+func UpdateDashboard(ctx context.Context, c *last9api.Client, id string, body json.RawMessage) (json.RawMessage, error) {
+	var out json.RawMessage
 	req := last9api.Request{Method: http.MethodPut, Path: dashboardPath(id), Body: body}
-	return c.Do(ctx, "update dashboard", req, nil)
+	if err := c.Do(ctx, "update dashboard", req, &out, last9api.WithMaxResponseBytes(maxDashboardBytes)); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func dashboardPath(id string) string {

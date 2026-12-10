@@ -100,6 +100,9 @@ func addServiceLogsGuidance(response *ServiceLogsResponse, args GetServiceLogsAr
 				"inspect available fields with `get_log_attributes_for_pipeline`",
 			}))
 		}
+		if response.HTTPStatusField != "" && strings.TrimSpace(args.HTTPStatusField) == "" {
+			response.Hint += fmt.Sprintf(" The HTTP status field %s was auto-selected; override it with http_status_field if needed. If the status is inside a JSON-string attribute, use get_logs with a parse stage.", response.HTTPStatusField)
+		}
 		return
 	}
 	if response.TotalMatchingLines != nil && *response.TotalMatchingLines > response.Count {

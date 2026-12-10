@@ -32,9 +32,18 @@ func NewUpdateAlertHandler(client *http.Client, cfg models.Config) func(context.
 		if err := validateAlertRulePayload(args.AlertRule); err != nil {
 			return utils.ToolErrorResult(err.Error()), nil, nil
 		}
+		ctx, cancel := newAlertWriteContext(ctx)
+		defer cancel()
 		api := last9api.NewClient(client, cfg)
-		stored, refusal, err := requireRuleInGroup(ctx, api, args.EntityID, args.ID)
+		lookupCtx, cancelLookup := newAlertWriteLookupContext(ctx)
+		stored, refusal, err := requireRuleInGroup(lookupCtx, api, args.EntityID, args.ID)
+		cancelLookup()
 		if refusal != nil || err != nil {
+			if err != nil {
+				if result, lookupErr := alertWriteLookupResult("update_alert", lookupCtx, err); result != nil {
+					return result, nil, lookupErr
+				}
+			}
 			return refusal, nil, err
 		}
 		marker, err := storedCreatedViaMarker(stored)

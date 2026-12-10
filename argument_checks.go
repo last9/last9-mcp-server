@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/apm"
@@ -26,11 +27,15 @@ var argumentChecks = map[string]argumentCheck{
 	"get_service_environments": withoutToolContext(checkServiceEnvironmentArguments),
 	"get_traces":               withoutToolContext(checkGetTracesArguments),
 	"get_service_traces":       withoutToolContext(checkServiceTraceArguments),
+	"get_alerts":               checkAlertsRangeArguments,
+	"get_alert_rule_state":     withoutToolContext(alerting.PrepareAlertRuleStateArguments),
 	"get_alert_config":         withoutToolContext(alerting.PrepareAlertConfigArguments),
 	"did_you_mean":             withoutToolContext(suggest.PrepareArguments),
 	"get_dashboard":            withoutToolContext(dashboards.PrepareGetDashboardArguments),
+	"get_alert_groups":         withoutToolContext(checkAlertGroupArguments),
 	"create_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
 	"update_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
+	"get_service_summary":      withoutToolContext(checkServiceSummaryArguments),
 	"get_entity_kpis":          checkEntityNameArguments("get_entity_kpis"),
 	"get_entity_alert_rules":   checkEntityNameArguments("get_entity_alert_rules"),
 	"prometheus_label_values":  withoutToolContext(checkLabelValueArguments),
@@ -94,6 +99,34 @@ func checkServiceTraceArguments(raw json.RawMessage) (json.RawMessage, error) {
 	return raw, nil
 }
 
+func checkAlertsRangeArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil && (fields["start_time"] != nil || fields["end_time"] != nil) {
+		return nil, errors.New(alertsRangeGuidance(alerting.MaxAlertsMonitorWindowSeconds, served("get_alert_rule_state")))
+	}
+	return raw, nil
+}
+
+func checkServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil && fields["service_name"] != nil {
+		return nil, errors.New(`unexpected additional properties ["service_name"]. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name.`)
+	}
+	return raw, nil
+}
+
+func alertsRangeGuidance(maxWindowSeconds int64, historyToolServed bool) string {
+	limit := fmt.Sprintf("%d-second limit", maxWindowSeconds)
+	if maxWindowSeconds == int64(time.Hour/time.Second) {
+		limit += " (one hour)"
+	}
+	hint := fmt.Sprintf("get_alerts takes a snapshot. For alert instances, set time_iso to end_time in RFC3339 and window to the interval length in seconds (1-%d). Explain the %s for longer intervals instead of shortening or splitting them.", maxWindowSeconds, limit)
+	if historyToolServed {
+		hint += " For sampled firing history, call get_alert_rule_state with the original start_time and end_time, a step in seconds, and rule_name as an optional filter."
+	}
+	return hint
+}
+
 func checkGetTracesArguments(raw json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) == nil && fields["response_mode"] != nil {
@@ -104,7 +137,13 @@ func checkGetTracesArguments(raw json.RawMessage) (json.RawMessage, error) {
 
 func checkMetricStatusArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil && fields["metric_name_pattern"] != nil {
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	if fields["metric_name"] != nil {
+		return nil, errors.New(`unknown argument "metric_name". Use metric for the metric name or PromQL selector.`)
+	}
+	if fields["metric_name_pattern"] != nil {
 		hint := `Unknown argument metric_name_pattern. To check status across matching series, put your regex in a PromQL selector in metric (for example {__name__=~"example_.+"}) and supply window_minutes. Use a narrower selector or smaller window if the query is too broad.`
 		if served("prometheus_label_values") {
 			hint += ` To list matching metric names, call prometheus_label_values with label "__name__" and the selector in match_query.`
@@ -118,6 +157,14 @@ func checkServiceEnvironmentArguments(raw json.RawMessage) (json.RawMessage, err
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) == nil && fields["service"] != nil {
 		return nil, errors.New("unknown argument \"service\". Use service_name to filter environments by service.")
+	}
+	return raw, nil
+}
+
+func checkAlertGroupArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil && fields["query"] != nil {
+		return nil, errors.New(`validating "arguments": validating root: unexpected additional properties ["query"]. To search by group name, pass alert_group_name. For team or tier, use team or tier.`)
 	}
 	return raw, nil
 }

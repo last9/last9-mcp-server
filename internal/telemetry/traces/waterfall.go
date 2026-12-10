@@ -38,7 +38,7 @@ type GetTraceWaterfallArgs struct {
 // NewGetTraceWaterfallHandler relays the trace service's sanitized waterfall
 // evidence verbatim; building and redaction happen server-side.
 func NewGetTraceWaterfallHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
 		in, err := waterfallInput(args)
 		if err != nil {
 			return nil, nil, err

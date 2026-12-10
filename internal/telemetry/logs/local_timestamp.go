@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"time"
 
+	"last9-mcp/internal/utils"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -20,6 +22,7 @@ type logTimeRow struct {
 	Severity     string                 `json:"severity,omitempty"`
 	Message      string                 `json:"message"`
 	MatchedTerms []string               `json:"matched_terms,omitempty"`
+	Attributes   map[string]interface{} `json:"attributes,omitempty"`
 }
 
 type logTimeMetadata struct {
@@ -37,21 +40,6 @@ type logBodyClock struct {
 	Note         string `json:"note"`
 }
 
-func requestLocation(req *mcp.CallToolRequest) (string, *time.Location) {
-	if req == nil || req.Params == nil {
-		return "", nil
-	}
-	name, ok := req.Params.Meta[clientTimezoneMetaKey].(string)
-	if !ok || name == "" || name == "Local" {
-		return "", nil
-	}
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		return "", nil
-	}
-	return name, loc
-}
-
 func projectLogTimes(req *mcp.CallToolRequest, result map[string]interface{}) {
 	kind, items, err := extractResultItems(result)
 	if err != nil || kind != "streams" {
@@ -67,7 +55,7 @@ func projectLogTimes(req *mcp.CallToolRequest, result map[string]interface{}) {
 }
 
 func projectStreamRows(req *mcp.CallToolRequest, items []interface{}) []logTimeRow {
-	_, loc := requestLocation(req)
+	_, loc := utils.RequestLocation(req)
 	rows := make([]logTimeRow, 0)
 	for _, item := range items {
 		stream, _ := item.(map[string]interface{})
@@ -97,7 +85,7 @@ func projectStreamRows(req *mcp.CallToolRequest, items []interface{}) []logTimeR
 }
 
 func projectEntries(req *mcp.CallToolRequest, entries []LogEntry) ([]logTimeRow, *logTimeMetadata) {
-	zone, loc := requestLocation(req)
+	zone, loc := utils.RequestLocation(req)
 	rows := make([]logTimeRow, 0, len(entries))
 	for _, entry := range entries {
 		ts, err := time.Parse(time.RFC3339Nano, entry.Timestamp)
@@ -109,6 +97,7 @@ func projectEntries(req *mcp.CallToolRequest, entries []LogEntry) ([]logTimeRow,
 			Severity:     entry.Severity,
 			Message:      entry.Message,
 			MatchedTerms: entry.MatchedTerms,
+			Attributes:   entry.Attributes,
 		}
 		if loc != nil {
 			row.Time = ts.In(loc).Format("2006-01-02 15:04:05 MST")
@@ -119,7 +108,7 @@ func projectEntries(req *mcp.CallToolRequest, entries []LogEntry) ([]logTimeRow,
 }
 
 func projectedTimeMetadata(req *mcp.CallToolRequest, rows []logTimeRow) *logTimeMetadata {
-	zone, loc := requestLocation(req)
+	zone, loc := utils.RequestLocation(req)
 	return projectedTimeMetadataForLocation(zone, loc, rows)
 }
 
@@ -137,7 +126,7 @@ func projectSummaryTimes(req *mcp.CallToolRequest, result map[string]interface{}
 	if !ok {
 		return
 	}
-	_, loc := requestLocation(req)
+	_, loc := utils.RequestLocation(req)
 	project := func(value string) string {
 		ts, err := time.Parse(time.RFC3339Nano, value)
 		if err != nil {

@@ -114,6 +114,10 @@ func TestGetServiceLogs_HTTP5xxUsesDiscoveredField(t *testing.T) {
 			_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"checkout","status_code":"500"}]}`))
 		case r.URL.Path == constants.EndpointLogsQueryRange:
 			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), `"groupby"`) {
+				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"outcome":"500","count":"1"}}]}}`))
+				return
+			}
 			if strings.Contains(string(raw), `"$regex"`) {
 				queryRangeHits.Add(1)
 				capturedPipeline = string(raw)
@@ -241,8 +245,273 @@ func TestGetServiceLogs_AmbiguousStatusFieldsMakeZeroQueryRange(t *testing.T) {
 	}
 }
 
+func TestResolveHTTPStatusFieldVerifiesObservedValues(t *testing.T) {
+	mixedStatusValues := make([]string, 0, 43)
+	for code := 100; code < 135; code++ {
+		mixedStatusValues = append(mixedStatusValues, strconv.Itoa(code))
+	}
+	for sentinel := 0; sentinel < 8; sentinel++ {
+		mixedStatusValues = append(mixedStatusValues, strconv.Itoa(sentinel))
+	}
+	tests := []struct {
+		name       string
+		series     string
+		outcomes   map[string][]string
+		wantField  string
+		wantReject string
+	}{
+		{
+			name:       "rejects non-status values",
+			series:     `{"status":"success","data":[{"status":"ok"},{"status":"error"}]}`,
+			outcomes:   map[string][]string{"status": {"ok", "error"}},
+			wantReject: "attributes['status']",
+		},
+		{
+			name:       "rejects padded status codes",
+			series:     `{"status":"success","data":[{"status":" 503"}]}`,
+			outcomes:   map[string][]string{"status": {" 503"}},
+			wantReject: "attributes['status']",
+		},
+		{
+			name:      "accepts status codes",
+			series:    `{"status":"success","data":[{"status":"200"},{"status":"503"}]}`,
+			outcomes:  map[string][]string{"status": {"200", "503"}},
+			wantField: "attributes['status']",
+		},
+		{
+			name:      "accepts status codes with minority sentinel values",
+			series:    `{"status":"success","data":[{"status":"404"},{"status":"0"}]}`,
+			outcomes:  map[string][]string{"status": mixedStatusValues},
+			wantField: "attributes['status']",
+		},
+		{
+			name:      "chooses verified http field",
+			series:    `{"status":"success","data":[{"status":"ok","http.status_code":"503"}]}`,
+			outcomes:  map[string][]string{"status": {"ok"}, "http.status_code": {"503"}},
+			wantField: "attributes['http.status_code']",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httpStatusDiscoveryServer(t, tt.series, tt.outcomes)
+			defer server.Close()
+			end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+			field, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "checkout"}, end.Add(-5*time.Minute), end, "")
+			if tt.wantReject != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantReject) {
+					t.Fatalf("expected rejected candidate diagnostic, got field=%q err=%v", field, err)
+				}
+				for _, want := range []string{"exact three-digit 100-599", "Sentinel values", "bypass value verification"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("rejection diagnostic %q missing %q", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveHTTPStatusField: %v", err)
+			}
+			if field != tt.wantField {
+				t.Fatalf("field = %q, want %q", field, tt.wantField)
+			}
+		})
+	}
+}
+
+func TestPredominantlyHTTPStatusCodes(t *testing.T) {
+	tests := []struct {
+		name   string
+		counts map[string]int64
+		want   bool
+	}{
+		{name: "status majority with sentinel", counts: map[string]int64{"404": 34, "502": 1, "0": 8}, want: true},
+		{name: "missing field values are excluded", counts: map[string]int64{"": 1000, "404": 1}, want: true},
+		{name: "status tied with non-status", counts: map[string]int64{"503": 1, "ok": 1}, want: false},
+		{name: "padded status only", counts: map[string]int64{" 503": 3}, want: false},
+		{name: "empty", counts: nil, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := predominantlyHTTPStatusCodes(tt.counts); got != tt.want {
+				t.Fatalf("predominantlyHTTPStatusCodes(%v) = %v, want %v", tt.counts, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveHTTPStatusFieldBoundsCandidateVerificationRequests(t *testing.T) {
+	const candidateCount = 64
+	fields := make(map[string]string, candidateCount)
+	for i := 0; i < candidateCount; i++ {
+		fields["http_status_"+strconv.Itoa(i)] = "500"
+	}
+	seriesJSON, err := json.Marshal(map[string]any{"status": "success", "data": []map[string]string{fields}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var aggregateCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, constants.EndpointLogsSeries) {
+			_, _ = w.Write(seriesJSON)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), `"groupby"`) {
+			aggregateCalls.Add(1)
+			_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"outcome":"500","count":"1"}}]}}`)
+		}
+	}))
+	defer server.Close()
+
+	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	_, _, err = resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "checkout"}, end.Add(-5*time.Minute), end, "")
+	if err == nil || !strings.Contains(err.Error(), "candidate verification limit") {
+		t.Fatalf("expected ambiguity error, got %v", err)
+	}
+	if got := aggregateCalls.Load(); got > 8 {
+		t.Fatalf("verified %d candidates for one request; want at most 8", got)
+	}
+}
+
+func TestResolveHTTPStatusFieldDoesNotSelectGenericCandidateBeforeCheckingHTTPNames(t *testing.T) {
+	fields := map[string]string{"status": "503"}
+	outcomes := map[string][]string{"status": {"503"}}
+	for i := 0; i < maxHTTPStatusCandidates; i++ {
+		name := "http_status_" + strconv.Itoa(i)
+		value := "ok"
+		if i == maxHTTPStatusCandidates-1 {
+			value = "503"
+		}
+		fields[name] = value
+		outcomes[name] = []string{value}
+	}
+	seriesJSON, err := json.Marshal(map[string]any{"status": "success", "data": []map[string]string{fields}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httpStatusDiscoveryServer(t, string(seriesJSON), outcomes)
+	defer server.Close()
+
+	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	field, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "checkout"}, end.Add(-5*time.Minute), end, "")
+	if err == nil || !strings.Contains(err.Error(), "candidate verification limit") {
+		t.Fatalf("expected cap-exhausted ambiguity, got field=%q err=%v", field, err)
+	}
+	if field == "attributes['status']" {
+		t.Fatalf("selected lower-ranked field %q before checking every HTTP-specific candidate", field)
+	}
+}
+
+func TestResolveHTTPStatusFieldSelectsGenericCandidateAfterCheckingHTTPNames(t *testing.T) {
+	fields := map[string]string{"status": "503"}
+	outcomes := map[string][]string{"status": {"503"}}
+	for i := 0; i < maxHTTPStatusCandidates-1; i++ {
+		name := "http_status_" + strconv.Itoa(i)
+		fields[name] = "ok"
+		outcomes[name] = []string{"ok"}
+	}
+	seriesJSON, err := json.Marshal(map[string]any{"status": "success", "data": []map[string]string{fields}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httpStatusDiscoveryServer(t, string(seriesJSON), outcomes)
+	defer server.Close()
+
+	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	field, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "checkout"}, end.Add(-5*time.Minute), end, "")
+	if err != nil {
+		t.Fatalf("resolveHTTPStatusField: %v", err)
+	}
+	if field != "attributes['status']" {
+		t.Fatalf("field = %q, want attributes['status']", field)
+	}
+}
+
+func TestGetServiceLogs_AutoSelectedStatusFieldEmptyResultHasOverrideHint(t *testing.T) {
+	server := httpStatusDiscoveryServer(t, `{"status":"success","data":[{"http.status_code":"503"}]}`, map[string][]string{"http.status_code": {"503"}})
+	defer server.Close()
+
+	result, _, err := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+		ServiceName: "checkout", LookbackMinutes: 5, HTTPStatusClass: "5xx",
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	payload := parseServiceLogsToolResult(t, result)
+	hint, _ := payload["hint"].(string)
+	for _, want := range []string{"auto-selected", "http_status_field", "get_logs", "parse"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("hint %q missing %q", hint, want)
+		}
+	}
+}
+
+func TestGetServiceLogsStatusVerificationPreservesUpstreamError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, constants.EndpointLogsSeries) {
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"status_code":"503"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"temporarily unavailable"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	_, _, err := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))(
+		context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+			ServiceName: "checkout", LookbackMinutes: 5, HTTPStatusClass: "5xx",
+		},
+	)
+	if err == nil {
+		t.Fatal("expected the upstream query failure")
+	}
+	if strings.Contains(err.Error(), "no HTTP status field found") {
+		t.Fatalf("verification failure was misreported as an invalid field: %v", err)
+	}
+	if !strings.Contains(err.Error(), "failed to fetch service logs") {
+		t.Fatalf("expected the normal upstream fetch error, got: %v", err)
+	}
+}
+
+func httpStatusDiscoveryServer(t *testing.T, series string, outcomes map[string][]string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, constants.EndpointLogsSeries) {
+			_, _ = io.WriteString(w, series)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		for field, values := range outcomes {
+			if strings.Contains(string(raw), `"groupby":{"attributes['`+field+`']":"outcome"}`) {
+				rows := make([]string, 0, len(values))
+				for _, value := range values {
+					rows = append(rows, `{"metric":{"outcome":`+strconv.Quote(value)+`,"count":"1"}}`)
+				}
+				_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[`+strings.Join(rows, ",")+`]}}`)
+				return
+			}
+		}
+		_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"streams","result":[]}}`)
+	}))
+}
+
 func TestServiceLogsKeepsResourceBodyStatusAmbiguity(t *testing.T) {
-	server := bodySamplingServer(t, `{"status":"success","data":[{"service":"checkout","resource_http_status_code":"200"}]}`, []string{`{"resource_http_status_code":500}`}, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, constants.EndpointLogsSeries) {
+			_, _ = io.WriteString(w, `{"status":"success","data":[{"service":"checkout","resource_http_status_code":"200"}]}`)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), `"groupby"`) {
+			_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"outcome":"500","count":"1"}}]}}`)
+			return
+		}
+		_, _ = io.WriteString(w, streamsAPIResponse([]logValue{{Timestamp: "1", Message: `{"resource_http_status_code":500}`}}))
+	}))
 	defer server.Close()
 
 	result, _, err := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{

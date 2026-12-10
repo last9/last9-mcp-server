@@ -89,7 +89,7 @@ func TestCallerIdentityHeadersReachToolCallSpans(t *testing.T) {
 			var attrs map[string]string
 			spans := 0
 			for _, span := range exporter.GetSpans() {
-				if span.Name != "mcp tools/call get_current_time" {
+				if span.Name != "tools/call get_current_time" {
 					continue
 				}
 				spans++

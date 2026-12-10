@@ -1,0 +1,30 @@
+{
+  "author": {
+    "name": "Last9"
+  },
+  "description": "Investigate production telemetry and manage Last9 observability resources.",
+  "homepage": "https://last9.io/mcp",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "capabilities": [
+      "Skills",
+      "MCP",
+      "Write guard"
+    ],
+    "category": "Developer Tools",
+    "defaultPrompt": [
+      "Investigate the current production incident with Last9."
+    ],
+    "developerName": "Last9",
+    "displayName": "Last9",
+    "longDescription": "Use Last9 skills and its hosted MCP server to investigate production telemetry and manage observability resources.",
+    "shortDescription": "Investigate production with Last9 telemetry.",
+    "websiteURL": "https://last9.io/mcp"
+  },
+  "license": "Apache-2.0",
+  "mcpServers": "./.mcp.json",
+  "name": "last9",
+  "repository": "https://github.com/last9/last9-mcp-server",
+  "skills": "./skills/",
+  "version": "0.1.0"
+}

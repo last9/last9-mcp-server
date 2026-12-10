@@ -31,31 +31,48 @@ func attachmentIDResult(row *notifications.NotificationSetting) *mcp.CallToolRes
 	return utils.ToolErrorResult(fmt.Sprintf("channel_id %d is an attachment id (alert group %s, severity %s), not a channel; nothing was deleted. Remove the attachment with detach_notification_channel, or take a channel id from get_notification_channels with scope=channels", row.ID, row.ServiceFQID, row.Severity))
 }
 
+func resolveDeleteNotificationChannel(ctx context.Context, api *last9api.Client, channelID int) (*notifications.NotificationSetting, *mcp.CallToolResult, error) {
+	if channelID <= 0 {
+		return nil, utils.ToolErrorResult("channel_id is required; copy it from get_notification_channels (scope=channels)"), nil
+	}
+	listHints := map[int]string{http.StatusForbidden: "listing channels requires a read-capable token"}
+	rows, err := notifications.ListNotificationSettings(ctx, api, false)
+	if err != nil {
+		result, _, mappedErr := notificationChannelErrorResult(err, listHints)
+		return nil, result, mappedErr
+	}
+	row := findNotificationSetting(rows, channelID)
+	if row != nil && strings.TrimSpace(row.ServiceFQID) == "" {
+		return row, nil, nil
+	}
+	if row != nil {
+		return nil, attachmentIDResult(row), nil
+	}
+	attachments, err := notifications.ListNotificationSettings(ctx, api, true)
+	if err != nil {
+		result, _, mappedErr := notificationChannelErrorResult(err, listHints)
+		return nil, result, mappedErr
+	}
+	if attachment := findNotificationSetting(attachments, channelID); attachment != nil {
+		return nil, attachmentIDResult(attachment), nil
+	}
+	return nil, utils.ToolErrorResult("no channel or attachment with that id; nothing was deleted. Copy channel_id from get_notification_channels with scope=channels"), nil
+}
+
+func ResolveDeleteNotificationChannelTarget(ctx context.Context, client *http.Client, cfg models.Config, channelID int) (*mcp.CallToolResult, string, error) {
+	row, result, err := resolveDeleteNotificationChannel(ctx, last9api.NewClient(client, cfg), channelID)
+	if row == nil {
+		return result, "", err
+	}
+	return nil, fmt.Sprintf("named %q", row.Name), nil
+}
+
 func NewDeleteNotificationChannelHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, DeleteNotificationChannelArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args DeleteNotificationChannelArgs) (*mcp.CallToolResult, any, error) {
-		if args.ChannelID <= 0 {
-			return utils.ToolErrorResult("channel_id is required; copy it from get_notification_channels (scope=channels)"), nil, nil
-		}
 		api := last9api.NewClient(client, cfg)
-		listHints := map[int]string{http.StatusForbidden: "listing channels requires a read-capable token"}
-		rows, err := notifications.ListNotificationSettings(ctx, api, false)
-		if err != nil {
-			return notificationChannelErrorResult(err, listHints)
-		}
-		row := findNotificationSetting(rows, args.ChannelID)
-		if row == nil {
-			// The channel list omits attachment rows, so look there before calling the id unknown.
-			attachments, err := notifications.ListNotificationSettings(ctx, api, true)
-			if err != nil {
-				return notificationChannelErrorResult(err, listHints)
-			}
-			if attachment := findNotificationSetting(attachments, args.ChannelID); attachment != nil {
-				return attachmentIDResult(attachment), nil, nil
-			}
-			return utils.ToolErrorResult("no channel or attachment with that id; nothing was deleted. Copy channel_id from get_notification_channels with scope=channels"), nil, nil
-		}
-		if strings.TrimSpace(row.ServiceFQID) != "" {
-			return attachmentIDResult(row), nil, nil
+		row, result, err := resolveDeleteNotificationChannel(ctx, api, args.ChannelID)
+		if result != nil || err != nil {
+			return result, nil, err
 		}
 		// Attachments link to a channel by its secret destination, so the API's 422 is the guard.
 		if err := notifications.DeleteNotificationChannel(ctx, api, row.ID); err != nil {
@@ -66,7 +83,7 @@ func NewDeleteNotificationChannelHandler(client *http.Client, cfg models.Config)
 		}
 		after, err := notifications.ListNotificationSettings(ctx, api, false)
 		if err != nil {
-			return notificationChannelErrorResult(err, listHints)
+			return notificationChannelErrorResult(err, map[int]string{http.StatusForbidden: "listing channels requires a read-capable token"})
 		}
 		if findNotificationSetting(after, row.ID) != nil {
 			return utils.ToolErrorResult("delete was not applied: the channel still exists"), nil, nil

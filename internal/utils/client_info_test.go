@@ -12,15 +12,24 @@ import (
 func TestClientSessionIDRoundTripsBoundedIdentity(t *testing.T) {
 	for _, n := range []int{99, 100, 101} {
 		name, version := strings.Repeat("é", n), strings.Repeat("v", n)
-		id := NewClientSessionID(mcp.Implementation{Name: name, Version: version})
+		id := NewClientSessionID(mcp.Implementation{Name: name, Version: version}, false)
 		info := RequestClientInfo(WithClientSession(context.Background(), id), nil)
 		want := min(n, maxClientInfoRunes)
 		if info == nil || info.Name != strings.Repeat("é", want) || info.Version != strings.Repeat("v", want) {
 			t.Errorf("%d characters: got %+v, want both cut to %d", n, info, want)
 		}
 	}
-	if a, b := NewClientSessionID(mcp.Implementation{Name: "c"}), NewClientSessionID(mcp.Implementation{Name: "c"}); a == b {
+	if a, b := NewClientSessionID(mcp.Implementation{Name: "c"}, false), NewClientSessionID(mcp.Implementation{Name: "c"}, false); a == b {
 		t.Errorf("session IDs for the same client must differ, both %q", a)
+	}
+}
+
+func TestClientSessionIDRoundTripsAppsCapability(t *testing.T) {
+	for _, apps := range []bool{false, true} {
+		ctx := WithClientSession(context.Background(), NewClientSessionID(mcp.Implementation{Name: "client"}, apps))
+		if got := RequestSupportsApps(ctx); got != apps {
+			t.Errorf("RequestSupportsApps = %v, want %v", got, apps)
+		}
 	}
 }
 

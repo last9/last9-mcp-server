@@ -82,7 +82,7 @@ func fetchTraceTagNames(ctx context.Context, client *http.Client, cfg models.Con
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, newTraceHTTPError(resp)
+		return nil, newTraceHTTPErrorForRegion(resp, region)
 	}
 
 	// This endpoint returns a bare {scopes:[...]} object with no status envelope,

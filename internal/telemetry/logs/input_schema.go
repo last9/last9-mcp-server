@@ -17,11 +17,11 @@ func GetLogsInputSchema() map[string]interface{} {
 			"logjson_query": logjsonQuerySchema(),
 			"start_time_iso": map[string]interface{}{
 				"type":        []string{"string", "null"},
-				"description": "Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z). Use with end_time_iso for absolute windows.",
+				"description": "Window start (RFC3339). Use with end_time_iso.",
 			},
 			"end_time_iso": map[string]interface{}{
 				"type":        []string{"string", "null"},
-				"description": "End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z). Defaults to current time.",
+				"description": "Window end (RFC3339; default: now).",
 			},
 			"lookback_minutes": map[string]interface{}{
 				"type":        []string{"integer", "null"},
@@ -41,6 +41,11 @@ func GetLogsInputSchema() map[string]interface{} {
 				"type":        []string{"string", "null"},
 				"description": `"summary" (default; over 20 lines, ≤4000 chars); "raw" only for exact text, max 32000 bytes (truncates/errors). Aggregates unchanged.`,
 			},
+			"region": map[string]interface{}{
+				"type":        []string{"string", "null"},
+				"description": "Region override; defaults to configured region.",
+			},
+			"message_field": map[string]interface{}{"type": []string{"string", "null"}, "description": "Attribute used as line text in summary mode, for example attributes['message']. Empty values fall back to Body. Ignored for aggregates and raw mode."},
 		},
 		"required":             []string{"logjson_query"},
 		"additionalProperties": false,

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"last9-mcp/internal/toolsets"
+
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 // strictGaps lists what OpenAI/Gemini-style function calling rejects: objects
@@ -58,8 +60,9 @@ func TestServedToolSchemasAreStrictProviderSafe(t *testing.T) {
 	}
 	var out struct {
 		Tools []struct {
-			Name        string         `json:"name"`
-			InputSchema map[string]any `json:"inputSchema"`
+			Name         string         `json:"name"`
+			InputSchema  map[string]any `json:"inputSchema"`
+			OutputSchema map[string]any `json:"outputSchema"`
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
@@ -70,6 +73,9 @@ func TestServedToolSchemasAreStrictProviderSafe(t *testing.T) {
 	}
 	for _, tool := range out.Tools {
 		for _, gap := range strictGaps(tool.InputSchema, "", false) {
+			t.Errorf("%s%s", tool.Name, gap)
+		}
+		for _, gap := range strictGaps(tool.OutputSchema, " output", false) {
 			t.Errorf("%s%s", tool.Name, gap)
 		}
 	}
@@ -86,8 +92,9 @@ func TestServedToolSchemaObjectRootsRejectUnknownProperties(t *testing.T) {
 	}
 	var out struct {
 		Tools []struct {
-			Name        string         `json:"name"`
-			InputSchema map[string]any `json:"inputSchema"`
+			Name         string         `json:"name"`
+			InputSchema  map[string]any `json:"inputSchema"`
+			OutputSchema map[string]any `json:"outputSchema"`
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
@@ -98,14 +105,16 @@ func TestServedToolSchemaObjectRootsRejectUnknownProperties(t *testing.T) {
 	}
 
 	for _, tool := range out.Tools {
-		if tool.InputSchema["type"] != "object" {
-			continue
-		}
-		if reason := schemaRootStrictnessOptOuts[tool.Name]; reason != "" {
-			continue
-		}
-		if additional, ok := tool.InputSchema["additionalProperties"].(bool); !ok || additional {
-			t.Errorf("%s: object root must set additionalProperties to false", tool.Name)
+		for label, schema := range map[string]map[string]any{"input": tool.InputSchema, "output": tool.OutputSchema} {
+			if schema["type"] != "object" {
+				continue
+			}
+			if reason := schemaRootStrictnessOptOuts[tool.Name]; reason != "" {
+				continue
+			}
+			if additional, ok := schema["additionalProperties"].(bool); !ok || additional {
+				t.Errorf("%s: %s object root must set additionalProperties to false", tool.Name, label)
+			}
 		}
 	}
 }
@@ -186,4 +195,42 @@ func TestNormalizeSchemaIsAdditive(t *testing.T) {
 	if !reflect.DeepEqual(norm, again) {
 		t.Error("normalizeSchema is not idempotent")
 	}
+}
+
+func TestServedOutputSchemasAcceptNullMaps(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
+		t.Fatalf("dumpTools: %v", err)
+	}
+	var out struct {
+		Tools []struct {
+			Name         string             `json:"name"`
+			OutputSchema *jsonschema.Schema `json:"outputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range out.Tools {
+		if tool.Name != "get_alerts" {
+			continue
+		}
+		resolved, err := tool.OutputSchema.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const doc = `{"timestamp":1,"window":900,"alert_rules":[{"alert_group_id":"","alert_group_name":"","rule_id":"r","rule_name":"n","state":"firing","severity":"","rule_type":"","last_fired_at":0,"since":0,"rule_properties":null,"claim":null,"alerts":[{"state":"firing","label_hash":"","annotations":null,"group_labels":null,"metric_degradation":0,"current_value":0,"last_fired_at":0,"since":0}]}]}`
+		var value any
+		if err := json.Unmarshal([]byte(doc), &value); err != nil {
+			t.Fatal(err)
+		}
+		if err := resolved.Validate(value); err != nil {
+			t.Fatalf("get_alerts output schema rejects null maps: %v", err)
+		}
+		if err := resolved.Validate(nil); err == nil {
+			t.Fatal("get_alerts output schema accepts a null root")
+		}
+		return
+	}
+	t.Fatal("get_alerts not served")
 }

@@ -78,19 +78,9 @@ const (
 	maxSampleBodies = 3
 )
 
-// sampleBodyURLPattern/sampleBodyBearerPattern/sampleBodyCredentialPattern
-// mirror utils.SanitizeUpstreamBody's redaction patterns but are kept as a
-// separate, purpose-built copy for sampleBodyForModel: unlike the upstream
-// error-body sanitizer, this transform must preserve byte fidelity (no
-// whitespace collapsing) and preserve credential KEYS (redact only the
-// value), so it cannot share an implementation with SanitizeUpstreamBody.
 var (
-	sampleBodyURLPattern    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
-	sampleBodyBearerPattern = regexp.MustCompile(`(?i)\b(bearer)\s+[^\s"',}]+`)
-	// Optional scheme absorbs a Bearer/Basic prefix: without it the value class
-	// stops at the space and redacts only the scheme word, leaking the token.
-	sampleBodyCredentialPattern = regexp.MustCompile(`(?i)\b(` + utils.CredentialKeyAlternation + `)\b("?\s*[:=]\s*"?)(?:(?:bearer|basic)\s+)?[^"',}\s]+`)
-	sampleBodyEscaper           = strings.NewReplacer("\n", "\\n", "\t", "\\t", "\r", "\\r")
+	sampleBodyURLPattern = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
+	sampleBodyEscaper    = strings.NewReplacer("\n", "\\n", "\t", "\\t", "\r", "\\r")
 )
 
 // sampleBodyForModel transforms a raw sampled log line into a value safe to
@@ -130,11 +120,8 @@ func sampleBodyForModel(line string) (sample string, notes []string) {
 
 	// Redact credential VALUES while preserving the key + separator, so the
 	// model can still see that a token/secret param existed at all.
-	// Bearer first, as in SanitizeUpstreamBody: the credential pass would
-	// otherwise eat the scheme word and leave the token unmatchable.
 	before := s
-	s = sampleBodyBearerPattern.ReplaceAllString(s, "$1 [redacted]")
-	s = sampleBodyCredentialPattern.ReplaceAllString(s, "$1$2[redacted]")
+	s = utils.RedactCredentialText(s, "[redacted]")
 	if s != before {
 		addNote("credential-redacted")
 	}
@@ -668,15 +655,20 @@ func fetchLogSeriesFieldNames(ctx context.Context, client *http.Client, cfg mode
 // discoverLogAttributes returns indexed plus body-derived attributes for a
 // pipeline, using the same merge rules as get_log_attributes_for_pipeline.
 func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.Config, pipeline []map[string]interface{}, startSec, endSec int64, index string, queryParams url.Values) ([]LogAttribute, error) {
+	sampleCtx, cancelSampling := context.WithCancel(ctx)
+	defer cancelSampling()
 	bodyCh := make(chan []LogAttribute, 1)
 	go func() {
-		bodyCh <- sampleBodyDerivedAttributes(ctx, client, cfg, pipeline, startSec, endSec, index)
+		bodyCh <- sampleBodyDerivedAttributes(sampleCtx, client, cfg, pipeline, startSec, endSec, index)
 	}()
 
 	names, err := fetchLogSeriesFieldNames(ctx, client, cfg, pipeline, queryParams)
 	if err != nil {
+		cancelSampling()
+		<-bodyCh
 		return nil, err
 	}
+	bodyAttributes := <-bodyCh
 
 	out := make([]LogAttribute, 0, len(names))
 	indexedFilterFields := make(map[string]struct{}, len(names))
@@ -713,7 +705,7 @@ func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 	// field literally named "level" would get its bare $eq hint hijacked
 	// into a two-stage parse+filter hint pointing at Body, even though the
 	// indexed field is directly filterable.
-	for _, attr := range <-bodyCh {
+	for _, attr := range bodyAttributes {
 		if _, dup := indexedFilterFields[attr.FilterField]; dup {
 			if attr.FilterField == "Body" && len(attr.SampleBodies) > 0 {
 				for i := range out {

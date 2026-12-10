@@ -32,13 +32,29 @@ func NewCreateAlertHandler(client *http.Client, cfg models.Config) func(context.
 		if err := validateAlertRulePayload(args.AlertRule); err != nil {
 			return utils.ToolErrorResult(err.Error()), nil, nil
 		}
+		ctx, cancel := newAlertWriteContext(ctx)
+		defer cancel()
 		api := last9api.NewClient(client, cfg)
-		if refusal, err := refuseChartDerivedKPI(ctx, api, requestSession(req), args); refusal != nil || err != nil {
+		lookupCtx, cancelLookup := newAlertWriteLookupContext(ctx)
+		if refusal, err := refuseChartDerivedKPI(lookupCtx, api, requestSession(req), args); refusal != nil || err != nil {
+			cancelLookup()
+			if err != nil {
+				if result, lookupErr := alertWriteLookupResult("create_alert", lookupCtx, err); result != nil {
+					return result, nil, lookupErr
+				}
+			}
 			return refusal, nil, err
 		}
-		if refusal, err := refuseDuplicateRuleName(ctx, api, args.EntityID, args.AlertRule.RuleName); refusal != nil || err != nil {
+		if refusal, err := refuseDuplicateRuleName(lookupCtx, api, args.EntityID, args.AlertRule.RuleName); refusal != nil || err != nil {
+			cancelLookup()
+			if err != nil {
+				if result, lookupErr := alertWriteLookupResult("create_alert", lookupCtx, err); result != nil {
+					return result, nil, lookupErr
+				}
+			}
 			return refusal, nil, err
 		}
+		cancelLookup()
 		overridden := args.AlertRule.IsDisabled != nil && !*args.AlertRule.IsDisabled
 		disabled := true
 		args.AlertRule.IsDisabled = &disabled

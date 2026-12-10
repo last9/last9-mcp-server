@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,6 +42,119 @@ func TestPromqlRangeQueryHandler(t *testing.T) {
 	var details []TimeSeries
 	if err := json.Unmarshal([]byte(text), &details); err != nil {
 		t.Fatalf("failed to unmarshal response: %v", err)
+	}
+}
+
+func TestPromqlRangeQueryHandler_StructuredChartContent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `[{"metric":{"service":"api","unit":"requests/s"},"values":[[1770650000,"12.5"]]}]`)
+	}))
+	defer server.Close()
+	cfg := linkTestConfig(server.URL)
+	cfg.APIHost = "app.example.com"
+	handler := NewPromqlRangeQueryHandler(server.Client(), cfg)
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}, PromqlRangeQueryArgs{
+		Query: "sum(rate(requests_total[5m]))", StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T16:04:05Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart, ok := result.StructuredContent.(MetricChartResult)
+	if !ok {
+		t.Fatalf("structured content type = %T", result.StructuredContent)
+	}
+	if chart.Query != "sum(rate(requests_total[5m]))" || chart.Timezone != "Asia/Kolkata" || chart.Unit != "requests/s" || len(chart.Series) != 1 {
+		t.Fatalf("unexpected chart content: %+v", chart)
+	}
+	if got := chart.Series[0].Values; len(got) != 1 || got[0].Timestamp != 1770650000 || got[0].Value != 12.5 {
+		t.Fatalf("unexpected chart points: %+v", got)
+	}
+	referenceURL, err := url.Parse(chart.ReferenceURL)
+	apiBaseURL, _ := url.Parse(cfg.APIBaseURL)
+	if err != nil || referenceURL.Scheme != "https" || referenceURL.Host != apiBaseURL.Host {
+		t.Fatalf("structured content reference URL = %q, want absolute URL for %q", chart.ReferenceURL, apiBaseURL.Host)
+	}
+	if got := utils.GetTextContent(t, result); !strings.HasPrefix(got, `[{"metric"`) {
+		t.Fatalf("text fallback changed: %s", got)
+	}
+}
+
+func TestPromqlRangeQueryHandler_ReferenceURLUsesAPIBaseURLHost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer server.Close()
+	cfg := linkTestConfig(server.URL)
+	cfg.APIHost = ""
+	result, _, err := NewPromqlRangeQueryHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+		Query: "up", StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T16:04:05Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart := result.StructuredContent.(MetricChartResult)
+	parsed, err := url.Parse(chart.ReferenceURL)
+	base, _ := url.Parse(cfg.APIBaseURL)
+	if err != nil || parsed.Host != base.Host {
+		t.Fatalf("reference URL = %q, want API base host", chart.ReferenceURL)
+	}
+}
+
+func TestPromqlRangeQueryHandler_ChartUnitOnlyWhenPlottedSeriesAgree(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"same unit", `[{"metric":{"unit":"seconds"},"values":[[1770650000,"1"]]},{"metric":{"unit":"seconds"},"values":[[1770650000,"2"]]}]`, "seconds"},
+		{"mixed units", `[{"metric":{"unit":"seconds"},"values":[[1770650000,"1"]]},{"metric":{"unit":"bytes"},"values":[[1770650000,"2"]]}]`, ""},
+		{"one series without unit", `[{"metric":{"unit":"seconds"},"values":[[1770650000,"1"]]},{"metric":{"service":"api"},"values":[[1770650000,"2"]]}]`, ""},
+		{"unplotted series ignored", `[{"metric":{"unit":"bytes"},"values":[[1770650000,"NaN"]]},{"metric":{"unit":"seconds"},"values":[[1770650000,"2"]]}]`, "seconds"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+
+			handler := NewPromqlRangeQueryHandler(server.Client(), linkTestConfig(server.URL))
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+				Query: "metric_seconds or metric_bytes", StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T16:04:05Z",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chart, ok := result.StructuredContent.(MetricChartResult)
+			if !ok {
+				t.Fatalf("structured content type = %T", result.StructuredContent)
+			}
+			if chart.Unit != tt.want {
+				t.Fatalf("chart unit = %q, want %q", chart.Unit, tt.want)
+			}
+		})
+	}
+}
+
+func TestPromqlRangeQueryHandler_StructuredChartContentIsJSONSafe(t *testing.T) {
+	for _, value := range []string{"12.5", "NaN"} {
+		t.Run(value, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `[{"metric":{"service":"api"},"values":[[1770650000,"`+value+`"]]}]`)
+			}))
+			defer server.Close()
+
+			handler := NewPromqlRangeQueryHandler(server.Client(), linkTestConfig(server.URL))
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
+				Query: "up", StartTimeISO: "2026-02-09T15:04:05Z", EndTimeISO: "2026-02-09T16:04:05Z",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := json.Marshal(result); err != nil {
+				t.Fatalf("marshal tool result: %v", err)
+			}
+		})
 	}
 }
 

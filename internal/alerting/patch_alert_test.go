@@ -2,12 +2,63 @@ package alerting
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"last9-mcp/internal/utils"
 )
+
+func TestPatchAlertDeadlineReportsWriteStage(t *testing.T) {
+	tests := []struct {
+		name        string
+		stallMethod string
+		wantResult  string
+		wantUnknown bool
+	}{
+		{name: "rule lookup", stallMethod: http.MethodGet, wantResult: "nothing was changed"},
+		{name: "patch", stallMethod: http.MethodPatch, wantUnknown: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == tt.stallMethod {
+					select {
+					case <-r.Context().Done():
+					case <-time.After(time.Second):
+					}
+					return
+				}
+				_, _ = w.Write([]byte(`{"id":"rule-1","entity_id":"entity-1"}`))
+			}))
+			t.Cleanup(server.Close)
+
+			enabled := false
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			started := time.Now()
+			result, _, err := NewPatchAlertHandler(server.Client(), testAlertMutationConfig(server.URL))(ctx, nil,
+				PatchAlertArgs{EntityID: "entity-1", ID: "rule-1", IsDisabled: &enabled})
+			if elapsed := time.Since(started); elapsed >= time.Second {
+				t.Fatalf("handler returned after %s", elapsed)
+			}
+			if tt.wantUnknown {
+				var unknown *utils.WriteOutcomeUnknownError
+				if !errors.As(err, &unknown) {
+					t.Fatalf("want unknown write outcome, result=%+v err=%v", result, err)
+				}
+				return
+			}
+			if err != nil || result == nil || !result.IsError || !strings.Contains(resultText(result), tt.wantResult) {
+				t.Fatalf("want %q tool error, result=%+v err=%v", tt.wantResult, result, err)
+			}
+		})
+	}
+}
 
 func TestPatchAlertHandler(t *testing.T) {
 	server := newAlertRuleServer(t, http.MethodPatch, "/entities/entity-1/alert-rules/rule-1", `{"is_disabled":false}`)

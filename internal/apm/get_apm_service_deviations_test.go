@@ -25,6 +25,39 @@ func TestAPMDeviationsDatasourceResolutionInMemory(t *testing.T) {
 	testAPMDeviationsDatasourceResolution(t, true)
 }
 
+func TestAPMDeviationsStructuredNumbersSurviveMCPRoundTrip(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	mcp.AddTool(server, &mcp.Tool{Name: "get_apm_service_deviations"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		result := apmDeviationResult{DeviationResponse: DeviationResponse{
+			Services: []ServiceDeviation{{Signals: []SignalComparison{{Current: WindowSummary{Value: 12.5}}}}},
+		}}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}, StructuredContent: result}, nil, nil
+	})
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(context.Background(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serverSession.Close() })
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(context.Background(), clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	got, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_apm_service_deviations"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	structured := got.StructuredContent.(map[string]any)
+	services := structured["services"].([]any)
+	signals := services[0].(map[string]any)["signals"].([]any)
+	value := signals[0].(map[string]any)["current"].(map[string]any)["value"]
+	if value != json.Number("12.5") {
+		t.Fatalf("structured numeric value = %v (%T), want json.Number(12.5)", value, value)
+	}
+}
+
 func testAPMDeviationsDatasourceResolution(t *testing.T, inMemory bool) {
 	for _, tt := range []struct {
 		name, requested, selected, note, candidates, wantErr string

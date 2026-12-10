@@ -98,6 +98,7 @@ func connectTestSession(t *testing.T, cfg models.Config, client *http.Client) *m
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	if _, err := registerTools(server, cfg, client); err != nil {
 		t.Fatalf("register tools: %v", err)
 	}

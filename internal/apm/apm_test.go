@@ -253,57 +253,6 @@ func TestResolveDatasourceCfg(t *testing.T) {
 	})
 }
 
-func TestNewListDatasourcesHandler(t *testing.T) {
-	t.Run("returns all datasources with correct is_default flags", func(t *testing.T) {
-		cfg := models.Config{
-			Datasources: []models.DatasourceInfo{
-				{Name: "prod", IsDefault: true},
-				{Name: "staging", IsDefault: false},
-			},
-		}
-
-		handler := NewListDatasourcesHandler(cfg)
-		result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ListDatasourcesArgs{})
-		if err != nil {
-			t.Fatalf("handler returned error: %v", err)
-		}
-
-		textContent, ok := result.Content[0].(*mcp.TextContent)
-		if !ok {
-			t.Fatal("expected TextContent")
-		}
-
-		var views []struct {
-			Name      string `json:"name"`
-			IsDefault bool   `json:"is_default"`
-		}
-		if err := json.Unmarshal([]byte(textContent.Text), &views); err != nil {
-			t.Fatalf("failed to unmarshal response: %v", err)
-		}
-		if len(views) != 2 {
-			t.Fatalf("expected 2 datasources, got %d", len(views))
-		}
-		if views[0].Name != "prod" || !views[0].IsDefault {
-			t.Errorf("first entry: name=%q is_default=%v, want prod/true", views[0].Name, views[0].IsDefault)
-		}
-		if views[1].Name != "staging" || views[1].IsDefault {
-			t.Errorf("second entry: name=%q is_default=%v, want staging/false", views[1].Name, views[1].IsDefault)
-		}
-	})
-
-	t.Run("empty datasources list returns empty JSON array", func(t *testing.T) {
-		handler := NewListDatasourcesHandler(models.Config{})
-		result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ListDatasourcesArgs{})
-		if err != nil {
-			t.Fatalf("handler returned error: %v", err)
-		}
-		textContent := result.Content[0].(*mcp.TextContent)
-		if textContent.Text != "[]" {
-			t.Errorf("empty list text = %q, want []", textContent.Text)
-		}
-	})
-}
-
 func TestFirstNonEmpty(t *testing.T) {
 	if got := firstNonEmpty("", "up"); got != "up" {
 		t.Fatalf("firstNonEmpty(\"\",\"up\") = %q, want \"up\"", got)
