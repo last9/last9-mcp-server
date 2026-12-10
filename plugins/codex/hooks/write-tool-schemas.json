@@ -450,6 +450,46 @@
     ],
     "type": "object"
   },
+  "create_alert_health_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "client_request_id": {
+        "description": "Optional idempotency key; reuse only to retry this create. Omit if the API rejects it",
+        "type": "string"
+      },
+      "name": {
+        "description": "Optional loop display name",
+        "type": "string"
+      },
+      "params": {
+        "additionalProperties": true,
+        "description": "Template field overrides for daily-last9-alert-health-summary (exact names from list_loop_templates); never invent Slack channels or recipients",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "type": "object"
+  },
+  "create_alert_investigation_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "client_request_id": {
+        "description": "Optional idempotency key; reuse only to retry this create. Omit if the API rejects it",
+        "type": "string"
+      },
+      "name": {
+        "description": "Optional loop display name",
+        "type": "string"
+      },
+      "params": {
+        "additionalProperties": true,
+        "description": "Template field overrides for investigate-last9-alert (exact names from list_loop_templates); never invent Slack channels or recipients",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "type": "object"
+  },
   "create_dashboard": {
     "additionalProperties": false,
     "properties": {
@@ -765,6 +805,26 @@
     ],
     "type": "object"
   },
+  "create_dashboard_report_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "client_request_id": {
+        "description": "Optional idempotency key; reuse only to retry this create. Omit if the API rejects it",
+        "type": "string"
+      },
+      "name": {
+        "description": "Optional loop display name",
+        "type": "string"
+      },
+      "params": {
+        "additionalProperties": true,
+        "description": "Template field overrides for daily-last9-dashboard-report (exact names from list_loop_templates); never invent Slack channels or recipients",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "type": "object"
+  },
   "create_kpi": {
     "additionalProperties": false,
     "properties": {
@@ -799,6 +859,30 @@
       "query",
       "unit"
     ],
+    "type": "object"
+  },
+  "create_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "client_request_id": {
+        "description": "Optional idempotency key; reuse only to retry this create. Omit if the API rejects it",
+        "type": "string"
+      },
+      "name": {
+        "description": "Loop display name; required when template_slug is omitted",
+        "type": "string"
+      },
+      "params": {
+        "additionalProperties": true,
+        "description": "Template field overrides; mapped to API inputs. Requires template_slug. Use exact names from list_loop_templates; never invent Slack channels or recipients",
+        "properties": {},
+        "type": "object"
+      },
+      "template_slug": {
+        "description": "Template slug from list_loop_templates (preferred)",
+        "type": "string"
+      }
+    },
     "type": "object"
   },
   "create_notification_channel": {

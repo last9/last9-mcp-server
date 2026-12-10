@@ -568,11 +568,17 @@ func TestDumpToolsHonorsToolsetsFilter(t *testing.T) {
 }
 
 func TestDumpToolsLoopsToolset(t *testing.T) {
-	want := map[string]string{
+	wantRead := map[string]string{
 		"get_loop":            prompts.GetLoopDescription,
 		"get_loops_status":    prompts.GetLoopsStatusDescription,
 		"list_loop_templates": prompts.ListLoopTemplatesDescription,
 		"list_loops":          prompts.ListLoopsDescription,
+	}
+	wantWrite := map[string]string{
+		"create_loop":                     prompts.CreateLoopDescription,
+		"create_alert_investigation_loop": prompts.CreateAlertInvestigationLoopDescription,
+		"create_dashboard_report_loop":    prompts.CreateDashboardReportLoopDescription,
+		"create_alert_health_loop":        prompts.CreateAlertHealthLoopDescription,
 	}
 	for _, spec := range []string{"loops", "logs"} {
 		t.Run(spec, func(t *testing.T) {
@@ -596,26 +602,44 @@ func TestDumpToolsLoopsToolset(t *testing.T) {
 			if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
 				t.Fatal(err)
 			}
-			found := make(map[string]bool, len(want))
+			foundRead := make(map[string]bool, len(wantRead))
+			foundWrite := make(map[string]bool, len(wantWrite))
 			for _, tool := range out.Tools {
-				description, isLoopTool := want[tool.Name]
-				if !isLoopTool {
+				if description, ok := wantRead[tool.Name]; ok {
+					if spec == "logs" {
+						t.Errorf("logs dump includes %s", tool.Name)
+						continue
+					}
+					foundRead[tool.Name] = true
+					if tool.Description != description {
+						t.Errorf("%s description differs from its embedded description", tool.Name)
+					}
+					if !tool.Annotations.ReadOnlyHint {
+						t.Errorf("%s must be served read-only", tool.Name)
+					}
 					continue
 				}
-				if spec == "logs" {
-					t.Errorf("logs dump includes %s", tool.Name)
-					continue
-				}
-				found[tool.Name] = true
-				if tool.Description != description {
-					t.Errorf("%s description differs from its embedded description", tool.Name)
-				}
-				if !tool.Annotations.ReadOnlyHint {
-					t.Errorf("%s must be served read-only", tool.Name)
+				if description, ok := wantWrite[tool.Name]; ok {
+					if spec == "logs" {
+						t.Errorf("logs dump includes %s", tool.Name)
+						continue
+					}
+					foundWrite[tool.Name] = true
+					if tool.Description != description {
+						t.Errorf("%s description differs from its embedded description", tool.Name)
+					}
+					if tool.Annotations.ReadOnlyHint {
+						t.Errorf("%s must be served as a write tool", tool.Name)
+					}
 				}
 			}
-			if spec == "loops" && len(found) != len(want) {
-				t.Errorf("loops dump served %v, want all %v", found, want)
+			if spec == "loops" {
+				if len(foundRead) != len(wantRead) {
+					t.Errorf("loops dump read tools %v, want all %v", foundRead, wantRead)
+				}
+				if len(foundWrite) != len(wantWrite) {
+					t.Errorf("loops dump write tools %v, want all %v", foundWrite, wantWrite)
+				}
 			}
 		})
 	}

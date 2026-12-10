@@ -230,6 +230,18 @@ var ListLoopsDescription string
 //go:embed descriptions/get_loop.md
 var GetLoopDescription string
 
+//go:embed descriptions/create_loop.md
+var CreateLoopDescription string
+
+//go:embed descriptions/create_alert_investigation_loop.md
+var CreateAlertInvestigationLoopDescription string
+
+//go:embed descriptions/create_dashboard_report_loop.md
+var CreateDashboardReportLoopDescription string
+
+//go:embed descriptions/create_alert_health_loop.md
+var CreateAlertHealthLoopDescription string
+
 //go:embed descriptions/get_dashboard.md
 var GetDashboardDescription string
 
