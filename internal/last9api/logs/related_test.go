@@ -15,7 +15,7 @@ import (
 )
 
 func TestGetRelatedLogs(t *testing.T) {
-	var got relatedRequest
+	var got map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/logs/related" {
 			t.Errorf("request = %s %s", r.Method, r.URL.Path)
@@ -24,7 +24,7 @@ func TestGetRelatedLogs(t *testing.T) {
 			t.Errorf("decode request: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"before":[{"timestamp_ns":"10","body":"before"}],"after":[{"timestamp_ns":"12","body":"after"}],"partial":true,"before_failed_chunks":1,"errors":["one chunk failed"]}`))
+		_, _ = w.Write([]byte(`{"before":[{"stream":{"service.name":"checkout"},"values":[["10","before"]]}],"after":[{"stream":{"service.name":"checkout"},"values":[["12","after"]]}],"stats":{"partial":true,"before_failed_chunks":1,"errors":["one chunk failed"]}}`))
 	}))
 	defer srv.Close()
 
@@ -34,16 +34,55 @@ func TestGetRelatedLogs(t *testing.T) {
 		TokenManager: &auth.TokenManager{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)},
 	})
 	out, err := GetRelatedLogs(context.Background(), c, GetRelatedLogsInput{
-		TimestampNS: "11", Service: "checkout", Before: 3, After: 4, MaxWindowSeconds: 300,
+		TimestampNS: "11", Service: "checkout", ResourceFilters: map[string]string{"host.name": "node-1"},
+		AttributeFilters: map[string]string{"level": "error"}, Before: 3, After: 4, MaxWindowSeconds: 300,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Region != "us-east-1" || got.TimestampNS != "11" || got.Service != "checkout" {
+	if got["region"] != "us-east-1" || got["timestamp_ns"] != "11" || got["mode"] != "scope" {
 		t.Fatalf("request = %+v", got)
 	}
-	if len(out.Before) != 1 || len(out.After) != 1 || !out.Partial || out.BeforeFailedChunks != 1 {
+	scope, ok := got["scope"].(map[string]any)
+	resources, resourcesOK := scope["resource_filters"].(map[string]any)
+	attributes, attributesOK := scope["attribute_filters"].(map[string]any)
+	if !ok || scope["service"] != "checkout" || !resourcesOK || resources["host.name"] != "node-1" || !attributesOK || attributes["level"] != "error" {
+		t.Fatalf("request scope = %#v", got["scope"])
+	}
+	if _, ok := got["service"]; ok {
+		t.Fatalf("request has flat service: %+v", got)
+	}
+	if len(out.Before) != 1 || len(out.After) != 1 || !out.Stats.Partial || out.Stats.BeforeFailedChunks != 1 {
 		t.Fatalf("response = %+v", out)
+	}
+}
+
+func TestGetRelatedLogsTraceModeIncludesFallbackScope(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"before":[],"after":[],"stats":{}}`))
+	}))
+	defer srv.Close()
+	c := last9api.NewClient(srv.Client(), models.Config{
+		APIBaseURL: srv.URL, Region: "us-east-1",
+		TokenManager: &auth.TokenManager{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)},
+	})
+
+	_, err := GetRelatedLogs(context.Background(), c, GetRelatedLogsInput{
+		TimestampNS: "11", TraceID: "trace", Service: "checkout", FallbackToService: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["mode"] != "trace_id" || got["trace_id"] != "trace" {
+		t.Fatalf("request = %#v", got)
+	}
+	scope, ok := got["scope"].(map[string]any)
+	if !ok || scope["service"] != "checkout" {
+		t.Fatalf("request scope = %#v", got["scope"])
 	}
 }
 

@@ -56,7 +56,7 @@ func TestGetRelatedLogsConvertsTimestampAndPreservesCompleteness(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode: %v", err)
 		}
-		_, _ = w.Write([]byte(`{"before":[{"timestamp_ns":"2"},{"timestamp_ns":"1"}],"after":[{"timestamp_ns":"4"},{"timestamp_ns":"3"}],"partial":true,"after_window_exhausted":true,"after_failed_chunks":2,"fell_back_to_service":true,"errors":["partial read"]}`))
+		_, _ = w.Write([]byte(`{"before":[{"stream":{"service.name":"api","level":"info"},"values":[["2","before two"],["1","before one"]]}],"after":[{"stream":{"service.name":"api","level":"error"},"values":[["4","after four"],["3","after three"]]}],"stats":{"partial":true,"after_window_exhausted":true,"after_failed_chunks":2,"fell_back_to_service":true,"errors":["partial read"]}}`))
 	}))
 	defer srv.Close()
 	handler := NewGetRelatedLogsHandler(srv.Client(), relatedLogsTestConfig(srv.URL))
@@ -71,6 +71,13 @@ func TestGetRelatedLogsConvertsTimestampAndPreservesCompleteness(t *testing.T) {
 	if body["timestamp_ns"] != "1767323045000000006" || body["before"] != float64(20) || body["max_window_seconds"] != float64(3600) {
 		t.Fatalf("request = %#v", body)
 	}
+	if body["mode"] != "trace_id" || body["trace_id"] != "abc" {
+		t.Fatalf("request mode = %#v", body)
+	}
+	scope, ok := body["scope"].(map[string]any)
+	if !ok || scope["service"] != "api" {
+		t.Fatalf("request scope = %#v", body["scope"])
+	}
 	var out struct {
 		Before            []map[string]any `json:"before"`
 		After             []map[string]any `json:"after"`
@@ -81,8 +88,25 @@ func TestGetRelatedLogsConvertsTimestampAndPreservesCompleteness(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
 		t.Fatal(err)
 	}
-	if !out.Partial || out.AfterFailedChunks != 2 || !out.FellBack || out.Before[0]["timestamp_ns"] != "1" || out.After[0]["timestamp_ns"] != "3" {
+	if !out.Partial || out.AfterFailedChunks != 2 || !out.FellBack || len(out.Before) != 2 || len(out.After) != 2 || out.Before[0]["timestamp_ns"] != "1" || out.Before[0]["body"] != "before one" || out.After[0]["timestamp_ns"] != "3" {
 		t.Fatalf("response = %+v", out)
+	}
+	labels, ok := out.Before[0]["stream"].(map[string]any)
+	if !ok || labels["service.name"] != "api" || labels["level"] != "info" {
+		t.Fatalf("stream labels = %#v", out.Before[0]["stream"])
+	}
+}
+
+func TestGetRelatedLogsRejectsMalformedStreamValue(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"before":[{"stream":{},"values":[["1"]]}],"after":[],"stats":{}}`))
+	}))
+	defer srv.Close()
+	handler := NewGetRelatedLogsHandler(srv.Client(), relatedLogsTestConfig(srv.URL))
+
+	_, _, err := handler(context.Background(), nil, GetRelatedLogsArgs{TimestampNS: "1", Service: "api"})
+	if err == nil || !strings.Contains(err.Error(), "want 2") {
+		t.Fatalf("error = %v", err)
 	}
 }
 
