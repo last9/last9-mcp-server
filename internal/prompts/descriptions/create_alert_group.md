@@ -4,7 +4,7 @@ On a timeout or connection error the create may or may not have been applied; ch
 
 Parameters:
 - `name` (required): alert group name, unique case-insensitively. If a group with the same name already exists, nothing is created and the error returns that group's id to reuse.
-- `data_source_id` (optional): data source UUID; defaults to the organization's default data source. Find a non-default one with `list_datasources`.
+- `data_source_id` (optional): known data source UUID; defaults to the organization's default data source.
 
 Confirm the name and data source with the user before calling. Create once and keep the returned id: no MCP tool edits or deletes an alert group, and it starts with no KPIs, rules or channels. Next steps take the id as `entity_id`: `create_kpi`, then `validate_alert_expression`, then `create_alert`, and optionally `attach_notification_channel`. Never call create_alert_group again for the same group.
 

@@ -1191,7 +1191,8 @@ func TestKPIToolDescriptionsSteerAuthoring(t *testing.T) {
 			"rejects only a query that does not parse", "no MCP tool deletes or edits a KPI",
 		}},
 		"create_alert_group": {prompts.CreateAlertGroupDescription, []string{
-			"`get_alert_groups`", "`create_alert_from_chart`", "`list_datasources`", "Create once and keep the returned id",
+			"`get_alert_groups`", "`create_alert_from_chart`", "known data source UUID", "defaults to the organization's default data source",
+			"Create once and keep the returned id",
 			"`create_kpi`", "`validate_alert_expression`", "`create_alert`", "`attach_notification_channel`",
 			"Never call create_alert_group again for the same group",
 		}},
