@@ -29,8 +29,6 @@ func (c *Client) ClusterID() string { return c.cfg.ClusterID }
 
 func (c *Client) Region() string { return c.cfg.Region }
 
-func (c *Client) OrgSlug() string { return c.cfg.OrgSlug }
-
 type Request struct {
 	Method string
 	Path   string
