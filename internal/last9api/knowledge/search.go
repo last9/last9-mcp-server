@@ -2,14 +2,13 @@ package knowledge
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 
 	"last9-mcp/internal/last9api"
 )
 
-const pathSearch = "/v4/organizations/%s/ai/knowledge/search"
+const pathSearch = "/ai/knowledge/search"
 
 type SearchMatch struct {
 	Line int    `json:"line"`
@@ -31,11 +30,10 @@ type SearchResponse struct {
 	UploadsNotSearchable []UnsearchableUpload `json:"uploads_not_searchable,omitempty"`
 }
 
-// Search calls GET /v4/organizations/{org}/ai/knowledge/search.
+// Search calls GET /ai/knowledge/search.
 func Search(ctx context.Context, c *last9api.Client, query string) (SearchResponse, error) {
 	var out SearchResponse
-	path := fmt.Sprintf(pathSearch, url.PathEscape(c.OrgSlug()))
-	err := c.Do(ctx, "search AI knowledge", last9api.Request{Method: http.MethodGet, Path: path}, &out,
+	err := c.Do(ctx, "search AI knowledge", last9api.Request{Method: http.MethodGet, Path: pathSearch}, &out,
 		last9api.WithQuery(url.Values{"q": {query}}), last9api.WithRequiredBody())
 	return out, err
 }
