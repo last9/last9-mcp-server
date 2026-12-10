@@ -97,7 +97,7 @@ func createAlertGroupError(err error) (*mcp.CallToolResult, any, error) {
 	}
 	switch apiErr.StatusCode {
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		return utils.ToolErrorResult("the API rejected the alert group; nothing was created. Check the name for unsupported characters and that data_source_id is a data source UUID from list_datasources. " + withUpstreamBody(err).Error()), nil, nil
+		return utils.ToolErrorResult("the API rejected the alert group; nothing was created. Check the name for unsupported characters and that data_source_id is a known data source UUID. " + withUpstreamBody(err).Error()), nil, nil
 	case http.StatusForbidden:
 		return utils.ToolErrorResult("not permitted to create alert groups; nothing was created. This needs an API token with write scope for a user with the editor or admin role. " + withUpstreamBody(err).Error()), nil, nil
 	}
