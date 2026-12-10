@@ -14,7 +14,7 @@ import (
 )
 
 type GetLoopArgs struct {
-	LoopID string `json:"loop_id" jsonschema:"(Required) Loop id from list_loops or create_loop"`
+	LoopID string `json:"loop_id" jsonschema:"(Required) Loop id from list_loops"`
 }
 
 func NewGetLoopHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLoopArgs) (*mcp.CallToolResult, any, error) {

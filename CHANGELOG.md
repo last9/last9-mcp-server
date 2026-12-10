@@ -8,10 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `create_loop` (`loops` toolset) creates a Loop from a `list_loop_templates` slug and its inputs, or an empty named loop, always as a disabled, simulated draft; it forwards an optional `client_request_id` for retry idempotency, returns `loop_id`, status, mode, `setup_gaps` and the next tool to call without graph or secret material, and turns `LOOPS_NOT_ENABLED`, 422 input, 409 availability and 403 permission rejections into errors naming the fix (#840).
 - Loops read tools (`loops` toolset): `get_loops_status`, `list_loop_templates`, `list_loops`, and `get_loop`. They call org Loops routes, map `LOOPS_NOT_ENABLED` to an actionable response, and redact secret-bearing graph fields and values, including Cookie headers, on `get_loop`. Create and lifecycle tools are follow-ups (#638).
 - `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#821).
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
 ### Fixed
+- In `--http` mode the Loops write tools (`create_loop`, `set_loop_lifecycle`, `run_loop`, `delete_loop`) require a verified caller token even when `LAST9_MCP_USER_TOKEN_FALLBACK` is on, so a loop's creator and acting user is always the caller, never the configured org token; a `create_loop` 403 without the Loops error envelope (a viewer refused upstream) no longer leaves an empty reason (#842).
 - Code Mode workers on Linux run under a seccomp filter that blocks starting processes, `exec` and `ptrace`/`process_vm_*` access to other processes, while still letting the Go runtime create threads (#839).
 - `get_alerts` no longer fails output validation when the alerts API sends `null` for a rule's `rule_properties` or an instance's `annotations` or `group_labels`. Those maps come back as `{}`, and every typed tool output schema accepts `null` for a nested map field. (#843).
 - `create_dashboard` and `update_dashboard` schemas now declare a markdown panel's `visualization.markdown_config.content` and `full_width`, the fields the dashboard API stores, so callers no longer send an undeclared key whose content is silently dropped (#838).

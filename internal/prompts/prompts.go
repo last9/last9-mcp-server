@@ -230,6 +230,9 @@ var ListLoopsDescription string
 //go:embed descriptions/get_loop.md
 var GetLoopDescription string
 
+//go:embed descriptions/create_loop.md
+var CreateLoopDescription string
+
 //go:embed descriptions/get_dashboard.md
 var GetDashboardDescription string
 
