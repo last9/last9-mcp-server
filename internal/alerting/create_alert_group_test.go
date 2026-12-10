@@ -9,9 +9,27 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"last9-mcp/internal/utils"
 )
+
+type delayedLookupTransport struct {
+	base           http.RoundTripper
+	lookupDelay    time.Duration
+	createDeadline chan time.Time
+}
+
+func (t delayedLookupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path == "/entities/list" {
+		time.Sleep(t.lookupDelay)
+	}
+	if req.URL.Path == "/entities" {
+		deadline, _ := req.Context().Deadline()
+		t.createDeadline <- deadline
+	}
+	return t.base.RoundTrip(req)
+}
 
 type alertGroupServer struct {
 	existing    string
@@ -144,6 +162,28 @@ func TestCreateAlertGroupLookupErrorStopsBeforeCreate(t *testing.T) {
 	}
 	if s.creates.Load() != 0 {
 		t.Fatalf("POST /entities called %d times after a failed lookup", s.creates.Load())
+	}
+}
+
+func TestCreateAlertGroupLookupAndCreateShareWriteDeadline(t *testing.T) {
+	s := &alertGroupServer{createBody: `{"id":"entity-9"}`}
+	server := s.start(t)
+	createDeadline := make(chan time.Time, 1)
+	client := server.Client()
+	client.Transport = delayedLookupTransport{
+		base:           client.Transport,
+		lookupDelay:    200 * time.Millisecond,
+		createDeadline: createDeadline,
+	}
+
+	started := time.Now()
+	result, _, err := NewCreateAlertGroupHandler(client, createAlertFromChartTestConfig(server.URL))(context.Background(), nil, CreateAlertGroupArgs{Name: "Checkout"})
+	if err != nil || result.IsError {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	deadline := <-createDeadline
+	if latest := started.Add(alertWriteRequestTimeout + 25*time.Millisecond); deadline.After(latest) {
+		t.Fatalf("create deadline = %s after handler start; want no later than %s", deadline.Sub(started), alertWriteRequestTimeout)
 	}
 }
 
