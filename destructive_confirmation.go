@@ -38,6 +38,13 @@ type destructiveConfirmer struct {
 	states *destructiveConfirmationStore
 }
 
+// promptConfirmable is implemented by arguments that carry their own
+// confirmation flag for clients without elicitation; an accepted prompt sets
+// it, so the user is not asked a second time.
+type promptConfirmable interface {
+	ConfirmedByPrompt()
+}
+
 type destructiveTargetResolver func(context.Context, json.RawMessage) (*mcp.CallToolResult, string, error)
 
 func deleteNotificationChannelTargetResolver(client *http.Client, cfg models.Config) destructiveTargetResolver {
@@ -103,6 +110,9 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 		confirmed, _ := response.Content[destructiveConfirmationRequest].(bool)
 		if response.Action != "accept" || !confirmed {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Deletion declined; nothing was changed."}}}, *new(Out), nil
+		}
+		if confirmable, ok := any(&in).(promptConfirmable); ok {
+			confirmable.ConfirmedByPrompt()
 		}
 		return next(ctx, req, in)
 	}
@@ -191,6 +201,9 @@ func destructiveConfirmationResult(toolName string, arguments json.RawMessage, s
 	}
 	if id, ok := fields["id"].(string); ok && id != "" {
 		target += fmt.Sprintf(" (ID %s)", id)
+	}
+	if loopID, ok := fields["loop_id"].(string); ok && loopID != "" {
+		target += fmt.Sprintf(" (loop_id %s)", loopID)
 	}
 	if entityID, ok := fields["entity_id"].(string); ok && entityID != "" {
 		target += fmt.Sprintf(" (entity_id %s)", entityID)

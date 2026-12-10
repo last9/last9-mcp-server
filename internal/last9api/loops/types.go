@@ -35,6 +35,7 @@ type Summary struct {
 	Enabled    bool     `json:"enabled"`
 	ActionMode string   `json:"action_mode,omitempty"`
 	LastRun    *LastRun `json:"last_run,omitempty"`
+	Version    *int64   `json:"version,omitempty"`
 }
 
 // Detail is get_loop output: summary plus graph gaps, never secret material.

@@ -83,6 +83,21 @@ func TestGetLoop_RequiresID(t *testing.T) {
 	}
 }
 
+// delete_loop's write-fault guidance tells agents a not-found get_loop means
+// the delete landed, so get_loop must say "not found" like its write siblings.
+func TestGetLoop_MissingLoopReportsNotFound(t *testing.T) {
+	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+		"GET /loops/loops/loop-gone": {status: http.StatusNotFound, body: `{"error":{"code":"not_found","message":"No loop with id loop-gone."}}`},
+	})
+	result, _, err := NewGetLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, GetLoopArgs{LoopID: "loop-gone"})
+	if err != nil {
+		t.Fatalf("err = %v, want a not-found tool result", err)
+	}
+	if text := resultText(t, result); !result.IsError || !strings.Contains(text, `loop "loop-gone" not found`) {
+		t.Fatalf("result = %s", text)
+	}
+}
+
 func TestListLoops_HappyPath(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != orgPrefix+"/loops/loops" {

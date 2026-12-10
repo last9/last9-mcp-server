@@ -203,6 +203,7 @@ type wireLoop struct {
 	LastRunCamel    json.RawMessage `json:"lastRun"`
 	Graph           json.RawMessage `json:"graph"`
 	SetupGaps       []string        `json:"setup_gaps"`
+	Version         *int64          `json:"version"`
 }
 
 func (w wireLoop) toSummary() Summary {
@@ -221,6 +222,7 @@ func (w wireLoop) toSummary() Summary {
 		Enabled:    enabled,
 		ActionMode: mode,
 		LastRun:    decodeLastRun(firstRaw(w.LastRun, w.LastRunCamel)),
+		Version:    w.Version,
 	}
 }
 
