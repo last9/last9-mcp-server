@@ -189,14 +189,15 @@ func TestCreateAlertGroupLookupAndCreateShareWriteDeadline(t *testing.T) {
 
 func TestCreateAlertGroupMapsUpstreamErrors(t *testing.T) {
 	for _, tt := range []struct {
-		status    int
-		wantTool  string
-		wantError bool
+		status     int
+		wantText   string
+		forbidText string
+		wantError  bool
 	}{
-		{http.StatusBadRequest, "data_source_id", false},
-		{http.StatusUnprocessableEntity, "data_source_id", false},
-		{http.StatusForbidden, "editor or admin", false},
-		{http.StatusInternalServerError, "", true},
+		{http.StatusBadRequest, "data_source_id", "list_datasources", false},
+		{http.StatusUnprocessableEntity, "data_source_id", "list_datasources", false},
+		{http.StatusForbidden, "editor or admin", "", false},
+		{http.StatusInternalServerError, "", "", true},
 	} {
 		s := &alertGroupServer{createCode: tt.status, createBody: `{"error":"rejected"}`}
 		text, isError, err := callCreateAlertGroup(t, s, CreateAlertGroupArgs{Name: "Checkout"})
@@ -206,7 +207,7 @@ func TestCreateAlertGroupMapsUpstreamErrors(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || !isError || !strings.Contains(text, tt.wantTool) || !strings.Contains(text, "rejected") {
+		if err != nil || !isError || !strings.Contains(text, tt.wantText) || tt.forbidText != "" && strings.Contains(text, tt.forbidText) || !strings.Contains(text, "rejected") {
 			t.Fatalf("%d: text=%q isError=%v err=%v", tt.status, text, isError, err)
 		}
 	}
