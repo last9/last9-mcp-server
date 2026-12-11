@@ -33,7 +33,7 @@ type GetRelatedLogsArgs struct {
 	TraceID           string            `json:"trace_id,omitempty" jsonschema:"Trace ID correlation mode; service and filters otherwise select scope mode"`
 	FallbackToService bool              `json:"fallback_to_service,omitempty" jsonschema:"In trace mode, retry using service scope when trace correlation finds no logs (default: false)"`
 	Before            *int              `json:"before,omitempty" jsonschema:"Entries before the anchor (default: 20, range: 0..1000)"`
-	After             *int              `json:"after,omitempty" jsonschema:"Entries after the anchor (default: 20, range: 0..1000)"`
+	After             *int              `json:"after,omitempty" jsonschema:"Entries at and after the anchor (default: 20, range: 0..1000); the anchor is included when it is a matching log"`
 	MaxWindowSeconds  *int              `json:"max_window_seconds,omitempty" jsonschema:"Maximum search distance on each side in seconds (default: 3600, range: 60..3600)"`
 	Index             string            `json:"index,omitempty" jsonschema:"Log index as physical_index:<name> or rehydration_index:<name>; defaults to the standard log index"`
 }
@@ -56,7 +56,19 @@ func NewGetRelatedLogsHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, fmt.Errorf("encode related logs response: %w", err)
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil, nil
+		full := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}
+		count := len(response.Before) + len(response.After)
+		bounded, err := boundRawResult(full, rawResultBudget{count: count}, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
+			limited := response.relatedLogsPrefix(n)
+			limited.RawLimit = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
+			limited.Hint = fmt.Sprintf("Response limited to 32000 bytes; returned %d of %d fetched log entries closest to the anchor. Use lower before or after counts, narrow the scope, or open logs in the UI.", n, count)
+			encoded, err := json.Marshal(limited)
+			if err != nil {
+				return nil, err
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}, nil
+		})
+		return bounded, nil, err
 	}
 }
 
@@ -161,6 +173,17 @@ type relatedLogsOutput struct {
 	AfterFailedChunks     int               `json:"after_failed_chunks"`
 	FellBackToService     bool              `json:"fell_back_to_service"`
 	Errors                []string          `json:"errors"`
+	RawLimit              map[string]any    `json:"l9_raw_limit,omitempty"`
+	Hint                  string            `json:"hint,omitempty"`
+}
+
+func (out relatedLogsOutput) relatedLogsPrefix(n int) relatedLogsOutput {
+	beforeCount := min(len(out.Before), (n+1)/2)
+	afterCount := min(len(out.After), n-beforeCount)
+	beforeCount = min(len(out.Before), n-afterCount)
+	out.Before = out.Before[len(out.Before)-beforeCount:]
+	out.After = out.After[:afterCount]
+	return out
 }
 
 func relatedLogsResponse(in apilogs.GetRelatedLogsResponse) (relatedLogsOutput, error) {
