@@ -38,7 +38,7 @@ func validateDashboardVariable(variable map[string]any, path string) error {
 			if hintTarget == "" {
 				hintTarget, _ = variable["name"].(string)
 			}
-			return fmt.Errorf("%s.type: got %q, want one of static, label, adhoc; query expressions are not supported; use type \"label\", target %q, source %q, and matches [\"<metric selector>\"] to restrict metric discovery", path, variableType, hintTarget, hintTarget)
+			return fmt.Errorf("%s.type: got %q, want one of static, label, adhoc; query expressions are not supported; use type \"label\", target %q, set source to the metric label name, and use matches [\"<metric selector>\"] to restrict metric discovery", path, variableType, hintTarget)
 		}
 		return fmt.Errorf("%s.type: got %q, want one of static, label, adhoc", path, variableType)
 	}
