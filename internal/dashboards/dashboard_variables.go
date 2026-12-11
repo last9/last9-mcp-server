@@ -28,16 +28,17 @@ func validateDashboardVariables(doc map[string]any) error {
 
 func validateDashboardVariable(variable map[string]any, path string) error {
 	target, _ := variable["target"].(string)
-	if target == "" {
-		target, _ = variable["name"].(string)
-	}
 	variableType, _ := variable["type"].(string)
 	if variableType == "" {
 		return fmt.Errorf("%s.type is required; supported types are static, label and adhoc; for a metric label use type \"label\", source %q, and optional matches [\"metric_name\"]", path, target)
 	}
 	if variableType != "static" && variableType != "label" && variableType != "adhoc" {
 		if variableType == "query" {
-			return fmt.Errorf("%s.type: got %q, want one of static, label, adhoc; query expressions are not supported; use type \"label\", target %q, source %q, and matches [\"<metric selector>\"] to restrict metric discovery", path, variableType, target, target)
+			hintTarget := target
+			if hintTarget == "" {
+				hintTarget, _ = variable["name"].(string)
+			}
+			return fmt.Errorf("%s.type: got %q, want one of static, label, adhoc; query expressions are not supported; use type \"label\", target %q, source %q, and matches [\"<metric selector>\"] to restrict metric discovery", path, variableType, hintTarget, hintTarget)
 		}
 		return fmt.Errorf("%s.type: got %q, want one of static, label, adhoc", path, variableType)
 	}
