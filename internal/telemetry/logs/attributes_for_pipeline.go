@@ -684,8 +684,7 @@ func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 	}
 
 	// Merge: drop a body-derived entry when (a) an indexed entry already
-	// exposes the SAME filter_field or it is trace_id with TraceId indexed
-	// (parsed trace_id maps to attributes['trace_id']), or (b) it is a
+	// exposes the SAME filter_field, or (b) it is a
 	// severity-family name (level/severity/SeverityText) and any indexed
 	// severity-family field is already present. Indexed severity is the
 	// directly-filterable signal the product UI renders; a parallel
@@ -718,9 +717,6 @@ func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 					}
 				}
 			}
-			continue
-		}
-		if _, dup := indexedFilterFields["TraceId"]; dup && attr.Name == "trace_id" {
 			continue
 		}
 		if indexedHasSeverity && isSeverityFamilyName(attr.Name) {

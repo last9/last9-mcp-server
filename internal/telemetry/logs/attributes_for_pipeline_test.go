@@ -419,9 +419,9 @@ func TestGetLogAttributesForPipeline_SeverityFamilyDedup(t *testing.T) {
 	}
 }
 
-// Indexed and logfmt trace_id/span_id are listed once each, with filters the
-// logs API accepts: TraceId and attributes['span_id'] return rows; SpanId is a 400.
-func TestGetLogAttributesForPipeline_TraceContextIndexedOnce(t *testing.T) {
+// Indexed and logfmt trace_id are distinct filter sources, while indexed and
+// logfmt span_id share the same filter field and are listed once.
+func TestGetLogAttributesForPipeline_TraceContextSources(t *testing.T) {
 	series := `{"status":"success","data":[{"service":"gw","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7"}]}`
 	samples := []string{
 		`level=info trace_id=4bf92f3577b34da6a3ce929d0e0e4736 span_id=00f067aa0ba902b7 msg="served"`,
@@ -439,23 +439,30 @@ func TestGetLogAttributesForPipeline_TraceContextIndexedOnce(t *testing.T) {
 	}
 	attrs := decodeLogAttributes(t, res)
 
-	wantHints := map[string]string{
-		"trace_id": `{"$eq": ["TraceId", "<value>"]}`,
-		"span_id":  `{"$eq": ["attributes['span_id']", "<value>"]}`,
+	wantFields := map[string]map[string]string{
+		"trace_id": {
+			"TraceId":                `{"$eq": ["TraceId", "<value>"]}`,
+			"attributes['trace_id']": `"parser":"logfmt"`,
+		},
+		"span_id": {
+			"attributes['span_id']": `{"$eq": ["attributes['span_id']", "<value>"]}`,
+		},
 	}
-	for name, wantHint := range wantHints {
-		var got []LogAttribute
+	for name, fields := range wantFields {
+		got := make(map[string]LogAttribute)
 		for _, a := range attrs {
 			if a.Name == name {
-				got = append(got, a)
+				got[a.FilterField] = a
 			}
 		}
-		if len(got) != 1 {
-			t.Errorf("%s: want exactly 1 entry, got %d: %+v", name, len(got), got)
+		if len(got) != len(fields) {
+			t.Errorf("%s: fields = %v, want %v", name, got, fields)
 			continue
 		}
-		if got[0].Source == "body" || got[0].Hint != wantHint {
-			t.Errorf("%s: want indexed entry with hint %s, got %+v", name, wantHint, got[0])
+		for field, hint := range fields {
+			if !strings.Contains(got[field].Hint, hint) {
+				t.Errorf("%s %s: hint = %q, want fragment %q", name, field, got[field].Hint, hint)
+			}
 		}
 	}
 	if msg := attrByName(attrs, "msg"); msg == nil || msg.Source != "body" {
