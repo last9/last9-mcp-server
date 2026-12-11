@@ -94,6 +94,7 @@ func TestGetRelatedLogsRequiresResponseBody(t *testing.T) {
 	}{
 		{name: "valid JSON", body: `{"before":[],"after":[],"stats":{}}`},
 		{name: "missing stats", body: `{"before":[],"after":[]}`, wantErr: true},
+		{name: "null stats", body: `{"before":[],"after":[],"stats":null}`, wantErr: true},
 		{name: "empty object", body: `{}`, wantErr: true},
 		{name: "empty", wantErr: true},
 	}

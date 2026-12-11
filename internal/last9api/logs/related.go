@@ -82,10 +82,17 @@ func GetRelatedLogs(ctx context.Context, c *last9api.Client, in GetRelatedLogsIn
 		Before: in.Before, After: in.After, MaxWindowSeconds: in.MaxWindowSeconds, Index: in.Index,
 		Region: c.Region(),
 	}
-	var out GetRelatedLogsResponse
-	err := c.Do(ctx, "related logs", last9api.Request{Method: http.MethodPost, Path: pathRelatedLogs, Body: body}, &out, last9api.WithRequiredBody())
+	var wire struct {
+		Before []RelatedLogStream `json:"before"`
+		After  []RelatedLogStream `json:"after"`
+		Stats  *RelatedLogsStats  `json:"stats"`
+	}
+	err := c.Do(ctx, "related logs", last9api.Request{Method: http.MethodPost, Path: pathRelatedLogs, Body: body}, &wire, last9api.WithRequiredBody())
 	if err == nil {
-		return out, nil
+		if wire.Stats == nil {
+			return GetRelatedLogsResponse{}, errors.New("related logs: response is missing stats")
+		}
+		return GetRelatedLogsResponse{Before: wire.Before, After: wire.After, Stats: *wire.Stats}, nil
 	}
 	var upstream *utils.UpstreamHTTPError
 	if errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound {
