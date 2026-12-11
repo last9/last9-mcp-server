@@ -111,7 +111,11 @@ func relatedTimestampNS(ns, iso string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("timestamp_iso must be RFC3339Nano: %w", err)
 	}
-	return strconv.FormatInt(t.UnixNano(), 10), nil
+	nanos := t.UnixNano()
+	if !time.Unix(0, nanos).Equal(t) {
+		return "", fmt.Errorf("timestamp_iso must fit signed Unix nanoseconds")
+	}
+	return strconv.FormatInt(nanos, 10), nil
 }
 
 func relatedBound(name string, value *int, fallback, min, max int) (int, error) {
