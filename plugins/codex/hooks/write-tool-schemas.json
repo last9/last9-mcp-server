@@ -450,6 +450,23 @@
     ],
     "type": "object"
   },
+  "create_alert_group": {
+    "additionalProperties": false,
+    "properties": {
+      "data_source_id": {
+        "description": "Data source UUID for the alert group (optional; defaults to the organization's default data source when omitted)",
+        "type": "string"
+      },
+      "name": {
+        "description": "(Required) Alert group name; trimmed and checked case-insensitively against existing alert groups",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "type": "object"
+  },
   "create_dashboard": {
     "additionalProperties": false,
     "properties": {
