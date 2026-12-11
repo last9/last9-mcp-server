@@ -125,6 +125,39 @@ func TestGetTracesPreservesRegexpBackslashesThroughTranslation(t *testing.T) {
 	}
 }
 
+func TestEscapeTraceRegexpBackslashesPreservesByteEscapes(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		want    string
+	}{
+		{name: "word boundary", pattern: `\bfrom\b`, want: `\\bfrom\\b`},
+		{name: "byte escape followed by literal", pattern: `\x66rom`, want: `\x66rom`},
+		{name: "byte escape within expression", pattern: `(\x66)rom`, want: `(\x66)rom`},
+		{name: "multiple byte escapes", pattern: `\x0a\x09select`, want: `\x0a\x09select`},
+		{name: "braced hex escape", pattern: `\x{66}rom`, want: `\\x{66}rom`},
+		{name: "incomplete byte escape", pattern: `\x6`, want: `\\x6`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pipeline := []map[string]interface{}{{
+				"type": "filter",
+				"query": map[string]interface{}{"$and": []interface{}{
+					map[string]interface{}{"$regex": []interface{}{
+						"attributes['db.statement']", tt.pattern,
+					}},
+				}},
+			}}
+
+			escaped := escapeTraceRegexpBackslashes(pipeline).([]map[string]interface{})
+			if got := traceTestPattern(escaped[0]); got != tt.want {
+				t.Fatalf("escaped pattern = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func decodeTraceTestLiteral(value string) string {
 	decoded := make([]byte, 0, len(value))
 	for i := 0; i < len(value); i++ {
