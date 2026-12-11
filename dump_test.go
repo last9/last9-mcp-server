@@ -614,6 +614,19 @@ func TestDumpToolsHonorsToolsetsFilter(t *testing.T) {
 	}
 }
 
+func TestDumpToolsTracesToolsetIncludesExceptions(t *testing.T) {
+	allowed, err := toolsets.Parse("traces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range dumpServedTools(t, toolsets.Filter{Tools: allowed}) {
+		if tool.Name == "get_exceptions" {
+			return
+		}
+	}
+	t.Fatal("traces toolset does not serve get_exceptions")
+}
+
 func TestDumpToolsLoopsToolset(t *testing.T) {
 	want := map[string]string{
 		"get_loop":            prompts.GetLoopDescription,
