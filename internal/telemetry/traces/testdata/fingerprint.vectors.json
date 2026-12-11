@@ -1,0 +1,128 @@
+[
+  {
+    "description": "plain ASCII",
+    "exception_type": "TypeError",
+    "service_name": "web",
+    "span_name": "GET /api/users",
+    "env": null,
+    "fingerprint": "467bb3ed",
+    "exception_id": "467bb3ed-web-GET /api/users"
+  },
+  {
+    "description": "all inputs missing default to Unknown",
+    "exception_type": "Unknown",
+    "service_name": "Unknown",
+    "span_name": "Unknown",
+    "env": null,
+    "fingerprint": "7b5bae37",
+    "exception_id": "7b5bae37-Unknown-Unknown"
+  },
+  {
+    "description": "no exception_type: http_status_code is the type",
+    "exception_type": "500",
+    "service_name": "payments",
+    "span_name": "POST /charge",
+    "env": null,
+    "fingerprint": "296a9542",
+    "exception_id": "296a9542-payments-POST /charge"
+  },
+  {
+    "description": "no exception_type or http_status_code: grpc_status_code is the type",
+    "exception_type": "14",
+    "service_name": "inventory",
+    "span_name": "inventory.v1.Stock/Reserve",
+    "env": null,
+    "fingerprint": "3ac191ec",
+    "exception_id": "3ac191ec-inventory-inventory.v1.Stock/Reserve"
+  },
+  {
+    "description": "generic Go error type merges per service and operation",
+    "exception_type": "*pq.Error",
+    "service_name": "billing",
+    "span_name": "pg.query",
+    "env": null,
+    "fingerprint": "2829d8c8",
+    "exception_id": "2829d8c8-billing-pg.query"
+  },
+  {
+    "description": "non-ASCII BMP (Latin-1)",
+    "exception_type": "ValidationError",
+    "service_name": "café-api",
+    "span_name": "GET /résumé",
+    "env": null,
+    "fingerprint": "7b30b770",
+    "exception_id": "7b30b770-café-api-GET /résumé"
+  },
+  {
+    "description": "non-ASCII BMP (CJK)",
+    "exception_type": "错误",
+    "service_name": "订单服务",
+    "span_name": "查询订单",
+    "env": null,
+    "fingerprint": "2f48ce24",
+    "exception_id": "2f48ce24-订单服务-查询订单"
+  },
+  {
+    "description": "astral character: hashed as two UTF-16 code units",
+    "exception_type": "PanicError",
+    "service_name": "rocket-🚀",
+    "span_name": "launch 🚀",
+    "env": null,
+    "fingerprint": "5305af18",
+    "exception_id": "5305af18-rocket-🚀-launch 🚀"
+  },
+  {
+    "description": "long input wraps int32 many times",
+    "exception_type": "*errors.errorString",
+    "service_name": "order-service",
+    "span_name": "SELECT orders.column_0, orders.column_1, orders.column_2, orders.column_3, orders.column_4, orders.column_5, orders.column_6, orders.column_7, orders.column_8, orders.column_9, orders.column_10, orders.column_11, orders.column_12, orders.column_13, orders.column_14, orders.column_15, orders.column_16, orders.column_17, orders.column_18, orders.column_19, orders.column_20, orders.column_21, orders.column_22, orders.column_23, orders.column_24, orders.column_25, orders.column_26, orders.column_27, orders.column_28, orders.column_29 FROM orders WHERE tenant_id = $1",
+    "env": null,
+    "fingerprint": "3befa43c",
+    "exception_id": "3befa43c-order-service-SELECT orders.column_0, orders.column_1, orders.column_2, orders.column_3, orders.column_4, orders.column_5, orders.column_6, orders.column_7, orders.column_8, orders.column_9, orders.column_10, orders.column_11, orders.column_12, orders.column_13, orders.column_14, orders.column_15, orders.column_16, orders.column_17, orders.column_18, orders.column_19, orders.column_20, orders.column_21, orders.column_22, orders.column_23, orders.column_24, orders.column_25, orders.column_26, orders.column_27, orders.column_28, orders.column_29 FROM orders WHERE tenant_id = $1"
+  },
+  {
+    "description": "int32 hash is -2147483648: Math.abs gives 80000000",
+    "exception_type": "NullPointerException",
+    "service_name": "checkout",
+    "span_name": "GET /cart/bcqwxdu",
+    "env": null,
+    "fingerprint": "80000000",
+    "exception_id": "80000000-checkout-GET /cart/bcqwxdu"
+  },
+  {
+    "description": "All envs: env is appended to the id, not the fingerprint",
+    "exception_type": "TypeError",
+    "service_name": "web",
+    "span_name": "GET /api/users",
+    "env": "production",
+    "fingerprint": "467bb3ed",
+    "exception_id": "467bb3ed-web-GET /api/users-production"
+  },
+  {
+    "description": "All envs with no env label: id ends with an empty env",
+    "exception_type": "TypeError",
+    "service_name": "web",
+    "span_name": "GET /api/users",
+    "env": "",
+    "fingerprint": "467bb3ed",
+    "exception_id": "467bb3ed-web-GET /api/users-"
+  },
+  {
+    "description": "inputs are joined with \":\" unescaped: same fingerprint as the next row, different id",
+    "exception_type": "A",
+    "service_name": "b:c",
+    "span_name": "d",
+    "env": null,
+    "fingerprint": "1da31b3d",
+    "exception_id": "1da31b3d-b:c-d"
+  },
+  {
+    "description": "inputs are joined with \":\" unescaped: same fingerprint as the previous row, different id",
+    "exception_type": "A:b",
+    "service_name": "c",
+    "span_name": "d",
+    "env": null,
+    "fingerprint": "1da31b3d",
+    "exception_id": "1da31b3d-c-d"
+  }
+]

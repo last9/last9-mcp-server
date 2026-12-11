@@ -22,7 +22,7 @@ import (
 )
 
 type exceptionIdentityVector struct {
-	Name          string  `json:"name"`
+	Description   string  `json:"description"`
 	ExceptionType string  `json:"exception_type"`
 	ServiceName   string  `json:"service_name"`
 	SpanName      string  `json:"span_name"`
@@ -31,31 +31,29 @@ type exceptionIdentityVector struct {
 	ExceptionID   string  `json:"exception_id"`
 }
 
-// These vectors come from the Discover Exceptions dashboard's generateExceptionFingerprint
-// and getExceptionRowKey at last9/last9@eb32cc8047be629595e24823e7c94f8ab65d19e8.
+// These vectors come verbatim from the Discover Exceptions dashboard at
+// last9/last9@69566228710b2704a110d0e2801e2d0955bbe314.
 // Null env means narrowed; any string, including empty, means All-envs mode.
 func loadExceptionIdentityVectors(t *testing.T) []exceptionIdentityVector {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/exception_fingerprint_vectors.json")
+	raw, err := os.ReadFile("testdata/fingerprint.vectors.json")
 	if err != nil {
 		t.Fatalf("read vectors: %v", err)
 	}
-	var file struct {
-		Vectors []exceptionIdentityVector `json:"vectors"`
-	}
-	if err := json.Unmarshal(raw, &file); err != nil {
+	var vectors []exceptionIdentityVector
+	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatalf("decode vectors: %v", err)
 	}
-	if len(file.Vectors) == 0 {
+	if len(vectors) == 0 {
 		t.Fatal("no vectors")
 	}
-	return file.Vectors
+	return vectors
 }
 
 func TestIdentifyException_MatchesDashboardVectors(t *testing.T) {
 	fingerprintFormat := regexp.MustCompile(`^[0-9a-f]{8}$`)
 	for _, v := range loadExceptionIdentityVectors(t) {
-		t.Run(v.Name, func(t *testing.T) {
+		t.Run(v.Description, func(t *testing.T) {
 			row := exceptionAggregate{
 				ExceptionType: v.ExceptionType,
 				ServiceName:   v.ServiceName,
@@ -77,6 +75,12 @@ func TestIdentifyException_MatchesDashboardVectors(t *testing.T) {
 				t.Errorf("exception_id = %q, want %q", got.ID, v.ExceptionID)
 			}
 		})
+	}
+}
+
+func TestExceptionFingerprint_PadsLeadingZeros(t *testing.T) {
+	if got := exceptionFingerprint("OverflowError:svc:op124200警."); got != "00000001" {
+		t.Errorf("fingerprint = %q, want %q", got, "00000001")
 	}
 }
 
