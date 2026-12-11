@@ -104,6 +104,24 @@ func TestNamedToolsMatchesOnlyRegisteredNames(t *testing.T) {
 	}
 }
 
+func TestExceptionInvestigationRoutesToAggregateLogs(t *testing.T) {
+	instructions, _ := initializeOver(t, "logs")
+	for name, text := range map[string]string{
+		"initialize":       instructions,
+		"get_logs":         prompts.GetLogsDescription,
+		"get_service_logs": prompts.GetServiceLogsDescription,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(text, "log-heavy or severity-less exception") {
+				t.Errorf("%s guidance does not identify the exception-investigation route", name)
+			}
+			if !strings.Contains(text, "aggregate") || !strings.Contains(text, "`get_logs`") {
+				t.Errorf("%s guidance does not route the investigation to a get_logs aggregate", name)
+			}
+		})
+	}
+}
+
 // A tool registered without a line in server_instructions.md fails here, so
 // the policy cannot silently drift from tools.go. Read-only variants keep the
 // policy from recommending write tools that tools/list hides.
