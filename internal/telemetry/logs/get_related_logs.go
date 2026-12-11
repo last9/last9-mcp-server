@@ -59,7 +59,7 @@ func NewGetRelatedLogsHandler(client *http.Client, cfg models.Config) func(conte
 		full := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}
 		count := len(response.Before) + len(response.After)
 		bounded, err := boundRawResult(full, rawResultBudget{count: count}, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
-			limited := response.relatedLogsPrefix(n)
+			limited := response.relatedLogsPrefix(n, in.TimestampNS)
 			limited.RawLimit = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
 			limited.Hint = fmt.Sprintf("Response limited to 32000 bytes; returned %d of %d fetched log entries closest to the anchor. Use lower before or after counts, narrow the scope, or open logs in the UI.", n, count)
 			encoded, err := json.Marshal(limited)
@@ -177,13 +177,36 @@ type relatedLogsOutput struct {
 	Hint                  string            `json:"hint,omitempty"`
 }
 
-func (out relatedLogsOutput) relatedLogsPrefix(n int) relatedLogsOutput {
-	beforeCount := min(len(out.Before), (n+1)/2)
-	afterCount := min(len(out.After), n-beforeCount)
-	beforeCount = min(len(out.Before), n-afterCount)
+func (out relatedLogsOutput) relatedLogsPrefix(n int, anchorTimestampNS string) relatedLogsOutput {
+	anchor, _ := strconv.ParseInt(anchorTimestampNS, 10, 64)
+	beforeCount, afterCount := 0, 0
+	for beforeCount+afterCount < n {
+		if beforeCount == len(out.Before) {
+			afterCount++
+			continue
+		}
+		if afterCount == len(out.After) {
+			beforeCount++
+			continue
+		}
+		before, _ := strconv.ParseInt(out.Before[len(out.Before)-1-beforeCount].TimestampNS, 10, 64)
+		after, _ := strconv.ParseInt(out.After[afterCount].TimestampNS, 10, 64)
+		if timestampDistance(after, anchor) <= timestampDistance(before, anchor) {
+			afterCount++
+		} else {
+			beforeCount++
+		}
+	}
 	out.Before = out.Before[len(out.Before)-beforeCount:]
 	out.After = out.After[:afterCount]
 	return out
+}
+
+func timestampDistance(value, anchor int64) uint64 {
+	if value >= anchor {
+		return uint64(value) - uint64(anchor)
+	}
+	return uint64(anchor) - uint64(value)
 }
 
 func relatedLogsResponse(in apilogs.GetRelatedLogsResponse) (relatedLogsOutput, error) {
