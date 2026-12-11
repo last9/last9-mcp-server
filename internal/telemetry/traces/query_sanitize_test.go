@@ -918,6 +918,30 @@ func TestSanitizeTraceJSONQuery_RewritesBrokenExistenceOperators(t *testing.T) {
 		}
 	})
 
+	t.Run("event $notnull rejects extra operands", func(t *testing.T) {
+		pipeline := []map[string]interface{}{
+			{"type": "filter", "query": map[string]interface{}{
+				"$notnull": []interface{}{"events['exception.type']", "extra"},
+			}},
+		}
+		err := SanitizeTraceJSONQuery(pipeline)
+		if err == nil || !strings.Contains(err.Error(), "$notnull requires exactly one string field") {
+			t.Fatalf("SanitizeTraceJSONQuery() error = %v, want event arity error", err)
+		}
+	})
+
+	t.Run("$notnull rejects a non-string operand", func(t *testing.T) {
+		pipeline := []map[string]interface{}{
+			{"type": "filter", "query": map[string]interface{}{
+				"$notnull": []interface{}{true},
+			}},
+		}
+		err := SanitizeTraceJSONQuery(pipeline)
+		if err == nil || !strings.Contains(err.Error(), "$notnull requires exactly one string field") {
+			t.Fatalf("SanitizeTraceJSONQuery() error = %v, want operand type error", err)
+		}
+	})
+
 	t.Run("$exists alongside sibling $neq folds into $and", func(t *testing.T) {
 		stages := []map[string]interface{}{
 			{"type": "filter", "query": map[string]interface{}{

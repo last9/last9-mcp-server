@@ -440,18 +440,17 @@ Note: `ServiceName` is a top-level field — never `resources['service.name']`. 
 8. **Group multiple conditions** with $and or $or as appropriate when explicitly specified
 9. **Use an attribute only if it exists in the standard or custom fields**. Otherwise fallback to a regex filter with field name and value eg, ".*fieldname.*[:=].*value.*"
 
-### Event presence and grouping
+### Event presence
 
-Use this pipeline to count exception events by type:
+Use this filter to select spans that contain a populated exception type:
 
 ```json
 [
-  {"type":"filter","query":{"$and":[{"$notnull":["events['exception.type']"]}]}},
-  {"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"event_count"}],"groupby":{"events['exception.type']":"exception_type"}}
+  {"type":"filter","query":{"$and":[{"$notnull":["events['exception.type']"]}]}}
 ]
 ```
 
-`$notnull` requires an event with a nonempty `exception.type`. It excludes spans with zero events, unrelated events, and empty types; populated and mixed-event spans match. Grouping by the event field counts event occurrences, so one span with multiple populated exception-type events can contribute to multiple groups and more than once to one group. `StatusCode` does not establish exception presence.
+`$notnull` requires an event with a nonempty `exception.type`. It excludes spans with zero events, unrelated events, and empty types; populated and mixed-event spans match. Event fields cannot be used as aggregate `groupby` keys. Use `get_exceptions` when you need exception counts grouped by type. `StatusCode` does not establish exception presence.
 
 ## Default Parameters:
 

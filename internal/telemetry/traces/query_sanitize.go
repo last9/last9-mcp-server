@@ -57,6 +57,9 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 
 		if stageType == "filter" || stageType == "where" {
 			if query, ok := stage["query"]; ok {
+				if err := validateNotNullOperands(query, path+".query"); err != nil {
+					return err
+				}
 				// The backend has no $exists operator (unknown ops compile to
 				// `1=1`) and $notnull compiles to `!= null` (matches nothing in
 				// ClickHouse). Rewrite both to the working idiom before
@@ -118,6 +121,9 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 	sanitized := make([]map[string]interface{}, 0, len(conditions))
 	for i, condition := range conditions {
 		path := fmt.Sprintf("%s[%d]", pathPrefix, i)
+		if err := validateNotNullOperands(condition, path); err != nil {
+			return nil, err
+		}
 		rewriteBrokenExistenceOperators(condition)
 		flat, err := splitFiltersElement(condition, path)
 		if err != nil {
@@ -135,6 +141,33 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 		}
 	}
 	return sanitized, nil
+}
+
+func validateNotNullOperands(value interface{}, path string) error {
+	switch typed := value.(type) {
+	case []interface{}:
+		for i, item := range typed {
+			if err := validateNotNullOperands(item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	case map[string]interface{}:
+		for key, item := range typed {
+			if key == "$notnull" {
+				args, ok := item.([]interface{})
+				if !ok || len(args) != 1 {
+					return fmt.Errorf("invalid filter condition at %s.$notnull: $notnull requires exactly one string field", path)
+				}
+				if _, ok := args[0].(string); !ok {
+					return fmt.Errorf("invalid filter condition at %s.$notnull: $notnull requires exactly one string field", path)
+				}
+			}
+			if err := validateNotNullOperands(item, path+"."+key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // splitFiltersElement expands a single filters-array element into one or more
@@ -256,7 +289,7 @@ func rewriteBrokenExistenceOperatorsInMap(m map[string]interface{}) {
 		if !ok || len(args) == 0 {
 			continue
 		}
-		if op == "$notnull" && isEventPresence(item) {
+		if op == "$notnull" && targetsEventField(item) {
 			continue
 		}
 		delete(m, op)
@@ -282,6 +315,14 @@ func isEventPresence(value interface{}) bool {
 	if !ok || len(args) != 1 {
 		return false
 	}
+	return targetsEventField(value)
+}
+
+func targetsEventField(value interface{}) bool {
+	args, ok := value.([]interface{})
+	if !ok || len(args) == 0 {
+		return false
+	}
 	field, ok := args[0].(string)
 	return ok && hasWrapping(normalizeTraceFilterField(field), "events['", "']")
 }
@@ -296,7 +337,10 @@ func validateTraceFilterCondition(value interface{}, path string) error {
 		}
 	case map[string]interface{}:
 		for key, item := range typed {
-			if key == "$notnull" && isEventPresence(item) {
+			if key == "$notnull" && targetsEventField(item) {
+				if !isEventPresence(item) {
+					return fmt.Errorf("invalid filter condition at %s.$notnull: $notnull requires exactly one event field", path)
+				}
 				continue
 			}
 			if _, isField := traceFilterFieldOperators[key]; isField {
