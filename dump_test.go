@@ -1031,6 +1031,58 @@ func TestDumpToolsAnalyzeChangeImpactToolsets(t *testing.T) {
 	}
 }
 
+func TestDumpToolsRegistersAIKnowledgeSearch(t *testing.T) {
+	for _, tt := range []struct {
+		toolset string
+		want    bool
+	}{
+		{toolset: "logs", want: true},
+		{toolset: "investigate", want: false},
+	} {
+		t.Run(tt.toolset, func(t *testing.T) {
+			allowed, err := toolsets.Parse(tt.toolset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if err := dumpTools(&buf, toolsets.Filter{Tools: allowed}); err != nil {
+				t.Fatalf("dumpTools(%s) failed: %v", tt.toolset, err)
+			}
+			var out struct {
+				Tools []struct {
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					Annotations struct {
+						ReadOnlyHint bool `json:"readOnlyHint"`
+					} `json:"annotations"`
+				} `json:"tools"`
+				Instructions string `json:"instructions"`
+			}
+			if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+
+			served := false
+			for _, tool := range out.Tools {
+				if tool.Name != "search_ai_knowledge" {
+					continue
+				}
+				served = true
+				if tool.Description != prompts.SearchAIKnowledgeDescription || !tool.Annotations.ReadOnlyHint {
+					t.Errorf("served tool must use its embedded description and remain read-only")
+				}
+			}
+			if served != tt.want {
+				t.Errorf("served = %t, want %t", served, tt.want)
+			}
+			guidance := "Search organization-provided AI knowledge with `search_ai_knowledge`"
+			if got := strings.Contains(out.Instructions, guidance); got != tt.want {
+				t.Errorf("instructions contain AI knowledge guidance = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestDumpToolsPatchDashboardToolsets(t *testing.T) {
 	for spec, want := range map[string]bool{
 		"all": true, "dashboards": true,

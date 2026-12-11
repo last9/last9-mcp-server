@@ -77,19 +77,18 @@ func TestServerInstructionsKeepExistingWording(t *testing.T) {
 	}
 }
 
-func TestFeedbackCopyDoesNotInviteRoutineInvestigationReports(t *testing.T) {
-	for name, copy := range map[string]string{
-		"server instructions": prompts.ServerInstructions,
-		"tool description":    prompts.SendFeedbackDescription,
-	} {
-		t.Run(name, func(t *testing.T) {
-			if !strings.Contains(copy, "Do not report routine query errors, empty results, or uncertainty about how to use a tool") {
-				t.Fatal("feedback copy does not exclude routine investigation outcomes")
-			}
-			if !strings.Contains(copy, "clear Last9 MCP server defect or missing capability") {
-				t.Fatal("feedback copy does not require evidence of a server defect or missing capability")
-			}
-		})
+func TestFeedbackInstructionsKeepOnlyRoutingGuidance(t *testing.T) {
+	if !strings.Contains(prompts.ServerInstructions, "Report a clear Last9 MCP server defect or missing capability once with {{.}}, then continue the task.") {
+		t.Fatal("server instructions do not route clear defects to send_feedback")
+	}
+	if strings.Contains(prompts.ServerInstructions, "Do not report routine query errors") {
+		t.Fatal("server instructions duplicate detailed feedback guidance")
+	}
+	if !strings.Contains(prompts.SendFeedbackDescription, "Do not report routine query errors, empty results, or uncertainty about how to use a tool") {
+		t.Fatal("tool description does not exclude routine investigation outcomes")
+	}
+	if !strings.Contains(prompts.SendFeedbackDescription, "clear Last9 MCP server defect or missing capability") {
+		t.Fatal("tool description does not require evidence of a server defect or missing capability")
 	}
 }
 

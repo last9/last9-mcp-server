@@ -141,6 +141,11 @@ var feedback = []string{
 	"send_feedback",
 }
 
+// AI knowledge search joins named toolsets but not the eval-budgeted investigate composite.
+var knowledge = []string{
+	"search_ai_knowledge",
+}
+
 // discovery tools included in the investigate composite (R9a).
 // get_alert_coverage joins them so an investigation can ask what is not alerted on
 // without pulling in the rest of the alerts toolset.
@@ -267,6 +272,9 @@ func Parse(spec string) (Set, error) {
 				out[tool] = struct{}{}
 			}
 			for _, tool := range feedback {
+				out[tool] = struct{}{}
+			}
+			for _, tool := range knowledge {
 				out[tool] = struct{}{}
 			}
 		}
