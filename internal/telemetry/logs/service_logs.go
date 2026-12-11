@@ -75,7 +75,7 @@ type GetServiceLogsArgs struct {
 	HTTPStatusField   string                      `json:"http_status_field,omitempty" jsonschema:"Explicit logjson field for HTTP status (e.g. attributes['http.status_code']). Required when discovery finds zero or multiple status-like fields."`
 	AttributeFilters  []ServiceLogAttributeFilter `json:"attribute_filters,omitempty" jsonschema:"Equality filters on named log attributes. Each entry is field plus value. field uses logjson syntax such as attributes['user_id']. Unknown org fields are allowed; invalid syntax is rejected."`
 	Env               string                      `json:"env,omitempty" jsonschema:"Environment to filter by. Empty string if environment is unknown (e.g. production)"`
-	Index             string                      `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name_or_id>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
+	Index             string                      `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
 	ResponseMode      string                      `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
 	MessageField      string                      `json:"message_field,omitempty" jsonschema:"Attribute used as message text, e.g. attributes['message']; empty values fall back to Body"`
 	IncludeAttributes []string                    `json:"include_attributes,omitempty" jsonschema:"Attributes included in raw rows (maximum: 10; maximum projected values: 4096 bytes per row)"`
@@ -103,6 +103,13 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		}
 		if len(args.BodyFilters) > 0 && !hasExplicitLogWindow(args.StartTimeISO, args.LookbackMinutes) {
 			return nil, nil, fmt.Errorf("body_filters requires an explicit window: set lookback_minutes or start_time_iso")
+		}
+
+		if err := logindex.Validate(args.Index); err != nil {
+			return nil, nil, fmt.Errorf("invalid index: %w", err)
+		}
+		if err := validateServiceLogsStructuredFilters(args); err != nil {
+			return nil, nil, err
 		}
 
 		// Set default values
@@ -133,14 +140,12 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid time range: %w", err)
 		}
-		if err := validateServiceLogsStructuredFilters(args); err != nil {
+
+		resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
+		if err != nil {
 			return nil, nil, err
 		}
-
-		normalizedIndex, err := logindex.ResolveQueryParam(ctx, client, cfg, args.Index)
-		if err != nil {
-			return nil, nil, fmt.Errorf("invalid index: %w", err)
-		}
+		normalizedIndex := resolvedIndex.QueryParam
 
 		extraConditions, parseStages, statusField, err := compileServiceLogsStructuredFilters(ctx, client, cfg, args, startTime, endTime, normalizedIndex)
 		if err != nil {
@@ -177,7 +182,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		addServiceLogsGuidance(logs, args, limit)
 
 		bounds := serviceLogsScope{startTime, endTime, normalizedIndex}
-		meta := serviceLogsDeepLink(ctx, client, cfg, serviceLogsSearch{logjsonQuery, bounds})
+		meta := serviceLogsDeepLink(ctx, client, cfg, serviceLogsSearch{logjsonQuery, bounds, resolvedIndex.DashboardParam})
 		if coverage := serviceLogsCoverage(logs, logjsonQuery, bounds); coverage != nil {
 			if meta == nil {
 				meta = mcp.Meta{}
@@ -368,14 +373,15 @@ func normalizeServiceLogsFilters(filters []string) []string {
 type serviceLogsSearch struct {
 	query []map[string]interface{}
 	serviceLogsScope
+	dashboardIndex string
 }
 
 // serviceLogsDeepLink links the dashboard logs view for a search. An explicit
 // index the dashboard cannot resolve gets no link: without it the view would
 // show the default index's lines instead.
 func serviceLogsDeepLink(ctx context.Context, client *http.Client, cfg models.Config, search serviceLogsSearch) mcp.Meta {
-	dashboardIndex := ""
-	if search.index != "" {
+	dashboardIndex := search.dashboardIndex
+	if dashboardIndex == "" && search.index != "" {
 		resolved, err := logindex.ResolveDashboardParam(ctx, client, cfg, search.index)
 		if err != nil || resolved == "" {
 			return nil

@@ -74,7 +74,7 @@ onset conclusions (a narrow raw sample is not a trend):
 
 **CRITICAL INDEX RULES:**
 - Pass `index` when the user names a log index or `get_service_profile` reports a matching non-default physical index. Select indexes using `log_index_envs` for the requested environment; query separately when several indexes match.
-- Accepted `index` values are `physical_index:<name>` and `rehydration_index:<block_name_or_id>`.
+- Accepted `index` values are `physical_index:<name_or_id>`, `rehydration_index:<block_name_or_id>`, `physical:<id>`, and `rehydration:<id>`.
 - If the user says "rehydration index X", use `rehydration_index:X`.
 - If the user says "physical index X" or just "index X", use `physical_index:X`.
 - If the index came from `physical_index_service_count`, use the metric label `name` as the physical index name.

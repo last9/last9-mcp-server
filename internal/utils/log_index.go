@@ -11,10 +11,14 @@ const (
 )
 
 func NormalizeLogIndex(index string) (string, error) {
-	trimmed := strings.TrimSpace(index)
-	if trimmed == "" {
+	if strings.TrimSpace(index) == "" {
 		return "", nil
 	}
+	return parseLogIndex(index)
+}
+
+func parseLogIndex(index string) (string, error) {
+	trimmed := strings.TrimSpace(index)
 	switch {
 	case strings.HasPrefix(trimmed, logIndexPhysicalPrefix):
 		name := strings.TrimSpace(strings.TrimPrefix(trimmed, logIndexPhysicalPrefix))
@@ -28,6 +32,7 @@ func NormalizeLogIndex(index string) (string, error) {
 			return "", fmt.Errorf("index must include a rehydration block name after %q", logIndexRehydrationPrefix)
 		}
 		return logIndexRehydrationPrefix + name, nil
+	default:
+		return "", fmt.Errorf("index must use physical_index:<name> or rehydration_index:<block_name>")
 	}
-	return "", fmt.Errorf("index must use physical_index:<name> or rehydration_index:<block_name>")
 }

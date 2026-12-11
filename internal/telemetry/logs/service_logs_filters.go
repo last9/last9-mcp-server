@@ -29,37 +29,24 @@ type httpStatusDiscoveryWindow struct {
 	endSec         int64
 }
 
-func validateServiceLogsStructuredFilters(args GetServiceLogsArgs) error {
-	for i, filter := range args.AttributeFilters {
-		if _, err := compileServiceLogAttributeField(filter.Field, fmt.Sprintf("attribute_filters[%d].field", i)); err != nil {
-			return err
-		}
-	}
-	class := strings.TrimSpace(args.HTTPStatusClass)
-	code := strings.TrimSpace(args.HTTPStatusCode)
-	if class == "" && code == "" && strings.TrimSpace(args.HTTPStatusField) != "" {
-		return fmt.Errorf("http_status_field requires http_status_class or http_status_code")
-	}
-	if class != "" && !httpStatusClassPattern.MatchString(class) {
-		return fmt.Errorf("invalid http_status_class %q: use 2xx, 3xx, 4xx, or 5xx", class)
-	}
-	if code != "" && !httpStatusCodePattern.MatchString(code) {
-		return fmt.Errorf("invalid http_status_code %q: use a 3-digit HTTP status such as 500 or 401", code)
-	}
-	if field := strings.TrimSpace(args.HTTPStatusField); field != "" {
-		if _, err := compileServiceLogAttributeField(field, "http_status_field"); err != nil {
-			return err
-		}
-	}
-	return nil
+type parsedServiceLogsFilters struct {
+	extra         []map[string]interface{}
+	class         string
+	code          string
+	explicitField string
 }
 
-func compileServiceLogsStructuredFilters(ctx context.Context, client *http.Client, cfg models.Config, args GetServiceLogsArgs, startTime, endTime time.Time, index string) ([]map[string]interface{}, []map[string]interface{}, string, error) {
+func validateServiceLogsStructuredFilters(args GetServiceLogsArgs) error {
+	_, err := parseServiceLogsFilterInputs(args)
+	return err
+}
+
+func parseServiceLogsFilterInputs(args GetServiceLogsArgs) (parsedServiceLogsFilters, error) {
 	extra := make([]map[string]interface{}, 0, len(args.AttributeFilters)+1)
 	for i, filter := range args.AttributeFilters {
 		field, err := compileServiceLogAttributeField(filter.Field, fmt.Sprintf("attribute_filters[%d].field", i))
 		if err != nil {
-			return nil, nil, "", err
+			return parsedServiceLogsFilters{}, err
 		}
 		extra = append(extra, map[string]interface{}{
 			"$eq": []interface{}{field, filter.Value},
@@ -68,44 +55,61 @@ func compileServiceLogsStructuredFilters(ctx context.Context, client *http.Clien
 
 	class := strings.TrimSpace(args.HTTPStatusClass)
 	code := strings.TrimSpace(args.HTTPStatusCode)
+	explicitField := strings.TrimSpace(args.HTTPStatusField)
 	if class == "" && code == "" {
-		if strings.TrimSpace(args.HTTPStatusField) != "" {
-			return nil, nil, "", fmt.Errorf("http_status_field requires http_status_class or http_status_code")
+		if explicitField != "" {
+			return parsedServiceLogsFilters{}, fmt.Errorf("http_status_field requires http_status_class or http_status_code")
 		}
-		return extra, nil, "", nil
+		return parsedServiceLogsFilters{extra: extra}, nil
 	}
 
 	if class != "" && !httpStatusClassPattern.MatchString(class) {
-		return nil, nil, "", fmt.Errorf("invalid http_status_class %q: use 2xx, 3xx, 4xx, or 5xx", class)
+		return parsedServiceLogsFilters{}, fmt.Errorf("invalid http_status_class %q: use 2xx, 3xx, 4xx, or 5xx", class)
 	}
 	if code != "" && !httpStatusCodePattern.MatchString(code) {
-		return nil, nil, "", fmt.Errorf("invalid http_status_code %q: use a 3-digit HTTP status such as 500 or 401", code)
+		return parsedServiceLogsFilters{}, fmt.Errorf("invalid http_status_code %q: use a 3-digit HTTP status such as 500 or 401", code)
 	}
 
-	explicitField := strings.TrimSpace(args.HTTPStatusField)
-	var (
-		statusField string
-		parseStages []map[string]interface{}
-		err         error
-	)
 	if explicitField != "" {
-		statusField, err = compileServiceLogAttributeField(explicitField, "http_status_field")
+		var err error
+		explicitField, err = compileServiceLogAttributeField(explicitField, "http_status_field")
 		if err != nil {
-			return nil, nil, "", err
+			return parsedServiceLogsFilters{}, err
 		}
-	} else {
+	}
+
+	return parsedServiceLogsFilters{
+		extra:         extra,
+		class:         class,
+		code:          code,
+		explicitField: explicitField,
+	}, nil
+}
+
+func compileServiceLogsStructuredFilters(ctx context.Context, client *http.Client, cfg models.Config, args GetServiceLogsArgs, startTime, endTime time.Time, index string) ([]map[string]interface{}, []map[string]interface{}, string, error) {
+	parsed, err := parseServiceLogsFilterInputs(args)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if parsed.class == "" && parsed.code == "" {
+		return parsed.extra, nil, "", nil
+	}
+
+	statusField := parsed.explicitField
+	var parseStages []map[string]interface{}
+	if statusField == "" {
 		statusField, parseStages, err = resolveHTTPStatusField(ctx, client, cfg, args, startTime, endTime, index)
 		if err != nil {
 			return nil, nil, "", err
 		}
 	}
 
-	cond, err := httpStatusCondition(statusField, class, code)
+	cond, err := httpStatusCondition(statusField, parsed.class, parsed.code)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	extra = append(extra, cond)
-	return extra, parseStages, statusField, nil
+	parsed.extra = append(parsed.extra, cond)
+	return parsed.extra, parseStages, statusField, nil
 }
 
 func compileServiceLogAttributeField(field, path string) (string, error) {
