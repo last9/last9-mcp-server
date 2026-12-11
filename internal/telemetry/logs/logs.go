@@ -137,7 +137,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
 	}
-	normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
+	normalizedIndex, err := utils.ResolveLogIndexQueryParam(ctx, client, cfg, args.Index)
 	if err != nil {
 		return nil, err
 	}

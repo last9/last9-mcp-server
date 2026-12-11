@@ -320,6 +320,10 @@ func TestGetLogAttributesHandler_ForwardsIndex(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/logs_settings/rehydration" {
+					_, _ = w.Write([]byte(`{"properties":[{"id":"rehyd-1","block_name":"block-a"}]}`))
+					return
+				}
 				if r.URL.Path != tt.expectedPath {
 					t.Fatalf("unexpected path %s", r.URL.Path)
 				}

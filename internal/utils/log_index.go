@@ -30,6 +30,11 @@ type parsedLogIndex struct {
 	value string
 }
 
+type rehydrationIndex struct {
+	ID        string `json:"id"`
+	BlockName string `json:"block_name"`
+}
+
 func NormalizeLogIndex(index string) (string, error) {
 	if strings.TrimSpace(index) == "" {
 		return "", nil
@@ -69,6 +74,40 @@ func ResolveLogIndexDashboardParam(ctx context.Context, client *http.Client, cfg
 	default:
 		return "", fmt.Errorf("unsupported log index kind %q", parsed.kind)
 	}
+}
+
+func ResolveLogIndexQueryParam(ctx context.Context, client *http.Client, cfg models.Config, index string) (string, error) {
+	if strings.TrimSpace(index) == "" {
+		return "", nil
+	}
+
+	parsed, err := parseLogIndex(index)
+	if err != nil {
+		return "", err
+	}
+	if parsed.kind == logIndexKindPhysical {
+		return parsed.value, nil
+	}
+
+	indexes, err := fetchRehydrationIndexes(ctx, client, cfg)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve rehydration index %q: %w", parsed.name, err)
+	}
+	for _, candidate := range indexes {
+		if candidate.BlockName == parsed.name {
+			return logIndexRehydrationPrefix + candidate.BlockName, nil
+		}
+	}
+	for _, candidate := range indexes {
+		if candidate.ID == parsed.name {
+			if candidate.BlockName == "" {
+				return "", fmt.Errorf("rehydration index %q was returned without a block name", parsed.name)
+			}
+			return logIndexRehydrationPrefix + candidate.BlockName, nil
+		}
+	}
+
+	return "", fmt.Errorf("rehydration index %q not found; use an id or block name from log settings", parsed.name)
 }
 
 func parseLogIndex(index string) (parsedLogIndex, error) {
@@ -124,18 +163,12 @@ func fetchPhysicalIndexID(ctx context.Context, client *http.Client, cfg models.C
 }
 
 func fetchRehydrationIndexID(ctx context.Context, client *http.Client, cfg models.Config, blockName string) (string, error) {
-	var response struct {
-		Properties []struct {
-			ID        string `json:"id"`
-			BlockName string `json:"block_name"`
-		} `json:"properties"`
-	}
-
-	if err := fetchLogsSettings(ctx, client, cfg, "/logs_settings/rehydration", &response); err != nil {
+	indexes, err := fetchRehydrationIndexes(ctx, client, cfg)
+	if err != nil {
 		return "", err
 	}
 
-	for _, rehydrationIndex := range response.Properties {
+	for _, rehydrationIndex := range indexes {
 		if rehydrationIndex.BlockName == blockName {
 			if rehydrationIndex.ID == "" {
 				return "", fmt.Errorf("rehydration index %q was returned without an id", blockName)
@@ -145,6 +178,17 @@ func fetchRehydrationIndexID(ctx context.Context, client *http.Client, cfg model
 	}
 
 	return "", fmt.Errorf("rehydration index %q not found", blockName)
+}
+
+func fetchRehydrationIndexes(ctx context.Context, client *http.Client, cfg models.Config) ([]rehydrationIndex, error) {
+	var response struct {
+		Properties []rehydrationIndex `json:"properties"`
+	}
+
+	if err := fetchLogsSettings(ctx, client, cfg, "/logs_settings/rehydration", &response); err != nil {
+		return nil, err
+	}
+	return response.Properties, nil
 }
 
 func fetchLogsSettings(ctx context.Context, client *http.Client, cfg models.Config, endpoint string, target any) error {

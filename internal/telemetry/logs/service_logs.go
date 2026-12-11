@@ -133,7 +133,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("invalid time range: %w", err)
 		}
 
-		normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
+		normalizedIndex, err := utils.ResolveLogIndexQueryParam(ctx, client, cfg, args.Index)
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid index: %w", err)
 		}

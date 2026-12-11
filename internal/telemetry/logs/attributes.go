@@ -102,7 +102,7 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			region = args.Region
 		}
 
-		normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
+		normalizedIndex, err := utils.ResolveLogIndexQueryParam(ctx, client, cfg, args.Index)
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid index: %w", err)
 		}
