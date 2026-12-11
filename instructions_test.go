@@ -106,18 +106,16 @@ func TestNamedToolsMatchesOnlyRegisteredNames(t *testing.T) {
 
 func TestExceptionInvestigationRoutesToAggregateLogs(t *testing.T) {
 	instructions, _ := initializeOver(t, "logs")
-	for name, text := range map[string]string{"initialize": instructions, "get_logs": prompts.GetLogsDescription} {
-		t.Run(name, func(t *testing.T) {
-			if !strings.Contains(strings.ToLower(text), "log-heavy or severity-less exception") {
-				t.Errorf("%s guidance does not identify the exception-investigation route", name)
-			}
-			if !strings.Contains(text, "aggregate") || !strings.Contains(text, "`get_logs`") {
-				t.Errorf("%s guidance does not route the investigation to a get_logs aggregate", name)
-			}
-		})
+	for _, cue := range []string{"client-side exception symptoms", "JSON Body", "SeverityText is empty", "aggregate"} {
+		if !strings.Contains(instructions, cue) {
+			t.Errorf("initialize guidance does not route the %q cue to an aggregate", cue)
+		}
 	}
-	if desc := prompts.GetServiceLogsDescription; !strings.Contains(desc, "exception aggregates") || !strings.Contains(desc, "`get_logs`") {
-		t.Error("get_service_logs guidance does not defer exception aggregates to get_logs")
+	if desc := prompts.GetLogsDescription; !strings.Contains(desc, "severity-less exception") || !strings.Contains(desc, "aggregate") {
+		t.Error("get_logs guidance does not identify the severity-less exception aggregate route")
+	}
+	if desc := prompts.GetServiceLogsDescription; !strings.Contains(desc, "Do not use this tool") || !strings.Contains(desc, "SeverityText is empty") || !strings.Contains(desc, "`get_logs`") {
+		t.Error("get_service_logs guidance does not exclude severity-less exception investigations")
 	}
 }
 
@@ -387,7 +385,7 @@ func TestSearchDocsInstructionStaysRoutingOnly(t *testing.T) {
 // maxInvestigateInstructionsBytes caps the policy automation sessions receive,
 // near its size: it precedes every tool description and growing it moved
 // log_query evals, so each increase is a reviewed decision.
-const maxInvestigateInstructionsBytes = 3310
+const maxInvestigateInstructionsBytes = 3390
 
 func TestInvestigateInstructionsBounded(t *testing.T) {
 	instructions, _ := initializeOver(t, "investigate")
