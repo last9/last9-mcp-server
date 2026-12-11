@@ -3,6 +3,7 @@ package dashboards
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,6 +69,41 @@ func TestPreviewDashboardValidatesCreateDefinition(t *testing.T) {
 			}
 			if !tc.valid && validation["definition_error"] == nil {
 				t.Fatalf("missing schema diagnostic: %v", validation)
+			}
+		})
+	}
+}
+
+func TestPreviewDashboardRejectsVariablesCreateRejects(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("invalid variable made an API call: %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+
+	tests := []struct {
+		name     string
+		variable map[string]any
+		want     string
+	}{
+		{"label without target", map[string]any{"type": "label", "source": "env"}, "variables[0].target is required"},
+		{"query field", map[string]any{"type": "label", "target": "env", "source": "env", "query": "label_values(env)"}, "variables[0].query is unsupported"},
+		{"empty", map[string]any{}, "variables[0].type is required"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			args := previewTestArgs()
+			args.Dashboard = map[string]any{"name": "Example", "panels": []any{}, "variables": []any{tc.variable}}
+			result, _, err := NewPreviewDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))(context.Background(), nil, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report map[string]any
+			if err := json.Unmarshal([]byte(utils.GetTextContent(t, result)), &report); err != nil {
+				t.Fatal(err)
+			}
+			validation := report["validation"].(map[string]any)
+			if validation["overall"] != "fail" || !strings.Contains(fmt.Sprint(validation["definition_error"]), tc.want) {
+				t.Fatalf("validation=%v want failure containing %q", validation, tc.want)
 			}
 		})
 	}

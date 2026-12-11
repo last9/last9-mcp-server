@@ -37,7 +37,7 @@ func previewPanels(ctx context.Context, exec *validateExecutor, parsed *validate
 	}
 	validation := report["summary"].(map[string]any)
 	validation["definition_error"] = nil
-	if err := errors.Join(validatePreviewSchema(parsed.definition, dashboardObjectSchema("")), checkDashboardQueryTypes(parsed.definition)); err != nil {
+	if err := errors.Join(validatePreviewSchema(parsed.definition, dashboardObjectSchema("")), checkDashboardQueryTypes(parsed.definition), validateDashboardVariables(parsed.definition)); err != nil {
 		validation["overall"] = "fail"
 		validation["definition_error"] = err.Error()
 	}
