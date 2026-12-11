@@ -138,7 +138,7 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		"diagnose-error-rate/SKILL.md":                          "de7c6443c474af8119349e21e80b396a7ad9fd496be6479598c2d1135825c4a3",
 		"exception-root-cause-investigation/SKILL.md":           "8c570d11ed6baa5bb6321f84eeda44b78438942f75a0fd929ff903386d22f94a",
 		"investigate-latency-spike/SKILL.md":                    "5dad5bfb71b6391f4b75da6335abf0f8df07a379304f93c3efd0af21f265e15d",
-		"last9-dashboards/SKILL.md":                             "b51ac641f46a4ebcb0c4c7d38ba399fee46978176d37bd8a74b407d62fae6bde",
+		"last9-dashboards/SKILL.md":                             "48a20854d29b966c869609dad4dcae26d8026ffa48eb28050509c83305f09588",
 		"last9-dashboards/references/dashboard_examples.md":     "954417ea9f92519a9ae1081998321ccdd7d07132288cfa97a85ab425539a3c4a",
 		"last9-query-languages/SKILL.md":                        "9ff863b3d2c12a626eb6cdc576b2cd030e61babb9d4e217cbfd367dc322bc704",
 		"last9-query-languages/references/logjson.md":           "7dd248d44fc50d0ae225a6841fc397bee5900f12a17bd8f00a2934546d19849f",

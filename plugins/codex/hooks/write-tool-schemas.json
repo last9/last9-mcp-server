@@ -763,6 +763,44 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "variables": {
+            "description": "Dashboard variables. Supported types are static, label and adhoc. Label variables use target, source, optional display_name and multiple, plus matches to restrict metric discovery; query expressions are unsupported.",
+            "items": {
+              "properties": {
+                "display_name": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "matches": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "multiple": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "type": {
+                  "enum": [
+                    "static",
+                    "label",
+                    "adhoc"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -1701,6 +1739,44 @@
                 "name",
                 "visualization"
               ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "variables": {
+            "description": "Dashboard variables. Supported types are static, label and adhoc. Label variables use target, source, optional display_name and multiple, plus matches to restrict metric discovery; query expressions are unsupported.",
+            "items": {
+              "properties": {
+                "display_name": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "matches": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "multiple": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "type": {
+                  "enum": [
+                    "static",
+                    "label",
+                    "adhoc"
+                  ],
+                  "type": "string"
+                }
+              },
               "type": "object"
             },
             "type": "array"

@@ -202,9 +202,7 @@ func validatePatchOp(op PatchDashboardOp) error {
 			return errors.New("title is required")
 		}
 	case "set_variable":
-		if target, _ := op.Variable["target"].(string); target == "" {
-			return errors.New("variable.target is required")
-		}
+		return validateDashboardVariable(op.Variable, "variable")
 	default:
 		return fmt.Errorf("unknown op %q; use add_panel, update_panel, remove_panel, move_panel, set_title or set_variable", op.Op)
 	}
