@@ -11,6 +11,7 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/telemetry"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -238,13 +239,10 @@ func collectAggregateAttributeReferences(stage map[string]interface{}, add func(
 
 func collectFunctionAttributeReferences(raw interface{}, add func(string)) {
 	function, _ := raw.(map[string]interface{})
-	for name, indexes := range logAggregateFieldArgIndexes {
-		args, _ := function[name].([]interface{})
-		for _, index := range indexes {
-			if index < len(args) {
-				field, _ := args[index].(string)
-				add(field)
-			}
+	for name, rawArgs := range function {
+		args, _ := rawArgs.([]interface{})
+		if field, _, ok := telemetry.AggregateFieldArg(name, args); ok {
+			add(field)
 		}
 	}
 }
