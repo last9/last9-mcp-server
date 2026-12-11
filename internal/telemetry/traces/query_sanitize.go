@@ -153,6 +153,13 @@ func validateNotNullOperands(value interface{}, path string) error {
 		}
 	case map[string]interface{}:
 		for key, item := range typed {
+			if key == "$exists" || key == "$notnull" {
+				if args, ok := item.([]interface{}); ok && len(args) > 0 {
+					if field, ok := args[0].(string); ok && strings.TrimSpace(field) == "" {
+						return fmt.Errorf("invalid filter condition at %s.%s: %s requires a non-empty string field", path, key, key)
+					}
+				}
+			}
 			if key == "$notnull" {
 				args, ok := item.([]interface{})
 				if !ok || len(args) != 1 {
@@ -686,6 +693,14 @@ func validateWindowAggregateStage(stage map[string]interface{}, path string) err
 }
 
 func validateAggregateStage(stage map[string]interface{}, path string) error {
+	if groupby, ok := stage["groupby"].(map[string]interface{}); ok {
+		for field := range groupby {
+			if targetsEventField([]interface{}{field}) {
+				return fmt.Errorf("%s.groupby: event fields cannot be aggregate groupby keys; use get_exceptions for exception counts grouped by type, service, span name, span kind, and environment", path)
+			}
+		}
+	}
+
 	rawAggregates, ok := stage["aggregates"]
 	if !ok {
 		return nil
