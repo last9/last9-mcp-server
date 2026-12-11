@@ -40,6 +40,40 @@ func TestGetAlertsRangeGuidance(t *testing.T) {
 	}
 }
 
+func TestGetTraceAttributesScopedArgumentsSuggestPipelineRetry(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		args     string
+		pipeline string
+	}{
+		{
+			name:     "service",
+			args:     `{"service_name":"checkout"}`,
+			pipeline: `[{"type":"filter","query":{"$eq":["ServiceName","checkout"]}}]`,
+		},
+		{
+			name:     "environment",
+			args:     `{"env":"production"}`,
+			pipeline: `[{"type":"filter","query":{"$eq":["resources['deployment.environment']","production"]}}]`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testToolRegistrationConfig()
+			cfg.ToolFilter.Tools = toolsets.Set{
+				"get_trace_attributes":              {},
+				"get_trace_attributes_for_pipeline": {},
+			}
+			session := connectTestSession(t, cfg, http.DefaultClient)
+			result := callRegisteredTool(t, session, &mcp.CallToolParams{
+				Name: "get_trace_attributes", Arguments: json.RawMessage(tt.args),
+			})
+			assertToolError(t, result, toolErrorExpectation{
+				contains: []string{"get_trace_attributes_for_pipeline", tt.pipeline, "now"},
+			})
+		})
+	}
+}
+
 func TestAlertsRangeGuidanceUsesWindowLimit(t *testing.T) {
 	got := alertsRangeGuidance(42, true)
 	for _, want := range []string{"1-42", "42-second limit", "instead of shortening or splitting", "rule_name as an optional filter"} {
