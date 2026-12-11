@@ -93,6 +93,8 @@ func TestGetRelatedLogsRequiresResponseBody(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "valid JSON", body: `{"before":[],"after":[],"stats":{}}`},
+		{name: "missing stats", body: `{"before":[],"after":[]}`, wantErr: true},
+		{name: "empty object", body: `{}`, wantErr: true},
 		{name: "empty", wantErr: true},
 	}
 	for _, tt := range tests {
