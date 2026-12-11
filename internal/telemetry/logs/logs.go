@@ -13,6 +13,7 @@ import (
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -65,6 +66,9 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 			return nil, nil, err
 		}
 		args.LogjsonQuery = sanitizedQuery
+		if err := logindex.Validate(args.Index); err != nil {
+			return nil, nil, err
+		}
 		if args.LookbackMinutes < 0 {
 			return nil, nil, fmt.Errorf("lookback_minutes must be at least 1")
 		}
@@ -137,29 +141,30 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
 	}
-	normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
+	resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
 	if err != nil {
 		return nil, err
 	}
-	args.Index = normalizedIndex
+	args.Index = resolvedIndex.QueryParam
 	if stages, ok := logjsonQuery.([]map[string]interface{}); ok {
-		check := unparsedAttributeCheck{client: client, cfg: cfg, stages: stages, startMs: startTime, endMs: endTime, index: normalizedIndex}
+		check := unparsedAttributeCheck{client: client, cfg: cfg, stages: stages, startMs: startTime, endMs: endTime, index: resolvedIndex.QueryParam}
 		if rejection := input.attributeCache.check(ctx, check); rejection != nil {
 			return rejection, nil
 		}
 	}
 
-	hasExplicitIndex := normalizedIndex != ""
+	hasExplicitIndex := resolvedIndex.QueryParam != ""
+	dashboardIndex := resolvedIndex.DashboardParam
 	var cancelLink context.CancelFunc
 	var resolvedIndexCh chan string
-	if hasExplicitIndex {
+	if hasExplicitIndex && dashboardIndex == "" {
 		var linkCtx context.Context
 		linkCtx, cancelLink = context.WithCancel(ctx)
 		defer cancelLink()
 		resolvedIndexCh = make(chan string, 1)
 		go func() {
-			resolvedIndex, _ := utils.ResolveLogIndexDashboardParam(linkCtx, client, cfg, normalizedIndex)
-			resolvedIndexCh <- resolvedIndex
+			resolved, _ := logindex.ResolveDashboardParam(linkCtx, client, cfg, resolvedIndex.QueryParam)
+			resolvedIndexCh <- resolved
 		}()
 	}
 
@@ -211,8 +216,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	}
 	endLink := utils.StartToolPhase(ctx, "get_logs", "deep_link")
 	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-	dashboardIndex := ""
-	if hasExplicitIndex {
+	if resolvedIndexCh != nil {
 		dashboardIndex = <-resolvedIndexCh
 	}
 	dashboardURL := dlBuilder.BuildLogsLink(startTime, endTime, logjsonQuery, dashboardIndex)

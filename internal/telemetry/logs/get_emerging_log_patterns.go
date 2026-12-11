@@ -102,6 +102,9 @@ func NewGetEmergingLogPatternsHandler(client *http.Client, cfg models.Config) fu
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := scope.resolveIndex(ctx, client, cfg); err != nil {
+			return nil, nil, err
+		}
 
 		samples, err := scope.sampleWindows(ctx, client, cfg, [][2]time.Time{{start, end}, {baselineStart, baselineEnd}})
 		if err != nil {
