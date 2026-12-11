@@ -25,6 +25,7 @@ import (
 var argumentChecks = map[string]argumentCheck{
 	"get_metric_status":        checkMetricStatusArguments,
 	"get_service_environments": withoutToolContext(checkServiceEnvironmentArguments),
+	"get_trace_attributes":     withoutToolContext(checkTraceAttributeArguments),
 	"get_traces":               withoutToolContext(checkGetTracesArguments),
 	"get_service_traces":       withoutToolContext(checkServiceTraceArguments),
 	"get_alerts":               checkAlertsRangeArguments,
@@ -40,6 +41,48 @@ var argumentChecks = map[string]argumentCheck{
 	"get_entity_alert_rules":   checkEntityNameArguments("get_entity_alert_rules"),
 	"prometheus_label_values":  withoutToolContext(checkLabelValueArguments),
 	"describe_alert_chart":     checkDescribeAlertChartArguments,
+}
+
+func checkTraceAttributeArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+
+	conditions := make([]any, 0, 2)
+	unexpected := make([]string, 0, 2)
+	for _, scope := range []struct {
+		argument string
+		field    string
+	}{
+		{argument: "service_name", field: "ServiceName"},
+		{argument: "env", field: "resources['deployment.environment']"},
+	} {
+		value, ok := fields[scope.argument]
+		if !ok {
+			continue
+		}
+		var text string
+		if json.Unmarshal(value, &text) != nil {
+			return raw, nil
+		}
+		unexpected = append(unexpected, scope.argument)
+		conditions = append(conditions, map[string]any{"$eq": []string{scope.field, text}})
+	}
+	if len(conditions) == 0 {
+		return raw, nil
+	}
+
+	query := conditions[0]
+	if len(conditions) > 1 {
+		query = map[string]any{"$and": conditions}
+	}
+	encodedQuery, err := json.Marshal(query)
+	if err != nil {
+		return nil, err
+	}
+	pipeline := fmt.Sprintf(`[{"type":"filter","query":%s}]`, encodedQuery)
+	return nil, fmt.Errorf("unexpected additional properties %q. Call get_trace_attributes_for_pipeline now with pipeline=%s; do not look up the service or environment first. Preserve the original time window", unexpected, pipeline)
 }
 
 func checkLabelValueArguments(raw json.RawMessage) (json.RawMessage, error) {
