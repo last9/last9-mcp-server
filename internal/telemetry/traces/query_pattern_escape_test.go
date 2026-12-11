@@ -1,0 +1,117 @@
+package traces
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strconv"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestGetTracesPreservesRegexpBackslashesThroughTranslation(t *testing.T) {
+	const statement = "SELECT id FROM EXAMPLE_TABLE"
+	const nearMatch = "SELECT id FROM EXAMPLE_TABLE_EXTRA"
+
+	tests := []struct {
+		name     string
+		pipeline []map[string]interface{}
+		match    func(*regexp.Regexp, string) bool
+	}{
+		{
+			name: "filter",
+			pipeline: []map[string]interface{}{{
+				"type": "filter",
+				"query": map[string]interface{}{"$and": []interface{}{
+					map[string]interface{}{"$regex": []interface{}{"attributes['db.statement']", `(?i)\bexample_table\b`}},
+				}},
+			}},
+			match: func(re *regexp.Regexp, value string) bool { return re.MatchString(value) },
+		},
+		{
+			name: "extraction",
+			pipeline: []map[string]interface{}{{
+				"type":    "parse",
+				"parser":  "regexp",
+				"pattern": `(?i)\bFROM\s+(?P<table>[A-Z_]+)\b`,
+			}},
+			match: func(re *regexp.Regexp, value string) bool {
+				matches := re.FindStringSubmatch(value)
+				return matches != nil && matches[re.SubexpIndex("table")] == "EXAMPLE_TABLE"
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer r.Body.Close()
+				var request struct {
+					Pipeline []map[string]interface{} `json:"pipeline"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("decode request: %v", err)
+					http.Error(w, "bad request", http.StatusBadRequest)
+					return
+				}
+
+				pattern := traceTestPattern(request.Pipeline[0])
+				translated := decodeTraceTestLiteral(pattern)
+				re, err := regexp.Compile(translated)
+				if err != nil {
+					t.Errorf("compile translated pattern %q: %v", translated, err)
+					http.Error(w, "bad pattern", http.StatusBadRequest)
+					return
+				}
+
+				matched := tt.match(re, statement)
+				nearMatched := tt.match(re, nearMatch)
+				_, _ = w.Write([]byte(`{"status":"success","data":{"result":[` + strconv.FormatBool(matched) + `,` + strconv.FormatBool(nearMatched) + `]}}`))
+			}))
+			defer server.Close()
+
+			handler := NewGetTracesHandler(server.Client(), testChunkTracesConfig(server.URL))
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetTracesArgs{
+				TracejsonQuery:  tt.pipeline,
+				LookbackMinutes: 1,
+			})
+			if err != nil {
+				t.Fatalf("get traces: %v", err)
+			}
+			var response map[string]interface{}
+			if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &response); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			data := response["data"].(map[string]interface{})
+			matches := data["result"].([]interface{})
+			if matches[0] != true || matches[1] != false {
+				t.Fatalf("matches = %v, want known statement matched and near-match excluded", matches)
+			}
+		})
+	}
+}
+
+func decodeTraceTestLiteral(value string) string {
+	decoded := make([]byte, 0, len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' && i+1 < len(value) {
+			i++
+		}
+		decoded = append(decoded, value[i])
+	}
+	return string(decoded)
+}
+
+func traceTestPattern(stage map[string]interface{}) string {
+	if pattern, ok := stage["pattern"].(string); ok {
+		return pattern
+	}
+	query := stage["query"].(map[string]interface{})
+	conditions := query["$and"].([]interface{})
+	condition := conditions[0].(map[string]interface{})
+	args := condition["$regex"].([]interface{})
+	return args[1].(string)
+}
