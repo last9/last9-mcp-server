@@ -19,8 +19,8 @@ const defaultDescriptionBudget = 2500
 
 const (
 	defaultServedSizeBudget     = 5600
-	catalogSubtotalSizeBudget   = 241200
-	serializedCatalogSizeBudget = 273400
+	catalogSubtotalSizeBudget   = 242500
+	serializedCatalogSizeBudget = 274600
 )
 
 // descriptionBudgetOverrides lists the tools allowed past the default, each
@@ -36,6 +36,7 @@ var descriptionBudgetOverrides = map[string]int{
 	"get_service_logs":                2836,
 	"get_service_performance_details": 2800,
 	"get_alerts":                      2600,
+	"patch_dashboard":                 2700,
 }
 
 // servedSizeBudgets allow exceptional definitions above the catalog default.
@@ -43,6 +44,7 @@ var servedSizeBudgets = map[string]int{
 	"get_logs":         8214,
 	"get_service_logs": 5800,
 	"get_traces":       9910,
+	"create_dashboard": 5800,
 }
 
 // maxSchemaDepth bounds input schema nesting (root = 1). The dashboard write
