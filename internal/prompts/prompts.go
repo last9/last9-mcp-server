@@ -149,6 +149,9 @@ var GetEntityKPIsDescription string
 //go:embed descriptions/create_kpi.md
 var CreateKPIDescription string
 
+//go:embed descriptions/create_alert_group.md
+var CreateAlertGroupDescription string
+
 //go:embed descriptions/get_alerts.md
 var GetAlertsDescription string
 
