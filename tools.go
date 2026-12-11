@@ -867,6 +867,13 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	}, "get_entity_kpis for entity_id, looking for a KPI with the name you passed",
 		alerting.NewCreateKPIHandler(client, cfg)))
 
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_alert_group",
+		Annotations: writeTool("Create Alert Group", false, false),
+		Description: prompts.CreateAlertGroupDescription,
+	}, "get_alert_groups with alert_group_name set to the name you passed",
+		alerting.NewCreateAlertGroupHandler(client, cfg)))
+
 	// Register describe alert chart tool (read-only enumerate of alertable signals on a covered Discover chart)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "describe_alert_chart",
