@@ -50,6 +50,29 @@ func TestGetRelatedLogsValidationDoesNotCallUpstream(t *testing.T) {
 	}
 }
 
+func TestRelatedTimestampNSRejectsTimesOutsideNanosecondRange(t *testing.T) {
+	tests := []struct {
+		name    string
+		iso     string
+		want    string
+		wantErr bool
+	}{
+		{"representable", "2026-01-02T03:04:05.000000006Z", "1767323045000000006", false},
+		{"outside range", "9999-12-31T23:59:59Z", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := relatedTimestampNS("", tt.iso)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Fatalf("timestamp = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestGetRelatedLogsConvertsTimestampAndPreservesCompleteness(t *testing.T) {
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
