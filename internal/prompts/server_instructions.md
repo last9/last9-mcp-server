@@ -37,7 +37,7 @@ Last9 observability for the caller's organization. Discover names first, answer 
 
 ## Start here
 {{- with $overview}}
-When a request names no service or tool, call {{.}} first. Otherwise go straight to the most specific tool.
+When a request names no service or tool, call {{.}} first. Otherwise go straight to the most specific tool. Keep absent signals queryable for the user's requested time range, index or datasource.
 {{- end}}
 {{- with $time}}
 For today's date or a relative window ("since 9am IST"), call {{.}}.
