@@ -74,6 +74,7 @@ var named = map[string][]string{
 		"delete_notification_channel",
 		"recommend_alert_config",
 		"get_alert_groups",
+		"create_alert_group",
 		"get_alert_coverage",
 		"get_entity_alert_rules",
 		"get_entity_kpis",

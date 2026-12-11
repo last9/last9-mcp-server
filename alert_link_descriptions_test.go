@@ -32,11 +32,14 @@ func TestServedAlertDescriptionsDocumentResultLinks(t *testing.T) {
 			for _, tool := range out.Tools {
 				descriptions[tool.Name] = tool.Description
 			}
-			for _, name := range []string{"create_alert", "update_alert", "patch_alert", "create_alert_from_chart", "create_kpi"} {
+			for _, name := range []string{"create_alert", "update_alert", "patch_alert", "create_alert_from_chart", "create_kpi", "create_alert_group"} {
 				t.Run(name, func(t *testing.T) {
 					want := []string{"_meta.reference_url", "_meta.links", "Open alert", "Open group", "saved rule", "only when the API supplies a group name"}
-					if name == "create_kpi" {
+					switch name {
+					case "create_kpi":
 						want = []string{"_meta.reference_url", "_meta.links", "Open alert group", "groups index"}
+					case "create_alert_group":
+						want = []string{"_meta.reference_url", "_meta.links", "Open alert group", "filtered to this group"}
 					}
 					for _, phrase := range want {
 						if !strings.Contains(descriptions[name], phrase) {

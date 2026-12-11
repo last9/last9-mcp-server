@@ -20,10 +20,21 @@ import (
 )
 
 // writeToolFixture is what one write tool needs to reach its write request: valid
-// arguments, and canned answers (by path) to the GETs it makes first.
+// arguments, and canned answers to the reads it makes first, keyed by path for GETs and
+// by "METHOD path" for reads sent with another method (POST lookups).
 type writeToolFixture struct {
 	args  string
 	reads map[string]string
+}
+
+// read returns the canned answer for r, and whether r is a read rather than the write.
+func (f writeToolFixture) read(r *http.Request) (body string, known, isRead bool) {
+	key := r.URL.Path
+	if r.Method != http.MethodGet {
+		key = r.Method + " " + key
+	}
+	body, known = f.reads[key]
+	return body, known, known || r.Method == http.MethodGet
 }
 
 const testDashboard = `{"name":"Checkout","panels":[{"name":"p","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"stat"},"queries":[{"name":"A","type":"range","expr":"1","telemetry":"metrics","query_type":"promql","legend":{"type":"auto","value":""}}]}]}`
@@ -59,6 +70,10 @@ var writeToolFixtures = map[string]writeToolFixture{
 	"delete_alert":     {args: `{"entity_id":"entity-1","id":"rule-1"}`, reads: ruleOwnedByEntity},
 	"mute_alert_group": {args: `{"entity_id":"entity-1","until":1900000000}`},
 	"create_kpi":       {args: `{"entity_id":"entity-1","name":"checkout latency","query":"histogram_quantile(0.95, rate(http_duration_seconds_bucket[5m]))","unit":"seconds"}`},
+	"create_alert_group": {
+		args:  `{"name":"checkout alerts"}`,
+		reads: map[string]string{"POST /entities/list": `[]`},
+	},
 	"acknowledge_alert": {
 		args:  `{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}`,
 		reads: map[string]string{"/alerts/monitor": `{"alert_rules":[{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}]}`},
@@ -179,13 +194,13 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 				t.Parallel()
 				var writesSeen atomic.Int32
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.Method != http.MethodGet {
+					body, known, isRead := fixture.read(r)
+					if !isRead {
 						writesSeen.Add(1)
 						writefault.Serve(w, r, fault)
 						return
 					}
-					body, ok := fixture.reads[r.URL.Path]
-					if !ok {
+					if !known {
 						t.Errorf("unexpected GET %s; add it to the %s fixture", r.URL.Path, name)
 						http.NotFound(w, r)
 						return
@@ -268,6 +283,7 @@ func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 		"create_alert":            {"", "{}", "<html>ok</html>"},
 		"update_alert":            {"", "{}", "<html>ok</html>"},
 		"create_kpi":              {"", "{}"},
+		"create_alert_group":      {"", "{}", "<html>ok</html>"},
 		"create_alert_from_chart": {"", "{}", "<html>ok</html>"},
 		"create_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
 		"update_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
@@ -278,8 +294,8 @@ func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%d", name, i), func(t *testing.T) {
 				t.Parallel()
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.Method == http.MethodGet {
-						_, _ = w.Write([]byte(fixture.reads[r.URL.Path]))
+					if read, _, isRead := fixture.read(r); isRead {
+						_, _ = w.Write([]byte(read))
 						return
 					}
 					_, _ = w.Write([]byte(body))
