@@ -575,6 +575,24 @@ func TestGetServiceLogsDescriptionCriticalRules(t *testing.T) {
 	}
 }
 
+func TestGetServiceLogsExceptionRoutingIsConcise(t *testing.T) {
+	desc := prompts.GetServiceLogsDescription
+	for _, phrase := range []string{
+		"client-side exception symptoms",
+		"JSON Body",
+		"SeverityText is empty",
+		"filter ERROR/FATAL/CRITICAL",
+		"aggregate",
+	} {
+		if !strings.Contains(desc, phrase) {
+			t.Errorf("get_service_logs exception route missing %q", phrase)
+		}
+	}
+	if got := strings.Count(desc, "`get_exceptions`"); got != 1 {
+		t.Errorf("get_service_logs mentions get_exceptions %d times, want one complete route", got)
+	}
+}
+
 func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 	checks := []struct {
 		name        string
