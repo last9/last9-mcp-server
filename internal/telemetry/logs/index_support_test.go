@@ -115,26 +115,26 @@ func TestLogToolsResolveRehydrationIndexIDToBlockName(t *testing.T) {
 	for _, tt := range tests {
 		for _, input := range []string{rehydrationID, blockName} {
 			t.Run(tt.name+"/"+input, func(t *testing.T) {
-				var queryCount int
+				var queryCount atomic.Int32
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					switch r.URL.Path {
 					case "/logs_settings/rehydration":
 						_, _ = w.Write([]byte(`{"properties":[{"id":"` + rehydrationID + `","block_name":"` + blockName + `"}]}`))
 					case constants.EndpointLogsQueryRange:
-						queryCount++
+						queryCount.Add(1)
 						if got := r.URL.Query().Get("index"); got != "rehydration_index:"+blockName {
 							t.Errorf("query index = %q, want rehydration block name", got)
 						}
 						_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[{"stream":{"severity":"ERROR"},"values":[["1741500000000000000","matched row"]]}]}}`))
 					case "/logs/api/v1/labels":
-						queryCount++
+						queryCount.Add(1)
 						if got := r.URL.Query().Get("index"); got != "rehydration_index:"+blockName {
 							t.Errorf("query index = %q, want rehydration block name", got)
 						}
 						_, _ = w.Write([]byte(`{"status":"success","data":["service"]}`))
 					case "/logs/api/v2/series/json":
-						queryCount++
+						queryCount.Add(1)
 						if got := r.URL.Query().Get("index"); got != "rehydration_index:"+blockName {
 							t.Errorf("query index = %q, want rehydration block name", got)
 						}
@@ -149,7 +149,7 @@ func TestLogToolsResolveRehydrationIndexIDToBlockName(t *testing.T) {
 				if err := tt.call(server.Client(), testLogsConfig(server.URL), "rehydration_index:"+input); err != nil {
 					t.Fatalf("handler returned error: %v", err)
 				}
-				if queryCount == 0 {
+				if queryCount.Load() == 0 {
 					t.Fatal("handler made no scoped log query")
 				}
 			})
