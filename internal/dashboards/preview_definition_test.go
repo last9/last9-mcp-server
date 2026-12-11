@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"last9-mcp/internal/last9api"
@@ -75,7 +76,9 @@ func TestPreviewDashboardValidatesCreateDefinition(t *testing.T) {
 }
 
 func TestPreviewDashboardRejectsVariablesCreateRejects(t *testing.T) {
+	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		t.Errorf("invalid variable made an API call: %s %s", r.Method, r.URL.Path)
 	}))
 	defer srv.Close()
@@ -91,8 +94,9 @@ func TestPreviewDashboardRejectsVariablesCreateRejects(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			requests.Store(0)
 			args := previewTestArgs()
-			args.Dashboard = map[string]any{"name": "Example", "panels": []any{}, "variables": []any{tc.variable}}
+			args.Dashboard = map[string]any{"name": "Example", "panels": []any{previewTestPanel("p1", "up")}, "variables": []any{tc.variable}}
 			result, _, err := NewPreviewDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))(context.Background(), nil, args)
 			if err != nil {
 				t.Fatal(err)
@@ -104,6 +108,9 @@ func TestPreviewDashboardRejectsVariablesCreateRejects(t *testing.T) {
 			validation := report["validation"].(map[string]any)
 			if validation["overall"] != "fail" || !strings.Contains(fmt.Sprint(validation["definition_error"]), tc.want) {
 				t.Fatalf("validation=%v want failure containing %q", validation, tc.want)
+			}
+			if got := requests.Load(); got != 0 {
+				t.Fatalf("upstream requests = %d, want 0", got)
 			}
 		})
 	}
