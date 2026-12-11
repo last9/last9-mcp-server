@@ -125,7 +125,6 @@ internal/telemetry/logs/attributes_for_pipeline.go	6	// Cascade is result-level,
 internal/telemetry/logs/attributes_for_pipeline.go	11	// Plaintext fallback: no recognized structure at all — the Body is
 internal/telemetry/logs/attributes_for_pipeline.go	13	// logFieldFilterField maps a raw log field name to the exact filter_field string
 internal/telemetry/logs/attributes_for_pipeline.go	4	// fetchLogSeriesFieldNames POSTs the given pipeline to /logs/api/v2/series/json
-internal/telemetry/logs/attributes_for_pipeline.go	22	// Merge: drop a body-derived entry when (a) an indexed entry already
 internal/telemetry/logs/attributes_for_pipeline_test.go	4	// TestGetLogAttributesForPipeline_BodyDerivedFields verifies that top-level keys
 internal/telemetry/logs/attributes_for_pipeline_test.go	5	// TestGetLogAttributesForPipeline_SeverityFamilyDedup verifies that a
 internal/telemetry/logs/attributes_for_pipeline_test.go	5	// TestGetLogAttributesForPipeline_BodyNotJSON verifies a plain-text Body that
