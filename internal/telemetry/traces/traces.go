@@ -419,7 +419,7 @@ func escapeTraceRegexpBackslashes(value any) any {
 		}
 		if parser, _ := typed["parser"].(string); parser == "regexp" {
 			if pattern, ok := typed["pattern"].(string); ok {
-				item["pattern"] = strings.ReplaceAll(pattern, `\`, `\\`)
+				item["pattern"] = escapeTraceRegexpPattern(pattern)
 			}
 		}
 		for _, operator := range []string{"$regex", "$notregex", "$iregex", "$inotregex"} {
@@ -428,13 +428,33 @@ func escapeTraceRegexpBackslashes(value any) any {
 				continue
 			}
 			if pattern, ok := args[1].(string); ok {
-				args[1] = strings.ReplaceAll(pattern, `\`, `\\`)
+				args[1] = escapeTraceRegexpPattern(pattern)
 			}
 		}
 		return item
 	default:
 		return value
 	}
+}
+
+func escapeTraceRegexpPattern(pattern string) string {
+	var escaped strings.Builder
+	escaped.Grow(len(pattern))
+	for i := 0; i < len(pattern); i++ {
+		if pattern[i] != '\\' {
+			escaped.WriteByte(pattern[i])
+			continue
+		}
+		escaped.WriteByte('\\')
+		if i+3 >= len(pattern) || pattern[i+1] != 'x' || !isHexDigit(pattern[i+2]) || !isHexDigit(pattern[i+3]) {
+			escaped.WriteByte('\\')
+		}
+	}
+	return escaped.String()
+}
+
+func isHexDigit(value byte) bool {
+	return value >= '0' && value <= '9' || value >= 'a' && value <= 'f' || value >= 'A' && value <= 'F'
 }
 
 // decodeTraceQueryResponse leaves every field, and each trace in data.result,
