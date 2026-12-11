@@ -104,6 +104,21 @@ func TestNamedToolsMatchesOnlyRegisteredNames(t *testing.T) {
 	}
 }
 
+func TestExceptionInvestigationRoutesToAggregateLogs(t *testing.T) {
+	instructions, _ := initializeOver(t, "logs")
+	for _, cue := range []string{"client-side exception symptoms", "JSON Body", "SeverityText is empty", "aggregate"} {
+		if !strings.Contains(instructions, cue) {
+			t.Errorf("initialize guidance does not route the %q cue to an aggregate", cue)
+		}
+	}
+	if desc := prompts.GetLogsDescription; !strings.Contains(desc, "severity-less exception") || !strings.Contains(desc, "aggregate") {
+		t.Error("get_logs guidance does not identify the severity-less exception aggregate route")
+	}
+	if desc := prompts.GetServiceLogsDescription; !strings.Contains(desc, "Do not use this tool") || !strings.Contains(desc, "SeverityText is empty") || !strings.Contains(desc, "`get_logs`") {
+		t.Error("get_service_logs guidance does not exclude severity-less exception investigations")
+	}
+}
+
 // A tool registered without a line in server_instructions.md fails here, so
 // the policy cannot silently drift from tools.go. Read-only variants keep the
 // policy from recommending write tools that tools/list hides.
@@ -370,7 +385,7 @@ func TestSearchDocsInstructionStaysRoutingOnly(t *testing.T) {
 // maxInvestigateInstructionsBytes caps the policy automation sessions receive,
 // near its size: it precedes every tool description and growing it moved
 // log_query evals, so each increase is a reviewed decision.
-const maxInvestigateInstructionsBytes = 3110
+const maxInvestigateInstructionsBytes = 3390
 
 func TestInvestigateInstructionsBounded(t *testing.T) {
 	instructions, _ := initializeOver(t, "investigate")
