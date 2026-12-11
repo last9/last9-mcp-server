@@ -43,6 +43,7 @@ var pinnedInstructionLines = []string{
 	"## Raw queries are the last resort",
 	"Use <tools> only when no dedicated tool answers the question, and build each query from discovered names.",
 	"Put the time window in `start_time_iso`/`end_time_iso` (or `lookback_minutes`), never as `Timestamp` filters in the pipeline.",
+	"When `get_exceptions` returns client-side exception symptoms and the service logs a level in JSON Body because SeverityText is empty, use <tools>: parse the level, filter ERROR/FATAL/CRITICAL, then aggregate before reading bounded lines. Do not use <tools> for this investigation; it cannot aggregate parsed fields.",
 	"## Reference manuals",
 	"Read these resources before writing a non-trivial query. After a parse stage, reference extracted fields as attributes['name'], never as a bare name:",
 	"- `get_logs` pipelines: `last9://reference/logjson`",
