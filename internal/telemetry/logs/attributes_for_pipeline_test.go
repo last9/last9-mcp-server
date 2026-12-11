@@ -463,6 +463,72 @@ func TestGetLogAttributesForPipeline_TraceContextIndexedOnce(t *testing.T) {
 	}
 }
 
+func TestGetLogAttributesForPipeline_TraceIDDiscoveryPreservesDistinctSources(t *testing.T) {
+	tests := []struct {
+		name       string
+		series     string
+		samples    []string
+		wantFields map[string]string
+	}{
+		{
+			name:       "native only",
+			series:     `{"status":"success","data":[{"service":"gw","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"}]}`,
+			samples:    []string{`{"message":"served"}`},
+			wantFields: map[string]string{"TraceId": ""},
+		},
+		{
+			name:       "body only",
+			series:     `{"status":"success","data":[{"service":"gw"}]}`,
+			samples:    []string{`{"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"}`},
+			wantFields: map[string]string{"attributes['trace_id']": `"parser":"json"`},
+		},
+		{
+			name:       "native and body",
+			series:     `{"status":"success","data":[{"service":"gw","trace_id":""}]}`,
+			samples:    []string{`{"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"}`},
+			wantFields: map[string]string{"TraceId": "", "attributes['trace_id']": `"parser":"json"`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := bodySamplingServer(t, tt.series, tt.samples, nil)
+			defer server.Close()
+
+			handler := NewGetLogAttributesForPipelineHandler(server.Client(), testAttrConfig(server.URL))
+			res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesForPipelineArgs{
+				Pipeline: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{}}},
+			})
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+
+			got := make(map[string]LogAttribute)
+			for _, attr := range decodeLogAttributes(t, res) {
+				if attr.Name == "trace_id" {
+					got[attr.FilterField] = attr
+				}
+			}
+			if len(got) != len(tt.wantFields) {
+				t.Fatalf("trace_id fields = %v, want %v", got, tt.wantFields)
+			}
+			for field, hintFragment := range tt.wantFields {
+				attr, ok := got[field]
+				if !ok {
+					t.Errorf("missing trace_id field %q; got %v", field, got)
+					continue
+				}
+				if hintFragment != "" && !strings.Contains(attr.Hint, hintFragment) {
+					t.Errorf("%s hint = %q, want fragment %q", field, attr.Hint, hintFragment)
+				}
+				if field == "attributes['trace_id']" && attr.Source != "body" {
+					t.Errorf("%s source = %q, want body", field, attr.Source)
+				}
+			}
+		})
+	}
+}
+
 func TestGetLogAttributesForPipeline_SameNameDifferentFieldKept(t *testing.T) {
 	series := `{"status":"success","data":[{"service":"gw","resource_http_status_code":"200"}]}`
 	server := bodySamplingServer(t, series, []string{`{"resource_http_status_code":500}`}, nil)
