@@ -17,7 +17,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const maxQueryCharacters = 256
+const (
+	maxQueryCharacters   = 256
+	maxSearchResultBytes = 1 << 20
+)
 
 type SearchAIKnowledgeArgs struct {
 	Query string `json:"query" jsonschema:"(Required) Search text, 1 to 256 characters; sent unchanged after local validation"`
@@ -46,6 +49,9 @@ func NewSearchAIKnowledgeHandler(client *http.Client, cfg models.Config) func(co
 		body, err := json.Marshal(out)
 		if err != nil {
 			return nil, nil, fmt.Errorf("encode AI knowledge search result: %w", err)
+		}
+		if len(body) > maxSearchResultBytes {
+			return utils.ToolErrorResult("AI knowledge search returned too much data; narrow the query"), nil, nil
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}, nil, nil
 	}
