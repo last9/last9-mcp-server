@@ -83,7 +83,7 @@ func GetRelatedLogs(ctx context.Context, c *last9api.Client, in GetRelatedLogsIn
 		Region: c.Region(),
 	}
 	var out GetRelatedLogsResponse
-	err := c.Do(ctx, "related logs", last9api.Request{Method: http.MethodPost, Path: pathRelatedLogs, Body: body}, &out)
+	err := c.Do(ctx, "related logs", last9api.Request{Method: http.MethodPost, Path: pathRelatedLogs, Body: body}, &out, last9api.WithRequiredBody())
 	if err == nil {
 		return out, nil
 	}

@@ -86,6 +86,34 @@ func TestGetRelatedLogsTraceModeIncludesFallbackScope(t *testing.T) {
 	}
 }
 
+func TestGetRelatedLogsRequiresResponseBody(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{name: "valid JSON", body: `{"before":[],"after":[],"stats":{}}`},
+		{name: "empty", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			c := last9api.NewClient(srv.Client(), models.Config{
+				APIBaseURL: srv.URL, Region: "us-east-1",
+				TokenManager: &auth.TokenManager{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)},
+			})
+
+			_, err := GetRelatedLogs(context.Background(), c, GetRelatedLogsInput{TimestampNS: "1"})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestGetRelatedLogsMapsUnavailableEndpoint(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"secret":"must not leak"}`, http.StatusNotFound)
