@@ -683,27 +683,8 @@ func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 		})
 	}
 
-	// Merge: drop a body-derived entry when (a) an indexed entry already
-	// exposes the SAME filter_field, or (b) it is a
-	// severity-family name (level/severity/SeverityText) and any indexed
-	// severity-family field is already present. Indexed severity is the
-	// directly-filterable signal the product UI renders; a parallel
-	// body-derived level that requires a regexp parse is inferior and
-	// must not be advertised alongside it.
-	//
-	// Exception to (a): the plaintext fallback entry (FilterField == "Body"
-	// with len(SampleBodies) > 0) always duplicates the indexed "body" field
-	// (both map to filter_field "Body") — that's not a redundant copy, it's
-	// strictly more useful than the bare indexed entry. Rather than drop it,
-	// enrich the existing indexed "Body" entry in place with the fallback's
-	// Source/SampleBodies/SampleNotes/Hint so the model still sees the
-	// $regex hint and sample lines, as a single entry (not two). Gated on
-	// FilterField == "Body" specifically (not just len(SampleBodies) > 0)
-	// because the severity-token entry also sets SampleBodies but has
-	// FilterField "attributes['level']" — without this gate, an indexed
-	// field literally named "level" would get its bare $eq hint hijacked
-	// into a two-stage parse+filter hint pointing at Body, even though the
-	// indexed field is directly filterable.
+	// Body samples enrich the indexed Body entry because their filter hint is
+	// more useful; other identical filter fields keep the indexed entry.
 	for _, attr := range bodyAttributes {
 		if _, dup := indexedFilterFields[attr.FilterField]; dup {
 			if attr.FilterField == "Body" && len(attr.SampleBodies) > 0 {
