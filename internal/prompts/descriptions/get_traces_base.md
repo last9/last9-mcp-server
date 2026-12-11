@@ -5,7 +5,7 @@
 
 **Pattern:** wildcards like `checkout.*` → `$regex` (RE2: no lookaround). Trace ID substring → `$contains` on `TraceId`.
 
-**Existence:** `{"$neq":["attributes['key']",""]}`; never `$exists`/`$notnull`.
+**Existence:** scalar: `$neq` `""`; event: `$notnull` not `$neq`. No `$exists`.
 
 **Scope:** `service.name`→`ServiceName`; tenant→`resources['last9.tenant']`; env→`resources['deployment.environment']`.
 

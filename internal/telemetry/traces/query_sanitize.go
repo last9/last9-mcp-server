@@ -228,8 +228,8 @@ func wrapTopLevelFilterQuery(query interface{}) interface{} {
 }
 
 // rewriteBrokenExistenceOperators walks a filter condition tree and rewrites
-// $exists and $notnull leaves in place to {"$neq": [field, ""]}. Recurses
-// through $and/$or/$not so nested conditions are covered.
+// $exists and scalar $notnull leaves in place to {"$neq": [field, ""]}.
+// Event $notnull is preserved because event fields are collections.
 func rewriteBrokenExistenceOperators(value interface{}) {
 	switch typed := value.(type) {
 	case []interface{}:
@@ -256,6 +256,9 @@ func rewriteBrokenExistenceOperatorsInMap(m map[string]interface{}) {
 		if !ok || len(args) == 0 {
 			continue
 		}
+		if op == "$notnull" && isEventPresence(item) {
+			continue
+		}
 		delete(m, op)
 		existence := map[string]interface{}{"$neq": []interface{}{args[0], ""}}
 		if len(m) == 0 {
@@ -274,6 +277,15 @@ func rewriteBrokenExistenceOperatorsInMap(m map[string]interface{}) {
 	}
 }
 
+func isEventPresence(value interface{}) bool {
+	args, ok := value.([]interface{})
+	if !ok || len(args) != 1 {
+		return false
+	}
+	field, ok := args[0].(string)
+	return ok && hasWrapping(normalizeTraceFilterField(field), "events['", "']")
+}
+
 func validateTraceFilterCondition(value interface{}, path string) error {
 	switch typed := value.(type) {
 	case []interface{}:
@@ -284,6 +296,9 @@ func validateTraceFilterCondition(value interface{}, path string) error {
 		}
 	case map[string]interface{}:
 		for key, item := range typed {
+			if key == "$notnull" && isEventPresence(item) {
+				continue
+			}
 			if _, isField := traceFilterFieldOperators[key]; isField {
 				continue
 			}
@@ -294,7 +309,7 @@ func validateTraceFilterCondition(value interface{}, path string) error {
 				continue
 			}
 			return fmt.Errorf(
-				"invalid filter condition key %q at %s: keys must be operators ($eq, $neq, $gt, $gte, $lt, $lte, $contains, $notcontains, $icontains, $inotcontains, $icontainsWords, $inotcontainsWords, $regex, $notregex, $iregex, $inotregex, $ieq, $ineq, $containsWords, $notcontainsWords) or logical operators ($and, $or, $not); use the form {%q: [field, value]} — for example {\"$eq\": [\"ServiceName\", \"checkout\"]}. For existence checks use {\"$neq\": [field, \"\"]} — there is no $exists or $notnull operator.",
+				"invalid filter condition key %q at %s: keys must be operators ($eq, $neq, $notnull, $gt, $gte, $lt, $lte, $contains, $notcontains, $icontains, $inotcontains, $icontainsWords, $inotcontainsWords, $regex, $notregex, $iregex, $inotregex, $ieq, $ineq, $containsWords, $notcontainsWords) or logical operators ($and, $or, $not); use the form {%q: [field, value]} — for example {\"$eq\": [\"ServiceName\", \"checkout\"]}. For scalar existence checks use {\"$neq\": [field, \"\"]}; for event fields use {\"$notnull\": [field]}.",
 				key,
 				path,
 				"$eq",
