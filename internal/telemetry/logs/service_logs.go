@@ -13,6 +13,7 @@ import (
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -136,7 +137,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, err
 		}
 
-		normalizedIndex, err := utils.ResolveLogIndexQueryParam(ctx, client, cfg, args.Index)
+		normalizedIndex, err := logindex.ResolveQueryParam(ctx, client, cfg, args.Index)
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid index: %w", err)
 		}
@@ -375,7 +376,7 @@ type serviceLogsSearch struct {
 func serviceLogsDeepLink(ctx context.Context, client *http.Client, cfg models.Config, search serviceLogsSearch) mcp.Meta {
 	dashboardIndex := ""
 	if search.index != "" {
-		resolved, err := utils.ResolveLogIndexDashboardParam(ctx, client, cfg, search.index)
+		resolved, err := logindex.ResolveDashboardParam(ctx, client, cfg, search.index)
 		if err != nil || resolved == "" {
 			return nil
 		}

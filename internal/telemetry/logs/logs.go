@@ -13,6 +13,7 @@ import (
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -137,7 +138,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
 	}
-	normalizedIndex, err := utils.ResolveLogIndexQueryParam(ctx, client, cfg, args.Index)
+	normalizedIndex, err := logindex.ResolveQueryParam(ctx, client, cfg, args.Index)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +159,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		defer cancelLink()
 		resolvedIndexCh = make(chan string, 1)
 		go func() {
-			resolvedIndex, _ := utils.ResolveLogIndexDashboardParam(linkCtx, client, cfg, normalizedIndex)
+			resolvedIndex, _ := logindex.ResolveDashboardParam(linkCtx, client, cfg, normalizedIndex)
 			resolvedIndexCh <- resolvedIndex
 		}()
 	}

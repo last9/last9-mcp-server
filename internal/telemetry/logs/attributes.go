@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -104,7 +105,7 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 		effectiveCfg := cfg
 		effectiveCfg.Region = region
 
-		normalizedIndex, err := utils.ResolveLogIndexQueryParam(ctx, client, effectiveCfg, args.Index)
+		normalizedIndex, err := logindex.ResolveQueryParam(ctx, client, effectiveCfg, args.Index)
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid index: %w", err)
 		}

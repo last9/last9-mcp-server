@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -757,7 +758,7 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 		samplingCfg := cfg
 		samplingCfg.Region = region
 
-		normalizedIndex, err := utils.ResolveLogIndexQueryParam(ctx, client, samplingCfg, args.Index)
+		normalizedIndex, err := logindex.ResolveQueryParam(ctx, client, samplingCfg, args.Index)
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid index: %w", err)
 		}
