@@ -164,6 +164,23 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 	}
 }
 
+func TestTraceJSONExceptionCountingGuidance(t *testing.T) {
+	body, err := agentskills.Body("last9-query-languages/references/tracejson.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{
+		"trace-derived exception counter occurrences, not spans containing exceptions",
+		"service, span name, span kind, and environment",
+		"defaults to 20 ranked rows",
+		"check the result for truncation before summing rows",
+	} {
+		if !strings.Contains(body, required) {
+			t.Errorf("tracejson exception guidance missing %q", required)
+		}
+	}
+}
+
 func TestAgentSkillsOnlyNameRegisteredTools(t *testing.T) {
 	toolsSource, err := os.ReadFile("tools.go")
 	if err != nil {
