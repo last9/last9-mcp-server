@@ -450,7 +450,7 @@ Use this filter to select spans that contain a populated exception type:
 ]
 ```
 
-`$notnull` requires an event with a nonempty `exception.type`. It excludes spans with zero events, unrelated events, and empty types; populated and mixed-event spans match. Event fields cannot be used as aggregate `groupby` keys. Use `get_exceptions` when you need exception counts grouped by type. `StatusCode` does not establish exception presence.
+`$notnull` requires an event with a nonempty `exception.type`. It excludes spans with zero events, unrelated events, and empty types; populated and mixed-event spans match. Event fields cannot be used as aggregate `groupby` keys. Use `get_exceptions` for metric-derived counts: each row counts trace-derived exception counter occurrences, not spans containing exceptions, and is grouped by exception type, service, span name, span kind, and environment. The tool defaults to 20 ranked rows; check the result for truncation before summing rows. `StatusCode` does not establish exception presence.
 
 ## Default Parameters:
 
