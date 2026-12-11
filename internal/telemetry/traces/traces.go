@@ -1,7 +1,6 @@
 package traces
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,13 +9,10 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
-	"last9-mcp/internal/last9api"
-	apitraces "last9-mcp/internal/last9api/traces"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -381,41 +377,25 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 
 // executeTraceJSONQuery performs a single API call for a given time window.
 func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, startMs, endMs int64, limit int) (map[string]interface{}, error) {
-	body, err := apitraces.QueryRange(ctx, last9api.NewClient(client, cfg), apitraces.QueryRangeInput{
-		Pipeline: escapeTraceRegexpBackslashes(tracejsonQuery),
-		StartMs:  startMs,
-		EndMs:    endMs,
-		Limit:    limit,
-	})
+	resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, escapeTraceRegexpBackslashes(tracejsonQuery), startMs, endMs, limit)
 	if err != nil {
-		var upstreamErr *utils.UpstreamHTTPError
-		if errors.As(err, &upstreamErr) {
-			return nil, traceQueryUpstreamError(upstreamErr, cfg.Region)
-		}
-		var transportErr *url.Error
+		var transportErr *utils.HTTPTransportError
 		if errors.As(err, &transportErr) {
-			return nil, newTraceTransportError(err)
+			return nil, newTraceTransportError(transportErr)
 		}
 		return nil, fmt.Errorf("failed to prepare trace data request: %w", err)
 	}
+	defer resp.Body.Close()
 
-	result, err := decodeTraceQueryResponse(bytes.NewReader(body))
+	if resp.StatusCode != http.StatusOK {
+		return nil, newTracePipelineHTTPErrorForRegion(resp, cfg.Region)
+	}
+
+	result, err := decodeTraceQueryResponse(resp.Body)
 	if err != nil {
 		return nil, newTraceInvalidResponseError(err)
 	}
 	return result, nil
-}
-
-func traceQueryUpstreamError(upstreamErr *utils.UpstreamHTTPError, region string) error {
-	err := &traceUpstreamError{statusCode: upstreamErr.StatusCode, cause: upstreamErr}
-	if upstreamErr.StatusCode == http.StatusBadRequest || upstreamErr.StatusCode == http.StatusUnprocessableEntity {
-		err.message = fmt.Sprintf("Review the tool arguments and retry. Upstream response: %s\n\n%s", upstreamErr.Body, tracePipelineSchemaHint)
-		return err
-	}
-	if upstreamErr.StatusCode >= http.StatusInternalServerError && upstreamErr.ErrorCode != "" {
-		err.message = utils.UpstreamConfigurationErrorMessage(upstreamErr.ErrorCode, region)
-	}
-	return err
 }
 
 func escapeTraceRegexpBackslashes(value any) any {
