@@ -690,6 +690,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	}, logs.NewGetServiceLogsHandler(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_related_logs",
+		Annotations: readOnlyTool("Get Related Logs"),
+		Description: prompts.GetRelatedLogsDescription,
+	}, logs.NewGetRelatedLogsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_log_patterns",
 		Annotations: readOnlyTool("Get Log Patterns"),
 		Description: prompts.GetLogPatternsDescription,
