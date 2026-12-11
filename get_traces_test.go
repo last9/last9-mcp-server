@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -124,6 +127,82 @@ func TestGetTracesRegisteredWaiterReportsBusy(t *testing.T) {
 				t.Fatalf("upstream requests=%d, want only the 3 held calls", got)
 			}
 		})
+	}
+}
+
+func TestGetTracesRegisteredPreservesEventPresenceAndGrouping(t *testing.T) {
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var body struct {
+			Pipeline []map[string]any `json:"pipeline"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode query: %v", err)
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		want := []map[string]any{
+			{"type": "filter", "query": map[string]any{"$and": []any{map[string]any{"$notnull": []any{"events['exception.type']"}}}}},
+			{"type": "aggregate", "aggregates": []any{map[string]any{"function": map[string]any{"$count": []any{}}, "as": "event_count"}}, "groupby": map[string]any{"events['exception.type']": "exception_type"}},
+		}
+		if !reflect.DeepEqual(body.Pipeline, want) {
+			t.Errorf("query = %#v, want %#v", body.Pipeline, want)
+			http.Error(w, "invalid pipeline", http.StatusBadRequest)
+			return
+		}
+		spans := [][]map[string]string{
+			nil,
+			{{"name": "exception"}},
+			{{"exception.type": ""}},
+			{{"exception.type": "Error"}},
+			{{"name": "exception"}, {"exception.type": "Timeout"}, {"exception.type": "Timeout"}},
+		}
+		counts := map[string]int{}
+		for _, events := range spans {
+			for _, event := range events {
+				if eventType := event["exception.type"]; eventType != "" {
+					counts[eventType]++
+				}
+			}
+		}
+		types := make([]string, 0, len(counts))
+		for eventType := range counts {
+			types = append(types, eventType)
+		}
+		sort.Strings(types)
+		rows := make([]map[string]any, 0, len(types))
+		for _, eventType := range types {
+			rows = append(rows, map[string]any{"exception_type": eventType, "event_count": counts[eventType]})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"result": rows}})
+	}))
+	defer upstream.Close()
+
+	fixture := registeredToolFixture{
+		tool:    &mcp.Tool{Name: "get_traces", Annotations: readOnlyTool("Get Traces"), InputSchema: traces.GetTracesInputSchema()},
+		timeout: 10 * time.Second,
+	}
+	session := connectToolFixture(t, fixture, traces.NewGetTracesHandler(upstream.Client(), writeToolTestConfig(upstream.URL)))
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name: "get_traces",
+		Arguments: traces.GetTracesArgs{
+			TracejsonQuery: []map[string]any{
+				{"type": "filter", "query": map[string]any{"$notnull": []any{"events['exception.type']"}}},
+				{"type": "aggregate", "aggregates": []any{map[string]any{"function": map[string]any{"$count": []any{}}, "as": "event_count"}}, "groupby": map[string]any{"events['exception.type']": "exception_type"}},
+			},
+			StartTimeISO: "2026-12-11T09:00:00Z",
+			EndTimeISO:   "2026-12-11T09:01:00Z",
+		},
+	})
+	if result.IsError {
+		t.Fatalf("get_traces returned error: %s", toolResultText(result))
+	}
+	if got := toolResultText(result); !strings.Contains(got, `"exception_type": "Timeout"`) || !strings.Contains(got, `"event_count": 2`) {
+		t.Fatalf("grouped event result missing from %s", got)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("upstream requests = %d, want 1", got)
 	}
 }
 
