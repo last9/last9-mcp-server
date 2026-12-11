@@ -102,8 +102,12 @@ func relatedTimestampNS(ns, iso string) (string, error) {
 		return "", fmt.Errorf("provide exactly one of timestamp_ns or timestamp_iso")
 	}
 	if ns != "" {
-		if _, err := strconv.ParseInt(ns, 10, 64); err != nil {
+		nanos, err := strconv.ParseInt(ns, 10, 64)
+		if err != nil {
 			return "", fmt.Errorf("timestamp_ns must be Unix nanoseconds: %w", err)
+		}
+		if nanos <= 0 {
+			return "", fmt.Errorf("timestamp_ns must be positive Unix nanoseconds")
 		}
 		return ns, nil
 	}
@@ -114,6 +118,9 @@ func relatedTimestampNS(ns, iso string) (string, error) {
 	nanos := t.UnixNano()
 	if !time.Unix(0, nanos).Equal(t) {
 		return "", fmt.Errorf("timestamp_iso must fit signed Unix nanoseconds")
+	}
+	if nanos <= 0 {
+		return "", fmt.Errorf("timestamp_iso must resolve to positive Unix nanoseconds")
 	}
 	return strconv.FormatInt(nanos, 10), nil
 }
