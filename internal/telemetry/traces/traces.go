@@ -377,7 +377,7 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 
 // executeTraceJSONQuery performs a single API call for a given time window.
 func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, startMs, endMs int64, limit int) (map[string]interface{}, error) {
-	resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, tracejsonQuery, startMs, endMs, limit)
+	resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, escapeTraceRegexpBackslashes(tracejsonQuery), startMs, endMs, limit)
 	if err != nil {
 		var transportErr *utils.HTTPTransportError
 		if errors.As(err, &transportErr) {
@@ -396,6 +396,65 @@ func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.
 		return nil, newTraceInvalidResponseError(err)
 	}
 	return result, nil
+}
+
+func escapeTraceRegexpBackslashes(value any) any {
+	switch typed := value.(type) {
+	case []map[string]interface{}:
+		items := make([]map[string]interface{}, len(typed))
+		for i, item := range typed {
+			items[i] = escapeTraceRegexpBackslashes(item).(map[string]interface{})
+		}
+		return items
+	case []interface{}:
+		items := make([]interface{}, len(typed))
+		for i, item := range typed {
+			items[i] = escapeTraceRegexpBackslashes(item)
+		}
+		return items
+	case map[string]interface{}:
+		item := make(map[string]interface{}, len(typed))
+		for key, child := range typed {
+			item[key] = escapeTraceRegexpBackslashes(child)
+		}
+		if parser, _ := typed["parser"].(string); parser == "regexp" {
+			if pattern, ok := typed["pattern"].(string); ok {
+				item["pattern"] = escapeTraceRegexpPattern(pattern)
+			}
+		}
+		for _, operator := range []string{"$regex", "$notregex", "$iregex", "$inotregex"} {
+			args, ok := item[operator].([]interface{})
+			if !ok || len(args) != 2 {
+				continue
+			}
+			if pattern, ok := args[1].(string); ok {
+				args[1] = escapeTraceRegexpPattern(pattern)
+			}
+		}
+		return item
+	default:
+		return value
+	}
+}
+
+func escapeTraceRegexpPattern(pattern string) string {
+	var escaped strings.Builder
+	escaped.Grow(len(pattern))
+	for i := 0; i < len(pattern); i++ {
+		if pattern[i] != '\\' {
+			escaped.WriteByte(pattern[i])
+			continue
+		}
+		escaped.WriteByte('\\')
+		if i+3 >= len(pattern) || pattern[i+1] != 'x' || !isHexDigit(pattern[i+2]) || !isHexDigit(pattern[i+3]) {
+			escaped.WriteByte('\\')
+		}
+	}
+	return escaped.String()
+}
+
+func isHexDigit(value byte) bool {
+	return value >= '0' && value <= '9' || value >= 'a' && value <= 'f' || value >= 'A' && value <= 'F'
 }
 
 // decodeTraceQueryResponse leaves every field, and each trace in data.result,
