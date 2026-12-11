@@ -29,6 +29,31 @@ type httpStatusDiscoveryWindow struct {
 	endSec         int64
 }
 
+func validateServiceLogsStructuredFilters(args GetServiceLogsArgs) error {
+	for i, filter := range args.AttributeFilters {
+		if _, err := compileServiceLogAttributeField(filter.Field, fmt.Sprintf("attribute_filters[%d].field", i)); err != nil {
+			return err
+		}
+	}
+	class := strings.TrimSpace(args.HTTPStatusClass)
+	code := strings.TrimSpace(args.HTTPStatusCode)
+	if class == "" && code == "" && strings.TrimSpace(args.HTTPStatusField) != "" {
+		return fmt.Errorf("http_status_field requires http_status_class or http_status_code")
+	}
+	if class != "" && !httpStatusClassPattern.MatchString(class) {
+		return fmt.Errorf("invalid http_status_class %q: use 2xx, 3xx, 4xx, or 5xx", class)
+	}
+	if code != "" && !httpStatusCodePattern.MatchString(code) {
+		return fmt.Errorf("invalid http_status_code %q: use a 3-digit HTTP status such as 500 or 401", code)
+	}
+	if field := strings.TrimSpace(args.HTTPStatusField); field != "" {
+		if _, err := compileServiceLogAttributeField(field, "http_status_field"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func compileServiceLogsStructuredFilters(ctx context.Context, client *http.Client, cfg models.Config, args GetServiceLogsArgs, startTime, endTime time.Time, index string) ([]map[string]interface{}, []map[string]interface{}, string, error) {
 	extra := make([]map[string]interface{}, 0, len(args.AttributeFilters)+1)
 	for i, filter := range args.AttributeFilters {

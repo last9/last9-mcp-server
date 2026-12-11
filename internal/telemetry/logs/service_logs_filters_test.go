@@ -539,6 +539,7 @@ func TestGetServiceLogs_InvalidAttributeSyntaxMakesZeroUpstream(t *testing.T) {
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
 		ServiceName:     "checkout",
 		LookbackMinutes: 5,
+		Index:           "rehydration_index:archive-prod",
 		AttributeFilters: []ServiceLogAttributeFilter{
 			{Field: `attributes["user_id"]`, Value: "abc"},
 		},
