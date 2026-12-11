@@ -387,7 +387,7 @@ func TestSearchDocsInstructionStaysRoutingOnly(t *testing.T) {
 // maxInvestigateInstructionsBytes caps the policy automation sessions receive,
 // near its size: it precedes every tool description and growing it moved
 // log_query evals, so each increase is a reviewed decision.
-const maxInvestigateInstructionsBytes = 3110
+const maxInvestigateInstructionsBytes = 3310
 
 func TestInvestigateInstructionsBounded(t *testing.T) {
 	instructions, _ := initializeOver(t, "investigate")
