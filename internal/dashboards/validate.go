@@ -25,7 +25,10 @@ func validateDashboardRequest(dashboard json.RawMessage) error {
 	if err := json.Unmarshal(dashboard, &doc); err != nil {
 		return fmt.Errorf("dashboard must be valid JSON: %w", err)
 	}
-	return checkDashboardQueryTypes(doc)
+	if err := checkDashboardQueryTypes(doc); err != nil {
+		return err
+	}
+	return validateDashboardVariables(doc)
 }
 
 func validateMetadata(metadata json.RawMessage) error {

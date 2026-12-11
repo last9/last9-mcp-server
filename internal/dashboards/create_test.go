@@ -232,7 +232,7 @@ func TestCreateDashboardHandler_RejectsQueryVariableWithoutWriting(t *testing.T)
 	args.Dashboard = json.RawMessage(`{"name":"Created","panels":[],"variables":[{"name":"zone","label":"Zone","type":"query","query_type":"promql","query":"label_values(example_metric, zone)","multi":false}]}`)
 	_, _, err := NewCreateDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))(
 		context.Background(), &mcp.CallToolRequest{}, args)
-	want := `variables[0].type: got "query", want one of static, label, adhoc; query expressions are not supported; use type "label", target "zone", source "zone", and matches ["example_metric"] to restrict metric discovery`
+	want := `variables[0].type: got "query", want one of static, label, adhoc; query expressions are not supported; use type "label", target "zone", source "zone", and matches ["<metric selector>"] to restrict metric discovery`
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}

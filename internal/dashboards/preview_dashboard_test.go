@@ -84,7 +84,7 @@ func TestPreviewPatchMatchesSavedPayloadAndNetDiff(t *testing.T) {
 		{Op: "remove_panel", PanelID: "p2"},
 		{Op: "add_panel", Panel: map[string]any{"id": "p3", "name": "Added", "visualization": map[string]any{"type": "stat"}}},
 		{Op: "set_title", Title: "Preview title"},
-		{Op: "set_variable", Variable: map[string]any{"target": "env", "values": []any{"prod"}}},
+		{Op: "set_variable", Variable: map[string]any{"target": "env", "type": "static", "values": []any{"prod"}}},
 	}
 	cfg := testDashboardConfig(ps.srv.URL)
 	candidate, diff, err := preparePreviewDashboard(context.Background(), last9api.NewClient(ps.srv.Client(), cfg), args)
