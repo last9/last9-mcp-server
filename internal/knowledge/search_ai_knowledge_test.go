@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -80,6 +81,69 @@ func TestSearchAIKnowledgeGuidesOversizedResponse(t *testing.T) {
 	if result == nil || !result.IsError || !strings.Contains(toolText(t, result), "narrow the query") {
 		t.Fatalf("result = %+v, want narrowing guidance", result)
 	}
+}
+
+func TestSearchAIKnowledgeBoundsEncodedResult(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		special   string
+		wantError bool
+	}{
+		{name: "plain text at limit"},
+		{name: "HTML-sensitive text over limit", special: strings.Repeat("<>&", 50_000), wantError: true},
+		{name: "Unicode-escaped text over limit", special: strings.Repeat("\u2028\u2029", 60_000), wantError: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			encodedSize := 1 << 20
+			if tt.wantError {
+				encodedSize++
+			}
+			body := knowledgeResponseAtEncodedSize(t, encodedSize, tt.special)
+			if len(body) > 1<<20 {
+				t.Fatalf("upstream body = %d bytes, want at most 1 MiB", len(body))
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+			defer srv.Close()
+
+			result, _, err := NewSearchAIKnowledgeHandler(srv.Client(), knowledgeConfig(srv.URL))(context.Background(), nil, SearchAIKnowledgeArgs{Query: "e"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.IsError != tt.wantError {
+				t.Fatalf("result = %+v, want IsError %t", result, tt.wantError)
+			}
+			if tt.wantError && !strings.Contains(toolText(t, result), "narrow the query") {
+				t.Fatalf("result = %+v, want narrowing guidance", result)
+			}
+			if !tt.wantError && len(toolText(t, result)) != 1<<20 {
+				t.Fatalf("encoded result = %d bytes, want %d", len(toolText(t, result)), 1<<20)
+			}
+		})
+	}
+}
+
+func knowledgeResponseAtEncodedSize(t *testing.T, size int, special string) []byte {
+	t.Helper()
+	out := apiknowledge.SearchResponse{Results: []apiknowledge.SearchResult{{Matches: []apiknowledge.SearchMatch{{Text: special}}}}}
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padding := size - len(encoded)
+	if padding < 0 {
+		t.Fatalf("special text encodes to %d bytes, want at most %d", len(encoded), size)
+	}
+	out.Results[0].Path = strings.Repeat("a", padding)
+
+	var upstream bytes.Buffer
+	encoder := json.NewEncoder(&upstream)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(out); err != nil {
+		t.Fatal(err)
+	}
+	body := bytes.ReplaceAll(upstream.Bytes(), []byte(`\u2028`), []byte("\u2028"))
+	body = bytes.ReplaceAll(body, []byte(`\u2029`), []byte("\u2029"))
+	return bytes.TrimSuffix(body, []byte("\n"))
 }
 
 func knowledgeConfig(baseURL string) models.Config {
