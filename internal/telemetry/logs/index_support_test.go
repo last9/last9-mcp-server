@@ -60,6 +60,103 @@ func TestGetLogsHandler_ResolvesDeepLinkWhileFetching(t *testing.T) {
 	}
 }
 
+func TestLogToolsResolveRehydrationIndexIDToBlockName(t *testing.T) {
+	const (
+		rehydrationID = "8a9bb2d1-3f68-4a52-a174-cf3f5c58764d"
+		blockName     = "archive-prod"
+	)
+	pipeline := []map[string]interface{}{{
+		"type":  "filter",
+		"query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}},
+	}}
+
+	tests := []struct {
+		name string
+		call func(*http.Client, models.Config, string) error
+	}{
+		{
+			name: "get_logs",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetLogsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+					LogjsonQuery: pipeline, LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+		{
+			name: "get_service_logs",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetServiceLogsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+					ServiceName: "api", LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+		{
+			name: "get_log_attributes",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetLogAttributesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesArgs{
+					LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+		{
+			name: "get_log_attributes_for_pipeline",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetLogAttributesForPipelineHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesForPipelineArgs{
+					Pipeline: pipeline, LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		for _, input := range []string{rehydrationID, blockName} {
+			t.Run(tt.name+"/"+input, func(t *testing.T) {
+				var queryCount int
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/logs_settings/rehydration":
+						_, _ = w.Write([]byte(`{"properties":[{"id":"` + rehydrationID + `","block_name":"` + blockName + `"}]}`))
+					case constants.EndpointLogsQueryRange:
+						queryCount++
+						if got := r.URL.Query().Get("index"); got != "rehydration_index:"+blockName {
+							t.Errorf("query index = %q, want rehydration block name", got)
+						}
+						_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[{"stream":{"severity":"ERROR"},"values":[["1741500000000000000","matched row"]]}]}}`))
+					case "/logs/api/v1/labels":
+						queryCount++
+						if got := r.URL.Query().Get("index"); got != "rehydration_index:"+blockName {
+							t.Errorf("query index = %q, want rehydration block name", got)
+						}
+						_, _ = w.Write([]byte(`{"status":"success","data":["service"]}`))
+					case "/logs/api/v2/series/json":
+						queryCount++
+						if got := r.URL.Query().Get("index"); got != "rehydration_index:"+blockName {
+							t.Errorf("query index = %q, want rehydration block name", got)
+						}
+						_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"api"}]}`))
+					default:
+						t.Errorf("unexpected path %s", r.URL.Path)
+						http.Error(w, "unexpected path", http.StatusNotFound)
+					}
+				}))
+				t.Cleanup(server.Close)
+
+				if err := tt.call(server.Client(), testLogsConfig(server.URL), "rehydration_index:"+input); err != nil {
+					t.Fatalf("handler returned error: %v", err)
+				}
+				if queryCount == 0 {
+					t.Fatal("handler made no scoped log query")
+				}
+			})
+		}
+	}
+}
+
 func TestGetLogsHandler_ForwardsIndexAndBuildsResolvedDeepLink(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
