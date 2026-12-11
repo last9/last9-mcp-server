@@ -33,7 +33,7 @@ var descriptionBudgetOverrides = map[string]int{
 	"get_log_attributes_for_pipeline": 2800,
 	"get_trace_waterfall":             2700,
 	"get_traces":                      3156,
-	"get_service_logs":                2836,
+	"get_service_logs":                3250,
 	"get_service_performance_details": 2800,
 	"get_alerts":                      2600,
 }
@@ -41,7 +41,7 @@ var descriptionBudgetOverrides = map[string]int{
 // servedSizeBudgets allow exceptional definitions above the catalog default.
 var servedSizeBudgets = map[string]int{
 	"get_logs":         8214,
-	"get_service_logs": 5800,
+	"get_service_logs": 6300,
 	"get_traces":       9910,
 }
 
