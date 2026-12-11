@@ -22,7 +22,7 @@ Time format rules:
 
 Index rules:
 - Pass index when the user names a log index or get_service_profile reports a matching non-default physical index. Match the requested environment using log_index_envs; query matching indexes separately.
-- Accepted values are physical_index:<name> and rehydration_index:<block_name>.
+- Accepted values are physical_index:<name> and rehydration_index:<block_name_or_id>.
 - If the user says "rehydration index X", use rehydration_index:X.
 - If the user says "physical index X" or just "index X", use physical_index:X.
 - Omit index for default or when neither the user nor the profile identifies one. Never infer index environments from deployment.envs.
