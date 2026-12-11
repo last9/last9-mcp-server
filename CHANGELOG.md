@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
 ### Fixed
 - `get_traces` preserves `$notnull` for event collection fields instead of rewriting it to `$neq` against the empty string, which matched spans with zero events; malformed event-presence filters are rejected locally, and the trace-query reference identifies unsupported event grouping (#872).
+- A `get_logs` call carrying `get_service_logs` arguments (`service_name`, `body_filters`, …) is rejected with the unknown keys plus an instruction to retry now with `get_service_logs` (or with a `logjson_query` filter when that tool is not served), and that no discovery call is needed first. The bare schema error sent models to `get_service_profile` and `did_you_mean` instead of retrying (#856).
 - Code Mode workers on Linux run under a seccomp filter that blocks starting processes, `exec` and `ptrace`/`process_vm_*` access to other processes, while still letting the Go runtime create threads (#839).
 - `get_alerts` no longer fails output validation when the alerts API sends `null` for a rule's `rule_properties` or an instance's `annotations` or `group_labels`. Those maps come back as `{}`, and every typed tool output schema accepts `null` for a nested map field. (#843).
 - `create_dashboard` and `update_dashboard` schemas now declare a markdown panel's `visualization.markdown_config.content` and `full_width`, the fields the dashboard API stores, so callers no longer send an undeclared key whose content is silently dropped (#838).
@@ -28,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and its description shows how to map a bounded interval to `time_iso` and `window` and to explain the one-hour snapshot limit instead of shortening or splitting a longer interval (#666).
 
 ### Changed
+- Exception investigation guidance now routes log-heavy or severity-less services to an ERROR-gated `get_logs` aggregate even when the service is known, instead of letting the general known-service preference select `get_service_logs`, which cannot execute aggregate pipelines (#876).
 - The MCP Server Card (`/server-card`, `/mcp/server-card`) and the registry `server.json` now list profiles among the supported data and carry the Last9 icon (`https://last9.io/favicon.png`, 256×256 PNG) in `icons`, so registries and clients can display it (#830).
 - Tool definitions are smaller: dashboard and alert authoring details and emerging-log comparison rules now live in reference resources, repeated schema prose is shorter, and CI caps both individual definitions and the full catalog to prevent token-cost regressions (#719).
 
