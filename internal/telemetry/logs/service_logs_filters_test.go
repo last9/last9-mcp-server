@@ -528,30 +528,88 @@ func TestServiceLogsKeepsResourceBodyStatusAmbiguity(t *testing.T) {
 }
 
 func TestGetServiceLogs_InvalidAttributeSyntaxMakesZeroUpstream(t *testing.T) {
-	var n atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		n.Add(1)
-		w.WriteHeader(http.StatusBadRequest)
-	}))
-	t.Cleanup(server.Close)
-
-	handler := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))
-	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
-		ServiceName:     "checkout",
-		LookbackMinutes: 5,
-		Index:           "rehydration_index:archive-prod",
-		AttributeFilters: []ServiceLogAttributeFilter{
-			{Field: `attributes["user_id"]`, Value: "abc"},
+	const uuid = "11111111-2222-3333-4444-555555555555"
+	tests := []struct {
+		name             string
+		index            string
+		settingsPath     string
+		settingsResponse string
+	}{
+		{
+			name:             "physical ID prefix",
+			index:            "physical:physical-1",
+			settingsPath:     "/logs_settings/physical_indexes",
+			settingsResponse: `{"properties":[{"id":"physical-1","name":"archive-prod"}]}`,
 		},
-	})
-	if err == nil {
-		t.Fatal("expected local syntax error")
+		{
+			name:             "rehydration ID prefix",
+			index:            "rehydration:rehyd-1",
+			settingsPath:     "/logs_settings/rehydration",
+			settingsResponse: `{"properties":[{"id":"rehyd-1","block_name":"archive-prod","status":"success"}]}`,
+		},
+		{
+			name:             "UUID-shaped physical qualified form",
+			index:            "physical_index:" + uuid,
+			settingsPath:     "/logs_settings/physical_indexes",
+			settingsResponse: `{"properties":[{"id":"` + uuid + `","name":"archive-prod"}]}`,
+		},
+		{
+			name:             "UUID-shaped rehydration qualified form",
+			index:            "rehydration_index:" + uuid,
+			settingsPath:     "/logs_settings/rehydration",
+			settingsResponse: `{"properties":[{"id":"` + uuid + `","block_name":"archive-prod","status":"success"}]}`,
+		},
 	}
-	if !strings.Contains(err.Error(), "single quotes") {
-		t.Fatalf("error %v should mention single quotes", err)
-	}
-	if got := n.Load(); got != 0 {
-		t.Fatalf("invalid syntax made %d upstream requests, want 0", got)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests, settingsRequests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == tt.settingsPath {
+					settingsRequests.Add(1)
+					_, _ = io.WriteString(w, tt.settingsResponse)
+					return
+				}
+				_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"streams","result":[]}}`)
+			}))
+			t.Cleanup(server.Close)
+
+			handler := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))
+			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+				ServiceName:     "checkout",
+				LookbackMinutes: 5,
+				Index:           tt.index,
+				AttributeFilters: []ServiceLogAttributeFilter{
+					{Field: `attributes["user_id"]`, Value: "abc"},
+				},
+			})
+			if err == nil {
+				t.Fatal("expected local syntax error")
+			}
+			if !strings.Contains(err.Error(), "single quotes") {
+				t.Fatalf("error %v should mention single quotes", err)
+			}
+			if got := requests.Load(); got != 0 {
+				t.Fatalf("invalid syntax made %d upstream requests, want 0", got)
+			}
+
+			_, _, err = handler(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+				ServiceName:     "checkout",
+				LookbackMinutes: 5,
+				Index:           tt.index,
+				AttributeFilters: []ServiceLogAttributeFilter{
+					{Field: `attributes['user_id']`, Value: "abc"},
+				},
+			})
+			if err != nil {
+				t.Fatalf("valid control returned error: %v", err)
+			}
+			if got := settingsRequests.Load(); got != 1 {
+				t.Fatalf("valid control made %d settings requests, want 1", got)
+			}
+		})
 	}
 }
 
