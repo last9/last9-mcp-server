@@ -434,11 +434,23 @@ Note: `ServiceName` is a top-level field — never `resources['service.name']`. 
 2. **Use proper field references**: TraceId, SpanId, ServiceName, attributes['field'], etc.
 3. **Chain operations logically**: filter → parse → aggregate
 4. **For time-based queries**, use window_aggregate with appropriate time units.
-5. **For existence checks**, use $neq operator
+5. **For scalar existence checks**, use `$neq` against `""`. **For event collection fields**, use `$notnull`: `$neq` means no event equals the value, so it also matches spans with zero events.
 6. **For text searches**, use $contains operator
 7. **CRITICAL: When user query has no explicit logical operators (and/or), always wrap filter conditions in $and array, even for single conditions**
 8. **Group multiple conditions** with $and or $or as appropriate when explicitly specified
 9. **Use an attribute only if it exists in the standard or custom fields**. Otherwise fallback to a regex filter with field name and value eg, ".*fieldname.*[:=].*value.*"
+
+### Event presence
+
+Use this filter to select spans that contain a populated exception type:
+
+```json
+[
+  {"type":"filter","query":{"$and":[{"$notnull":["events['exception.type']"]}]}}
+]
+```
+
+`$notnull` requires an event with a nonempty `exception.type`. It excludes spans with zero events, unrelated events, and empty types; populated and mixed-event spans match. Event fields cannot be used as aggregate `groupby` keys. Use `get_exceptions` for metric-derived counts: each row counts trace-derived exception counter occurrences, not spans containing exceptions, and is grouped by exception type, service, span name, span kind, and environment. The tool defaults to 20 ranked rows; check the result for truncation before summing rows. `StatusCode` does not establish exception presence.
 
 ## Default Parameters:
 

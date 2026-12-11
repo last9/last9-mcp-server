@@ -57,6 +57,9 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 
 		if stageType == "filter" || stageType == "where" {
 			if query, ok := stage["query"]; ok {
+				if err := validateNotNullOperands(query, path+".query"); err != nil {
+					return err
+				}
 				// The backend has no $exists operator (unknown ops compile to
 				// `1=1`) and $notnull compiles to `!= null` (matches nothing in
 				// ClickHouse). Rewrite both to the working idiom before
@@ -118,6 +121,9 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 	sanitized := make([]map[string]interface{}, 0, len(conditions))
 	for i, condition := range conditions {
 		path := fmt.Sprintf("%s[%d]", pathPrefix, i)
+		if err := validateNotNullOperands(condition, path); err != nil {
+			return nil, err
+		}
 		rewriteBrokenExistenceOperators(condition)
 		flat, err := splitFiltersElement(condition, path)
 		if err != nil {
@@ -135,6 +141,40 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 		}
 	}
 	return sanitized, nil
+}
+
+func validateNotNullOperands(value interface{}, path string) error {
+	switch typed := value.(type) {
+	case []interface{}:
+		for i, item := range typed {
+			if err := validateNotNullOperands(item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	case map[string]interface{}:
+		for key, item := range typed {
+			if key == "$exists" || key == "$notnull" {
+				if args, ok := item.([]interface{}); ok && len(args) > 0 {
+					if field, ok := args[0].(string); ok && strings.TrimSpace(field) == "" {
+						return fmt.Errorf("invalid filter condition at %s.%s: %s requires a non-empty string field", path, key, key)
+					}
+				}
+			}
+			if key == "$notnull" {
+				args, ok := item.([]interface{})
+				if !ok || len(args) != 1 {
+					return fmt.Errorf("invalid filter condition at %s.$notnull: $notnull requires exactly one string field", path)
+				}
+				if _, ok := args[0].(string); !ok {
+					return fmt.Errorf("invalid filter condition at %s.$notnull: $notnull requires exactly one string field", path)
+				}
+			}
+			if err := validateNotNullOperands(item, path+"."+key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // splitFiltersElement expands a single filters-array element into one or more
@@ -228,8 +268,8 @@ func wrapTopLevelFilterQuery(query interface{}) interface{} {
 }
 
 // rewriteBrokenExistenceOperators walks a filter condition tree and rewrites
-// $exists and $notnull leaves in place to {"$neq": [field, ""]}. Recurses
-// through $and/$or/$not so nested conditions are covered.
+// $exists and scalar $notnull leaves in place to {"$neq": [field, ""]}.
+// Event $notnull is preserved because event fields are collections.
 func rewriteBrokenExistenceOperators(value interface{}) {
 	switch typed := value.(type) {
 	case []interface{}:
@@ -256,6 +296,9 @@ func rewriteBrokenExistenceOperatorsInMap(m map[string]interface{}) {
 		if !ok || len(args) == 0 {
 			continue
 		}
+		if op == "$notnull" && targetsEventField(item) {
+			continue
+		}
 		delete(m, op)
 		existence := map[string]interface{}{"$neq": []interface{}{args[0], ""}}
 		if len(m) == 0 {
@@ -274,6 +317,23 @@ func rewriteBrokenExistenceOperatorsInMap(m map[string]interface{}) {
 	}
 }
 
+func isEventPresence(value interface{}) bool {
+	args, ok := value.([]interface{})
+	if !ok || len(args) != 1 {
+		return false
+	}
+	return targetsEventField(value)
+}
+
+func targetsEventField(value interface{}) bool {
+	args, ok := value.([]interface{})
+	if !ok || len(args) == 0 {
+		return false
+	}
+	field, ok := args[0].(string)
+	return ok && hasWrapping(normalizeTraceFilterField(field), "events['", "']")
+}
+
 func validateTraceFilterCondition(value interface{}, path string) error {
 	switch typed := value.(type) {
 	case []interface{}:
@@ -284,6 +344,12 @@ func validateTraceFilterCondition(value interface{}, path string) error {
 		}
 	case map[string]interface{}:
 		for key, item := range typed {
+			if key == "$notnull" && targetsEventField(item) {
+				if !isEventPresence(item) {
+					return fmt.Errorf("invalid filter condition at %s.$notnull: $notnull requires exactly one event field", path)
+				}
+				continue
+			}
 			if _, isField := traceFilterFieldOperators[key]; isField {
 				continue
 			}
@@ -294,7 +360,7 @@ func validateTraceFilterCondition(value interface{}, path string) error {
 				continue
 			}
 			return fmt.Errorf(
-				"invalid filter condition key %q at %s: keys must be operators ($eq, $neq, $gt, $gte, $lt, $lte, $contains, $notcontains, $icontains, $inotcontains, $icontainsWords, $inotcontainsWords, $regex, $notregex, $iregex, $inotregex, $ieq, $ineq, $containsWords, $notcontainsWords) or logical operators ($and, $or, $not); use the form {%q: [field, value]} — for example {\"$eq\": [\"ServiceName\", \"checkout\"]}. For existence checks use {\"$neq\": [field, \"\"]} — there is no $exists or $notnull operator.",
+				"invalid filter condition key %q at %s: keys must be operators ($eq, $neq, $notnull, $gt, $gte, $lt, $lte, $contains, $notcontains, $icontains, $inotcontains, $icontainsWords, $inotcontainsWords, $regex, $notregex, $iregex, $inotregex, $ieq, $ineq, $containsWords, $notcontainsWords) or logical operators ($and, $or, $not); use the form {%q: [field, value]} — for example {\"$eq\": [\"ServiceName\", \"checkout\"]}. For scalar existence checks use {\"$neq\": [field, \"\"]}; for event fields use {\"$notnull\": [field]}.",
 				key,
 				path,
 				"$eq",
@@ -627,6 +693,14 @@ func validateWindowAggregateStage(stage map[string]interface{}, path string) err
 }
 
 func validateAggregateStage(stage map[string]interface{}, path string) error {
+	if groupby, ok := stage["groupby"].(map[string]interface{}); ok {
+		for field := range groupby {
+			if targetsEventField([]interface{}{field}) {
+				return fmt.Errorf("%s.groupby: event fields cannot be aggregate groupby keys; use get_exceptions for exception counts grouped by type, service, span name, span kind, and environment", path)
+			}
+		}
+	}
+
 	rawAggregates, ok := stage["aggregates"]
 	if !ok {
 		return nil
