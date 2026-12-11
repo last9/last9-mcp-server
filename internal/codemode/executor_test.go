@@ -474,9 +474,9 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 	t.Run("enforces max calls", func(t *testing.T) {
 		exec := NewExecutor(reg, Limits{MaxCalls: 2})
 		_, err := exec.Run(context.Background(), `
-			last9.get_service_summary({});
-			last9.get_service_summary({});
-			last9.get_service_summary({});
+			await last9.get_service_summary({});
+			await last9.get_service_summary({});
+			await last9.get_service_summary({});
 		`)
 		if err == nil || !strings.Contains(err.Error(), "exceeded maximum of 2 tool calls") {
 			t.Fatalf("expected max-calls error, got: %v", err)
