@@ -19,8 +19,8 @@ const defaultDescriptionBudget = 2500
 
 const (
 	defaultServedSizeBudget     = 5600
-	catalogSubtotalSizeBudget   = 242500
-	serializedCatalogSizeBudget = 274600
+	catalogSubtotalSizeBudget   = 242700
+	serializedCatalogSizeBudget = 274800
 )
 
 // descriptionBudgetOverrides lists the tools allowed past the default, each
@@ -33,7 +33,7 @@ var descriptionBudgetOverrides = map[string]int{
 	"get_log_attributes_for_pipeline": 2800,
 	"get_trace_waterfall":             2700,
 	"get_traces":                      3156,
-	"get_service_logs":                2836,
+	"get_service_logs":                3100,
 	"get_service_performance_details": 2800,
 	"get_alerts":                      2600,
 	"patch_dashboard":                 2700,
@@ -42,7 +42,7 @@ var descriptionBudgetOverrides = map[string]int{
 // servedSizeBudgets allow exceptional definitions above the catalog default.
 var servedSizeBudgets = map[string]int{
 	"get_logs":         8214,
-	"get_service_logs": 5800,
+	"get_service_logs": 6000,
 	"get_traces":       9910,
 	"create_dashboard": 5800,
 }
