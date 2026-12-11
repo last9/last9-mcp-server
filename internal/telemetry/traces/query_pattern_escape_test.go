@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -30,6 +31,36 @@ func TestGetTracesPreservesRegexpBackslashesThroughTranslation(t *testing.T) {
 				}},
 			}},
 			match: func(re *regexp.Regexp, value string) bool { return re.MatchString(value) },
+		},
+		{
+			name: "negative filter",
+			pipeline: []map[string]interface{}{{
+				"type": "filter",
+				"query": map[string]interface{}{"$and": []interface{}{
+					map[string]interface{}{"$notregex": []interface{}{"attributes['db.statement']", `(?i)\bexample_table_extra\b`}},
+				}},
+			}},
+			match: func(re *regexp.Regexp, value string) bool { return !re.MatchString(value) },
+		},
+		{
+			name: "case-insensitive filter",
+			pipeline: []map[string]interface{}{{
+				"type": "filter",
+				"query": map[string]interface{}{"$and": []interface{}{
+					map[string]interface{}{"$iregex": []interface{}{"attributes['db.statement']", `\bexample_table\b`}},
+				}},
+			}},
+			match: func(re *regexp.Regexp, value string) bool { return re.MatchString(strings.ToLower(value)) },
+		},
+		{
+			name: "case-insensitive negative filter",
+			pipeline: []map[string]interface{}{{
+				"type": "filter",
+				"query": map[string]interface{}{"$and": []interface{}{
+					map[string]interface{}{"$inotregex": []interface{}{"attributes['db.statement']", `\bexample_table_extra\b`}},
+				}},
+			}},
+			match: func(re *regexp.Regexp, value string) bool { return !re.MatchString(strings.ToLower(value)) },
 		},
 		{
 			name: "extraction",
@@ -112,6 +143,10 @@ func traceTestPattern(stage map[string]interface{}) string {
 	query := stage["query"].(map[string]interface{})
 	conditions := query["$and"].([]interface{})
 	condition := conditions[0].(map[string]interface{})
-	args := condition["$regex"].([]interface{})
-	return args[1].(string)
+	for _, operator := range []string{"$regex", "$notregex", "$iregex", "$inotregex"} {
+		if args, ok := condition[operator].([]interface{}); ok {
+			return args[1].(string)
+		}
+	}
+	return ""
 }
