@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -722,32 +723,36 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 			return nil, nil, err
 		}
 
+		if err := logindex.Validate(args.Index); err != nil {
+			return nil, nil, fmt.Errorf("invalid index: %w", err)
+		}
+
 		startTime, endTime, err := logAttributeWindow(args.LookbackMinutes, args.StartTimeISO, args.EndTimeISO)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		region := cfg.Region
-		if args.Region != "" {
-			region = args.Region
+		if r := strings.TrimSpace(args.Region); r != "" {
+			region = r
 		}
 
-		normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
+		samplingCfg := cfg
+		samplingCfg.Region = region
+		resolvedIndex, err := logindex.Resolve(ctx, client, samplingCfg, args.Index)
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid index: %w", err)
+			return nil, nil, err
 		}
 
 		queryParams := url.Values{}
 		queryParams.Set("region", region)
 		queryParams.Set("start", fmt.Sprintf("%d", startTime))
 		queryParams.Set("end", fmt.Sprintf("%d", endTime))
-		if normalizedIndex != "" {
-			queryParams.Set("index", normalizedIndex)
+		if resolvedIndex.QueryParam != "" {
+			queryParams.Set("index", resolvedIndex.QueryParam)
 		}
 
-		samplingCfg := cfg
-		samplingCfg.Region = region
-		out, err := discoverLogAttributes(ctx, client, samplingCfg, validatedPipeline, startTime, endTime, normalizedIndex, queryParams)
+		out, err := discoverLogAttributes(ctx, client, samplingCfg, validatedPipeline, startTime, endTime, resolvedIndex.QueryParam, queryParams)
 		if err != nil {
 			return nil, nil, err
 		}
