@@ -113,6 +113,9 @@ Use {{.}} only when no dedicated tool answers the question, and build each query
 {{- if or (has "get_logs") (has "get_traces")}}
 Put the time window in `start_time_iso`/`end_time_iso` (or `lookback_minutes`), never as `Timestamp` filters in the pipeline.
 {{- end}}
+{{- with tools "get_logs"}}
+For a log-heavy or severity-less exception investigation, use {{.}} even when the service is known: parse Body fields, gate on ERROR/FATAL/CRITICAL, then aggregate before reading bounded lines{{with tools "get_service_logs"}}; {{.}} cannot run that aggregate pipeline{{end}}.
+{{- end}}
 {{- end}}
 {{- if or (has "get_logs") (has "get_traces") (has "get_service_logs") (has "prometheus_range_query") (has "get_service_profile")}}
 
