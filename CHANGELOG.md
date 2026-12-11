@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#821).
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
 ### Fixed
+- `get_traces` preserves regexp backslashes through query translation, so RE2 escapes such as word boundaries work for filters and named-capture parsing instead of silently returning zero matches (#867).
 - Code Mode workers on Linux run under a seccomp filter that blocks starting processes, `exec` and `ptrace`/`process_vm_*` access to other processes, while still letting the Go runtime create threads (#839).
 - `get_alerts` no longer fails output validation when the alerts API sends `null` for a rule's `rule_properties` or an instance's `annotations` or `group_labels`. Those maps come back as `{}`, and every typed tool output schema accepts `null` for a nested map field. (#843).
 - `create_dashboard` and `update_dashboard` schemas now declare a markdown panel's `visualization.markdown_config.content` and `full_width`, the fields the dashboard API stores, so callers no longer send an undeclared key whose content is silently dropped (#838).
