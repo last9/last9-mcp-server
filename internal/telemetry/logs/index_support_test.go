@@ -555,3 +555,464 @@ func parseRelativeURL(t *testing.T, raw string) *url.URL {
 func serviceLogsAPIResponse(message string) string {
 	return `{"data":{"result":[{"stream":{"severity":"ERROR"},"values":[["1741500000000000000","` + strings.ReplaceAll(message, `"`, `\"`) + `"]]}]}}`
 }
+
+func TestLogTools_ResolveRehydrationUUID(t *testing.T) {
+	const (
+		rehydUUID     = "11111111-2222-3333-4444-555555555555"
+		rehydBlock    = "oct_rehyd"
+		wantQueryIdx  = "rehydration_index:" + rehydBlock
+		wantDashIdx   = "rehydration:" + rehydUUID
+		rehydSettings = `{"properties":[{"id":"` + rehydUUID + `","block_name":"` + rehydBlock + `","status":"success"}]}`
+	)
+
+	for _, inputIndex := range []string{"rehydration_index:" + rehydUUID, "rehydration:" + rehydUUID} {
+		t.Run("get_logs_chunked/"+inputIndex, func(t *testing.T) {
+			var settingsCalls, queryCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/logs_settings/rehydration":
+					settingsCalls.Add(1)
+					if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+						t.Errorf("region = %q, want eu-west-1", got)
+					}
+					_, _ = w.Write([]byte(rehydSettings))
+				case constants.EndpointLogsQueryRange:
+					queryCalls.Add(1)
+					if got := r.URL.Query().Get("index"); got != wantQueryIdx {
+						t.Errorf("index = %q, want %q", got, wantQueryIdx)
+					}
+					if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+						t.Errorf("query region = %q, want eu-west-1", got)
+					}
+					_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[]}}`))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			result, _, err := NewGetLogsHandler(server.Client(), testLogsConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+				LogjsonQuery:    []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
+				LookbackMinutes: 5,
+				Index:           inputIndex,
+				Region:          "eu-west-1",
+			})
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			if settingsCalls.Load() != 1 || queryCalls.Load() != 1 {
+				t.Fatalf("calls settings=%d query=%d, want 1 and 1", settingsCalls.Load(), queryCalls.Load())
+			}
+			if parsed := parseRelativeURL(t, referenceURL(t, result)); parsed.Query().Get("index") != wantDashIdx {
+				t.Fatalf("dashboard index = %q, want %q", parsed.Query().Get("index"), wantDashIdx)
+			}
+		})
+
+		t.Run("get_logs_search_api/"+inputIndex, func(t *testing.T) {
+			var settingsCalls, queryCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/logs_settings/rehydration":
+					settingsCalls.Add(1)
+					if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+						t.Errorf("region = %q, want eu-west-1", got)
+					}
+					_, _ = w.Write([]byte(rehydSettings))
+				case constants.EndpointLogSearch:
+					queryCalls.Add(1)
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("decode search body: %v", err)
+						http.Error(w, "bad body", http.StatusBadRequest)
+						return
+					}
+					if got, _ := body["index"].(string); got != wantQueryIdx {
+						t.Errorf("search body index = %q, want %q", got, wantQueryIdx)
+					}
+					if got, _ := body["region"].(string); got != "eu-west-1" {
+						t.Errorf("search body region = %q, want eu-west-1", got)
+					}
+					_, _ = w.Write([]byte(`{"query_result":{"status":"success","data":{"resultType":"streams","result":[]}}}`))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			cfg := testLogsConfig(server.URL)
+			cfg.UseLogSearchAPI = true
+			result, _, err := NewGetLogsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+				LogjsonQuery:    []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
+				LookbackMinutes: 5,
+				Index:           inputIndex,
+				Region:          "eu-west-1",
+			})
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			if settingsCalls.Load() != 1 || queryCalls.Load() != 1 {
+				t.Fatalf("calls settings=%d query=%d, want 1 and 1", settingsCalls.Load(), queryCalls.Load())
+			}
+			if parsed := parseRelativeURL(t, referenceURL(t, result)); parsed.Query().Get("index") != wantDashIdx {
+				t.Fatalf("dashboard index = %q, want %q", parsed.Query().Get("index"), wantDashIdx)
+			}
+		})
+
+		t.Run("get_service_logs/"+inputIndex, func(t *testing.T) {
+			var settingsCalls, queryCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/logs_settings/rehydration":
+					settingsCalls.Add(1)
+					_, _ = w.Write([]byte(rehydSettings))
+				case constants.EndpointLogsQueryRange:
+					queryCalls.Add(1)
+					if got := r.URL.Query().Get("index"); got != wantQueryIdx {
+						t.Errorf("index = %q, want %q", got, wantQueryIdx)
+					}
+					_, _ = w.Write([]byte(serviceLogsAPIResponse("rehydrated line")))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			result, _, err := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+				ServiceName:     "api",
+				LookbackMinutes: 5,
+				Index:           inputIndex,
+			})
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			if settingsCalls.Load() != 1 || queryCalls.Load() != 1 {
+				t.Fatalf("calls settings=%d query=%d, want 1 and 1", settingsCalls.Load(), queryCalls.Load())
+			}
+			if parsed := parseRelativeURL(t, referenceURL(t, result)); parsed.Query().Get("index") != wantDashIdx {
+				t.Fatalf("dashboard index = %q, want %q", parsed.Query().Get("index"), wantDashIdx)
+			}
+		})
+
+		t.Run("get_log_attributes/"+inputIndex, func(t *testing.T) {
+			var settingsCalls, labelsCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/logs_settings/rehydration":
+					settingsCalls.Add(1)
+					if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+						t.Errorf("region = %q, want eu-west-1", got)
+					}
+					_, _ = w.Write([]byte(rehydSettings))
+				case "/logs/api/v1/labels":
+					labelsCalls.Add(1)
+					if got := r.URL.Query().Get("index"); got != wantQueryIdx {
+						t.Errorf("index = %q, want %q", got, wantQueryIdx)
+					}
+					if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+						t.Errorf("labels region = %q, want eu-west-1", got)
+					}
+					_, _ = w.Write([]byte(`{"status":"success","data":["ServiceName","severity"]}`))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			result, _, err := NewGetLogAttributesHandler(server.Client(), testLogsConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesArgs{
+				LookbackMinutes: 15,
+				Index:           inputIndex,
+				Region:          "eu-west-1",
+			})
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			if settingsCalls.Load() != 1 || labelsCalls.Load() != 1 {
+				t.Fatalf("calls settings=%d labels=%d, want 1 and 1", settingsCalls.Load(), labelsCalls.Load())
+			}
+			if parsed := parseRelativeURL(t, referenceURL(t, result)); parsed.Query().Get("index") != wantDashIdx {
+				t.Fatalf("dashboard index = %q, want %q", parsed.Query().Get("index"), wantDashIdx)
+			}
+		})
+
+		t.Run("get_log_attributes_for_pipeline/"+inputIndex, func(t *testing.T) {
+			var settingsCalls, seriesCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/logs_settings/rehydration":
+					settingsCalls.Add(1)
+					if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+						t.Errorf("region = %q, want eu-west-1", got)
+					}
+					_, _ = w.Write([]byte(rehydSettings))
+				case constants.EndpointLogsSeries:
+					seriesCalls.Add(1)
+					if got := r.URL.Query().Get("index"); got != wantQueryIdx {
+						t.Errorf("index = %q, want %q", got, wantQueryIdx)
+					}
+					if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+						t.Errorf("series region = %q, want eu-west-1", got)
+					}
+					_, _ = w.Write([]byte(`{"status":"success","data":[{"ServiceName":"api"}]}`))
+				case constants.EndpointLogsQueryRange:
+					if got := r.URL.Query().Get("index"); got != wantQueryIdx {
+						t.Errorf("sample index = %q, want %q", got, wantQueryIdx)
+					}
+					_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[]}}`))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			_, _, err := NewGetLogAttributesForPipelineHandler(server.Client(), testLogsConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesForPipelineArgs{
+				Pipeline:        []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
+				LookbackMinutes: 15,
+				Index:           inputIndex,
+				Region:          "eu-west-1",
+			})
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			if settingsCalls.Load() != 1 || seriesCalls.Load() != 1 {
+				t.Fatalf("calls settings=%d series=%d, want 1 and 1", settingsCalls.Load(), seriesCalls.Load())
+			}
+		})
+
+		t.Run("get_log_patterns/"+inputIndex, func(t *testing.T) {
+			var settingsCalls, searchCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/logs_settings/rehydration":
+					settingsCalls.Add(1)
+					if got := r.URL.Query().Get("region"); got != "eu-west-1" {
+						t.Errorf("region = %q, want eu-west-1", got)
+					}
+					_, _ = w.Write([]byte(rehydSettings))
+				case constants.EndpointLogSearch:
+					searchCalls.Add(1)
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("decode search body: %v", err)
+						http.Error(w, "bad body", http.StatusBadRequest)
+						return
+					}
+					if got, _ := body["index"].(string); got != wantQueryIdx {
+						t.Errorf("search body index = %q, want %q", got, wantQueryIdx)
+					}
+					_, _ = w.Write([]byte(`{"query_result":{"status":"success","data":{"resultType":"streams","result":[]}}}`))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			cfg := apiModeCfg(server.URL)
+			cfg.OrgSlug = "last9"
+			result, _, err := NewGetLogPatternsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
+				LogPatternScopeArgs: LogPatternScopeArgs{
+					ServiceName:  "api",
+					StartTimeISO: patternWindowStartISO,
+					EndTimeISO:   patternWindowEndISO,
+					Index:        inputIndex,
+				},
+				Region: "eu-west-1",
+			})
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			if settingsCalls.Load() != 1 || searchCalls.Load() != 1 {
+				t.Fatalf("calls settings=%d search=%d, want 1 and 1", settingsCalls.Load(), searchCalls.Load())
+			}
+			if parsed := parseRelativeURL(t, referenceURL(t, result)); parsed.Query().Get("index") != wantDashIdx {
+				t.Fatalf("dashboard index = %q, want %q", parsed.Query().Get("index"), wantDashIdx)
+			}
+		})
+
+		t.Run("get_emerging_log_patterns/"+inputIndex, func(t *testing.T) {
+			var settingsCalls, searchCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/logs_settings/rehydration":
+					settingsCalls.Add(1)
+					_, _ = w.Write([]byte(rehydSettings))
+				case constants.EndpointLogSearch:
+					searchCalls.Add(1)
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("decode search body: %v", err)
+						http.Error(w, "bad body", http.StatusBadRequest)
+						return
+					}
+					if got, _ := body["index"].(string); got != wantQueryIdx {
+						t.Errorf("search body index = %q, want %q", got, wantQueryIdx)
+					}
+					_, _ = w.Write([]byte(`{"query_result":{"status":"success","data":{"resultType":"streams","result":[]}}}`))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			cfg := apiModeCfg(server.URL)
+			cfg.OrgSlug = "last9"
+			result, _, err := NewGetEmergingLogPatternsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetEmergingLogPatternsArgs{
+				LogPatternScopeArgs: LogPatternScopeArgs{
+					ServiceName:  "api",
+					StartTimeISO: patternWindowStartISO,
+					EndTimeISO:   patternWindowEndISO,
+					Index:        inputIndex,
+				},
+			})
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			if settingsCalls.Load() != 1 || searchCalls.Load() != 2 {
+				t.Fatalf("calls settings=%d search=%d, want 1 and 2", settingsCalls.Load(), searchCalls.Load())
+			}
+			if parsed := parseRelativeURL(t, referenceURL(t, result)); parsed.Query().Get("index") != wantDashIdx {
+				t.Fatalf("dashboard index = %q, want %q", parsed.Query().Get("index"), wantDashIdx)
+			}
+		})
+	}
+}
+
+func TestGetServiceLogsHandler_RejectsInvalidHTTPStatusBeforeIndexLookup(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	_, _, err := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+		ServiceName:    "api",
+		HTTPStatusCode: "not-a-code",
+		Index:          "rehydration_index:11111111-2222-3333-4444-555555555555",
+	})
+	if err == nil {
+		t.Fatal("expected error for invalid http_status_code")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("expected 0 HTTP requests, got %d", calls.Load())
+	}
+}
+
+func TestLogTools_FailFastOnUnresolvableRehydrationUUID(t *testing.T) {
+	const missingUUID = "11111111-2222-3333-4444-555555555555"
+
+	cases := []struct {
+		name     string
+		response string
+		wantErr  string
+	}{
+		{
+			name:     "unknown UUID",
+			response: `{"properties":[]}`,
+			wantErr:  "not found in region",
+		},
+		{
+			name:     "expired UUID",
+			response: `{"properties":[{"id":"` + missingUUID + `","block_name":"oct_rehyd","status":"expired"}]}`,
+			wantErr:  "status: expired",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var settingsCalls, logQueryCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/logs_settings/rehydration" {
+					settingsCalls.Add(1)
+					_, _ = w.Write([]byte(tc.response))
+					return
+				}
+				logQueryCalls.Add(1)
+				t.Errorf("unexpected log query path %s", r.URL.Path)
+				http.Error(w, "unexpected log query", http.StatusInternalServerError)
+			}))
+			defer server.Close()
+
+			cfg := apiModeCfg(server.URL)
+			idx := "rehydration_index:" + missingUUID
+
+			callers := map[string]func() error{
+				"get_logs": func() error {
+					_, _, err := NewGetLogsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+						LogjsonQuery:    []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
+						LookbackMinutes: 5,
+						Index:           idx,
+					})
+					return err
+				},
+				"get_service_logs": func() error {
+					_, _, err := NewGetServiceLogsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+						ServiceName:     "api",
+						LookbackMinutes: 5,
+						Index:           idx,
+					})
+					return err
+				},
+				"get_log_attributes": func() error {
+					_, _, err := NewGetLogAttributesHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesArgs{
+						LookbackMinutes: 15,
+						Index:           idx,
+					})
+					return err
+				},
+				"get_log_attributes_for_pipeline": func() error {
+					_, _, err := NewGetLogAttributesForPipelineHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesForPipelineArgs{
+						Pipeline:        []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
+						LookbackMinutes: 15,
+						Index:           idx,
+					})
+					return err
+				},
+				"get_log_patterns": func() error {
+					_, _, err := NewGetLogPatternsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
+						LogPatternScopeArgs: LogPatternScopeArgs{
+							ServiceName:  "api",
+							StartTimeISO: patternWindowStartISO,
+							EndTimeISO:   patternWindowEndISO,
+							Index:        idx,
+						},
+					})
+					return err
+				},
+				"get_emerging_log_patterns": func() error {
+					_, _, err := NewGetEmergingLogPatternsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetEmergingLogPatternsArgs{
+						LogPatternScopeArgs: LogPatternScopeArgs{
+							ServiceName:  "api",
+							StartTimeISO: patternWindowStartISO,
+							EndTimeISO:   patternWindowEndISO,
+							Index:        idx,
+						},
+					})
+					return err
+				},
+			}
+
+			for toolName, call := range callers {
+				t.Run(toolName, func(t *testing.T) {
+					beforeSettings := settingsCalls.Load()
+					err := call()
+					if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+						t.Fatalf("%s error = %v, want substring %q", toolName, err, tc.wantErr)
+					}
+					if settingsCalls.Load() != beforeSettings+1 {
+						t.Fatalf("%s made %d settings calls, want 1", toolName, settingsCalls.Load()-beforeSettings)
+					}
+					if logQueryCalls.Load() != 0 {
+						t.Fatalf("%s made %d log query calls after failing index resolution", toolName, logQueryCalls.Load())
+					}
+				})
+			}
+		})
+	}
+}

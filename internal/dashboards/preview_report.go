@@ -15,7 +15,7 @@ const (
 )
 
 func previewPanels(ctx context.Context, exec *validateExecutor, parsed *validatedDashboardArgs) (map[string]any, error) {
-	definitionErr := errors.Join(validatePreviewSchema(parsed.definition, dashboardObjectSchema("")), validateDashboardDefinition(parsed.definition))
+	definitionErr := validateDashboardVariables(parsed.definition)
 	if definitionErr != nil {
 		return invalidPreviewReport(parsed, definitionErr), nil
 	}
@@ -41,6 +41,10 @@ func previewPanels(ctx context.Context, exec *validateExecutor, parsed *validate
 	}
 	validation := report["summary"].(map[string]any)
 	validation["definition_error"] = nil
+	if err := errors.Join(validatePreviewSchema(parsed.definition, dashboardObjectSchema("")), checkDashboardQueryTypes(parsed.definition)); err != nil {
+		validation["overall"] = "fail"
+		validation["definition_error"] = err.Error()
+	}
 	return map[string]any{
 		"validation": validation, "panels": panels, "window": report["window"],
 		"saved": false,

@@ -66,6 +66,9 @@ func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := scope.resolveIndex(ctx, client, requestCfg); err != nil {
+			return nil, nil, err
+		}
 
 		linkCtx, cancelLink := context.WithCancel(ctx)
 		defer cancelLink()
