@@ -182,6 +182,36 @@ func TestGetRelatedLogsBoundsLargeResponses(t *testing.T) {
 	}
 }
 
+func TestGetRelatedLogsKeepsFittingAnchorBesideOversizedNeighbor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		response := map[string]any{
+			"before": []any{map[string]any{"stream": map[string]string{"service.name": "api"}, "values": [][]string{{"999", strings.Repeat("x", maxRawResultBytes)}}}},
+			"after":  []any{map[string]any{"stream": map[string]string{"service.name": "api"}, "values": [][]string{{"1000", "anchor"}}}},
+			"stats":  map[string]any{},
+		}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode: %v", err)
+		}
+	}))
+	defer srv.Close()
+	handler := NewGetRelatedLogsHandler(srv.Client(), relatedLogsTestConfig(srv.URL))
+
+	result, _, err := handler(context.Background(), nil, GetRelatedLogsArgs{TimestampNS: "1000", Service: "api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("result = %+v", result)
+	}
+	var out relatedLogsOutput
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Before) != 0 || len(out.After) != 1 || out.After[0].TimestampNS != "1000" || out.After[0].Body != "anchor" {
+		t.Fatalf("bounded response = %+v", out)
+	}
+}
+
 func relatedLogsTestConfig(url string) models.Config {
 	return models.Config{APIBaseURL: url, Region: "us-east-1", TokenManager: &auth.TokenManager{AccessToken: "t", ExpiresAt: time.Now().Add(time.Hour)}}
 }
