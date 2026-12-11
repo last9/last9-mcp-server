@@ -754,8 +754,10 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 		if args.Region != "" {
 			region = args.Region
 		}
+		samplingCfg := cfg
+		samplingCfg.Region = region
 
-		normalizedIndex, err := utils.ResolveLogIndexQueryParam(ctx, client, cfg, args.Index)
+		normalizedIndex, err := utils.ResolveLogIndexQueryParam(ctx, client, samplingCfg, args.Index)
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid index: %w", err)
 		}
@@ -768,8 +770,6 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 			queryParams.Set("index", normalizedIndex)
 		}
 
-		samplingCfg := cfg
-		samplingCfg.Region = region
 		out, err := discoverLogAttributes(ctx, client, samplingCfg, validatedPipeline, startTime, endTime, normalizedIndex, queryParams)
 		if err != nil {
 			return nil, nil, err

@@ -101,8 +101,10 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 		if args.Region != "" {
 			region = args.Region
 		}
+		effectiveCfg := cfg
+		effectiveCfg.Region = region
 
-		normalizedIndex, err := utils.ResolveLogIndexQueryParam(ctx, client, cfg, args.Index)
+		normalizedIndex, err := utils.ResolveLogIndexQueryParam(ctx, client, effectiveCfg, args.Index)
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid index: %w", err)
 		}
@@ -115,7 +117,7 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			queryParams.Set("index", normalizedIndex)
 		}
 
-		data, err := fetchLogLabels(ctx, client, cfg, queryParams)
+		data, err := fetchLogLabels(ctx, client, effectiveCfg, queryParams)
 		if err != nil {
 			return nil, nil, err
 		}
