@@ -1,4 +1,4 @@
-Fetch log lines for one service.
+Fetch log lines for one service (`service_name`, optional `severity_filters`, `body_filters`, `http_status_class`/`http_status_code`, `attribute_filters`, `env`, `index`, `limit`).
 
 **Profile first:** Call `get_service_profile`. Route using `signal_shape` and `telemetry`; see `last9://reference/investigation`. If results contradict the profile, use discovery tools (profile TTL: 15min).
 
@@ -18,13 +18,14 @@ Fetch log lines for one service.
 
 **Time/index:** `lookback_minutes` default 60, min 1; `body_filters` requires explicit `lookback_minutes` or `start_time_iso`. Use `start_time_iso`+`end_time_iso` (RFC3339) for absolute windows. Use a named `index` (`physical_index:<name>` / `rehydration_index:<block>`) or one from `get_service_profile`. Match env via `log_index_envs`; query matching indexes separately. Omit `index` for `default` or unknown.
 
-Reference: `last9://reference/service_logs`. Logjson: `last9://reference/logjson`
+Full service-logs reference: `last9://reference/service_logs`. Logjson: `last9://reference/logjson`
 
 ## When to use
 Lines for one known service, filtered by severity, HTTP status, named attributes or body text.
 
 ## When not to use
 - Aggregates, percentiles, numeric comparisons or exception aggregates: `get_logs`
+- Root-cause lines after `get_exceptions`: `get_logs` with a small limit
 
 ## Pairs well with
 - `get_service_profile` (index/env)
