@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -134,6 +135,50 @@ func TestGetRelatedLogsRejectsMalformedStreamValue(t *testing.T) {
 	_, _, err := handler(context.Background(), nil, GetRelatedLogsArgs{TimestampNS: "1", Service: "api"})
 	if err == nil || !strings.Contains(err.Error(), "want 2") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestGetRelatedLogsBoundsLargeResponses(t *testing.T) {
+	values := make([][]string, 0, 2000)
+	for i := 1; i <= 2000; i++ {
+		values = append(values, []string{strconv.Itoa(i), strings.Repeat("x", 80)})
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		response := map[string]any{
+			"before": []any{map[string]any{"stream": map[string]string{"service.name": "api"}, "values": values[:1000]}},
+			"after":  []any{map[string]any{"stream": map[string]string{"service.name": "api"}, "values": values[1000:]}},
+			"stats":  map[string]any{},
+		}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode: %v", err)
+		}
+	}))
+	defer srv.Close()
+	handler := NewGetRelatedLogsHandler(srv.Client(), relatedLogsTestConfig(srv.URL))
+
+	result, _, err := handler(context.Background(), nil, GetRelatedLogsArgs{TimestampNS: "1000", Service: "api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded)+sdkResultTypeBytes > maxRawResultBytes {
+		t.Fatalf("result size = %d, want <= %d", len(encoded)+sdkResultTypeBytes, maxRawResultBytes)
+	}
+	var out relatedLogsOutput
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.RawLimit == nil || out.RawLimit["fetched_entries"] != float64(2000) || out.Hint == "" {
+		t.Fatalf("bounded response metadata = %+v", out)
+	}
+	if len(out.Before) == 0 || out.Before[len(out.Before)-1].TimestampNS != "1000" {
+		t.Fatalf("before entries do not retain the log closest to the anchor: %+v", out.Before)
+	}
+	if len(out.After) == 0 || out.After[0].TimestampNS != "1001" {
+		t.Fatalf("after entries do not retain the log closest to the anchor: %+v", out.After)
 	}
 }
 
