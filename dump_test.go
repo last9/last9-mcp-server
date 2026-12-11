@@ -97,6 +97,53 @@ func TestServedQueryToolSchemas(t *testing.T) {
 	}
 }
 
+func TestAttributeToolSchemasDocumentRehydrationIDForm(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			InputSchema struct {
+				Properties map[string]struct {
+					Description string `json:"description"`
+				} `json:"properties"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	wantTools := map[string]bool{
+		"get_log_attributes":              false,
+		"get_log_attributes_for_pipeline": false,
+	}
+	for _, tool := range out.Tools {
+		if _, ok := wantTools[tool.Name]; !ok {
+			continue
+		}
+		wantTools[tool.Name] = true
+		for source, text := range map[string]string{
+			"description":              tool.Description,
+			"index schema description": tool.InputSchema.Properties["index"].Description,
+		} {
+			for _, want := range []string{"physical:<id>", "rehydration:<id>"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s %s missing %q: %q", tool.Name, source, want, text)
+				}
+			}
+		}
+	}
+	for name, found := range wantTools {
+		if !found {
+			t.Errorf("served tools missing %s", name)
+		}
+	}
+}
+
 func TestGetDatabasesDescriptionFollowUpContract(t *testing.T) {
 	var buf bytes.Buffer
 	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
