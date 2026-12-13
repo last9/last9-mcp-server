@@ -200,6 +200,11 @@ func TestTrackerBoundsScheduledFlushesAtSessionCapacity(t *testing.T) {
 	if activeTimers > maxSessions {
 		t.Fatalf("active deferred flushes = %d, want at most %d", activeTimers, maxSessions)
 	}
+	now = now.Add(sessionTTL + time.Second)
+	tracker.expire(now)
+	if activeTimers != 0 {
+		t.Fatalf("active deferred flushes after expiry = %d, want 0", activeTimers)
+	}
 }
 
 func TestTrackerBoundsSessionKeysAtCapacity(t *testing.T) {

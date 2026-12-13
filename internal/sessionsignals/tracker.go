@@ -48,7 +48,7 @@ type sessionState struct {
 	clientName, clientVersion string
 	lastSeen, lastReport      time.Time
 	pending                   []Signal
-	flushScheduled            bool
+	flushTimer                scheduledTimer
 }
 type handledKey struct{}
 
@@ -215,18 +215,17 @@ func retainedCallerString(value string) bool {
 }
 
 func (t *Tracker) scheduleFlush(ctx context.Context, id string, s *sessionState, delay time.Duration) {
-	if s.flushScheduled {
+	if s.flushTimer != nil {
 		return
 	}
-	s.flushScheduled = true
 	flushCtx := context.WithoutCancel(ctx)
-	t.afterFunc(delay, func() {
+	s.flushTimer = t.afterFunc(delay, func() {
 		t.mu.Lock()
 		if t.sessions[id] != s {
 			t.mu.Unlock()
 			return
 		}
-		s.flushScheduled = false
+		s.flushTimer = nil
 		if len(s.pending) == 0 {
 			t.mu.Unlock()
 			return
@@ -264,7 +263,7 @@ func apiSignals(in []Signal) []apisignals.Signal {
 func (t *Tracker) expire(now time.Time) {
 	for id, s := range t.sessions {
 		if now.Sub(s.lastSeen) > sessionTTL {
-			delete(t.sessions, id)
+			t.removeSession(id, s)
 		}
 	}
 }
@@ -276,5 +275,12 @@ func (t *Tracker) evictOldest() {
 			oldestID, oldest = id, s.lastSeen
 		}
 	}
-	delete(t.sessions, oldestID)
+	t.removeSession(oldestID, t.sessions[oldestID])
+}
+
+func (t *Tracker) removeSession(id string, s *sessionState) {
+	if s.flushTimer != nil {
+		s.flushTimer.Stop()
+	}
+	delete(t.sessions, id)
 }
