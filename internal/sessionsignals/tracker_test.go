@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -158,6 +159,88 @@ func TestFailingSenderDoesNotDelayOrChangeResult(t *testing.T) {
 	}
 	if got := result.(*mcp.CallToolResult); !got.IsError {
 		t.Fatal("tool result changed")
+	}
+}
+
+func TestTrackerBoundsDeliveriesAcrossSessionChurn(t *testing.T) {
+	release := make(chan struct{})
+	var started atomic.Int32
+	tracker := NewTracker("server", func(ctx context.Context, _ apisignals.Input) error {
+		started.Add(1)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+
+	start := time.Now()
+	for i := 0; i < maxSessions+100; i++ {
+		tracker.record(context.Background(), fmt.Sprintf("session-%d", i), nil, Call{
+			ToolName: "get_logs", StartTime: start.Add(time.Duration(i) * time.Microsecond),
+			Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline,
+		})
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("session churn blocked for %s", elapsed)
+	}
+	if got := started.Load(); got > maxConcurrentDeliveries {
+		t.Fatalf("concurrent deliveries = %d, want at most %d", got, maxConcurrentDeliveries)
+	}
+	if got := tracker.droppedDeliveries.Load(); got == 0 {
+		t.Fatal("dropped deliveries = 0, want saturation to be counted")
+	}
+
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for len(deliverySlots) != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := len(deliverySlots); got != 0 {
+		t.Fatalf("occupied delivery slots after release = %d, want 0", got)
+	}
+	tracker.record(context.Background(), "recovered", nil, Call{
+		ToolName: "get_logs", StartTime: start.Add(time.Hour), Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline,
+	})
+	deadline = time.Now().Add(time.Second)
+	for started.Load() <= maxConcurrentDeliveries && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := started.Load(); got != maxConcurrentDeliveries+1 {
+		t.Fatalf("deliveries after recovery = %d, want %d", got, maxConcurrentDeliveries+1)
+	}
+}
+
+func TestTrackerRateLimitsFromDrainTime(t *testing.T) {
+	now := time.Unix(180, 0)
+	var scheduledAt time.Time
+	reports := make(chan apisignals.Input, 2)
+	tracker := NewTracker("server", func(_ context.Context, in apisignals.Input) error {
+		reports <- in
+		return nil
+	})
+	tracker.now = func() time.Time { return now }
+	tracker.afterFunc = func(delay time.Duration, _ func()) scheduledTimer {
+		scheduledAt = now.Add(delay)
+		return &fakeScheduledTimer{}
+	}
+
+	tracker.record(context.Background(), "session", nil, Call{
+		ToolName: "get_logs", StartTime: time.Unix(0, 0), Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline,
+	})
+	<-reports
+	now = time.Unix(181, 0)
+	tracker.record(context.Background(), "session", nil, Call{
+		ToolName: "get_traces", StartTime: now, Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline,
+	})
+	if want := time.Unix(240, 0); !scheduledAt.Equal(want) {
+		t.Fatalf("next report scheduled at %s, want %s", scheduledAt, want)
+	}
+	select {
+	case report := <-reports:
+		t.Fatalf("second report sent before rate limit: %+v", report.Signals)
+	default:
 	}
 }
 
