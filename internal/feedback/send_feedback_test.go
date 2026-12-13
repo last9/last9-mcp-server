@@ -40,7 +40,7 @@ func TestSendFeedbackIncludesEnabledReceipt(t *testing.T) {
 	defer srv.Close()
 
 	receipt := apifeedback.Receipt{ToolName: "get_logs", TraceID: "0123456789abcdef0123456789abcdef", ErrorClass: "tool_error", DurationMS: 12}
-	handler := NewSendFeedbackHandler(srv.Client(), testConfig(srv.URL), func(context.Context, string) *apifeedback.Receipt { return &receipt })
+	handler := newSendFeedbackHandler(srv.Client(), testConfig(srv.URL), func(context.Context, string) *apifeedback.Receipt { return &receipt })
 	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SendFeedbackArgs{Category: "bug", Summary: "logs failed", ToolName: "get_logs"}); err != nil {
 		t.Fatal(err)
 	}
