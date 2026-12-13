@@ -50,7 +50,11 @@ type sessionState struct {
 	pending                   []Signal
 	flushTimer                scheduledTimer
 }
-type handledKey struct{}
+type callStateKey struct{}
+type callState struct {
+	handled bool
+	traceID string
+}
 
 func NewTracker(serverVersion string, sender Sender) *Tracker {
 	return &Tracker{
@@ -92,8 +96,11 @@ func (t *Tracker) Receipt(ctx context.Context, toolName string) *apifeedback.Rec
 }
 
 func MarkHandled(ctx context.Context) {
-	if handled, _ := ctx.Value(handledKey{}).(*bool); handled != nil {
-		*handled = true
+	if state, _ := ctx.Value(callStateKey{}).(*callState); state != nil {
+		state.handled = true
+		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+			state.traceID = sc.TraceID().String()
+		}
 	}
 }
 
@@ -109,16 +116,13 @@ func (t *Tracker) Middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if !retainedCallerString(call.Params.Name) {
 			return next(ctx, method, req)
 		}
-		handled := false
+		state := &callState{}
 		start := t.now()
-		result, err := next(context.WithValue(ctx, handledKey{}, &handled), method, req)
+		result, err := next(context.WithValue(ctx, callStateKey{}, state), method, req)
 		toolResult, _ := result.(*mcp.CallToolResult)
-		outcome, class := classify(toolResult, err, handled)
+		outcome, class := classify(toolResult, err, state.handled)
 		hash := sha256.Sum256(call.Params.Arguments)
-		record := Call{ToolName: call.Params.Name, StartTime: start, Duration: t.now().Sub(start), Outcome: outcome, ErrorClass: class, ArgumentHash: hex.EncodeToString(hash[:])}
-		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
-			record.TraceID = sc.TraceID().String()
-		}
+		record := Call{ToolName: call.Params.Name, StartTime: start, Duration: t.now().Sub(start), Outcome: outcome, ErrorClass: class, ArgumentHash: hex.EncodeToString(hash[:]), TraceID: state.traceID}
 		t.record(ctx, utils.RequestSessionID(ctx), utils.RequestClientInfo(ctx, call), start, record)
 		return result, err
 	}
