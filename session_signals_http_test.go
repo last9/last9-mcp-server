@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -150,6 +151,78 @@ func TestSessionSignalsIgnoreToolsOutsideRegisteredSurface(t *testing.T) {
 	}
 	if receipt := tracker.Receipt(ctx, "get_current_time"); receipt == nil || receipt.TraceID != "cccccccccccccccccccccccccccccccc" {
 		t.Fatalf("Receipt(get_current_time) = %+v, want enabled tool receipt", receipt)
+	}
+}
+
+func TestSessionSignalsReportChangedEmptyTypedToolResults(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("[]"))
+	}))
+	t.Cleanup(upstream.Close)
+	reports := make(chan apisignals.Input, 1)
+	tracker := sessionsignals.NewTracker("test", func(_ context.Context, in apisignals.Input) error {
+		reports <- in
+		return nil
+	})
+	cfg := writeToolTestConfig(upstream.URL)
+	server, err := buildServerWithSignalTracker(cfg, tracker, testSignalCallerMiddleware)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(NewHTTPServer(server, cfg, nil).Handler())
+	t.Cleanup(httpServer.Close)
+
+	initialize := func() string {
+		t.Helper()
+		body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"signal-test","version":"1"}}}`
+		status, sessionID, raw := postMCP(t, httpServer.URL+"/mcp", "", body)
+		if status != http.StatusOK || sessionID == "" {
+			t.Fatalf("initialize returned HTTP %d, session %q: %s", status, sessionID, raw)
+		}
+		return sessionID
+	}
+	call := func(sessionID, service string) {
+		t.Helper()
+		arguments, err := json.Marshal(map[string]any{
+			"end_time_iso":     "2026-01-01T00:30:00Z",
+			"lookback_minutes": 15,
+			"service_name":     service,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_exceptions","arguments":` + string(arguments) + `}}`
+		status, _, raw := postMCP(t, httpServer.URL+"/mcp", sessionID, body)
+		if status != http.StatusOK {
+			t.Fatalf("get_exceptions returned HTTP %d: %s", status, raw)
+		}
+	}
+
+	identicalSession := initialize()
+	for range 3 {
+		call(identicalSession, "checkout")
+	}
+	select {
+	case report := <-reports:
+		t.Fatalf("identical empty calls produced report: %+v", report.Signals)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	changedSession := initialize()
+	for _, service := range []string{"checkout", "payments", "catalog"} {
+		call(changedSession, service)
+	}
+	select {
+	case report := <-reports:
+		if len(report.Signals) != 1 {
+			t.Fatalf("signals = %+v, want one repeated empty result", report.Signals)
+		}
+		signal := report.Signals[0]
+		if signal.Signal != sessionsignals.SignalRepeatedEmptyResult || signal.ToolName != "get_exceptions" || signal.Count != 3 {
+			t.Fatalf("signal = %+v, want get_exceptions repeated_empty_result at count 3", signal)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for repeated empty result signal")
 	}
 }
 
