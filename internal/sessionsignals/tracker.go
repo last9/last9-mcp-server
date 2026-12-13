@@ -48,9 +48,9 @@ func NewTracker(serverVersion string, sender Sender) *Tracker {
 	return &Tracker{sessions: map[string]*sessionState{}, sender: sender, serverVersion: serverVersion, now: time.Now}
 }
 
-func (t *Tracker) RecentCalls(ctx context.Context) []apifeedback.RecentCall {
+func (t *Tracker) Receipt(ctx context.Context, toolName string) *apifeedback.Receipt {
 	id := utils.RequestSessionID(ctx)
-	if id == "" {
+	if id == "" || toolName == "" {
 		return nil
 	}
 	t.mu.Lock()
@@ -60,15 +60,21 @@ func (t *Tracker) RecentCalls(ctx context.Context) []apifeedback.RecentCall {
 	if s == nil {
 		return nil
 	}
-	calls := make([]apifeedback.RecentCall, len(s.detector.calls))
-	for i, call := range s.detector.calls {
-		calls[i] = apifeedback.RecentCall{
-			ToolName: call.ToolName, StartTime: call.StartTime.UTC().Format(time.RFC3339Nano),
-			DurationMS: call.Duration.Milliseconds(), Outcome: call.Outcome, ErrorClass: call.ErrorClass,
-			ArgumentsDiffer: call.ArgumentsDiffer, TraceID: call.TraceID,
+	for i := len(s.detector.calls) - 1; i >= 0; i-- {
+		call := s.detector.calls[i]
+		if call.ToolName != toolName {
+			continue
 		}
+		if call.TraceID == "" {
+			return nil
+		}
+		durationMS := call.Duration.Milliseconds()
+		if durationMS < 0 {
+			durationMS = 0
+		}
+		return &apifeedback.Receipt{ToolName: call.ToolName, TraceID: call.TraceID, ErrorClass: call.ErrorClass, DurationMS: durationMS}
 	}
-	return calls
+	return nil
 }
 
 func MarkHandled(ctx context.Context) {

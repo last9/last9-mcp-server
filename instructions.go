@@ -7,7 +7,6 @@ import (
 	"text/template"
 
 	"last9-mcp/internal/auth"
-	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/toolsets"
@@ -69,8 +68,8 @@ type codeModeOptions struct {
 
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
-func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config, summaries ...feedback.SessionSummary) (toolsets.Set, toolsets.Set, error) {
-	surface, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient(), summaries...)
+func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) (toolsets.Set, toolsets.Set, error) {
+	surface, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
 	if err != nil {
 		return nil, nil, fmt.Errorf("register tools: %w", err)
 	}
