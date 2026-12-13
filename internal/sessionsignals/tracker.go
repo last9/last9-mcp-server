@@ -219,14 +219,15 @@ func (t *Tracker) scheduleFlush(ctx context.Context, id string, s *sessionState,
 		return
 	}
 	flushCtx := context.WithoutCancel(ctx)
-	s.flushTimer = t.afterFunc(delay, func() {
+	var timer scheduledTimer
+	timer = t.afterFunc(delay, func() {
 		t.mu.Lock()
-		if t.sessions[id] != s {
+		if t.sessions[id] != s || s.flushTimer != timer {
 			t.mu.Unlock()
 			return
 		}
-		s.flushTimer = nil
 		if len(s.pending) == 0 {
+			t.stopFlush(s)
 			t.mu.Unlock()
 			return
 		}
@@ -234,9 +235,11 @@ func (t *Tracker) scheduleFlush(ctx context.Context, id string, s *sessionState,
 		t.mu.Unlock()
 		t.send(flushCtx, input)
 	})
+	s.flushTimer = timer
 }
 
 func (t *Tracker) takePending(s *sessionState, now time.Time) apisignals.Input {
+	t.stopFlush(s)
 	signals := append([]Signal(nil), s.pending...)
 	s.pending = nil
 	s.lastReport = now
@@ -279,8 +282,14 @@ func (t *Tracker) evictOldest() {
 }
 
 func (t *Tracker) removeSession(id string, s *sessionState) {
-	if s.flushTimer != nil {
-		s.flushTimer.Stop()
-	}
+	t.stopFlush(s)
 	delete(t.sessions, id)
+}
+
+func (t *Tracker) stopFlush(s *sessionState) {
+	if s.flushTimer == nil {
+		return
+	}
+	s.flushTimer.Stop()
+	s.flushTimer = nil
 }
