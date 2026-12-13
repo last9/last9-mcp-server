@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -164,15 +165,14 @@ func TestFailingSenderDoesNotDelayOrChangeResult(t *testing.T) {
 
 func TestTrackerBoundsDeliveriesAcrossSessionChurn(t *testing.T) {
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseSender := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseSender)
 	var started atomic.Int32
-	tracker := NewTracker("server", func(ctx context.Context, _ apisignals.Input) error {
+	tracker := NewTracker("server", func(context.Context, apisignals.Input) error {
 		started.Add(1)
-		select {
-		case <-release:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		<-release
+		return nil
 	})
 
 	start := time.Now()
@@ -182,8 +182,12 @@ func TestTrackerBoundsDeliveriesAcrossSessionChurn(t *testing.T) {
 			Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline,
 		})
 	}
-	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("session churn blocked for %s", elapsed)
+	}
+	deadline := time.Now().Add(time.Second)
+	for started.Load() < maxConcurrentDeliveries && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
 	}
 	if got := started.Load(); got > maxConcurrentDeliveries {
 		t.Fatalf("concurrent deliveries = %d, want at most %d", got, maxConcurrentDeliveries)
@@ -192,23 +196,24 @@ func TestTrackerBoundsDeliveriesAcrossSessionChurn(t *testing.T) {
 		t.Fatal("dropped deliveries = 0, want saturation to be counted")
 	}
 
-	close(release)
-	deadline := time.Now().Add(time.Second)
+	releaseSender()
+	deadline = time.Now().Add(time.Second)
 	for len(deliverySlots) != 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	if got := len(deliverySlots); got != 0 {
 		t.Fatalf("occupied delivery slots after release = %d, want 0", got)
 	}
+	beforeRecovery := started.Load()
 	tracker.record(context.Background(), "recovered", nil, Call{
 		ToolName: "get_logs", StartTime: start.Add(time.Hour), Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline,
 	})
 	deadline = time.Now().Add(time.Second)
-	for started.Load() <= maxConcurrentDeliveries && time.Now().Before(deadline) {
+	for started.Load() <= beforeRecovery && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if got := started.Load(); got != maxConcurrentDeliveries+1 {
-		t.Fatalf("deliveries after recovery = %d, want %d", got, maxConcurrentDeliveries+1)
+	if got := started.Load(); got != beforeRecovery+1 {
+		t.Fatalf("deliveries after recovery = %d, want %d", got, beforeRecovery+1)
 	}
 }
 

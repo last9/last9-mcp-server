@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -17,17 +18,22 @@ import (
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
 
 const (
-	defaultWindow    = 20
-	defaultSignalCap = 20
-	maxSessions      = 1000
-	sessionTTL       = time.Hour
-	reportInterval   = time.Minute
-	maxCallerRunes   = 100
+	defaultWindow           = 20
+	defaultSignalCap        = 20
+	maxSessions             = 1000
+	sessionTTL              = time.Hour
+	reportInterval          = time.Minute
+	maxCallerRunes          = 100
+	maxConcurrentDeliveries = 10
 )
+
+var deliverySlots = make(chan struct{}, maxConcurrentDeliveries)
 
 type Sender func(context.Context, apisignals.Input) error
 
@@ -36,12 +42,14 @@ type scheduledTimer interface {
 }
 
 type Tracker struct {
-	mu            sync.Mutex
-	sessions      map[string]*sessionState
-	sender        Sender
-	serverVersion string
-	now           func() time.Time
-	afterFunc     func(time.Duration, func()) scheduledTimer
+	mu                  sync.Mutex
+	sessions            map[string]*sessionState
+	sender              Sender
+	serverVersion       string
+	now                 func() time.Time
+	afterFunc           func(time.Duration, func()) scheduledTimer
+	droppedDeliveries   atomic.Uint64
+	deliveryDropCounter metric.Int64Counter
 }
 type sessionState struct {
 	detector                  *detector
@@ -57,12 +65,20 @@ type callState struct {
 }
 
 func NewTracker(serverVersion string, sender Sender) *Tracker {
+	dropCounter, err := otel.GetMeterProvider().Meter("last9-mcp").Int64Counter(
+		"last9_mcp_session_signal_deliveries_dropped",
+		metric.WithDescription("MCP session signal reports dropped because the delivery limit was saturated"),
+	)
+	if err != nil {
+		slog.Warn("failed to create MCP session signal delivery drop counter", "error", err)
+	}
 	return &Tracker{
-		sessions:      map[string]*sessionState{},
-		sender:        sender,
-		serverVersion: serverVersion,
-		now:           time.Now,
-		afterFunc:     func(delay time.Duration, f func()) scheduledTimer { return time.AfterFunc(delay, f) },
+		sessions:            map[string]*sessionState{},
+		sender:              sender,
+		serverVersion:       serverVersion,
+		now:                 time.Now,
+		afterFunc:           func(delay time.Duration, f func()) scheduledTimer { return time.AfterFunc(delay, f) },
+		deliveryDropCounter: dropCounter,
 	}
 }
 
@@ -185,8 +201,8 @@ func emptyResult(result *mcp.CallToolResult) bool {
 }
 
 func (t *Tracker) record(ctx context.Context, id string, info *mcp.Implementation, call Call) {
-	now := call.StartTime
 	t.mu.Lock()
+	now := t.now()
 	t.expire(now)
 	s := t.sessions[id]
 	if s == nil {
@@ -252,7 +268,17 @@ func (t *Tracker) takePending(s *sessionState, now time.Time) apisignals.Input {
 }
 
 func (t *Tracker) send(ctx context.Context, input apisignals.Input) {
+	select {
+	case deliverySlots <- struct{}{}:
+	default:
+		t.droppedDeliveries.Add(1)
+		if t.deliveryDropCounter != nil {
+			t.deliveryDropCounter.Add(context.WithoutCancel(ctx), 1)
+		}
+		return
+	}
 	go func() {
+		defer func() { <-deliverySlots }()
 		reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
 		defer cancel()
 		if err := t.sender(reportCtx, input); err != nil {
