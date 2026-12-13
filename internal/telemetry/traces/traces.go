@@ -439,15 +439,31 @@ func escapeTraceRegexpBackslashes(value any) any {
 
 func escapeTraceRegexpPattern(pattern string) string {
 	var escaped strings.Builder
-	escaped.Grow(len(pattern))
+	escaped.Grow(len(pattern) * 2)
 	for i := 0; i < len(pattern); i++ {
 		if pattern[i] != '\\' {
 			escaped.WriteByte(pattern[i])
 			continue
 		}
+		if i+1 < len(pattern) && pattern[i+1] == '\\' {
+			escaped.WriteString(`\\\\`)
+			i++
+			continue
+		}
+		if i+3 < len(pattern) && pattern[i+1] == 'x' && isHexByte(pattern[i+2]) && isHexByte(pattern[i+3]) {
+			escaped.WriteString(`\\x{`)
+			escaped.WriteString(pattern[i+2 : i+4])
+			escaped.WriteByte('}')
+			i += 3
+			continue
+		}
 		escaped.WriteString(`\\`)
 	}
 	return escaped.String()
+}
+
+func isHexByte(value byte) bool {
+	return value >= '0' && value <= '9' || value >= 'a' && value <= 'f' || value >= 'A' && value <= 'F'
 }
 
 // decodeTraceQueryResponse leaves every field, and each trace in data.result,
