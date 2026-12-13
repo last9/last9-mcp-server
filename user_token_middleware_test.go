@@ -13,11 +13,69 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/sessionsignals"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/trace"
 )
+
+func TestUserTokenMiddlewareIsolatesSessionSignalState(t *testing.T) {
+	for _, shadow := range []bool{true, false} {
+		t.Run(map[bool]string{true: "shadow", false: "strict"}[shadow], func(t *testing.T) {
+			reports := make(chan apisignals.Input, 1)
+			tracker := sessionsignals.NewTracker("test", func(_ context.Context, in apisignals.Input) error { reports <- in; return nil })
+			cfg := models.Config{APIBaseURL: "https://api.example.test/api/v4/organizations/test", UserTokenFallback: shadow}
+			var callerContexts = map[string]context.Context{}
+			next := tracker.Middleware(func(ctx context.Context, _ string, req mcp.Request) (mcp.Result, error) {
+				call := req.(*mcp.CallToolRequest)
+				token, _, _ := requestUserToken(call)
+				callerContexts[token] = ctx
+				sessionsignals.MarkHandled(ctx)
+				return &mcp.CallToolResult{IsError: true}, nil
+			})
+			handler := userTokenMiddleware(cfg, newUserTokenVerifier(func(context.Context, string) error { return nil }))(next)
+			tokenA := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": "api.example.test", "sub": "a"})
+			tokenB := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": "api.example.test", "sub": "b"})
+			session := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false))
+			call := func(token string, traceID trace.TraceID) {
+				t.Helper()
+				ctx := trace.ContextWithSpanContext(session, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: trace.SpanID{1}}))
+				req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{}`)}, Extra: &mcp.RequestExtra{Header: http.Header{}}}
+				req.Extra.Header.Set("Authorization", "Bearer "+token)
+				if _, err := handler(ctx, "tools/call", req); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			call(tokenA, trace.TraceID{1})
+			call(tokenA, trace.TraceID{2})
+			call(tokenB, trace.TraceID{3})
+			select {
+			case report := <-reports:
+				t.Fatalf("shared session combined callers: %+v", report.Signals)
+			case <-time.After(100 * time.Millisecond):
+			}
+			call(tokenA, trace.TraceID{4})
+			select {
+			case report := <-reports:
+				if len(report.Signals) != 1 || report.Signals[0].Count != 3 || len(report.Signals[0].TraceIDs) != 1 || report.Signals[0].TraceIDs[0] != (trace.TraceID{4}).String() {
+					t.Fatalf("signals = %+v, want only caller A's third error", report.Signals)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for caller A signal")
+			}
+			if got := tracker.Receipt(callerContexts[tokenB], "get_logs"); got == nil || got.TraceID != (trace.TraceID{3}).String() {
+				t.Fatalf("caller B receipt = %+v", got)
+			}
+			if got := tracker.Receipt(callerContexts[tokenA], "get_logs"); got == nil || got.TraceID != (trace.TraceID{4}).String() {
+				t.Fatalf("caller A receipt = %+v", got)
+			}
+		})
+	}
+}
 
 func testUserJWT(t *testing.T, claims map[string]any) string {
 	t.Helper()

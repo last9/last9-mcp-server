@@ -264,7 +264,9 @@ Inputs, query text, credentials and error bodies are not added by these timings.
 Tool-signal reporting is independent of OTel telemetry and remains opt-in for self-run
 servers. Reports are best-effort, rate-limited, capped per session, and are dropped on
 failure without delaying or changing tool results. Calls without an isolated HTTP MCP
-session ID are not correlated or reported.
+session ID and caller identity are not correlated or reported. The caller identity is a
+process-local fixed-size digest used only for isolation; it is never sent or logged and
+does not change authentication or upstream credential selection.
 
 | Tool | Phases |
 | --- | --- |

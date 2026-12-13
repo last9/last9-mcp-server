@@ -66,3 +66,19 @@ func TestSetupConfigEnablesHostedToolSignalsFromEnv(t *testing.T) {
 		t.Fatal("HTTPMode = false, want hosted HTTP mode")
 	}
 }
+
+func TestSetupConfigLeavesToolSignalsOffByDefault(t *testing.T) {
+	t.Setenv("LAST9_REFRESH_TOKEN", "from-env")
+	t.Setenv("LAST9_REPORT_TOOL_SIGNALS", "")
+	old := os.Args
+	t.Cleanup(func() { os.Args = old })
+	os.Args = []string{"last9-mcp"}
+
+	cfg, err := SetupConfig(models.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ReportToolSignals {
+		t.Fatal("ReportToolSignals = true, want opt-in default")
+	}
+}

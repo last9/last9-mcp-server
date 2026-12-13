@@ -192,6 +192,7 @@ func parseDumpArgs(args []string) (toolsets.Filter, bool, toolsets.Set, error) {
 func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 	var middleware []mcp.Middleware
 	if cfg.HTTPMode {
+		middleware = append(middleware, userTokenMiddleware(cfg, newUserTokenVerifier(apiUserTokenCheck(cfg))))
 		if cfg.ReportToolSignals {
 			client := last9api.NewClient(http.DefaultClient, cfg)
 			tracker := sessionsignals.NewTracker(cfg.ServerVersion, func(ctx context.Context, in apisignals.Input) error {
@@ -200,9 +201,6 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 			})
 			middleware = append(middleware, tracker.Middleware)
 		}
-		// Added later means run first: authentication rejections never enter the
-		// per-session detector as schema-validation failures.
-		middleware = append(middleware, userTokenMiddleware(cfg, newUserTokenVerifier(apiUserTokenCheck(cfg))))
 	}
 	return func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 		c := cfg

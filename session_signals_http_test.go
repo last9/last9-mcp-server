@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/auth"
 	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/sessionsignals"
 
@@ -17,6 +18,12 @@ import (
 
 type deadlineSignalArgs struct{}
 
+func testSignalCallerMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		return next(auth.WithCallerIdentity(ctx, "test-caller"), method, req)
+	}
+}
+
 func TestSessionSignalUsesRegisteredToolTrace(t *testing.T) {
 	reports := make(chan apisignals.Input, 1)
 	tracker := sessionsignals.NewTracker("test", func(_ context.Context, in apisignals.Input) error {
@@ -24,7 +31,7 @@ func TestSessionSignalUsesRegisteredToolTrace(t *testing.T) {
 		return nil
 	})
 	cfg := testToolRegistrationConfig()
-	server, err := buildServer(cfg, tracker.Middleware)
+	server, err := buildServer(cfg, testSignalCallerMiddleware, tracker.Middleware)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +96,7 @@ func TestSessionDeadlineSignalUsesRegisteredToolTrace(t *testing.T) {
 	if err := registerTool(server, tool, withCallDeadline(10*time.Millisecond, true, handler), func(string) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
+	server.Server.AddReceivingMiddleware(testSignalCallerMiddleware)
 	server.Server.AddReceivingMiddleware(tracker.Middleware)
 	cfg := testToolRegistrationConfig()
 	httpServer := httptest.NewServer(NewHTTPServer(server, cfg, nil).Handler())

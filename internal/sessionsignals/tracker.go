@@ -88,6 +88,9 @@ func (t *Tracker) Receipt(ctx context.Context, toolName string) *apifeedback.Rec
 	if id == "" || toolName == "" || !retainedCallerString(toolName) {
 		return nil
 	}
+	if _, ok := auth.CallerIdentityFromContext(ctx); !ok {
+		return nil
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.expire(t.now())
@@ -128,6 +131,9 @@ func (t *Tracker) Middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		call, ok := req.(*mcp.CallToolRequest)
 		if !ok || call.Params == nil || utils.RequestSessionID(ctx) == "" {
+			return next(ctx, method, req)
+		}
+		if _, ok := auth.CallerIdentityFromContext(ctx); !ok {
 			return next(ctx, method, req)
 		}
 		if !retainedCallerString(call.Params.Name) {
@@ -252,9 +258,8 @@ func (t *Tracker) record(ctx context.Context, id string, info *mcp.Implementatio
 
 func trackerKey(ctx context.Context, sessionID string) string {
 	sessionHash := sha256.Sum256([]byte(sessionID))
-	token, _ := auth.RequestTokenFromContext(ctx)
-	tokenHash := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sessionHash[:]) + hex.EncodeToString(tokenHash[:])
+	identity, _ := auth.CallerIdentityFromContext(ctx)
+	return hex.EncodeToString(sessionHash[:]) + hex.EncodeToString(identity[:])
 }
 
 func retainedCallerString(value string) bool {
