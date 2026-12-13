@@ -34,6 +34,7 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/codemode"
+	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/last9api"
 	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/models"
@@ -191,6 +192,7 @@ func parseDumpArgs(args []string) (toolsets.Filter, bool, toolsets.Set, error) {
 // only the configured toolsets.
 func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 	var middleware []mcp.Middleware
+	var summary feedback.SessionSummary
 	if cfg.HTTPMode {
 		if cfg.ReportToolSignals {
 			client := last9api.NewClient(http.DefaultClient, cfg)
@@ -198,6 +200,7 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 				_, err := apisignals.Send(ctx, client, in)
 				return err
 			})
+			summary = tracker.RecentCalls
 			middleware = append(middleware, tracker.Middleware)
 		}
 		// Added later means run first: authentication rejections never enter the
@@ -207,7 +210,7 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 	return func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 		c := cfg
 		c.ToolFilter.Tools = allowed
-		return buildServer(c, middleware...)
+		return buildServerWithSessionSummary(c, summary, middleware...)
 	}
 }
 
@@ -215,6 +218,10 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 // prompts, tools and the instructions that name them, behind middleware.
 // middleware is added last so it runs before the per-tool argument middleware.
 func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
+	return buildServerWithSessionSummary(cfg, nil, middleware...)
+}
+
+func buildServerWithSessionSummary(cfg models.Config, summary feedback.SessionSummary, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
 	if cfg.CodeMode {
 		if err := codemode.ValidatePlatform(); err != nil {
 			return nil, err
@@ -229,7 +236,7 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 	server.Server.AddReceivingMiddleware(ensureInitializedParams)
 	registerReferenceResources(server)
 	workflows.Register(server)
-	served, known, err := registerToolsAndInstructions(server, cfg)
+	served, known, err := registerToolsAndInstructions(server, cfg, summary)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the served surface: %w", err)
 	}

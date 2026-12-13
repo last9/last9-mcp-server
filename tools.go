@@ -514,7 +514,7 @@ type registeredToolSurface struct {
 	order     []string
 }
 
-func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (registeredToolSurface, error) {
+func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client, summaries ...feedback.SessionSummary) (registeredToolSurface, error) {
 	gate := newToolGate(cfg.ToolFilter)
 	gate.codeMode = cfg.CodeMode
 	gate.codeModeDirect = cfg.CodeModeDirectTools
@@ -555,7 +555,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "send_feedback",
 		Annotations: readOnlyTool("Send Feedback"),
 		Description: prompts.SendFeedbackDescription,
-	}, feedback.NewSendFeedbackHandler(client, cfg)))
+	}, feedback.NewSendFeedbackHandler(client, cfg, summaries...)))
 
 	// Register exceptions tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{

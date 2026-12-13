@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -40,7 +41,7 @@ func TestSendMCPFeedbackPostsInputAndReturnsID(t *testing.T) {
 	if out.FeedbackID != "fb-1" {
 		t.Errorf("feedback_id = %q, want fb-1", out.FeedbackID)
 	}
-	if got != in {
+	if !reflect.DeepEqual(got, in) {
 		t.Errorf("body = %+v, want %+v", got, in)
 	}
 }

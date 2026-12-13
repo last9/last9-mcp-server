@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	apifeedback "last9-mcp/internal/last9api/feedback"
 	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/utils"
 
@@ -45,6 +46,29 @@ type handledKey struct{}
 
 func NewTracker(serverVersion string, sender Sender) *Tracker {
 	return &Tracker{sessions: map[string]*sessionState{}, sender: sender, serverVersion: serverVersion, now: time.Now}
+}
+
+func (t *Tracker) RecentCalls(ctx context.Context) []apifeedback.RecentCall {
+	id := utils.RequestSessionID(ctx)
+	if id == "" {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.expire(t.now())
+	s := t.sessions[id]
+	if s == nil {
+		return nil
+	}
+	calls := make([]apifeedback.RecentCall, len(s.detector.calls))
+	for i, call := range s.detector.calls {
+		calls[i] = apifeedback.RecentCall{
+			ToolName: call.ToolName, StartTime: call.StartTime.UTC().Format(time.RFC3339Nano),
+			DurationMS: call.Duration.Milliseconds(), Outcome: call.Outcome, ErrorClass: call.ErrorClass,
+			ArgumentsDiffer: call.ArgumentsDiffer, TraceID: call.TraceID,
+		}
+	}
+	return calls
 }
 
 func MarkHandled(ctx context.Context) {

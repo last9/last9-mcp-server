@@ -47,8 +47,9 @@ func TestSetupConfigReadsRefreshTokenFromEnv(t *testing.T) {
 	}
 }
 
-func TestSetupConfigReadsReportToolSignalsFromEnv(t *testing.T) {
+func TestSetupConfigEnablesHostedToolSignalsFromEnv(t *testing.T) {
 	t.Setenv("LAST9_REFRESH_TOKEN", "from-env")
+	t.Setenv("LAST9_HTTP", "true")
 	t.Setenv("LAST9_REPORT_TOOL_SIGNALS", "true")
 	old := os.Args
 	t.Cleanup(func() { os.Args = old })
@@ -60,5 +61,8 @@ func TestSetupConfigReadsReportToolSignalsFromEnv(t *testing.T) {
 	}
 	if !cfg.ReportToolSignals {
 		t.Fatal("ReportToolSignals = false, want true")
+	}
+	if !cfg.HTTPMode {
+		t.Fatal("HTTPMode = false, want hosted HTTP mode")
 	}
 }

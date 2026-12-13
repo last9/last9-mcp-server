@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -107,7 +108,7 @@ func TestSendFeedbackSendsNormalizedReportWithServerVersion(t *testing.T) {
 		ToolName:      "get_service_summary",
 		ServerVersion: "1.2.3",
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("body = %+v, want %+v", got, want)
 	}
 	var out sendFeedbackResult

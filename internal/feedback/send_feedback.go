@@ -39,9 +39,14 @@ type sendFeedbackResult struct {
 	Message    string `json:"message"`
 }
 
-func NewSendFeedbackHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
+type SessionSummary func(context.Context) []apifeedback.RecentCall
+
+func NewSendFeedbackHandler(client *http.Client, cfg models.Config, summaries ...SessionSummary) func(context.Context, *mcp.CallToolRequest, SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
 		in := feedbackInput(ctx, args, req, cfg.ServerVersion)
+		if len(summaries) != 0 && summaries[0] != nil {
+			in.RecentCalls = summaries[0](ctx)
+		}
 		if msg := invalidFeedbackReason(in); msg != "" {
 			return utils.ToolErrorResult(msg), nil, nil
 		}
