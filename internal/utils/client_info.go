@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -58,7 +59,8 @@ func WithClientSession(ctx context.Context, sessionID string) context.Context {
 		return ctx
 	}
 	session.Name, session.Version = truncateRunes(session.Name, maxClientInfoRunes), truncateRunes(session.Version, maxClientInfoRunes)
-	session.id = sessionID
+	digest := sha256.Sum256([]byte(sessionID))
+	session.id = hex.EncodeToString(digest[:])
 	return context.WithValue(ctx, clientSessionKey{}, &session)
 }
 
