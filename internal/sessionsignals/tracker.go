@@ -123,7 +123,7 @@ func (t *Tracker) Middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		outcome, class := classify(toolResult, err, state.handled)
 		hash := sha256.Sum256(call.Params.Arguments)
 		record := Call{ToolName: call.Params.Name, StartTime: start, Duration: t.now().Sub(start), Outcome: outcome, ErrorClass: class, ArgumentHash: hex.EncodeToString(hash[:]), TraceID: state.traceID}
-		t.record(ctx, utils.RequestSessionID(ctx), utils.RequestClientInfo(ctx, call), start, record)
+		t.record(ctx, utils.RequestSessionID(ctx), utils.RequestClientInfo(ctx, call), record)
 		return result, err
 	}
 }
@@ -184,7 +184,8 @@ func emptyResult(result *mcp.CallToolResult) bool {
 	return false
 }
 
-func (t *Tracker) record(ctx context.Context, id string, info *mcp.Implementation, now time.Time, call Call) {
+func (t *Tracker) record(ctx context.Context, id string, info *mcp.Implementation, call Call) {
+	now := call.StartTime
 	t.mu.Lock()
 	t.expire(now)
 	s := t.sessions[id]

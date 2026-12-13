@@ -178,12 +178,12 @@ func TestTrackerFlushesRateLimitedSignalsWithoutAnotherCall(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	tracker.record(ctx, "session", nil, now, Call{ToolName: "get_logs", Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
+	tracker.record(ctx, "session", nil, Call{ToolName: "get_logs", StartTime: now, Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
 	if got := (<-reports).Signals[0].ToolName; got != "get_logs" {
 		t.Fatalf("first report tool = %q, want get_logs", got)
 	}
 	now = now.Add(time.Second)
-	tracker.record(ctx, "session", nil, now, Call{ToolName: "get_traces", Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
+	tracker.record(ctx, "session", nil, Call{ToolName: "get_traces", StartTime: now, Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
 	if scheduled == nil {
 		t.Fatal("rate-limited signal did not schedule a flush")
 	}
@@ -215,7 +215,7 @@ func TestTrackerReplacesStartedFlushAfterDirectDrain(t *testing.T) {
 		return timer
 	}
 	recordDeadline := func(tool string) {
-		tracker.record(context.Background(), "session", nil, now, Call{ToolName: tool, Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
+		tracker.record(context.Background(), "session", nil, Call{ToolName: tool, StartTime: now, Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
 	}
 
 	recordDeadline("first")
@@ -275,8 +275,8 @@ func TestTrackerBoundsScheduledFlushesAtSessionCapacity(t *testing.T) {
 
 	for i := 0; i <= maxSessions; i++ {
 		id := fmt.Sprintf("session-%d", i)
-		tracker.record(context.Background(), id, nil, now, Call{ToolName: "get_logs", Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
-		tracker.record(context.Background(), id, nil, now, Call{ToolName: "get_traces", Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
+		tracker.record(context.Background(), id, nil, Call{ToolName: "get_logs", StartTime: now, Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
+		tracker.record(context.Background(), id, nil, Call{ToolName: "get_traces", StartTime: now, Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
 		now = now.Add(time.Microsecond)
 	}
 
