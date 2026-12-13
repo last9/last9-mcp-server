@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -33,7 +34,10 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/codemode"
+	"last9-mcp/internal/last9api"
+	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/sessionsignals"
 	l9telemetry "last9-mcp/internal/telemetry"
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/utils"
@@ -67,6 +71,7 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 	fs.StringVar(&cfg.DatasourceName, "datasource", os.Getenv("LAST9_DATASOURCE"), "Datasource name to use (overrides default datasource)")
 	fs.StringVar(&cfg.APIHost, "api_host", os.Getenv("LAST9_API_HOST"), "API host (defaults to app.last9.io)")
 	fs.BoolVar(&cfg.DisableTelemetry, "disable_telemetry", true, "Disable OpenTelemetry tracing/metrics")
+	fs.BoolVar(&cfg.ReportToolSignals, "report-tool-signals", false, "Report content-free per-session tool struggle signals (env LAST9_REPORT_TOOL_SIGNALS)")
 	fs.BoolVar(&cfg.UseLogSearchAPI, "use_log_search_api", false, "Route get_logs through the server-side log search API instead of client-side chunking")
 	fs.Float64Var(&cfg.RequestRateLimit, "rate", 1, "Requests per second limit")
 	fs.IntVar(&cfg.RequestRateBurst, "burst", 1, "Request burst capacity")
@@ -187,6 +192,16 @@ func parseDumpArgs(args []string) (toolsets.Filter, bool, toolsets.Set, error) {
 func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 	var middleware []mcp.Middleware
 	if cfg.HTTPMode {
+		if cfg.ReportToolSignals {
+			client := last9api.NewClient(http.DefaultClient, cfg)
+			tracker := sessionsignals.NewTracker(cfg.ServerVersion, func(ctx context.Context, in apisignals.Input) error {
+				_, err := apisignals.Send(ctx, client, in)
+				return err
+			})
+			middleware = append(middleware, tracker.Middleware)
+		}
+		// Added later means run first: authentication rejections never enter the
+		// per-session detector as schema-validation failures.
 		middleware = append(middleware, userTokenMiddleware(cfg, newUserTokenVerifier(apiUserTokenCheck(cfg))))
 	}
 	return func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {

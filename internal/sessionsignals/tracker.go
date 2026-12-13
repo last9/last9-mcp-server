@@ -1,0 +1,193 @@
+package sessionsignals
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	apisignals "last9-mcp/internal/last9api/sessionsignals"
+	"last9-mcp/internal/utils"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/trace"
+)
+
+const (
+	defaultWindow    = 20
+	defaultSignalCap = 20
+	maxSessions      = 1000
+	sessionTTL       = time.Hour
+	reportInterval   = time.Minute
+)
+
+type Sender func(context.Context, apisignals.Input) error
+
+type Tracker struct {
+	mu            sync.Mutex
+	sessions      map[string]*sessionState
+	sender        Sender
+	serverVersion string
+	now           func() time.Time
+}
+type sessionState struct {
+	detector                  *detector
+	clientName, clientVersion string
+	lastSeen, lastReport      time.Time
+	pending                   []Signal
+}
+type handledKey struct{}
+
+func NewTracker(serverVersion string, sender Sender) *Tracker {
+	return &Tracker{sessions: map[string]*sessionState{}, sender: sender, serverVersion: serverVersion, now: time.Now}
+}
+
+func MarkHandled(ctx context.Context) {
+	if handled, _ := ctx.Value(handledKey{}).(*bool); handled != nil {
+		*handled = true
+	}
+}
+
+func (t *Tracker) Middleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method != "tools/call" {
+			return next(ctx, method, req)
+		}
+		call, ok := req.(*mcp.CallToolRequest)
+		if !ok || call.Params == nil || utils.RequestSessionID(ctx) == "" {
+			return next(ctx, method, req)
+		}
+		handled := false
+		start := t.now()
+		result, err := next(context.WithValue(ctx, handledKey{}, &handled), method, req)
+		toolResult, _ := result.(*mcp.CallToolResult)
+		outcome, class := classify(toolResult, err, handled)
+		hash := sha256.Sum256(call.Params.Arguments)
+		record := Call{ToolName: call.Params.Name, StartTime: start, Duration: t.now().Sub(start), Outcome: outcome, ErrorClass: class, ArgumentHash: hex.EncodeToString(hash[:])}
+		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+			record.TraceID = sc.TraceID().String()
+		}
+		t.record(ctx, utils.RequestSessionID(ctx), utils.RequestClientInfo(ctx, call), start, record)
+		return result, err
+	}
+}
+
+func classify(result *mcp.CallToolResult, err error, handled bool) (string, string) {
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return OutcomeDeadline, ErrorClassDeadline
+		}
+		return OutcomeSystemError, ErrorClassSystem
+	}
+	if result == nil {
+		return OutcomeSystemError, ErrorClassUnknown
+	}
+	if result.IsError {
+		if !handled {
+			return OutcomeValidation, ErrorClassValidation
+		}
+		if result.Meta[utils.ErrorTypeMetaKey] == utils.SystemErrorType {
+			if utils.HasTimeoutGuidance(result) {
+				return OutcomeDeadline, ErrorClassDeadline
+			}
+			return OutcomeSystemError, ErrorClassSystem
+		}
+		return OutcomeToolError, ErrorClassTool
+	}
+	if len(result.Content) == 0 && result.StructuredContent == nil {
+		return OutcomeEmpty, ErrorClassNone
+	}
+	if emptyResult(result) {
+		return OutcomeEmpty, ErrorClassNone
+	}
+	return OutcomeOK, ErrorClassNone
+}
+
+func emptyResult(result *mcp.CallToolResult) bool {
+	value := result.StructuredContent
+	if value == nil && len(result.Content) == 1 {
+		text, ok := result.Content[0].(*mcp.TextContent)
+		if !ok {
+			return false
+		}
+		dec := json.NewDecoder(bytes.NewBufferString(text.Text))
+		if dec.Decode(&value) != nil {
+			return false
+		}
+	}
+	switch v := value.(type) {
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		for _, item := range v {
+			if list, ok := item.([]any); ok && len(list) == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (t *Tracker) record(ctx context.Context, id string, info *mcp.Implementation, now time.Time, call Call) {
+	t.mu.Lock()
+	t.expire(now)
+	s := t.sessions[id]
+	if s == nil {
+		if len(t.sessions) >= maxSessions {
+			t.evictOldest()
+		}
+		s = &sessionState{detector: newDetector(defaultWindow, defaultSignalCap)}
+		t.sessions[id] = s
+	}
+	s.lastSeen = now
+	if info != nil {
+		s.clientName, s.clientVersion = info.Name, info.Version
+	}
+	s.pending = append(s.pending, s.detector.add(call)...)
+	if len(s.pending) == 0 || (!s.lastReport.IsZero() && now.Sub(s.lastReport) < reportInterval) {
+		t.mu.Unlock()
+		return
+	}
+	signals := append([]Signal(nil), s.pending...)
+	s.pending = nil
+	s.lastReport = now
+	input := apisignals.Input{SchemaVersion: apisignals.SchemaVersion, ClientName: s.clientName, ClientVersion: s.clientVersion, ServerVersion: t.serverVersion, Signals: apiSignals(signals)}
+	t.mu.Unlock()
+	go func() {
+		reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
+		defer cancel()
+		if err := t.sender(reportCtx, input); err != nil {
+			slog.Warn("failed to report MCP session signals", "error", err)
+		}
+	}()
+}
+
+func apiSignals(in []Signal) []apisignals.Signal {
+	out := make([]apisignals.Signal, len(in))
+	for i, s := range in {
+		out[i] = apisignals.Signal{Signal: s.Signal, ToolName: s.ToolName, Outcome: s.Outcome, ErrorClass: s.ErrorClass, Count: s.Count, TraceIDs: s.TraceIDs}
+	}
+	return out
+}
+func (t *Tracker) expire(now time.Time) {
+	for id, s := range t.sessions {
+		if now.Sub(s.lastSeen) > sessionTTL {
+			delete(t.sessions, id)
+		}
+	}
+}
+func (t *Tracker) evictOldest() {
+	var oldestID string
+	var oldest time.Time
+	for id, s := range t.sessions {
+		if oldestID == "" || s.lastSeen.Before(oldest) {
+			oldestID, oldest = id, s.lastSeen
+		}
+	}
+	delete(t.sessions, oldestID)
+}
