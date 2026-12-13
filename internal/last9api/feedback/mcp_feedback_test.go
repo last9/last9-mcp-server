@@ -32,7 +32,9 @@ func TestSendMCPFeedbackPostsInputAndReturnsID(t *testing.T) {
 		APIBaseURL:   srv.URL,
 		TokenManager: &auth.TokenManager{AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)},
 	})
-	in := SendMCPFeedbackInput{Category: "bug", Summary: "get_logs ignored the filter", ToolName: "get_logs"}
+	in := SendMCPFeedbackInput{Category: "bug", Summary: "get_logs ignored the filter", ToolName: "get_logs", Receipt: &Receipt{
+		ToolName: "get_logs", TraceID: "0123456789abcdef0123456789abcdef", ErrorClass: "tool_error", DurationMS: 12,
+	}}
 
 	out, err := SendMCPFeedback(context.Background(), client, in)
 	if err != nil {

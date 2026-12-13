@@ -15,7 +15,62 @@ import (
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/trace"
 )
+
+func TestTrackerReceiptUsesLatestReliableMatchingCallInSession(t *testing.T) {
+	tracker := NewTracker("server", func(context.Context, apisignals.Input) error { return nil })
+	handler := tracker.Middleware(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+		MarkHandled(ctx)
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "raw-output-sentinel"}}}, nil
+	})
+	session := utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false)
+	ctx := utils.WithClientSession(context.Background(), session)
+	ctx = trace.ContextWithSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1, 2, 3}, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled,
+	}))
+	for _, tool := range []string{"get_logs", "get_traces", "get_logs"} {
+		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: tool, Arguments: json.RawMessage(`{"secret":"raw-argument-sentinel"}`)}}
+		if _, err := handler(ctx, "tools/call", req); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	receipt := tracker.Receipt(ctx, "get_logs")
+	if receipt == nil {
+		t.Fatal("Receipt() = nil, want matching call")
+	}
+	if receipt.ToolName != "get_logs" || receipt.TraceID != "01020300000000000000000000000000" || receipt.ErrorClass != ErrorClassTool || receipt.DurationMS < 0 {
+		t.Fatalf("Receipt() = %+v", receipt)
+	}
+	raw, _ := json.Marshal(receipt)
+	for _, forbidden := range []string{"raw-argument-sentinel", "raw-output-sentinel"} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Fatalf("receipt contains %q: %s", forbidden, raw)
+		}
+	}
+	if got := tracker.Receipt(ctx, "get_metrics"); got != nil {
+		t.Fatalf("unrelated receipt = %+v, want nil", got)
+	}
+	other := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false))
+	if got := tracker.Receipt(other, "get_logs"); got != nil {
+		t.Fatalf("other-session receipt = %+v, want nil", got)
+	}
+}
+
+func TestTrackerReceiptOmitsCallWithoutReliableTrace(t *testing.T) {
+	tracker := NewTracker("server", func(context.Context, apisignals.Input) error { return nil })
+	handler := tracker.Middleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+	})
+	ctx := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false))
+	if _, err := handler(ctx, "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := tracker.Receipt(ctx, "get_logs"); got != nil {
+		t.Fatalf("Receipt() = %+v, want nil", got)
+	}
+}
 
 func TestTrackerPayloadExcludesArgumentsOutputsAndErrors(t *testing.T) {
 	reports := make(chan apisignals.Input, 1)

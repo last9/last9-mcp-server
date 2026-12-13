@@ -14,9 +14,7 @@ import (
 
 	"last9-mcp/internal/auth"
 	apifeedback "last9-mcp/internal/last9api/feedback"
-	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/models"
-	"last9-mcp/internal/sessionsignals"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -30,7 +28,7 @@ func testConfig(baseURL string) models.Config {
 	}
 }
 
-func TestSendFeedbackIncludesRecentSessionCalls(t *testing.T) {
+func TestSendFeedbackIncludesEnabledReceipt(t *testing.T) {
 	var got apifeedback.SendMCPFeedbackInput
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
@@ -41,29 +39,13 @@ func TestSendFeedbackIncludesRecentSessionCalls(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tracker := sessionsignals.NewTracker("server", func(context.Context, apisignals.Input) error { return nil })
-	tracked := tracker.Middleware(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
-		sessionsignals.MarkHandled(ctx)
-		return &mcp.CallToolResult{IsError: true}, nil
-	})
-	ctx := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false))
-	_, err := tracked(ctx, "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{
-		Name: "get_logs", Arguments: json.RawMessage(`{"query":"secret-sentinel"}`),
-	}})
-	if err != nil {
+	receipt := apifeedback.Receipt{ToolName: "get_logs", TraceID: "0123456789abcdef0123456789abcdef", ErrorClass: "tool_error", DurationMS: 12}
+	handler := NewSendFeedbackHandler(srv.Client(), testConfig(srv.URL), func(context.Context, string) *apifeedback.Receipt { return &receipt })
+	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SendFeedbackArgs{Category: "bug", Summary: "logs failed", ToolName: "get_logs"}); err != nil {
 		t.Fatal(err)
 	}
-
-	handler := NewSendFeedbackHandler(srv.Client(), testConfig(srv.URL), tracker.RecentCalls)
-	if _, _, err := handler(ctx, &mcp.CallToolRequest{}, SendFeedbackArgs{Category: "bug", Summary: "logs failed"}); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.RecentCalls) != 1 || got.RecentCalls[0].ToolName != "get_logs" || got.RecentCalls[0].Outcome != sessionsignals.OutcomeToolError {
-		t.Fatalf("recent_calls = %+v, want get_logs tool error", got.RecentCalls)
-	}
-	raw, _ := json.Marshal(got.RecentCalls)
-	if strings.Contains(string(raw), "secret-sentinel") {
-		t.Fatalf("recent_calls exposed arguments: %s", raw)
+	if got.Receipt == nil || *got.Receipt != receipt {
+		t.Fatalf("receipt = %+v, want %+v", got.Receipt, receipt)
 	}
 }
 
@@ -81,10 +63,13 @@ func resultText(t *testing.T, result *mcp.CallToolResult) string {
 
 func TestSendFeedbackSendsNormalizedReportWithServerVersion(t *testing.T) {
 	var got apifeedback.SendMCPFeedbackInput
+	var gotFields map[string]json.RawMessage
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&gotFields); err != nil {
 			t.Errorf("decode body: %v", err)
 		}
+		raw, _ := json.Marshal(gotFields)
+		_ = json.Unmarshal(raw, &got)
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"feedback_id":"fb-1"}`))
 	}))
@@ -110,6 +95,11 @@ func TestSendFeedbackSendsNormalizedReportWithServerVersion(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("body = %+v, want %+v", got, want)
+	}
+	for _, field := range []string{"receipt", "recent_calls"} {
+		if _, ok := gotFields[field]; ok {
+			t.Errorf("default body includes %q", field)
+		}
 	}
 	var out sendFeedbackResult
 	if err := json.Unmarshal([]byte(resultText(t, result)), &out); err != nil {
