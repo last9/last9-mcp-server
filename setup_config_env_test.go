@@ -46,3 +46,19 @@ func TestSetupConfigReadsRefreshTokenFromEnv(t *testing.T) {
 		t.Fatalf("RefreshToken = %q, want value from LAST9_REFRESH_TOKEN", cfg.RefreshToken)
 	}
 }
+
+func TestSetupConfigReadsReportToolSignalsFromEnv(t *testing.T) {
+	t.Setenv("LAST9_REFRESH_TOKEN", "from-env")
+	t.Setenv("LAST9_REPORT_TOOL_SIGNALS", "true")
+	old := os.Args
+	t.Cleanup(func() { os.Args = old })
+	os.Args = []string{"last9-mcp"}
+
+	cfg, err := SetupConfig(models.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ReportToolSignals {
+		t.Fatal("ReportToolSignals = false, want true")
+	}
+}
