@@ -193,3 +193,51 @@ func TestTrackerBoundsSessionKeysAtCapacity(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackerRejectsOversizedCallerStringsBeforeRetention(t *testing.T) {
+	reports := make(chan apisignals.Input, 1)
+	tracker := NewTracker("server", func(_ context.Context, in apisignals.Input) error {
+		reports <- in
+		return nil
+	})
+	handler := tracker.Middleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return &mcp.CallToolResult{IsError: true}, nil
+	})
+	largeName := strings.Repeat("x", 64<<10)
+
+	for i := 0; i < maxSessions; i++ {
+		ctx := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client", Version: fmt.Sprint(i)}, false))
+		for call := 0; call < defaultWindow; call++ {
+			req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: largeName + fmt.Sprint(call), Arguments: json.RawMessage(`{}`)}}
+			if _, err := handler(ctx, "tools/call", req); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := len(tracker.sessions); got != 0 {
+		t.Fatalf("sessions after oversized tool names = %d, want 0", got)
+	}
+	select {
+	case report := <-reports:
+		t.Fatalf("oversized tool name produced pending signal: %+v", report)
+	default:
+	}
+
+	ctx := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client", Version: "1"}, false))
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{}`)}}
+	req.Params.Meta = map[string]any{"clientInfo": map[string]any{"name": largeName, "version": largeName}}
+	if _, err := handler(ctx, "tools/call", req); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(tracker.sessions); got != 1 {
+		t.Fatalf("sessions after registered tool = %d, want 1", got)
+	}
+	for _, session := range tracker.sessions {
+		if session.detector.calls[0].ToolName != "get_logs" {
+			t.Fatalf("retained tool name = %q, want get_logs", session.detector.calls[0].ToolName)
+		}
+		if session.clientName != "client" || session.clientVersion != "1" {
+			t.Fatalf("retained client = %q/%q, want bounded session metadata", session.clientName, session.clientVersion)
+		}
+	}
+}
