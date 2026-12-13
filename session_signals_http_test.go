@@ -12,6 +12,8 @@ import (
 	"last9-mcp/internal/auth"
 	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/sessionsignals"
+	"last9-mcp/internal/toolsets"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -75,6 +77,79 @@ func TestSessionSignalUsesRegisteredToolTrace(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for session signal")
+	}
+}
+
+func TestSessionSignalsIgnoreToolsOutsideRegisteredSurface(t *testing.T) {
+	reports := make(chan apisignals.Input, 1)
+	tracker := sessionsignals.NewTracker("test", func(_ context.Context, in apisignals.Input) error {
+		reports <- in
+		return nil
+	})
+	logs, err := toolsets.Parse("logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := testToolRegistrationConfig()
+	cfg.ToolFilter.Tools = logs
+	server, err := buildServerWithSignalTracker(cfg, tracker, testSignalCallerMiddleware)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(NewHTTPServer(server, cfg, nil).Handler())
+	t.Cleanup(httpServer.Close)
+	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"signal-test","version":"1"}}}`
+	status, sessionID, raw := postMCP(t, httpServer.URL+"/mcp", "", initialize)
+	if status != http.StatusOK || sessionID == "" {
+		t.Fatalf("initialize returned HTTP %d, session %q: %s", status, sessionID, raw)
+	}
+
+	call := func(name, arguments, traceID string) {
+		t.Helper()
+		body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"` + name + `","arguments":` + arguments + `}}`
+		req, _ := http.NewRequest(http.MethodPost, httpServer.URL+"/mcp", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Session-Id", sessionID)
+		req.Header.Set("traceparent", "00-"+traceID+"-0123456789abcdef-01")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s returned HTTP %d", name, resp.StatusCode)
+		}
+	}
+
+	ctx := auth.WithCallerIdentity(utils.WithClientSession(context.Background(), sessionID), "test-caller")
+	for _, name := range []string{"get_traces", "get_not_a_tool"} {
+		for range 3 {
+			call(name, `{}`, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		}
+		if receipt := tracker.Receipt(ctx, name); receipt != nil {
+			t.Fatalf("Receipt(%q) = %+v, want nil", name, receipt)
+		}
+	}
+	select {
+	case report := <-reports:
+		t.Fatalf("unregistered tool produced report: %+v", report.Signals)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	call("get_current_time", `{"unexpected":true}`, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	call("get_current_time", `{"timezone":"UTC"}`, "cccccccccccccccccccccccccccccccc")
+	select {
+	case report := <-reports:
+		if len(report.Signals) != 1 || report.Signals[0].Signal != sessionsignals.SignalRetryAfterValidation {
+			t.Fatalf("signals = %+v, want validation retry", report.Signals)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for enabled tool signal")
+	}
+	if receipt := tracker.Receipt(ctx, "get_current_time"); receipt == nil || receipt.TraceID != "cccccccccccccccccccccccccccccccc" {
+		t.Fatalf("Receipt(get_current_time) = %+v, want enabled tool receipt", receipt)
 	}
 }
 
