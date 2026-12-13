@@ -191,21 +191,21 @@ func parseDumpArgs(args []string) (toolsets.Filter, bool, toolsets.Set, error) {
 // only the configured toolsets.
 func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 	var middleware []mcp.Middleware
+	var signalTracker *sessionsignals.Tracker
 	if cfg.HTTPMode {
 		middleware = append(middleware, userTokenMiddleware(cfg, newUserTokenVerifier(apiUserTokenCheck(cfg))))
 		if cfg.ReportToolSignals {
 			client := last9api.NewClient(http.DefaultClient, cfg)
-			tracker := sessionsignals.NewTracker(cfg.ServerVersion, func(ctx context.Context, in apisignals.Input) error {
+			signalTracker = sessionsignals.NewTracker(cfg.ServerVersion, func(ctx context.Context, in apisignals.Input) error {
 				_, err := apisignals.Send(ctx, client, in)
 				return err
 			})
-			middleware = append(middleware, tracker.Middleware)
 		}
 	}
 	return func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 		c := cfg
 		c.ToolFilter.Tools = allowed
-		return buildServer(c, middleware...)
+		return buildServerWithSignalTracker(c, signalTracker, middleware...)
 	}
 }
 
@@ -213,6 +213,10 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 // prompts, tools and the instructions that name them, behind middleware.
 // middleware is added last so it runs before the per-tool argument middleware.
 func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
+	return buildServerWithSignalTracker(cfg, nil, middleware...)
+}
+
+func buildServerWithSignalTracker(cfg models.Config, tracker *sessionsignals.Tracker, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
 	if cfg.CodeMode {
 		if err := codemode.ValidatePlatform(); err != nil {
 			return nil, err
@@ -234,6 +238,9 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 	registry := skillCatalogContext{served: served, known: known}
 	if err := registerSkills(server, cfg.ToolFilter, registry); err != nil {
 		return nil, fmt.Errorf("failed to register skills: %w", err)
+	}
+	if tracker != nil {
+		middleware = append(middleware, tracker.MiddlewareFor(served.Allows))
 	}
 	server.Server.AddReceivingMiddleware(middleware...)
 	return server, nil

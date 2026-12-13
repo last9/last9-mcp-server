@@ -125,29 +125,38 @@ func MarkHandled(ctx context.Context) {
 }
 
 func (t *Tracker) Middleware(next mcp.MethodHandler) mcp.MethodHandler {
-	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-		if method != "tools/call" {
-			return next(ctx, method, req)
+	return t.MiddlewareFor(func(string) bool { return true })(next)
+}
+
+func (t *Tracker) MiddlewareFor(allowed func(string) bool) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method != "tools/call" {
+				return next(ctx, method, req)
+			}
+			call, ok := req.(*mcp.CallToolRequest)
+			if !ok || call.Params == nil || utils.RequestSessionID(ctx) == "" {
+				return next(ctx, method, req)
+			}
+			if _, ok := auth.CallerIdentityFromContext(ctx); !ok {
+				return next(ctx, method, req)
+			}
+			if !retainedCallerString(call.Params.Name) {
+				return next(ctx, method, req)
+			}
+			if !allowed(call.Params.Name) {
+				return next(ctx, method, req)
+			}
+			state := &callState{}
+			start := t.now()
+			result, err := next(context.WithValue(ctx, callStateKey{}, state), method, req)
+			toolResult, _ := result.(*mcp.CallToolResult)
+			outcome, class := classify(toolResult, err, state.handled)
+			hash := sha256.Sum256(call.Params.Arguments)
+			record := Call{ToolName: call.Params.Name, StartTime: start, Duration: t.now().Sub(start), Outcome: outcome, ErrorClass: class, ArgumentHash: hex.EncodeToString(hash[:]), TraceID: state.traceID}
+			t.record(ctx, utils.RequestSessionID(ctx), utils.RequestClientInfo(ctx, call), record)
+			return result, err
 		}
-		call, ok := req.(*mcp.CallToolRequest)
-		if !ok || call.Params == nil || utils.RequestSessionID(ctx) == "" {
-			return next(ctx, method, req)
-		}
-		if _, ok := auth.CallerIdentityFromContext(ctx); !ok {
-			return next(ctx, method, req)
-		}
-		if !retainedCallerString(call.Params.Name) {
-			return next(ctx, method, req)
-		}
-		state := &callState{}
-		start := t.now()
-		result, err := next(context.WithValue(ctx, callStateKey{}, state), method, req)
-		toolResult, _ := result.(*mcp.CallToolResult)
-		outcome, class := classify(toolResult, err, state.handled)
-		hash := sha256.Sum256(call.Params.Arguments)
-		record := Call{ToolName: call.Params.Name, StartTime: start, Duration: t.now().Sub(start), Outcome: outcome, ErrorClass: class, ArgumentHash: hex.EncodeToString(hash[:]), TraceID: state.traceID}
-		t.record(ctx, utils.RequestSessionID(ctx), utils.RequestClientInfo(ctx, call), record)
-		return result, err
 	}
 }
 
