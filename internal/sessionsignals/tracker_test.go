@@ -14,12 +14,53 @@ import (
 	"time"
 
 	"last9-mcp/internal/apm"
+	"last9-mcp/internal/auth"
 	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/trace"
 )
+
+func TestTrackerSeparatesUsersSharingSessionID(t *testing.T) {
+	reports := make(chan apisignals.Input, 1)
+	tracker := NewTracker("server", func(_ context.Context, in apisignals.Input) error {
+		reports <- in
+		return nil
+	})
+	handler := tracker.Middleware(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+		MarkHandled(ctx)
+		return &mcp.CallToolResult{IsError: true}, nil
+	})
+	session := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false))
+	call := func(token string) {
+		t.Helper()
+		ctx := auth.WithRequestToken(session, token)
+		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{}`)}}
+		if _, err := handler(ctx, "tools/call", req); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	call("user-a")
+	call("user-a")
+	call("user-b")
+	select {
+	case report := <-reports:
+		t.Fatalf("shared session combined users into report: %+v", report.Signals)
+	case <-time.After(100 * time.Millisecond):
+	}
+	call("user-a")
+
+	select {
+	case report := <-reports:
+		if len(report.Signals) != 1 || report.Signals[0].Signal != SignalRepeatedToolError || report.Signals[0].Count != 3 {
+			t.Fatalf("signals = %+v, want three user-a errors", report.Signals)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("user-a signal was not reported")
+	}
+}
 
 func TestClassifyServicePerformanceDetailsRequiresWholeResultEmpty(t *testing.T) {
 	tests := []struct {
