@@ -152,6 +152,7 @@ func TestTrackerReceiptUsesLatestReliableMatchingCallInSession(t *testing.T) {
 	})
 	session := utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false)
 	ctx := utils.WithClientSession(context.Background(), session)
+	ctx = auth.WithRequestToken(ctx, "user-a")
 	ctx = trace.ContextWithSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{
 		TraceID: trace.TraceID{1, 2, 3}, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled,
 	}))
@@ -177,6 +178,10 @@ func TestTrackerReceiptUsesLatestReliableMatchingCallInSession(t *testing.T) {
 	}
 	if got := tracker.Receipt(ctx, "get_metrics"); got != nil {
 		t.Fatalf("unrelated receipt = %+v, want nil", got)
+	}
+	otherUser := auth.WithRequestToken(utils.WithClientSession(context.Background(), session), "user-b")
+	if got := tracker.Receipt(otherUser, "get_logs"); got != nil {
+		t.Fatalf("other-user receipt = %+v, want nil", got)
 	}
 	other := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false))
 	if got := tracker.Receipt(other, "get_logs"); got != nil {
@@ -482,7 +487,7 @@ func TestTrackerBoundsSessionKeysAtCapacity(t *testing.T) {
 		t.Fatalf("sessions = %d, want %d", got, maxSessions)
 	}
 	for id := range tracker.sessions {
-		if got, want := len(id), sha256.Size*2; got != want {
+		if got, want := len(id), sha256.Size*4; got != want {
 			t.Fatalf("retained session key length = %d, want %d", got, want)
 		}
 	}

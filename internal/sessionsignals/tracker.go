@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"last9-mcp/internal/auth"
 	apifeedback "last9-mcp/internal/last9api/feedback"
 	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/utils"
@@ -90,7 +91,7 @@ func (t *Tracker) Receipt(ctx context.Context, toolName string) *apifeedback.Rec
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.expire(t.now())
-	s := t.sessions[id]
+	s := t.sessions[trackerKey(ctx, id)]
 	if s == nil {
 		return nil
 	}
@@ -221,13 +222,14 @@ func (t *Tracker) record(ctx context.Context, id string, info *mcp.Implementatio
 	t.mu.Lock()
 	now := t.now()
 	t.expire(now)
-	s := t.sessions[id]
+	key := trackerKey(ctx, id)
+	s := t.sessions[key]
 	if s == nil {
 		if len(t.sessions) >= maxSessions {
 			t.evictOldest()
 		}
 		s = &sessionState{detector: newDetector(defaultWindow, defaultSignalCap)}
-		t.sessions[id] = s
+		t.sessions[key] = s
 	}
 	s.lastSeen = now
 	if info != nil && retainedCallerString(info.Name) && retainedCallerString(info.Version) {
@@ -239,13 +241,20 @@ func (t *Tracker) record(ctx context.Context, id string, info *mcp.Implementatio
 		return
 	}
 	if !s.lastReport.IsZero() && now.Sub(s.lastReport) < reportInterval {
-		t.scheduleFlush(ctx, id, s, reportInterval-now.Sub(s.lastReport))
+		t.scheduleFlush(ctx, key, s, reportInterval-now.Sub(s.lastReport))
 		t.mu.Unlock()
 		return
 	}
 	input := t.takePending(s, now)
 	t.mu.Unlock()
 	t.send(ctx, input)
+}
+
+func trackerKey(ctx context.Context, sessionID string) string {
+	sessionHash := sha256.Sum256([]byte(sessionID))
+	token, _ := auth.RequestTokenFromContext(ctx)
+	tokenHash := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sessionHash[:]) + hex.EncodeToString(tokenHash[:])
 }
 
 func retainedCallerString(value string) bool {
