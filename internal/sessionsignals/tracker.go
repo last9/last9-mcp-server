@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	apifeedback "last9-mcp/internal/last9api/feedback"
 	apisignals "last9-mcp/internal/last9api/sessionsignals"
@@ -25,6 +26,7 @@ const (
 	maxSessions      = 1000
 	sessionTTL       = time.Hour
 	reportInterval   = time.Minute
+	maxCallerRunes   = 100
 )
 
 type Sender func(context.Context, apisignals.Input) error
@@ -60,7 +62,7 @@ func NewTracker(serverVersion string, sender Sender) *Tracker {
 
 func (t *Tracker) Receipt(ctx context.Context, toolName string) *apifeedback.Receipt {
 	id := utils.RequestSessionID(ctx)
-	if id == "" || toolName == "" {
+	if id == "" || toolName == "" || !retainedCallerString(toolName) {
 		return nil
 	}
 	t.mu.Lock()
@@ -100,6 +102,9 @@ func (t *Tracker) Middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		call, ok := req.(*mcp.CallToolRequest)
 		if !ok || call.Params == nil || utils.RequestSessionID(ctx) == "" {
+			return next(ctx, method, req)
+		}
+		if !retainedCallerString(call.Params.Name) {
 			return next(ctx, method, req)
 		}
 		handled := false
@@ -185,7 +190,7 @@ func (t *Tracker) record(ctx context.Context, id string, info *mcp.Implementatio
 		t.sessions[id] = s
 	}
 	s.lastSeen = now
-	if info != nil {
+	if info != nil && retainedCallerString(info.Name) && retainedCallerString(info.Version) {
 		s.clientName, s.clientVersion = info.Name, info.Version
 	}
 	s.pending = append(s.pending, s.detector.add(call)...)
@@ -201,6 +206,10 @@ func (t *Tracker) record(ctx context.Context, id string, info *mcp.Implementatio
 	input := t.takePending(s, now)
 	t.mu.Unlock()
 	t.send(ctx, input)
+}
+
+func retainedCallerString(value string) bool {
+	return utf8.RuneCountInString(value) <= maxCallerRunes
 }
 
 func (t *Tracker) scheduleFlush(ctx context.Context, id string, s *sessionState, delay time.Duration) {

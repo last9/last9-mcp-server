@@ -204,11 +204,15 @@ func TestTrackerRejectsOversizedCallerStringsBeforeRetention(t *testing.T) {
 		return &mcp.CallToolResult{IsError: true}, nil
 	})
 	largeName := strings.Repeat("x", 64<<10)
+	largeNames := make([]string, defaultWindow)
+	for i := range largeNames {
+		largeNames[i] = largeName + fmt.Sprint(i)
+	}
 
 	for i := 0; i < maxSessions; i++ {
 		ctx := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client", Version: fmt.Sprint(i)}, false))
-		for call := 0; call < defaultWindow; call++ {
-			req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: largeName + fmt.Sprint(call), Arguments: json.RawMessage(`{}`)}}
+		for _, toolName := range largeNames {
+			req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: toolName, Arguments: json.RawMessage(`{}`)}}
 			if _, err := handler(ctx, "tools/call", req); err != nil {
 				t.Fatal(err)
 			}
@@ -225,7 +229,10 @@ func TestTrackerRejectsOversizedCallerStringsBeforeRetention(t *testing.T) {
 
 	ctx := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client", Version: "1"}, false))
 	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{}`)}}
-	req.Params.Meta = map[string]any{"clientInfo": map[string]any{"name": largeName, "version": largeName}}
+	if _, err := handler(ctx, "tools/call", req); err != nil {
+		t.Fatal(err)
+	}
+	req.Params.Meta = mcp.Meta{mcp.MetaKeyClientInfo: map[string]any{"name": largeName, "version": largeName}}
 	if _, err := handler(ctx, "tools/call", req); err != nil {
 		t.Fatal(err)
 	}
