@@ -445,39 +445,9 @@ func escapeTraceRegexpPattern(pattern string) string {
 			escaped.WriteByte(pattern[i])
 			continue
 		}
-		if i+1 < len(pattern) && pattern[i+1] == '\\' {
-			escaped.WriteString(`\\\\`)
-			i++
-			continue
-		}
-		escaped.WriteByte('\\')
-		if !isLiteralByteEscape(pattern, i) {
-			escaped.WriteByte('\\')
-		}
+		escaped.WriteString(`\\`)
 	}
 	return escaped.String()
-}
-
-func isLiteralByteEscape(pattern string, slash int) bool {
-	if slash+3 >= len(pattern) || pattern[slash+1] != 'x' || !isHexDigit(pattern[slash+2]) || !isHexDigit(pattern[slash+3]) {
-		return false
-	}
-	value := hexDigitValue(pattern[slash+2])<<4 | hexDigitValue(pattern[slash+3])
-	return !strings.ContainsRune(`.\\()[]*+?|^${}`, rune(value))
-}
-
-func isHexDigit(value byte) bool {
-	return value >= '0' && value <= '9' || value >= 'a' && value <= 'f' || value >= 'A' && value <= 'F'
-}
-
-func hexDigitValue(value byte) byte {
-	if value >= '0' && value <= '9' {
-		return value - '0'
-	}
-	if value >= 'a' && value <= 'f' {
-		return value - 'a' + 10
-	}
-	return value - 'A' + 10
 }
 
 // decodeTraceQueryResponse leaves every field, and each trace in data.result,

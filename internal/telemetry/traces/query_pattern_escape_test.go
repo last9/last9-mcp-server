@@ -133,9 +133,9 @@ func TestEscapeTraceRegexpBackslashesPreservesByteEscapes(t *testing.T) {
 		want    string
 	}{
 		{name: "word boundary", pattern: `\bfrom\b`, want: `\\bfrom\\b`},
-		{name: "byte escape followed by literal", pattern: `\x66rom`, want: `\x66rom`},
-		{name: "byte escape within expression", pattern: `(\x66)rom`, want: `(\x66)rom`},
-		{name: "multiple byte escapes", pattern: `\x0a\x09select`, want: `\x0a\x09select`},
+		{name: "byte escape followed by literal", pattern: `\x66rom`, want: `\\x66rom`},
+		{name: "byte escape within expression", pattern: `(\x66)rom`, want: `(\\x66)rom`},
+		{name: "multiple byte escapes", pattern: `\x0a\x09select`, want: `\\x0a\\x09select`},
 		{name: "escaped backslash before byte escape text", pattern: `\\x6e`, want: `\\\\x6e`},
 		{name: "byte escape for dot", pattern: `\x2e`, want: `\\x2e`},
 		{name: "byte escape for backslash", pattern: `\x5c`, want: `\\x5c`},
