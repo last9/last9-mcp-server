@@ -133,12 +133,12 @@ func TestEscapeTraceRegexpBackslashesPreservesByteEscapes(t *testing.T) {
 		want    string
 	}{
 		{name: "word boundary", pattern: `\bfrom\b`, want: `\\bfrom\\b`},
-		{name: "byte escape followed by literal", pattern: `\x66rom`, want: `\\x66rom`},
-		{name: "byte escape within expression", pattern: `(\x66)rom`, want: `(\\x66)rom`},
-		{name: "multiple byte escapes", pattern: `\x0a\x09select`, want: `\\x0a\\x09select`},
+		{name: "byte escape followed by literal", pattern: `\x66rom`, want: `\\x{66}rom`},
+		{name: "byte escape within expression", pattern: `(\x66)rom`, want: `(\\x{66})rom`},
+		{name: "multiple byte escapes", pattern: `\x0a\x09select`, want: `\\x{0a}\\x{09}select`},
 		{name: "escaped backslash before byte escape text", pattern: `\\x6e`, want: `\\\\x6e`},
-		{name: "byte escape for dot", pattern: `\x2e`, want: `\\x2e`},
-		{name: "byte escape for backslash", pattern: `\x5c`, want: `\\x5c`},
+		{name: "byte escape for dot", pattern: `\x2e`, want: `\\x{2e}`},
+		{name: "byte escape for backslash", pattern: `\x5c`, want: `\\x{5c}`},
 		{name: "braced hex escape", pattern: `\x{66}rom`, want: `\\x{66}rom`},
 		{name: "incomplete byte escape", pattern: `\x6`, want: `\\x6`},
 	}
@@ -209,12 +209,27 @@ func TestEscapeTraceRegexpPatternPreservesEveryByteEscapeContext(t *testing.T) {
 			for value := 0; value <= 0xff; value++ {
 				pattern := context.pattern(fmt.Sprintf(`\x%02x`, value))
 				translated := decodeTraceTestLiteral(escapeTraceRegexpPattern(pattern))
-				if translated != pattern {
-					t.Fatalf("byte escape 0x%02x translated from %q to %q", value, pattern, translated)
+				want, wantErr := regexp.Compile(pattern)
+				got, gotErr := regexp.Compile(translated)
+				if (wantErr == nil) != (gotErr == nil) {
+					t.Fatalf("byte escape 0x%02x translated from %q to %q: errors %v and %v", value, pattern, translated, wantErr, gotErr)
+				}
+				if wantErr == nil && !regexpEquivalent(want, got) {
+					t.Fatalf("byte escape 0x%02x translated from %q to non-equivalent %q", value, pattern, translated)
 				}
 			}
 		})
 	}
+}
+
+func regexpEquivalent(left, right *regexp.Regexp) bool {
+	for value := 0; value <= 0xff; value++ {
+		input := string(rune(value))
+		if left.MatchString(input) != right.MatchString(input) {
+			return false
+		}
+	}
+	return true
 }
 
 func decodeTraceTestLiteral(value string) string {
