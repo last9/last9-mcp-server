@@ -119,6 +119,44 @@ func TestFailingSenderDoesNotDelayOrChangeResult(t *testing.T) {
 	}
 }
 
+func TestTrackerFlushesRateLimitedSignalsWithoutAnotherCall(t *testing.T) {
+	now := time.Unix(1, 0)
+	var scheduledAt time.Time
+	var scheduled func()
+	reports := make(chan apisignals.Input, 2)
+	tracker := NewTracker("server", func(_ context.Context, in apisignals.Input) error {
+		reports <- in
+		return nil
+	})
+	tracker.now = func() time.Time { return now }
+	tracker.afterFunc = func(delay time.Duration, f func()) {
+		scheduledAt = now.Add(delay)
+		scheduled = f
+	}
+	ctx := context.Background()
+
+	tracker.record(ctx, "session", nil, now, Call{ToolName: "get_logs", Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
+	if got := (<-reports).Signals[0].ToolName; got != "get_logs" {
+		t.Fatalf("first report tool = %q, want get_logs", got)
+	}
+	now = now.Add(time.Second)
+	tracker.record(ctx, "session", nil, now, Call{ToolName: "get_traces", Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
+	if scheduled == nil {
+		t.Fatal("rate-limited signal did not schedule a flush")
+	}
+
+	now = scheduledAt
+	scheduled()
+	if got := (<-reports).Signals[0].ToolName; got != "get_traces" {
+		t.Fatalf("flushed report tool = %q, want get_traces", got)
+	}
+	now = now.Add(sessionTTL + time.Second)
+	tracker.expire(now)
+	if len(tracker.sessions) != 0 {
+		t.Fatalf("sessions = %d after expiry, want 0", len(tracker.sessions))
+	}
+}
+
 func TestTrackerExpiresInactiveSessions(t *testing.T) {
 	tracker := NewTracker("server", func(context.Context, apisignals.Input) error { return nil })
 	tracker.sessions["old"] = &sessionState{lastSeen: time.Unix(1, 0)}
