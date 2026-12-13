@@ -2,8 +2,11 @@ package sessionsignals
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -67,5 +70,33 @@ func TestTrackerExpiresInactiveSessions(t *testing.T) {
 	tracker.expire(time.Unix(1, 0).Add(sessionTTL + time.Second))
 	if len(tracker.sessions) != 0 {
 		t.Fatalf("sessions = %d, want 0", len(tracker.sessions))
+	}
+}
+
+func TestTrackerBoundsSessionKeysAtCapacity(t *testing.T) {
+	tracker := NewTracker("server", func(context.Context, apisignals.Input) error { return nil })
+	handler := tracker.Middleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+	})
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "tool", Arguments: json.RawMessage(`{}`)}}
+
+	for i := 0; i < maxSessions; i++ {
+		payload := fmt.Sprintf(`{"name":%q,"version":"%d"}`, strings.Repeat("x", 4096), i)
+		issued := utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false)
+		prefix, _, _ := strings.Cut(issued, ".")
+		id := prefix + "." + base64.RawURLEncoding.EncodeToString([]byte(payload))
+		ctx := utils.WithClientSession(context.Background(), id)
+		if _, err := handler(ctx, "tools/call", req); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := len(tracker.sessions); got != maxSessions {
+		t.Fatalf("sessions = %d, want %d", got, maxSessions)
+	}
+	for id := range tracker.sessions {
+		if got, want := len(id), sha256.Size*2; got != want {
+			t.Fatalf("retained session key length = %d, want %d", got, want)
+		}
 	}
 }
