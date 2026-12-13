@@ -35,7 +35,7 @@ func TestTrackerSeparatesUsersSharingSessionID(t *testing.T) {
 	session := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false))
 	call := func(token string) {
 		t.Helper()
-		ctx := auth.WithRequestToken(session, token)
+		ctx := auth.WithCallerIdentity(auth.WithRequestToken(session, token), token)
 		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{}`)}}
 		if _, err := handler(ctx, "tools/call", req); err != nil {
 			t.Fatal(err)
@@ -59,6 +59,27 @@ func TestTrackerSeparatesUsersSharingSessionID(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("user-a signal was not reported")
+	}
+}
+
+func TestTrackerSkipsCallsWithoutCallerIdentity(t *testing.T) {
+	reports := make(chan apisignals.Input, 1)
+	tracker := NewTracker("server", func(_ context.Context, in apisignals.Input) error { reports <- in; return nil })
+	handler := tracker.Middleware(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+		MarkHandled(ctx)
+		return &mcp.CallToolResult{IsError: true}, nil
+	})
+	ctx := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false))
+	for range 3 {
+		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{}`)}}
+		if _, err := handler(ctx, "tools/call", req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case report := <-reports:
+		t.Fatalf("call without caller identity produced report: %+v", report)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 

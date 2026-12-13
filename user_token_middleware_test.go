@@ -39,25 +39,26 @@ func TestUserTokenMiddleware(t *testing.T) {
 	tests := []struct {
 		name, method, meta, header, wantToken, wantError, wantResult string
 		shadow                                                       bool
+		wantIdentity                                                 bool
 	}{
-		{"other method", "tools/list", "", "", "", "", "", false},
-		{"other method ignores bad token", "tools/list", "bad-token", "", "", "", "", false},
-		{"meta", "tools/call", valid, "", valid, "", "", false},
-		{"header", "tools/call", "", other, other, "", "", false},
-		{"meta wins", "tools/call", valid, other, valid, "", "", false},
-		{"missing", "tools/call", "", "", "", "user token required", "missing", false},
-		{"expired", "tools/call", expired, "", "", "user token rejected: expired", "expired", false},
-		{"malformed", "tools/call", "bad-token", "", "", "user token rejected: malformed", "malformed", false},
-		{"audience", "tools/call", wrongAud, "", "", "user token rejected: audience_mismatch", "audience_mismatch", false},
-		{"forged signature", "tools/call", forged, "", "", "user token rejected: unauthorized", "unauthorized", false},
-		{"forged header", "tools/call", "", forged, "", "user token rejected: unauthorized", "unauthorized", false},
-		{"verification unavailable", "tools/call", unverifiable, "", "", "user token rejected: verify_failed", "verify_failed", false},
-		{"shadow valid", "tools/call", valid, "", "", "", "", true},
-		{"shadow forged", "tools/call", forged, "", "", "", "", true},
-		{"shadow missing", "tools/call", "", "", "", "", "", true},
-		{"shadow malformed", "tools/call", "bad-token", "", "", "", "", true},
-		{"shadow expired", "tools/call", expired, "", "", "", "", true},
-		{"shadow audience", "tools/call", wrongAud, "", "", "", "", true},
+		{"other method", "tools/list", "", "", "", "", "", false, false},
+		{"other method ignores bad token", "tools/list", "bad-token", "", "", "", "", false, false},
+		{"meta", "tools/call", valid, "", valid, "", "", false, true},
+		{"header", "tools/call", "", other, other, "", "", false, true},
+		{"meta wins", "tools/call", valid, other, valid, "", "", false, true},
+		{"missing", "tools/call", "", "", "", "user token required", "missing", false, false},
+		{"expired", "tools/call", expired, "", "", "user token rejected: expired", "expired", false, false},
+		{"malformed", "tools/call", "bad-token", "", "", "user token rejected: malformed", "malformed", false, false},
+		{"audience", "tools/call", wrongAud, "", "", "user token rejected: audience_mismatch", "audience_mismatch", false, false},
+		{"forged signature", "tools/call", forged, "", "", "user token rejected: unauthorized", "unauthorized", false, false},
+		{"forged header", "tools/call", "", forged, "", "user token rejected: unauthorized", "unauthorized", false, false},
+		{"verification unavailable", "tools/call", unverifiable, "", "", "user token rejected: verify_failed", "verify_failed", false, false},
+		{"shadow valid", "tools/call", valid, "", "", "", "", true, true},
+		{"shadow forged", "tools/call", forged, "", "", "", "", true, true},
+		{"shadow missing", "tools/call", "", "", "", "", "", true, false},
+		{"shadow malformed", "tools/call", "bad-token", "", "", "", "", true, false},
+		{"shadow expired", "tools/call", expired, "", "", "", "", true, false},
+		{"shadow audience", "tools/call", wrongAud, "", "", "", "", true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -84,6 +85,10 @@ func TestUserTokenMiddleware(t *testing.T) {
 				got, _ := auth.RequestTokenFromContext(ctx)
 				if got != tt.wantToken {
 					t.Errorf("context token = %q, want %q", got, tt.wantToken)
+				}
+				_, hasIdentity := auth.CallerIdentityFromContext(ctx)
+				if hasIdentity != tt.wantIdentity {
+					t.Errorf("caller identity present = %v, want %v", hasIdentity, tt.wantIdentity)
 				}
 				return &mcp.CallToolResult{}, nil
 			})
