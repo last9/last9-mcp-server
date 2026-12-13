@@ -135,6 +135,9 @@ func TestEscapeTraceRegexpBackslashesPreservesByteEscapes(t *testing.T) {
 		{name: "byte escape followed by literal", pattern: `\x66rom`, want: `\x66rom`},
 		{name: "byte escape within expression", pattern: `(\x66)rom`, want: `(\x66)rom`},
 		{name: "multiple byte escapes", pattern: `\x0a\x09select`, want: `\x0a\x09select`},
+		{name: "escaped backslash before byte escape text", pattern: `\\x6e`, want: `\\\\x6e`},
+		{name: "byte escape for dot", pattern: `\x2e`, want: `\\x2e`},
+		{name: "byte escape for backslash", pattern: `\x5c`, want: `\\x5c`},
 		{name: "braced hex escape", pattern: `\x{66}rom`, want: `\\x{66}rom`},
 		{name: "incomplete byte escape", pattern: `\x6`, want: `\\x6`},
 	}
@@ -153,6 +156,37 @@ func TestEscapeTraceRegexpBackslashesPreservesByteEscapes(t *testing.T) {
 			escaped := escapeTraceRegexpBackslashes(pipeline).([]map[string]interface{})
 			if got := traceTestPattern(escaped[0]); got != tt.want {
 				t.Fatalf("escaped pattern = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestEscapeTraceRegexpBackslashesPreservesLiteralMatches(t *testing.T) {
+	tests := []struct {
+		name       string
+		pattern    string
+		match      string
+		nonmatches []string
+	}{
+		{name: "escaped backslash before byte escape text", pattern: `\\x6e`, match: `\x6e`, nonmatches: []string{"\n", "x6e"}},
+		{name: "byte escape for dot", pattern: `\x2e`, match: ".", nonmatches: []string{"x", ""}},
+		{name: "byte escape for backslash", pattern: `\x5c`, match: `\`, nonmatches: []string{"x", ""}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			escaped := escapeTraceRegexpPattern(tt.pattern)
+			re, err := regexp.Compile(decodeTraceTestLiteral(escaped))
+			if err != nil {
+				t.Fatalf("compile translated pattern %q: %v", escaped, err)
+			}
+			if !re.MatchString(tt.match) {
+				t.Fatalf("translated pattern %q does not match %q", escaped, tt.match)
+			}
+			for _, value := range tt.nonmatches {
+				if re.MatchString(value) {
+					t.Fatalf("translated pattern %q unexpectedly matches %q", escaped, value)
+				}
 			}
 		})
 	}
