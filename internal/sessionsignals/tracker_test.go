@@ -13,12 +13,53 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/apm"
 	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/trace"
 )
+
+func TestClassifyServicePerformanceDetailsRequiresWholeResultEmpty(t *testing.T) {
+	tests := []struct {
+		name       string
+		throughput []apm.TimeSeries
+		want       string
+	}{
+		{name: "useful throughput with other empty arrays", throughput: []apm.TimeSeries{{}}, want: OutcomeOK},
+		{name: "all result arrays empty", want: OutcomeEmpty},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			details := apm.ServicePerformanceDetails{
+				Throughput:    tt.throughput,
+				ErrorRate:     []apm.TimeSeries{},
+				ErrorPercent:  []apm.TimeSeries{},
+				ResponseTimes: []apm.TimeSeries{},
+				ApdexScore:    []apm.TimeSeries{},
+				Availability:  []apm.TimeSeries{},
+				TopErrors:     []map[string]int64{},
+			}
+			details.TopOperations.ByResponseTime = []map[string]float64{}
+			details.TopOperations.ByErrorRate = []map[string]int64{}
+			raw, err := json.Marshal(details)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var structured any
+			if err := json.Unmarshal(raw, &structured); err != nil {
+				t.Fatal(err)
+			}
+
+			got, _ := classify(&mcp.CallToolResult{StructuredContent: structured}, nil, true)
+			if got != tt.want {
+				t.Fatalf("classify() = %q, want %q; result = %s", got, tt.want, raw)
+			}
+		})
+	}
+}
 
 type fakeScheduledTimer struct {
 	active *int
