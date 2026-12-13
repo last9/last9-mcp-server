@@ -31,6 +31,35 @@ func (t *fakeScheduledTimer) Stop() bool {
 	return true
 }
 
+type heldScheduledTimer struct {
+	f       func()
+	started chan struct{}
+	release chan struct{}
+	done    chan struct{}
+}
+
+func newHeldScheduledTimer(f func()) *heldScheduledTimer {
+	return &heldScheduledTimer{f: f, started: make(chan struct{}), release: make(chan struct{}), done: make(chan struct{})}
+}
+
+func (t *heldScheduledTimer) Stop() bool {
+	select {
+	case <-t.started:
+		return false
+	default:
+		return true
+	}
+}
+
+func (t *heldScheduledTimer) fire() {
+	go func() {
+		close(t.started)
+		<-t.release
+		t.f()
+		close(t.done)
+	}()
+}
+
 func TestTrackerReceiptUsesLatestReliableMatchingCallInSession(t *testing.T) {
 	tracker := NewTracker("server", func(context.Context, apisignals.Input) error { return nil })
 	handler := tracker.Middleware(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
@@ -168,6 +197,60 @@ func TestTrackerFlushesRateLimitedSignalsWithoutAnotherCall(t *testing.T) {
 	tracker.expire(now)
 	if len(tracker.sessions) != 0 {
 		t.Fatalf("sessions = %d after expiry, want 0", len(tracker.sessions))
+	}
+}
+
+func TestTrackerReplacesStartedFlushAfterDirectDrain(t *testing.T) {
+	now := time.Unix(1, 0)
+	var timers []*heldScheduledTimer
+	reports := make(chan apisignals.Input, 4)
+	tracker := NewTracker("server", func(_ context.Context, in apisignals.Input) error {
+		reports <- in
+		return nil
+	})
+	tracker.now = func() time.Time { return now }
+	tracker.afterFunc = func(_ time.Duration, f func()) scheduledTimer {
+		timer := newHeldScheduledTimer(f)
+		timers = append(timers, timer)
+		return timer
+	}
+	recordDeadline := func(tool string) {
+		tracker.record(context.Background(), "session", nil, now, Call{ToolName: tool, Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
+	}
+
+	recordDeadline("first")
+	<-reports
+	now = now.Add(time.Second)
+	recordDeadline("queued")
+	if len(timers) != 1 {
+		t.Fatalf("scheduled timers = %d, want 1", len(timers))
+	}
+
+	now = time.Unix(1, 0).Add(reportInterval)
+	timers[0].fire()
+	<-timers[0].started
+	recordDeadline("direct-drain")
+	<-reports
+
+	now = now.Add(time.Second)
+	recordDeadline("fresh")
+	if len(timers) != 2 {
+		t.Fatalf("scheduled timers after direct drain = %d, want 2", len(timers))
+	}
+	close(timers[0].release)
+	<-timers[0].done
+	select {
+	case report := <-reports:
+		t.Fatalf("stale timer sent fresh signal at t=61s: %+v", report.Signals)
+	default:
+	}
+
+	now = time.Unix(1, 0).Add(2 * reportInterval)
+	timers[1].fire()
+	close(timers[1].release)
+	<-timers[1].done
+	if report := <-reports; len(report.Signals) != 1 || report.Signals[0].ToolName != "fresh" {
+		t.Fatalf("report at t=120s = %+v, want fresh signal", report.Signals)
 	}
 }
 
