@@ -191,13 +191,30 @@ func emptyResult(result *mcp.CallToolResult) bool {
 	case []any:
 		return len(v) == 0
 	case map[string]any:
-		for _, item := range v {
-			if list, ok := item.([]any); ok && len(list) == 0 {
-				return true
+		hasCollection, hasItems := collectionState(v)
+		return hasCollection && !hasItems
+	}
+	return false
+}
+
+func collectionState(value map[string]any) (bool, bool) {
+	var hasCollection bool
+	for _, item := range value {
+		switch item := item.(type) {
+		case []any:
+			hasCollection = true
+			if len(item) > 0 {
+				return true, true
+			}
+		case map[string]any:
+			nestedCollection, nestedItems := collectionState(item)
+			hasCollection = hasCollection || nestedCollection
+			if nestedItems {
+				return true, true
 			}
 		}
 	}
-	return false
+	return hasCollection, false
 }
 
 func (t *Tracker) record(ctx context.Context, id string, info *mcp.Implementation, call Call) {
