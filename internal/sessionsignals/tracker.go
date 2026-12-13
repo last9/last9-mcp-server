@@ -35,17 +35,27 @@ type Tracker struct {
 	sender        Sender
 	serverVersion string
 	now           func() time.Time
+	afterFunc     func(time.Duration, func())
 }
 type sessionState struct {
 	detector                  *detector
 	clientName, clientVersion string
 	lastSeen, lastReport      time.Time
 	pending                   []Signal
+	flushScheduled            bool
 }
 type handledKey struct{}
 
 func NewTracker(serverVersion string, sender Sender) *Tracker {
-	return &Tracker{sessions: map[string]*sessionState{}, sender: sender, serverVersion: serverVersion, now: time.Now}
+	return &Tracker{
+		sessions:      map[string]*sessionState{},
+		sender:        sender,
+		serverVersion: serverVersion,
+		now:           time.Now,
+		afterFunc: func(delay time.Duration, f func()) {
+			time.AfterFunc(delay, f)
+		},
+	}
 }
 
 func (t *Tracker) Receipt(ctx context.Context, toolName string) *apifeedback.Receipt {
@@ -179,15 +189,51 @@ func (t *Tracker) record(ctx context.Context, id string, info *mcp.Implementatio
 		s.clientName, s.clientVersion = info.Name, info.Version
 	}
 	s.pending = append(s.pending, s.detector.add(call)...)
-	if len(s.pending) == 0 || (!s.lastReport.IsZero() && now.Sub(s.lastReport) < reportInterval) {
+	if len(s.pending) == 0 {
 		t.mu.Unlock()
 		return
 	}
+	if !s.lastReport.IsZero() && now.Sub(s.lastReport) < reportInterval {
+		t.scheduleFlush(ctx, id, s, reportInterval-now.Sub(s.lastReport))
+		t.mu.Unlock()
+		return
+	}
+	input := t.takePending(s, now)
+	t.mu.Unlock()
+	t.send(ctx, input)
+}
+
+func (t *Tracker) scheduleFlush(ctx context.Context, id string, s *sessionState, delay time.Duration) {
+	if s.flushScheduled {
+		return
+	}
+	s.flushScheduled = true
+	flushCtx := context.WithoutCancel(ctx)
+	t.afterFunc(delay, func() {
+		t.mu.Lock()
+		if t.sessions[id] != s {
+			t.mu.Unlock()
+			return
+		}
+		s.flushScheduled = false
+		if len(s.pending) == 0 {
+			t.mu.Unlock()
+			return
+		}
+		input := t.takePending(s, t.now())
+		t.mu.Unlock()
+		t.send(flushCtx, input)
+	})
+}
+
+func (t *Tracker) takePending(s *sessionState, now time.Time) apisignals.Input {
 	signals := append([]Signal(nil), s.pending...)
 	s.pending = nil
 	s.lastReport = now
-	input := apisignals.Input{SchemaVersion: apisignals.SchemaVersion, ClientName: s.clientName, ClientVersion: s.clientVersion, ServerVersion: t.serverVersion, Signals: apiSignals(signals)}
-	t.mu.Unlock()
+	return apisignals.Input{SchemaVersion: apisignals.SchemaVersion, ClientName: s.clientName, ClientVersion: s.clientVersion, ServerVersion: t.serverVersion, Signals: apiSignals(signals)}
+}
+
+func (t *Tracker) send(ctx context.Context, input apisignals.Input) {
 	go func() {
 		reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
 		defer cancel()
