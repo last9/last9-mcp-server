@@ -96,8 +96,7 @@ func TestSessionDeadlineSignalUsesRegisteredToolTrace(t *testing.T) {
 	if err := registerTool(server, tool, withCallDeadline(10*time.Millisecond, true, handler), func(string) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	server.Server.AddReceivingMiddleware(testSignalCallerMiddleware)
-	server.Server.AddReceivingMiddleware(tracker.Middleware)
+	server.Server.AddReceivingMiddleware(testSignalCallerMiddleware, tracker.Middleware)
 	cfg := testToolRegistrationConfig()
 	httpServer := httptest.NewServer(NewHTTPServer(server, cfg, nil).Handler())
 	t.Cleanup(httpServer.Close)
