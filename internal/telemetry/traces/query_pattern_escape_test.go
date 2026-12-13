@@ -3,6 +3,7 @@ package traces
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -186,6 +187,30 @@ func TestEscapeTraceRegexpBackslashesPreservesLiteralMatches(t *testing.T) {
 			for _, value := range tt.nonmatches {
 				if re.MatchString(value) {
 					t.Fatalf("translated pattern %q unexpectedly matches %q", escaped, value)
+				}
+			}
+		})
+	}
+}
+
+func TestEscapeTraceRegexpPatternPreservesEveryByteEscapeContext(t *testing.T) {
+	contexts := []struct {
+		name    string
+		pattern func(string) string
+	}{
+		{name: "plain", pattern: func(escape string) string { return escape }},
+		{name: "character class", pattern: func(escape string) string { return "[a" + escape + "z]" }},
+		{name: "concatenated", pattern: func(escape string) string { return "a" + escape + "z" }},
+		{name: "escaped backslash", pattern: func(escape string) string { return `\\` + escape[1:] }},
+	}
+
+	for _, context := range contexts {
+		t.Run(context.name, func(t *testing.T) {
+			for value := 0; value <= 0xff; value++ {
+				pattern := context.pattern(fmt.Sprintf(`\x%02x`, value))
+				translated := decodeTraceTestLiteral(escapeTraceRegexpPattern(pattern))
+				if translated != pattern {
+					t.Fatalf("byte escape 0x%02x translated from %q to %q", value, pattern, translated)
 				}
 			}
 		})
