@@ -193,6 +193,11 @@ func classify(result *mcp.CallToolResult, err error, handled bool) (string, stri
 
 func emptyResult(result *mcp.CallToolResult) bool {
 	value := result.StructuredContent
+	if raw, ok := value.(json.RawMessage); ok {
+		if json.Unmarshal(raw, &value) != nil {
+			return false
+		}
+	}
 	if value == nil && len(result.Content) == 1 {
 		text, ok := result.Content[0].(*mcp.TextContent)
 		if !ok {
