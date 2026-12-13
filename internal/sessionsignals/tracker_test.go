@@ -18,6 +18,19 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+type fakeScheduledTimer struct {
+	active *int
+}
+
+func (t *fakeScheduledTimer) Stop() bool {
+	if t.active == nil {
+		return false
+	}
+	*t.active--
+	t.active = nil
+	return true
+}
+
 func TestTrackerReceiptUsesLatestReliableMatchingCallInSession(t *testing.T) {
 	tracker := NewTracker("server", func(context.Context, apisignals.Input) error { return nil })
 	handler := tracker.Middleware(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
@@ -129,9 +142,10 @@ func TestTrackerFlushesRateLimitedSignalsWithoutAnotherCall(t *testing.T) {
 		return nil
 	})
 	tracker.now = func() time.Time { return now }
-	tracker.afterFunc = func(delay time.Duration, f func()) {
+	tracker.afterFunc = func(delay time.Duration, f func()) scheduledTimer {
 		scheduledAt = now.Add(delay)
 		scheduled = f
+		return &fakeScheduledTimer{}
 	}
 	ctx := context.Background()
 
@@ -163,6 +177,28 @@ func TestTrackerExpiresInactiveSessions(t *testing.T) {
 	tracker.expire(time.Unix(1, 0).Add(sessionTTL + time.Second))
 	if len(tracker.sessions) != 0 {
 		t.Fatalf("sessions = %d, want 0", len(tracker.sessions))
+	}
+}
+
+func TestTrackerBoundsScheduledFlushesAtSessionCapacity(t *testing.T) {
+	now := time.Unix(1, 0)
+	activeTimers := 0
+	tracker := NewTracker("server", func(context.Context, apisignals.Input) error { return nil })
+	tracker.now = func() time.Time { return now }
+	tracker.afterFunc = func(time.Duration, func()) scheduledTimer {
+		activeTimers++
+		return &fakeScheduledTimer{active: &activeTimers}
+	}
+
+	for i := 0; i <= maxSessions; i++ {
+		id := fmt.Sprintf("session-%d", i)
+		tracker.record(context.Background(), id, nil, now, Call{ToolName: "get_logs", Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
+		tracker.record(context.Background(), id, nil, now, Call{ToolName: "get_traces", Outcome: OutcomeDeadline, ErrorClass: ErrorClassDeadline})
+		now = now.Add(time.Microsecond)
+	}
+
+	if activeTimers > maxSessions {
+		t.Fatalf("active deferred flushes = %d, want at most %d", activeTimers, maxSessions)
 	}
 }
 

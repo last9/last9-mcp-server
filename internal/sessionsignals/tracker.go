@@ -31,13 +31,17 @@ const (
 
 type Sender func(context.Context, apisignals.Input) error
 
+type scheduledTimer interface {
+	Stop() bool
+}
+
 type Tracker struct {
 	mu            sync.Mutex
 	sessions      map[string]*sessionState
 	sender        Sender
 	serverVersion string
 	now           func() time.Time
-	afterFunc     func(time.Duration, func())
+	afterFunc     func(time.Duration, func()) scheduledTimer
 }
 type sessionState struct {
 	detector                  *detector
@@ -54,9 +58,7 @@ func NewTracker(serverVersion string, sender Sender) *Tracker {
 		sender:        sender,
 		serverVersion: serverVersion,
 		now:           time.Now,
-		afterFunc: func(delay time.Duration, f func()) {
-			time.AfterFunc(delay, f)
-		},
+		afterFunc:     func(delay time.Duration, f func()) scheduledTimer { return time.AfterFunc(delay, f) },
 	}
 }
 
