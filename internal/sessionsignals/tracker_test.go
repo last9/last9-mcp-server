@@ -98,32 +98,36 @@ func TestClassifyServicePerformanceDetailsRequiresWholeResultEmpty(t *testing.T)
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			details := apm.ServicePerformanceDetails{
-				Throughput:    tt.throughput,
-				ErrorRate:     []apm.TimeSeries{},
-				ErrorPercent:  []apm.TimeSeries{},
-				ResponseTimes: []apm.TimeSeries{},
-				ApdexScore:    []apm.TimeSeries{},
-				Availability:  []apm.TimeSeries{},
-				TopErrors:     []map[string]int64{},
-			}
-			details.TopOperations.ByResponseTime = []map[string]float64{}
-			details.TopOperations.ByErrorRate = []map[string]int64{}
-			raw, err := json.Marshal(details)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var structured any
-			if err := json.Unmarshal(raw, &structured); err != nil {
-				t.Fatal(err)
-			}
+		for _, wireShape := range []string{"decoded", "raw JSON"} {
+			t.Run(tt.name+"/"+wireShape, func(t *testing.T) {
+				details := apm.ServicePerformanceDetails{
+					Throughput:    tt.throughput,
+					ErrorRate:     []apm.TimeSeries{},
+					ErrorPercent:  []apm.TimeSeries{},
+					ResponseTimes: []apm.TimeSeries{},
+					ApdexScore:    []apm.TimeSeries{},
+					Availability:  []apm.TimeSeries{},
+					TopErrors:     []map[string]int64{},
+				}
+				details.TopOperations.ByResponseTime = []map[string]float64{}
+				details.TopOperations.ByErrorRate = []map[string]int64{}
+				raw, err := json.Marshal(details)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var structured any = json.RawMessage(raw)
+				if wireShape == "decoded" {
+					if err := json.Unmarshal(raw, &structured); err != nil {
+						t.Fatal(err)
+					}
+				}
 
-			got, _ := classify(&mcp.CallToolResult{StructuredContent: structured}, nil, true)
-			if got != tt.want {
-				t.Fatalf("classify() = %q, want %q; result = %s", got, tt.want, raw)
-			}
-		})
+				got, _ := classify(&mcp.CallToolResult{StructuredContent: structured}, nil, true)
+				if got != tt.want {
+					t.Fatalf("classify() = %q, want %q; result = %s", got, tt.want, raw)
+				}
+			})
+		}
 	}
 }
 
