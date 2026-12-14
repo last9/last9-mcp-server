@@ -1,5 +1,7 @@
 # Last9 MCP Server
 
+[![Estimated Claude tokens for the default MCP tool catalog](.github/tare/budget.svg)](#tool-token-budget)
+
 ![last9 mcp demo](mcp-demo.gif)
 
 Your AI agent doesn't know what's broken in production. This fixes that.
@@ -466,6 +468,12 @@ Read-only tools against the org's Grafana instance (via Last9's Grafana proxy). 
 ---
 
 ## Development
+
+### Tool token budget
+
+[tare-mcp](https://github.com/nishantmodak/tare-mcp) estimates how much context the default tool list takes up in Claude with all toolsets and writes enabled. The badge excludes server instructions, tool results and conversation history. Code Mode and narrower toolsets can reduce this cost.
+
+CI checks the live stdio catalog against a 90,000-token budget and verifies the badge. After changing tool definitions, run `make tare-badge` with Go and Node.js 24, then commit any changes to `.github/tare/budget.svg`. The check runs locally without Last9 credentials.
 
 <details>
 <summary>HTTP mode, curl testing, building from source</summary>

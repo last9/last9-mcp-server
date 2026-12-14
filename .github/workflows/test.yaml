@@ -13,6 +13,43 @@ permissions:
   contents: read
 
 jobs:
+  tare:
+    name: MCP tool token budget
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: "go.mod"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Build the credential-free stdio server
+        run: go test -c -o .github/tare/last9.test .
+
+      - name: Measure the default tool catalog
+        uses: nishantmodak/tare-mcp@0fab0c5d855b9c41dd127d5325ee62c8938f08f1 # v0.6.0
+        with:
+          working-directory: .github/tare
+          budget: 90000
+          tokenizer: claude
+          badge: budget.svg
+          timeout: 15000
+
+      - name: Check the README badge
+        run: |
+          git ls-files --error-unmatch .github/tare/budget.svg
+          git diff --exit-code -- .github/tare/budget.svg || {
+            echo "::error::Run make tare-badge and commit .github/tare/budget.svg."
+            exit 1
+          }
+
   skill-validation:
     name: Validate Agent Skills
     runs-on: ubuntu-latest

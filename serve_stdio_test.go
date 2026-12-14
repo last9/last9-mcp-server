@@ -5,12 +5,26 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestTareStdioServer(t *testing.T) {
+	if os.Getenv("LAST9_TARE_STDIO") != "1" {
+		return
+	}
+	server, err := buildServer(testToolRegistrationConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := serveStdio(t.Context(), server, &mcp.StdioTransport{}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func newTestServer(t *testing.T) *last9mcp.Last9MCPServer {
 	t.Helper()

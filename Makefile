@@ -1,7 +1,11 @@
-.PHONY: lint-test plugins
+.PHONY: lint-test plugins tare-badge
 
 lint-test:
 	go test . -run '^TestLintTestGoroutines' -count=1
+
+tare-badge:
+	go test -c -o .github/tare/last9.test .
+	cd .github/tare && TARE_CLAUDE_TOKENIZER=local npx --yes tare-mcp@0.6.0 --strict --budget 90000 --tokenizer claude --timeout 15000 --badge budget.svg
 
 plugins:
 	@tools=$$(mktemp); trap 'rm -f "$$tools"' EXIT; \
