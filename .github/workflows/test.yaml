@@ -16,6 +16,8 @@ jobs:
   tare:
     name: MCP tool token budget
     runs-on: ubuntu-latest
+    outputs:
+      comparison: ${{ steps.delta.outputs.comparison }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,10 +32,34 @@ jobs:
           node-version: "24.22.1"
           package-manager-cache: false
 
+      - name: Check out the PR base
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .tare-base
+          persist-credentials: false
+
+      - name: Build the base with the same stdio test helper
+        if: github.event_name == 'pull_request'
+        run: |
+          cp tare_stdio_test.go .tare-base/
+          go -C .tare-base test -c -o "$GITHUB_WORKSPACE/.github/tare/last9.test" .
+
+      - name: Measure the base catalog
+        if: github.event_name == 'pull_request'
+        id: base
+        uses: nishantmodak/tare-mcp@08e2dbb856db11eb8a84721464b3a7e5662ab10a # v0.7.1
+        with:
+          working-directory: .github/tare
+          tokenizer: claude
+          timeout: 15000
+
       - name: Build the credential-free stdio server
         run: go test -c -o .github/tare/last9.test .
 
       - name: Measure the default tool catalog
+        id: current
         uses: nishantmodak/tare-mcp@08e2dbb856db11eb8a84721464b3a7e5662ab10a # v0.7.1
         with:
           working-directory: .github/tare
@@ -42,6 +68,23 @@ jobs:
           tokenizer: claude
           badge: budget.svg
           timeout: 15000
+
+      - name: Compare the PR with its base, including over-budget results
+        id: delta
+        if: >-
+          !cancelled() && steps.base.outputs.tokens != '' && steps.current.outputs.tokens != ''
+        env:
+          BASE: ${{ steps.base.outputs.report }}
+          CURRENT: ${{ steps.current.outputs.report }}
+        run: |
+          comparison=$(jq -cs 'map({
+            tokens: .summary.estimatedTokens.claude,
+            budget: .metadata.budgetTokens,
+            tools: [.servers[].tools[] | {key: .name, value: .estimatedTokens.claude}] | from_entries
+          })' "$BASE" "$CURRENT")
+          echo "comparison=$comparison" >> "$GITHUB_OUTPUT"
+          jq -r '.[1].tokens - .[0].tokens | "Change from PR base: \(.) estimated Claude tokens"' \
+            <<< "$comparison" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prepare live profiles from the default stdio config
         working-directory: .github/tare
@@ -71,6 +114,61 @@ jobs:
             echo "::error::Run make tare-badge and commit .github/tare/budget.svg."
             exit 1
           }
+
+  tare-comment:
+    name: Report MCP token changes
+    needs: tare
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]' && needs.tare.outputs.comparison != ''
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    concurrency: tare-comment-${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          COMPARISON: ${{ needs.tare.outputs.comparison }}
+        with:
+          script: |
+            const pr = context.payload.pull_request
+            const repo = context.repo
+            const { data: current } = await github.rest.pulls.get({...repo, pull_number: pr.number})
+            if (current.state !== 'open' || current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha) return
+
+            const marker = '<!-- last9-tare-mcp -->'
+            const issues = github.rest.issues
+            const target = {...repo, issue_number: pr.number}
+            const comments = await github.paginate(issues.listComments, {...target, per_page: 100})
+            const previous = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith(marker))
+
+            const [base, head] = JSON.parse(process.env.COMPARISON)
+            const delta = head.tokens - base.tokens
+            const names = new Set([...Object.keys(base.tools), ...Object.keys(head.tools)])
+            const changed = [...names].filter(n => base.tools[n] !== head.tools[n])
+            if (!delta && !changed.length && !previous) return
+
+            const fmt = n => Number(n).toLocaleString('en-US')
+            const sign = delta > 0 ? '+' : ''
+            const left = head.budget - head.tokens
+            const report = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`
+            const lines = [
+              marker,
+              `${left < 0 ? '❌' : '✅'} **MCP tool budget** · ${fmt(head.tokens)} / ${fmt(head.budget)} estimated Claude tokens`,
+              `**${sign}${fmt(delta)} tokens (${sign}${(100 * delta / base.tokens).toFixed(1)}%)** vs \`${pr.base.sha.slice(0, 7)}\` · ${fmt(Math.abs(left))} ${left < 0 ? 'over budget' : 'remaining'}`,
+            ]
+            const cost = n => (head.tools[n] ?? 0) - (base.tools[n] ?? 0)
+            for (const name of changed.sort((a, b) => Math.abs(cost(b)) - Math.abs(cost(a))).slice(0, 3)) {
+              if (!/^[a-z][a-z0-9_]*$/.test(name)) continue
+              const label = !(name in base.tools) ? 'Added' : !(name in head.tools) ? 'Removed' : 'Changed'
+              lines.push(`${label} \`${name}\` (${cost(name) > 0 ? '+' : ''}${fmt(cost(name))})`)
+            }
+            lines.push(`[Full report](${report})`)
+            const body = lines.join('\n\n')
+            if (previous) await issues.updateComment({...repo, comment_id: previous.id, body})
+            else await issues.createComment({...target, body})
 
   skill-validation:
     name: Validate Agent Skills

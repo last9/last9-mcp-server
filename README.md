@@ -475,6 +475,8 @@ Read-only tools against the org's Grafana instance (via Last9's Grafana proxy). 
 
 CI checks the default catalog against a 90,000-token budget and verifies the badge. The job summary highlights costly fields and compares standard and Code Mode with writes enabled and disabled.
 
+For pull requests from this repository, CI updates one comment when tools are added or removed or their estimated token counts change. It compares the proposed merge with the PR base and lists up to three tools with the largest changes. Fork and Dependabot PRs can see the delta in the Actions summary.
+
 After changing tool definitions, run `make tare-badge` with Go and Node.js 24.22.1, then commit any changes to `.github/tare/budget.svg`. The check runs locally without Last9 credentials.
 
 <details>
