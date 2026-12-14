@@ -473,7 +473,7 @@ Read-only tools against the org's Grafana instance (via Last9's Grafana proxy). 
 
 [tare-mcp](https://github.com/nishantmodak/tare-mcp) estimates how much context the default tool list takes up in Claude with all toolsets and writes enabled. The badge excludes server instructions, tool results and conversation history. Code Mode and narrower toolsets can reduce this cost.
 
-CI checks the live stdio catalog against a 90,000-token budget and verifies the badge. After changing tool definitions, run `make tare-badge` with Go and Node.js 24, then commit any changes to `.github/tare/budget.svg`. The check runs locally without Last9 credentials.
+CI checks the live stdio catalog against a 90,000-token budget and verifies the badge. After changing tool definitions, run `make tare-badge` with Go and Node.js 24.22.1, then commit any changes to `.github/tare/budget.svg`. The check runs locally without Last9 credentials.
 
 <details>
 <summary>HTTP mode, curl testing, building from source</summary>
