@@ -5,7 +5,7 @@ lint-test:
 
 tare-badge:
 	go test -c -o .github/tare/last9.test .
-	cd .github/tare && TARE_CLAUDE_TOKENIZER=local npx --yes tare-mcp@0.6.0 --strict --budget 90000 --tokenizer claude --timeout 15000 --badge budget.svg
+	cd .github/tare && TARE_CLAUDE_TOKENIZER=local npx --yes tare-mcp@0.7.0 explain --strict --budget 90000 --tokenizer claude --timeout 15000 --badge budget.svg
 
 plugins:
 	@tools=$$(mktemp); trap 'rm -f "$$tools"' EXIT; \

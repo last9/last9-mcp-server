@@ -34,13 +34,30 @@ jobs:
         run: go test -c -o .github/tare/last9.test .
 
       - name: Measure the default tool catalog
-        uses: nishantmodak/tare-mcp@0fab0c5d855b9c41dd127d5325ee62c8938f08f1 # v0.6.0
+        uses: nishantmodak/tare-mcp@deb72d3df4b217d088b656713b778bdfa85b5db8 # v0.7.0
         with:
           working-directory: .github/tare
+          explain: "true"
           budget: 90000
           tokenizer: claude
           badge: budget.svg
           timeout: 15000
+
+      - name: Compare standard and Code Mode tool catalogs
+        working-directory: .github/tare
+        shell: bash
+        run: |
+          for profile in read-only code-mode code-mode-read-only; do
+            jq --arg profile "$profile" '.mcpServers.last9.env.LAST9_TARE_PROFILE = $profile' \
+              .mcp.json > "$RUNNER_TEMP/$profile.json"
+          done
+          npx --yes tare-mcp@0.7.0 compare --live --strict --timeout 15000 \
+            --standard .mcp.json --read-only "$RUNNER_TEMP/read-only.json" \
+            --code-mode "$RUNNER_TEMP/code-mode.json" \
+            --code-mode-read-only "$RUNNER_TEMP/code-mode-read-only.json" | tee "$RUNNER_TEMP/profiles.txt"
+          echo '### Tool catalogs' >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' "$RUNNER_TEMP/profiles.txt" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check the README badge
         run: |
