@@ -316,19 +316,27 @@ func TestExecutorUsesFirstToolResultTextBlock(t *testing.T) {
 func TestExecutorParallel(t *testing.T) {
 	var inFlight atomic.Int32
 	var maxInFlight atomic.Int32
+	var releaseOnce sync.Once
+	concurrent := make(chan struct{})
 	reg := NewRegistry([]ToolEntry{
 		{
 			Name: "slow_read",
 			Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
 				cur := inFlight.Add(1)
+				defer inFlight.Add(-1)
 				for {
 					prev := maxInFlight.Load()
 					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
 						break
 					}
 				}
-				time.Sleep(40 * time.Millisecond)
-				inFlight.Add(-1)
+				if cur == 2 {
+					releaseOnce.Do(func() { close(concurrent) })
+				}
+				select {
+				case <-concurrent:
+				case <-time.After(5 * time.Second):
+				}
 				b, _ := json.Marshal(args)
 				return textResult(string(b)), nil
 			},
