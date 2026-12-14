@@ -140,7 +140,7 @@ func NewGetTraceAttributesHandler(client *http.Client, cfg models.Config) func(c
 			return nil, nil, err
 		}
 
-		meta := deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildTracesLink(startTimeValue.UnixMilli(), endTimeValue.UnixMilli(), nil, "", ""))
+		meta := deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildTracesLink(startTimeValue.UnixMilli(), endTimeValue.UnixMilli(), nil, "", ""))
 		if len(names) == 0 {
 			return &mcp.CallToolResult{
 				Meta: meta,

@@ -404,6 +404,7 @@ func PopulateAPICfg(cfg *models.Config) error {
 		}
 		apiHost = audURL.Host
 	}
+	cfg.APIHost = apiHost
 	cfg.APIBaseURL = fmt.Sprintf("https://%s/api/v4/organizations/%s", apiHost, cfg.OrgSlug)
 	cfg.GrafanaAPIBaseURL = fmt.Sprintf("https://%s/api/gp/v1/organizations/%s", apiHost, cfg.OrgSlug)
 	req, err := http.NewRequestWithContext(context.Background(), "GET", cfg.APIBaseURL+constants.EndpointDatasources, nil)

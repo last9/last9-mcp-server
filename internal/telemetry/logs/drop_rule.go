@@ -140,7 +140,7 @@ func readDropRuleAPIResponse(resp *http.Response, emptyBody string) ([]byte, err
 }
 
 func dropRuleToolResult(cfg models.Config, responseBody []byte) *mcp.CallToolResult {
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
 	dashboardURL := dlBuilder.BuildDropRulesLink()
 
 	return &mcp.CallToolResult{

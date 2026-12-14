@@ -83,7 +83,7 @@ func NewPreviewDashboardHandler(client *http.Client, cfg models.Config) func(con
 		}
 		result := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}
 		if args.ID != "" {
-			result.Meta = deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildDashboardLink(args.ID))
+			result.Meta = deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildDashboardLink(args.ID))
 		}
 		return result, nil, nil
 	}

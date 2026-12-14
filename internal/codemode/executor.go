@@ -173,14 +173,16 @@ func (l Limits) withDefaults() Limits {
 
 // CallRecord summarizes one inner tool call made by a script.
 type CallRecord struct {
-	Sequence          int            `json:"sequence"`
-	Tool              string         `json:"tool"`
-	Arguments         map[string]any `json:"arguments"`
-	Executed          bool           `json:"executed"`
-	DurationMs        int64          `json:"duration_ms"`
-	IsError           bool           `json:"is_error,omitempty"`
-	Evidence          any            `json:"evidence,omitempty"`
-	EvidenceTruncated bool           `json:"evidence_truncated,omitempty"`
+	Sequence          int                 `json:"sequence"`
+	Tool              string              `json:"tool"`
+	Arguments         map[string]any      `json:"arguments"`
+	Executed          bool                `json:"executed"`
+	DurationMs        int64               `json:"duration_ms"`
+	IsError           bool                `json:"is_error,omitempty"`
+	Evidence          any                 `json:"evidence,omitempty"`
+	EvidenceTruncated bool                `json:"evidence_truncated,omitempty"`
+	ReferenceURL      string              `json:"reference_url,omitempty"`
+	Links             []map[string]string `json:"links,omitempty"`
 }
 
 // RunResult is the bounded output and call trace of one script run.
@@ -346,6 +348,8 @@ func (s *runState) invokeToolAt(name string, args map[string]any, sequence int) 
 		s.calls[callIndex].DurationMs = outcome.durationMs
 		s.calls[callIndex].Evidence = evidence
 		s.calls[callIndex].EvidenceTruncated = truncated
+		s.calls[callIndex].ReferenceURL = outcome.referenceURL
+		s.calls[callIndex].Links = outcome.links
 		s.mu.Unlock()
 	}
 	entry, ok := s.executor.registry.Lookup(name)
@@ -385,7 +389,12 @@ func (s *runState) invokeToolAt(name string, args map[string]any, sequence int) 
 		finish(callOutcome{executed: true, isError: true, durationMs: dur, evidence: value})
 		return nil, fmt.Errorf("%s returned error: %s\nExpected signature: %s", name, raw, FormatSignature(entry))
 	}
-	finish(callOutcome{executed: true, durationMs: dur, evidence: value})
+	var refURL string
+	var links []map[string]string
+	if res != nil {
+		refURL, links = extractMetaLinks(res.Meta)
+	}
+	finish(callOutcome{executed: true, durationMs: dur, evidence: value, referenceURL: refURL, links: links})
 	return value, nil
 }
 
@@ -409,10 +418,46 @@ func toolResultValue(result *mcp.CallToolResult) (any, string) {
 }
 
 type callOutcome struct {
-	executed   bool
-	isError    bool
-	durationMs int64
-	evidence   any
+	executed     bool
+	isError      bool
+	durationMs   int64
+	evidence     any
+	referenceURL string
+	links        []map[string]string
+}
+
+func extractMetaLinks(meta mcp.Meta) (string, []map[string]string) {
+	if len(meta) == 0 {
+		return "", nil
+	}
+	refURL, _ := meta["reference_url"].(string)
+	refURL = strings.TrimSpace(refURL)
+	var links []map[string]string
+	switch raw := meta["links"].(type) {
+	case []map[string]string:
+		for _, item := range raw {
+			u := strings.TrimSpace(item["url"])
+			if u == "" {
+				continue
+			}
+			links = append(links, map[string]string{"label": strings.TrimSpace(item["label"]), "url": u})
+		}
+	case []any:
+		for _, elem := range raw {
+			m, ok := elem.(map[string]any)
+			if !ok {
+				continue
+			}
+			u, _ := m["url"].(string)
+			u = strings.TrimSpace(u)
+			if u == "" {
+				continue
+			}
+			label, _ := m["label"].(string)
+			links = append(links, map[string]string{"label": strings.TrimSpace(label), "url": u})
+		}
+	}
+	return refURL, links
 }
 
 func suggestToolSignatures(reg *Registry, query string, limit int) []string {

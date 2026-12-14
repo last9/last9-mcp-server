@@ -188,7 +188,7 @@ func NewGetExceptionsHandler(client *http.Client, cfg models.Config) func(contex
 			aggregates = aggregates[:limit]
 		}
 
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		isAllEnvs := args.Env == ""
 		seenByKey := <-seenResult
 

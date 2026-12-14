@@ -14,6 +14,7 @@ import (
 
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/apm"
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/alerts"
 	apilogs "last9-mcp/internal/last9api/logs"
@@ -106,6 +107,7 @@ func newWorkspaceOverviewHandler(client *http.Client, cfg models.Config, opts ov
 			return nil, nil, fmt.Errorf("failed to encode workspace overview: %w", err)
 		}
 		return &mcp.CallToolResult{
+			Meta:              deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildWorkspaceOverviewLink()),
 			Content:           []mcp.Content{&mcp.TextContent{Text: string(body)}},
 			StructuredContent: overview,
 		}, nil, nil
