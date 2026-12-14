@@ -45,3 +45,31 @@ func TestDetectorBoundsCallWindow(t *testing.T) {
 		t.Fatalf("window length = %d, want 3", len(d.calls))
 	}
 }
+
+func TestDetectorIgnoresIdenticalRetryAfterValidation(t *testing.T) {
+	for _, outcome := range []string{OutcomeOK, OutcomeEmpty} {
+		d := newDetector(20, 20)
+		d.add(Call{ToolName: "validation", Outcome: OutcomeValidation, ErrorClass: ErrorClassValidation, ArgumentHash: "a"})
+		if got := d.add(Call{ToolName: "validation", Outcome: outcome, ArgumentHash: "a"}); len(got) != 0 {
+			t.Fatalf("identical %s retry signals = %+v", outcome, got)
+		}
+	}
+}
+
+func TestDetectorNonEmptyResultResetsEmptyStreak(t *testing.T) {
+	d := newDetector(20, 20)
+	for _, call := range []Call{
+		{ToolName: "empty", Outcome: OutcomeEmpty, ArgumentHash: "a"},
+		{ToolName: "empty", Outcome: OutcomeEmpty, ArgumentHash: "b"},
+		{ToolName: "empty", Outcome: OutcomeOK, ArgumentHash: "c"},
+		{ToolName: "empty", Outcome: OutcomeEmpty, ArgumentHash: "d"},
+		{ToolName: "empty", Outcome: OutcomeEmpty, ArgumentHash: "e"},
+	} {
+		if got := d.add(call); len(got) != 0 {
+			t.Fatalf("empty streak survived a non-empty result: %+v", got)
+		}
+	}
+	if got := d.add(Call{ToolName: "empty", Outcome: OutcomeEmpty, ArgumentHash: "f"}); len(got) != 1 || got[0].Count != 3 {
+		t.Fatalf("signals after third empty since reset = %+v, want count 3", got)
+	}
+}
