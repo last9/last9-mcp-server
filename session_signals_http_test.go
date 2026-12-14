@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -280,5 +281,71 @@ func TestSessionDeadlineSignalUsesRegisteredToolTrace(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for session signal")
+	}
+}
+
+// The flag is the HTTP opt-out: when it is off the served stack must never
+// post session signals, even for calls that would signal when it is on.
+func TestSessionSignalsReportOnlyWhenFlagEnabled(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "off", true: "on"}[enabled], func(t *testing.T) {
+			signalPosts := make(chan struct{}, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/mcp_session_signals") {
+					signalPosts <- struct{}{}
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{"accepted":1}`))
+					return
+				}
+				_, _ = w.Write([]byte("[]"))
+			}))
+			t.Cleanup(upstream.Close)
+			cfg := writeToolTestConfig(upstream.URL)
+			cfg.HTTPMode = true
+			cfg.ReportToolSignals = enabled
+			server, err := toolsetServerBuilder(cfg)(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			httpServer := httptest.NewServer(NewHTTPServer(server, cfg, nil).Handler())
+			t.Cleanup(httpServer.Close)
+			initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"signal-test","version":"1"}}}`
+			status, sessionID, raw := postMCP(t, httpServer.URL+"/mcp", "", initialize)
+			if status != http.StatusOK || sessionID == "" {
+				t.Fatalf("initialize returned HTTP %d, session %q: %s", status, sessionID, raw)
+			}
+			token := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL})
+			for _, arguments := range []string{`{"unexpected":true}`, `{"timezone":"UTC"}`} {
+				body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_current_time","arguments":` + arguments + `}}`
+				req, _ := http.NewRequest(http.MethodPost, httpServer.URL+"/mcp", strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept", "application/json, text/event-stream")
+				req.Header.Set("Mcp-Session-Id", sessionID)
+				req.Header.Set("Authorization", "Bearer "+token)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK || strings.Contains(string(raw), "user_token") {
+					t.Fatalf("call returned HTTP %d: %s", resp.StatusCode, raw)
+				}
+			}
+			wait := 100 * time.Millisecond
+			if enabled {
+				wait = 5 * time.Second
+			}
+			select {
+			case <-signalPosts:
+				if !enabled {
+					t.Fatal("signals posted with ReportToolSignals off")
+				}
+			case <-time.After(wait):
+				if enabled {
+					t.Fatal("timed out waiting for signals with ReportToolSignals on")
+				}
+			}
+		})
 	}
 }
