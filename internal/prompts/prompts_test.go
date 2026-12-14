@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "caafd0e8c09aa59d17732df76fa714a379bda7f90f78348bd03724806ee2a9e6"
+	const want = "70c4a3b20462e134f803f309f34b17251f8c9988610f0dab796cf4a8cdfce176"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -91,6 +91,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_log_attributes_for_pipeline.md":   prompts.GetLogAttributesForPipelineDescription,
 	"get_log_patterns.md":                  prompts.GetLogPatternsDescription,
 	"get_logs_base.md":                     prompts.GetLogsDescription,
+	"get_related_logs.md":                  prompts.GetRelatedLogsDescription,
 	"get_metric_status.md":                 prompts.GetMetricStatusDescription,
 	"describe_metric.md":                   prompts.DescribeMetricDescription,
 	"get_notification_channels.md":         prompts.GetNotificationChannelsDescription,
@@ -572,6 +573,24 @@ func TestGetServiceLogsDescriptionCriticalRules(t *testing.T) {
 		if !strings.Contains(desc, c.phrase) {
 			t.Errorf("GetServiceLogsDescription missing %q: %s", c.phrase, c.reason)
 		}
+	}
+}
+
+func TestGetServiceLogsExceptionRoutingIsConcise(t *testing.T) {
+	desc := prompts.GetServiceLogsDescription
+	for _, phrase := range []string{
+		"client-side exception symptoms",
+		"JSON Body",
+		"SeverityText is empty",
+		"filter ERROR/FATAL/CRITICAL",
+		"aggregate",
+	} {
+		if !strings.Contains(desc, phrase) {
+			t.Errorf("get_service_logs exception route missing %q", phrase)
+		}
+	}
+	if got := strings.Count(desc, "`get_exceptions`"); got != 1 {
+		t.Errorf("get_service_logs mentions get_exceptions %d times, want one complete route", got)
 	}
 }
 

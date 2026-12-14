@@ -144,7 +144,7 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		"last9-query-languages/references/logjson.md":           "7dd248d44fc50d0ae225a6841fc397bee5900f12a17bd8f00a2934546d19849f",
 		"last9-query-languages/references/metrics.md":           "d07e4f4c260d7e5c769a17edf08532cd9869a54e140ef8196b0a237d30d3fd75",
 		"last9-query-languages/references/service_logs.md":      "39f1fcc4a1f087ea5863eb6c8942fc987c3a45a8a43e57275258c452abb2f776",
-		"last9-query-languages/references/tracejson.md":         "762bf166227352dedf54273b31cb4a42ef1e1d97931f72f259760401e06254b0",
+		"last9-query-languages/references/tracejson.md":         "a93bc99204a922871776314ee433271503305dee71229f541e765cc931f1f233",
 		"on-call-runbook/SKILL.md":                              "8bd1f9c0d3ce9717759f5b8012c42bb33b47b3de7e08e4926097ddf9ea870e9c",
 		"on-call-runbook/references/tool_recipes.md":            "fa46d56d2485945461e81000f2053872158cbd0a626ed36ce0641412b584b100",
 		"scoped-log-attribute-discovery/SKILL.md":               "6470c0e42bc841585981db575252f61a097cc0aeb3710b3d5197129311df603d",
@@ -160,6 +160,23 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		}
 		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(body))); got != digest {
 			t.Errorf("%s content digest = %s, want %s", path, got, digest)
+		}
+	}
+}
+
+func TestTraceJSONExceptionCountingGuidance(t *testing.T) {
+	body, err := agentskills.Body("last9-query-languages/references/tracejson.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{
+		"trace-derived exception counter occurrences, not spans containing exceptions",
+		"service, span name, span kind, and environment",
+		"defaults to 20 ranked rows",
+		"check the result for truncation before summing rows",
+	} {
+		if !strings.Contains(body, required) {
+			t.Errorf("tracejson exception guidance missing %q", required)
 		}
 	}
 }

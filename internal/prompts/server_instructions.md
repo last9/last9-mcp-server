@@ -15,7 +15,7 @@
 {{- $coverage := tools "get_alert_coverage" -}}
 {{- $changes := tools "get_change_events" "analyze_change_impact" -}}
 {{- $deviations := tools "get_apm_service_deviations" "get_trace_attribute_deviations" -}}
-{{- $scoped := tools "get_service_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" -}}
+{{- $scoped := tools "get_service_logs" "get_related_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" -}}
 {{- $databases := tools "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" -}}
 {{- $profiles := tools "get_profile_summary" "get_top_functions" "get_flamegraph" -}}
 {{- $raw := tools "get_logs" "get_traces" -}}
@@ -112,6 +112,9 @@ They return computed answers with the right scoping; reach for them before writi
 Use {{.}} only when no dedicated tool answers the question, and build each query from discovered names.
 {{- if or (has "get_logs") (has "get_traces")}}
 Put the time window in `start_time_iso`/`end_time_iso` (or `lookback_minutes`), never as `Timestamp` filters in the pipeline.
+{{- end}}
+{{- with tools "get_logs"}}
+When `get_exceptions` returns client-side exception symptoms and the service logs a level in JSON Body because SeverityText is empty, use {{.}}: parse the level, filter ERROR/FATAL/CRITICAL, then aggregate before reading bounded lines{{with tools "get_service_logs"}}. Do not use {{.}} for this investigation; it cannot aggregate parsed fields{{end}}.
 {{- end}}
 {{- end}}
 {{- if or (has "get_logs") (has "get_traces") (has "get_service_logs") (has "prometheus_range_query") (has "get_service_profile")}}

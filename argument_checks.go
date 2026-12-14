@@ -15,6 +15,7 @@ import (
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/dashboards"
 	"last9-mcp/internal/suggest"
+	"last9-mcp/internal/telemetry/logs"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,6 +26,7 @@ import (
 var argumentChecks = map[string]argumentCheck{
 	"get_metric_status":        checkMetricStatusArguments,
 	"get_service_environments": withoutToolContext(checkServiceEnvironmentArguments),
+	"get_logs":                 checkGetLogsArguments,
 	"get_traces":               withoutToolContext(checkGetTracesArguments),
 	"get_service_traces":       withoutToolContext(checkServiceTraceArguments),
 	"get_alerts":               checkAlertsRangeArguments,
@@ -105,6 +107,40 @@ func checkAlertsRangeArguments(raw json.RawMessage, served func(string) bool) (j
 		return nil, errors.New(alertsRangeGuidance(alerting.MaxAlertsMonitorWindowSeconds, served("get_alert_rule_state")))
 	}
 	return raw, nil
+}
+
+// The bare schema rejection sent models to discovery tools instead of the corrected read (#855).
+func checkGetLogsArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	logsProperties := logs.GetLogsInputSchema()["properties"].(map[string]any)
+	serviceLogsProperties := logs.GetServiceLogsInputSchema()["properties"].(map[string]any)
+	var unknown []string
+	serviceLogsShaped, allServiceLogs := false, true
+	for name := range fields {
+		_, logsArg := logsProperties[name]
+		_, serviceLogsArg := serviceLogsProperties[name]
+		serviceLogsShaped = serviceLogsShaped || (!logsArg && serviceLogsArg)
+		allServiceLogs = allServiceLogs && serviceLogsArg
+		if !logsArg {
+			unknown = append(unknown, name)
+		}
+	}
+	if !serviceLogsShaped {
+		return raw, nil
+	}
+	slices.Sort(unknown)
+	retry := "Retry now with get_logs: drop them and pass logjson_query, filtering ServiceName with $eq and Body with $contains."
+	switch {
+	case served("get_service_logs") && allServiceLogs:
+		retry = "Retry now with get_service_logs and the same arguments."
+	case served("get_service_logs"):
+		retry = "Retry now with get_service_logs and only the arguments it accepts."
+	}
+	return nil, fmt.Errorf(`validating "arguments": validating root: unexpected additional properties %q. These are get_service_logs arguments. %s `+
+		"This rejection checked argument names only, not the service, so no discovery call is needed first.", unknown, retry)
 }
 
 func checkServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) {
