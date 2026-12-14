@@ -8,11 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `get_related_logs` fetches chronological log entries around one nanosecond timestamp by service, resource or log attributes, or trace ID; it reports partial reads, exhausted windows, failed chunks, trace-to-service fallback, and bounds large responses to entries closest to the anchor (#854).
 - `create_alert_group` creates an empty AlertStudio alert group with UI-matching defaults, refuses case-insensitive duplicate names, and returns its id for the existing alert-authoring workflow (#860).
 - Loops read tools (`loops` toolset): `get_loops_status`, `list_loop_templates`, `list_loops`, and `get_loop`. They call org Loops routes, map `LOOPS_NOT_ENABLED` to an actionable response, and redact secret-bearing graph fields and values, including Cookie headers, on `get_loop`. Create and lifecycle tools are follow-ups (#638).
 - `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#821).
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
 ### Fixed
+- `get_traces` preserves regexp backslashes through query translation, so RE2 escapes such as word boundaries work for filters and named-capture parsing instead of silently returning zero matches (#874).
 - `get_traces` preserves `$notnull` for event collection fields instead of rewriting it to `$neq` against the empty string, which matched spans with zero events; malformed or empty-field presence filters and event-field grouping are rejected locally, the trace-query reference identifies unsupported event grouping, and the `traces` toolset serves the recommended `get_exceptions` fallback (#872).
 - Log attribute discovery now keeps a sampled JSON Body `trace_id` parse-and-filter hint alongside an indexed `TraceId`, because the two sources can hold different values (#870).
 - Log tools (`get_logs`, `get_service_logs`, `get_log_attributes`, `get_log_attributes_for_pipeline`, `get_log_patterns`, `get_emerging_log_patterns`) and dashboard validation/preview now resolve UI-supplied rehydration and physical index IDs (`rehydration_index:<uuid>`, `rehydration:<id>`, `physical_index:<uuid>`, `physical:<id>`) to their API index names before querying, and reject unknown index IDs and non-queryable rehydration indexes instead of forwarding an unresolvable UUID that fails as an invalid JSON pipeline (#857).
