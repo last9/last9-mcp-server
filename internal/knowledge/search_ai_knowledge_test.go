@@ -39,6 +39,26 @@ func TestSearchAIKnowledgeValidatesBeforeIO(t *testing.T) {
 	}
 }
 
+func TestSearchAIKnowledgeCountsQueryLengthInCharacters(t *testing.T) {
+	query := strings.Repeat("é", 256) // 512 bytes: the limit is characters, not bytes
+	var sent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = r.URL.Query().Get("q")
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+	result, _, err := NewSearchAIKnowledgeHandler(srv.Client(), knowledgeConfig(srv.URL))(context.Background(), nil, SearchAIKnowledgeArgs{Query: query})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.IsError {
+		t.Fatalf("result = %+v, want success", result)
+	}
+	if sent != query {
+		t.Errorf("upstream q = %q, want the query unchanged", sent)
+	}
+}
+
 func TestSearchAIKnowledgeReturnsResponse(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"results":[],"uploads_not_searchable":[{"topic":"guide","title":"Scan","status":"failed","submitted_at":null,"error_code":"no_extractable_text"}]}`))
