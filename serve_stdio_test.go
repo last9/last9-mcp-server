@@ -15,7 +15,7 @@ import (
 
 func TestTareStdioServer(t *testing.T) {
 	if os.Getenv("LAST9_TARE_STDIO") != "1" {
-		return
+		t.Skip("set LAST9_TARE_STDIO=1 to serve the tool catalog over stdio for tare-mcp")
 	}
 	server, err := buildServer(testToolRegistrationConfig())
 	if err != nil {
