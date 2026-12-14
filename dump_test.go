@@ -794,6 +794,25 @@ func TestDumpToolsLogPatternToolsServedInLogsAndInvestigate(t *testing.T) {
 	}
 }
 
+func TestDumpToolsRelatedLogsIsScopedToLogs(t *testing.T) {
+	for spec, want := range map[string]bool{"logs": true, "": true, "metrics": false} {
+		allowed, err := toolsets.Parse(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := dumpTools(&buf, toolsets.Filter{Tools: allowed}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(buf.String(), `"name": "get_related_logs"`); got != want {
+			t.Errorf("toolset %q serves get_related_logs = %v, want %v", spec, got, want)
+		}
+		if want && !strings.Contains(buf.String(), "get_related_logs") {
+			t.Error("instructions omit get_related_logs")
+		}
+	}
+}
+
 func TestDumpToolsEmergingLogPatternsCouplesBaselineTimes(t *testing.T) {
 	var buf bytes.Buffer
 	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
