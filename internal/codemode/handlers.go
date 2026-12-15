@@ -318,13 +318,13 @@ func buildExecuteCodeMeta(execErr error, res *RunResult) mcp.Meta {
 			if u == call.ReferenceURL {
 				addedForRef = true
 			}
-			if _, ok := seen[u]; ok {
+			if _, ok := seen[u]; ok || len(allLinks) == maxExecuteCodeLinks {
 				continue
 			}
 			seen[u] = struct{}{}
 			allLinks = append(allLinks, map[string]string{"label": strings.TrimSpace(item["label"]), "url": u})
 		}
-		if call.ReferenceURL != "" && !addedForRef {
+		if call.ReferenceURL != "" && !addedForRef && len(allLinks) < maxExecuteCodeLinks {
 			if _, ok := seen[call.ReferenceURL]; !ok {
 				seen[call.ReferenceURL] = struct{}{}
 				allLinks = append(allLinks, map[string]string{"label": call.Tool, "url": call.ReferenceURL})
