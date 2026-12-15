@@ -1,7 +1,9 @@
 package feedback
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,7 +125,7 @@ var (
 	emailPattern = regexp.MustCompile(`[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}`)
 	// The signature may be empty, as in an unsigned (alg "none") token.
 	jwtPattern = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
-	// Short basic credentials the shared helper's 12-character floor lets through.
+	// Basic credentials the shared helper misses: short ones, and ones with no digit or padding.
 	basicPattern = regexp.MustCompile(`(?i)\b(basic\s+)([A-Za-z0-9+/]{4,}={0,2})`)
 )
 
@@ -134,8 +136,12 @@ func scrubFeedbackText(s string) string {
 	s = jwtPattern.ReplaceAllString(s, "[REDACTED]")
 	s = basicPattern.ReplaceAllStringFunc(s, func(match string) string {
 		value := basicPattern.FindStringSubmatch(match)
-		// Encoded credentials contain a digit or padding; "basic usage" does not.
-		if !strings.ContainsAny(value[2], "0123456789=") {
+		// A Basic credential decodes to user:password; prose such as "basic auth" does not.
+		decoded, err := base64.StdEncoding.DecodeString(value[2])
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(value[2])
+		}
+		if err != nil || !bytes.ContainsRune(decoded, ':') {
 			return match
 		}
 		return value[1] + "[REDACTED]"
