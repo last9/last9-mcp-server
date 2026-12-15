@@ -235,7 +235,7 @@ func runAPMServiceDeviations(ctx context.Context, client *http.Client, baseCfg m
 	if hasRejectedDeviationErrors(result.PartialErrors) {
 		result.Warnings = uniqueSorted(append(result.Warnings, "The datasource rejected or timed out on some queries; the unnarrowed scope may be too large. Narrow with env or service_name and retry."))
 	}
-	builder := deeplink.NewBuilder(queryCfg.OrgSlug, queryCfg.ClusterID)
+	builder := deeplink.NewBuilderForConfig(queryCfg)
 	result.DashboardURL = builder.BuildAPMServiceLink(
 		windows.RequestedCurrentStart.UnixMilli(), windows.RequestedCurrentEnd.UnixMilli(), args.ServiceName, deeplink.APMCatalogEnvExact(args.Env), "",
 	)

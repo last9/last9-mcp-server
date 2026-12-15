@@ -86,6 +86,7 @@ type workerMessage struct {
 	Tool       string            `json:"tool,omitempty"`
 	Args       map[string]any    `json:"args"`
 	Result     any               `json:"result,omitempty"`
+	Meta       mcp.Meta          `json:"meta,omitempty"`
 	Run        *RunResult        `json:"run,omitempty"`
 	Error      string            `json:"error,omitempty"`
 	Executed   bool              `json:"executed,omitempty"`
@@ -223,6 +224,7 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 			evidence = response.Result
 		}
 		evidence, evidenceTruncated := boundEvidence(redactValue(evidence), DefaultMaxEvidenceBytes)
+		refURL, links := extractMetaLinks(response.Meta)
 		r.trace.add(CallRecord{
 			Sequence:          int(msg.ID),
 			Tool:              msg.Tool,
@@ -232,6 +234,8 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 			IsError:           response.Error != "",
 			Evidence:          evidence,
 			EvidenceTruncated: evidenceTruncated,
+			ReferenceURL:      refURL,
+			Links:             links,
 		})
 	}()
 
@@ -278,6 +282,19 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 		return response
 	}
 	response.Result = value
+	if res != nil && len(res.Meta) > 0 {
+		refURL, links := extractMetaLinks(res.Meta)
+		if refURL != "" || len(links) > 0 {
+			meta := mcp.Meta{}
+			if refURL != "" {
+				meta["reference_url"] = refURL
+			}
+			if len(links) > 0 {
+				meta["links"] = links
+			}
+			response.Meta = meta
+		}
+	}
 	return response
 }
 
@@ -376,7 +393,7 @@ func RunWorker(in io.Reader, out io.Writer) error {
 				}
 				text = string(b)
 			}
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+			return &mcp.CallToolResult{Meta: response.Meta, Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
 		}})
 	}
 	executor := NewExecutor(NewRegistry(entries), init.Limits)

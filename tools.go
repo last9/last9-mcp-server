@@ -20,6 +20,7 @@ import (
 	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/dashboards"
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/docs"
 	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/grafana"
@@ -549,6 +550,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Search Last9 Documentation"),
 		Description: prompts.SearchDocsDescription,
 	}, docs.NewSearchDocsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_resource_link",
+		Annotations: readOnlyTool("Get Resource Link"),
+		Description: prompts.GetResourceLinkDescription,
+	}, deeplink.NewGetResourceLinkHandler(cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "search_ai_knowledge",

@@ -333,7 +333,7 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 		}
 		metricsWg.Wait()
 
-		dbLinkMeta := deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildDatabasesLink())
+		dbLinkMeta := deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildDatabasesLink())
 		if len(results) == 0 {
 			return &mcp.CallToolResult{
 				Meta: dbLinkMeta,

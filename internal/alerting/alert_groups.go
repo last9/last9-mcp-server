@@ -42,6 +42,7 @@ type alertGroupResult struct {
 	RulesCount         int                      `json:"rules_count"`
 	EnabledRulesCount  int                      `json:"enabled_rules_count"`
 	DisabledRulesCount int                      `json:"disabled_rules_count"`
+	URL                string                   `json:"url,omitempty"`
 }
 
 type alertGroupResultMetadata struct {
@@ -72,10 +73,15 @@ func NewGetAlertGroupsHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		counts := countAlertRulesByEntity(rules)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		matched := matchingAlertGroups(entitiesByID, query)
 		groups := make([]alertGroupResult, 0, len(matched))
 		for _, entity := range matched {
-			groups = append(groups, projectAlertGroupResult(entity, counts[entity.ID]))
+			item := projectAlertGroupResult(entity, counts[entity.ID])
+			if item.Name != "" {
+				item.URL = dlBuilder.BuildAlertGroupLink(item.Name)
+			}
+			groups = append(groups, item)
 		}
 		sort.Slice(groups, func(i, j int) bool {
 			if groups[i].Name != groups[j].Name {
@@ -92,9 +98,12 @@ func NewGetAlertGroupsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("failed to encode alert groups: %w", err)
 		}
 
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		indexURL := dlBuilder.BuildAlertingGroupsLink()
+		if len(groups) == 1 && groups[0].URL != "" {
+			indexURL = groups[0].URL
+		}
 		return &mcp.CallToolResult{
-			Meta: deeplink.ToMeta(dlBuilder.BuildAlertingGroupsLink()),
+			Meta: deeplink.ToMeta(indexURL),
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: string(body)},
 			},

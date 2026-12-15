@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
@@ -762,7 +763,15 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 			return nil, nil, fmt.Errorf("failed to marshal attributes: %w", err)
 		}
 
+		dashboardURL := deeplink.NewBuilderForConfig(samplingCfg).BuildLogsLink(
+			startTime*1000, endTime*1000, validatedPipeline, resolvedIndex.DashboardParam,
+		)
+		var meta mcp.Meta
+		if strings.TrimSpace(args.Index) == "" || resolvedIndex.DashboardParam != "" {
+			meta = deeplink.ToMeta(dashboardURL)
+		}
 		return &mcp.CallToolResult{
+			Meta: meta,
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: string(payload),

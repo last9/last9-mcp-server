@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/entities"
 	"last9-mcp/internal/models"
@@ -32,6 +33,11 @@ func NewMuteAlertGroupHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, withUpstreamBody(err)
 		}
-		return alertMutationResult(cfg, body, `{"muted":true}`), nil, nil
+		if len(body) == 0 {
+			body = []byte(`{"muted":true}`)
+		}
+		return alertRuleTargetMutationResult(cfg, body, deeplink.AlertRuleReference{
+			GroupID: args.EntityID,
+		}), nil, nil
 	}
 }

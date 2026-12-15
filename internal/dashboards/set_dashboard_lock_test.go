@@ -46,7 +46,7 @@ func TestSetDashboardLockHandler_LocksAndUnlocks(t *testing.T) {
 		if text := result.Content[0].(*mcp.TextContent).Text; text != wantText {
 			t.Errorf("text %s, want %s", text, wantText)
 		}
-		if ref := result.Meta["reference_url"]; ref != "/v2/organizations/test-org/dashboards/uuid-1" {
+		if ref := result.Meta["reference_url"]; ref != "https://app.last9.io/v2/organizations/test-org/dashboards/uuid-1" {
 			t.Errorf("reference_url %v", ref)
 		}
 	}

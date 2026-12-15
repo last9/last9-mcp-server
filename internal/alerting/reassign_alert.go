@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/alerts"
 	"last9-mcp/internal/last9api/users"
@@ -63,7 +64,9 @@ func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(contex
 		if err != nil {
 			return nil, nil, err
 		}
-		return alertMutationResult(cfg, raw, ""), nil, nil
+		return alertRuleTargetMutationResult(cfg, raw, deeplink.AlertRuleReference{
+			RuleID: args.RuleID, GroupID: args.AlertGroupID,
+		}), nil, nil
 	}
 }
 

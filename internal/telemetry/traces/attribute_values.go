@@ -148,7 +148,7 @@ func NewGetTraceAttributeValuesHandler(client *http.Client, cfg models.Config) f
 		if len(args.Pipeline) > 0 {
 			linkPipeline = args.Pipeline
 		}
-		dashboardURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildTracesLink(startTime.UnixMilli(), endTime.UnixMilli(), linkPipeline, "", "")
+		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildTracesLink(startTime.UnixMilli(), endTime.UnixMilli(), linkPipeline, "", "")
 
 		return &mcp.CallToolResult{
 			Meta:    deeplink.ToMeta(dashboardURL),
