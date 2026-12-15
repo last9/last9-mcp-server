@@ -63,7 +63,7 @@ func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) f
 		if scope != "" && scope != "attached" && scope != "channels" {
 			return utils.ToolErrorResult("scope must be attached or channels"), nil, nil
 		}
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildNotificationChannelsLink()
 
 		if scope == "channels" {

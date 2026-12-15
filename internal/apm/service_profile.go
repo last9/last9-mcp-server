@@ -143,7 +143,7 @@ func NewGetServiceProfileHandler(client *http.Client, cfg models.Config) func(co
 		// The profile has no window or environment argument, so the link opens
 		// the service over the last hour.
 		linkEnd := utils.Now()
-		serviceURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAPMServiceLink(linkEnd.Add(-time.Hour).UnixMilli(), linkEnd.UnixMilli(), service, "", "")
+		serviceURL := deeplink.NewBuilderForConfig(cfg).BuildAPMServiceLink(linkEnd.Add(-time.Hour).UnixMilli(), linkEnd.UnixMilli(), service, "", "")
 		return withDatasourceNote(&mcp.CallToolResult{
 			Meta: deeplink.ToMeta(serviceURL),
 			Content: []mcp.Content{

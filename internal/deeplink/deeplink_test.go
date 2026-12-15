@@ -5,12 +5,14 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"last9-mcp/internal/models"
 )
 
 func TestBuildDashboardLink(t *testing.T) {
 	b := NewBuilder("acme", "cluster-1")
 	got := b.BuildDashboardLink("uuid-1")
-	want := "/v2/organizations/acme/dashboards/uuid-1"
+	want := "https://app.last9.io/v2/organizations/acme/dashboards/uuid-1"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
@@ -18,10 +20,10 @@ func TestBuildDashboardLink(t *testing.T) {
 
 func TestBuildLoopsLinks(t *testing.T) {
 	b := NewBuilder("acme", "")
-	if got := b.BuildLoopsLink(); got != "/v2/organizations/acme/loops" {
+	if got := b.BuildLoopsLink(); got != "https://app.last9.io/v2/organizations/acme/loops" {
 		t.Fatalf("loops index = %q", got)
 	}
-	if got := b.BuildLoopLink("aut/1"); got != "/v2/organizations/acme/loops/aut%2F1" {
+	if got := b.BuildLoopLink("aut/1"); got != "https://app.last9.io/v2/organizations/acme/loops/aut%2F1" {
 		t.Fatalf("loop detail = %q", got)
 	}
 }
@@ -29,7 +31,7 @@ func TestBuildLoopsLinks(t *testing.T) {
 func TestBuildDashboardsIndexLink(t *testing.T) {
 	b := NewBuilder("acme", "cluster-1")
 	got := b.BuildDashboardsIndexLink()
-	want := "/v2/organizations/acme/dashboards"
+	want := "https://app.last9.io/v2/organizations/acme/dashboards"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
@@ -39,7 +41,7 @@ func TestBuildExceptionLink(t *testing.T) {
 	b := NewBuilder("acme", "cluster-1")
 
 	narrowed := b.BuildExceptionLink(1_700_000_000_000, 1_700_003_600_000, ExceptionRow{ID: "1b589f62-web-GET /a&b", Env: "prod"})
-	want := "/v2/organizations/acme/exceptions?cluster=cluster-1" +
+	want := "https://app.last9.io/v2/organizations/acme/exceptions?cluster=cluster-1" +
 		"&exception_id=1b589f62-web-GET+%2Fa%26b" +
 		"&filter=%5B%22deployment_environment%3D%5C%22prod%5C%22%22%5D" +
 		"&from=1700000000&to=1700003600"
@@ -90,7 +92,7 @@ func TestBuildExceptionLinkRejectsUnsafeEnvironment(t *testing.T) {
 func TestBuildRemappingLink(t *testing.T) {
 	b := NewBuilder("acme", "cluster-1")
 	got := b.BuildRemappingLink()
-	want := "/v2/organizations/acme/control-plane/cluster-1/remapping"
+	want := "https://app.last9.io/v2/organizations/acme/control-plane/cluster-1/remapping"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
@@ -197,7 +199,7 @@ func TestBuildMetricsLink(t *testing.T) {
 
 func TestBuildMetricsLink_NoClusterNoQuery(t *testing.T) {
 	link := NewBuilder("acme", "").BuildMetricsLink(1_000, 2_000, "")
-	want := "/v2/organizations/acme/metrics?from=1&to=2"
+	want := "https://app.last9.io/v2/organizations/acme/metrics?from=1&to=2"
 	if link != want {
 		t.Fatalf("got %q want %q", link, want)
 	}
@@ -205,7 +207,7 @@ func TestBuildMetricsLink_NoClusterNoQuery(t *testing.T) {
 
 func TestBuildAPMServiceLink_Catalog(t *testing.T) {
 	link := NewBuilder("acme", "c1").BuildAPMServiceLink(1_000, 2_000, "", "", "")
-	want := "/v2/organizations/acme/service-catalog?cluster=c1&from=1&live=true&to=2"
+	want := "https://app.last9.io/v2/organizations/acme/service-catalog?cluster=c1&from=1&live=true&to=2"
 	if link != want {
 		t.Fatalf("got %q want %q", link, want)
 	}
@@ -252,7 +254,7 @@ func TestBuildProfilesLink(t *testing.T) {
 
 func TestBuildProfilesLink_OmitsEmptyAndNeverUsesClusterID(t *testing.T) {
 	link := NewBuilder("acme", "last9-cluster-id").BuildProfilesLink(1_000, 2_000, ProfilesLinkParams{})
-	want := "/v2/organizations/acme/profiles?from=1&to=2"
+	want := "https://app.last9.io/v2/organizations/acme/profiles?from=1&to=2"
 	if link != want {
 		t.Fatalf("got %q want %q", link, want)
 	}
@@ -284,7 +286,7 @@ func TestBuildGrafanaLink(t *testing.T) {
 			t.Errorf("unexpected params: %v", u.Query())
 		}
 	}
-	if got, want := b.BuildGrafanaLink("/dashboards"), "/v2/organizations/acme/grafana?url=%2Fapi%2Fgp%2Fdashboards"; got != want {
+	if got, want := b.BuildGrafanaLink("/dashboards"), "https://app.last9.io/v2/organizations/acme/grafana?url=%2Fapi%2Fgp%2Fdashboards"; got != want {
 		t.Errorf("got %q want %q", got, want)
 	}
 }
@@ -346,5 +348,37 @@ func TestBuildExceptionsLink_Filters(t *testing.T) {
 				t.Fatalf("got %v want %v", got, tt.wantFilters)
 			}
 		})
+	}
+}
+
+func TestNewBuilderForConfigAndNewRoutes(t *testing.T) {
+	b := NewBuilderForConfig(models.Config{
+		APIHost:   "custom.last9.io",
+		OrgSlug:   "acme",
+		ClusterID: "cls-1",
+	})
+	traceURL := b.BuildTracesLink(1_000, 2_000, nil, "0123456789abcdef0123456789abcdef", "0123456789abcdef")
+	if !strings.HasPrefix(traceURL, "https://custom.last9.io/v2/organizations/acme/traces?") ||
+		!strings.Contains(traceURL, "queryMode=trace") ||
+		!strings.Contains(traceURL, "span=0123456789abcdef") {
+		t.Fatalf("unexpected traces link: %q", traceURL)
+	}
+	if got := b.BuildNotificationChannelsLink(); got != "https://custom.last9.io/v2/organizations/acme/alerting/notification-channels" {
+		t.Fatalf("notification channels link = %q", got)
+	}
+	if got := b.BuildDatabaseLink("db-1"); got != "https://custom.last9.io/v2/organizations/acme/databases/db-1?cluster=cls-1" {
+		t.Fatalf("database link = %q", got)
+	}
+	if got := b.BuildAlertRuleLink("r1", "g1"); got != "https://custom.last9.io/v2/organizations/acme/alerting/groups?group_id=g1&rule=r1" {
+		t.Fatalf("alert rule link = %q", got)
+	}
+	if got := b.BuildAlertGroupLink("payments & api"); got != "https://custom.last9.io/v2/organizations/acme/alerting/groups?alertGroupNames=payments+%26+api" {
+		t.Fatalf("alert group link = %q", got)
+	}
+	if got := b.BuildAlertingLink(0, 0, "", ""); got != "https://custom.last9.io/v2/organizations/acme/alerting/monitor" {
+		t.Fatalf("empty alerting monitor link = %q", got)
+	}
+	if got := b.BuildWorkspaceOverviewLink(); got != "https://custom.last9.io/v2/organizations/acme/overview" {
+		t.Fatalf("overview link = %q", got)
 	}
 }

@@ -155,7 +155,7 @@ func deviationTracesLink(cfg models.Config, request deviationAPIRequest) string 
 		{"type": "filter", "query": map[string]interface{}{"$and": conditions}},
 	}
 	target := request.Comparison.Target
-	return deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildTracesLink(target.Start.UnixMilli(), target.End.UnixMilli(), pipeline, "", "")
+	return deeplink.NewBuilderForConfig(cfg).BuildTracesLink(target.Start.UnixMilli(), target.End.UnixMilli(), pipeline, "", "")
 }
 
 // QueryTraceAttributeDeviations runs the get_trace_attribute_deviations analysis

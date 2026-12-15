@@ -141,7 +141,7 @@ func NewGetChangeEventsHandler(client *http.Client, cfg models.Config) func(cont
 		// The dashboard has no page that lists change events for a time range
 		// (changeboards need a board id), so link the exact query in the
 		// Metrics explorer: it lists each event series with its labels.
-		dashboardURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildMetricsLink(startTimeParam*1000, endTimeParam*1000, strings.Join(selectors, " or "))
+		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildMetricsLink(startTimeParam*1000, endTimeParam*1000, strings.Join(selectors, " or "))
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{

@@ -174,3 +174,57 @@ func TestGetTraceAttributeDeviationsHandler_NoLinkOnError(t *testing.T) {
 		t.Fatalf("error must not return a result with a link: %+v", res)
 	}
 }
+
+func TestGetTraceWaterfallHandler_SelectedSpanAndAPIHost(t *testing.T) {
+	server := tracesLinkServer(t, http.StatusOK, string(waterfallFixture(t)))
+	cfg := tracesTestConfig(server.URL)
+	cfg.APIHost = "custom.last9.io"
+	cfg.OrgSlug = "acme"
+	cfg.ClusterID = "cluster-1"
+	handler := NewGetTraceWaterfallHandler(server.Client(), cfg)
+
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetTraceWaterfallArgs{
+		TraceID:        "0123456789ABCDEF0123456789ABCDEF",
+		SelectedSpanID: "0123456789ABCDEF",
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	u := tracesReferenceURL(t, res)
+	if u.Scheme != "https" || u.Host != "custom.last9.io" || u.Path != "/v2/organizations/acme/traces" {
+		t.Fatalf("unexpected url %q", u.String())
+	}
+	q := u.Query()
+	if q.Get("trace") != "0123456789abcdef0123456789abcdef" || q.Get("span") != "0123456789abcdef" || q.Get("queryMode") != "trace" {
+		t.Fatalf("unexpected query params %v", q)
+	}
+}
+
+func TestGetServiceTracesHandler_ItemURL(t *testing.T) {
+	body := `{"status":"success","data":{"result":[{"TraceId":"0123456789abcdef0123456789abcdef","SpanId":"0123456789abcdef","SpanName":"chat","ServiceName":"checkout","Duration":120000000,"Timestamp":"1796718600000000000"}]}}`
+	server := tracesLinkServer(t, http.StatusOK, body)
+	cfg := tracesTestConfig(server.URL)
+	cfg.OrgSlug = "acme"
+	handler := GetServiceTracesHandler(server.Client(), cfg)
+
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetServiceTracesArgs{
+		ServiceName:     "checkout",
+		LookbackMinutes: 60,
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if res == nil || res.IsError {
+		t.Fatalf("unexpected error result: %+v", res)
+	}
+	var out TraceQueryResponse
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal text content: %v", err)
+	}
+	if len(out.Data) != 1 {
+		t.Fatalf("unexpected data count: %+v", out.Data)
+	}
+	if u, err := url.Parse(out.Data[0].URL); err != nil || u.Scheme != "https" || u.Host != "app.last9.io" || u.Query().Get("trace") != "0123456789abcdef0123456789abcdef" || u.Query().Get("queryMode") != "trace" {
+		t.Fatalf("TraceData.URL = %q (err=%v)", out.Data[0].URL, err)
+	}
+}

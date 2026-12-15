@@ -48,8 +48,12 @@ func NewGetEntityAlertRulesHandler(client *http.Client, cfg models.Config) func(
 
 		resolveAlertConfigKPIs(ctx, client, cfg, rules)
 
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-		dashboardURL := dlBuilder.BuildAlertingGroupsLink()
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
+		ruleID := ""
+		if len(rules) == 1 {
+			ruleID = rules[0].ID
+		}
+		dashboardURL := dlBuilder.BuildAlertRuleLink(ruleID, entityID)
 
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),

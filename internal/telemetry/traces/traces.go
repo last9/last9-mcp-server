@@ -162,9 +162,12 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 	addDefaultTraceWindowMetadata(result, args)
 	projectTraceTimes(input.req, result)
 
-	// Build deep link URL
-	dlBuilder := deeplink.NewBuilder(input.cfg.OrgSlug, input.cfg.ClusterID)
-	dashboardURL := dlBuilder.BuildTracesLink(startTime, endTime, input.query, "", "")
+	linker := traceResultLinker{builder: deeplink.NewBuilderForConfig(input.cfg), startMs: startTime, endMs: endTime}
+	traceLinks, singleTraceID := linker.resultLinks(input.query, result)
+	if len(traceLinks) > 0 {
+		result["trace_links"] = traceLinks
+	}
+	dashboardURL := linker.builder.BuildTracesLink(startTime, endTime, input.query, singleTraceID, "")
 
 	// Return the result in MCP format with deep link
 	return &mcp.CallToolResult{
@@ -175,6 +178,80 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 			},
 		},
 	}, nil
+}
+
+const maxTraceLinksPerResponse = 25
+
+type traceResultLinker struct {
+	builder        *deeplink.Builder
+	startMs, endMs int64
+}
+
+func (l traceResultLinker) resultLinks(query any, result map[string]interface{}) (map[string]string, string) {
+	ids := extractUniqueTraceIDs(result, maxTraceLinksPerResponse)
+	links := make(map[string]string, len(ids))
+	for _, id := range ids {
+		links[id] = l.builder.BuildTracesLink(l.startMs, l.endMs, nil, id, "")
+	}
+	singleID := ""
+	if len(ids) == 1 {
+		singleID = ids[0]
+	} else if pipeline, ok := query.([]map[string]interface{}); ok {
+		if exactID, ok := extractExactTraceIDLookup(pipeline); ok {
+			singleID = exactID
+		}
+	}
+	return links, singleID
+}
+
+func extractUniqueTraceIDs(result map[string]interface{}, limit int) []string {
+	data, ok := result["data"].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var ids []string
+	addID := func(raw any) {
+		id, _ := raw.(string)
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, exists := seen[id]; exists {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	inspectItem := func(row map[string]any) {
+		if v, ok := row["TraceId"]; ok {
+			addID(v)
+		} else if v, ok := row["trace_id"]; ok {
+			addID(v)
+		}
+	}
+	switch items := data["result"].(type) {
+	case []json.RawMessage:
+		for _, raw := range items {
+			if len(ids) >= limit {
+				break
+			}
+			var row map[string]any
+			if json.Unmarshal(raw, &row) == nil {
+				inspectItem(row)
+			}
+		}
+	case []any:
+		for _, item := range items {
+			if len(ids) >= limit {
+				break
+			}
+			if row, ok := item.(map[string]any); ok {
+				inspectItem(row)
+			}
+		}
+	}
+	return ids
 }
 
 func addDefaultTraceWindowMetadata(result map[string]interface{}, args GetTracesArgs) {

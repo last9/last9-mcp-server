@@ -110,7 +110,7 @@ func NewGetAlertCoverageHandler(client *http.Client, cfg models.Config) func(con
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
 		return &mcp.CallToolResult{
-			Meta:    deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAlertingGroupsLink()),
+			Meta:    deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildAlertingGroupsLink()),
 			Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}},
 		}, nil, nil
 	}

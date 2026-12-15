@@ -996,7 +996,7 @@ func TestDumpToolsInvestigate(t *testing.T) {
 		byName[tool.Name]++
 		byTool[tool.Name] = tool.InputSchema
 	}
-	for _, want := range []string{"get_logs", "get_traces", "get_trace_attribute_deviations", "get_trace_waterfall", "prometheus_instant_query", "get_metric_status", "did_you_mean", "search_docs", "get_service_profile", "list_datasources", "get_entity_kpis"} {
+	for _, want := range []string{"get_logs", "get_traces", "get_trace_attribute_deviations", "get_trace_waterfall", "prometheus_instant_query", "get_metric_status", "did_you_mean", "search_docs", "get_resource_link", "get_service_profile", "list_datasources", "get_entity_kpis"} {
 		if byName[want] != 1 {
 			t.Errorf("investigate dump contains %q %d times, want exactly once", want, byName[want])
 		}

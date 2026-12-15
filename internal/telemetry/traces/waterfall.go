@@ -50,7 +50,7 @@ func NewGetTraceWaterfallHandler(client *http.Client, cfg models.Config) func(co
 		if err := checkWaterfallEvidence(body); err != nil {
 			return nil, nil, err
 		}
-		dl := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildTracesLink(in.Start*1000, in.End*1000, nil, in.TraceID, "")
+		dl := deeplink.NewBuilderForConfig(cfg).BuildTracesLink(in.Start*1000, in.End*1000, nil, in.TraceID, in.SelectedSpanID)
 		return newTraceWaterfallToolResult(body, deeplink.ToMeta(dl)), nil, nil
 	}
 }

@@ -72,7 +72,7 @@ func NewGetEntityKPIsHandler(client *http.Client, cfg models.Config) func(contex
 		if len(results) == 0 {
 			text += "\n\n" + emptyKPIsHint(cfg.ToolFilter)
 		}
-		link := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAlertingGroupsLink()
+		link := deeplink.NewBuilderForConfig(cfg).BuildAlertingGroupsLink()
 		return &mcp.CallToolResult{Meta: deeplink.ToMeta(link), Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 	}
 }
