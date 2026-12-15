@@ -145,7 +145,7 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 				return err
 			}
 		}
-		if err := validateTraceStageReferences(stage, stageType, path, validation); err != nil {
+		if err := validateTraceStageReferences(stage, path, validation); err != nil {
 			return err
 		}
 
@@ -535,7 +535,7 @@ func validateFilterFields(value interface{}, path string, validation traceValida
 				}
 				if len(args) == 2 {
 					field, _ := args[0].(string)
-					if e := telemetry.CheckNumericComparison(key, field, args[1], fmt.Sprintf("%s.%s[1]", path, key)); e != nil {
+					if e := telemetry.CheckNumericComparison(telemetry.Comparison{Operator: key, Field: field, Value: args[1], Path: fmt.Sprintf("%s.%s[1]", path, key)}); e != nil {
 						return &tracePipelineError{category: traceCategoryInvalidField, path: e.Path, msg: e.Message}
 					}
 				}
@@ -1013,7 +1013,7 @@ func validateTraceReference(field, path string, validation traceValidationContex
 	return traceColumnUnknown, nil
 }
 
-func validateTraceStageReferences(stage map[string]interface{}, stageType, path string, validation traceValidationContext) error {
+func validateTraceStageReferences(stage map[string]interface{}, path string, validation traceValidationContext) error {
 	check := func(field, fieldPath string) error {
 		if field == "" || field == "*" {
 			return nil
@@ -1021,7 +1021,7 @@ func validateTraceStageReferences(stage map[string]interface{}, stageType, path 
 		_, err := validateTraceReference(field, fieldPath, validation)
 		return err
 	}
-	switch stageType {
+	switch stage["type"] {
 	case "window_aggregate":
 		groupBy, _ := stage["groupby"].(map[string]interface{})
 		for field := range groupBy {

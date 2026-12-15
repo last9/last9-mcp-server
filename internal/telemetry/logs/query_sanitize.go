@@ -238,7 +238,7 @@ func sanitizeLogFieldOperatorArgs(value interface{}, operator logFieldOperator, 
 		if err := checkLogRegexArg(operator.name, normalized, fmt.Sprintf("%s[%d]", operator.path, valueIndex)); err != nil {
 			return nil, err
 		}
-		if e := telemetry.CheckNumericComparison(operator.name, next, normalized, fmt.Sprintf("%s[%d]", operator.path, valueIndex)); e != nil {
+		if e := telemetry.CheckNumericComparison(telemetry.Comparison{Operator: operator.name, Field: next, Value: normalized, Path: fmt.Sprintf("%s[%d]", operator.path, valueIndex)}); e != nil {
 			return nil, newLogValidationError(LogValidationInvalidField, e.Path, e.Message)
 		}
 		sanitized[valueIndex] = normalized

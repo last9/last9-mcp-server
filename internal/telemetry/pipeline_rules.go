@@ -159,11 +159,18 @@ func ValidateAggregateAlias(as interface{}, path string) *PipelineArgError {
 	return &PipelineArgError{path, fmt.Sprintf(`"as" at %s must be one plain name (letters, digits, underscore; at least one letter or underscore), e.g. "p99_latency"; got %q`, path, fmt.Sprint(as))}
 }
 
-func CheckNumericComparison(operator, field string, value interface{}, path string) *PipelineArgError {
-	if _, ok := comparisonOperators[operator]; !ok {
+// Comparison is one filter operator applied to Field, with Value at Path.
+type Comparison struct {
+	Operator, Field string
+	Value           interface{}
+	Path            string
+}
+
+func CheckNumericComparison(c Comparison) *PipelineArgError {
+	if _, ok := comparisonOperators[c.Operator]; !ok {
 		return nil
 	}
-	switch v := value.(type) {
+	switch v := c.Value.(type) {
 	case int, int32, int64, float32, float64:
 		return nil
 	case string:
@@ -171,11 +178,11 @@ func CheckNumericComparison(operator, field string, value interface{}, path stri
 			return nil
 		}
 	}
-	msg := fmt.Sprintf(`%[1]s at %[2]s compares numbers, so the value must be a number, e.g. {"%[1]s":["attributes['http.status_code']",500]}; got %[3]q`, operator, path, fmt.Sprint(value))
-	if field == "Timestamp" {
+	msg := fmt.Sprintf(`%[1]s at %[2]s compares numbers, so the value must be a number, e.g. {"%[1]s":["attributes['http.status_code']",500]}; got %[3]q`, c.Operator, c.Path, fmt.Sprint(c.Value))
+	if c.Field == "Timestamp" {
 		msg += "; to limit time, use start_time_iso/end_time_iso instead of a Timestamp filter"
 	}
-	return &PipelineArgError{path, msg}
+	return &PipelineArgError{c.Path, msg}
 }
 
 // CollectStageAliases stops at the closest aggregate because each aggregating

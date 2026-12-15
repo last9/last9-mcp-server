@@ -6,7 +6,7 @@ import (
 )
 
 func TestCheckNumericComparisonShowsJSONNumber(t *testing.T) {
-	err := CheckNumericComparison("$gt", "SeverityText", "high", "filter.$gt[1]")
+	err := CheckNumericComparison(Comparison{Operator: "$gt", Field: "SeverityText", Value: "high", Path: "filter.$gt[1]"})
 	if err == nil {
 		t.Fatal("expected a validation error")
 	}
