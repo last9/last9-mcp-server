@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -206,6 +207,55 @@ func TestDeviationResponseRejectsWrongTypedRequiredSections(t *testing.T) {
 	if _, err := callDeviationsHandler(t, http.StatusOK, body); err == nil {
 		t.Fatal("wrong-typed request section must be rejected")
 	}
+}
+
+// The schema types every required evidence and interpretation scalar, so each
+// must fail closed when missing, null, wrong-typed or outside its enum.
+func TestDeviationResponseRejectsInvalidRequiredScalars(t *testing.T) {
+	const missing = "<missing>"
+	type field struct{ section, key string }
+	cases := map[field][]any{
+		{"evidence", "partial"}:                {missing, nil, "false", 0},
+		{"evidence", "truncated"}:              {missing, nil, "false", 0},
+		{"interpretation", "evidence_quality"}: {missing, nil, 1, true, "", "HIGH", "unknown"},
+		{"interpretation", "claim_type"}:       {missing, nil, 1, true, "", "Correlation", "cause"},
+		{"interpretation", "summary"}:          {missing, nil, 1, true, []any{}},
+	}
+	mutate := func(t *testing.T, f field, value any) []byte {
+		t.Helper()
+		decoder := json.NewDecoder(bytes.NewReader(deviationEndpointFixture(t)))
+		decoder.UseNumber()
+		var envelope map[string]any
+		if err := decoder.Decode(&envelope); err != nil {
+			t.Fatal(err)
+		}
+		section := envelope[f.section].(map[string]any)
+		if value == missing {
+			delete(section, f.key)
+		} else {
+			section[f.key] = value
+		}
+		body, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	for f, values := range cases {
+		for _, value := range values {
+			t.Run(fmt.Sprintf("%s.%s=%v", f.section, f.key, value), func(t *testing.T) {
+				if _, err := callDeviationsHandler(t, http.StatusOK, mutate(t, f, value)); err == nil {
+					t.Fatal("expected the invalid scalar to be rejected")
+				}
+			})
+		}
+	}
+	t.Run("re-encoded fixture control", func(t *testing.T) {
+		valid := mutate(t, field{"interpretation", "evidence_quality"}, "insufficient")
+		if _, err := callDeviationsHandler(t, http.StatusOK, valid); err != nil {
+			t.Fatalf("valid re-encoded response must be accepted: %v", err)
+		}
+	})
 }
 
 func TestDeviationResponseBodyLimit(t *testing.T) {
