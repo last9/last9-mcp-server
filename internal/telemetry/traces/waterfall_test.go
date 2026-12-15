@@ -225,3 +225,40 @@ func TestTraceWaterfallHandlerRejectsEnvelopeOutsideEvidenceSchema(t *testing.T)
 		}
 	})
 }
+
+func TestTraceWaterfallHandlerRejectsDataOutsideWaterfallSchema(t *testing.T) {
+	data := func(p map[string]any) map[string]any { return p["data"].(map[string]any) }
+	firstSpan := func(p map[string]any) map[string]any { return data(p)["spans"].([]any)[0].(map[string]any) }
+	cases := map[string]func(map[string]any){
+		"missing data":          func(p map[string]any) { delete(p, "data") },
+		"null data":             func(p map[string]any) { p["data"] = nil },
+		"missing summary":       func(p map[string]any) { delete(data(p), "summary") },
+		"null spans":            func(p map[string]any) { data(p)["spans"] = nil },
+		"spans wrong type":      func(p map[string]any) { data(p)["spans"] = map[string]any{} },
+		"missing slowest spans": func(p map[string]any) { delete(data(p), "slowest_spans") },
+		"null contributors":     func(p map[string]any) { data(p)["largest_self_time_contributors"] = nil },
+		"span item not object":  func(p map[string]any) { data(p)["spans"] = []any{"span"} },
+		"span missing span_id":  func(p map[string]any) { delete(firstSpan(p), "span_id") },
+		"span duration string":  func(p map[string]any) { firstSpan(p)["duration_ms"] = "12" },
+		"summary count null":    func(p map[string]any) { data(p)["summary"].(map[string]any)["span_count"] = nil },
+		"root span id item":     func(p map[string]any) { data(p)["summary"].(map[string]any)["root_span_ids"] = []any{1} },
+		"selected span null":    func(p map[string]any) { data(p)["selected_span"] = nil },
+		"selected span no id":   func(p map[string]any) { data(p)["selected_span"] = map[string]any{} },
+	}
+	args := GetTraceWaterfallArgs{TraceID: testValidTraceID}
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			if call := callWaterfallHandler(t, http.StatusOK, waterfallFixtureWith(t, edit), args); call.err == nil {
+				t.Fatal("waterfall evidence without a valid data section must be withheld")
+			}
+		})
+	}
+	t.Run("selected span control", func(t *testing.T) {
+		valid := waterfallFixtureWith(t, func(p map[string]any) {
+			data(p)["selected_span"] = map[string]any{"span_id": firstSpan(p)["span_id"], "events": []any{}}
+		})
+		if call := callWaterfallHandler(t, http.StatusOK, valid, args); call.err != nil {
+			t.Fatalf("valid waterfall with a selected span must be accepted: %v", call.err)
+		}
+	})
+}
