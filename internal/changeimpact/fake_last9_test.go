@@ -26,6 +26,8 @@ type windowData struct {
 	p95      map[string]float64
 }
 
+var evidenceWindow = map[string]any{"start": "2026-07-15T08:00:00Z", "end": "2026-07-15T08:15:00Z", "boundary": "half-open"}
+
 // fakeLast9 serves the calls analyze_change_impact makes. Prom instant queries
 // are told apart by metric name and by their evaluation timestamp: at or before
 // the change is the baseline window, later is the after window.
@@ -77,14 +79,38 @@ func (f *fakeLast9) serve(t *testing.T) *httptest.Server {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"contract_version": "investigation-evidence/v1",
 				"analysis_version": "trace-attribute-deviations/v1",
-				"evidence":         map[string]any{"warnings": []string{"candidate_limit_reached"}},
-				"data":             map[string]any{"deviations": f.traceDeviations},
+				"request": map[string]any{
+					"scope":            map[string]any{"service_name": "checkout", "environment": "production"},
+					"requested_window": evidenceWindow, "effective_window": evidenceWindow,
+				},
+				"evidence": map[string]any{
+					"partial": false, "truncated": false, "warnings": []string{"candidate_limit_reached"},
+					"provenance": map[string]any{"source": "trace-analytics", "observed_at": "2026-07-15T08:16:00Z"},
+				},
+				"interpretation": map[string]any{
+					"evidence_quality": "medium", "claim_type": "correlation", "summary": "", "limitations": []string{},
+				},
+				"data": map[string]any{"deviations": producerDeviations(f.traceDeviations)},
 			})
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
+}
+
+// producerDeviations fills in the fields the trace service always emits but
+// AttributeDeviation does not decode, so the relay's deviations schema accepts them.
+func producerDeviations(deviations []traces.AttributeDeviation) []map[string]any {
+	out := make([]map[string]any, 0, len(deviations))
+	for _, d := range deviations {
+		out = append(out, map[string]any{
+			"attribute": d.Attribute, "value": d.Value, "target_count": d.TargetCount, "control_count": d.ControlCount,
+			"target_share": 0.5, "control_share": 0.5, "percentage_point_delta": d.PercentagePointDelta, "ratio": nil,
+			"direction": "target", "score": d.PercentagePointDelta, "rank": d.Rank, "interpretation": d.Interpretation,
+		})
+	}
+	return out
 }
 
 func routeOf(path string) string {

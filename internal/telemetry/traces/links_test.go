@@ -118,7 +118,7 @@ func TestGetTraceAttributeValuesHandler_NoLinkOnError(t *testing.T) {
 func TestGetTraceAttributeDeviationsHandler_TracesLink(t *testing.T) {
 	start := time.Date(2026, time.February, 9, 10, 0, 0, 0, time.UTC)
 	end := start.Add(15 * time.Minute)
-	server := tracesLinkServer(t, http.StatusOK, `{"contract_version":"investigation-evidence/v1","analysis_version":"trace-attribute-deviations/v1"}`)
+	server := tracesLinkServer(t, http.StatusOK, `{"contract_version":"investigation-evidence/v1","analysis_version":"trace-attribute-deviations/v1","request":{"scope":{"service_name":"checkout","environment":"prod"},"requested_window":{"start":"2026-07-15T08:00:00Z","end":"2026-07-15T08:15:00Z","boundary":"half-open"},"effective_window":{"start":"2026-07-15T08:00:00Z","end":"2026-07-15T08:15:00Z","boundary":"half-open"}},"evidence":{"partial":false,"truncated":false,"warnings":[],"provenance":{"source":"trace-analytics","observed_at":"2026-07-15T08:16:00Z"}},"interpretation":{"evidence_quality":"medium","claim_type":"correlation","summary":"ok","limitations":[]},"data":{"deviations":[]}}`)
 	cfg := tracesTestConfig(server.URL)
 	cfg.OrgSlug = "acme"
 	cfg.ClusterID = "cluster-1"
@@ -176,8 +176,7 @@ func TestGetTraceAttributeDeviationsHandler_NoLinkOnError(t *testing.T) {
 }
 
 func TestGetTraceWaterfallHandler_SelectedSpanAndAPIHost(t *testing.T) {
-	body := `{"contract_version":"investigation-evidence/v1","analysis_version":"trace-waterfall/v1","sanitizer":{"version":"trace-evidence-sanitizer/v1"}}`
-	server := tracesLinkServer(t, http.StatusOK, body)
+	server := tracesLinkServer(t, http.StatusOK, string(waterfallFixture(t)))
 	cfg := tracesTestConfig(server.URL)
 	cfg.APIHost = "custom.last9.io"
 	cfg.OrgSlug = "acme"

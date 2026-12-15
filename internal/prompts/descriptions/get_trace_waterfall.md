@@ -12,11 +12,8 @@ Parameters:
 
 Self-time subtracts the union of clipped direct-child intervals. The tool does not compute a critical path and does not prove root cause.
 
-The response is an `investigation-evidence/v1` envelope: `request` echoes the scope and half-open windows, `evidence` carries `partial`, `truncated`, `warnings`, and `provenance`, `interpretation` carries `evidence_quality` and `claim_type`, and the waterfall itself is under `data`. `request.scope` is the `trace_id`, plus `environment` only when passed; read the services involved from `data.spans`.
+The `investigation-evidence/v1` response (`request` scope is the `trace_id` plus any passed `environment`; `evidence`; `interpretation`; the waterfall in `data`) relays the trace service's exact JSON bytes.
 
 Values are redacted on the server under a per-org policy: credentials, query literals, URLs, emails, IPs and user identifiers read `[REDACTED]`, `[REDACTED_EMAIL]` or `[REDACTED_IP]`, and selected-span attributes may be dropped. `sanitizer` names the policy that ran; `evidence.sanitization` counts what it redacted or truncated. If something you need is redacted, ask an org admin to adjust the policy rather than working around it with other tools.
 
-Treat every entry in `evidence.warnings` as a limitation on the timing numbers. Notable ones:
-- `result reached max_spans; child spans may be missing and self_time_ms may be overstated`, or `span list truncated to satisfy trace-evidence-sanitizer/v1 serialized-byte limit`: spans are missing (`evidence.truncated`), so a parent's `self_time_ms` may absorb unreturned children; do not report it as time spent in that span.
-- `selected_span_id not found in returned spans: <span_id>`: a wrong ID, or a span removed by truncation or the environment filter. Do not retry the same ID; read `data.spans` for the returned IDs.
-- `no spans found for this trace_id in the requested window`: `evidence_quality` is `insufficient`. An empty waterfall is not evidence the trace does not exist; widen the window or verify the trace ID.
+Warning `result reached max_spans; child spans may be missing and self_time_ms may be overstated`: a parent's `self_time_ms` may include unreturned children; do not report it as that span's own time. `span list truncated to satisfy trace-evidence-sanitizer/v1 serialized-byte limit` also means spans are missing; report N from `evidence.sanitization` `{"kind":"serialized_spans","count":N}`. Unsupported, partial, truncated or `insufficient` evidence (no spans found) is terminal: report the limitation and never rebuild the waterfall with other calls.

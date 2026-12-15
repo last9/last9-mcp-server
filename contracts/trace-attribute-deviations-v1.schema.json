@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://last9.io/contracts/trace-attribute-deviations-v1.schema.json",
+  "title": "Trace Attribute Deviations v1 data",
+  "comment": "The data section of investigation-evidence/v1 bodies whose analysis_version is trace-attribute-deviations/v1. The shared evidence schema validates the envelope; the five-result cap is enforced by the relay.",
+  "type": "object",
+  "required": ["deviations"],
+  "properties": {
+    "deviations": { "type": "array", "items": { "$ref": "#/$defs/deviation" } }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "deviation": {
+      "type": "object",
+      "required": ["attribute", "value", "target_count", "control_count", "target_share", "control_share", "percentage_point_delta", "ratio", "direction", "score", "rank", "interpretation"],
+      "properties": {
+        "attribute": { "type": "string", "minLength": 1 },
+        "value": { "type": "string" },
+        "target_count": { "type": "integer", "minimum": 0 },
+        "control_count": { "type": "integer", "minimum": 0 },
+        "target_share": { "type": "number", "minimum": 0, "maximum": 1 },
+        "control_share": { "type": "number", "minimum": 0, "maximum": 1 },
+        "percentage_point_delta": { "type": "number" },
+        "ratio": { "type": ["number", "null"] },
+        "direction": { "type": "string", "minLength": 1 },
+        "score": { "type": "number" },
+        "rank": { "type": "integer", "minimum": 1 },
+        "interpretation": { "type": "string" }
+      },
+      "additionalProperties": true
+    }
+  }
+}

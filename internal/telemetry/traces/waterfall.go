@@ -51,7 +51,7 @@ func NewGetTraceWaterfallHandler(client *http.Client, cfg models.Config) func(co
 			return nil, nil, err
 		}
 		dl := deeplink.NewBuilderForConfig(cfg).BuildTracesLink(in.Start*1000, in.End*1000, nil, in.TraceID, in.SelectedSpanID)
-		return &mcp.CallToolResult{Meta: deeplink.ToMeta(dl), Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}, nil, nil
+		return newTraceWaterfallToolResult(body, deeplink.ToMeta(dl)), nil, nil
 	}
 }
 
@@ -88,14 +88,7 @@ func waterfallInput(args GetTraceWaterfallArgs) (apitraces.GetWaterfallInput, er
 	if err != nil {
 		return apitraces.GetWaterfallInput{}, err
 	}
-	return apitraces.GetWaterfallInput{
-		TraceID:        traceID,
-		Start:          start.Unix(),
-		End:            end.Unix(),
-		MaxSpans:       maxSpans,
-		SelectedSpanID: spanID,
-		Environment:    args.Environment,
-	}, nil
+	return apitraces.GetWaterfallInput{TraceID: traceID, Start: start.Unix(), End: end.Unix(), MaxSpans: maxSpans, SelectedSpanID: spanID, Environment: args.Environment}, nil
 }
 
 // A *url.Error carries the request URL, so transport failures keep the trace
@@ -117,7 +110,8 @@ func waterfallAPIError(err error) error {
 }
 
 // checkWaterfallEvidence fails closed unless the body is waterfall evidence that
-// names the sanitizer it went through, reading keys exactly as readEvidenceEnvelope does.
+// names the sanitizer it went through and satisfies the waterfall response
+// schema, reading keys exactly as readEvidenceEnvelope does.
 func checkWaterfallEvidence(body []byte) error {
 	top, err := readEvidenceEnvelope(body, traceWaterfallAnalysisVersion)
 	if err != nil {
@@ -130,6 +124,11 @@ func checkWaterfallEvidence(body []byte) error {
 	var version string
 	if err := json.Unmarshal(sanitizer["version"], &version); err != nil || version != traceEvidenceSanitizerVersion {
 		return &waterfallRefusedError{Reason: refusalSanitizerVersion}
+	}
+	// The shared schema leaves data, span counts and sanitizer metadata open;
+	// typed clients rely on all of them.
+	if err := validateSchema(waterfallResponseSchema, body); err != nil {
+		return newTraceInvalidResponseError(err)
 	}
 	return nil
 }
@@ -156,5 +155,13 @@ func (e *waterfallRefusedError) Error() string {
 		return fmt.Sprintf("The trace service's waterfall was not redacted by %s, so it was withheld. Retrying will not help.", traceEvidenceSanitizerVersion)
 	default:
 		return "The trace service's waterfall carries no sanitizer block, so it may be unredacted and was withheld. Retrying will not help."
+	}
+}
+
+func newTraceWaterfallToolResult(body []byte, meta mcp.Meta) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		Meta:              meta,
+		Content:           []mcp.Content{&mcp.TextContent{Text: string(body)}},
+		StructuredContent: json.RawMessage(body),
 	}
 }
