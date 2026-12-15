@@ -104,6 +104,7 @@ type deviationAPILimits struct {
 	MaximumRankedResults int `json:"maximum_ranked_results"`
 }
 
+// AttributeDeviation is one ranked attribute value from the deviations endpoint.
 type AttributeDeviation struct {
 	Attribute            string  `json:"attribute"`
 	Value                any     `json:"value"`
@@ -114,6 +115,7 @@ type AttributeDeviation struct {
 	Interpretation       string  `json:"interpretation,omitempty"`
 }
 
+// AttributeDeviations is the ranked part of an attribute-deviations response.
 type AttributeDeviations struct {
 	Deviations []AttributeDeviation
 	Warnings   []string
