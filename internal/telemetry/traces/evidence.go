@@ -41,6 +41,7 @@ func readEvidenceEnvelope(body []byte, analysisVersion string) (map[string]json.
 
 var (
 	evidenceSchema      = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveSchema(contracts.InvestigationEvidenceV1Schema) })
+	deviationDataSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveSchema(contracts.TraceAttributeDeviationsV1Schema) })
 	waterfallDataSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveSchema(contracts.TraceWaterfallV1Schema) })
 )
 

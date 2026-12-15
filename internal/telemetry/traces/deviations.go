@@ -509,12 +509,16 @@ func callAttributeDeviationsAPI(ctx context.Context, client *http.Client, cfg mo
 }
 
 // checkDeviationResponseContract adds what the shared evidence schema leaves
-// open for this analysis: a data.deviations array within the returned-results cap.
+// open for this analysis: data that satisfies the deviations schema, with a
+// data.deviations array within the returned-results cap.
 func checkDeviationResponseContract(top map[string]json.RawMessage) error {
 	var data map[string]json.RawMessage
 	var deviations []json.RawMessage
 	if json.Unmarshal(top["data"], &data) != nil || json.Unmarshal(data["deviations"], &deviations) != nil || deviations == nil {
 		return newTraceInvalidResponseError(fmt.Errorf("response missing required data.deviations array"))
+	}
+	if err := validateSchema(deviationDataSchema, top["data"]); err != nil {
+		return newTraceInvalidResponseError(fmt.Errorf("data: %w", err))
 	}
 	if len(deviations) > deviationReturnedResultsMax {
 		return newTraceInvalidResponseError(fmt.Errorf(

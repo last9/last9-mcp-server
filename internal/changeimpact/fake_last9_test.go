@@ -90,13 +90,27 @@ func (f *fakeLast9) serve(t *testing.T) *httptest.Server {
 				"interpretation": map[string]any{
 					"evidence_quality": "medium", "claim_type": "correlation", "summary": "", "limitations": []string{},
 				},
-				"data": map[string]any{"deviations": f.traceDeviations},
+				"data": map[string]any{"deviations": producerDeviations(f.traceDeviations)},
 			})
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
+}
+
+// producerDeviations fills in the fields the trace service always emits but
+// AttributeDeviation does not decode, so the relay's deviations schema accepts them.
+func producerDeviations(deviations []traces.AttributeDeviation) []map[string]any {
+	out := make([]map[string]any, 0, len(deviations))
+	for _, d := range deviations {
+		out = append(out, map[string]any{
+			"attribute": d.Attribute, "value": d.Value, "target_count": d.TargetCount, "control_count": d.ControlCount,
+			"target_share": 0.5, "control_share": 0.5, "percentage_point_delta": d.PercentagePointDelta, "ratio": nil,
+			"direction": "target", "score": d.PercentagePointDelta, "rank": d.Rank, "interpretation": d.Interpretation,
+		})
+	}
+	return out
 }
 
 func routeOf(path string) string {
