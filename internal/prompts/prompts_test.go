@@ -62,6 +62,7 @@ var promptDescriptionFiles = map[string]string{
 	"execute_code.md":                      prompts.ExecuteCodeDescription,
 	"search_tools.md":                      prompts.SearchToolsDescription,
 	"search_docs.md":                       prompts.SearchDocsDescription,
+	"search_ai_knowledge.md":               prompts.SearchAIKnowledgeDescription,
 	"get_alert_config.md":                  prompts.GetAlertConfigDescription,
 	"get_alert_coverage.md":                prompts.GetAlertCoverageDescription,
 	"get_alert_groups.md":                  prompts.GetAlertGroupsDescription,
@@ -111,6 +112,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_trace_attributes_for_pipeline.md": prompts.GetTraceAttributesForPipelineDescription,
 	"get_trace_waterfall.md":               prompts.GetTraceWaterfallDescription,
 	"get_workspace_overview.md":            prompts.GetWorkspaceOverviewDescription,
+	"get_resource_link.md":                 prompts.GetResourceLinkDescription,
 	"get_traces_base.md":                   prompts.GetTracesDescription,
 	"grafana_get_dashboard.md":             prompts.GrafanaGetDashboardDescription,
 	"grafana_list_datasources.md":          prompts.GrafanaListDatasourcesDescription,
@@ -777,6 +779,18 @@ func TestDescribeAlertChartDescriptionSaysChartRulesAreDrafts(t *testing.T) {
 	}
 	if !strings.Contains(desc, "are created disabled as drafts, like a rule bound to an alert-group KPI") {
 		t.Error("describe_alert_chart does not say chart-derived rules are created disabled")
+	}
+}
+
+// The feedback scrubber matches labeled secrets, JWTs and emails only, so the description must
+// not promise that every credential is redacted.
+func TestSendFeedbackDescriptionStatesRedactionLimits(t *testing.T) {
+	desc := prompts.SendFeedbackDescription
+	if strings.Contains(desc, "Credentials and email addresses are also redacted") {
+		t.Error("send_feedback promises that every credential is redacted")
+	}
+	if !strings.Contains(desc, "Labeled secrets, JWTs and emails are redacted; bare keys are not.") {
+		t.Error("send_feedback does not say which values are redacted and that bare keys are not")
 	}
 }
 

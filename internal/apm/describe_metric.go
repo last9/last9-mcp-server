@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/servicerecipes"
 	"last9-mcp/internal/models"
@@ -79,7 +80,11 @@ func NewDescribeMetricHandler(client *http.Client, cfg models.Config) func(conte
 		if err := enc.Encode(result); err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal describe_metric response: %w", err)
 		}
+		endTime := utils.Now().UTC().Unix()
+		startTime := endTime - 3600
+		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildMetricsLink(startTime*1000, endTime*1000, metric)
 		return &mcp.CallToolResult{
+			Meta:    deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{&mcp.TextContent{Text: strings.TrimSuffix(payload.String(), "\n")}},
 		}, nil, nil
 	}

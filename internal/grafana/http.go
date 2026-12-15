@@ -64,6 +64,12 @@ func collectSearchHits(ctx context.Context, client *http.Client, cfg models.Conf
 		res.Dashboards = all[:maxSearchRows]
 		res.Truncated = true
 	}
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
+	for i := range res.Dashboards {
+		if res.Dashboards[i].UID != "" {
+			res.Dashboards[i].Last9URL = dlBuilder.BuildGrafanaLink("/d/" + url.PathEscape(res.Dashboards[i].UID))
+		}
+	}
 	return res, nil
 }
 
@@ -104,5 +110,5 @@ func doJSONRequest(ctx context.Context, client *http.Client, cfg models.Config, 
 
 // grafanaLinkMeta links to the embedded Grafana page at a Grafana path.
 func grafanaLinkMeta(cfg models.Config, grafanaPath string) mcp.Meta {
-	return deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildGrafanaLink(grafanaPath))
+	return deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildGrafanaLink(grafanaPath))
 }

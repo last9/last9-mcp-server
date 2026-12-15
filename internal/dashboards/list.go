@@ -39,6 +39,7 @@ type dashboardSummary struct {
 	UpdatedAt string `json:"updated_at"`
 	CreatedBy string `json:"created_by,omitempty"`
 	Locked    *bool  `json:"locked,omitempty"`
+	URL       string `json:"url,omitempty"`
 }
 
 func (d *dashboardSummary) UnmarshalJSON(data []byte) error {
@@ -63,7 +64,7 @@ type listDashboardsPage struct {
 }
 
 func NewListDashboardsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ListDashboardsArgs) (*mcp.CallToolResult, any, error) {
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args ListDashboardsArgs) (*mcp.CallToolResult, any, error) {
 		limit, err := listDashboardsLimit(args.Limit)
 		if err != nil {
@@ -83,6 +84,11 @@ func NewListDashboardsHandler(client *http.Client, cfg models.Config) func(conte
 		var all []dashboardSummary
 		if err := json.Unmarshal(body, &all); err != nil {
 			return nil, nil, fmt.Errorf("decode dashboard list: %w", err)
+		}
+		for i := range all {
+			if all[i].ID != "" {
+				all[i].URL = dlBuilder.BuildDashboardLink(all[i].ID)
+			}
 		}
 
 		page, err := json.Marshal(paginateDashboards(filterDashboards(all, name), offset, limit, name))

@@ -61,9 +61,10 @@ type Config struct {
 	// https://{api-host}/gp/v1/organizations/{org-slug}/api
 	GrafanaAPIBaseURL string
 	// Datasource configuration
-	DatasourceName   string // Datasource name to use (overrides default datasource)
-	APIHost          string // API host (defaults to app.last9.io)
-	DisableTelemetry bool   // Disable OpenTelemetry tracing/metrics
+	DatasourceName    string // Datasource name to use (overrides default datasource)
+	APIHost           string // API host (defaults to app.last9.io)
+	DisableTelemetry  bool   // Disable OpenTelemetry tracing/metrics
+	ReportToolSignals bool   // Report content-free per-session tool struggle signals
 	// Prometheus configuration
 	PrometheusReadURL  string // URL for Prometheus read API
 	PrometheusUsername string // Username for Prometheus authentication
