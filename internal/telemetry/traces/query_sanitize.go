@@ -979,7 +979,8 @@ func traceStringAliasesForStage(stage map[string]interface{}, previous, availabl
 }
 
 // traceSelectedOutputKinds types each select label by its source column.
-// Earlier labels stay visible unless the select projects without a wildcard.
+// An empty label retains the field's name and type. Earlier labels stay
+// visible unless the select projects without a wildcard.
 func traceSelectedOutputKinds(stage map[string]interface{}, validation traceValidationContext) map[string]traceColumnKind {
 	labels, _ := stage["labels"].(map[string]interface{})
 	selected := map[string]traceColumnKind{}
@@ -989,9 +990,12 @@ func traceSelectedOutputKinds(stage map[string]interface{}, validation traceVali
 		}
 	}
 	for field, rawLabel := range labels {
-		label, _ := rawLabel.(string)
-		if field == "*" || label == "" {
+		if field == "*" {
 			continue
+		}
+		label, _ := rawLabel.(string)
+		if label == "" {
+			label = field
 		}
 		kind, _ := validateTraceReference(field, "", validation)
 		selected[label] = kind
