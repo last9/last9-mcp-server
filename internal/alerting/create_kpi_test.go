@@ -34,7 +34,7 @@ func TestCreateKPI(t *testing.T) {
 	if err != nil || result.IsError {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "/v2/organizations/acme/alerting/groups", Label: "Open alert group"})
+	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "https://app.last9.io/v2/organizations/acme/alerting/groups", Label: "Open alert group"})
 	text := resultText(result)
 	wantJSON := `{"id":"kpi-9","name":"p99_latency","query":"histogram_quantile(0.99, rate(x_bucket[5m]))","unit":"seconds"}`
 	if !strings.HasPrefix(text, wantJSON) || !strings.Contains(text, "Keep this id") || !strings.Contains(text, "do not call create_kpi again") {

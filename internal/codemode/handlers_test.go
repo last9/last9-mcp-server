@@ -16,7 +16,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
+func resolvedExecuteCodeOutputSchema(t *testing.T) *jsonschema.Resolved {
+	t.Helper()
 	schemaJSON, err := json.Marshal(ExecuteCodeOutputSchema())
 	if err != nil {
 		t.Fatal(err)
@@ -29,6 +30,11 @@ func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return resolved
+}
+
+func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
+	resolved := resolvedExecuteCodeOutputSchema(t)
 	tests := []struct {
 		name   string
 		limits Limits
@@ -68,6 +74,41 @@ func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeLinkMetadataMatchesOutputSchema(t *testing.T) {
+	traceURL := "https://app.last9.io/v2/organizations/acme/traces?trace=abc"
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_trace_waterfall",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Meta: mcp.Meta{
+					"reference_url": traceURL,
+					"links":         []map[string]string{{"label": "Open trace", "url": traceURL}},
+				},
+				Content: []mcp.Content{&mcp.TextContent{Text: `{"ok":true}`}},
+			}, nil
+		},
+	}})
+	result, _, err := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))(
+		context.Background(), nil, ExecuteCodeArgs{Code: `return last9.get_trace_waterfall({});`})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	structuredJSON, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	if !strings.Contains(string(structuredJSON), `"links":[{"label":"Open trace"`) {
+		t.Fatalf("structured content carries no relayed links: %s", structuredJSON)
+	}
+	var structuredValue any
+	if err := json.Unmarshal(structuredJSON, &structuredValue); err != nil {
+		t.Fatalf("unmarshal structured content: %v", err)
+	}
+	if err := resolvedExecuteCodeOutputSchema(t).Validate(structuredValue); err != nil {
+		t.Fatalf("structured content does not match output schema: %v", err)
+	}
+}
+
 func TestExecuteCodeKeepsUnencodableArgumentsAsObject(t *testing.T) {
 	reg := NewRegistry([]ToolEntry{{
 		Name: "get_test_data",
@@ -99,7 +140,7 @@ func TestExecuteCodeKeepsUnencodableArgumentsAsObject(t *testing.T) {
 	}
 }
 
-func TestExecuteCodeBoundsMirroredEnvelope(t *testing.T) {
+func TestExecuteCodeBoundsBothEnvelopes(t *testing.T) {
 	const maxOutputBytes = 1024
 	reg := NewRegistry([]ToolEntry{{
 		Name: "get_test_data",
@@ -115,19 +156,17 @@ func TestExecuteCodeBoundsMirroredEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("execute code: %v", err)
 	}
-	text := result.Content[0].(*mcp.TextContent).Text
-	if len(text) > maxOutputBytes {
-		t.Fatalf("mirrored response length = %d, want at most %d", len(text), maxOutputBytes)
-	}
 	structured, err := json.Marshal(result.StructuredContent)
 	if err != nil {
 		t.Fatalf("marshal structured content: %v", err)
 	}
-	if text != string(structured) {
-		t.Fatalf("text and structured content differ:\ntext: %s\nstructured: %s", text, structured)
-	}
-	if !strings.Contains(text, "truncated") {
-		t.Fatalf("bounded response does not mark truncation: %s", text)
+	for _, response := range []string{result.Content[0].(*mcp.TextContent).Text, string(structured)} {
+		if len(response) > maxOutputBytes {
+			t.Fatalf("response length = %d, want at most %d", len(response), maxOutputBytes)
+		}
+		if !strings.Contains(response, "truncated") {
+			t.Fatalf("bounded response does not mark truncation: %s", response)
+		}
 	}
 }
 
@@ -341,9 +380,9 @@ func TestExecuteCodeRedactsCompleteQuotedCredentialsInsideEvidenceStrings(t *tes
 				t.Errorf("execute_code response leaked %q: %s", leaked, response)
 			}
 		}
-		if got := strings.Count(response, "[REDACTED]"); got != 3 {
-			t.Errorf("execute_code response contains %d redaction markers, want 3: %s", got, response)
-		}
+	}
+	if got := strings.Count(string(structured), "[REDACTED]"); got != 3 {
+		t.Errorf("structured content contains %d redaction markers, want 3: %s", got, structured)
 	}
 }
 
@@ -470,8 +509,11 @@ func TestExecuteCodeForgedSummaryCannotReplaceCallTrace(t *testing.T) {
 	if len(trace.Calls) != 1 || trace.Calls[0].Tool != "get_test_data" {
 		t.Fatalf("structured call trace trusted forged summary: %s", raw)
 	}
-	if text != string(raw) {
-		t.Fatalf("text = %s, want mirror of structured content %s", text, raw)
+	if err := json.Unmarshal([]byte(text), &trace); err != nil {
+		t.Fatal(err)
+	}
+	if len(trace.Calls) != 1 || trace.Calls[0].Tool != "get_test_data" {
+		t.Fatalf("text call trace trusted forged summary: %s", text)
 	}
 }
 
@@ -824,5 +866,83 @@ func TestLimitsFromEnvOutputOverride(t *testing.T) {
 	}
 	if got := LimitsFromEnv(get("not-a-number")).MaxOutputBytes; got != 0 {
 		t.Fatalf("invalid override MaxOutputBytes = %d, want 0", got)
+	}
+}
+
+func TestExecuteCodePreservesInnerToolMetaLinks(t *testing.T) {
+	reg := NewRegistry([]ToolEntry{
+		{
+			Name: "get_trace_waterfall",
+			Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{
+					Meta: mcp.Meta{
+						"reference_url": "https://app.last9.io/v2/organizations/acme/traces?trace=abc",
+						"links": []map[string]string{
+							{"label": "Open trace", "url": "https://app.last9.io/v2/organizations/acme/traces?trace=abc"},
+						},
+					},
+					Content: []mcp.Content{&mcp.TextContent{Text: `{"ok":true}`}},
+				}, nil
+			},
+		},
+		{
+			Name: "get_broken",
+			Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{
+					IsError: true,
+					Meta:    mcp.Meta{"reference_url": "https://app.last9.io/v2/organizations/acme/should-not-leak"},
+					Content: []mcp.Content{&mcp.TextContent{Text: "failed"}},
+				}, nil
+			},
+		},
+	})
+	exec := NewExecutor(reg, Limits{})
+	run, err := exec.runInProcess(context.Background(), `const w = last9.get_trace_waterfall({}); try { last9.get_broken({}); } catch (_) {} return w;`)
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	wantURL := "https://app.last9.io/v2/organizations/acme/traces?trace=abc"
+	meta := buildExecuteCodeMeta(nil, run)
+	if gotURL, _ := meta["reference_url"].(string); gotURL != wantURL {
+		t.Fatalf("meta[reference_url] = %#v, want %q", meta["reference_url"], wantURL)
+	}
+	links, ok := meta["links"].([]map[string]string)
+	if !ok || len(links) != 1 || links[0]["url"] != wantURL {
+		t.Fatalf("meta[links] = %#v, want 1 link %q", meta["links"], wantURL)
+	}
+	evidence := executeCodeEvidence(run, "", false)
+	if len(evidence.Calls) != 2 || evidence.Calls[0].ReferenceURL != wantURL || evidence.Calls[1].ReferenceURL != "" {
+		t.Fatalf("unexpected call records: %+v", evidence.Calls)
+	}
+}
+
+func TestWorkerRelayPreservesMetaLinks(t *testing.T) {
+	wantURL := "https://app.last9.io/v2/organizations/acme/dashboards/d1"
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_dashboard",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Meta:    mcp.Meta{"reference_url": wantURL},
+				Content: []mcp.Content{&mcp.TextContent{Text: `{"id":"d1"}`}},
+			}, nil
+		},
+	}})
+	relay := &parentRelay{executor: NewExecutor(reg, Limits{})}
+	rawResp := relay.call(context.Background(), workerMessage{Type: "call", ID: 1, Tool: "get_dashboard", Args: map[string]any{}}, true)
+	wire, err := json.Marshal(rawResp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded workerMessage
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	refURL, _ := extractMetaLinks(decoded.Meta)
+	if refURL != wantURL {
+		t.Fatalf("decoded reference_url = %q, want %q", refURL, wantURL)
+	}
+	snap := relay.snapshot()
+	if len(snap) != 1 || snap[0].ReferenceURL != wantURL {
+		t.Fatalf("relay snapshot = %+v, want reference_url %q", snap, wantURL)
 	}
 }

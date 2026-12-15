@@ -190,7 +190,7 @@ func NewServiceEnvironmentsHandler(client *http.Client, cfg models.Config) func(
 			return nil, nil, fmt.Errorf("failed to read response body: %w", err)
 		}
 
-		dashboardURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAPMServiceLink(startTimeParam*1000, endTimeParam*1000, "", "", "")
+		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildAPMServiceLink(startTimeParam*1000, endTimeParam*1000, "", "", "")
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{

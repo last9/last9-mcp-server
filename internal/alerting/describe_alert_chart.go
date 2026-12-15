@@ -73,7 +73,7 @@ func NewDescribeAlertChartHandler(client *http.Client, cfg models.Config) func(c
 		// get no link.
 		if surface == "discover-service" {
 			linkEnd := utils.Now()
-			serviceURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAPMServiceLink(linkEnd.Add(-time.Hour).UnixMilli(), linkEnd.UnixMilli(), serviceName, deeplink.APMCatalogEnvExact(args.Env), "")
+			serviceURL := deeplink.NewBuilderForConfig(cfg).BuildAPMServiceLink(linkEnd.Add(-time.Hour).UnixMilli(), linkEnd.UnixMilli(), serviceName, deeplink.APMCatalogEnvExact(args.Env), "")
 			res.Meta = deeplink.ToMeta(serviceURL)
 		}
 		return res, nil, nil

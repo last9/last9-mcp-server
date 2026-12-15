@@ -135,6 +135,7 @@ var core = []string{
 	"get_current_time",
 	"get_workspace_overview",
 	"search_docs",
+	"get_resource_link",
 }
 
 // feedback tools join every named toolset so any agent can report a problem. The

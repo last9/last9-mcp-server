@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -141,7 +142,11 @@ func NewGetTraceAttributesForPipelineHandler(client *http.Client, cfg models.Con
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal trace attributes: %v", err)
 		}
+		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildTracesLink(
+			startTimeValue.UnixMilli(), endTimeValue.UnixMilli(), args.Pipeline, "", "",
+		)
 		return &mcp.CallToolResult{
+			Meta:    deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{&mcp.TextContent{Text: string(out)}},
 		}, nil, nil
 	}

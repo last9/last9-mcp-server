@@ -64,7 +64,7 @@ func NewCreateKPIHandler(client *http.Client, cfg models.Config) func(context.Co
 		}
 		text := string(body) + "\n\nKeep this id and bind it in expression_args / indicators_used; do not call create_kpi again for the same query."
 		result := alertMutationResult(cfg, []byte(text), "")
-		link := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAlertingGroupsLink()
+		link := deeplink.NewBuilderForConfig(cfg).BuildAlertingGroupsLink()
 		result.Meta = deeplink.ToMetaWithLink(link, "Open alert group")
 		return result, nil, nil
 	}

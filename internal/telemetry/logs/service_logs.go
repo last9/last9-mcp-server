@@ -388,7 +388,7 @@ func serviceLogsDeepLink(ctx context.Context, client *http.Client, cfg models.Co
 		}
 		dashboardIndex = resolved
 	}
-	dashboardURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildLogsLink(search.start.UnixMilli(), search.end.UnixMilli(), cloneLogJSONQuery(search.query), dashboardIndex)
+	dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildLogsLink(search.start.UnixMilli(), search.end.UnixMilli(), cloneLogJSONQuery(search.query), dashboardIndex)
 	return deeplink.ToMeta(dashboardURL)
 }
 

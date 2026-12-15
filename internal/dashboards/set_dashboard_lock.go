@@ -23,7 +23,7 @@ type SetDashboardLockArgs struct {
 }
 
 func NewSetDashboardLockHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, SetDashboardLockArgs) (*mcp.CallToolResult, any, error) {
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args SetDashboardLockArgs) (*mcp.CallToolResult, any, error) {
 		if err := validateID(args.ID); err != nil {
 			return nil, nil, err

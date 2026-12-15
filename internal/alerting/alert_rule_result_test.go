@@ -55,5 +55,5 @@ func TestCreateAlertRuleLinkEscapesIdentifiers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "/v2/organizations/acme/alerting/groups?group_id=group%2F%2B%3F%26%3D%23%E9%9B%AA&rule=rule%2F%2B%3F%26%3D%23%E9%9B%AA", Label: "Open alert"})
+	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "https://app.last9.io/v2/organizations/acme/alerting/groups?group_id=group%2F%2B%3F%26%3D%23%E9%9B%AA&rule=rule%2F%2B%3F%26%3D%23%E9%9B%AA", Label: "Open alert"})
 }

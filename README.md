@@ -241,7 +241,7 @@ The NPM route is easier on Windows — no path management.
 | `LAST9_REFRESH_TOKEN`        | *(required)*         | Refresh token from [API Access](https://app.last9.io/settings/api-access) |
 | `LAST9_DATASOURCE`           | org default          | Datasource/cluster name — useful when you have multiple Levitate clusters |
 | `LAST9_FAKE_NOW_ISO`         | *(unset)*            | **For evals/replays only; never set in production.** RFC3339 instant (e.g. `2026-01-02T15:04:05Z`) that replaces the current time when resolving relative windows such as `lookback_minutes`, so runs are reproducible. An invalid value is a startup error. Timeouts, caches and token expiry keep using real time |
-| `LAST9_API_HOST`             | `app.last9.io`       | Override the API host |
+| `LAST9_API_HOST`             | `app.last9.io`       | Override the API host, also used for dashboard deep links. A bare `host[:port]`; a scheme or path is a startup error |
 | `LAST9_TOOLSETS`             | all tools            | Comma-separated toolsets to expose (`logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `grafana`, `investigate`, `all`). Alias: `LAST9_MCP_TOOLSETS` |
 | `LAST9_MCP_READ_ONLY`        | `false`              | Set `true` to serve only read-only tools; see [Read-only mode](#read-only-mode). A value that is not a boolean is a startup error. Alias: `LAST9_READ_ONLY` |
 | `LAST9_MCP_ALLOW_WRITE_TOOLS`| —                    | Comma-separated write tools still served in read-only mode. Alias: `LAST9_ALLOW_WRITE_TOOLS` |
@@ -485,7 +485,7 @@ CI checks [four token budgets](.github/tare/tare.config.json) and verifies the d
 
 | Tool catalog | Writes enabled | Read-only |
 | --- | ---: | ---: |
-| Standard | 90,000 | 70,000 |
+| Standard | 91,000 | 70,000 |
 | Code Mode | 25,000 | 3,000 |
 
 Each pull request gets an Actions summary comparing the proposed merge with its base. It shows the cost of each catalog, the remaining budget and the largest changes by tool or schema field. For same-repository PRs, CI updates one comment when costs change or a budget fails. Fork and Dependabot PRs get the summary only.

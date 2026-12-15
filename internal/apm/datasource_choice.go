@@ -123,7 +123,7 @@ func withMetricsLink(res *mcp.CallToolResult, cfg models.Config, link metricsLin
 	if res == nil || res.IsError {
 		return res
 	}
-	res.Meta = deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildMetricsLink(link.StartSec*1000, link.EndSec*1000, link.Query))
+	res.Meta = deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildMetricsLink(link.StartSec*1000, link.EndSec*1000, link.Query))
 	return res
 }
 

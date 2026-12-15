@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/prom"
 	"last9-mcp/internal/models"
@@ -125,8 +126,22 @@ func NewGetLogServicesHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, err
 		}
-		return textResult(body, choice.note), nil, nil
+		res := textResult(body, choice.note)
+		res.Meta = deeplink.ToMeta(deeplink.NewBuilderForConfig(choice.cfg).BuildLogsLink(
+			window.start*1000, window.end*1000, logServicesPipeline(strings.TrimSpace(args.Env)), "",
+		))
+		return res, nil, nil
 	}
+}
+
+func logServicesPipeline(env string) any {
+	if env == "" {
+		return nil
+	}
+	return []map[string]any{{
+		"type":  "filter",
+		"query": map[string]any{"$and": []any{map[string]any{"$eq": []any{"resources['deployment.environment']", env}}}},
+	}}
 }
 
 const logServicesAbsenceNote = "This is not proof a service sends no logs: the metric may not cover it, or env/index filters may exclude it; check with get_logs before saying it does not exist."

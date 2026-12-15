@@ -215,7 +215,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		setDefaultWindowEmptyGuidance(result, "logs", defaultGetLogsLookbackMinutes)
 	}
 	endLink := utils.StartToolPhase(ctx, "get_logs", "deep_link")
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
 	if resolvedIndexCh != nil {
 		dashboardIndex = <-resolvedIndexCh
 	}

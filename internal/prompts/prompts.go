@@ -24,6 +24,9 @@ var SendFeedbackDescription string
 //go:embed descriptions/get_workspace_overview.md
 var GetWorkspaceOverviewDescription string
 
+//go:embed descriptions/get_resource_link.md
+var GetResourceLinkDescription string
+
 //go:embed descriptions/search_tools.md
 var SearchToolsDescription string
 

@@ -305,7 +305,7 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		return &mcp.CallToolResult{
-			Meta: deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAlertingGroupsLink()),
+			Meta: deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildAlertRuleLink(args.RuleID, args.AlertGroupID)),
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: string(formattedBytes),
