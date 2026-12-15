@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,27 @@ func testConfig(baseURL string) models.Config {
 		APIBaseURL:    baseURL,
 		ServerVersion: "1.2.3",
 		TokenManager:  &auth.TokenManager{AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+}
+
+func TestSendFeedbackIncludesEnabledReceipt(t *testing.T) {
+	var got apifeedback.SendMCPFeedbackInput
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"feedback_id":"fb-1"}`))
+	}))
+	defer srv.Close()
+
+	receipt := apifeedback.Receipt{ToolName: "get_logs", TraceID: "0123456789abcdef0123456789abcdef", ErrorClass: "tool_error", DurationMS: 12}
+	handler := newSendFeedbackHandler(srv.Client(), testConfig(srv.URL), func(context.Context, string) *apifeedback.Receipt { return &receipt })
+	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SendFeedbackArgs{Category: "bug", Summary: "logs failed", ToolName: "get_logs"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Receipt == nil || *got.Receipt != receipt {
+		t.Fatalf("receipt = %+v, want %+v", got.Receipt, receipt)
 	}
 }
 
@@ -86,10 +108,13 @@ func TestSendFeedbackRedactsCredentialsAndEmailsBeforeSending(t *testing.T) {
 
 func TestSendFeedbackSendsNormalizedReportWithServerVersion(t *testing.T) {
 	var got apifeedback.SendMCPFeedbackInput
+	var gotFields map[string]json.RawMessage
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&gotFields); err != nil {
 			t.Errorf("decode body: %v", err)
 		}
+		raw, _ := json.Marshal(gotFields)
+		_ = json.Unmarshal(raw, &got)
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"feedback_id":"fb-1"}`))
 	}))
@@ -113,8 +138,13 @@ func TestSendFeedbackSendsNormalizedReportWithServerVersion(t *testing.T) {
 		ToolName:      "get_service_summary",
 		ServerVersion: "1.2.3",
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("body = %+v, want %+v", got, want)
+	}
+	for _, field := range []string{"receipt", "recent_calls"} {
+		if _, ok := gotFields[field]; ok {
+			t.Errorf("default body includes %q", field)
+		}
 	}
 	var out sendFeedbackResult
 	if err := json.Unmarshal([]byte(resultText(t, result)), &out); err != nil {

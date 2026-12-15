@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Optional `LAST9_REPORT_TOOL_SIGNALS` reporting detects repeated tool errors, corrected validation retries, deadlines, and repeated empty results per isolated HTTP MCP caller and session, using a process-local identity independent of API credentials and sending only content-free bounded signals without affecting tool calls (#883).
 - `search_ai_knowledge` searches organization-provided AI knowledge, reports pending or failed uploads without claiming their contents, and returns an actionable error when the backend does not support search (#861).
 - `get_related_logs` fetches chronological log entries around one nanosecond timestamp by service, resource or log attributes, or trace ID; it reports partial reads, exhausted windows, failed chunks, trace-to-service fallback, and bounds large responses to entries closest to the anchor (#854).
 - `create_alert_group` creates an empty AlertStudio alert group with UI-matching defaults, refuses case-insensitive duplicate names, and returns its id for the existing alert-authoring workflow (#860).
@@ -15,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#821).
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
 ### Fixed
+- Session struggle reporting now detects repeated empty results from typed tools, whose structured output is encoded as raw JSON by the MCP SDK (#883).
 - `get_traces` preserves regexp backslashes through query translation, so RE2 escapes such as word boundaries work for filters and named-capture parsing instead of silently returning zero matches (#874).
 - `get_traces` preserves `$notnull` for event collection fields instead of rewriting it to `$neq` against the empty string, which matched spans with zero events; malformed or empty-field presence filters and event-field grouping are rejected locally, the trace-query reference identifies unsupported event grouping, and the `traces` toolset serves the recommended `get_exceptions` fallback (#872).
 - Log attribute discovery now keeps a sampled JSON Body `trace_id` parse-and-filter hint alongside an indexed `TraceId`, because the two sources can hold different values (#870).
@@ -35,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `execute_code` no longer copies successful inner calls' raw `evidence` into its text content block, which clients such as Claude Code pass to the model; the text keeps the script output and each call's tool, arguments, timing and error state, failed calls keep their error evidence, and `structuredContent` still carries the full evidence for audit logs and evals (#891).
+- CI uses [tare-mcp](https://github.com/marketplace/actions/tare-mcp) to enforce separate token budgets for standard and Code Mode catalogs with and without writes. It reports the largest tool and schema changes on pull requests and checks the default catalog badge. Refresh the badge with `make tare-badge` (#884).
 - `send_feedback` is annotated as a non-destructive, open-world write instead of read-only, so clients that confirm writes now ask before a report is sent; read-only mode still serves it. Reports have labeled credentials (`key=value`, bearer and basic values), JWTs, and email addresses redacted from `summary` and `details` before sending; bare keys are not, and the description says so (#888).
 - Exception investigation guidance now routes log-heavy or severity-less services to an ERROR-gated `get_logs` aggregate even when the service is known, instead of letting the general known-service preference select `get_service_logs`, which cannot execute aggregate pipelines (#876).
 - The MCP Server Card (`/server-card`, `/mcp/server-card`) and the registry `server.json` now list profiles among the supported data and carry the Last9 icon (`https://last9.io/favicon.png`, 256×256 PNG) in `icons`, so registries and clients can display it (#830).
