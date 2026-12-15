@@ -16,7 +16,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
+func resolvedExecuteCodeOutputSchema(t *testing.T) *jsonschema.Resolved {
+	t.Helper()
 	schemaJSON, err := json.Marshal(ExecuteCodeOutputSchema())
 	if err != nil {
 		t.Fatal(err)
@@ -29,6 +30,11 @@ func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return resolved
+}
+
+func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
+	resolved := resolvedExecuteCodeOutputSchema(t)
 	tests := []struct {
 		name   string
 		limits Limits
@@ -65,6 +71,41 @@ func TestExecuteCodeTextMirrorsStructuredContent(t *testing.T) {
 				t.Fatalf("text = %#v, structured content = %#v", textValue, structuredValue)
 			}
 		})
+	}
+}
+
+func TestExecuteCodeLinkMetadataMatchesOutputSchema(t *testing.T) {
+	traceURL := "https://app.last9.io/v2/organizations/acme/traces?trace=abc"
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_trace_waterfall",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Meta: mcp.Meta{
+					"reference_url": traceURL,
+					"links":         []map[string]string{{"label": "Open trace", "url": traceURL}},
+				},
+				Content: []mcp.Content{&mcp.TextContent{Text: `{"ok":true}`}},
+			}, nil
+		},
+	}})
+	result, _, err := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))(
+		context.Background(), nil, ExecuteCodeArgs{Code: `return last9.get_trace_waterfall({});`})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+	structuredJSON, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	if !strings.Contains(string(structuredJSON), `"links":[{"label":"Open trace"`) {
+		t.Fatalf("structured content carries no relayed links: %s", structuredJSON)
+	}
+	var structuredValue any
+	if err := json.Unmarshal(structuredJSON, &structuredValue); err != nil {
+		t.Fatalf("unmarshal structured content: %v", err)
+	}
+	if err := resolvedExecuteCodeOutputSchema(t).Validate(structuredValue); err != nil {
+		t.Fatalf("structured content does not match output schema: %v", err)
 	}
 }
 
