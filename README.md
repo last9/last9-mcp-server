@@ -250,6 +250,7 @@ The NPM route is easier on Windows — no path management.
 | `LAST9_USE_LOG_SEARCH_API`   | `false`              | Set `true` to answer `get_logs` and `get_service_logs` with one server-side search call instead of client-side chunking. Each call gets 90 seconds, then returns advice to narrow the window; a 502 or 503 is retried once within it |
 | `LAST9_DEBUG_CHUNKING`       | `false`              | Set `true` to log chunk-planning details for `get_logs`, `get_service_logs`, `get_traces` |
 | `LAST9_DISABLE_TELEMETRY`    | `true`               | Set `false` to enable internal OTel tracing |
+| `LAST9_REPORT_TOOL_SIGNALS`  | `false`              | Reporting defaults to false. Self-run HTTP servers opt in explicitly. Hosted enablement is pending backend support and deployment configuration. In HTTP mode it reports content-free struggle patterns. The envelope sends only `schema_version`, `client_name`, `client_version`, and `server_version`; each signal sends only `signal`, `tool_name`, `outcome`, `error_class`, `count`, and `trace_ids`. Timing and argument-change flags remain local; arguments, outputs, prompts, error text, and organization data are never sent |
 | `OTEL_SDK_DISABLED`          | —                    | Standard OTel env var. Overrides `LAST9_DISABLE_TELEMETRY` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`| —                    | OTLP collector endpoint (only when telemetry is enabled) |
 | `OTEL_EXPORTER_OTLP_HEADERS` | —                    | OTLP auth headers (only when telemetry is enabled) |
@@ -261,6 +262,13 @@ With internal telemetry enabled, tool spans carry `last9.phase.<phase>.duration_
 returned an error). The same fields are emitted as `tool phase completed` debug
 logs, with `tool` and `phase`, when the configured logger accepts debug records.
 Inputs, query text, credentials and error bodies are not added by these timings.
+
+Tool-signal reporting is independent of OTel telemetry and remains opt-in for self-run
+servers. Reports are best-effort, rate-limited, capped per session, and are dropped on
+failure without delaying or changing tool results. Calls without an isolated HTTP MCP
+session ID and caller identity are not correlated or reported. The caller identity is a
+process-local fixed-size digest used only for isolation; it is never sent or logged and
+does not change authentication or upstream credential selection.
 
 | Tool | Phases |
 | --- | --- |

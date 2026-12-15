@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Optional `LAST9_REPORT_TOOL_SIGNALS` reporting detects repeated tool errors, corrected validation retries, deadlines, and repeated empty results per isolated HTTP MCP caller and session, using a process-local identity independent of API credentials and sending only content-free bounded signals without affecting tool calls (#883).
 - `search_ai_knowledge` searches organization-provided AI knowledge, reports pending or failed uploads without claiming their contents, and returns an actionable error when the backend does not support search (#861).
 - `get_related_logs` fetches chronological log entries around one nanosecond timestamp by service, resource or log attributes, or trace ID; it reports partial reads, exhausted windows, failed chunks, trace-to-service fallback, and bounds large responses to entries closest to the anchor (#854).
 - `create_alert_group` creates an empty AlertStudio alert group with UI-matching defaults, refuses case-insensitive duplicate names, and returns its id for the existing alert-authoring workflow (#860).
@@ -16,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
 ### Fixed
 - Read-only tools now declare `destructiveHint: false` in their annotations. It was unset, which the MCP spec reads as `true`, and directory reviews that require every hint as an explicit boolean flagged it (#887).
+- Session struggle reporting now detects repeated empty results from typed tools, whose structured output is encoded as raw JSON by the MCP SDK (#883).
 - `get_traces` preserves regexp backslashes through query translation, so RE2 escapes such as word boundaries work for filters and named-capture parsing instead of silently returning zero matches (#874).
 - `get_traces` preserves `$notnull` for event collection fields instead of rewriting it to `$neq` against the empty string, which matched spans with zero events; malformed or empty-field presence filters and event-field grouping are rejected locally, the trace-query reference identifies unsupported event grouping, and the `traces` toolset serves the recommended `get_exceptions` fallback (#872).
 - Log attribute discovery now keeps a sampled JSON Body `trace_id` parse-and-filter hint alongside an indexed `TraceId`, because the two sources can hold different values (#870).
