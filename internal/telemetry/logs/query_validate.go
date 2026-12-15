@@ -275,9 +275,11 @@ func logStageEmitsResult(stage map[string]interface{}, stageType string) bool {
 
 // String-backed fields become numeric-safe only after a canonical regex.
 // A later parse invalidates fields it can produce, so the regex must follow
-// the last relevant parse.
+// the last relevant parse. A groupby alias takes its source's type, never the
+// type of the built-in field it is spelled like.
 func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefix string) error {
 	numericSafeFields := make(map[string]struct{})
+	groupedAliases := make(map[string]struct{})
 	stringBackedAliases := make(map[string]struct{})
 	builtInStringAliases := make(map[string]struct{})
 	aggregateOutputs := make(map[string]struct{})
@@ -320,11 +322,13 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 					}
 				}
 				_, isStringBackedAlias := stringBackedAliases[field]
-				if !isStringBackedLogField(field) && !isStringBackedAlias {
+				_, isBuiltInStringAlias := builtInStringAliases[field]
+				_, isGrouped := groupedAliases[field]
+				if !isStringBackedAlias && (isGrouped || !isStringBackedLogField(field)) {
 					continue
 				}
 				if baseName != "$quantile" && baseName != "$quantile_exact" {
-					if isBuiltInStringLogField(field) {
+					if !isGrouped && isBuiltInStringLogField(field) {
 						return newLogValidationError(LogValidationInvalidField, fieldPath, fmt.Sprintf("%s field %q at %s is a built-in string field and cannot be used by a numeric aggregate; use a numeric attribute or parsed numeric field instead", name, field, fieldPath))
 					}
 					if !isStringBackedAlias {
@@ -332,8 +336,7 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 					}
 					return newLogValidationError(LogValidationInvalidField, fieldPath, fmt.Sprintf("%s field %q at %s is a string-backed groupby output and cannot be used by a numeric aggregate", name, field, fieldPath))
 				}
-				_, isBuiltInStringAlias := builtInStringAliases[field]
-				if isBuiltInStringLogField(field) || isBuiltInStringAlias {
+				if isBuiltInStringAlias || (!isGrouped && isBuiltInStringLogField(field)) {
 					return newLogValidationError(
 						LogValidationInvalidField,
 						functionPath+"."+name+"[1]",
@@ -380,6 +383,7 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 			}
 		}
 
+		nextGroupedAliases := make(map[string]struct{})
 		nextStringBackedAliases := make(map[string]struct{})
 		nextBuiltInStringAliases := make(map[string]struct{})
 		nextNumericSafeFields := make(map[string]struct{})
@@ -389,14 +393,16 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 			if alias == "__result__" {
 				continue
 			}
+			nextGroupedAliases[alias] = struct{}{}
 			if _, isOutput := aggregateOutputs[field]; isOutput {
 				continue
 			}
 			_, isStringBackedAlias := stringBackedAliases[field]
-			if isStringBackedLogField(field) || isStringBackedAlias {
+			_, isGrouped := groupedAliases[field]
+			if isStringBackedAlias || (!isGrouped && isStringBackedLogField(field)) {
 				nextStringBackedAliases[alias] = struct{}{}
 				_, isBuiltInStringAlias := builtInStringAliases[field]
-				if isBuiltInStringLogField(field) || isBuiltInStringAlias {
+				if isBuiltInStringAlias || (!isGrouped && isBuiltInStringLogField(field)) {
 					nextBuiltInStringAliases[alias] = struct{}{}
 				}
 				if _, safe := numericSafeFields[field]; safe {
@@ -404,6 +410,7 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 				}
 			}
 		}
+		groupedAliases = nextGroupedAliases
 		stringBackedAliases = nextStringBackedAliases
 		builtInStringAliases = nextBuiltInStringAliases
 		numericSafeFields = nextNumericSafeFields
