@@ -1,11 +1,7 @@
-List firing and recently fired alert instances from the configured or default datasource.
-
-- state: `firing` or `normal` (fired during the window but resolved by the snapshot). Omit for both. Never send null or "all".
-- limit: First N matching instances across rules in returned order (positive integer, default all).
-- time_iso: Preferred RFC3339 snapshot time, at or before now with up to 5 seconds of clock skew.
+List alert instances. Normal means resolved by the snapshot.
+- time_iso: Preferred RFC3339 snapshot at or before now with up to 5 seconds of clock skew.
 - timestamp: Deprecated Unix seconds alias. For time_iso and timestamp, omit both only for a current-time snapshot.
-- window: Seconds before the snapshot (1-3600, default 900).
-- lookback_minutes: 1-60 minutes, used only without window.
+- window: Seconds, overrides lookback_minutes.
 
 ## When to use
 Alerts now or in any past interval up to 1 hour: always one call (default window 15 minutes).
