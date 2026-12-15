@@ -180,7 +180,7 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 	}, nil
 }
 
-const maxTraceLinksPerResponse = 25
+const maxTraceLinksPerResponse = 10
 
 type traceResultLinker struct {
 	builder        *deeplink.Builder
