@@ -193,15 +193,50 @@ func (l traceResultLinker) resultLinks(query any, result map[string]interface{})
 	for _, id := range ids {
 		links[id] = l.builder.BuildTracesLink(l.startMs, l.endMs, nil, id, "")
 	}
-	// Only an exact TraceId lookup opens in trace mode: a broad filter that
-	// matched one trace in this window should still link to the query.
+	// Only a filter that pins one TraceId opens in trace mode: a broad filter
+	// that matched one trace in this window should still link to the query.
 	singleID := ""
-	if pipeline, ok := query.([]map[string]interface{}); ok {
-		if exactID, ok := extractExactTraceIDLookup(pipeline); ok {
-			singleID = exactID
+	if pipeline, ok := query.([]map[string]interface{}); ok && len(pipeline) == 1 && pipeline[0]["type"] == "filter" {
+		if condition, ok := pipeline[0]["query"].(map[string]interface{}); ok {
+			singleID, _ = pinnedTraceID(condition)
 		}
 	}
 	return links, singleID
+}
+
+// pinnedTraceID returns the TraceId a condition restricts results to. Unlike
+// findExactTraceIDInCondition, which is a fetch fast path, it rejects an $or
+// unless every branch pins the same TraceId.
+func pinnedTraceID(condition map[string]interface{}) (string, bool) {
+	if traceID, ok := exactTraceIDEquality(condition["$eq"]); ok {
+		return traceID, true
+	}
+	if conditions, ok := condition["$and"].([]interface{}); ok {
+		for _, raw := range conditions {
+			if nested, ok := raw.(map[string]interface{}); ok {
+				if traceID, ok := pinnedTraceID(nested); ok {
+					return traceID, true
+				}
+			}
+		}
+	}
+	conditions, ok := condition["$or"].([]interface{})
+	if !ok || len(conditions) == 0 {
+		return "", false
+	}
+	pinned := ""
+	for _, raw := range conditions {
+		nested, ok := raw.(map[string]interface{})
+		if !ok {
+			return "", false
+		}
+		traceID, ok := pinnedTraceID(nested)
+		if !ok || (pinned != "" && traceID != pinned) {
+			return "", false
+		}
+		pinned = traceID
+	}
+	return pinned, true
 }
 
 func extractUniqueTraceIDs(result map[string]interface{}, limit int) []string {
