@@ -200,3 +200,28 @@ func TestTraceWaterfallHandlerPreservesEmptySpanArrays(t *testing.T) {
 		}
 	}
 }
+
+func TestTraceWaterfallHandlerRejectsEnvelopeOutsideEvidenceSchema(t *testing.T) {
+	section := func(p map[string]any, key string) map[string]any { return p[key].(map[string]any) }
+	cases := map[string]func(map[string]any){
+		"warnings item":      func(p map[string]any) { section(p, "evidence")["warnings"] = []any{nil} },
+		"limitations item":   func(p map[string]any) { section(p, "interpretation")["limitations"] = []any{1} },
+		"empty provenance":   func(p map[string]any) { section(p, "evidence")["provenance"] = map[string]any{} },
+		"window boundary":    func(p map[string]any) { section(section(p, "request"), "effective_window")["boundary"] = "closed" },
+		"scope without form": func(p map[string]any) { section(p, "request")["scope"] = map[string]any{} },
+	}
+	args := GetTraceWaterfallArgs{TraceID: testValidTraceID}
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			if call := callWaterfallHandler(t, http.StatusOK, waterfallFixtureWith(t, edit), args); call.err == nil {
+				t.Fatal("schema-invalid waterfall evidence must be withheld")
+			}
+		})
+	}
+	t.Run("re-encoded fixture control", func(t *testing.T) {
+		valid := waterfallFixtureWith(t, func(p map[string]any) { section(p, "evidence")["warnings"] = []any{"spans_truncated"} })
+		if call := callWaterfallHandler(t, http.StatusOK, valid, args); call.err != nil {
+			t.Fatalf("valid re-encoded waterfall must be accepted: %v", call.err)
+		}
+	})
+}

@@ -209,53 +209,91 @@ func TestDeviationResponseRejectsWrongTypedRequiredSections(t *testing.T) {
 	}
 }
 
-// The schema types every required evidence and interpretation scalar, so each
-// must fail closed when missing, null, wrong-typed or outside its enum.
-func TestDeviationResponseRejectsInvalidRequiredScalars(t *testing.T) {
+// The body is relayed as validated structured content, so every field the evidence
+// schema requires or types must fail closed when missing, null, wrong-typed, off-enum
+// or holding an invalid item.
+func TestDeviationResponseRejectsEnvelopeOutsideEvidenceSchema(t *testing.T) {
 	const missing = "<missing>"
-	type field struct{ section, key string }
-	cases := map[field][]any{
-		{"evidence", "partial"}:                {missing, nil, "false", 0},
-		{"evidence", "truncated"}:              {missing, nil, "false", 0},
-		{"interpretation", "evidence_quality"}: {missing, nil, 1, true, "", "HIGH", "unknown"},
-		{"interpretation", "claim_type"}:       {missing, nil, 1, true, "", "Correlation", "cause"},
-		{"interpretation", "summary"}:          {missing, nil, 1, true, []any{}},
+	invalid := map[string][]any{
+		"request.scope":                     {missing, nil, []any{}, "checkout", map[string]any{}},
+		"request.scope.service_name":        {missing, nil, 1, ""},
+		"request.scope.environment":         {missing, nil, 1, ""},
+		"request.scope.operation":           {1, true},
+		"request.requested_window":          {missing, nil, []any{}, map[string]any{}},
+		"request.requested_window.start":    {missing, nil, 1},
+		"request.requested_window.end":      {missing, nil, 1},
+		"request.requested_window.boundary": {missing, nil, "closed"},
+		"request.effective_window":          {missing, nil, []any{}, map[string]any{}},
+		"request.effective_window.start":    {missing, nil, 1},
+		"request.effective_window.end":      {missing, nil, 1},
+		"request.effective_window.boundary": {missing, nil, "closed"},
+		"evidence.partial":                  {missing, nil, "false", 0},
+		"evidence.truncated":                {missing, nil, "false", 0},
+		"evidence.warnings":                 {missing, nil, "none", map[string]any{}, []any{nil}, []any{1}},
+		"evidence.partial_errors":           {nil, []any{"timeout"}},
+		"evidence.provenance":               {missing, nil, []any{}, "trace-analytics"},
+		"evidence.provenance.source":        {missing, nil, 1, ""},
+		"evidence.provenance.observed_at":   {missing, nil, 1},
+		"evidence.provenance.query_id":      {1, true},
+		"interpretation.evidence_quality":   {missing, nil, 1, true, "", "HIGH", "unknown"},
+		"interpretation.claim_type":         {missing, nil, 1, true, "", "Correlation", "cause"},
+		"interpretation.summary":            {missing, nil, 1, true, []any{}},
+		"interpretation.limitations":        {missing, nil, "none", map[string]any{}, []any{nil}, []any{1}},
+		"data":                              {missing, nil, []any{}},
+		"follow_ups":                        {nil, []any{nil}, []any{1}},
 	}
-	mutate := func(t *testing.T, f field, value any) []byte {
-		t.Helper()
-		decoder := json.NewDecoder(bytes.NewReader(deviationEndpointFixture(t)))
-		decoder.UseNumber()
-		var envelope map[string]any
-		if err := decoder.Decode(&envelope); err != nil {
-			t.Fatal(err)
-		}
-		section := envelope[f.section].(map[string]any)
-		if value == missing {
-			delete(section, f.key)
-		} else {
-			section[f.key] = value
-		}
-		body, err := json.Marshal(envelope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return body
-	}
-	for f, values := range cases {
+	for path, values := range invalid {
 		for _, value := range values {
-			t.Run(fmt.Sprintf("%s.%s=%v", f.section, f.key, value), func(t *testing.T) {
-				if _, err := callDeviationsHandler(t, http.StatusOK, mutate(t, f, value)); err == nil {
-					t.Fatal("expected the invalid scalar to be rejected")
+			t.Run(fmt.Sprintf("%s=%v", path, value), func(t *testing.T) {
+				if _, err := callDeviationsHandler(t, http.StatusOK, mutateDeviationFixture(t, path, value)); err == nil {
+					t.Fatal("expected the out-of-schema envelope to be rejected")
 				}
 			})
 		}
 	}
-	t.Run("re-encoded fixture control", func(t *testing.T) {
-		valid := mutate(t, field{"interpretation", "evidence_quality"}, "insufficient")
-		if _, err := callDeviationsHandler(t, http.StatusOK, valid); err != nil {
-			t.Fatalf("valid re-encoded response must be accepted: %v", err)
-		}
-	})
+
+	valid := map[string]any{
+		"interpretation.evidence_quality": "insufficient",
+		"request.scope.operation":         nil,
+		"evidence.warnings":               []any{"candidate_attributes_capped"},
+		"evidence.provenance.query_id":    "q-1",
+		"interpretation.limitations":      []any{},
+		"follow_ups":                      []any{},
+	}
+	for path, value := range valid {
+		t.Run(fmt.Sprintf("control %s=%v", path, value), func(t *testing.T) {
+			if _, err := callDeviationsHandler(t, http.StatusOK, mutateDeviationFixture(t, path, value)); err != nil {
+				t.Fatalf("valid re-encoded response must be accepted: %v", err)
+			}
+		})
+	}
+}
+
+// mutateDeviationFixture sets the dot-separated path in the endpoint fixture to
+// value, or deletes it when value is "<missing>".
+func mutateDeviationFixture(t *testing.T, path string, value any) []byte {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(deviationEndpointFixture(t)))
+	decoder.UseNumber()
+	var envelope map[string]any
+	if err := decoder.Decode(&envelope); err != nil {
+		t.Fatal(err)
+	}
+	keys := strings.Split(path, ".")
+	parent := envelope
+	for _, key := range keys[:len(keys)-1] {
+		parent = parent[key].(map[string]any)
+	}
+	if last := keys[len(keys)-1]; value == "<missing>" {
+		delete(parent, last)
+	} else {
+		parent[last] = value
+	}
+	body, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
 }
 
 func TestDeviationResponseBodyLimit(t *testing.T) {
