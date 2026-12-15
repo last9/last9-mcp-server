@@ -36,15 +36,25 @@ func TestRequestInstallRefPrefersQueryThenHeader(t *testing.T) {
 }
 
 func TestInstallRefQueryReachesToolCallSpans(t *testing.T) {
-	assertInstallRefSpan(t, "/mcp?ref=cursor-marketplace", "", "cursor-marketplace")
+	assertInstallRefSpan(t, installRefSpanCase{
+		path: "/mcp?ref=cursor-marketplace",
+		want: "cursor-marketplace",
+	})
 }
 
 func TestInstallRefPathAliasReachesToolCallSpans(t *testing.T) {
-	assertInstallRefSpan(t, "/mcp/r/gemini-ext", "", "gemini-ext")
+	assertInstallRefSpan(t, installRefSpanCase{
+		path: "/mcp/r/gemini-ext",
+		want: "gemini-ext",
+	})
 }
 
 func TestInstallRefHeaderReachesToolCallSpans(t *testing.T) {
-	assertInstallRefSpan(t, "/mcp", "docker", "docker")
+	assertInstallRefSpan(t, installRefSpanCase{
+		path:      "/mcp",
+		headerRef: "docker",
+		want:      "docker",
+	})
 }
 
 func TestInstallRefPersistsAcrossSessionWithoutQuery(t *testing.T) {
@@ -117,7 +127,11 @@ func TestInstallRefPathRejectsInvalidSurface(t *testing.T) {
 	}
 }
 
-func assertInstallRefSpan(t *testing.T, path, headerRef, want string) {
+type installRefSpanCase struct {
+	path, headerRef, want string
+}
+
+func assertInstallRefSpan(t *testing.T, tc installRefSpanCase) {
 	t.Helper()
 	exporter := tracetest.NewInMemoryExporter()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
@@ -133,11 +147,11 @@ func assertInstallRefSpan(t *testing.T, path, headerRef, want string) {
 	cfg.UserTokenFallback = true
 	ts, _ := newToolsetHTTPServerFor(t, cfg, "all")
 	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_current_time","arguments":{}}}`
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+path, bytes.NewBufferString(body))
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+tc.path, bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	if headerRef != "" {
-		req.Header.Set(utils.InstallRefHeader, headerRef)
+	if tc.headerRef != "" {
+		req.Header.Set(utils.InstallRefHeader, tc.headerRef)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -149,8 +163,8 @@ func assertInstallRefSpan(t *testing.T, path, headerRef, want string) {
 		t.Fatalf("call failed: HTTP %d %s", resp.StatusCode, raw)
 	}
 	got := toolCallInstallRef(t, exporter)
-	if got != want {
-		t.Fatalf("mcp.install.ref = %q, want %q", got, want)
+	if got != tc.want {
+		t.Fatalf("mcp.install.ref = %q, want %q", got, tc.want)
 	}
 }
 
