@@ -49,6 +49,13 @@ func TestInstallRefPathAliasReachesToolCallSpans(t *testing.T) {
 	})
 }
 
+func TestInstallRefRootPathAliasReachesToolCallSpans(t *testing.T) {
+	assertInstallRefSpan(t, installRefSpanCase{
+		path: "/r/gemini-ext",
+		want: "gemini-ext",
+	})
+}
+
 func TestInstallRefHeaderReachesToolCallSpans(t *testing.T) {
 	assertInstallRefSpan(t, installRefSpanCase{
 		path:      "/mcp",
