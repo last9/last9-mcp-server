@@ -324,6 +324,9 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 					continue
 				}
 				if baseName != "$quantile" && baseName != "$quantile_exact" {
+					if isBuiltInStringLogField(field) {
+						return newLogValidationError(LogValidationInvalidField, fieldPath, fmt.Sprintf("%s field %q at %s is a built-in string field and cannot be used by a numeric aggregate; use a numeric attribute or parsed numeric field instead", name, field, fieldPath))
+					}
 					if !isStringBackedAlias {
 						continue
 					}

@@ -916,7 +916,7 @@ func validateTraceAggregateReferences(function map[string]interface{}, path stri
 		if kind == traceColumnNumeric {
 			continue
 		}
-		if _, stringBacked := traceStringFields[field]; stringBacked && isTraceQuantile(name) {
+		if _, stringBacked := traceStringFields[field]; stringBacked {
 			return &tracePipelineError{
 				category: traceCategoryInvalidField,
 				path:     fieldPath,
@@ -1100,11 +1100,6 @@ func validateTraceAggregateFunction(function map[string]interface{}, path string
 		return &tracePipelineError{category: traceCategoryInvalidField, path: p, msg: msg}
 	}
 	return nil
-}
-
-func isTraceQuantile(name string) bool {
-	base := strings.TrimSuffix(name, "_over_time")
-	return base == "$quantile" || base == "$quantile_exact"
 }
 
 func validateTraceAlias(as interface{}, path string) error {
