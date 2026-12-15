@@ -149,6 +149,9 @@ var GetEntityKPIsDescription string
 //go:embed descriptions/create_kpi.md
 var CreateKPIDescription string
 
+//go:embed descriptions/create_alert_group.md
+var CreateAlertGroupDescription string
+
 //go:embed descriptions/get_alerts.md
 var GetAlertsDescription string
 
@@ -211,6 +214,9 @@ var DidYouMeanDescription string
 
 //go:embed descriptions/search_docs.md
 var SearchDocsDescription string
+
+//go:embed descriptions/search_ai_knowledge.md
+var SearchAIKnowledgeDescription string
 
 //go:embed descriptions/get_service_profile.md
 var GetServiceProfileDescription string
@@ -283,6 +289,9 @@ var GetLogsDescription string
 
 //go:embed descriptions/get_service_logs_base.md
 var GetServiceLogsDescription string
+
+//go:embed descriptions/get_related_logs.md
+var GetRelatedLogsDescription string
 
 //go:embed descriptions/get_log_patterns.md
 var GetLogPatternsDescription string

@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "caafd0e8c09aa59d17732df76fa714a379bda7f90f78348bd03724806ee2a9e6"
+	const want = "70c4a3b20462e134f803f309f34b17251f8c9988610f0dab796cf4a8cdfce176"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -39,12 +39,19 @@ func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 	}
 }
 
+func TestCreateAlertGroupDescriptionDoesNotRouteDatasourceIDDiscovery(t *testing.T) {
+	if strings.Contains(prompts.CreateAlertGroupDescription, "`list_datasources`") {
+		t.Fatal("create_alert_group must not route data_source_id discovery to list_datasources, which does not return IDs")
+	}
+}
+
 var promptDescriptionFiles = map[string]string{
 	"add_drop_rule.md":                     prompts.AddDropRuleDescription,
 	"add_remapping_rule.md":                prompts.AddRemappingRuleDescription,
 	"analyze_change_impact.md":             prompts.AnalyzeChangeImpactDescription,
 	"create_alert.md":                      prompts.CreateAlertDescription,
 	"create_alert_from_chart.md":           prompts.CreateAlertFromChartDescription,
+	"create_alert_group.md":                prompts.CreateAlertGroupDescription,
 	"create_dashboard.md":                  prompts.CreateDashboardDescription,
 	"create_kpi.md":                        prompts.CreateKPIDescription,
 	"delete_alert.md":                      prompts.DeleteAlertDescription,
@@ -55,6 +62,7 @@ var promptDescriptionFiles = map[string]string{
 	"execute_code.md":                      prompts.ExecuteCodeDescription,
 	"search_tools.md":                      prompts.SearchToolsDescription,
 	"search_docs.md":                       prompts.SearchDocsDescription,
+	"search_ai_knowledge.md":               prompts.SearchAIKnowledgeDescription,
 	"get_alert_config.md":                  prompts.GetAlertConfigDescription,
 	"get_alert_coverage.md":                prompts.GetAlertCoverageDescription,
 	"get_alert_groups.md":                  prompts.GetAlertGroupsDescription,
@@ -83,6 +91,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_log_attributes_for_pipeline.md":   prompts.GetLogAttributesForPipelineDescription,
 	"get_log_patterns.md":                  prompts.GetLogPatternsDescription,
 	"get_logs_base.md":                     prompts.GetLogsDescription,
+	"get_related_logs.md":                  prompts.GetRelatedLogsDescription,
 	"get_metric_status.md":                 prompts.GetMetricStatusDescription,
 	"describe_metric.md":                   prompts.DescribeMetricDescription,
 	"get_notification_channels.md":         prompts.GetNotificationChannelsDescription,
@@ -567,6 +576,24 @@ func TestGetServiceLogsDescriptionCriticalRules(t *testing.T) {
 	}
 }
 
+func TestGetServiceLogsExceptionRoutingIsConcise(t *testing.T) {
+	desc := prompts.GetServiceLogsDescription
+	for _, phrase := range []string{
+		"client-side exception symptoms",
+		"JSON Body",
+		"SeverityText is empty",
+		"filter ERROR/FATAL/CRITICAL",
+		"aggregate",
+	} {
+		if !strings.Contains(desc, phrase) {
+			t.Errorf("get_service_logs exception route missing %q", phrase)
+		}
+	}
+	if got := strings.Count(desc, "`get_exceptions`"); got != 1 {
+		t.Errorf("get_service_logs mentions get_exceptions %d times, want one complete route", got)
+	}
+}
+
 func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 	checks := []struct {
 		name        string
@@ -751,6 +778,18 @@ func TestDescribeAlertChartDescriptionSaysChartRulesAreDrafts(t *testing.T) {
 	}
 	if !strings.Contains(desc, "are created disabled as drafts, like a rule bound to an alert-group KPI") {
 		t.Error("describe_alert_chart does not say chart-derived rules are created disabled")
+	}
+}
+
+// The feedback scrubber matches labeled secrets, JWTs and emails only, so the description must
+// not promise that every credential is redacted.
+func TestSendFeedbackDescriptionStatesRedactionLimits(t *testing.T) {
+	desc := prompts.SendFeedbackDescription
+	if strings.Contains(desc, "Credentials and email addresses are also redacted") {
+		t.Error("send_feedback promises that every credential is redacted")
+	}
+	if !strings.Contains(desc, "Labeled secrets, JWTs and emails are redacted; bare keys are not.") {
+		t.Error("send_feedback does not say which values are redacted and that bare keys are not")
 	}
 }
 
@@ -1118,6 +1157,7 @@ func TestAlertToolDescriptionsPointAtAlertingReference(t *testing.T) {
 		"recommend_alert_config":    prompts.RecommendAlertConfigDescription,
 		"get_entity_kpis":           prompts.GetEntityKPIsDescription,
 		"create_kpi":                prompts.CreateKPIDescription,
+		"create_alert_group":        prompts.CreateAlertGroupDescription,
 	} {
 		if !strings.Contains(body, "last9://reference/alerting") {
 			t.Errorf("%s description must point at last9://reference/alerting", name)
@@ -1182,6 +1222,12 @@ func TestKPIToolDescriptionsSteerAuthoring(t *testing.T) {
 			"Never call create_kpi again for the same query", "`get_dashboard`",
 			"rejects only a query that does not parse", "no MCP tool deletes or edits a KPI",
 		}},
+		"create_alert_group": {prompts.CreateAlertGroupDescription, []string{
+			"`get_alert_groups`", "`create_alert_from_chart`", "known data source UUID", "defaults to the organization's default data source",
+			"Create once and keep the returned id",
+			"`create_kpi`", "`validate_alert_expression`", "`create_alert`", "`attach_notification_channel`",
+			"Never call create_alert_group again for the same group",
+		}},
 	} {
 		for _, phrase := range c.phrases {
 			if !strings.Contains(c.body, phrase) {
@@ -1208,6 +1254,7 @@ func TestCreateToolDescriptionsExplainUnknownOutcome(t *testing.T) {
 		"create_alert_from_chart":     {prompts.CreateAlertFromChartDescription, "get_alert_config (rule_name)"},
 		"create_dashboard":            {prompts.CreateDashboardDescription, "list_dashboards"},
 		"create_kpi":                  {prompts.CreateKPIDescription, "get_entity_kpis"},
+		"create_alert_group":          {prompts.CreateAlertGroupDescription, "get_alert_groups (alert_group_name)"},
 		"create_notification_channel": {prompts.CreateNotificationChannelDescription, "get_notification_channels (scope=channels)"},
 	} {
 		if !strings.Contains(c.desc, createRetrySentence(c.readCall)) {
