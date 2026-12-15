@@ -417,6 +417,81 @@ func TestSanitizeTraceJSONQueryPreservesNumericOutputsThroughRegrouping(t *testi
 	}
 }
 
+func TestSanitizeTraceJSONQueryTypesSelectOutputsBySource(t *testing.T) {
+	numericAggregates := []map[string]interface{}{
+		fn1("$sum", "x"), fn1("$avg", "x"), fn1("$sum_over_time", "x"), fn1("$quantile", 0.95, "x"),
+	}
+	consumers := map[string]func(map[string]interface{}, string) map[string]interface{}{
+		"aggregate": func(fn map[string]interface{}, as string) map[string]interface{} { return aggStage(fn, as) },
+		"window":    winStage,
+	}
+	retarget := func(fn map[string]interface{}, field string) map[string]interface{} {
+		for name, raw := range fn {
+			args := append([]interface{}{}, raw.([]interface{})...)
+			args[len(args)-1] = field
+			return map[string]interface{}{name: args}
+		}
+		return nil
+	}
+
+	for _, alias := range []string{"duration_alias", "ServiceName", "SpanName"} {
+		producers := map[string][]map[string]interface{}{
+			"column": {{"type": "select", "labels": map[string]interface{}{"Duration": alias}}},
+			"column then ordering": {
+				{"type": "select", "labels": map[string]interface{}{"Duration": alias}},
+				{"type": "select", "order": []interface{}{alias}},
+			},
+			"aggregate output": {
+				aggStage(fn1("$sum", "Duration"), "total"),
+				{"type": "select", "labels": map[string]interface{}{"total": alias}},
+			},
+		}
+		for producerName, producer := range producers {
+			for kind, consumer := range consumers {
+				for _, fn := range numericAggregates {
+					stages := append(append([]map[string]interface{}{}, producer...), consumer(retarget(fn, alias), "v"))
+					if err := SanitizeTraceJSONQuery(stages); err != nil {
+						t.Errorf("numeric %s selected as %s, %s %v: %v", producerName, alias, kind, fn, err)
+					}
+				}
+			}
+		}
+	}
+
+	for _, source := range []string{"ServiceName", "TraceId"} {
+		for kind, consumer := range consumers {
+			stages := []map[string]interface{}{
+				{"type": "select", "labels": map[string]interface{}{source: "label"}},
+				consumer(fn1("$sum", "label"), "v"),
+			}
+			err := SanitizeTraceJSONQuery(stages)
+			if err == nil || !strings.Contains(err.Error(), "string-backed") {
+				t.Errorf("%s selected as label, %s $sum: error = %v, want a string-backed error", source, kind, err)
+			}
+		}
+	}
+
+	regroup := aggStage(fn1("$count"), "n")
+	regroup["groupby"] = map[string]interface{}{"ServiceName": "bucket"}
+	numericRegroup := []map[string]interface{}{
+		{"type": "select", "labels": map[string]interface{}{"Duration": "ServiceName"}},
+		regroup,
+		aggStage(fn1("$sum", "bucket"), "v"),
+	}
+	if err := SanitizeTraceJSONQuery(numericRegroup); err != nil {
+		t.Errorf("numeric ServiceName label regrouped: %v", err)
+	}
+
+	stringRegroup := aggStage(fn1("$count"), "n")
+	stringRegroup["groupby"] = map[string]interface{}{"label": "bucket"}
+	err := SanitizeTraceJSONQuery([]map[string]interface{}{
+		{"type": "select", "labels": map[string]interface{}{"ServiceName": "label"}},
+		stringRegroup,
+		aggStage(fn1("$sum", "bucket"), "v"),
+	})
+	requireTraceInvalidField(t, err, "tracejson_query[2].aggregates[0].function.$sum[0]", "string-backed")
+}
+
 func TestSanitizeTraceJSONQueryRejectsEmptyAlias(t *testing.T) {
 	for name, stage := range map[string]map[string]interface{}{
 		"aggregate": aggStage(fn1("$count"), ""),
