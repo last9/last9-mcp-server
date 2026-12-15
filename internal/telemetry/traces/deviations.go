@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -523,7 +524,10 @@ func checkDeviationResponseContract(body []byte) error {
 		return newTraceInvalidResponseError(fmt.Errorf("response evidence is missing required typed fields"))
 	}
 	interpretation, interpretationOK := rawObject(envelope["interpretation"])
-	if !interpretationOK || !rawString(interpretation["evidence_quality"]) || !rawString(interpretation["claim_type"]) || !rawString(interpretation["summary"]) || !rawJSONArray(interpretation["limitations"]) {
+	if !interpretationOK ||
+		!rawEnum(interpretation["evidence_quality"], "high", "medium", "low", "insufficient") ||
+		!rawEnum(interpretation["claim_type"], "observation", "correlation", "contribution") ||
+		!rawString(interpretation["summary"]) || !rawJSONArray(interpretation["limitations"]) {
 		return newTraceInvalidResponseError(fmt.Errorf("response interpretation is missing required typed fields"))
 	}
 	data, dataOK := rawObject(envelope["data"])
@@ -554,12 +558,28 @@ func rawJSONArray(raw json.RawMessage) bool {
 	return len(raw) > 0 && json.Unmarshal(raw, &array) == nil && array != nil
 }
 
+// Token checks rather than plain Unmarshal: JSON null decodes into any Go scalar
+// without error, and the schema does not allow null here.
 func rawBool(raw json.RawMessage) bool {
-	var value bool
-	return len(raw) > 0 && json.Unmarshal(raw, &value) == nil
+	token := string(bytes.TrimSpace(raw))
+	return token == "true" || token == "false"
 }
 
 func rawString(raw json.RawMessage) bool {
+	_, ok := rawStringValue(raw)
+	return ok
+}
+
+func rawStringValue(raw json.RawMessage) (string, bool) {
+	raw = bytes.TrimSpace(raw)
 	var value string
-	return len(raw) > 0 && json.Unmarshal(raw, &value) == nil
+	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &value) != nil {
+		return "", false
+	}
+	return value, true
+}
+
+func rawEnum(raw json.RawMessage, allowed ...string) bool {
+	value, ok := rawStringValue(raw)
+	return ok && slices.Contains(allowed, value)
 }
