@@ -17,10 +17,10 @@ func TestGeminiExtensionManifest(t *testing.T) {
 		Version     string `json:"version"`
 		Description string `json:"description"`
 		MCPServers  map[string]struct {
-			URL     string `json:"url"`
-			Type    string `json:"type"`
-			HTTPURL string `json:"httpUrl"`
-			Command string `json:"command"`
+			URL     string            `json:"url"`
+			Type    string            `json:"type"`
+			HTTPURL string            `json:"httpUrl"`
+			Command string            `json:"command"`
 			Headers map[string]string `json:"headers"`
 		} `json:"mcpServers"`
 	}
