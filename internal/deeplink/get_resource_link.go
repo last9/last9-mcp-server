@@ -27,7 +27,7 @@ type GetResourceLinkArgs struct {
 	StartTimeISO    string            `json:"start_time_iso,omitempty" jsonschema:"Start RFC3339"`
 	EndTimeISO      string            `json:"end_time_iso,omitempty" jsonschema:"End RFC3339"`
 	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Minutes >= 1, default 60"`
-	Params          map[string]string `json:"params,omitempty" jsonschema:"group_id, group_name, severity, tab, grafana_path, profile_type, profile_tab, namespace, cluster, runtime"`
+	Params          map[string]string `json:"params,omitempty" jsonschema:"Keys per resource_type, see description"`
 }
 
 var allowedResourceLinkParams = map[string]bool{
