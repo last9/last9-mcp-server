@@ -92,3 +92,63 @@ func TestDashboardLogQueryIndex(t *testing.T) {
 		})
 	}
 }
+
+func TestDashboardLogQueryIndex_ResolvesRehydrationUUID(t *testing.T) {
+	const (
+		rehydUUID  = "11111111-2222-3333-4444-555555555555"
+		rehydBlock = "oct_rehyd"
+	)
+
+	panel := previewTestPanel("rehyd", `[{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}]`)
+	query := panel["queries"].([]any)[0].(map[string]any)
+	query["telemetry"], query["query_type"] = "logs", "log_json"
+	query["index_type"], query["index_name"] = "rehydration", rehydUUID
+	doc := map[string]any{"name": "Rehydration Dashboard", "panels": []any{panel}}
+
+	var settingsCalls, queryCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/dashboards/rehyd-dash":
+			_ = json.NewEncoder(w).Encode(map[string]any{"dashboard": doc})
+		case r.Method == http.MethodGet && r.URL.Path == "/logs_settings/rehydration":
+			settingsCalls.Add(1)
+			io.WriteString(w, `{"properties":[{"id":"`+rehydUUID+`","block_name":"`+rehydBlock+`","status":"success"}]}`)
+		case r.Method == http.MethodPost:
+			queryCalls.Add(1)
+			if got := r.URL.Query().Get("index"); got != "rehydration_index:"+rehydBlock {
+				t.Errorf("index = %q, want rehydration_index:%s", got, rehydBlock)
+			}
+			io.WriteString(w, `{"data":{"result":[{"metric":{},"values":[[1,"2"]]}]}}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	previewArgs := previewTestArgs()
+	previewArgs.Dashboard = doc
+	result, _, err := NewPreviewDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))(context.Background(), nil, previewArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := utils.GetTextContent(t, result)
+	if !strings.Contains(report, "valid_with_data") {
+		t.Fatalf("preview report = %s", report)
+	}
+
+	id := "rehyd-dash"
+	validateArgs := ValidateDashboardArgs{DashboardID: &id, StartTimeISO: previewArgs.StartTimeISO, EndTimeISO: previewArgs.EndTimeISO}
+	result, _, err = NewValidateDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))(context.Background(), nil, validateArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report = utils.GetTextContent(t, result)
+	if !strings.Contains(report, "valid_with_data") {
+		t.Fatalf("validate report = %s", report)
+	}
+
+	if settingsCalls.Load() != 2 || queryCalls.Load() != 2 {
+		t.Fatalf("calls settings=%d query=%d, want 2 and 2", settingsCalls.Load(), queryCalls.Load())
+	}
+}

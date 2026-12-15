@@ -134,7 +134,7 @@ func TestAgentSkillToolsetsAreFocused(t *testing.T) {
 func TestAgentSkillContentCompatibility(t *testing.T) {
 	want := map[string]string{
 		"analyze-slow-queries/SKILL.md":                         "b521510578715154d3a789013085caf5dc749cc4f8eedb1072fc9621df5e6c99",
-		"author-alert/SKILL.md":                                 "5233241dfa524403da5546c33b1aa18062408e4105ddd5a89c588efa6945a2c1",
+		"author-alert/SKILL.md":                                 "f71eb37a4030360a3b7695d56223d9501a8ea38a232a49b089f3d8f4395d7f4e",
 		"diagnose-error-rate/SKILL.md":                          "de7c6443c474af8119349e21e80b396a7ad9fd496be6479598c2d1135825c4a3",
 		"exception-root-cause-investigation/SKILL.md":           "8c570d11ed6baa5bb6321f84eeda44b78438942f75a0fd929ff903386d22f94a",
 		"investigate-latency-spike/SKILL.md":                    "5dad5bfb71b6391f4b75da6335abf0f8df07a379304f93c3efd0af21f265e15d",
@@ -144,13 +144,13 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		"last9-query-languages/references/logjson.md":           "7dd248d44fc50d0ae225a6841fc397bee5900f12a17bd8f00a2934546d19849f",
 		"last9-query-languages/references/metrics.md":           "d07e4f4c260d7e5c769a17edf08532cd9869a54e140ef8196b0a237d30d3fd75",
 		"last9-query-languages/references/service_logs.md":      "39f1fcc4a1f087ea5863eb6c8942fc987c3a45a8a43e57275258c452abb2f776",
-		"last9-query-languages/references/tracejson.md":         "762bf166227352dedf54273b31cb4a42ef1e1d97931f72f259760401e06254b0",
+		"last9-query-languages/references/tracejson.md":         "a93bc99204a922871776314ee433271503305dee71229f541e765cc931f1f233",
 		"on-call-runbook/SKILL.md":                              "8bd1f9c0d3ce9717759f5b8012c42bb33b47b3de7e08e4926097ddf9ea870e9c",
 		"on-call-runbook/references/tool_recipes.md":            "fa46d56d2485945461e81000f2053872158cbd0a626ed36ce0641412b584b100",
 		"scoped-log-attribute-discovery/SKILL.md":               "6470c0e42bc841585981db575252f61a097cc0aeb3710b3d5197129311df603d",
 		"scoped-log-attribute-discovery/references/partials.md": "f69fa92e593dd01f745c71d6a21ca0b53cf9baf775e9b6f16f0a5cfd8057cfd3",
 		"investigate-latency-spike/references/investigation.md": "91ea9857afee1fcb75a2a0b4f6bac76bcb5243168be6f11ad313e0e90e87ec87",
-		"author-alert/references/alerting.md":                   "9e700035c7965414246205b3411883dbcc9e544049dcf4cadb43a8bed9c3ac1b",
+		"author-alert/references/alerting.md":                   "97e4ae8cce95c3f4797703c2d7019642060d7b5aad5bd7887647fb6afa22eeb0",
 	}
 	for path, digest := range want {
 		body, err := agentskills.Body(path)
@@ -160,6 +160,23 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		}
 		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(body))); got != digest {
 			t.Errorf("%s content digest = %s, want %s", path, got, digest)
+		}
+	}
+}
+
+func TestTraceJSONExceptionCountingGuidance(t *testing.T) {
+	body, err := agentskills.Body("last9-query-languages/references/tracejson.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{
+		"trace-derived exception counter occurrences, not spans containing exceptions",
+		"service, span name, span kind, and environment",
+		"defaults to 20 ranked rows",
+		"check the result for truncation before summing rows",
+	} {
+		if !strings.Contains(body, required) {
+			t.Errorf("tracejson exception guidance missing %q", required)
 		}
 	}
 }

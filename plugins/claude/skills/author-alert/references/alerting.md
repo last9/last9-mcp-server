@@ -1,6 +1,6 @@
 # Alert authoring reference
 
-How to write a Last9 alert rule that validates, saves, and fires on the right thing. Tools: `get_alert_groups`, `get_entity_kpis`, `create_kpi`, `prometheus_range_query`, `recommend_alert_config`, `validate_alert_expression`, `create_alert`, `update_alert`, `patch_alert`, `get_entity_alert_rules`, `get_alert_config`.
+How to write a Last9 alert rule that validates, saves, and fires on the right thing. Tools: `get_alert_groups`, `create_alert_group`, `get_entity_kpis`, `create_kpi`, `prometheus_range_query`, `recommend_alert_config`, `validate_alert_expression`, `create_alert`, `update_alert`, `patch_alert`, `get_entity_alert_rules`, `get_alert_config`.
 
 ## Model
 
@@ -159,7 +159,7 @@ An entity-level snooze can prevent rule-level mute changes. A recurring mute sch
 
 ## Lifecycle
 
-1. Find the alert group: `get_alert_groups` (or `get_alert_config` for an existing rule's `entity_id`).
+1. Find the alert group with `get_alert_groups` (or `get_alert_config` for an existing rule's `entity_id`). If no suitable group exists and the user wants a new one, confirm its name and optional `data_source_id`, call `create_alert_group` once, and keep its id. Alert groups have no MCP update or delete tool.
 2. Get its KPIs with `get_entity_kpis`; create a missing one with `create_kpi`, once.
 3. Ground the threshold in real data: run each KPI query with `prometheus_range_query` over a representative window and note typical and peak values in the KPI's unit.
 4. `recommend_alert_config` for the design checklist.

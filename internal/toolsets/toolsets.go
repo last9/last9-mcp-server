@@ -16,6 +16,7 @@ var named = map[string][]string{
 		"get_service_profile",
 		"get_logs",
 		"get_service_logs",
+		"get_related_logs",
 		"get_log_patterns",
 		"get_emerging_log_patterns",
 		"get_log_attributes",
@@ -34,6 +35,7 @@ var named = map[string][]string{
 		"get_trace_attribute_values",
 		"get_trace_attribute_deviations",
 		"get_trace_waterfall",
+		"get_exceptions",
 	},
 	"metrics": {
 		"did_you_mean",
@@ -74,6 +76,7 @@ var named = map[string][]string{
 		"delete_notification_channel",
 		"recommend_alert_config",
 		"get_alert_groups",
+		"create_alert_group",
 		"get_alert_coverage",
 		"get_entity_alert_rules",
 		"get_entity_kpis",
@@ -138,6 +141,11 @@ var core = []string{
 // investigate composite leaves them out: its surface and instructions are eval-budgeted.
 var feedback = []string{
 	"send_feedback",
+}
+
+// AI knowledge search joins named toolsets but not the eval-budgeted investigate composite.
+var knowledge = []string{
+	"search_ai_knowledge",
 }
 
 // discovery tools included in the investigate composite (R9a).
@@ -266,6 +274,9 @@ func Parse(spec string) (Set, error) {
 				out[tool] = struct{}{}
 			}
 			for _, tool := range feedback {
+				out[tool] = struct{}{}
+			}
+			for _, tool := range knowledge {
 				out[tool] = struct{}{}
 			}
 		}

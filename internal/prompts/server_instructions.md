@@ -15,13 +15,13 @@
 {{- $coverage := tools "get_alert_coverage" -}}
 {{- $changes := tools "get_change_events" "analyze_change_impact" -}}
 {{- $deviations := tools "get_apm_service_deviations" "get_trace_attribute_deviations" -}}
-{{- $scoped := tools "get_service_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" -}}
+{{- $scoped := tools "get_service_logs" "get_related_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" -}}
 {{- $databases := tools "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" -}}
 {{- $profiles := tools "get_profile_summary" "get_top_functions" "get_flamegraph" -}}
 {{- $raw := tools "get_logs" "get_traces" -}}
 {{- $logInventory := "" -}}
 {{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{else}}{{$logInventory = tools "prometheus_instant_query"}}{{end -}}
-{{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" -}}
+{{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" "create_alert_group" -}}
 {{- $validate := tools "validate_dashboard" "preview_dashboard" -}}
 {{- $alertValidate := tools "validate_alert_expression" -}}
 {{- $alertDesign := tools "recommend_alert_config" "describe_alert_chart" -}}
@@ -113,6 +113,9 @@ Use {{.}} only when no dedicated tool answers the question, and build each query
 {{- if or (has "get_logs") (has "get_traces")}}
 Put the time window in `start_time_iso`/`end_time_iso` (or `lookback_minutes`), never as `Timestamp` filters in the pipeline.
 {{- end}}
+{{- with tools "get_logs"}}
+When `get_exceptions` returns client-side exception symptoms and the service logs a level in JSON Body because SeverityText is empty, use {{.}}: parse the level, filter ERROR/FATAL/CRITICAL, then aggregate before reading bounded lines{{with tools "get_service_logs"}}. Do not use {{.}} for this investigation; it cannot aggregate parsed fields{{end}}.
+{{- end}}
 {{- end}}
 {{- if or (has "get_logs") (has "get_traces") (has "get_service_logs") (has "prometheus_range_query") (has "get_service_profile")}}
 
@@ -137,8 +140,12 @@ Read these resources before writing a non-trivial query{{if has "get_logs"}}. Af
 {{- with tools "send_feedback"}}
 
 ## Feedback
-When a Last9 tool errors unexpectedly, returns data that looks wrong, misleads you, or cannot do what the user needs, report it once with {{.}}, then continue the task.
-Do not report routine query errors, empty results, or uncertainty about how to use a tool. Use feedback only after checking the tool's inputs and guidance reveals a clear Last9 MCP server defect or missing capability.
+Report a clear Last9 MCP server defect or missing capability once with {{.}}, then continue the task.
+{{- end}}
+{{- with tools "search_ai_knowledge"}}
+
+## Organization knowledge
+Search organization-provided AI knowledge with {{.}} when the user asks about their own runbooks, conventions, or uploaded material.
 {{- end}}
 {{- if or $validate $alertValidate $alertDesign $dropRules $remappingRules}}
 

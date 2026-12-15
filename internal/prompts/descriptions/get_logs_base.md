@@ -31,12 +31,12 @@ Pass JSON stages in `logjson_query`, never `pipeline`.
 Manual: `last9://reference/logjson`
 
 ## When to use
-Counts, aggregates, percentiles or ad-hoc filters over logs, across services or with no known service.
+Log-heavy or severity-less exception investigation: `get_logs` aggregate, even for a known service. Also counts, percentiles and ad-hoc filters.
 
 ## When not to use
-- Raw lines for one known service: `get_service_logs`
+- Known-service raw lines: `get_service_logs`
 - Ranked exceptions: `get_exceptions`
-- APM fleet error ranking: `get_service_summary`
+- Fleet APM errors: `get_service_summary`
 
 ## Output shape
-Line summary, log rows (`raw`) or aggregate rows, with `l9_result` / `l9_sanity` metadata on partial or suspicious counts.
+Summary, raw or aggregate rows with `l9_result` / `l9_sanity` for partial or suspicious counts.

@@ -450,6 +450,23 @@
     ],
     "type": "object"
   },
+  "create_alert_group": {
+    "additionalProperties": false,
+    "properties": {
+      "data_source_id": {
+        "description": "Data source UUID for the alert group (optional; defaults to the organization's default data source when omitted)",
+        "type": "string"
+      },
+      "name": {
+        "description": "(Required) Alert group name; trimmed and checked case-insensitively against existing alert groups",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "type": "object"
+  },
   "create_dashboard": {
     "additionalProperties": false,
     "properties": {
@@ -1179,6 +1196,32 @@
       "alert_group_id",
       "rule_id",
       "rule_type"
+    ],
+    "type": "object"
+  },
+  "send_feedback": {
+    "additionalProperties": false,
+    "properties": {
+      "category": {
+        "description": "(Required) One of: bug, wrong_result, missing_capability, confusing_description, slow, praise, other",
+        "type": "string"
+      },
+      "details": {
+        "description": "Optional detail, at most 4000 characters: the arguments you sent, the error or output you got, what you tried next. No secrets, tokens or customer data",
+        "type": "string"
+      },
+      "summary": {
+        "description": "(Required) One sentence, at most 300 characters, naming what happened and what you expected",
+        "type": "string"
+      },
+      "tool_name": {
+        "description": "Optional name of the Last9 tool the feedback is about, e.g. get_logs",
+        "type": "string"
+      }
+    },
+    "required": [
+      "category",
+      "summary"
     ],
     "type": "object"
   },

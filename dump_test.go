@@ -567,6 +567,19 @@ func TestDumpToolsHonorsToolsetsFilter(t *testing.T) {
 	}
 }
 
+func TestDumpToolsTracesToolsetIncludesExceptions(t *testing.T) {
+	allowed, err := toolsets.Parse("traces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range dumpServedTools(t, toolsets.Filter{Tools: allowed}) {
+		if tool.Name == "get_exceptions" {
+			return
+		}
+	}
+	t.Fatal("traces toolset does not serve get_exceptions")
+}
+
 func TestDumpToolsLoopsToolset(t *testing.T) {
 	want := map[string]string{
 		"get_loop":            prompts.GetLoopDescription,
@@ -781,6 +794,25 @@ func TestDumpToolsLogPatternToolsServedInLogsAndInvestigate(t *testing.T) {
 	}
 }
 
+func TestDumpToolsRelatedLogsIsScopedToLogs(t *testing.T) {
+	for spec, want := range map[string]bool{"logs": true, "": true, "metrics": false} {
+		allowed, err := toolsets.Parse(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := dumpTools(&buf, toolsets.Filter{Tools: allowed}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(buf.String(), `"name": "get_related_logs"`); got != want {
+			t.Errorf("toolset %q serves get_related_logs = %v, want %v", spec, got, want)
+		}
+		if want && !strings.Contains(buf.String(), "get_related_logs") {
+			t.Error("instructions omit get_related_logs")
+		}
+	}
+}
+
 func TestDumpToolsEmergingLogPatternsCouplesBaselineTimes(t *testing.T) {
 	var buf bytes.Buffer
 	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
@@ -963,7 +995,7 @@ func TestDumpToolsInvestigate(t *testing.T) {
 			t.Errorf("investigate dump missing %q", want)
 		}
 	}
-	for _, deny := range []string{"get_alerts", "get_alert_groups", "get_alert_hygiene", "get_alert_operations_summary", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "list_dashboards", "create_dashboard", "add_drop_rule", "list_dashboard_snapshots", "validate_dashboard", "create_kpi"} {
+	for _, deny := range []string{"get_alerts", "get_alert_groups", "get_alert_hygiene", "get_alert_operations_summary", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "list_dashboards", "create_dashboard", "add_drop_rule", "list_dashboard_snapshots", "validate_dashboard", "create_kpi", "create_alert_group"} {
 		if byName[deny] {
 			t.Errorf("investigate dump should exclude %q", deny)
 		}
@@ -1028,6 +1060,58 @@ func TestDumpToolsAnalyzeChangeImpactToolsets(t *testing.T) {
 		if served && !servesChangeEvents {
 			t.Errorf("%s toolset serves analyze_change_impact without get_change_events", spec)
 		}
+	}
+}
+
+func TestDumpToolsRegistersAIKnowledgeSearch(t *testing.T) {
+	for _, tt := range []struct {
+		toolset string
+		want    bool
+	}{
+		{toolset: "logs", want: true},
+		{toolset: "investigate", want: false},
+	} {
+		t.Run(tt.toolset, func(t *testing.T) {
+			allowed, err := toolsets.Parse(tt.toolset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if err := dumpTools(&buf, toolsets.Filter{Tools: allowed}); err != nil {
+				t.Fatalf("dumpTools(%s) failed: %v", tt.toolset, err)
+			}
+			var out struct {
+				Tools []struct {
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					Annotations struct {
+						ReadOnlyHint bool `json:"readOnlyHint"`
+					} `json:"annotations"`
+				} `json:"tools"`
+				Instructions string `json:"instructions"`
+			}
+			if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+
+			served := false
+			for _, tool := range out.Tools {
+				if tool.Name != "search_ai_knowledge" {
+					continue
+				}
+				served = true
+				if tool.Description != prompts.SearchAIKnowledgeDescription || !tool.Annotations.ReadOnlyHint {
+					t.Errorf("served tool must use its embedded description and remain read-only")
+				}
+			}
+			if served != tt.want {
+				t.Errorf("served = %t, want %t", served, tt.want)
+			}
+			guidance := "Search organization-provided AI knowledge with `search_ai_knowledge`"
+			if got := strings.Contains(out.Instructions, guidance); got != tt.want {
+				t.Errorf("instructions contain AI knowledge guidance = %t, want %t", got, tt.want)
+			}
+		})
 	}
 }
 

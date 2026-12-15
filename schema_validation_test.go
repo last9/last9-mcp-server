@@ -152,6 +152,18 @@ func TestSchemaValidationSurfacesAsToolError(t *testing.T) {
 			wantText:  "Use metric for the metric name or PromQL selector",
 		},
 		{
+			name:      "get_logs service-log arguments retry as get_service_logs",
+			tool:      "get_logs",
+			arguments: map[string]any{"service_name": "example-checkout", "body_filters": []string{"payment declined"}, "limit": 20, "lookback_minutes": 60},
+			wantText:  `validating "arguments": validating root: unexpected additional properties ["body_filters" "service_name"]. These are get_service_logs arguments. Retry now with get_service_logs and the same arguments. This rejection checked argument names only, not the service, so no discovery call is needed first.`,
+		},
+		{
+			name:      "get_logs service-log arguments keep other unknown keys",
+			tool:      "get_logs",
+			arguments: map[string]any{"service_name": "example-checkout", "foo": 1},
+			wantText:  `unexpected additional properties ["foo" "service_name"]. These are get_service_logs arguments. Retry now with get_service_logs and only the arguments it accepts.`,
+		},
+		{
 			name:      "get_logs response_mode unknown value",
 			tool:      "get_logs",
 			arguments: map[string]any{"logjson_query": []any{map[string]any{"type": "filter", "query": map[string]any{"$eq": []any{"ServiceName", "api"}}}}, "response_mode": "bogus"},

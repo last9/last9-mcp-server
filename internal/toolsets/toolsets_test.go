@@ -27,12 +27,12 @@ func TestParse(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "empty means all", spec: "", wantNil: true},
-		{name: "whitespace trims and lowercases", spec: " Alerts ", wantSet: toSet(named["alerts"], core, feedback)},
+		{name: "whitespace trims and lowercases", spec: " Alerts ", wantSet: toSet(named["alerts"], core, feedback, knowledge)},
 		{name: "unknown token errors", spec: "bogus", wantErr: true},
 		{name: "all supersedes others", spec: "all", wantNil: true},
 		{name: "all supersedes later tokens", spec: "all,logs", wantNil: true},
 		{name: "investigate composite excludes alerts domain", spec: "investigate", wantSet: investigate},
-		{name: "uppercase valid token", spec: "METRICS", wantSet: toSet(named["metrics"], core, feedback)},
+		{name: "uppercase valid token", spec: "METRICS", wantSet: toSet(named["metrics"], core, feedback, knowledge)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -81,7 +81,7 @@ func TestInvestigateExcludesAlertsDomainTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"get_alerts", "describe_alert_chart", "create_alert_from_chart", "get_drop_rules", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "create_kpi"} {
+	for _, tool := range []string{"get_alerts", "describe_alert_chart", "create_alert_from_chart", "get_drop_rules", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "create_kpi", "create_alert_group"} {
 		if set.Allows(tool) {
 			t.Errorf("investigate must not include alerts-domain tool %q", tool)
 		}
@@ -106,12 +106,27 @@ func TestFeedbackJoinsNamedToolsetsButNotInvestigate(t *testing.T) {
 	}
 }
 
+func TestKnowledgeSearchJoinsNamedToolsetsButNotInvestigate(t *testing.T) {
+	for _, spec := range ValidNames() {
+		if spec == "all" {
+			continue
+		}
+		set, err := Parse(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := set.Allows("search_ai_knowledge"), spec != "investigate"; got != want {
+			t.Errorf("%s allows search_ai_knowledge = %v, want %v", spec, got, want)
+		}
+	}
+}
+
 func TestAlertsToolsetMembership(t *testing.T) {
 	set, err := Parse("alerts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"get_alerts", "add_drop_rule", "describe_alert_chart", "create_alert_from_chart", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "get_entity_kpis", "create_kpi", "prometheus_range_query", "get_dashboard"} {
+	for _, tool := range []string{"get_alerts", "add_drop_rule", "describe_alert_chart", "create_alert_from_chart", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "get_entity_kpis", "create_kpi", "get_alert_groups", "create_alert_group", "prometheus_range_query", "get_dashboard"} {
 		if !set.Allows(tool) {
 			t.Errorf("alerts toolset must include %q", tool)
 		}
@@ -187,6 +202,16 @@ func TestParseLogsIncludesInstantQuery(t *testing.T) {
 	}
 	if !set.Allows("prometheus_instant_query") {
 		t.Fatal("logs toolset must include prometheus_instant_query (referenced by logjson/service_logs resources)")
+	}
+}
+
+func TestParseTracesIncludesExceptions(t *testing.T) {
+	set, err := Parse("traces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set.Allows("get_exceptions") {
+		t.Fatal("traces toolset must include get_exceptions (recommended for event exception grouping)")
 	}
 }
 
