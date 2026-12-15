@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-14
+
 ### Added
 - `get_resource_link` builds exact Last9 UI URLs offline for known resource identifiers across traces, logs, exceptions, metrics, APM services, databases, alerts, control-plane rules, dashboards, snapshots, loops, profiles, Grafana, and workspace overview without re-querying telemetry (#885).
 - Per-resource deep links are now attached directly in tool results for `get_traces` (`trace_links` capped at 25), `get_service_traces` (`url` per span), `get_service_summary` (`url` per service), `get_databases` (`url` per database), `list_dashboards` (`url` per dashboard), `list_dashboard_snapshots` (`url` per snapshot), `list_loops` (`url` per loop), `grafana_search_dashboards`/`grafana_list_folder_dashboards` (`last9_url` per dashboard), `get_alerts` (`_meta.links` per rule), and `get_alert_groups` (`url` per alert group); `_meta.reference_url` links were also added to `get_trace_attributes_for_pipeline`, `get_log_attributes_for_pipeline`, `get_log_services`, `describe_metric`, `get_database_queries`, `grafana_list_datasources`, and `get_workspace_overview` (#885).
@@ -17,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Loops read tools (`loops` toolset): `get_loops_status`, `list_loop_templates`, `list_loops`, and `get_loop`. They call org Loops routes, map `LOOPS_NOT_ENABLED` to an actionable response, and redact secret-bearing graph fields and values, including Cookie headers, on `get_loop`. Create and lifecycle tools are follow-ups (#638).
 - `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#821).
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
+
 ### Fixed
 - Read-only tools now declare `destructiveHint: false` in their annotations. It was unset, which the MCP spec reads as `true`, and directory reviews that require every hint as an explicit boolean flagged it (#887).
 - Trace deep links now emit lowercase `queryMode=trace` instead of `queryMode=Trace` (matching dashboard query-mode parsing) and pass `selected_span_id` from `get_trace_waterfall`, while notification-channel deep links target `alerting/notification-channels` instead of `settings/notification-channels` and alert rule/group actions scope their links to the matching rule or group (#885).
@@ -40,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `update_dashboard` now re-reads the stored dashboard after a successful write, so its `created_by`, `created_at` and `metadata` match `get_dashboard` instead of reflecting empty identity fields from the update response (#824).
 - `execute_code` keeps its `structuredContent.calls` trace when a script times out or its worker exits early, listing every inner call that finished; the timeout text now names next steps instead of the generic tool-call deadline message (#807).
 - `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and its description shows how to map a bounded interval to `time_iso` and `window` and to explain the one-hour snapshot limit instead of shortening or splitting a longer interval (#666).
+- `get_alert_rule_state` skips queued HTTP requests after cancellation, a sampling timeout, or an upstream error by checking the shared context when a sampling slot opens (#655).
+- Passing `service_name` to `get_service_summary` now returns a validation error that directs single-service performance requests to `get_service_performance_details` (#649).
+- `prometheus_instant_query` accepts the Prometheus `time` argument as RFC3339 or positive Unix seconds and rejects non-positive or conflicting evaluation times (#625).
 
 ### Changed
 - Deep links across all tools now emit absolute `https://<host>/v2/organizations/{org}/...` URLs derived from the configured `APIHost` / JWT `aud` host (defaulting to `https://app.last9.io`) so standalone MCP clients receive directly clickable links (#885).
@@ -86,9 +92,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - More tools now return a Last9 dashboard deep link in `_meta.reference_url`: Metrics for `prometheus_range_query`, `prometheus_instant_query`, `get_metric_status` and `get_change_events`; Logs for `get_log_attributes`; Traces for `get_trace_attributes`, `get_trace_attribute_values` and `get_trace_attribute_deviations`; Discover Services for `get_service_environments`, `get_service_profile` and `describe_alert_chart`; Discover Databases for `get_database_server_metrics`; Alert Groups for `get_alert_rule_state`; Profiles for `get_profile_services`, `get_profile_summary`, `get_flamegraph` and `get_top_functions`; and Grafana for `grafana_search_dashboards`, `grafana_list_folders`, `grafana_list_folder_dashboards` and `grafana_get_dashboard`. Metrics links use the cluster of the datasource the query ran on (#572).
 
 ### Fixed
-- `get_alert_rule_state` skips queued HTTP requests after cancellation, a sampling timeout, or an upstream error by checking the shared context when a sampling slot opens (#655).
-- Passing `service_name` to `get_service_summary` now returns a validation error that directs single-service performance requests to `get_service_performance_details` (#649).
-- `prometheus_instant_query` accepts the Prometheus `time` argument as RFC3339 or positive Unix seconds and rejects non-positive or conflicting evaluation times (#625).
 - Generated Claude, Cursor, Codex and Amp plugin bundles now render Agent Skill templates with placeholder values and shared partials, so file-based clients receive complete workflow text without unresolved template actions (#799).
 - MCP Server Cards now advertise the canonical hosted `/api/mcp` endpoint from `server.json` without an obsolete organization slug variable (#798).
 - `get_alert_groups` rejects the ambiguous `query` argument with guidance to use `alert_group_name` for name searches or `team` and `tier` for those filters (#648).
