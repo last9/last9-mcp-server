@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://last9.io/contracts/trace-waterfall-v1.schema.json",
   "title": "Trace Waterfall v1 response",
-  "comment": "The fields of investigation-evidence/v1 bodies whose analysis_version is trace-waterfall/v1 that the shared evidence schema leaves open: data, the span counts and sanitization in evidence, and the sanitizer attestation. The shared evidence schema validates the rest of the envelope. The service encodes the span arrays as null when it returns no spans, so null is accepted only when evidence.returned_spans is 0.",
+  "comment": "The fields of investigation-evidence/v1 bodies whose analysis_version is trace-waterfall/v1 that the shared evidence schema leaves open: data, the span counts and sanitization in evidence, and the sanitizer attestation. The shared evidence schema validates the rest of the envelope. The service encodes the span arrays as null when it returns no spans, so null is accepted only when evidence.returned_spans is 0; such a trace is terminal, so its interpretation must be insufficient observation evidence, as the service emits it.",
   "type": "object",
   "required": ["evidence", "data", "sanitizer"],
   "properties": {
@@ -21,6 +21,14 @@
   },
   "additionalProperties": true,
   "if": { "properties": { "evidence": { "properties": { "returned_spans": { "const": 0 } } } } },
+  "then": {
+    "properties": {
+      "interpretation": {
+        "required": ["evidence_quality", "claim_type"],
+        "properties": { "evidence_quality": { "const": "insufficient" }, "claim_type": { "const": "observation" } }
+      }
+    }
+  },
   "else": { "properties": { "data": { "$ref": "#/$defs/data_with_spans" } } },
   "$defs": {
     "data": {

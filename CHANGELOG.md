@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- `get_trace_attribute_deviations` now returns at most five ranked deviations and rejects oversized evidence envelopes and any that fail `contracts/investigation-evidence-v1.schema.json`, nested fields and array items included, or whose ranked deviations fail `contracts/trace-attribute-deviations-v1.schema.json`; `get_trace_waterfall` applies the same schema check plus `contracts/trace-waterfall-v1.schema.json` to its `data`, span counts and sanitizer metadata, relays organization-sanitized service evidence unchanged, preserves typed empty arrays, relays a trace with no spans (the service sends its span arrays as `null`) as terminal `insufficient` evidence, and rejects responses above 512 KiB with narrowing guidance (#220).
+- `get_trace_attribute_deviations` now returns at most five ranked deviations and rejects oversized evidence envelopes and any that fail `contracts/investigation-evidence-v1.schema.json`, nested fields and array items included, or whose ranked deviations fail `contracts/trace-attribute-deviations-v1.schema.json`; `get_trace_waterfall` applies the same schema check plus `contracts/trace-waterfall-v1.schema.json` to its `data`, span counts and sanitizer metadata, relays organization-sanitized service evidence unchanged, preserves typed empty arrays, relays a trace with no spans (the service sends its span arrays as `null`) as terminal `insufficient` evidence and withholds one whose interpretation claims more, and rejects responses above 512 KiB with narrowing guidance (#220).
 
 ## [0.26.0] - 2026-12-14
 
