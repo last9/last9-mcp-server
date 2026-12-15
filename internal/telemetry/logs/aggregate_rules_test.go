@@ -440,7 +440,7 @@ func TestPrepareLogJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
 		},
 	}
 
-	for _, alias := range []string{"bucket", "ServiceName", "Body"} {
+	for _, alias := range []string{"bucket", "ServiceName", "Body", "__result__"} {
 		for _, producerType := range []string{"aggregate", "window"} {
 			for kind, consumer := range consumers {
 				for sourceName, source := range numericSources {
@@ -460,6 +460,29 @@ func TestPrepareLogJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
 						requireInvalidField(t, err, path, "string")
 					})
 				}
+			}
+		}
+	}
+
+	// A one-argument $quantile_exact reads the implicit __result__ group-by output.
+	for _, producerType := range []string{"aggregate", "window"} {
+		for kind, consumer := range consumers {
+			for sourceName, source := range numericSources {
+				stages := append(source(producerType, "__result__"), consumer(fn1("$quantile_exact", 0.95), "v"))
+				if _, err := prepareLogJSONQuery(stages, "logjson_query"); err != nil {
+					t.Errorf("%s grouped by %s as __result__, %s $quantile_exact: %v", sourceName, producerType, kind, err)
+				}
+			}
+			for sourceName, source := range stringSources {
+				stages := append(source(producerType, "__result__"), consumer(fn1("$quantile_exact", 0.95), "v"))
+				path := fmt.Sprintf("logjson_query[%d].function.$quantile_exact[1]", len(stages)-1)
+				if kind == "aggregate" {
+					path = fmt.Sprintf("logjson_query[%d].aggregates[0].function.$quantile_exact[1]", len(stages)-1)
+				}
+				t.Run(sourceName+"/"+producerType+"/__result__/"+kind+"/quantile_exact", func(t *testing.T) {
+					_, err := prepareLogJSONQuery(stages, "logjson_query")
+					requireInvalidField(t, err, path, "string")
+				})
 			}
 		}
 	}
