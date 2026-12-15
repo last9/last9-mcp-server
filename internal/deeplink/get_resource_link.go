@@ -111,8 +111,13 @@ func buildResourceLinkURL(builder *Builder, args GetResourceLinkArgs) (string, s
 		return "", "", err
 	}
 
-	win := timeRangeMs{fromMs: fromMs, toMs: toMs}
-	targetURL, err := resolveResourceURL(builder, args, resourceType, win)
+	req := resourceLinkRequest{
+		builder:      builder,
+		args:         args,
+		resourceType: resourceType,
+		win:          timeRangeMs{fromMs: fromMs, toMs: toMs},
+	}
+	targetURL, err := req.url()
 	if err != nil {
 		return "", "", err
 	}
@@ -127,147 +132,154 @@ type timeRangeMs struct {
 	toMs   int64
 }
 
-func resolveResourceURL(builder *Builder, args GetResourceLinkArgs, resourceType string, win timeRangeMs) (string, error) {
-	switch resourceType {
+type resourceLinkRequest struct {
+	builder      *Builder
+	args         GetResourceLinkArgs
+	resourceType string
+	win          timeRangeMs
+}
+
+func (r resourceLinkRequest) url() (string, error) {
+	switch r.resourceType {
 	case "trace":
-		return buildTraceResourceURL(builder, args, win)
+		return r.traceURL()
 	case "logs":
-		pipeline, err := parseOptionalPipeline(args.PipelineJSON)
+		pipeline, err := parseOptionalPipeline(r.args.PipelineJSON)
 		if err != nil {
 			return "", err
 		}
-		return builder.BuildLogsLink(win.fromMs, win.toMs, pipeline, strings.TrimSpace(args.Index)), nil
+		return r.builder.BuildLogsLink(r.win.fromMs, r.win.toMs, pipeline, strings.TrimSpace(r.args.Index)), nil
 	case "exception":
-		return buildExceptionResourceURL(builder, args, win)
+		return r.exceptionURL()
 	case "exceptions":
-		return buildExceptionsResourceURL(builder, args, win)
+		return r.exceptionsURL()
 	case "metrics":
-		return builder.BuildMetricsLink(win.fromMs, win.toMs, strings.TrimSpace(args.Query)), nil
+		return r.builder.BuildMetricsLink(r.win.fromMs, r.win.toMs, strings.TrimSpace(r.args.Query)), nil
 	case "service":
-		return buildServiceResourceURL(builder, args, win)
+		return r.serviceURL()
 	case "database":
-		databaseID := strings.TrimSpace(args.ID)
+		databaseID := strings.TrimSpace(r.args.ID)
 		if databaseID == "" {
 			return "", fmt.Errorf("id is required when resource_type is database")
 		}
-		return builder.BuildDatabaseLink(databaseID), nil
+		return r.builder.BuildDatabaseLink(databaseID), nil
 	case "databases":
-		return builder.BuildDatabasesLink(), nil
+		return r.builder.BuildDatabasesLink(), nil
 	case "alert_monitor":
-		return builder.BuildAlertingLink(win.fromMs, win.toMs, paramValue(args.Params, "severity"), strings.TrimSpace(args.ID)), nil
+		return r.builder.BuildAlertingLink(r.win.fromMs, r.win.toMs, paramValue(r.args.Params, "severity"), strings.TrimSpace(r.args.ID)), nil
 	case "alert_rule":
-		ruleID := strings.TrimSpace(args.ID)
-		groupID := paramValue(args.Params, "group_id")
+		ruleID := strings.TrimSpace(r.args.ID)
+		groupID := paramValue(r.args.Params, "group_id")
 		if ruleID == "" && groupID == "" {
 			return "", fmt.Errorf("id or params.group_id is required when resource_type is alert_rule")
 		}
-		return builder.BuildAlertRuleLink(ruleID, groupID), nil
+		return r.builder.BuildAlertRuleLink(ruleID, groupID), nil
 	case "alert_group":
-		groupName := firstNonEmpty(paramValue(args.Params, "group_name"), args.ID)
+		groupName := firstNonEmpty(paramValue(r.args.Params, "group_name"), r.args.ID)
 		if groupName == "" {
 			return "", fmt.Errorf("id or params.group_name is required when resource_type is alert_group")
 		}
-		return builder.BuildAlertGroupLink(groupName), nil
+		return r.builder.BuildAlertGroupLink(groupName), nil
 	case "alert_groups":
-		return builder.BuildAlertingGroupsLink(), nil
+		return r.builder.BuildAlertingGroupsLink(), nil
 	case "notification_channels":
-		return builder.BuildNotificationChannelsLink(), nil
+		return r.builder.BuildNotificationChannelsLink(), nil
 	case "drop_rules":
-		return builder.BuildDropRulesLink(), nil
+		return r.builder.BuildDropRulesLink(), nil
 	case "remapping_rules":
-		return builder.BuildRemappingLink(), nil
+		return r.builder.BuildRemappingLink(), nil
 	case "dashboard":
-		dashboardID := strings.TrimSpace(args.ID)
+		dashboardID := strings.TrimSpace(r.args.ID)
 		if dashboardID == "" {
 			return "", fmt.Errorf("id is required when resource_type is dashboard")
 		}
-		return builder.BuildDashboardLink(dashboardID), nil
+		return r.builder.BuildDashboardLink(dashboardID), nil
 	case "dashboards":
-		return builder.BuildDashboardsIndexLink(), nil
+		return r.builder.BuildDashboardsIndexLink(), nil
 	case "dashboard_snapshot":
-		snapshotID := strings.TrimSpace(args.ID)
+		snapshotID := strings.TrimSpace(r.args.ID)
 		if snapshotID == "" {
 			return "", fmt.Errorf("id is required when resource_type is dashboard_snapshot")
 		}
-		return builder.BuildDashboardSnapshotLink(snapshotID), nil
+		return r.builder.BuildDashboardSnapshotLink(snapshotID), nil
 	case "loop":
-		loopID := strings.TrimSpace(args.ID)
+		loopID := strings.TrimSpace(r.args.ID)
 		if loopID == "" {
 			return "", fmt.Errorf("id is required when resource_type is loop")
 		}
-		return builder.BuildLoopLink(loopID), nil
+		return r.builder.BuildLoopLink(loopID), nil
 	case "loops":
-		return builder.BuildLoopsLink(), nil
+		return r.builder.BuildLoopsLink(), nil
 	case "profile":
-		return builder.BuildProfilesLink(win.fromMs, win.toMs, ProfilesLinkParams{
-			Service:     strings.TrimSpace(args.Service),
-			Env:         strings.TrimSpace(args.Env),
-			Cluster:     paramValue(args.Params, "cluster"),
-			Namespace:   paramValue(args.Params, "namespace"),
-			Runtime:     paramValue(args.Params, "runtime"),
-			ProfileType: paramValue(args.Params, "profile_type"),
-			ProfileTab:  paramValue(args.Params, "profile_tab"),
+		return r.builder.BuildProfilesLink(r.win.fromMs, r.win.toMs, ProfilesLinkParams{
+			Service:     strings.TrimSpace(r.args.Service),
+			Env:         strings.TrimSpace(r.args.Env),
+			Cluster:     paramValue(r.args.Params, "cluster"),
+			Namespace:   paramValue(r.args.Params, "namespace"),
+			Runtime:     paramValue(r.args.Params, "runtime"),
+			ProfileType: paramValue(r.args.Params, "profile_type"),
+			ProfileTab:  paramValue(r.args.Params, "profile_tab"),
 		}), nil
 	case "grafana":
-		grafanaPath := firstNonEmpty(paramValue(args.Params, "grafana_path"), "/dashboards")
+		grafanaPath := firstNonEmpty(paramValue(r.args.Params, "grafana_path"), "/dashboards")
 		if !strings.HasPrefix(grafanaPath, "/") {
 			return "", fmt.Errorf("params.grafana_path must start with '/'")
 		}
-		return builder.BuildGrafanaLink(grafanaPath), nil
+		return r.builder.BuildGrafanaLink(grafanaPath), nil
 	case "overview":
-		return builder.BuildWorkspaceOverviewLink(), nil
+		return r.builder.BuildWorkspaceOverviewLink(), nil
 	default:
-		return "", fmt.Errorf("unsupported resource_type %q", args.ResourceType)
+		return "", fmt.Errorf("unsupported resource_type %q", r.args.ResourceType)
 	}
 }
 
-func buildTraceResourceURL(builder *Builder, args GetResourceLinkArgs, win timeRangeMs) (string, error) {
-	traceID, err := otelids.NormalizeTraceID(firstNonEmpty(args.TraceID, args.ID))
+func (r resourceLinkRequest) traceURL() (string, error) {
+	traceID, err := otelids.NormalizeTraceID(firstNonEmpty(r.args.TraceID, r.args.ID))
 	if err != nil {
 		return "", err
 	}
 	var spanID string
-	if strings.TrimSpace(args.SpanID) != "" {
-		spanID, err = otelids.NormalizeSpanID(args.SpanID)
+	if strings.TrimSpace(r.args.SpanID) != "" {
+		spanID, err = otelids.NormalizeSpanID(r.args.SpanID)
 		if err != nil {
 			return "", err
 		}
 	}
-	pipeline, err := parseOptionalPipeline(args.PipelineJSON)
+	pipeline, err := parseOptionalPipeline(r.args.PipelineJSON)
 	if err != nil {
 		return "", err
 	}
-	return builder.BuildTracesLink(win.fromMs, win.toMs, pipeline, traceID, spanID), nil
+	return r.builder.BuildTracesLink(r.win.fromMs, r.win.toMs, pipeline, traceID, spanID), nil
 }
 
-func buildExceptionResourceURL(builder *Builder, args GetResourceLinkArgs, win timeRangeMs) (string, error) {
-	exceptionID := strings.TrimSpace(args.ID)
+func (r resourceLinkRequest) exceptionURL() (string, error) {
+	exceptionID := strings.TrimSpace(r.args.ID)
 	if exceptionID == "" {
 		return "", fmt.Errorf("id is required when resource_type is exception")
 	}
-	env := strings.TrimSpace(args.Env)
+	env := strings.TrimSpace(r.args.Env)
 	if env != "" && safeFilterValue(env) == "" {
 		return "", fmt.Errorf("invalid env filter value")
 	}
-	link := builder.BuildExceptionLink(win.fromMs, win.toMs, ExceptionRow{ID: exceptionID, Env: env})
+	link := r.builder.BuildExceptionLink(r.win.fromMs, r.win.toMs, ExceptionRow{ID: exceptionID, Env: env})
 	if link == "" {
 		return "", fmt.Errorf("invalid exception filter parameters")
 	}
 	return link, nil
 }
 
-func buildExceptionsResourceURL(builder *Builder, args GetResourceLinkArgs, win timeRangeMs) (string, error) {
-	service := strings.TrimSpace(args.Service)
-	env := strings.TrimSpace(args.Env)
+func (r resourceLinkRequest) exceptionsURL() (string, error) {
+	service := strings.TrimSpace(r.args.Service)
+	env := strings.TrimSpace(r.args.Env)
 	if service != "" && safeFilterValue(service) == "" {
 		return "", fmt.Errorf("invalid service filter value")
 	}
 	if env != "" && safeFilterValue(env) == "" {
 		return "", fmt.Errorf("invalid env filter value")
 	}
-	link := builder.BuildExceptionsLink(ExceptionsLinkOptions{
-		FromMs:      win.fromMs,
-		ToMs:        win.toMs,
+	link := r.builder.BuildExceptionsLink(ExceptionsLinkOptions{
+		FromMs:      r.win.fromMs,
+		ToMs:        r.win.toMs,
 		ServiceName: service,
 		Env:         env,
 	})
@@ -277,13 +289,13 @@ func buildExceptionsResourceURL(builder *Builder, args GetResourceLinkArgs, win 
 	return link, nil
 }
 
-func buildServiceResourceURL(builder *Builder, args GetResourceLinkArgs, win timeRangeMs) (string, error) {
-	service := strings.TrimSpace(args.Service)
-	env := strings.TrimSpace(args.Env)
+func (r resourceLinkRequest) serviceURL() (string, error) {
+	service := strings.TrimSpace(r.args.Service)
+	env := strings.TrimSpace(r.args.Env)
 	if env != "" && safeFilterValue(env) == "" {
 		return "", fmt.Errorf("invalid env filter value")
 	}
-	return builder.BuildAPMServiceLink(win.fromMs, win.toMs, service, env, paramValue(args.Params, "tab")), nil
+	return r.builder.BuildAPMServiceLink(r.win.fromMs, r.win.toMs, service, env, paramValue(r.args.Params, "tab")), nil
 }
 
 func parseResourceTimeWindow(args GetResourceLinkArgs) (int64, int64, error) {
