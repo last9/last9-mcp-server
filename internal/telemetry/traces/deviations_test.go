@@ -101,6 +101,7 @@ func TestBuildDeviationAPIRequestSupportsPercentileAndPopulation(t *testing.T) {
 }
 
 func TestTraceAttributeDeviationsHandlerCallsAtomicEndpoint(t *testing.T) {
+	fixture := deviationEndpointFixture(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != attributeDeviationsEndpoint || r.URL.Query().Get("region") != "test" {
 			t.Fatalf("unexpected request URL: %s", r.URL.String())
@@ -116,7 +117,7 @@ func TestTraceAttributeDeviationsHandlerCallsAtomicEndpoint(t *testing.T) {
 			t.Fatalf("unexpected payload: %+v", request)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write(deviationEndpointFixture(t))
+		w.Write(fixture)
 	}))
 	defer server.Close()
 	handler := NewGetTraceAttributeDeviationsHandler(server.Client(), tracesTestConfig(server.URL))
@@ -196,12 +197,13 @@ func TestTraceAttributeDeviationsHandlerRejectsFractionalLatencyPercentile(t *te
 // the endpoint.
 func TestTraceAttributeDeviationsHandler_SplitsFoldedFiltersOnTheWire(t *testing.T) {
 	var captured deviationAPIRequest
+	fixture := deviationEndpointFixture(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
 			t.Fatal(err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write(deviationEndpointFixture(t))
+		w.Write(fixture)
 	}))
 	defer server.Close()
 	handler := NewGetTraceAttributeDeviationsHandler(server.Client(), tracesTestConfig(server.URL))
@@ -251,12 +253,13 @@ func TestTraceAttributeDeviationsHandler_SplitsFoldedFiltersOnTheWire(t *testing
 // the happy path.
 func TestTraceAttributeDeviationsHandler_ForwardsBareFiltersUnchanged(t *testing.T) {
 	var captured deviationAPIRequest
+	fixture := deviationEndpointFixture(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
 			t.Fatal(err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write(deviationEndpointFixture(t))
+		w.Write(fixture)
 	}))
 	defer server.Close()
 	handler := NewGetTraceAttributeDeviationsHandler(server.Client(), tracesTestConfig(server.URL))
