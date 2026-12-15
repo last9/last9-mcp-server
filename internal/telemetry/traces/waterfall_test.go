@@ -205,7 +205,8 @@ func TestTraceWaterfallHandlerPreservesEmptySpanArrays(t *testing.T) {
 func TestTraceWaterfallHandlerRelaysNullSpanArraysWhenNoSpansReturned(t *testing.T) {
 	noSpans := func(p map[string]any) {
 		p["evidence"].(map[string]any)["returned_spans"] = 0
-		p["evidence"].(map[string]any)["evidence_quality"] = "insufficient"
+		interpretation := p["interpretation"].(map[string]any)
+		interpretation["evidence_quality"], interpretation["claim_type"] = "insufficient", "observation"
 		data := p["data"].(map[string]any)
 		data["summary"] = map[string]any{
 			"duration_ms": 0, "span_count": 0, "service_count": 0, "error_count": 0, "max_depth": 0, "root_span_ids": nil,
@@ -220,6 +221,25 @@ func TestTraceWaterfallHandlerRelaysNullSpanArraysWhenNoSpansReturned(t *testing
 	structured, ok := call.result.StructuredContent.(json.RawMessage)
 	if text := waterfallText(t, call.result); !ok || !bytes.Equal(structured, body) || text != string(body) {
 		t.Fatalf("service bytes changed between MCP outputs: text=%q structured=%q", text, structured)
+	}
+
+	// The service judges a trace with no spans insufficient and observational;
+	// any stronger interpretation of it must be withheld.
+	overclaims := map[string]func(map[string]any){
+		"high quality":       func(i map[string]any) { i["evidence_quality"] = "high" },
+		"medium quality":     func(i map[string]any) { i["evidence_quality"] = "medium" },
+		"contribution claim": func(i map[string]any) { i["claim_type"] = "contribution" },
+	}
+	for name, overclaim := range overclaims {
+		t.Run(name, func(t *testing.T) {
+			body := waterfallFixtureWith(t, func(p map[string]any) {
+				noSpans(p)
+				overclaim(p["interpretation"].(map[string]any))
+			})
+			if call := callWaterfallHandler(t, http.StatusOK, body, GetTraceWaterfallArgs{TraceID: testValidTraceID}); call.err == nil {
+				t.Fatal("zero-span waterfall with a stronger interpretation must be withheld")
+			}
+		})
 	}
 }
 
