@@ -781,6 +781,18 @@ func TestDescribeAlertChartDescriptionSaysChartRulesAreDrafts(t *testing.T) {
 	}
 }
 
+// The feedback scrubber matches labeled secrets, JWTs and emails only, so the description must
+// not promise that every credential is redacted.
+func TestSendFeedbackDescriptionStatesRedactionLimits(t *testing.T) {
+	desc := prompts.SendFeedbackDescription
+	if strings.Contains(desc, "Credentials and email addresses are also redacted") {
+		t.Error("send_feedback promises that every credential is redacted")
+	}
+	if !strings.Contains(desc, "Labeled secrets, JWTs and emails are redacted; bare keys are not.") {
+		t.Error("send_feedback does not say which values are redacted and that bare keys are not")
+	}
+}
+
 // Write tools return their UI link in _meta, which many clients do not show the model.
 func TestDescriptionsSayWhereTheLinkIs(t *testing.T) {
 	for file, desc := range promptDescriptionFiles {
