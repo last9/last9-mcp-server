@@ -273,10 +273,9 @@ func logStageEmitsResult(stage map[string]interface{}, stageType string) bool {
 	return false
 }
 
-// String-backed fields become numeric-safe only after a canonical regex.
-// A later parse invalidates fields it can produce, so the regex must follow
-// the last relevant parse. A groupby alias takes its source's type, never the
-// type of the built-in field it is spelled like.
+// String-backed fields become numeric-safe only after a canonical regex that
+// follows the last parse able to produce them. A groupby alias, __result__
+// included, takes its source's type, never that of a same-named built-in.
 func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefix string) error {
 	numericSafeFields := make(map[string]struct{})
 	groupedAliases := make(map[string]struct{})
