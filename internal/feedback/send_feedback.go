@@ -121,7 +121,10 @@ func invalidFeedbackReason(in apifeedback.SendMCPFeedbackInput) string {
 
 var (
 	emailPattern = regexp.MustCompile(`[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}`)
-	jwtPattern   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+`)
+	// The signature may be empty, as in an unsigned (alg "none") token.
+	jwtPattern = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
+	// Short basic credentials the shared helper's 12-character floor lets through.
+	basicPattern = regexp.MustCompile(`(?i)\b(basic\s+)([A-Za-z0-9+/]{4,}={0,2})`)
 )
 
 // scrubFeedbackText redacts credentials, tokens, and email addresses the agent pasted into a
@@ -129,6 +132,14 @@ var (
 func scrubFeedbackText(s string) string {
 	s = utils.RedactCredentialText(s, "[REDACTED]")
 	s = jwtPattern.ReplaceAllString(s, "[REDACTED]")
+	s = basicPattern.ReplaceAllStringFunc(s, func(match string) string {
+		value := basicPattern.FindStringSubmatch(match)
+		// Encoded credentials contain a digit or padding; "basic usage" does not.
+		if !strings.ContainsAny(value[2], "0123456789=") {
+			return match
+		}
+		return value[1] + "[REDACTED]"
+	})
 	return emailPattern.ReplaceAllString(s, "[REDACTED_EMAIL]")
 }
 

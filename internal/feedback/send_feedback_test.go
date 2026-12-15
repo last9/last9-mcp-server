@@ -53,11 +53,13 @@ func TestSendFeedbackRedactsCredentialsAndEmailsBeforeSending(t *testing.T) {
 	// Synthetic values, assembled so secret scanners do not flag the test source.
 	jwt := "eyJ" + strings.Repeat("A", 16) + "." + strings.Repeat("B", 16) + "." + strings.Repeat("C", 16)
 	apiKey := "synthetic" + "-key-" + "123"
+	unsigned := "eyJ" + strings.Repeat("D", 12) + "." + strings.Repeat("E", 12) + "."
+	basic := "cWE6" + "ZHVtbXk="
 	handler := NewSendFeedbackHandler(srv.Client(), testConfig(srv.URL))
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SendFeedbackArgs{
 		Category: "bug",
 		Summary:  "get_logs failed for oncall.person@example.com on service=checkout",
-		Details:  "sent api_key=" + apiKey + " and Authorization: Bearer abcdefgh12345678, then " + jwt + " in env=prod",
+		Details:  "sent api_key=" + apiKey + " and Authorization: Bearer abcdefgh12345678, then " + jwt + " in env=prod, Basic " + basic + " and " + unsigned + " for basic usage",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -68,12 +70,12 @@ func TestSendFeedbackRedactsCredentialsAndEmailsBeforeSending(t *testing.T) {
 	if want := "get_logs failed for [REDACTED_EMAIL] on service=checkout"; got.Summary != want {
 		t.Errorf("summary = %q, want %q", got.Summary, want)
 	}
-	for _, secret := range []string{apiKey, "abcdefgh12345678", jwt} {
+	for _, secret := range []string{apiKey, "abcdefgh12345678", jwt, basic, unsigned} {
 		if strings.Contains(got.Details, secret) {
 			t.Errorf("details %q still contains %q", got.Details, secret)
 		}
 	}
-	for _, kept := range []string{"sent api_key=", "then ", " in env=prod"} {
+	for _, kept := range []string{"sent api_key=", "then ", " in env=prod", "for basic usage"} {
 		if !strings.Contains(got.Details, kept) {
 			t.Errorf("details %q lost %q", got.Details, kept)
 		}

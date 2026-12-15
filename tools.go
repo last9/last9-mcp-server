@@ -43,8 +43,8 @@ import (
 )
 
 // Tool annotations drive client permissions: a client may run a read-only tool
-// without asking, and always confirms a destructive one. Every tool acts only on
-// the caller's own Last9 organization, so none is open-world.
+// without asking, and always confirms a destructive one. Tools built by these helpers
+// act only on the caller's own Last9 organization, so none is open-world.
 func readOnlyTool(title string) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: boolPtr(false)}
 }
