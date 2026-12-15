@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `execute_code` workers no longer die with "out of memory" while their heap holds a few MiB: the address-space cap now reserves 128 MiB for Go runtime arena reservations beyond the 64 MiB budget, and a worker that does run out of memory reports whether the script crossed its budget or hit a server-side limit (#897).
+
 ## [0.26.0] - 2026-12-14
 
 ### Added
@@ -21,7 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
 
 ### Fixed
-- `execute_code` workers no longer die with "out of memory" while their heap holds a few MiB: the address-space cap now reserves 128 MiB for Go runtime arena reservations beyond the 64 MiB budget, and a worker that does run out of memory reports whether the script crossed its budget or hit a server-side limit (#895).
 - Read-only tools now declare `destructiveHint: false` in their annotations. It was unset, which the MCP spec reads as `true`, and directory reviews that require every hint as an explicit boolean flagged it (#887).
 - Trace deep links now emit lowercase `queryMode=trace` instead of `queryMode=Trace` (matching dashboard query-mode parsing) and pass `selected_span_id` from `get_trace_waterfall`, while notification-channel deep links target `alerting/notification-channels` instead of `settings/notification-channels` and alert rule/group actions scope their links to the matching rule or group (#885).
 - Code Mode inner-tool `CallRecord`s and `execute_code` outer `_meta` (`reference_url`, `links`) now preserve deep links across both in-process and worker relays, including when inner evidence is bounded (#885).
