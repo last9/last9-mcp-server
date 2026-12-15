@@ -46,6 +46,15 @@ func TestGetResourceLinkAllTypes(t *testing.T) {
 			},
 		},
 		{
+			name: "trace with id fallback",
+			args: GetResourceLinkArgs{
+				ResourceType: "trace",
+				ID:           "0123456789abcdef0123456789abcdef",
+			},
+			wantPath:  "/v2/organizations/acme/traces",
+			wantQuery: map[string]string{"trace": "0123456789abcdef0123456789abcdef", "queryMode": "trace"},
+		},
+		{
 			name: "logs with index and pipeline",
 			args: GetResourceLinkArgs{
 				ResourceType:    "logs",
@@ -60,7 +69,7 @@ func TestGetResourceLinkAllTypes(t *testing.T) {
 			name: "exception",
 			args: GetResourceLinkArgs{
 				ResourceType: "exception",
-				ExceptionID:  "exc-123",
+				ID:           "exc-123",
 				Env:          "prod",
 			},
 			wantPath:  "/v2/organizations/acme/exceptions",
@@ -91,14 +100,14 @@ func TestGetResourceLinkAllTypes(t *testing.T) {
 				ResourceType: "service",
 				Service:      "checkout",
 				Env:          "prod",
-				Tab:          "traces",
+				Params:       map[string]string{"tab": "traces"},
 			},
 			wantPath:  "/v2/organizations/acme/service-catalog/checkout",
 			wantQuery: map[string]string{"activeServicePanelTab": "traces", "live": "true"},
 		},
 		{
 			name:      "database",
-			args:      GetResourceLinkArgs{ResourceType: "database", DatabaseID: "db-42"},
+			args:      GetResourceLinkArgs{ResourceType: "database", ID: "db-42"},
 			wantPath:  "/v2/organizations/acme/databases/db-42",
 			wantQuery: map[string]string{"cluster": "cls-1"},
 		},
@@ -111,8 +120,8 @@ func TestGetResourceLinkAllTypes(t *testing.T) {
 			name: "alert_monitor",
 			args: GetResourceLinkArgs{
 				ResourceType: "alert_monitor",
-				Severity:     "breach",
-				RuleID:       "rule-1",
+				ID:           "rule-1",
+				Params:       map[string]string{"severity": "breach"},
 			},
 			wantPath:  "/v2/organizations/acme/alerting/monitor",
 			wantQuery: map[string]string{"severity": "breach", "rule_id": "rule-1"},
@@ -121,8 +130,8 @@ func TestGetResourceLinkAllTypes(t *testing.T) {
 			name: "alert_rule",
 			args: GetResourceLinkArgs{
 				ResourceType: "alert_rule",
-				RuleID:       "rule-1",
-				GroupID:      "grp-1",
+				ID:           "rule-1",
+				Params:       map[string]string{"group_id": "grp-1"},
 			},
 			wantPath:  "/v2/organizations/acme/alerting/groups",
 			wantQuery: map[string]string{"rule": "rule-1", "group_id": "grp-1"},
@@ -131,7 +140,7 @@ func TestGetResourceLinkAllTypes(t *testing.T) {
 			name: "alert_group",
 			args: GetResourceLinkArgs{
 				ResourceType: "alert_group",
-				GroupName:    "payments",
+				Params:       map[string]string{"group_name": "payments"},
 			},
 			wantPath:  "/v2/organizations/acme/alerting/groups",
 			wantQuery: map[string]string{"alertGroupNames": "payments"},
@@ -158,7 +167,7 @@ func TestGetResourceLinkAllTypes(t *testing.T) {
 		},
 		{
 			name:     "dashboard",
-			args:     GetResourceLinkArgs{ResourceType: "dashboard", DashboardID: "dash-1"},
+			args:     GetResourceLinkArgs{ResourceType: "dashboard", ID: "dash-1"},
 			wantPath: "/v2/organizations/acme/dashboards/dash-1",
 		},
 		{
@@ -168,12 +177,12 @@ func TestGetResourceLinkAllTypes(t *testing.T) {
 		},
 		{
 			name:     "dashboard_snapshot",
-			args:     GetResourceLinkArgs{ResourceType: "dashboard_snapshot", SnapshotID: "snap-1"},
+			args:     GetResourceLinkArgs{ResourceType: "dashboard_snapshot", ID: "snap-1"},
 			wantPath: "/v2/organizations/acme/dashboards/snapshots/snap-1",
 		},
 		{
 			name:     "loop",
-			args:     GetResourceLinkArgs{ResourceType: "loop", LoopID: "loop-1"},
+			args:     GetResourceLinkArgs{ResourceType: "loop", ID: "loop-1"},
 			wantPath: "/v2/organizations/acme/loops/loop-1",
 		},
 		{
@@ -187,7 +196,7 @@ func TestGetResourceLinkAllTypes(t *testing.T) {
 				ResourceType: "profile",
 				Service:      "worker",
 				Env:          "prod",
-				ProfileType:  "cpu",
+				Params:       map[string]string{"profile_type": "cpu"},
 			},
 			wantPath:  "/v2/organizations/acme/profiles",
 			wantQuery: map[string]string{"service": "worker", "env": "prod", "profileType": "cpu"},
@@ -200,7 +209,7 @@ func TestGetResourceLinkAllTypes(t *testing.T) {
 		},
 		{
 			name:      "grafana explicit path",
-			args:      GetResourceLinkArgs{ResourceType: "grafana", GrafanaPath: "/d/uid-1"},
+			args:      GetResourceLinkArgs{ResourceType: "grafana", Params: map[string]string{"grafana_path": "/d/uid-1"}},
 			wantPath:  "/v2/organizations/acme/grafana",
 			wantQuery: map[string]string{"url": "/api/gp/d/uid-1"},
 		},
@@ -267,7 +276,8 @@ func TestGetResourceLinkValidationErrors(t *testing.T) {
 		{name: "dashboard missing id", args: GetResourceLinkArgs{ResourceType: "dashboard"}},
 		{name: "snapshot missing id", args: GetResourceLinkArgs{ResourceType: "dashboard_snapshot"}},
 		{name: "loop missing id", args: GetResourceLinkArgs{ResourceType: "loop"}},
-		{name: "grafana path missing slash", args: GetResourceLinkArgs{ResourceType: "grafana", GrafanaPath: "dashboards"}},
+		{name: "grafana path missing slash", args: GetResourceLinkArgs{ResourceType: "grafana", Params: map[string]string{"grafana_path": "dashboards"}}},
+		{name: "unknown params key", args: GetResourceLinkArgs{ResourceType: "logs", Params: map[string]string{"unknown_key": "x"}}},
 		{name: "bad pipeline json", args: GetResourceLinkArgs{ResourceType: "logs", PipelineJSON: "{not-array}"}},
 		{name: "bad timestamp", args: GetResourceLinkArgs{ResourceType: "logs", StartTimeISO: "not-a-time"}},
 		{name: "unsafe service filter", args: GetResourceLinkArgs{ResourceType: "exceptions", Service: `bad"svc`}},

@@ -15,33 +15,32 @@ import (
 
 // GetResourceLinkArgs holds input arguments for get_resource_link.
 type GetResourceLinkArgs struct {
-	ResourceType    string  `json:"resource_type" jsonschema:"(Required) Last9 resource type: trace, logs, exception, exceptions, metrics, service, database, databases, alert_monitor, alert_rule, alert_group, alert_groups, notification_channels, drop_rules, remapping_rules, dashboard, dashboards, dashboard_snapshot, loop, loops, profile, grafana, overview."`
-	TraceID         string  `json:"trace_id,omitempty" jsonschema:"32-hex OpenTelemetry trace ID. Required when resource_type is trace."`
-	SpanID          string  `json:"span_id,omitempty" jsonschema:"Optional 16-hex span ID to select inside trace."`
-	Service         string  `json:"service,omitempty" jsonschema:"Service name for service, exceptions, or profile links."`
-	Env             string  `json:"env,omitempty" jsonschema:"Environment filter for service, exception, exceptions, or profile links."`
-	Tab             string  `json:"tab,omitempty" jsonschema:"Optional APM service panel tab for service links."`
-	Query           string  `json:"query,omitempty" jsonschema:"PromQL query expression for metrics links."`
-	Index           string  `json:"index,omitempty" jsonschema:"Log index name for logs links."`
-	PipelineJSON    string  `json:"pipeline_json,omitempty" jsonschema:"Optional JSON array string of pipeline filter/query stages for logs or trace links."`
-	ExceptionID     string  `json:"exception_id,omitempty" jsonschema:"Exception row ID. Required when resource_type is exception."`
-	DatabaseID      string  `json:"database_id,omitempty" jsonschema:"Database identifier. Required when resource_type is database."`
-	RuleID          string  `json:"rule_id,omitempty" jsonschema:"Alert rule ID for alert_rule or alert_monitor links."`
-	GroupID         string  `json:"group_id,omitempty" jsonschema:"Alert group ID for alert_rule links."`
-	GroupName       string  `json:"group_name,omitempty" jsonschema:"Alert group name for alert_group links."`
-	Severity        string  `json:"severity,omitempty" jsonschema:"Alert severity filter for alert_monitor links."`
-	DashboardID     string  `json:"dashboard_id,omitempty" jsonschema:"Dashboard UUID. Required when resource_type is dashboard."`
-	SnapshotID      string  `json:"snapshot_id,omitempty" jsonschema:"Dashboard snapshot ID. Required when resource_type is dashboard_snapshot."`
-	LoopID          string  `json:"loop_id,omitempty" jsonschema:"Loop ID. Required when resource_type is loop."`
-	GrafanaPath     string  `json:"grafana_path,omitempty" jsonschema:"Grafana path starting with / (e.g. /d/<uid> or /dashboards). Defaults to /dashboards for grafana."`
-	ProfileType     string  `json:"profile_type,omitempty" jsonschema:"Optional profile type filter for profile links."`
-	ProfileTab      string  `json:"profile_tab,omitempty" jsonschema:"Optional profile tab for profile links."`
-	Namespace       string  `json:"namespace,omitempty" jsonschema:"Optional Kubernetes namespace for profile links."`
-	Cluster         string  `json:"cluster,omitempty" jsonschema:"Optional Kubernetes cluster name for profile links."`
-	Runtime         string  `json:"runtime,omitempty" jsonschema:"Optional runtime filter for profile links."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Lookback duration in minutes (>= 1, default: 60) for time-windowed links."`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Optional RFC3339 start timestamp for time-windowed links."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"Optional RFC3339 end timestamp for time-windowed links."`
+	ResourceType    string            `json:"resource_type" jsonschema:"(Required) Resource type"`
+	ID              string            `json:"id,omitempty" jsonschema:"Resource ID"`
+	TraceID         string            `json:"trace_id,omitempty" jsonschema:"32-hex trace ID"`
+	SpanID          string            `json:"span_id,omitempty" jsonschema:"16-hex span ID"`
+	Service         string            `json:"service,omitempty" jsonschema:"Service"`
+	Env             string            `json:"env,omitempty" jsonschema:"Environment"`
+	Query           string            `json:"query,omitempty" jsonschema:"PromQL query"`
+	Index           string            `json:"index,omitempty" jsonschema:"Log index"`
+	PipelineJSON    string            `json:"pipeline_json,omitempty" jsonschema:"Pipeline JSON array"`
+	StartTimeISO    string            `json:"start_time_iso,omitempty" jsonschema:"Start RFC3339"`
+	EndTimeISO      string            `json:"end_time_iso,omitempty" jsonschema:"End RFC3339"`
+	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Minutes >= 1, default 60"`
+	Params          map[string]string `json:"params,omitempty" jsonschema:"group_id, group_name, severity, tab, grafana_path, profile_type, profile_tab, namespace, cluster, runtime"`
+}
+
+var allowedResourceLinkParams = map[string]bool{
+	"group_id":     true,
+	"group_name":   true,
+	"severity":     true,
+	"tab":          true,
+	"grafana_path": true,
+	"profile_type": true,
+	"profile_tab":  true,
+	"namespace":    true,
+	"cluster":      true,
+	"runtime":      true,
 }
 
 // ResourceLinkResult is returned by get_resource_link.
@@ -73,10 +72,38 @@ func NewGetResourceLinkHandler(cfg models.Config) func(context.Context, *mcp.Cal
 	}
 }
 
+func validateResourceLinkParams(params map[string]string) error {
+	for key := range params {
+		if !allowedResourceLinkParams[key] {
+			return fmt.Errorf("unsupported params key %q", key)
+		}
+	}
+	return nil
+}
+
+func paramValue(params map[string]string, key string) string {
+	if params == nil {
+		return ""
+	}
+	return strings.TrimSpace(params[key])
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 func buildResourceLinkURL(builder *Builder, args GetResourceLinkArgs) (string, string, error) {
 	resourceType := strings.ToLower(strings.TrimSpace(args.ResourceType))
 	if resourceType == "" {
 		return "", "", fmt.Errorf("resource_type is required")
+	}
+	if err := validateResourceLinkParams(args.Params); err != nil {
+		return "", "", err
 	}
 
 	fromMs, toMs, err := parseResourceTimeWindow(args)
@@ -84,102 +111,8 @@ func buildResourceLinkURL(builder *Builder, args GetResourceLinkArgs) (string, s
 		return "", "", err
 	}
 
-	var targetURL string
-	switch resourceType {
-	case "trace":
-		targetURL, err = buildTraceResourceURL(builder, args, timeRangeMs{fromMs: fromMs, toMs: toMs})
-	case "logs":
-		pipeline, pErr := parseOptionalPipeline(args.PipelineJSON)
-		if pErr != nil {
-			return "", "", pErr
-		}
-		targetURL = builder.BuildLogsLink(fromMs, toMs, pipeline, strings.TrimSpace(args.Index))
-	case "exception":
-		targetURL, err = buildExceptionResourceURL(builder, args, timeRangeMs{fromMs: fromMs, toMs: toMs})
-	case "exceptions":
-		targetURL, err = buildExceptionsResourceURL(builder, args, timeRangeMs{fromMs: fromMs, toMs: toMs})
-	case "metrics":
-		targetURL = builder.BuildMetricsLink(fromMs, toMs, strings.TrimSpace(args.Query))
-	case "service":
-		targetURL, err = buildServiceResourceURL(builder, args, timeRangeMs{fromMs: fromMs, toMs: toMs})
-	case "database":
-		databaseID := strings.TrimSpace(args.DatabaseID)
-		if databaseID == "" {
-			return "", "", fmt.Errorf("database_id is required when resource_type is database")
-		}
-		targetURL = builder.BuildDatabaseLink(databaseID)
-	case "databases":
-		targetURL = builder.BuildDatabasesLink()
-	case "alert_monitor":
-		targetURL = builder.BuildAlertingLink(fromMs, toMs, strings.TrimSpace(args.Severity), strings.TrimSpace(args.RuleID))
-	case "alert_rule":
-		ruleID := strings.TrimSpace(args.RuleID)
-		groupID := strings.TrimSpace(args.GroupID)
-		if ruleID == "" && groupID == "" {
-			return "", "", fmt.Errorf("rule_id or group_id is required when resource_type is alert_rule")
-		}
-		targetURL = builder.BuildAlertRuleLink(ruleID, groupID)
-	case "alert_group":
-		groupName := strings.TrimSpace(args.GroupName)
-		if groupName == "" {
-			return "", "", fmt.Errorf("group_name is required when resource_type is alert_group")
-		}
-		targetURL = builder.BuildAlertGroupLink(groupName)
-	case "alert_groups":
-		targetURL = builder.BuildAlertingGroupsLink()
-	case "notification_channels":
-		targetURL = builder.BuildNotificationChannelsLink()
-	case "drop_rules":
-		targetURL = builder.BuildDropRulesLink()
-	case "remapping_rules":
-		targetURL = builder.BuildRemappingLink()
-	case "dashboard":
-		dashboardID := strings.TrimSpace(args.DashboardID)
-		if dashboardID == "" {
-			return "", "", fmt.Errorf("dashboard_id is required when resource_type is dashboard")
-		}
-		targetURL = builder.BuildDashboardLink(dashboardID)
-	case "dashboards":
-		targetURL = builder.BuildDashboardsIndexLink()
-	case "dashboard_snapshot":
-		snapshotID := strings.TrimSpace(args.SnapshotID)
-		if snapshotID == "" {
-			return "", "", fmt.Errorf("snapshot_id is required when resource_type is dashboard_snapshot")
-		}
-		targetURL = builder.BuildDashboardSnapshotLink(snapshotID)
-	case "loop":
-		loopID := strings.TrimSpace(args.LoopID)
-		if loopID == "" {
-			return "", "", fmt.Errorf("loop_id is required when resource_type is loop")
-		}
-		targetURL = builder.BuildLoopLink(loopID)
-	case "loops":
-		targetURL = builder.BuildLoopsLink()
-	case "profile":
-		targetURL = builder.BuildProfilesLink(fromMs, toMs, ProfilesLinkParams{
-			Service:     strings.TrimSpace(args.Service),
-			Env:         strings.TrimSpace(args.Env),
-			Cluster:     strings.TrimSpace(args.Cluster),
-			Namespace:   strings.TrimSpace(args.Namespace),
-			Runtime:     strings.TrimSpace(args.Runtime),
-			ProfileType: strings.TrimSpace(args.ProfileType),
-			ProfileTab:  strings.TrimSpace(args.ProfileTab),
-		})
-	case "grafana":
-		grafanaPath := strings.TrimSpace(args.GrafanaPath)
-		if grafanaPath == "" {
-			grafanaPath = "/dashboards"
-		}
-		if !strings.HasPrefix(grafanaPath, "/") {
-			return "", "", fmt.Errorf("grafana_path must start with '/'")
-		}
-		targetURL = builder.BuildGrafanaLink(grafanaPath)
-	case "overview":
-		targetURL = builder.BuildWorkspaceOverviewLink()
-	default:
-		return "", "", fmt.Errorf("unsupported resource_type %q", args.ResourceType)
-	}
-
+	win := timeRangeMs{fromMs: fromMs, toMs: toMs}
+	targetURL, err := resolveResourceURL(builder, args, resourceType, win)
 	if err != nil {
 		return "", "", err
 	}
@@ -194,8 +127,102 @@ type timeRangeMs struct {
 	toMs   int64
 }
 
+func resolveResourceURL(builder *Builder, args GetResourceLinkArgs, resourceType string, win timeRangeMs) (string, error) {
+	switch resourceType {
+	case "trace":
+		return buildTraceResourceURL(builder, args, win)
+	case "logs":
+		pipeline, err := parseOptionalPipeline(args.PipelineJSON)
+		if err != nil {
+			return "", err
+		}
+		return builder.BuildLogsLink(win.fromMs, win.toMs, pipeline, strings.TrimSpace(args.Index)), nil
+	case "exception":
+		return buildExceptionResourceURL(builder, args, win)
+	case "exceptions":
+		return buildExceptionsResourceURL(builder, args, win)
+	case "metrics":
+		return builder.BuildMetricsLink(win.fromMs, win.toMs, strings.TrimSpace(args.Query)), nil
+	case "service":
+		return buildServiceResourceURL(builder, args, win)
+	case "database":
+		databaseID := strings.TrimSpace(args.ID)
+		if databaseID == "" {
+			return "", fmt.Errorf("id is required when resource_type is database")
+		}
+		return builder.BuildDatabaseLink(databaseID), nil
+	case "databases":
+		return builder.BuildDatabasesLink(), nil
+	case "alert_monitor":
+		return builder.BuildAlertingLink(win.fromMs, win.toMs, paramValue(args.Params, "severity"), strings.TrimSpace(args.ID)), nil
+	case "alert_rule":
+		ruleID := strings.TrimSpace(args.ID)
+		groupID := paramValue(args.Params, "group_id")
+		if ruleID == "" && groupID == "" {
+			return "", fmt.Errorf("id or params.group_id is required when resource_type is alert_rule")
+		}
+		return builder.BuildAlertRuleLink(ruleID, groupID), nil
+	case "alert_group":
+		groupName := firstNonEmpty(paramValue(args.Params, "group_name"), args.ID)
+		if groupName == "" {
+			return "", fmt.Errorf("id or params.group_name is required when resource_type is alert_group")
+		}
+		return builder.BuildAlertGroupLink(groupName), nil
+	case "alert_groups":
+		return builder.BuildAlertingGroupsLink(), nil
+	case "notification_channels":
+		return builder.BuildNotificationChannelsLink(), nil
+	case "drop_rules":
+		return builder.BuildDropRulesLink(), nil
+	case "remapping_rules":
+		return builder.BuildRemappingLink(), nil
+	case "dashboard":
+		dashboardID := strings.TrimSpace(args.ID)
+		if dashboardID == "" {
+			return "", fmt.Errorf("id is required when resource_type is dashboard")
+		}
+		return builder.BuildDashboardLink(dashboardID), nil
+	case "dashboards":
+		return builder.BuildDashboardsIndexLink(), nil
+	case "dashboard_snapshot":
+		snapshotID := strings.TrimSpace(args.ID)
+		if snapshotID == "" {
+			return "", fmt.Errorf("id is required when resource_type is dashboard_snapshot")
+		}
+		return builder.BuildDashboardSnapshotLink(snapshotID), nil
+	case "loop":
+		loopID := strings.TrimSpace(args.ID)
+		if loopID == "" {
+			return "", fmt.Errorf("id is required when resource_type is loop")
+		}
+		return builder.BuildLoopLink(loopID), nil
+	case "loops":
+		return builder.BuildLoopsLink(), nil
+	case "profile":
+		return builder.BuildProfilesLink(win.fromMs, win.toMs, ProfilesLinkParams{
+			Service:     strings.TrimSpace(args.Service),
+			Env:         strings.TrimSpace(args.Env),
+			Cluster:     paramValue(args.Params, "cluster"),
+			Namespace:   paramValue(args.Params, "namespace"),
+			Runtime:     paramValue(args.Params, "runtime"),
+			ProfileType: paramValue(args.Params, "profile_type"),
+			ProfileTab:  paramValue(args.Params, "profile_tab"),
+		}), nil
+	case "grafana":
+		grafanaPath := firstNonEmpty(paramValue(args.Params, "grafana_path"), "/dashboards")
+		if !strings.HasPrefix(grafanaPath, "/") {
+			return "", fmt.Errorf("params.grafana_path must start with '/'")
+		}
+		return builder.BuildGrafanaLink(grafanaPath), nil
+	case "overview":
+		return builder.BuildWorkspaceOverviewLink(), nil
+	default:
+		return "", fmt.Errorf("unsupported resource_type %q", args.ResourceType)
+	}
+}
+
 func buildTraceResourceURL(builder *Builder, args GetResourceLinkArgs, win timeRangeMs) (string, error) {
-	traceID, err := otelids.NormalizeTraceID(args.TraceID)
+	traceID, err := otelids.NormalizeTraceID(firstNonEmpty(args.TraceID, args.ID))
 	if err != nil {
 		return "", err
 	}
@@ -214,9 +241,9 @@ func buildTraceResourceURL(builder *Builder, args GetResourceLinkArgs, win timeR
 }
 
 func buildExceptionResourceURL(builder *Builder, args GetResourceLinkArgs, win timeRangeMs) (string, error) {
-	exceptionID := strings.TrimSpace(args.ExceptionID)
+	exceptionID := strings.TrimSpace(args.ID)
 	if exceptionID == "" {
-		return "", fmt.Errorf("exception_id is required when resource_type is exception")
+		return "", fmt.Errorf("id is required when resource_type is exception")
 	}
 	env := strings.TrimSpace(args.Env)
 	if env != "" && safeFilterValue(env) == "" {
@@ -256,7 +283,7 @@ func buildServiceResourceURL(builder *Builder, args GetResourceLinkArgs, win tim
 	if env != "" && safeFilterValue(env) == "" {
 		return "", fmt.Errorf("invalid env filter value")
 	}
-	return builder.BuildAPMServiceLink(win.fromMs, win.toMs, service, env, strings.TrimSpace(args.Tab)), nil
+	return builder.BuildAPMServiceLink(win.fromMs, win.toMs, service, env, paramValue(args.Params, "tab")), nil
 }
 
 func parseResourceTimeWindow(args GetResourceLinkArgs) (int64, int64, error) {
