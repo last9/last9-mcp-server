@@ -452,8 +452,7 @@ func tagSystemErrors[In, Out any](toolName string, handler mcp.ToolHandlerFor[In
 	}
 }
 
-// withInstallRefSpan records mcp.install.ref on the active tools/call span. It never
-// copies prompt text, tool arguments, or results.
+// Only the install ref is recorded: never prompt text, tool arguments, or results.
 func withInstallRefSpan[In, Out any](handler mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		if ref := installRefForCall(ctx, req); ref != "" {
