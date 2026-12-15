@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- In `--http` mode, an `X-Last9-User-Scopes` header without `write` (for example `read`) serves that request the `--read-only` surface, in standard or Code Mode, intersected with its toolsets, and tells the agent to reconnect with write access for changes. The header is meant for a gateway that verified the token. Without the header, or with `write` in it, requests are served exactly as before, and it never re-enables tools hidden by `--read-only`.
 - `search_ai_knowledge` searches organization-provided AI knowledge, reports pending or failed uploads without claiming their contents, and returns an actionable error when the backend does not support search (#861).
 - `get_related_logs` fetches chronological log entries around one nanosecond timestamp by service, resource or log attributes, or trace ID; it reports partial reads, exhausted windows, failed chunks, trace-to-service fallback, and bounds large responses to entries closest to the anchor (#854).
 - `create_alert_group` creates an empty AlertStudio alert group with UI-matching defaults, refuses case-insensitive duplicate names, and returns its id for the existing alert-authoring workflow (#860).

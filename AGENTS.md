@@ -245,6 +245,9 @@ one.
   `--toolsets=logs`. The API token's scope is what limits backend reads.
 - In `--http` mode, `X-Last9-Toolsets` (or `?toolsets=`) narrows one request to its intersection
   with the startup set; `toolset_servers.go` caches one server per effective set.
+- `X-Last9-User-Scopes` without `write` routes a request to a read-only server per toolset
+  set and mode (`servingHTTPServer` in `main.go`). It only narrows: no header, a blank one,
+  `write`, or a startup already `--read-only` with no allowed writes keep the normal route.
 - `dump-tools` honors the same flags and env, and loads `.env` first. The canonical snapshot
   is unset/`all`; use `--toolsets=investigate` to measure the automation surface.
 

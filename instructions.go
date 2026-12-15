@@ -59,6 +59,12 @@ const codeModeInstructionsNote = "\n\n## Code mode\n" +
 	"Use `search_tools` to discover tool names and typed signatures, then run sandboxed JavaScript in `execute_code` calling `last9.<tool_name>(args)` or `last9.parallel(...)` to filter and aggregate before returning. " +
 	"Write/mutation tools remain direct MCP tools so approval prompts apply."
 
+// readOnlyScopeInstructionsNote explains the missing write tools when the
+// caller's token, not the server configuration, made the session read-only.
+const readOnlyScopeInstructionsNote = "\n\n## Read-only access\n" +
+	"This connection's token has read access only, so tools that create, change or delete alerts, dashboards and other resources are not served. " +
+	"If the user asks for one, tell them to reconnect the Last9 MCP server with write access."
+
 const codeModeDirectInstructionsNote = " Configured direct tools also remain on `tools/list` and call the same implementation."
 
 type codeModeOptions struct {
@@ -74,7 +80,7 @@ func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Co
 		return nil, nil, fmt.Errorf("register tools: %w", err)
 	}
 	mode := codeModeOptions{enabled: cfg.CodeMode, directTools: cfg.CodeModeDirectTools}
-	if err := registerServerInstructions(server, surface, mode); err != nil {
+	if err := registerServerInstructions(server, surface, mode, cfg.ReadOnlyScope); err != nil {
 		return nil, nil, fmt.Errorf("register server instructions: %w", err)
 	}
 	server.Server.AddReceivingMiddleware(discoveryOrderMiddleware(surface.order))
@@ -84,10 +90,13 @@ func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Co
 // registerServerInstructions sends the policy in the initialize and discover
 // results. Instructions vary by the served tool surface, so they are set on
 // the way out after tool registration.
-func registerServerInstructions(server *last9mcp.Last9MCPServer, surface registeredToolSurface, mode codeModeOptions) error {
+func registerServerInstructions(server *last9mcp.Last9MCPServer, surface registeredToolSurface, mode codeModeOptions, readOnlyScope bool) error {
 	instructions, err := transportInstructions(surface.available, surface.direct)
 	if err != nil {
 		return err
+	}
+	if readOnlyScope {
+		instructions += readOnlyScopeInstructionsNote
 	}
 	if mode.enabled {
 		instructions += codeModeInstructionsNote

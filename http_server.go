@@ -33,7 +33,10 @@ const (
 	toolsetsQueryParam = "toolsets"
 	modeHeader         = "X-Last9-Mode"
 	modeQueryParam     = "mode"
-	sessionIDHeader    = "Mcp-Session-Id"
+	// userScopesHeader carries the caller's token scopes, set by a gateway that
+	// verified the token. Scopes without write narrow the request to read-only.
+	userScopesHeader = "X-Last9-User-Scopes"
+	sessionIDHeader  = "Mcp-Session-Id"
 	// maxRequestBodyBytes bounds every POST body, both where we look for initialize and in the SDK.
 	maxRequestBodyBytes = mcp.DefaultMaxRequestBodyBytes
 )
@@ -46,6 +49,10 @@ type HTTPServer struct {
 	serverCardETag string
 	servers        *toolsetServers
 	codeServers    *toolsetServers
+	// readServers and readCodeServers serve requests whose scopes lack write,
+	// in standard and Code Mode.
+	readServers     *toolsetServers
+	readCodeServers *toolsetServers
 }
 
 // NewHTTPServer creates a new HTTP-based MCP server. server serves the startup
@@ -73,6 +80,14 @@ func (h *HTTPServer) WithAlternateModeBuilder(build func(toolsets.Set) (*last9mc
 	return h
 }
 
+// WithReadOnlyBuilders enables per-request X-Last9-User-Scopes narrowing:
+// standard and code build read-only servers for each mode.
+func (h *HTTPServer) WithReadOnlyBuilders(standard, code func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+	h.readServers = &toolsetServers{build: standard, cached: map[string]*toolsetServer{}}
+	h.readCodeServers = &toolsetServers{build: code, cached: map[string]*toolsetServer{}}
+	return h
+}
+
 // Handler routes MCP requests to the server for the request's toolsets.
 func (h *HTTPServer) Handler() http.Handler {
 	// Stateless: stateful mode keeps sessions per-instance, so behind a load
@@ -88,6 +103,26 @@ func (h *HTTPServer) Handler() http.Handler {
 		wantCodeMode, err := requestCodeMode(r, h.config.CodeMode)
 		if err != nil {
 			reject(w, r, err.Error(), http.StatusBadRequest)
+			return
+		}
+		// A server already read-only with no allowed writes has nothing to hide.
+		startupReadOnly := h.config.ToolFilter.ReadOnly && len(h.config.ToolFilter.AllowWrite) == 0
+		if requestReadOnly(r) && !startupReadOnly {
+			readServers := h.readServers
+			if wantCodeMode {
+				readServers = h.readCodeServers
+			}
+			if readServers == nil {
+				reject(w, r, "per-request read-only scopes are not configured", http.StatusBadRequest)
+				return
+			}
+			handler, err := readServers.handler(allowed)
+			if err != nil {
+				log.Printf("❌ build read-only server for mode=%v: %v", wantCodeMode, err)
+				reject(w, r, "failed to build the read-only server", http.StatusInternalServerError)
+				return
+			}
+			handler.ServeHTTP(w, r)
 			return
 		}
 		if wantCodeMode != h.config.CodeMode {
@@ -350,6 +385,22 @@ func requestToolsetsSpec(r *http.Request) string {
 		return r.URL.Query().Get(toolsetsQueryParam)
 	}
 	return strings.Join(values, ",")
+}
+
+// requestReadOnly reports whether the request carries scopes (space or comma
+// separated, any case) that lack write. No header or a blank one keeps the
+// startup surface, so callers that never send it see no change.
+func requestReadOnly(r *http.Request) bool {
+	present := false
+	for _, value := range r.Header.Values(userScopesHeader) {
+		for _, scope := range strings.FieldsFunc(value, func(c rune) bool { return c == ' ' || c == ',' }) {
+			if strings.EqualFold(scope, "write") {
+				return false
+			}
+			present = true
+		}
+	}
+	return present
 }
 
 func requestCodeMode(r *http.Request, startup bool) (bool, error) {
