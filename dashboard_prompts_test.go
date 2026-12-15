@@ -115,6 +115,15 @@ func TestDashboardAuthoringPrompts(t *testing.T) {
 			if len(resource.Contents) != 1 || resource.Contents[0].Text != body.Text {
 				t.Fatal("resource and prompt must share their source")
 			}
+			if name == "query_guide" || name == "create_dashboard_guide" {
+				// Panel checks must sample on the panel's grid, not the backend default.
+				if strings.Contains(body.Text, "no step") {
+					t.Error("guide still says prometheus_range_query has no step")
+				}
+				if !strings.Contains(body.Text, "pass the panel's resolved interval as `step` in seconds") {
+					t.Error("guide must tell agents to pass the panel's resolved interval as step")
+				}
+			}
 			if name == "query_guide" {
 				for _, phrase := range []string{"instant", "range", "rate window", "step", "0–100", "trace_*", "nanoseconds", "window_aggregate", "unsupported_execution"} {
 					if !strings.Contains(body.Text, phrase) {
@@ -123,7 +132,7 @@ func TestDashboardAuthoringPrompts(t *testing.T) {
 				}
 			}
 			if name == "dashboard_examples" {
-				for _, phrase := range []string{"RED per service", "Latency by endpoint", "Errors by status class", "Host/infra health", "Log-count and trace panels", "matches"} {
+				for _, phrase := range []string{"RED per service", "Latency by endpoint", "Errors by status class", "Host/infra health", "Log-count and trace panels", "Top 10 keys", "columnConfig", "sorting", "matches"} {
 					if !strings.Contains(body.Text, phrase) {
 						t.Errorf("missing example %q", phrase)
 					}
@@ -138,7 +147,7 @@ func TestDashboardAuthoringPrompts(t *testing.T) {
 					}
 					previous = index
 				}
-				for _, phrase := range []string{"12-column", "dashboard_definition", "run each panel's query", "`prometheus_range_query`", "`prometheus_instant_query`", "`get_logs`", "`get_traces`", "query_panel", "#475", "unsupported_execution", "`patch_dashboard`", "add_panel", "update_panel"} {
+				for _, phrase := range []string{"12-column", "dashboard_definition", "run each panel's query", "`prometheus_range_query`", "`prometheus_instant_query`", "`get_logs`", "`get_traces`", "query_panel", "#475", "unsupported_execution", "`patch_dashboard`", "add_panel", "update_panel", "columnConfig", "sorting"} {
 					if !strings.Contains(body.Text, phrase) {
 						t.Errorf("missing guidance %q", phrase)
 					}
@@ -162,6 +171,14 @@ func TestDashboardToolDescriptionsRouteToGuides(t *testing.T) {
 		}
 		if strings.Contains(body, "do not query live logs or traces as previews") {
 			t.Errorf("%s contradicts pre-approval query checks", name)
+		}
+	}
+}
+
+func TestPatchDashboardDescriptionExplainsVisualizationReplacement(t *testing.T) {
+	for _, phrase := range []string{"fields.visualization", "replaces that whole object", "`type`", "full `table_config`"} {
+		if !strings.Contains(prompts.PatchDashboardDescription, phrase) {
+			t.Errorf("patch_dashboard description lacks %q", phrase)
 		}
 	}
 }

@@ -3,10 +3,22 @@ package dashboards
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
+
+func TestDashboardQuerySchemaDocumentsDefaultIndex(t *testing.T) {
+	queryProperties := queriesArraySchema()["items"].(map[string]interface{})["properties"].(map[string]interface{})
+	descriptions := ""
+	for _, field := range []string{"index_type", "index_name"} {
+		descriptions += queryProperties[field].(map[string]any)["description"].(string)
+	}
+	if !strings.Contains(descriptions, "Omit both index fields for the default") {
+		t.Errorf("index descriptions do not document the default index: %q", descriptions)
+	}
+}
 
 func assertDashboardObjectSchema(t *testing.T, schema map[string]interface{}, requiredFields []string) {
 	t.Helper()
@@ -49,6 +61,40 @@ func TestCreateDashboardInputSchema_DashboardIsObject(t *testing.T) {
 
 func TestUpdateDashboardInputSchema_DashboardIsObject(t *testing.T) {
 	assertDashboardObjectSchema(t, GetUpdateDashboardInputSchema(), []string{"id", "dashboard"})
+}
+
+func TestDashboardInputSchema_RejectsUnknownTopLevelArguments(t *testing.T) {
+	tests := []struct {
+		name   string
+		schema map[string]interface{}
+		args   map[string]interface{}
+	}{
+		{
+			name:   "create",
+			schema: GetCreateDashboardInputSchema(),
+			args: map[string]interface{}{
+				"dashboard": map[string]interface{}{"name": "test", "panels": []interface{}{}},
+				"extra":     true,
+			},
+		},
+		{
+			name:   "update",
+			schema: GetUpdateDashboardInputSchema(),
+			args: map[string]interface{}{
+				"id":        "dashboard-id",
+				"dashboard": map[string]interface{}{"name": "test", "panels": []interface{}{}},
+				"extra":     true,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := validateInputSchema(t, tt.schema, tt.args); err == nil {
+				t.Fatal("expected unknown top-level argument to be rejected")
+			}
+		})
+	}
 }
 
 func validateInputSchema(t *testing.T, inputSchema map[string]interface{}, args any) error {
@@ -107,7 +153,7 @@ func TestDashboardInputSchema_PinsPanelVersionToOne(t *testing.T) {
 				"panels": []any{map[string]any{
 					"name": "Notes", "version": version,
 					"layout":        map[string]any{"x": 0, "y": 0, "w": 12, "h": 8},
-					"visualization": map[string]any{"type": "markdown", "markdown": "Synthetic notes"},
+					"visualization": map[string]any{"type": "markdown", "markdown_config": map[string]any{"content": "Synthetic notes"}},
 				}},
 			},
 		}
@@ -138,6 +184,14 @@ func TestCreateDashboardInputSchema_RestrictsQueryTypes(t *testing.T) {
 	}
 
 	query := args["dashboard"].(map[string]any)["panels"].([]any)[0].(map[string]any)["queries"].([]any)[0].(map[string]any)
+	for _, mode := range []any{"range", "instant", "metrics", "", nil, true} {
+		query["type"] = mode
+		err := validateInputSchema(t, GetCreateDashboardInputSchema(), args)
+		if valid := mode == "range" || mode == "instant"; valid != (err == nil) {
+			t.Errorf("query.type = %v: %v", mode, err)
+		}
+	}
+	query["type"] = "range"
 	query["query_type"] = "logs"
 	if err := validateInputSchema(t, GetCreateDashboardInputSchema(), args); err == nil {
 		t.Fatal("expected telemetry name used as query_type to fail validation")
@@ -173,7 +227,7 @@ func TestDashboardInputSchema_AllowsSupportedPanelVariants(t *testing.T) {
 		{name: "markdown", panel: map[string]any{
 			"name": "Notes", "version": 1,
 			"layout":        map[string]any{"x": 0, "y": 1, "w": 24, "h": 3},
-			"visualization": map[string]any{"type": "markdown", "markdown": "Synthetic notes"},
+			"visualization": map[string]any{"type": "markdown", "full_width": true, "markdown_config": map[string]any{"content": "Synthetic notes"}},
 		}},
 		{name: "default_version", panel: map[string]any{
 			"name":          "Request rate",
@@ -306,6 +360,11 @@ func TestUpdateDashboardInputSchema_RequiresIDAndDashboard(t *testing.T) {
 	if err := validateInputSchema(t, GetUpdateDashboardInputSchema(), validArgs); err != nil {
 		t.Fatalf("expected update args to validate: %v", err)
 	}
+	validArgs["extra"] = true
+	if err := validateInputSchema(t, GetUpdateDashboardInputSchema(), validArgs); err == nil {
+		t.Fatal("expected unknown update argument to fail validation")
+	}
+	delete(validArgs, "extra")
 
 	missingIDArgs := map[string]any{
 		"dashboard": map[string]any{
@@ -384,6 +443,54 @@ func TestDashboardInputSchema_ValidatesRawLogsAndCSV(t *testing.T) {
 						t.Fatalf("validation error = %v, want error = %v", err, tc.wantErr)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestDashboardInputSchema_MarkdownConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		viz     map[string]any
+		wantErr bool
+	}{
+		{
+			name: "valid markdown_config and full_width",
+			viz: map[string]any{
+				"type":            "markdown",
+				"full_width":      true,
+				"markdown_config": map[string]any{"content": "## Guide"},
+			},
+		},
+		{
+			name:    "missing content in markdown_config",
+			viz:     map[string]any{"type": "markdown", "markdown_config": map[string]any{}},
+			wantErr: true,
+		},
+		{
+			name:    "non-string content in markdown_config",
+			viz:     map[string]any{"type": "markdown", "markdown_config": map[string]any{"content": 42}},
+			wantErr: true,
+		},
+		{
+			name:    "non-boolean full_width",
+			viz:     map[string]any{"type": "markdown", "full_width": "yes", "markdown_config": map[string]any{"content": "## Guide"}},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{
+				"dashboard": map[string]any{
+					"name": "Guide test",
+					"panels": []any{map[string]any{
+						"name": "Dashboard Guide", "version": 1,
+						"visualization": tc.viz,
+					}},
+				},
+			}
+			err := validateInputSchema(t, GetCreateDashboardInputSchema(), args)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validation error = %v, want error = %v", err, tc.wantErr)
 			}
 		})
 	}

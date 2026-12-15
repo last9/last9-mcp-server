@@ -683,6 +683,8 @@ func TestPatchDashboard_InvalidOpNamesIndexAndSkipsWrite(t *testing.T) {
 		wantErr string
 		wantGet bool
 	}{
+		{name: "add_panel invalid mode", ops: `[{"op":"add_panel","panel":{"queries":[{"type":"metrics"}]}}]`, wantErr: "queries[0].type: got"},
+		{name: "update_panel invalid mode", ops: `[{"op":"update_panel","panel_id":"p1","fields":{"queries":[{"type":"metrics"}]}}]`, wantErr: "queries[0].type: got"},
 		{name: "no ops", ops: `[]`, wantErr: "ops must contain at least one op"},
 		{name: "unknown op", ops: `[{"op":"set_title","title":"x"},{"op":"rename"}]`, wantErr: `ops[1]: unknown op "rename"`},
 		{name: "add_panel without panel", ops: `[{"op":"add_panel"}]`, wantErr: "ops[0] (add_panel): panel is required"},
@@ -824,23 +826,6 @@ func TestPatchDashboard_NotFound(t *testing.T) {
 		ID: "other", Ops: []PatchDashboardOp{{Op: "set_title", Title: "x"}},
 	})
 	if err == nil || !strings.Contains(err.Error(), `dashboard "other" not found`) || strings.Contains(err.Error(), "capability") {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestPatchDashboard_ForbiddenWriteIsReadonly(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		_, _ = io.WriteString(w, patchFixture)
-	}))
-	defer srv.Close()
-	_, _, err := NewPatchDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))(context.Background(), &mcp.CallToolRequest{}, PatchDashboardArgs{
-		ID: "dash-1", Ops: []PatchDashboardOp{{Op: "set_title", Title: "x"}},
-	})
-	if err == nil || !strings.Contains(err.Error(), "dashboard is readonly") {
 		t.Fatalf("err = %v", err)
 	}
 }

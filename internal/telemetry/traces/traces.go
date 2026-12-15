@@ -33,11 +33,16 @@ type GetTracesArgs struct {
 	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
 	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from current time (default: 60, minimum: 1)"`
 	Limit           int                      `json:"limit,omitempty" jsonschema:"Maximum number of traces to return (optional, default: 5000)"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Optional region override; defaults to the configured datasource region"`
 }
 
 // NewGetTracesHandler creates a handler for getting traces using tracejson_query parameter
 func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTracesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetTracesArgs) (*mcp.CallToolResult, any, error) {
+		requestCfg := cfg
+		if region := strings.TrimSpace(args.Region); region != "" {
+			requestCfg.Region = region
+		}
 		// Check if tracejson_query is provided
 		if len(args.TracejsonQuery) == 0 {
 			return nil, nil, fmt.Errorf("tracejson_query parameter is required. tracejson_query is a JSON array of stages (filter/parse/aggregate/window_aggregate) — see last9://reference/tracejson")
@@ -47,6 +52,16 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		if err := SanitizeTraceJSONQuery(args.TracejsonQuery); err != nil {
 			return nil, nil, err
 		}
+		if err := utils.NormalizeWindowAggregateDays(args.TracejsonQuery); err != nil {
+			return nil, nil, err
+		}
+		if args.LookbackMinutes < 0 {
+			return nil, nil, fmt.Errorf("lookback_minutes must be at least 1")
+		}
+		if pipelineHasTraceIDFilter(args.TracejsonQuery) && args.StartTimeISO == "" && args.LookbackMinutes == 0 {
+			return nil, nil, fmt.Errorf("TraceId filters require an explicit window: set lookback_minutes or start_time_iso")
+		}
+		boundFinalSelectLimit(args.TracejsonQuery, effectiveGetTracesLimit(requestCfg, args.Limit))
 		if _, _, err := parseTimeRangeFromArgs(args); err != nil {
 			return nil, nil, fmt.Errorf("failed to parse time range: %v", err)
 		}
@@ -62,7 +77,12 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		}
 
 		// Handle tracejson_query directly
-		result, err := handleTraceJSONQuery(ctx, client, cfg, args.TracejsonQuery, args)
+		result, err := handleTraceJSONQuery(ctx, client, traceJSONQueryInput{
+			req:   req,
+			cfg:   requestCfg,
+			query: args.TracejsonQuery,
+			args:  args,
+		})
 		if err != nil {
 			if isTraceUpstreamError(err) {
 				return traceToolErrorResult(err), nil, nil
@@ -73,27 +93,78 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 	}
 }
 
-func handleTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, args GetTracesArgs) (*mcp.CallToolResult, error) {
+func pipelineHasTraceIDFilter(stages []map[string]interface{}) bool {
+	for _, stage := range stages {
+		if stage["type"] == "filter" && conditionReferencesTraceID(stage["query"]) {
+			return true
+		}
+	}
+	return false
+}
+
+func conditionReferencesTraceID(value any) bool {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		for _, child := range typed {
+			if conditionReferencesTraceID(child) {
+				return true
+			}
+		}
+	case []interface{}:
+		if len(typed) > 0 && typed[0] == "TraceId" {
+			return true
+		}
+		for _, child := range typed {
+			if conditionReferencesTraceID(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type traceJSONQueryInput struct {
+	req   *mcp.CallToolRequest
+	cfg   models.Config
+	query any
+	args  GetTracesArgs
+}
+
+func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJSONQueryInput) (*mcp.CallToolResult, error) {
+	args := input.args
 	// Determine time range from parameters
 	startTime, endTime, err := parseTimeRangeFromArgs(args)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
 	}
 
-	result, err := fetchTraceJSONQuery(ctx, client, cfg, tracejsonQuery, startTime, endTime, args)
+	result, err := fetchTraceJSONQuery(ctx, client, input.cfg, input.query, startTime, endTime, args)
 	if err != nil {
 		return nil, err
+	}
+	effectiveLimit := effectiveGetTracesLimit(input.cfg, args.Limit)
+	maxLimit := configuredMaxGetTracesEntries(input.cfg)
+	if selectLimit, ok := finalSelectLimit(args.TracejsonQuery); ok {
+		effectiveLimit = min(effectiveLimit, selectLimit)
+		maxLimit = min(maxLimit, maxSelectLimit)
+	}
+	if utils.PipelineHasSelectStage(args.TracejsonQuery) {
+		if err := capTraceResultItems(result, effectiveLimit); err != nil {
+			return nil, err
+		}
 	}
 	addTraceJSONGuidance(result, args, traceGuidanceContext{
 		startMs:        startTime,
 		endMs:          endTime,
-		effectiveLimit: effectiveGetTracesLimit(cfg, args.Limit),
-		maxLimit:       configuredMaxGetTracesEntries(cfg),
+		effectiveLimit: effectiveLimit,
+		maxLimit:       maxLimit,
 	})
+	addDefaultTraceWindowMetadata(result, args)
+	projectTraceTimes(input.req, result)
 
 	// Build deep link URL
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-	dashboardURL := dlBuilder.BuildTracesLink(startTime, endTime, tracejsonQuery, "", "")
+	dlBuilder := deeplink.NewBuilder(input.cfg.OrgSlug, input.cfg.ClusterID)
+	dashboardURL := dlBuilder.BuildTracesLink(startTime, endTime, input.query, "", "")
 
 	// Return the result in MCP format with deep link
 	return &mcp.CallToolResult{
@@ -104,6 +175,13 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.C
 			},
 		},
 	}, nil
+}
+
+func addDefaultTraceWindowMetadata(result map[string]interface{}, args GetTracesArgs) {
+	if args.StartTimeISO == "" && args.LookbackMinutes == 0 {
+		result["window_source"] = "default"
+		result["window_minutes"] = utils.DefaultLookbackMinutes
+	}
 }
 
 // fetchTraceJSONQuery executes the trace query by resolving an
@@ -128,14 +206,12 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 		return executeTraceJSONQuery(ctx, client, cfg, tracejsonQuery, startMs, endMs, effectiveLimit)
 	}
 
-	// Aggregate pipelines (group-by, avg/median/quantile/stddev, etc.) must
-	// never be chunked: concatenating per-chunk aggregate results produces
-	// duplicate group-by keys and mathematically wrong aggregates. Run the
-	// full window as a single request instead.
-	if utils.PipelineHasAggregateStage(args.TracejsonQuery) {
+	// Chunking changes aggregate results and turns select's global top-N into
+	// per-chunk top-N, so both pipeline shapes must run over the full window.
+	if utils.PipelineHasAggregateStage(args.TracejsonQuery) || utils.PipelineHasSelectStage(args.TracejsonQuery) {
 		if chunkingDebug {
 			log.Printf(
-				"[chunking] get_traces aggregate stage detected, using single request start_ms=%d end_ms=%d effective_limit=%d",
+				"[chunking] get_traces aggregate or select stage detected, using single request start_ms=%d end_ms=%d effective_limit=%d",
 				startMs,
 				endMs,
 				effectiveLimit,
@@ -301,7 +377,7 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 
 // executeTraceJSONQuery performs a single API call for a given time window.
 func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, startMs, endMs int64, limit int) (map[string]interface{}, error) {
-	resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, tracejsonQuery, startMs, endMs, limit)
+	resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, escapeTraceRegexpBackslashes(tracejsonQuery), startMs, endMs, limit)
 	if err != nil {
 		var transportErr *utils.HTTPTransportError
 		if errors.As(err, &transportErr) {
@@ -312,7 +388,7 @@ func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, newTracePipelineHTTPError(resp)
+		return nil, newTracePipelineHTTPErrorForRegion(resp, cfg.Region)
 	}
 
 	result, err := decodeTraceQueryResponse(resp.Body)
@@ -320,6 +396,74 @@ func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.
 		return nil, newTraceInvalidResponseError(err)
 	}
 	return result, nil
+}
+
+func escapeTraceRegexpBackslashes(value any) any {
+	switch typed := value.(type) {
+	case []map[string]interface{}:
+		items := make([]map[string]interface{}, len(typed))
+		for i, item := range typed {
+			items[i] = escapeTraceRegexpBackslashes(item).(map[string]interface{})
+		}
+		return items
+	case []interface{}:
+		items := make([]interface{}, len(typed))
+		for i, item := range typed {
+			items[i] = escapeTraceRegexpBackslashes(item)
+		}
+		return items
+	case map[string]interface{}:
+		item := make(map[string]interface{}, len(typed))
+		for key, child := range typed {
+			item[key] = escapeTraceRegexpBackslashes(child)
+		}
+		if parser, _ := typed["parser"].(string); parser == "regexp" {
+			if pattern, ok := typed["pattern"].(string); ok {
+				item["pattern"] = escapeTraceRegexpPattern(pattern)
+			}
+		}
+		for _, operator := range []string{"$regex", "$notregex", "$iregex", "$inotregex"} {
+			args, ok := item[operator].([]interface{})
+			if !ok || len(args) != 2 {
+				continue
+			}
+			if pattern, ok := args[1].(string); ok {
+				args[1] = escapeTraceRegexpPattern(pattern)
+			}
+		}
+		return item
+	default:
+		return value
+	}
+}
+
+func escapeTraceRegexpPattern(pattern string) string {
+	var escaped strings.Builder
+	escaped.Grow(len(pattern) * 2)
+	for i := 0; i < len(pattern); i++ {
+		if pattern[i] != '\\' {
+			escaped.WriteByte(pattern[i])
+			continue
+		}
+		if i+1 < len(pattern) && pattern[i+1] == '\\' {
+			escaped.WriteString(`\\\\`)
+			i++
+			continue
+		}
+		if i+3 < len(pattern) && pattern[i+1] == 'x' && isHexByte(pattern[i+2]) && isHexByte(pattern[i+3]) {
+			escaped.WriteString(`\\x{`)
+			escaped.WriteString(pattern[i+2 : i+4])
+			escaped.WriteByte('}')
+			i += 3
+			continue
+		}
+		escaped.WriteString(`\\`)
+	}
+	return escaped.String()
+}
+
+func isHexByte(value byte) bool {
+	return value >= '0' && value <= '9' || value >= 'a' && value <= 'f' || value >= 'A' && value <= 'F'
 }
 
 // decodeTraceQueryResponse leaves every field, and each trace in data.result,
@@ -367,6 +511,18 @@ func extractTraceResultItems(result map[string]interface{}) ([]json.RawMessage, 
 	default:
 		return nil, fmt.Errorf("traces API response result is not an array")
 	}
+}
+
+func capTraceResultItems(result map[string]interface{}, limit int) error {
+	items, err := extractTraceResultItems(result)
+	if err != nil {
+		return err
+	}
+	if len(items) <= limit {
+		return nil
+	}
+	result["data"].(map[string]interface{})["result"] = items[:limit]
+	return nil
 }
 
 // effectiveGetTracesLimit returns the capped limit to use across all chunks.

@@ -22,6 +22,7 @@ import (
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -59,13 +60,21 @@ type OverviewError struct {
 // the failure in Errors.
 type WorkspaceOverview struct {
 	CurrentTime      CurrentTime     `json:"current_time"`
-	LookbackMinutes  int             `json:"lookback_minutes"`
+	LookbackMinutes  int             `json:"lookback_minutes" jsonschema:"Telemetry lookback duration in minutes"`
 	Environments     []string        `json:"environments"`
 	Telemetry        Telemetry       `json:"telemetry"`
 	ServiceCount     *int            `json:"service_count"`
 	AlertGroupCount  *int            `json:"alert_group_count"`
 	FiringAlertCount *int            `json:"firing_alert_count"`
 	Errors           []OverviewError `json:"errors"`
+}
+
+func WorkspaceOverviewOutputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[WorkspaceOverview](nil)
+	if err != nil {
+		panic(fmt.Sprintf("get_workspace_overview output schema: %v", err))
+	}
+	return schema
 }
 
 type overviewOptions struct {
@@ -91,12 +100,14 @@ func newWorkspaceOverviewHandler(client *http.Client, cfg models.Config, opts ov
 			now:     now,
 			timeout: opts.callTimeout,
 		}
-		body, err := json.Marshal(p.run(ctx, current))
+		overview := p.run(ctx, current)
+		body, err := json.Marshal(overview)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to encode workspace overview: %w", err)
 		}
 		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: string(body)}},
+			Content:           []mcp.Content{&mcp.TextContent{Text: string(body)}},
+			StructuredContent: overview,
 		}, nil, nil
 	}
 }

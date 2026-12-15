@@ -18,6 +18,7 @@ var writeTools = map[string]struct{ destructive, idempotent bool }{
 	"patch_dashboard":             {destructive: true, idempotent: false},
 	"delete_dashboard":            {destructive: true, idempotent: true},
 	"delete_dashboard_snapshot":   {destructive: true, idempotent: true},
+	"set_dashboard_lock":          {destructive: false, idempotent: true},
 	"create_alert":                {destructive: false, idempotent: false},
 	"update_alert":                {destructive: true, idempotent: true},
 	"patch_alert":                 {destructive: true, idempotent: true},
@@ -31,6 +32,7 @@ var writeTools = map[string]struct{ destructive, idempotent bool }{
 	"delete_notification_channel": {destructive: true, idempotent: false},
 	"create_alert_from_chart":     {destructive: false, idempotent: false},
 	"create_kpi":                  {destructive: false, idempotent: false},
+	"create_alert_group":          {destructive: false, idempotent: false},
 }
 
 func TestDumpToolsServesAnnotations(t *testing.T) {
@@ -65,6 +67,13 @@ func TestDumpToolsServesAnnotations(t *testing.T) {
 		}
 		if a.Title == "" || tool.Title != a.Title {
 			t.Errorf("%s: title %q and annotations.title %q must both be set and equal", tool.Name, tool.Title, a.Title)
+		}
+		if tool.Name == "send_feedback" {
+			// A report leaves the caller's organization for the Last9 team.
+			if a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint || a.IdempotentHint || a.OpenWorldHint == nil || !*a.OpenWorldHint {
+				t.Errorf("send_feedback: annotations %+v, want a non-destructive, non-idempotent, open-world write", *a)
+			}
+			continue
 		}
 		if a.OpenWorldHint == nil || *a.OpenWorldHint {
 			t.Errorf("%s: openWorldHint must be served as false", tool.Name)

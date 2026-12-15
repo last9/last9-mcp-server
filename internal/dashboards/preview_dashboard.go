@@ -26,7 +26,7 @@ const (
 )
 
 type PreviewDashboardArgs struct {
-	Dashboard    map[string]any     `json:"dashboard,omitempty" jsonschema:"Unsaved dashboard object (name, panels, variables, time); mutually exclusive with id"`
+	Dashboard    map[string]any     `json:"dashboard,omitempty" jsonschema:"Unsaved dashboard object (name, panels, variables, time); panel log queries use index_type (physical or rehydration) and bare index_name; mutually exclusive with id"`
 	ID           string             `json:"id,omitempty" jsonschema:"Saved dashboard ID for patch preview; requires ops and excludes dashboard"`
 	Ops          []PatchDashboardOp `json:"ops,omitempty" jsonschema:"Ordered patch operations; required with id, at most 100"`
 	StartTimeISO string             `json:"start_time_iso" jsonschema:"(Required) Window start in RFC3339, maximum window 24 hours"`
@@ -69,6 +69,13 @@ func NewPreviewDashboardHandler(client *http.Client, cfg models.Config) func(con
 		}
 		if diff != nil {
 			report["diff"] = diff
+		}
+		// Ops never touch readonly, so the candidate still carries the stored lock state.
+		if lock := dashboardLockOf(dashboard); args.ID != "" && lock.Readonly != nil {
+			report["locked"] = false
+			if lock.locked() {
+				report["locked"] = "dashboard is locked " + lockAuthor(lock) + ": patch_dashboard and update_dashboard will refuse to save it. " + lockRecovery
+			}
 		}
 		raw, err = previewResult(report)
 		if err != nil {
