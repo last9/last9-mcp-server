@@ -26,6 +26,8 @@ type windowData struct {
 	p95      map[string]float64
 }
 
+var evidenceWindow = map[string]any{"start": "2026-07-15T08:00:00Z", "end": "2026-07-15T08:15:00Z", "boundary": "half-open"}
+
 // fakeLast9 serves the calls analyze_change_impact makes. Prom instant queries
 // are told apart by metric name and by their evaluation timestamp: at or before
 // the change is the baseline window, later is the after window.
@@ -78,10 +80,12 @@ func (f *fakeLast9) serve(t *testing.T) *httptest.Server {
 				"contract_version": "investigation-evidence/v1",
 				"analysis_version": "trace-attribute-deviations/v1",
 				"request": map[string]any{
-					"scope": map[string]any{}, "requested_window": map[string]any{}, "effective_window": map[string]any{},
+					"scope":            map[string]any{"service_name": "checkout", "environment": "production"},
+					"requested_window": evidenceWindow, "effective_window": evidenceWindow,
 				},
 				"evidence": map[string]any{
-					"partial": false, "truncated": false, "warnings": []string{"candidate_limit_reached"}, "provenance": map[string]any{},
+					"partial": false, "truncated": false, "warnings": []string{"candidate_limit_reached"},
+					"provenance": map[string]any{"source": "trace-analytics", "observed_at": "2026-07-15T08:16:00Z"},
 				},
 				"interpretation": map[string]any{
 					"evidence_quality": "medium", "claim_type": "correlation", "summary": "", "limitations": []string{},

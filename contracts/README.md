@@ -2,7 +2,7 @@
 
 These artifacts are the repository-neutral compatibility fixtures for ENG-1488.
 
-- `investigation-evidence-v1.schema.json` defines the shared evidence envelope.
+- `investigation-evidence-v1.schema.json` defines the shared evidence envelope. `contracts.go` embeds it, and both trace evidence tools validate every relayed body against it.
 - `investigation-workflow-v1.schema.json` defines supervisor state and events.
 - `feature-flags-v1.json` records rollout gates that exist and names the surface enforcing each. Nothing here reads it; it does not gate registration.
 - `fixtures/` contains deterministic examples consumed by compatibility tests.

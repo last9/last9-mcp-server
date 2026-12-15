@@ -9,7 +9,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -499,40 +498,22 @@ func callAttributeDeviationsAPI(ctx context.Context, client *http.Client, cfg mo
 	if !json.Valid(responseBody) {
 		return nil, newTraceInvalidResponseError(nil)
 	}
-	if err := checkEvidenceContract(responseBody, attributeDeviationsVersion); err != nil {
+	top, err := readEvidenceEnvelope(responseBody, attributeDeviationsVersion)
+	if err != nil {
 		return nil, err
 	}
-	if err := checkDeviationResponseContract(responseBody); err != nil {
+	if err := checkDeviationResponseContract(top); err != nil {
 		return nil, err
 	}
 	return responseBody, nil
 }
 
-// The handler forwards this body verbatim, so a payload that is not the promised
-// envelope would have the model reasoning over fields that do not exist.
-func checkDeviationResponseContract(body []byte) error {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return newTraceInvalidResponseError(err)
-	}
-	request, requestOK := rawObject(envelope["request"])
-	if !requestOK || !rawJSONObject(request["scope"]) || !rawJSONObject(request["requested_window"]) || !rawJSONObject(request["effective_window"]) {
-		return newTraceInvalidResponseError(fmt.Errorf("response request must contain object scope and windows"))
-	}
-	evidence, evidenceOK := rawObject(envelope["evidence"])
-	if !evidenceOK || !rawBool(evidence["partial"]) || !rawBool(evidence["truncated"]) || !rawJSONArray(evidence["warnings"]) || !rawJSONObject(evidence["provenance"]) {
-		return newTraceInvalidResponseError(fmt.Errorf("response evidence is missing required typed fields"))
-	}
-	interpretation, interpretationOK := rawObject(envelope["interpretation"])
-	if !interpretationOK ||
-		!rawEnum(interpretation["evidence_quality"], "high", "medium", "low", "insufficient") ||
-		!rawEnum(interpretation["claim_type"], "observation", "correlation", "contribution") ||
-		!rawString(interpretation["summary"]) || !rawJSONArray(interpretation["limitations"]) {
-		return newTraceInvalidResponseError(fmt.Errorf("response interpretation is missing required typed fields"))
-	}
-	data, dataOK := rawObject(envelope["data"])
+// checkDeviationResponseContract adds what the shared evidence schema leaves
+// open for this analysis: a data.deviations array within the returned-results cap.
+func checkDeviationResponseContract(top map[string]json.RawMessage) error {
+	var data map[string]json.RawMessage
 	var deviations []json.RawMessage
-	if !dataOK || json.Unmarshal(data["deviations"], &deviations) != nil || deviations == nil {
+	if json.Unmarshal(top["data"], &data) != nil || json.Unmarshal(data["deviations"], &deviations) != nil || deviations == nil {
 		return newTraceInvalidResponseError(fmt.Errorf("response missing required data.deviations array"))
 	}
 	if len(deviations) > deviationReturnedResultsMax {
@@ -540,46 +521,4 @@ func checkDeviationResponseContract(body []byte) error {
 			"response returned %d deviations; maximum supported is %d", len(deviations), deviationReturnedResultsMax))
 	}
 	return nil
-}
-
-func rawObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
-	var object map[string]json.RawMessage
-	err := json.Unmarshal(raw, &object)
-	return object, len(raw) > 0 && err == nil && object != nil
-}
-
-func rawJSONObject(raw json.RawMessage) bool {
-	_, ok := rawObject(raw)
-	return ok
-}
-
-func rawJSONArray(raw json.RawMessage) bool {
-	var array []json.RawMessage
-	return len(raw) > 0 && json.Unmarshal(raw, &array) == nil && array != nil
-}
-
-// Token checks rather than plain Unmarshal: JSON null decodes into any Go scalar
-// without error, and the schema does not allow null here.
-func rawBool(raw json.RawMessage) bool {
-	token := string(bytes.TrimSpace(raw))
-	return token == "true" || token == "false"
-}
-
-func rawString(raw json.RawMessage) bool {
-	_, ok := rawStringValue(raw)
-	return ok
-}
-
-func rawStringValue(raw json.RawMessage) (string, bool) {
-	raw = bytes.TrimSpace(raw)
-	var value string
-	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &value) != nil {
-		return "", false
-	}
-	return value, true
-}
-
-func rawEnum(raw json.RawMessage, allowed ...string) bool {
-	value, ok := rawStringValue(raw)
-	return ok && slices.Contains(allowed, value)
 }
