@@ -134,16 +134,19 @@ func TestTraceAttributeDeviationsHandlerCallsAtomicEndpoint(t *testing.T) {
 
 func TestTraceAttributeDeviationsHandlerSendsLatencyPercentile(t *testing.T) {
 	var comparison map[string]any
+	fixture := deviationEndpointFixture(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			Comparison map[string]any `json:"comparison"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Fatal(err)
+			t.Errorf("decode deviations request: %v", err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
 		comparison = request.Comparison
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(deviationEndpointFixture(t))
+		_, _ = w.Write(fixture)
 	}))
 	defer server.Close()
 
