@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Complete tool lists now use a single pass to restore registration order. Log summaries and pattern searches process repeated messages faster by reusing tokens within each request (#904).
+
 ## [0.26.0] - 2026-12-14
 
 ### Added
