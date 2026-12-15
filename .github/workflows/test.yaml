@@ -17,7 +17,7 @@ jobs:
     name: MCP tool token budget
     runs-on: ubuntu-latest
     outputs:
-      comparison: ${{ steps.delta.outputs.comparison }}
+      data: ${{ steps.measure.outputs.comment-data }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,71 +40,40 @@ jobs:
           path: .tare-base
           persist-credentials: false
 
-      - name: Build the base with the same stdio test helper
+      - name: Build the credential-free server and read the badge budget
+        id: profiles
+        run: |
+          go test -c -o .github/tare/last9.test .
+          budget=$(jq -er '.profiles.standard.budget | numbers' .github/tare/tare.config.json)
+          echo "budget=$budget" >> "$GITHUB_OUTPUT"
+
+      - name: Build the PR base with the same helper and profiles
         if: github.event_name == 'pull_request'
         run: |
           cp tare_stdio_test.go .tare-base/
-          go -C .tare-base test -c -o "$GITHUB_WORKSPACE/.github/tare/last9.test" .
+          mkdir -p .tare-base/.github/tare
+          cp .github/tare/.mcp.json .github/tare/*.json .tare-base/.github/tare/
+          go -C .tare-base test -c -o .github/tare/last9.test .
 
-      - name: Measure the base catalog
-        if: github.event_name == 'pull_request'
-        id: base
-        uses: nishantmodak/tare-mcp@08e2dbb856db11eb8a84721464b3a7e5662ab10a # v0.7.1
+      - name: Check all four tool catalogs and explain PR changes
+        id: measure
+        uses: nishantmodak/tare-mcp@64749d30814a45ceddb5b90cb29ef9a50a7d112d # v0.8.0
         with:
           working-directory: .github/tare
-          tokenizer: claude
+          config: tare.config.json
+          live: "true"
+          explain: "true"
+          base-directory: ${{ github.event_name == 'pull_request' && '.tare-base/.github/tare' || '' }}
+          comment: ${{ github.event_name == 'pull_request' }}
           timeout: 15000
 
-      - name: Build the credential-free stdio server
-        run: go test -c -o .github/tare/last9.test .
-
-      - name: Measure the default tool catalog
-        id: current
-        uses: nishantmodak/tare-mcp@08e2dbb856db11eb8a84721464b3a7e5662ab10a # v0.7.1
+      - name: Generate the standard catalog badge
+        uses: nishantmodak/tare-mcp@64749d30814a45ceddb5b90cb29ef9a50a7d112d # v0.8.0
         with:
           working-directory: .github/tare
-          explain: "true"
-          budget: 90000
+          budget: ${{ steps.profiles.outputs.budget }}
           tokenizer: claude
           badge: budget.svg
-          timeout: 15000
-
-      - name: Compare the PR with its base, including over-budget results
-        id: delta
-        if: >-
-          !cancelled() && steps.base.outputs.tokens != '' && steps.current.outputs.tokens != ''
-        env:
-          BASE: ${{ steps.base.outputs.report }}
-          CURRENT: ${{ steps.current.outputs.report }}
-        run: |
-          comparison=$(jq -cs 'map({
-            tokens: .summary.estimatedTokens.claude,
-            budget: .metadata.budgetTokens,
-            tools: [.servers[].tools[] | {key: .name, value: .estimatedTokens.claude}] | from_entries
-          })' "$BASE" "$CURRENT")
-          echo "comparison=$comparison" >> "$GITHUB_OUTPUT"
-          jq -r '.[1].tokens - .[0].tokens | "Change from PR base: \(.) estimated Claude tokens"' \
-            <<< "$comparison" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Prepare live profiles from the default stdio config
-        working-directory: .github/tare
-        run: |
-          for profile in read-only code-mode code-mode-read-only; do
-            jq --arg profile "$profile" '.mcpServers.last9.env.LAST9_TARE_PROFILE = $profile' \
-              .mcp.json > "$profile.json"
-          done
-
-      - name: Compare standard and Code Mode tool catalogs
-        uses: nishantmodak/tare-mcp@08e2dbb856db11eb8a84721464b3a7e5662ab10a # v0.7.1
-        with:
-          working-directory: .github/tare
-          compare: "true"
-          live: "true"
-          standard: .mcp.json
-          read-only: read-only.json
-          code-mode: code-mode.json
-          code-mode-read-only: code-mode-read-only.json
-          tokenizer: claude
           timeout: 15000
 
       - name: Check the README badge
@@ -122,53 +91,15 @@ jobs:
       !cancelled() && github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
-      github.actor != 'dependabot[bot]' && needs.tare.outputs.comparison != ''
+      github.actor != 'dependabot[bot]' && needs.tare.outputs.data != ''
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
     concurrency: tare-comment-${{ github.event.pull_request.number }}
     steps:
-      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        env:
-          COMPARISON: ${{ needs.tare.outputs.comparison }}
+      - uses: nishantmodak/tare-mcp/comment@64749d30814a45ceddb5b90cb29ef9a50a7d112d # v0.8.0
         with:
-          script: |
-            const pr = context.payload.pull_request
-            const repo = context.repo
-            const { data: current } = await github.rest.pulls.get({...repo, pull_number: pr.number})
-            if (current.state !== 'open' || current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha) return
-
-            const marker = '<!-- last9-tare-mcp -->'
-            const issues = github.rest.issues
-            const target = {...repo, issue_number: pr.number}
-            const comments = await github.paginate(issues.listComments, {...target, per_page: 100})
-            const previous = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith(marker))
-
-            const [base, head] = JSON.parse(process.env.COMPARISON)
-            const delta = head.tokens - base.tokens
-            const names = new Set([...Object.keys(base.tools), ...Object.keys(head.tools)])
-            const changed = [...names].filter(n => base.tools[n] !== head.tools[n])
-            if (!delta && !changed.length && !previous) return
-
-            const fmt = n => Number(n).toLocaleString('en-US')
-            const sign = delta > 0 ? '+' : ''
-            const left = head.budget - head.tokens
-            const report = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`
-            const lines = [
-              marker,
-              `${left < 0 ? '❌' : '✅'} **MCP tool budget** · ${fmt(head.tokens)} / ${fmt(head.budget)} estimated Claude tokens`,
-              `**${sign}${fmt(delta)} tokens (${sign}${(100 * delta / base.tokens).toFixed(1)}%)** vs \`${pr.base.sha.slice(0, 7)}\` · ${fmt(Math.abs(left))} ${left < 0 ? 'over budget' : 'remaining'}`,
-            ]
-            const cost = n => (head.tools[n] ?? 0) - (base.tools[n] ?? 0)
-            for (const name of changed.sort((a, b) => Math.abs(cost(b)) - Math.abs(cost(a))).slice(0, 3)) {
-              if (!/^[a-z][a-z0-9_]*$/.test(name)) continue
-              const label = !(name in base.tools) ? 'Added' : !(name in head.tools) ? 'Removed' : 'Changed'
-              lines.push(`${label} \`${name}\` (${cost(name) > 0 ? '+' : ''}${fmt(cost(name))})`)
-            }
-            lines.push(`[Full report](${report})`)
-            const body = lines.join('\n\n')
-            if (previous) await issues.updateComment({...repo, comment_id: previous.id, body})
-            else await issues.createComment({...target, body})
+          data: ${{ needs.tare.outputs.data }}
 
   skill-validation:
     name: Validate Agent Skills

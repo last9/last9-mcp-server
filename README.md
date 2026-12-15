@@ -473,9 +473,14 @@ Read-only tools against the org's Grafana instance (via Last9's Grafana proxy). 
 
 [tare-mcp](https://github.com/marketplace/actions/tare-mcp) estimates how much context the default tool list takes up in Claude with all toolsets and writes enabled. The badge excludes server instructions, tool results and conversation history.
 
-CI checks the default catalog against a 90,000-token budget and verifies the badge. The job summary highlights costly fields and compares standard and Code Mode with writes enabled and disabled.
+CI checks [four token budgets](.github/tare/tare.config.json) and verifies the default catalog badge.
 
-For pull requests from this repository, CI updates one comment when tools are added or removed or their estimated token counts change. It compares the proposed merge with the PR base and lists up to three tools with the largest changes. Fork and Dependabot PRs can see the delta in the Actions summary.
+| Tool catalog | Writes enabled | Read-only |
+| --- | ---: | ---: |
+| Standard | 90,000 | 70,000 |
+| Code Mode | 25,000 | 3,000 |
+
+Each pull request gets an Actions summary comparing the proposed merge with its base. It shows the cost of each catalog, the remaining budget and the largest changes by tool or schema field. For same-repository PRs, CI updates one comment when costs change or a budget fails. Fork and Dependabot PRs get the summary only.
 
 After changing tool definitions, run `make tare-badge` with Go and Node.js 24.22.1, then commit any changes to `.github/tare/budget.svg`. The check runs locally without Last9 credentials.
 
