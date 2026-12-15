@@ -174,7 +174,7 @@ func NewGetDatabaseSlowQueriesHandler(client *http.Client, cfg models.Config) fu
 		}
 
 		// Build deep link to traces with db_system filter
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildTracesLink(startMs, endMs, pipeline, "", "")
 
 		return &mcp.CallToolResult{

@@ -40,6 +40,7 @@ type DatabaseSummary struct {
 	Activity       *databases.Activity `json:"activity,omitempty"`
 	ActivitySource string              `json:"activity_source,omitempty"`
 	ResolvedLabels map[string]string   `json:"resolved_labels,omitempty"`
+	URL            string              `json:"url,omitempty"`
 }
 
 func NewGetDatabasesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetDatabasesArgs) (*mcp.CallToolResult, any, error) {
@@ -54,7 +55,8 @@ func NewGetDatabasesHandler(client *http.Client, cfg models.Config) func(context
 			return nil, nil, err
 		}
 
-		meta := deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildDatabasesLink())
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
+		meta := deeplink.ToMeta(dlBuilder.BuildDatabasesLink())
 		if args.DBSystem != "" {
 			resp.Databases = slices.DeleteFunc(resp.Databases, func(row databases.DatabaseEntity) bool { return row.DBSystem != args.DBSystem })
 		}
@@ -62,7 +64,7 @@ func NewGetDatabasesHandler(client *http.Client, cfg models.Config) func(context
 			return &mcp.CallToolResult{Meta: meta, Content: noDatabasesContent(args, in.TimeRange.From, in.TimeRange.To)}, nil, nil
 		}
 
-		payload, err := json.Marshal(buildPayload(resp.Databases, fieldErrs))
+		payload, err := json.Marshal(buildPayload(dlBuilder, resp.Databases, fieldErrs))
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
@@ -99,10 +101,10 @@ func noDatabasesContent(args GetDatabasesArgs, startUnix, endUnix int64) []mcp.C
 }
 
 // Order comes from the API so this tool and the Databases dashboard cannot drift.
-func buildPayload(rows []databases.DatabaseEntity, fieldErrs []databases.FieldError) map[string]any {
+func buildPayload(dlBuilder *deeplink.Builder, rows []databases.DatabaseEntity, fieldErrs []databases.FieldError) map[string]any {
 	summaries := make([]DatabaseSummary, 0, len(rows))
 	for _, row := range rows {
-		summaries = append(summaries, toDatabaseSummary(row))
+		summaries = append(summaries, toDatabaseSummary(dlBuilder, row))
 	}
 	payload := map[string]any{
 		"count":     len(summaries),
@@ -122,7 +124,11 @@ func warningsFrom(fieldErrs []databases.FieldError) []string {
 	return warnings
 }
 
-func toDatabaseSummary(row databases.DatabaseEntity) DatabaseSummary {
+func toDatabaseSummary(dlBuilder *deeplink.Builder, row databases.DatabaseEntity) DatabaseSummary {
+	var link string
+	if row.ID != "" {
+		link = dlBuilder.BuildDatabaseLink(row.ID)
+	}
 	return DatabaseSummary{
 		DBSystem:       row.DBSystem,
 		Host:           row.Host,
@@ -138,5 +144,6 @@ func toDatabaseSummary(row databases.DatabaseEntity) DatabaseSummary {
 		Activity:       row.Activity,
 		ActivitySource: row.ActivitySource,
 		ResolvedLabels: row.ResolvedLabels,
+		URL:            link,
 	}
 }

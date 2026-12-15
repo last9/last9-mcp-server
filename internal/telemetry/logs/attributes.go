@@ -160,7 +160,7 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			}
 		}
 
-		dashboardURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildLogsLink(startTime*1000, endTime*1000, nil, resolvedIndex.DashboardParam)
+		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildLogsLink(startTime*1000, endTime*1000, nil, resolvedIndex.DashboardParam)
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{

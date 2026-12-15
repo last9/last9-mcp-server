@@ -118,7 +118,7 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 		formattedResponse = evaluationNote + formattedResponse
 
 		// Build deep link URL to alerting groups page
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildAlertingGroupsLink()
 
 		return &mcp.CallToolResult{

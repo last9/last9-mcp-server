@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/alerts"
 	"last9-mcp/internal/models"
@@ -49,7 +50,9 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 			if err != nil {
 				return acknowledgeErrorResult(err, action)
 			}
-			return alertMutationResult(cfg, nil, `{"released":true}`), nil, nil
+			return alertRuleTargetMutationResult(cfg, []byte(`{"released":true}`), deeplink.AlertRuleReference{
+				RuleID: args.RuleID, GroupID: args.AlertGroupID,
+			}), nil, nil
 		}
 		if refusal, err := requireRecentAlert(ctx, api, alertEpisode{AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType}); refusal != nil || err != nil {
 			return refusal, nil, err
@@ -64,7 +67,9 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 		if err != nil {
 			return nil, nil, err
 		}
-		return alertMutationResult(cfg, raw, ""), nil, nil
+		return alertRuleTargetMutationResult(cfg, raw, deeplink.AlertRuleReference{
+			RuleID: args.RuleID, GroupID: args.AlertGroupID,
+		}), nil, nil
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/prom"
 	"last9-mcp/internal/models"
@@ -81,8 +82,10 @@ func NewGetDatabaseQueriesHandler(client *http.Client, cfg models.Config) func(c
 			return nil, nil, fmt.Errorf("failed to fetch throughput: %w", err)
 		}
 
+		meta := deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildDatabasesLink())
 		if len(throughput) == 0 {
 			return &mcp.CallToolResult{
+				Meta: meta,
 				Content: []mcp.Content{
 					&mcp.TextContent{Text: apmEmptyAdvice(
 						"query patterns",
@@ -190,6 +193,7 @@ func NewGetDatabaseQueriesHandler(client *http.Client, cfg models.Config) func(c
 		}
 
 		return &mcp.CallToolResult{
+			Meta: meta,
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: string(jsonBytes)},
 			},

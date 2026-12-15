@@ -50,6 +50,7 @@ type ServiceSummaryRow struct {
 	HTTP4xxCount   float64 `json:"http_4xx_count" jsonschema:"HTTP 4xx responses in the query window"`
 	HTTP5xxCount   float64 `json:"http_5xx_count" jsonschema:"HTTP 5xx responses in the query window"`
 	GRPCErrorCount float64 `json:"grpc_error_count" jsonschema:"gRPC error responses in the query window"`
+	URL            string  `json:"url,omitempty" jsonschema:"Deep link to this service in the Last9 APM catalog"`
 }
 
 type ServiceSummaryResult struct {
@@ -155,8 +156,12 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 		if truncated {
 			rows = rows[:limit]
 		}
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		for i := range rows {
 			rows[i].Rank = i + 1
+			rows[i].URL = dlBuilder.BuildAPMServiceLink(
+				queriedStart*1000, endTimeParam*1000, rows[i].Service, deeplink.APMCatalogEnvExact(rows[i].Env), "",
+			)
 		}
 
 		result := ServiceSummaryResult{
@@ -195,7 +200,6 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
 
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
 		// Regex env → literal only for ^name$; BuildAPMServiceLink treats env as exact.
 		dashboardURL := dlBuilder.BuildAPMServiceLink(queriedStart*1000, endTimeParam*1000, "", deeplink.APMCatalogEnvFromRegex(envScope), "")
 

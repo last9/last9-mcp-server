@@ -61,7 +61,7 @@ func NewCreateAlertGroupHandler(client *http.Client, cfg models.Config) func(con
 			return nil, nil, fmt.Errorf("failed to encode alert group: %w", err)
 		}
 		text := string(body) + "\n\nKeep this id and pass it as entity_id to create_kpi, create_alert and attach_notification_channel; do not call create_alert_group again for the same group."
-		link := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAlertingGroupsLink() + "?" + url.Values{"alertGroupNames": {name}}.Encode()
+		link := deeplink.NewBuilderForConfig(cfg).BuildAlertingGroupsLink() + "?" + url.Values{"alertGroupNames": {name}}.Encode()
 		return &mcp.CallToolResult{
 			Meta:    deeplink.ToMetaWithLink(link, "Open alert group"),
 			Content: []mcp.Content{&mcp.TextContent{Text: text}},
