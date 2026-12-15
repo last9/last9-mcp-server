@@ -14,9 +14,8 @@ type aggregateRuleCase struct {
 	substr string
 }
 
-func fnCase(name string, suffix, substr string, fn map[string]interface{}) aggregateRuleCase {
-	return aggregateRuleCase{name: name, fn: fn, suffix: suffix, substr: substr}
-}
+// fieldError is the invalid-field error a case expects at path.
+type fieldError struct{ path, substr string }
 
 func fn1(op string, args ...interface{}) map[string]interface{} {
 	return map[string]interface{}{op: append([]interface{}{}, args...)}
@@ -40,7 +39,7 @@ func windowStage(fn map[string]interface{}, as string) map[string]interface{} {
 	}
 }
 
-func requireInvalidField(t *testing.T, err error, path, substr string) {
+func requireInvalidField(t *testing.T, err error, want fieldError) {
 	t.Helper()
 	var verr *LogPipelineValidationError
 	if !errors.As(err, &verr) {
@@ -49,11 +48,11 @@ func requireInvalidField(t *testing.T, err error, path, substr string) {
 	if verr.Category != LogValidationInvalidField {
 		t.Fatalf("category = %q, want %q (%v)", verr.Category, LogValidationInvalidField, err)
 	}
-	if verr.Path != path {
-		t.Fatalf("path = %q, want %q (%v)", verr.Path, path, err)
+	if verr.Path != want.path {
+		t.Fatalf("path = %q, want %q (%v)", verr.Path, want.path, err)
 	}
-	if !strings.Contains(err.Error(), substr) {
-		t.Fatalf("error %q does not contain %q", err.Error(), substr)
+	if !strings.Contains(err.Error(), want.substr) {
+		t.Fatalf("error %q does not contain %q", err.Error(), want.substr)
 	}
 }
 
@@ -96,7 +95,7 @@ func TestPrepareLogJSONQueryChainedAggregateAliases(t *testing.T) {
 				}
 				result, err := prepareLogJSONQuery(stages, "logjson_query")
 				if field != "requests" && field != "service" {
-					requireInvalidField(t, err, "logjson_query[1].aggregates[0].function.$uniq[0]", "invalid log field reference")
+					requireInvalidField(t, err, fieldError{"logjson_query[1].aggregates[0].function.$uniq[0]", "invalid log field reference"})
 					return
 				}
 				if err != nil {
@@ -202,10 +201,10 @@ func TestPrepareLogJSONQueryRejectsQuantileOfBuiltInStringField(t *testing.T) {
 				t.Run(field+"/"+operator+"/"+kind, func(t *testing.T) {
 					stages := []map[string]interface{}{testCanonicalNumericFilter(field), stage}
 					_, err := prepareLogJSONQuery(stages, "logjson_query")
-					requireInvalidField(t, err, "logjson_query[1]."+map[string]string{
+					requireInvalidField(t, err, fieldError{"logjson_query[1]." + map[string]string{
 						"aggregate": "aggregates[0].function.",
 						"window":    "function.",
-					}[kind]+operator+"[1]", "built-in string field")
+					}[kind] + operator + "[1]", "built-in string field"})
 					if strings.Contains(err.Error(), "$regex") {
 						t.Fatalf("error suggests an ineffective regex guard: %v", err)
 					}
@@ -217,7 +216,7 @@ func TestPrepareLogJSONQueryRejectsQuantileOfBuiltInStringField(t *testing.T) {
 	grouped := countBy("n", map[string]interface{}{"ServiceName": "service"})
 	quantile := aggregateStage(fn1("$quantile_exact", 0.95, "service"), "p95")
 	_, err := prepareLogJSONQuery([]map[string]interface{}{testCanonicalNumericFilter("ServiceName"), grouped, quantile}, "logjson_query")
-	requireInvalidField(t, err, "logjson_query[2].aggregates[0].function.$quantile_exact[1]", "built-in string field")
+	requireInvalidField(t, err, fieldError{"logjson_query[2].aggregates[0].function.$quantile_exact[1]", "built-in string field"})
 }
 
 func TestPrepareLogJSONQueryRejectsNumericAggregateOfBuiltInStringField(t *testing.T) {
@@ -229,10 +228,10 @@ func TestPrepareLogJSONQueryRejectsNumericAggregateOfBuiltInStringField(t *testi
 			} {
 				t.Run(field+"/"+operator+"/"+kind, func(t *testing.T) {
 					_, err := prepareLogJSONQuery([]map[string]interface{}{stage}, "logjson_query")
-					requireInvalidField(t, err, "logjson_query[0]."+map[string]string{
+					requireInvalidField(t, err, fieldError{"logjson_query[0]." + map[string]string{
 						"aggregate": "aggregates[0].function.",
 						"window":    "function.",
-					}[kind]+operator+"[0]", "built-in string field")
+					}[kind] + operator + "[0]", "built-in string field"})
 				})
 			}
 		}
@@ -286,35 +285,35 @@ func TestPrepareLogJSONQueryDefaultsQuantileExactToWindowGroupByResult(t *testin
 func TestPrepareLogJSONQueryRejectsInvalidAggregateFunctions(t *testing.T) {
 	const p = "logjson_query[0].aggregates[0].function"
 	cases := []aggregateRuleCase{
-		fnCase("p99", ".$p99", "$quantile", fn1("$p99", aggF)),
-		fnCase("percentile", ".$percentile", "$quantile", fn1("$percentile", 99.0, aggF)),
-		fnCase("count_distinct", ".$count_distinct", "$uniq", fn1("$count_distinct", aggF)),
-		fnCase("foo", ".$foo", "$apdex_score", fn1("$foo")),
+		{name: "p99", suffix: ".$p99", substr: "$quantile", fn: fn1("$p99", aggF)},
+		{name: "percentile", suffix: ".$percentile", substr: "$quantile", fn: fn1("$percentile", 99.0, aggF)},
+		{name: "count_distinct", suffix: ".$count_distinct", substr: "$uniq", fn: fn1("$count_distinct", aggF)},
+		{name: "foo", suffix: ".$foo", substr: "$apdex_score", fn: fn1("$foo")},
 
-		fnCase("two keys", "", "exactly one key", map[string]interface{}{"$count": []interface{}{}, "$avg": []interface{}{aggF}}),
-		fnCase("empty", "", "exactly one key", map[string]interface{}{}),
-		fnCase("uniq none", ".$uniq", `{"$uniq":["TraceId"]}`, fn1("$uniq")),
-		fnCase("uniq two", ".$uniq", `{"$uniq":["TraceId"]}`, fn1("$uniq", aggF, "TraceId")),
-		fnCase("avg two", ".$avg", "wrong arguments", fn1("$avg", aggF, aggF)),
-		fnCase("count string", ".$count", "wrong arguments", map[string]interface{}{"$count": "x"}),
-		fnCase("avg number", ".$avg[0]", "wrong arguments", fn1("$avg", 42.0)),
-		fnCase("qe one", ".$quantile_exact", "[level, field]", fn1("$quantile_exact", 0.99)),
-		fnCase("qe swapped", ".$quantile_exact[0]", "[level, field]", fn1("$quantile_exact", aggF, 0.99)),
-		fnCase("qe range", ".$quantile_exact[0]", "[level, field]", fn1("$quantile_exact", 1.5, aggF)),
-		fnCase("apdex one", ".$apdex_score", "[threshold, field]", fn1("$apdex_score", aggF)),
-		fnCase("apdex string", ".$apdex_score[0]", "[threshold, field]", fn1("$apdex_score", "0.5", aggF)),
+		{name: "two keys", suffix: "", substr: "exactly one key", fn: map[string]interface{}{"$count": []interface{}{}, "$avg": []interface{}{aggF}}},
+		{name: "empty", suffix: "", substr: "exactly one key", fn: map[string]interface{}{}},
+		{name: "uniq none", suffix: ".$uniq", substr: `{"$uniq":["TraceId"]}`, fn: fn1("$uniq")},
+		{name: "uniq two", suffix: ".$uniq", substr: `{"$uniq":["TraceId"]}`, fn: fn1("$uniq", aggF, "TraceId")},
+		{name: "avg two", suffix: ".$avg", substr: "wrong arguments", fn: fn1("$avg", aggF, aggF)},
+		{name: "count string", suffix: ".$count", substr: "wrong arguments", fn: map[string]interface{}{"$count": "x"}},
+		{name: "avg number", suffix: ".$avg[0]", substr: "wrong arguments", fn: fn1("$avg", 42.0)},
+		{name: "qe one", suffix: ".$quantile_exact", substr: "[level, field]", fn: fn1("$quantile_exact", 0.99)},
+		{name: "qe swapped", suffix: ".$quantile_exact[0]", substr: "[level, field]", fn: fn1("$quantile_exact", aggF, 0.99)},
+		{name: "qe range", suffix: ".$quantile_exact[0]", substr: "[level, field]", fn: fn1("$quantile_exact", 1.5, aggF)},
+		{name: "apdex one", suffix: ".$apdex_score", substr: "[threshold, field]", fn: fn1("$apdex_score", aggF)},
+		{name: "apdex string", suffix: ".$apdex_score[0]", substr: "[threshold, field]", fn: fn1("$apdex_score", "0.5", aggF)},
 
-		fnCase("uniq ref", ".$uniq[0]", "invalid log field reference", fn1("$uniq", "Duration) OR (1=1")),
-		fnCase("count ref", ".$count[0]", "invalid log field reference", fn1("$count", "Body) OR (1=1")),
-		fnCase("median ref", ".$median[0]", "invalid log field reference", fn1("$median", "attributes['a') OR ('1'='1']")),
-		fnCase("qe ref", ".$quantile_exact[1]", "invalid log field reference", fn1("$quantile_exact", 0.99, "Duration) OR (1=1")),
-		fnCase("apdex ref", ".$apdex_score[1]", "invalid log field reference", fn1("$apdex_score", 0.5, "x) OR (1=1")),
-		fnCase("backslash", ".$avg[0]", "invalid log field reference", fn1("$avg", `attributes['a\']`)),
+		{name: "uniq ref", suffix: ".$uniq[0]", substr: "invalid log field reference", fn: fn1("$uniq", "Duration) OR (1=1")},
+		{name: "count ref", suffix: ".$count[0]", substr: "invalid log field reference", fn: fn1("$count", "Body) OR (1=1")},
+		{name: "median ref", suffix: ".$median[0]", substr: "invalid log field reference", fn: fn1("$median", "attributes['a') OR ('1'='1']")},
+		{name: "qe ref", suffix: ".$quantile_exact[1]", substr: "invalid log field reference", fn: fn1("$quantile_exact", 0.99, "Duration) OR (1=1")},
+		{name: "apdex ref", suffix: ".$apdex_score[1]", substr: "invalid log field reference", fn: fn1("$apdex_score", 0.5, "x) OR (1=1")},
+		{name: "backslash", suffix: ".$avg[0]", substr: "invalid log field reference", fn: fn1("$avg", `attributes['a\']`)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := prepareLogJSONQuery([]map[string]interface{}{aggregateStage(c.fn, "v")}, "logjson_query")
-			requireInvalidField(t, err, p+c.suffix, c.substr)
+			requireInvalidField(t, err, fieldError{p + c.suffix, c.substr})
 		})
 	}
 }
@@ -334,7 +333,7 @@ func TestPrepareLogJSONQueryRejectsMissingAggregateFieldOperands(t *testing.T) {
 					if kind == "aggregate" {
 						path = "logjson_query[0].aggregates[0].function." + name
 					}
-					requireInvalidField(t, err, path, "wrong arguments")
+					requireInvalidField(t, err, fieldError{path, "wrong arguments"})
 				})
 			}
 		}
@@ -344,15 +343,15 @@ func TestPrepareLogJSONQueryRejectsMissingAggregateFieldOperands(t *testing.T) {
 func TestPrepareLogJSONQueryRejectsInvalidAggregateAlias(t *testing.T) {
 	for _, as := range []string{"p99 latency", "123", "a;b", "p99-latency"} {
 		_, err := prepareLogJSONQuery([]map[string]interface{}{aggregateStage(fn1("$count"), as)}, "logjson_query")
-		requireInvalidField(t, err, "logjson_query[0].aggregates[0].as", "p99_latency")
+		requireInvalidField(t, err, fieldError{"logjson_query[0].aggregates[0].as", "p99_latency"})
 		_, err = prepareLogJSONQuery([]map[string]interface{}{windowStage(fn1("$count"), as)}, "logjson_query")
-		requireInvalidField(t, err, "logjson_query[0].as", "p99_latency")
+		requireInvalidField(t, err, fieldError{"logjson_query[0].as", "p99_latency"})
 	}
 	_, err := prepareLogJSONQuery([]map[string]interface{}{windowStage(fn1("$p99", aggF), "v")}, "logjson_query")
-	requireInvalidField(t, err, "logjson_query[0].function.$p99", "$quantile")
+	requireInvalidField(t, err, fieldError{"logjson_query[0].function.$p99", "$quantile"})
 	two := map[string]interface{}{"$count": []interface{}{}, "$avg": []interface{}{aggF}}
 	_, err = prepareLogJSONQuery([]map[string]interface{}{windowStage(two, "v")}, "logjson_query")
-	requireInvalidField(t, err, "logjson_query[0].function", "exactly one key")
+	requireInvalidField(t, err, fieldError{"logjson_query[0].function", "exactly one key"})
 }
 
 func TestPrepareLogJSONQueryQuantileExactNeedsNumericGuard(t *testing.T) {
@@ -368,7 +367,7 @@ func TestPrepareLogJSONQueryQuantileExactNeedsNumericGuard(t *testing.T) {
 				if kind == "aggregate" {
 					path = "logjson_query[0].aggregates[0].function." + operator + "[1]"
 				}
-				requireInvalidField(t, err, path, "canonical anchored numeric $regex")
+				requireInvalidField(t, err, fieldError{path, "canonical anchored numeric $regex"})
 				_, err = prepareLogJSONQuery([]map[string]interface{}{testCanonicalNumericFilter(aggF), stage}, "logjson_query")
 				if err != nil {
 					t.Fatalf("unexpected error with guard: %v", err)
@@ -378,7 +377,7 @@ func TestPrepareLogJSONQueryQuantileExactNeedsNumericGuard(t *testing.T) {
 					"labels": map[string]interface{}{"latency_ms": "latency_ms"},
 				}
 				_, err = prepareLogJSONQuery([]map[string]interface{}{testCanonicalNumericFilter(aggF), parse, stage}, "logjson_query")
-				requireInvalidField(t, err, "logjson_query[2]"+strings.TrimPrefix(path, "logjson_query[0]"), "canonical anchored numeric $regex")
+				requireInvalidField(t, err, fieldError{"logjson_query[2]" + strings.TrimPrefix(path, "logjson_query[0]"), "canonical anchored numeric $regex"})
 			})
 		}
 	}
@@ -460,7 +459,7 @@ func TestPrepareLogJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
 					}
 					t.Run(sourceName+"/"+producerType+"/"+alias+"/"+kind, func(t *testing.T) {
 						_, err := prepareLogJSONQuery(stages, "logjson_query")
-						requireInvalidField(t, err, path, "string")
+						requireInvalidField(t, err, fieldError{path, "string"})
 					})
 				}
 			}
@@ -484,7 +483,7 @@ func TestPrepareLogJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
 				}
 				t.Run(sourceName+"/"+producerType+"/__result__/"+kind+"/quantile_exact", func(t *testing.T) {
 					_, err := prepareLogJSONQuery(stages, "logjson_query")
-					requireInvalidField(t, err, path, "string")
+					requireInvalidField(t, err, fieldError{path, "string"})
 				})
 			}
 		}
@@ -510,7 +509,7 @@ func TestPrepareLogJSONQueryRequiresNumericComparisonValues(t *testing.T) {
 	}
 	for _, c := range bad {
 		_, err := prepareLogJSONQuery([]map[string]interface{}{cmpFilter(c.op, c.args...)}, "logjson_query")
-		requireInvalidField(t, err, "logjson_query[0].query."+c.op+"[1]", "must be a number")
+		requireInvalidField(t, err, fieldError{"logjson_query[0].query." + c.op + "[1]", "must be a number"})
 		if c.substr != "" && !strings.Contains(err.Error(), c.substr) {
 			t.Errorf("%v missing %q", err, c.substr)
 		}
@@ -519,7 +518,7 @@ func TestPrepareLogJSONQueryRequiresNumericComparisonValues(t *testing.T) {
 		"$and": []interface{}{map[string]interface{}{"$gt": []interface{}{f, "abc"}}},
 	}}
 	_, err := prepareLogJSONQuery([]map[string]interface{}{nested}, "logjson_query")
-	requireInvalidField(t, err, "logjson_query[0].query.$and[0].$gt[1]", "must be a number")
+	requireInvalidField(t, err, fieldError{"logjson_query[0].query.$and[0].$gt[1]", "must be a number"})
 
 	for _, v := range []interface{}{"500", 500.0, "1.5", "-2", "1e3"} {
 		if _, err := prepareLogJSONQuery([]map[string]interface{}{cmpFilter("$gt", f, v)}, "logjson_query"); err != nil {

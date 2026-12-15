@@ -14,9 +14,8 @@ type aggregateRuleCase struct {
 	substr string
 }
 
-func fnCase(name, suffix, substr string, fn map[string]interface{}) aggregateRuleCase {
-	return aggregateRuleCase{name: name, fn: fn, suffix: suffix, substr: substr}
-}
+// fieldError is the invalid-field error a case expects at path.
+type fieldError struct{ path, substr string }
 
 func fn1(op string, args ...interface{}) map[string]interface{} {
 	return map[string]interface{}{op: append([]interface{}{}, args...)}
@@ -37,7 +36,7 @@ func winStage(fn map[string]interface{}, as string) map[string]interface{} {
 	}
 }
 
-func requireTraceInvalidField(t *testing.T, err error, path, substr string) {
+func requireTraceInvalidField(t *testing.T, err error, want fieldError) {
 	t.Helper()
 	var perr *tracePipelineError
 	if !errors.As(err, &perr) {
@@ -46,11 +45,11 @@ func requireTraceInvalidField(t *testing.T, err error, path, substr string) {
 	if perr.Category() != traceCategoryInvalidField {
 		t.Fatalf("category = %q (%v)", perr.Category(), err)
 	}
-	if perr.Path() != path {
-		t.Fatalf("path = %q, want %q (%v)", perr.Path(), path, err)
+	if perr.Path() != want.path {
+		t.Fatalf("path = %q, want %q (%v)", perr.Path(), want.path, err)
 	}
-	if !strings.Contains(err.Error(), substr) {
-		t.Fatalf("error %q does not contain %q", err.Error(), substr)
+	if !strings.Contains(err.Error(), want.substr) {
+		t.Fatalf("error %q does not contain %q", err.Error(), want.substr)
 	}
 }
 
@@ -95,35 +94,35 @@ func TestSanitizeTraceJSONQuery_AcceptsEveryAggregateFunction(t *testing.T) {
 func TestSanitizeTraceJSONQuery_RejectsInvalidAggregateFunctions(t *testing.T) {
 	const p = "tracejson_query[0].aggregates[0].function"
 	cases := []aggregateRuleCase{
-		fnCase("p99", ".$p99", "$quantile", fn1("$p99", trF)),
-		fnCase("percentile", ".$percentile", "$quantile", fn1("$percentile", 99.0, trF)),
-		fnCase("count_distinct", ".$count_distinct", "$uniq", fn1("$count_distinct", trF)),
-		fnCase("foo", ".$foo", "$apdex_score", fn1("$foo")),
+		{name: "p99", suffix: ".$p99", substr: "$quantile", fn: fn1("$p99", trF)},
+		{name: "percentile", suffix: ".$percentile", substr: "$quantile", fn: fn1("$percentile", 99.0, trF)},
+		{name: "count_distinct", suffix: ".$count_distinct", substr: "$uniq", fn: fn1("$count_distinct", trF)},
+		{name: "foo", suffix: ".$foo", substr: "$apdex_score", fn: fn1("$foo")},
 
-		fnCase("two keys", "", "exactly one key", map[string]interface{}{"$count": []interface{}{}, "$avg": []interface{}{trF}}),
-		fnCase("empty", "", "exactly one key", map[string]interface{}{}),
-		fnCase("uniq none", ".$uniq", `{"$uniq":["TraceId"]}`, fn1("$uniq")),
-		fnCase("uniq two", ".$uniq", `{"$uniq":["TraceId"]}`, fn1("$uniq", trF, "TraceId")),
-		fnCase("avg two", ".$avg", "wrong arguments", fn1("$avg", trF, trF)),
-		fnCase("count string", ".$count", "wrong arguments", map[string]interface{}{"$count": "x"}),
-		fnCase("avg number", ".$avg[0]", "wrong arguments", fn1("$avg", 42.0)),
-		fnCase("qe one", ".$quantile_exact", "[level, field]", fn1("$quantile_exact", 0.99)),
-		fnCase("qe swapped", ".$quantile_exact[0]", "[level, field]", fn1("$quantile_exact", trF, 0.99)),
-		fnCase("qe range", ".$quantile_exact[0]", "[level, field]", fn1("$quantile_exact", 1.5, trF)),
-		fnCase("apdex one", ".$apdex_score", "[threshold, field]", fn1("$apdex_score", trF)),
-		fnCase("apdex string", ".$apdex_score[0]", "[threshold, field]", fn1("$apdex_score", "0.5", trF)),
+		{name: "two keys", suffix: "", substr: "exactly one key", fn: map[string]interface{}{"$count": []interface{}{}, "$avg": []interface{}{trF}}},
+		{name: "empty", suffix: "", substr: "exactly one key", fn: map[string]interface{}{}},
+		{name: "uniq none", suffix: ".$uniq", substr: `{"$uniq":["TraceId"]}`, fn: fn1("$uniq")},
+		{name: "uniq two", suffix: ".$uniq", substr: `{"$uniq":["TraceId"]}`, fn: fn1("$uniq", trF, "TraceId")},
+		{name: "avg two", suffix: ".$avg", substr: "wrong arguments", fn: fn1("$avg", trF, trF)},
+		{name: "count string", suffix: ".$count", substr: "wrong arguments", fn: map[string]interface{}{"$count": "x"}},
+		{name: "avg number", suffix: ".$avg[0]", substr: "wrong arguments", fn: fn1("$avg", 42.0)},
+		{name: "qe one", suffix: ".$quantile_exact", substr: "[level, field]", fn: fn1("$quantile_exact", 0.99)},
+		{name: "qe swapped", suffix: ".$quantile_exact[0]", substr: "[level, field]", fn: fn1("$quantile_exact", trF, 0.99)},
+		{name: "qe range", suffix: ".$quantile_exact[0]", substr: "[level, field]", fn: fn1("$quantile_exact", 1.5, trF)},
+		{name: "apdex one", suffix: ".$apdex_score", substr: "[threshold, field]", fn: fn1("$apdex_score", trF)},
+		{name: "apdex string", suffix: ".$apdex_score[0]", substr: "[threshold, field]", fn: fn1("$apdex_score", "0.5", trF)},
 
-		fnCase("avg ref", ".$avg[0]", "invalid aggregate field", fn1("$avg", "Duration) OR (1=1")),
-		fnCase("numeric ref", ".$sum[0]", "invalid aggregate field", fn1("$sum", "123")),
-		fnCase("quantile ref", ".$quantile[1]", "invalid aggregate field", fn1("$quantile", 0.95, "Duration) OR (1=1")),
-		fnCase("uniq ref", ".$uniq[0]", "invalid aggregate field", fn1("$uniq", "attributes['a') OR ('1'='1']")),
-		fnCase("uniq backslash", ".$uniq[0]", "invalid aggregate field", fn1("$uniq", `attributes['a\\b']`)),
-		fnCase("double quotes", ".$sum[0]", "single quotes", fn1("$sum", `attributes["http.status_code"]`)),
+		{name: "avg ref", suffix: ".$avg[0]", substr: "invalid aggregate field", fn: fn1("$avg", "Duration) OR (1=1")},
+		{name: "numeric ref", suffix: ".$sum[0]", substr: "invalid aggregate field", fn: fn1("$sum", "123")},
+		{name: "quantile ref", suffix: ".$quantile[1]", substr: "invalid aggregate field", fn: fn1("$quantile", 0.95, "Duration) OR (1=1")},
+		{name: "uniq ref", suffix: ".$uniq[0]", substr: "invalid aggregate field", fn: fn1("$uniq", "attributes['a') OR ('1'='1']")},
+		{name: "uniq backslash", suffix: ".$uniq[0]", substr: "invalid aggregate field", fn: fn1("$uniq", `attributes['a\\b']`)},
+		{name: "double quotes", suffix: ".$sum[0]", substr: "single quotes", fn: fn1("$sum", `attributes["http.status_code"]`)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			err := SanitizeTraceJSONQuery([]map[string]interface{}{aggStage(c.fn, "v")})
-			requireTraceInvalidField(t, err, p+c.suffix, c.substr)
+			requireTraceInvalidField(t, err, fieldError{p + c.suffix, c.substr})
 		})
 	}
 }
@@ -143,7 +142,7 @@ func TestSanitizeTraceJSONQuery_RejectsMissingAggregateFieldOperands(t *testing.
 					if kind == "aggregate" {
 						path = "tracejson_query[0].aggregates[0].function." + name
 					}
-					requireTraceInvalidField(t, err, path, "wrong arguments")
+					requireTraceInvalidField(t, err, fieldError{path, "wrong arguments"})
 				})
 			}
 		}
@@ -216,7 +215,7 @@ func TestSanitizeTraceJSONQueryRejectsImplicitQuantileExactOverTime(t *testing.T
 		winStage(fn1("$quantile_exact_over_time", 0.95), "p95"),
 	}
 	err := SanitizeTraceJSONQuery(stages)
-	requireTraceInvalidField(t, err, "tracejson_query[1].function.$quantile_exact_over_time", "[level, field]")
+	requireTraceInvalidField(t, err, fieldError{"tracejson_query[1].function.$quantile_exact_over_time", "[level, field]"})
 }
 
 func TestSanitizeTraceJSONQueryRejectsExactQuantileOfKnownStringField(t *testing.T) {
@@ -351,7 +350,7 @@ func TestSanitizeTraceJSONQueryRejectsNumericAggregateOfStringGroupByAlias(t *te
 			if name == "aggregate" {
 				path = "tracejson_query[1].aggregates[0].function.$sum[0]"
 			}
-			requireTraceInvalidField(t, err, path, "string-backed")
+			requireTraceInvalidField(t, err, fieldError{path, "string-backed"})
 		})
 	}
 }
@@ -380,7 +379,7 @@ func TestSanitizeTraceJSONQueryRejectsSameStageNumericAggregateOfStringGroupByAl
 	stage["groupby"] = map[string]interface{}{"ServiceName": "svc"}
 
 	err := SanitizeTraceJSONQuery([]map[string]interface{}{stage})
-	requireTraceInvalidField(t, err, "tracejson_query[0].aggregates[0].function.$avg[0]", "string-backed")
+	requireTraceInvalidField(t, err, fieldError{"tracejson_query[0].aggregates[0].function.$avg[0]", "string-backed"})
 }
 
 func TestSanitizeTraceJSONQueryRejectsNotNullOnAggregateOutput(t *testing.T) {
@@ -390,7 +389,7 @@ func TestSanitizeTraceJSONQueryRejectsNotNullOnAggregateOutput(t *testing.T) {
 	}
 
 	err := SanitizeTraceJSONQuery(stages)
-	requireTraceInvalidField(t, err, "tracejson_query[1].query.$neq[0]", "never null")
+	requireTraceInvalidField(t, err, fieldError{"tracejson_query[1].query.$neq[0]", "never null"})
 }
 
 func TestSanitizeTraceJSONQueryPreservesNumericOutputsThroughRegrouping(t *testing.T) {
@@ -513,7 +512,7 @@ func TestSanitizeTraceJSONQueryTypesSelectOutputsBySource(t *testing.T) {
 		stringRegroup,
 		aggStage(fn1("$sum", "bucket"), "v"),
 	})
-	requireTraceInvalidField(t, err, "tracejson_query[2].aggregates[0].function.$sum[0]", "string-backed")
+	requireTraceInvalidField(t, err, fieldError{"tracejson_query[2].aggregates[0].function.$sum[0]", "string-backed"})
 }
 
 func TestSanitizeTraceJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
@@ -578,7 +577,7 @@ func TestSanitizeTraceJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
 						path = fmt.Sprintf("tracejson_query[%d].aggregates[0].function.$sum[0]", len(stages)-1)
 					}
 					t.Run(sourceName+"/"+producerType+"/"+alias+"/"+kind, func(t *testing.T) {
-						requireTraceInvalidField(t, SanitizeTraceJSONQuery(stages), path, "numeric")
+						requireTraceInvalidField(t, SanitizeTraceJSONQuery(stages), fieldError{path, "numeric"})
 					})
 				}
 			}
@@ -601,7 +600,7 @@ func TestSanitizeTraceJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
 					path = fmt.Sprintf("tracejson_query[%d].aggregates[0].function.$quantile_exact[1]", len(stages)-1)
 				}
 				t.Run(sourceName+"/"+producerType+"/__result__/"+kind+"/quantile_exact", func(t *testing.T) {
-					requireTraceInvalidField(t, SanitizeTraceJSONQuery(stages), path, "numeric")
+					requireTraceInvalidField(t, SanitizeTraceJSONQuery(stages), fieldError{path, "numeric"})
 				})
 			}
 		}
@@ -648,11 +647,11 @@ func TestSanitizeTraceJSONQueryChecksAggregateOutputVisibilityForEveryConsumer(t
 	grouped := aggStage(fn1("$count"), "total")
 	grouped["groupby"] = map[string]interface{}{"old_count": "old"}
 	err := SanitizeTraceJSONQuery([]map[string]interface{}{producer, replacement, grouped})
-	requireTraceInvalidField(t, err, "tracejson_query[2].groupby.old_count", "not available")
+	requireTraceInvalidField(t, err, fieldError{"tracejson_query[2].groupby.old_count", "not available"})
 
 	wrapped := aggStage(fn1("$sum", "attributes['old_count']"), "total")
 	err = SanitizeTraceJSONQuery([]map[string]interface{}{producer, wrapped})
-	requireTraceInvalidField(t, err, "tracejson_query[1].aggregates[0].function.$sum[0]", `must be referenced as "old_count"`)
+	requireTraceInvalidField(t, err, fieldError{"tracejson_query[1].aggregates[0].function.$sum[0]", `must be referenced as "old_count"`})
 
 	current := aggStage(fn1("$count"), "total")
 	current["groupby"] = map[string]interface{}{"old_count": "old"}
@@ -695,7 +694,7 @@ func TestSanitizeTraceJSONQueryChecksLineageForEveryTraceReference(t *testing.T)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := SanitizeTraceJSONQuery([]map[string]interface{}{producer, replacement, tc.stage})
-			requireTraceInvalidField(t, err, tc.path, `aggregate output "old_count" is not available`)
+			requireTraceInvalidField(t, err, fieldError{tc.path, `aggregate output "old_count" is not available`})
 		})
 	}
 }
@@ -703,9 +702,9 @@ func TestSanitizeTraceJSONQueryChecksLineageForEveryTraceReference(t *testing.T)
 func TestSanitizeTraceJSONQuery_RejectsInvalidAggregateAlias(t *testing.T) {
 	for _, as := range []string{"p99 latency", "123", "a;b", "p99-latency"} {
 		err := SanitizeTraceJSONQuery([]map[string]interface{}{aggStage(fn1("$count"), as)})
-		requireTraceInvalidField(t, err, "tracejson_query[0].aggregates[0].as", "p99_latency")
+		requireTraceInvalidField(t, err, fieldError{"tracejson_query[0].aggregates[0].as", "p99_latency"})
 		err = SanitizeTraceJSONQuery([]map[string]interface{}{winStage(fn1("$count"), as)})
-		requireTraceInvalidField(t, err, "tracejson_query[0].as", "p99_latency")
+		requireTraceInvalidField(t, err, fieldError{"tracejson_query[0].as", "p99_latency"})
 	}
 }
 
@@ -725,14 +724,14 @@ func TestSanitizeTraceJSONQuery_RequiresNumericComparisonValues(t *testing.T) {
 		for _, c := range bad {
 			stage := map[string]interface{}{"type": stageType, "query": map[string]interface{}{c.op: c.args}}
 			err := SanitizeTraceJSONQuery([]map[string]interface{}{stage})
-			requireTraceInvalidField(t, err, "tracejson_query[0].query."+c.op+"[1]", "must be a number")
+			requireTraceInvalidField(t, err, fieldError{"tracejson_query[0].query." + c.op + "[1]", "must be a number"})
 			if c.substr != "" && !strings.Contains(err.Error(), c.substr) {
 				t.Errorf("%v missing %q", err, c.substr)
 			}
 		}
 	}
 	_, err := SanitizeTraceFilterConditions([]map[string]interface{}{{"$gt": []interface{}{"Duration", "abc"}}}, "filters")
-	requireTraceInvalidField(t, err, "filters[0].$gt[1]", "must be a number")
+	requireTraceInvalidField(t, err, fieldError{"filters[0].$gt[1]", "must be a number"})
 
 	for _, v := range []interface{}{"1000000000", 1e9, "1.5e3", "-1", int64(5)} {
 		stage := map[string]interface{}{"type": "filter", "query": map[string]interface{}{"$gt": []interface{}{"Duration", v}}}

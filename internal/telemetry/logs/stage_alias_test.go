@@ -96,7 +96,7 @@ func TestPrepareLogJSONQueryRejectsOutOfScopeAliases(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected error")
 			}
-			requireInvalidField(t, err, c.path, c.substr)
+			requireInvalidField(t, err, fieldError{c.path, c.substr})
 		})
 	}
 }
@@ -116,7 +116,7 @@ func TestPrepareLogJSONQueryNotNull(t *testing.T) {
 		}
 	}
 	_, err := prepareLogJSONQuery([]map[string]interface{}{cmpFilter("$notnull", "user_id")}, "logjson_query")
-	requireInvalidField(t, err, "logjson_query[0].query.$notnull[0]", `invalid log field reference "user_id"`)
+	requireInvalidField(t, err, fieldError{"logjson_query[0].query.$notnull[0]", `invalid log field reference "user_id"`})
 	_, err = prepareLogJSONQuery([]map[string]interface{}{cmpFilter("$exists", "Body")}, "logjson_query")
 	if err == nil || !strings.Contains(err.Error(), "invalid filter condition key") {
 		t.Fatalf("$exists: got %v", err)
@@ -131,7 +131,7 @@ func TestPrepareLogJSONQueryRejectsNotNullOnAggregateOutput(t *testing.T) {
 	}
 
 	_, err := prepareLogJSONQuery(stages, "logjson_query")
-	requireInvalidField(t, err, "logjson_query[2].query.$notnull[0]", `aggregate output "n" is never null`)
+	requireInvalidField(t, err, fieldError{"logjson_query[2].query.$notnull[0]", `aggregate output "n" is never null`})
 }
 
 func TestPrepareLogJSONQueryRejectsNumericAggregateOfStringGroupByAlias(t *testing.T) {
@@ -142,7 +142,7 @@ func TestPrepareLogJSONQueryRejectsNumericAggregateOfStringGroupByAlias(t *testi
 	}
 
 	_, err := prepareLogJSONQuery(stages, "logjson_query")
-	requireInvalidField(t, err, "logjson_query[2].aggregates[0].function.$sum[0]", "string-backed")
+	requireInvalidField(t, err, fieldError{"logjson_query[2].aggregates[0].function.$sum[0]", "string-backed"})
 }
 
 func TestPrepareLogJSONQueryRejectsWrappedAggregateOutput(t *testing.T) {
@@ -152,7 +152,7 @@ func TestPrepareLogJSONQueryRejectsWrappedAggregateOutput(t *testing.T) {
 	}
 
 	_, err := prepareLogJSONQuery(stages, "logjson_query")
-	requireInvalidField(t, err, "logjson_query[1].aggregates[0].function.$sum[0]", "aggregate output")
+	requireInvalidField(t, err, fieldError{"logjson_query[1].aggregates[0].function.$sum[0]", "aggregate output"})
 }
 
 func TestGetLogsHandlerRejectsNotNullOnCanonicalizedAggregateOutput(t *testing.T) {
@@ -175,7 +175,7 @@ func TestGetLogsHandlerRejectsNotNullOnCanonicalizedAggregateOutput(t *testing.T
 				},
 				LookbackMinutes: 5,
 			})
-			requireInvalidField(t, err, "logjson_query[2].query.$notnull[0]", `aggregate output "ServiceName" is never null`)
+			requireInvalidField(t, err, fieldError{"logjson_query[2].query.$notnull[0]", `aggregate output "ServiceName" is never null`})
 			if requests != 0 {
 				t.Fatalf("API requests = %d, want 0", requests)
 			}
