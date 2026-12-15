@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +25,7 @@ type clientSessionKey struct{}
 type clientSession struct {
 	mcp.Implementation
 	Apps bool `json:"apps,omitempty"`
+	id   string
 }
 
 // NewClientSessionID returns a unique session ID carrying bounded initialize metadata.
@@ -57,7 +59,18 @@ func WithClientSession(ctx context.Context, sessionID string) context.Context {
 		return ctx
 	}
 	session.Name, session.Version = truncateRunes(session.Name, maxClientInfoRunes), truncateRunes(session.Version, maxClientInfoRunes)
+	digest := sha256.Sum256([]byte(sessionID))
+	session.id = hex.EncodeToString(digest[:])
 	return context.WithValue(ctx, clientSessionKey{}, &session)
+}
+
+// RequestSessionID returns the isolated HTTP MCP session ID, if one was supplied.
+func RequestSessionID(ctx context.Context) string {
+	session, _ := ctx.Value(clientSessionKey{}).(*clientSession)
+	if session == nil {
+		return ""
+	}
+	return session.id
 }
 
 // RequestClientInfo returns the calling client's identity: the request's own clientInfo
