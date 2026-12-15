@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Loops read tools (`loops` toolset): `get_loops_status`, `list_loop_templates`, `list_loops`, and `get_loop`. They call org Loops routes, map `LOOPS_NOT_ENABLED` to an actionable response, and redact secret-bearing graph fields and values, including Cookie headers, on `get_loop`. Create and lifecycle tools are follow-ups (#638).
 - `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#821).
 - Code Mode can keep a configurable set of admitted read tools directly on `tools/list` with `--code-mode-direct-tools` / `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`; direct and sandbox calls share the same implementation and guards, while the empty default preserves the compact surface (#817).
+
 ### Fixed
 - `get_traces` preserves regexp backslashes through query translation, so RE2 escapes such as word boundaries work for filters and named-capture parsing instead of silently returning zero matches (#874).
 - `get_traces` preserves `$notnull` for event collection fields instead of rewriting it to `$neq` against the empty string, which matched spans with zero events; malformed or empty-field presence filters and event-field grouping are rejected locally, the trace-query reference identifies unsupported event grouping, and the `traces` toolset serves the recommended `get_exceptions` fallback (#872).
@@ -33,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `update_dashboard` now re-reads the stored dashboard after a successful write, so its `created_by`, `created_at` and `metadata` match `get_dashboard` instead of reflecting empty identity fields from the update response (#824).
 - `execute_code` keeps its `structuredContent.calls` trace when a script times out or its worker exits early, listing every inner call that finished; the timeout text now names next steps instead of the generic tool-call deadline message (#807).
 - `get_alerts` explains how to preserve a requested interval for an alert snapshot or sampled firing history when callers supply range bounds, and its description shows how to map a bounded interval to `time_iso` and `window` and to explain the one-hour snapshot limit instead of shortening or splitting a longer interval (#666).
+- `get_alert_rule_state` skips queued HTTP requests after cancellation, a sampling timeout, or an upstream error by checking the shared context when a sampling slot opens (#655).
+- Passing `service_name` to `get_service_summary` now returns a validation error that directs single-service performance requests to `get_service_performance_details` (#649).
+- `prometheus_instant_query` accepts the Prometheus `time` argument as RFC3339 or positive Unix seconds and rejects non-positive or conflicting evaluation times (#625).
 
 ### Changed
 - Exception investigation guidance now routes log-heavy or severity-less services to an ERROR-gated `get_logs` aggregate even when the service is known, instead of letting the general known-service preference select `get_service_logs`, which cannot execute aggregate pipelines (#876).
@@ -75,9 +79,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - More tools now return a Last9 dashboard deep link in `_meta.reference_url`: Metrics for `prometheus_range_query`, `prometheus_instant_query`, `get_metric_status` and `get_change_events`; Logs for `get_log_attributes`; Traces for `get_trace_attributes`, `get_trace_attribute_values` and `get_trace_attribute_deviations`; Discover Services for `get_service_environments`, `get_service_profile` and `describe_alert_chart`; Discover Databases for `get_database_server_metrics`; Alert Groups for `get_alert_rule_state`; Profiles for `get_profile_services`, `get_profile_summary`, `get_flamegraph` and `get_top_functions`; and Grafana for `grafana_search_dashboards`, `grafana_list_folders`, `grafana_list_folder_dashboards` and `grafana_get_dashboard`. Metrics links use the cluster of the datasource the query ran on (#572).
 
 ### Fixed
-- `get_alert_rule_state` skips queued HTTP requests after cancellation, a sampling timeout, or an upstream error by checking the shared context when a sampling slot opens (#655).
-- Passing `service_name` to `get_service_summary` now returns a validation error that directs single-service performance requests to `get_service_performance_details` (#649).
-- `prometheus_instant_query` accepts the Prometheus `time` argument as RFC3339 or positive Unix seconds and rejects non-positive or conflicting evaluation times (#625).
 - Generated Claude, Cursor, Codex and Amp plugin bundles now render Agent Skill templates with placeholder values and shared partials, so file-based clients receive complete workflow text without unresolved template actions (#799).
 - MCP Server Cards now advertise the canonical hosted `/api/mcp` endpoint from `server.json` without an obsolete organization slug variable (#798).
 - `get_alert_groups` rejects the ambiguous `query` argument with guidance to use `alert_group_name` for name searches or `team` and `tier` for those filters (#648).
