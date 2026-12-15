@@ -4,7 +4,7 @@ These artifacts are the repository-neutral compatibility fixtures for ENG-1488.
 
 - `investigation-evidence-v1.schema.json` defines the shared evidence envelope. `contracts.go` embeds it, and both trace evidence tools validate every relayed body against it.
 - `trace-attribute-deviations-v1.schema.json` defines the `data` section of `trace-attribute-deviations/v1` evidence: every ranked deviation carries the fields the trace service always emits. `contracts.go` embeds it, and `get_trace_attribute_deviations` requires every relayed body's `data` to satisfy it.
-- `trace-waterfall-v1.schema.json` defines what `trace-waterfall/v1` evidence adds to the shared envelope: `data`, the `evidence` span counts and `sanitization`, and the `sanitizer` attestation. `contracts.go` embeds it, and `get_trace_waterfall` requires every relayed body to satisfy it.
+- `trace-waterfall-v1.schema.json` defines what `trace-waterfall/v1` evidence adds to the shared envelope: `data`, the `evidence` span counts and `sanitization`, and the `sanitizer` attestation. `contracts.go` embeds it, and `get_trace_waterfall` requires every relayed body to satisfy it. The span arrays (and `summary.root_span_ids`) may be `null` only when `evidence.returned_spans` is 0, which is how the service encodes a trace with no spans.
 - `investigation-workflow-v1.schema.json` defines supervisor state and events.
 - `feature-flags-v1.json` records rollout gates that exist and names the surface enforcing each. Nothing here reads it; it does not gate registration.
 - `fixtures/` contains deterministic examples consumed by compatibility tests.

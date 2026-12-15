@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://last9.io/contracts/trace-waterfall-v1.schema.json",
   "title": "Trace Waterfall v1 response",
-  "comment": "The fields of investigation-evidence/v1 bodies whose analysis_version is trace-waterfall/v1 that the shared evidence schema leaves open: data, the span counts and sanitization in evidence, and the sanitizer attestation. The shared evidence schema validates the rest of the envelope.",
+  "comment": "The fields of investigation-evidence/v1 bodies whose analysis_version is trace-waterfall/v1 that the shared evidence schema leaves open: data, the span counts and sanitization in evidence, and the sanitizer attestation. The shared evidence schema validates the rest of the envelope. The service encodes the span arrays as null when it returns no spans, so null is accepted only when evidence.returned_spans is 0.",
   "type": "object",
   "required": ["evidence", "data", "sanitizer"],
   "properties": {
@@ -20,6 +20,8 @@
     "sanitizer": { "$ref": "#/$defs/sanitizer" }
   },
   "additionalProperties": true,
+  "if": { "properties": { "evidence": { "properties": { "returned_spans": { "const": 0 } } } } },
+  "else": { "properties": { "data": { "$ref": "#/$defs/data_with_spans" } } },
   "$defs": {
     "data": {
       "type": "object",
@@ -36,13 +38,13 @@
             "service_count": { "type": "integer", "minimum": 0 },
             "error_count": { "type": "integer", "minimum": 0 },
             "max_depth": { "type": "integer", "minimum": 0 },
-            "root_span_ids": { "type": "array", "items": { "type": "string" } }
+            "root_span_ids": { "type": ["array", "null"], "items": { "type": "string" } }
           },
           "additionalProperties": true
         },
-        "spans": { "type": "array", "items": { "$ref": "#/$defs/span" } },
-        "slowest_spans": { "type": "array", "items": { "$ref": "#/$defs/span" } },
-        "largest_self_time_contributors": { "type": "array", "items": { "$ref": "#/$defs/span" } },
+        "spans": { "$ref": "#/$defs/span_list" },
+        "slowest_spans": { "$ref": "#/$defs/span_list" },
+        "largest_self_time_contributors": { "$ref": "#/$defs/span_list" },
         "selected_span": {
           "type": "object",
           "required": ["span_id"],
@@ -58,6 +60,15 @@
       },
       "additionalProperties": true
     },
+    "data_with_spans": {
+      "properties": {
+        "summary": { "properties": { "root_span_ids": { "type": "array" } } },
+        "spans": { "type": "array" },
+        "slowest_spans": { "type": "array" },
+        "largest_self_time_contributors": { "type": "array" }
+      }
+    },
+    "span_list": { "type": ["array", "null"], "items": { "$ref": "#/$defs/span" } },
     "span": {
       "type": "object",
       "required": ["span_id", "service", "operation", "kind", "status", "start_offset_ms", "duration_ms", "self_time_ms", "depth"],
