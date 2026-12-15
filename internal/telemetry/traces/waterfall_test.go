@@ -273,3 +273,61 @@ func TestTraceWaterfallHandlerRejectsDataOutsideWaterfallSchema(t *testing.T) {
 		}
 	})
 }
+
+func TestTraceWaterfallHandlerRejectsSanitizerMetadataOutsideWaterfallSchema(t *testing.T) {
+	object := func(p map[string]any, keys ...string) map[string]any {
+		for _, key := range keys {
+			p = p[key].(map[string]any)
+		}
+		return p
+	}
+	sanitization := func(p map[string]any) map[string]any { return object(p, "evidence", "sanitization") }
+	cases := map[string]func(map[string]any){
+		"missing sanitization":       func(p map[string]any) { delete(object(p, "evidence"), "sanitization") },
+		"null sanitization":          func(p map[string]any) { object(p, "evidence")["sanitization"] = nil },
+		"sanitization wrong type":    func(p map[string]any) { object(p, "evidence")["sanitization"] = "redacted" },
+		"sanitization version other": func(p map[string]any) { sanitization(p)["version"] = "trace-evidence-sanitizer/v2" },
+		"redacted string":            func(p map[string]any) { sanitization(p)["redacted"] = "false" },
+		"missing truncated":          func(p map[string]any) { delete(sanitization(p), "truncated") },
+		"null redactions":            func(p map[string]any) { sanitization(p)["redactions"] = nil },
+		"redaction item not object":  func(p map[string]any) { sanitization(p)["redactions"] = []any{"emails"} },
+		"redaction item no count":    func(p map[string]any) { sanitization(p)["redactions"] = []any{map[string]any{"kind": "emails"}} },
+		"truncation count negative": func(p map[string]any) {
+			sanitization(p)["truncations"] = []any{map[string]any{"kind": "serialized_spans", "count": -1}}
+		},
+		"sanitization limits null":   func(p map[string]any) { sanitization(p)["limits"] = nil },
+		"sanitization limit string":  func(p map[string]any) { object(p, "evidence", "sanitization", "limits")["max_depth"] = "12" },
+		"missing returned spans":     func(p map[string]any) { delete(object(p, "evidence"), "returned_spans") },
+		"applied limit null":         func(p map[string]any) { object(p, "evidence")["applied_limit"] = nil },
+		"missing categories applied": func(p map[string]any) { delete(object(p, "sanitizer"), "categories_applied") },
+		"category item not string":   func(p map[string]any) { object(p, "sanitizer")["categories_applied"] = []any{1} },
+		"sanitizer partial null":     func(p map[string]any) { object(p, "sanitizer")["partial"] = nil },
+		"missing sanitizer limits":   func(p map[string]any) { delete(object(p, "sanitizer"), "limits") },
+		"sanitizer limit wrong type": func(p map[string]any) { object(p, "sanitizer", "limits")["include_events"] = "true" },
+	}
+	args := GetTraceWaterfallArgs{TraceID: testValidTraceID}
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			if call := callWaterfallHandler(t, http.StatusOK, waterfallFixtureWith(t, edit), args); call.err == nil {
+				t.Fatal("waterfall evidence with malformed sanitizer metadata must be withheld")
+			}
+		})
+	}
+	t.Run("additive fields and populated counts control", func(t *testing.T) {
+		valid := waterfallFixtureWith(t, func(p map[string]any) {
+			sanitization(p)["redactions"] = []any{map[string]any{"kind": "emails", "count": 2, "note": "additive"}}
+			sanitization(p)["truncations"] = []any{map[string]any{"kind": "serialized_spans", "count": 0}}
+			sanitization(p)["policy_id"] = "additive"
+			object(p, "sanitizer")["policy_revision"] = 3
+			object(p, "sanitizer", "limits")["max_events"] = 32
+		})
+		call := callWaterfallHandler(t, http.StatusOK, valid, args)
+		if call.err != nil {
+			t.Fatalf("additive sanitizer fields must be accepted: %v", call.err)
+		}
+		structured, ok := call.result.StructuredContent.(json.RawMessage)
+		if text := waterfallText(t, call.result); !ok || !bytes.Equal(structured, valid) || text != string(valid) {
+			t.Fatalf("service bytes changed between MCP outputs: text=%q structured=%q", text, structured)
+		}
+	})
+}
