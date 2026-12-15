@@ -39,21 +39,30 @@ func readEvidenceEnvelope(body []byte, analysisVersion string) (map[string]json.
 	return top, nil
 }
 
-var evidenceSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
+var (
+	evidenceSchema      = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveSchema(contracts.InvestigationEvidenceV1Schema) })
+	waterfallDataSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveSchema(contracts.TraceWaterfallV1Schema) })
+)
+
+func resolveSchema(body []byte) (*jsonschema.Resolved, error) {
 	var schema jsonschema.Schema
-	if err := json.Unmarshal(contracts.InvestigationEvidenceV1Schema, &schema); err != nil {
+	if err := json.Unmarshal(body, &schema); err != nil {
 		return nil, err
 	}
 	return schema.Resolve(nil)
-})
+}
 
 // validateEvidenceSchema holds the whole envelope, nested fields and array items
 // included, to the published schema. Map keys match exactly, and checkUniqueKeys
 // has already ruled out a duplicate shadowing the value validated here.
 func validateEvidenceSchema(body []byte) error {
-	schema, err := evidenceSchema()
+	return validateSchema(evidenceSchema, body)
+}
+
+func validateSchema(resolve func() (*jsonschema.Resolved, error), body []byte) error {
+	schema, err := resolve()
 	if err != nil {
-		return fmt.Errorf("evidence schema: %w", err)
+		return fmt.Errorf("contract schema: %w", err)
 	}
 	var instance any
 	if err := json.Unmarshal(body, &instance); err != nil {

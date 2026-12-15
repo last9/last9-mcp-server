@@ -51,7 +51,7 @@ func array(t *testing.T, parent map[string]any, key string) []any {
 }
 
 func TestInvestigationContractSchemasAreValidJSON(t *testing.T) {
-	for _, name := range []string{"investigation-evidence-v1.schema.json", "investigation-workflow-v1.schema.json"} {
+	for _, name := range []string{"investigation-evidence-v1.schema.json", "investigation-workflow-v1.schema.json", "trace-waterfall-v1.schema.json"} {
 		schema := readJSONObject(t, filepath.Join("contracts", name))
 		if schema["$schema"] != "https://json-schema.org/draft/2020-12/schema" {
 			t.Fatalf("%s: unexpected schema dialect", name)

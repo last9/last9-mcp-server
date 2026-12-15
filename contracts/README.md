@@ -3,6 +3,7 @@
 These artifacts are the repository-neutral compatibility fixtures for ENG-1488.
 
 - `investigation-evidence-v1.schema.json` defines the shared evidence envelope. `contracts.go` embeds it, and both trace evidence tools validate every relayed body against it.
+- `trace-waterfall-v1.schema.json` defines the `data` section of `trace-waterfall/v1` evidence. `contracts.go` embeds it, and `get_trace_waterfall` requires every relayed body's `data` to satisfy it.
 - `investigation-workflow-v1.schema.json` defines supervisor state and events.
 - `feature-flags-v1.json` records rollout gates that exist and names the surface enforcing each. Nothing here reads it; it does not gate registration.
 - `fixtures/` contains deterministic examples consumed by compatibility tests.
@@ -20,6 +21,6 @@ Compatibility rules:
 6. Events are append-only and strictly increase `sequence` within an investigation.
 7. Partial, truncated, warning, limitation, and provenance metadata may not be discarded by adapters.
 8. `get_trace_attribute_deviations` preserves the validated endpoint bytes exactly in text content and exposes the same bytes as `json.RawMessage` structured content. Unknown additive v1 fields survive unchanged; unsupported versions and responses above five deviations fail closed.
-9. `get_trace_waterfall` accepts only service-produced evidence attested by `trace-evidence-sanitizer/v1`, then relays those exact bytes as text and `json.RawMessage` structured content. The service's organization-specific redaction and truncation policy is authoritative. The MCP read is capped at 524288 bytes; an oversized response fails closed with guidance to lower `max_spans` or omit `selected_span_id`.
+9. `get_trace_waterfall` accepts only service-produced evidence attested by `trace-evidence-sanitizer/v1` whose `data` satisfies `trace-waterfall-v1.schema.json`, then relays those exact bytes as text and `json.RawMessage` structured content. The service's organization-specific redaction and truncation policy is authoritative. The MCP read is capped at 524288 bytes; an oversized response fails closed with guidance to lower `max_spans` or omit `selected_span_id`.
 
 These schemas are additive foundations, not a production endpoint or supervisor implementation.
