@@ -45,11 +45,11 @@ type GetTraceAttributeDeviationsArgs struct {
 	ServiceName         string                   `json:"service_name" jsonschema:"(Required) Exact service name to analyze"`
 	Environment         string                   `json:"environment" jsonschema:"(Required) Exact deployment.environment value"`
 	Operation           string                   `json:"operation,omitempty" jsonschema:"Optional exact span/operation name"`
-	Population          string                   `json:"population,omitempty" jsonschema:"Population scope: service when operation is absent, operation when operation is present; the default is derived from operation"`
+	Population          string                   `json:"population,omitempty" jsonschema:"service or operation; must match whether operation is set, which sets the default"`
 	Filters             []map[string]interface{} `json:"filters,omitempty" jsonschema:"Optional additional trace filter conditions in trace JSON operator form"`
 	CandidateAttributes []string                 `json:"candidate_attributes,omitempty" jsonschema:"Candidate attributes from get_trace_attributes_for_pipeline; maximum 8. Omit for bounded safe discovery."`
 	LatencyThresholdMs  *float64                 `json:"latency_threshold_ms,omitempty" jsonschema:"Latency split in milliseconds; use exactly one latency selector in latency mode"`
-	LatencyPercentile   *float64                 `json:"latency_percentile,omitempty" jsonschema:"Whole-number latency percentile in the same scoped population; greater than 0 and less than 100; use exactly one latency selector in latency mode"`
+	LatencyPercentile   *float64                 `json:"latency_percentile,omitempty" jsonschema:"Whole-number percentile in (0, 100) over the scoped population; use exactly one latency selector in latency mode"`
 	StartTimeISO        string                   `json:"start_time_iso,omitempty" jsonschema:"Current/analysis window start in RFC3339"`
 	EndTimeISO          string                   `json:"end_time_iso,omitempty" jsonschema:"Current/analysis window end in RFC3339"`
 	LookbackMinutes     int                      `json:"lookback_minutes,omitempty" jsonschema:"Lookback ending now; default 15, maximum 15"`
@@ -57,7 +57,7 @@ type GetTraceAttributeDeviationsArgs struct {
 	BaselineEndISO      string                   `json:"baseline_end_time_iso,omitempty" jsonschema:"(Required for time mode) Equal-duration baseline end in RFC3339"`
 	MinimumCohortSize   int                      `json:"minimum_cohort_size,omitempty" jsonschema:"Minimum spans required in each cohort; default 100, minimum 20"`
 	MinimumValueSupport int                      `json:"minimum_value_support,omitempty" jsonschema:"Minimum pooled observations for a ranked value; default 20, minimum 10"`
-	Limit               int                      `json:"limit,omitempty" jsonschema:"Requested ranked deviations; default 5. Values 6-10 are accepted for legacy compatibility, but at most 5 are returned with truncation metadata."`
+	Limit               int                      `json:"limit,omitempty" jsonschema:"Ranked deviations; default 5. Legacy 6-10 is accepted but capped at 5"`
 }
 
 type deviationAPIRequest struct {
