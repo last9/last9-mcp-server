@@ -66,7 +66,7 @@ func GetTracesInputSchema() map[string]interface{} {
 			},
 			"limit": map[string]interface{}{
 				"type":        []string{"integer", "null"},
-				"description": "Trace cap (default 5000)",
+				"description": "Maximum number of traces to return (optional, default: 5000).",
 			},
 			"region": map[string]interface{}{
 				"type":        []string{"string", "null"},
