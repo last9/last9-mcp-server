@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `search_ai_knowledge` searches organization-provided AI knowledge, reports pending or failed uploads without claiming their contents, and returns an actionable error when the backend does not support search (#861).
 - `get_related_logs` fetches chronological log entries around one nanosecond timestamp by service, resource or log attributes, or trace ID; it reports partial reads, exhausted windows, failed chunks, trace-to-service fallback, and bounds large responses to entries closest to the anchor (#854).
 - `create_alert_group` creates an empty AlertStudio alert group with UI-matching defaults, refuses case-insensitive duplicate names, and returns its id for the existing alert-authoring workflow (#860).
 - Loops read tools (`loops` toolset): `get_loops_status`, `list_loop_templates`, `list_loops`, and `get_loop`. They call org Loops routes, map `LOOPS_NOT_ENABLED` to an actionable response, and redact secret-bearing graph fields and values, including Cookie headers, on `get_loop`. Create and lifecycle tools are follow-ups (#638).
