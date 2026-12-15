@@ -296,7 +296,7 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // TestUserScopesNarrowToReadOnly drives the served HTTP handler: scopes without
 // write hide write tools and say why, while a missing header, write scope or a
-// read-only startup keep today's surface.
+// read-only startup keep the startup tools; every read-only surface says why.
 func TestUserScopesNarrowToReadOnly(t *testing.T) {
 	const scopeNote = "## Read-only access"
 	tests := []struct {
@@ -316,10 +316,11 @@ func TestUserScopesNarrowToReadOnly(t *testing.T) {
 		{name: "comma and case are accepted", headers: map[string]string{userScopesHeader: "READ,Delete"}, wantNote: true},
 		{name: "intersects with toolsets", headers: map[string]string{userScopesHeader: "read", toolsetsHeader: "alerts"}, wantNote: true, wantAbsent: "get_logs"},
 		{name: "read scope in code mode", headers: map[string]string{userScopesHeader: "read"}, query: "?mode=code", wantNote: true, wantCode: true},
-		{name: "write scope never widens a read-only startup", filter: toolsets.Filter{ReadOnly: true}, headers: map[string]string{userScopesHeader: "write"}},
-		{name: "read scope on a read-only startup adds nothing", filter: toolsets.Filter{ReadOnly: true}, headers: map[string]string{userScopesHeader: "read"}},
+		{name: "write scope never widens a read-only startup", filter: toolsets.Filter{ReadOnly: true}, headers: map[string]string{userScopesHeader: "write"}, wantNote: true},
+		{name: "read scope on a read-only startup keeps it", filter: toolsets.Filter{ReadOnly: true}, headers: map[string]string{userScopesHeader: "read"}, wantNote: true},
+		{name: "read-only startup without header notes it", filter: toolsets.Filter{ReadOnly: true}, wantNote: true},
 		{name: "read scope hides allowed writes", filter: toolsets.Filter{ReadOnly: true, AllowWrite: toolsets.Set{"create_alert": {}}}, headers: map[string]string{userScopesHeader: "read"}, wantNote: true},
-		{name: "write scope keeps allowed writes", filter: toolsets.Filter{ReadOnly: true, AllowWrite: toolsets.Set{"create_alert": {}}}, headers: map[string]string{userScopesHeader: "read write"}, wantWrite: true},
+		{name: "write scope keeps allowed writes", filter: toolsets.Filter{ReadOnly: true, AllowWrite: toolsets.Set{"create_alert": {}}}, headers: map[string]string{userScopesHeader: "read write"}, wantWrite: true, wantNote: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

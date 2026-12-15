@@ -49,7 +49,6 @@ type Config struct {
 	HTTPMode            bool         // Enable HTTP server mode instead of STDIO
 	CodeMode            bool         // Serve search_tools + execute_code for read-only tools
 	CodeModeDirectTools toolsets.Set // Read tools also served directly while Code Mode is enabled
-	ReadOnlyScope       bool         // Read-only because the caller's token lacks write scope; instructions say so
 	DisableElicitation  bool         // Disable server-initiated user questions
 	UserTokenFallback   bool         // Validate user tokens without using them for tool calls
 	Port                string       // HTTP server port

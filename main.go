@@ -204,7 +204,6 @@ func servingHTTPServer(cfg models.Config, startup *last9mcp.Last9MCPServer, buil
 	readCfg := cfg
 	readCfg.ToolFilter.ReadOnly = true
 	readCfg.ToolFilter.AllowWrite = nil
-	readCfg.ReadOnlyScope = true
 	readCfg.CodeMode = false
 	readCodeCfg := readCfg
 	readCodeCfg.CodeMode = true
