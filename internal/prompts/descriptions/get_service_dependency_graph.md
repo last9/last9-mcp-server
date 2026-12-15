@@ -1,30 +1,9 @@
+Trace cascading errors or latency through a service's incoming callers, outgoing dependencies, databases and messaging systems. Requires `service_name`.
 
-	Get details of the throughput, response times and error rates of
-	incoming, outgoing and infrastructure components like messaging and databases
-	of a service.
+Call `get_service_profile` first. Route by `signal_shape` and `telemetry` per `last9://reference/investigation`. If results contradict the profile, use discovery tools (15-minute TTL).
 
-	**Profile first:** Call `get_service_profile` for this service before using this tool. Use `signal_shape` and `telemetry` for routing — see `last9://reference/investigation`. If results contradict the profile, fall back to discovery tools (profile may be stale; 15min TTL).
+- env: Exact name or anchored literal like `^production$`. Omit or use empty string or `.*` for all. List with `get_service_environments`. Use `get_service_summary` for regex. Check uncertain names with `did_you_mean`.
+- lookback_minutes: Defaults to the last 60 minutes (minimum 1). A single RFC3339 start_time_iso or end_time_iso anchors that duration. Supply both for an exact interval.
 
-	This tool can be used to get a detailed dependency graph of a service and help
-	in analysis of cascading effect of errors and performance issues.
-	It returns a structured response with the following fields:
-	- service name
-	- environment
-	- throughput in requests per minute (rpm)
-	- error rate in requests per minute (rpm)
-	- p95 response time in milliseconds
-	- p90 response time in milliseconds
-	- p50 response time in milliseconds
-	- avg response time in milliseconds
-	- max response time in milliseconds
-	- error percentage
-	The detailed metrics, error rates and operation details of incoming and outgoing dependencies
-	can be obtained by using the get_service_details tool.
-	Parameters:
-	- lookback_minutes: (Optional) Number of minutes to look back from now. Defaults to 60.
-	- start_time_iso: (Optional) Start time of the time range in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z). Overrides lookback when provided.
-	- end_time_iso: (Optional) End time of the time range in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z). Defaults to current time.
-	- env: (Optional) Exact environment name, e.g. production. Use "get_service_environments" tool to get available environments. Default all environments (empty or .*). Anchored ^production$ is accepted and matched exactly; alternation (a|b) and wildcards (prod.*) are rejected. For regex matching use get_service_summary. The response echoes the matched `env`, plus `env_requested` when it differed.
-	- service_name: (Required) Name of the service to get the dependency graph for.
-	- If unsure of the service_name or env spelling, call "did_you_mean" first.
+Each dependency reports throughput and errors per minute, error percentage and latency in milliseconds (p50, p90, p95, average, max). The result includes the matched env and env_requested if different. For operation details, use `get_service_operations_summary`.
 	

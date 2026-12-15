@@ -1,25 +1,14 @@
-Service performance metrics over a time range.
+Summarize performance and bottlenecks for one service (`service_name` required). Use `get_service_operations_summary` for individual operations.
 
-**Profile first:** Call `get_service_profile` for this service before using this tool. Use `signal_shape` and `telemetry` for routing — see `last9://reference/investigation`. If results contradict the profile, fall back to discovery tools (profile may be stale; 15min TTL).
+Call `get_service_profile` first. Route by `signal_shape` and `telemetry` per `last9://reference/investigation`. If results contradict the profile, use discovery tools (15-minute TTL).
 
-Returns: service name, env, throughput (rpm), error rate (rpm, 4xx/5xx), error percentage, response times in seconds (p50, p90, p95, p99, avg, max), apdex score, availability (%), top operations by response time and error rate, top errors/exceptions by count (see `top_n`).
+- env: Exact name or anchored literal like `^production$`. Omit or use empty string or `.*` for all. List with `get_service_environments`. Use `get_service_summary` for regex. Check uncertain names with `did_you_mean`.
+- lookback_minutes: Defaults to the last 60 minutes (minimum 1). A single RFC3339 start_time_iso or end_time_iso anchors that duration. Supply both for an exact interval.
+- include_series: Default false. Set true for raw points (Unix seconds, hundreds of KB to MBs).
+- top_n: Entries per top_operations list (response time, error rate) and top_errors (count). Omitted or nonpositive defaults to 5, or 10 with include_series=true. Maximum 100.
 
-By default each metric is summarized per series: `points`, `missing_points` (no-traffic availability buckets, excluded), `min`, `p50`, `p90`, `p99` (nearest-rank), `max`, `mean`, `last`, `baseline_mean` (first half of valid points; needs 6+), `delta_pct` (second half vs baseline; absent if baseline is 0) and up to 3 `change_points` (`timestamp`, `before_mean`, `after_mean`). Top 4 series per metric by mean (all response-time quantiles); `series_omitted` counts the rest.
+Returns throughput and 4xx/5xx errors per minute, error percentage, latency in seconds (p50, p90, p95, p99, average, max), apdex and availability (%). Idle intervals have zero counts and no latency samples. env_requested records the original env if normalized.
 
-Use `get_service_operations_summary` for per-operation drill-down. Use for performance summaries, bottlenecks, and error overview.
+Default summaries cover the top four series per metric by mean and all latency quantiles. series_omitted counts the rest. Each includes valid points, excluded missing_points (no traffic), min, nearest-rank p50/p90/p99, max, mean, last and up to three change_points with before/after means. With 6+ valid points, baseline_mean covers the first half and delta_pct compares the second half to a nonzero baseline.
 
-`include_series=true` returns timeseries `[{"metric":{...},"values":[{"timestamp":seconds,"value":n}]}]`. Top operations/errors are name→value lists.
-
-Windows over 35 days are queried in 35-day chunks and merged; the window is capped at 366 days. Sub-query failures land in `partial_errors` and the rest is still returned, except a read/parse failure on a <=35 day window, which fails the call.
-
-Counter-style fields (throughput, error rate) carry explicit zeros for idle intervals; response times only cover intervals with samples. Each series is capped at about 200 points per chunk.
-
-Parameters:
-- `service_name`: (Required) Service to query.
-- `env`: (Optional) Exact environment name, e.g. production. Use `get_service_environments` to list values. Default all environments (empty or .*). Anchored ^production$ is accepted and matched exactly; alternation (a|b) and wildcards (prod.*) are rejected. For regex matching use get_service_summary. The response echoes the matched `env`, plus `env_requested` when it differed.
-- `lookback_minutes`: (Optional) Minutes to look back. Default 60.
-- `start_time_iso` / `end_time_iso`: (Optional) RFC3339/ISO8601 bounds (e.g. `2026-02-09T15:04:05Z`). Override lookback when set; end defaults to now.
-- `top_n`: (Optional) Max entries per `top_operations` list and `top_errors`. Default (also for 0 or less) 5, or 10 with `include_series=true`. Clamped to 100.
-- `include_series`: (Optional) Every raw point (hundreds of KB to MBs) instead of the summary. Default false.
-
-If unsure of `service_name` or `env` spelling, call `did_you_mean` first.
+Maximum 366 days, merged in 35-day chunks with about 200 points per series per chunk. Check partial_errors for failed queries. Read or parse errors fail the call for windows up to 35 days.
