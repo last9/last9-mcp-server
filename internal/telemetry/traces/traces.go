@@ -162,12 +162,12 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 	addDefaultTraceWindowMetadata(result, args)
 	projectTraceTimes(input.req, result)
 
-	dlBuilder := deeplink.NewBuilderForConfig(input.cfg)
-	traceLinks, singleTraceID := buildTraceResultLinks(dlBuilder, startTime, endTime, input.query, result)
+	linker := traceResultLinker{builder: deeplink.NewBuilderForConfig(input.cfg), startMs: startTime, endMs: endTime}
+	traceLinks, singleTraceID := linker.resultLinks(input.query, result)
 	if len(traceLinks) > 0 {
 		result["trace_links"] = traceLinks
 	}
-	dashboardURL := dlBuilder.BuildTracesLink(startTime, endTime, input.query, singleTraceID, "")
+	dashboardURL := linker.builder.BuildTracesLink(startTime, endTime, input.query, singleTraceID, "")
 
 	// Return the result in MCP format with deep link
 	return &mcp.CallToolResult{
@@ -182,11 +182,17 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 
 const maxTraceLinksPerResponse = 25
 
-func buildTraceResultLinks(dlBuilder *deeplink.Builder, startMs, endMs int64, query any, result map[string]interface{}) (map[string]string, string) {
+// traceResultLinker builds trace deep links over the window a query ran on.
+type traceResultLinker struct {
+	builder        *deeplink.Builder
+	startMs, endMs int64
+}
+
+func (l traceResultLinker) resultLinks(query any, result map[string]interface{}) (map[string]string, string) {
 	ids := extractUniqueTraceIDs(result, maxTraceLinksPerResponse)
 	links := make(map[string]string, len(ids))
 	for _, id := range ids {
-		links[id] = dlBuilder.BuildTracesLink(startMs, endMs, nil, id, "")
+		links[id] = l.builder.BuildTracesLink(l.startMs, l.endMs, nil, id, "")
 	}
 	singleID := ""
 	if len(ids) == 1 {
