@@ -2,30 +2,19 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 )
+
+const geminiExtensionURL = "https://app.last9.io/api/mcp?toolsets=investigate&ref=gemini-ext"
 
 func TestGeminiExtensionManifest(t *testing.T) {
 	raw, err := os.ReadFile("gemini-extension.json")
 	if err != nil {
 		t.Fatal(err)
-	}
-
-	var ext struct {
-		Name        string `json:"name"`
-		Version     string `json:"version"`
-		Description string `json:"description"`
-		MCPServers  map[string]struct {
-			URL     string            `json:"url"`
-			Type    string            `json:"type"`
-			HTTPURL string            `json:"httpUrl"`
-			Command string            `json:"command"`
-			Headers map[string]string `json:"headers"`
-		} `json:"mcpServers"`
-	}
-	if err := json.Unmarshal(raw, &ext); err != nil {
-		t.Fatalf("gemini-extension.json: %v", err)
 	}
 
 	pkgRaw, err := os.ReadFile("package.json")
@@ -39,33 +28,107 @@ func TestGeminiExtensionManifest(t *testing.T) {
 		t.Fatalf("package.json: %v", err)
 	}
 
-	if ext.Name != "last9" {
-		t.Fatalf("name = %q, want last9", ext.Name)
+	if err := validateGeminiExtension(raw, pkg.Version); err != nil {
+		t.Fatalf("gemini-extension.json: %v", err)
 	}
-	if ext.Version == "" || ext.Version != pkg.Version {
-		t.Fatalf("version = %q, want package.json version %q", ext.Version, pkg.Version)
+}
+
+func TestGeminiExtensionManifestRejects(t *testing.T) {
+	const valid = `{
+  "name": "last9",
+  "version": "1.2.3",
+  "description": "d",
+  "mcpServers": {"last9": {"url": "` + geminiExtensionURL + `", "type": "http"}}
+}`
+	if err := validateGeminiExtension([]byte(valid), "1.2.3"); err != nil {
+		t.Fatalf("valid control rejected: %v", err)
+	}
+
+	server := func(extra string) string {
+		return strings.Replace(valid, `"type": "http"`, `"type": "http", `+extra, 1)
+	}
+	cases := map[string]struct {
+		manifest string
+		want     string
+	}{
+		"version drift":   {strings.Replace(valid, "1.2.3", "1.2.2", 1), "version"},
+		"missing url":     {strings.Replace(valid, `"url": "`+geminiExtensionURL+`", `, "", 1), "url"},
+		"wider toolsets":  {strings.Replace(valid, "toolsets=investigate", "toolsets=all", 1), "url"},
+		"sse type":        {strings.Replace(valid, `"type": "http"`, `"type": "sse"`, 1), "type"},
+		"no last9 server": {strings.Replace(valid, `"last9": {`, `"other": {`, 1), "last9"},
+		"httpUrl":         {server(`"httpUrl": "x"`), "httpUrl"},
+		"command":         {server(`"command": "x"`), "command"},
+		"args":            {server(`"args": ["x"]`), "args"},
+		"env":             {server(`"env": {"K": "v"}`), "env"},
+		"headers":         {server(`"headers": {"Authorization": "Bearer x"}`), "headers"},
+		"trust":           {server(`"trust": true`), "trust"},
+		"oauth":           {server(`"oauth": {"enabled": true}`), "oauth"},
+		"settings":        {strings.Replace(valid, `"description": "d",`, `"description": "d", "settings": [],`, 1), "settings"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := validateGeminiExtension([]byte(tc.manifest), "1.2.3")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want one naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// validateGeminiExtension checks the public, crawled manifest. Keys are
+// allowlisted so it can never gain secrets, a local command or `trust`.
+func validateGeminiExtension(raw []byte, pkgVersion string) error {
+	var ext struct {
+		Name        string                                `json:"name"`
+		Version     string                                `json:"version"`
+		Description string                                `json:"description"`
+		MCPServers  map[string]map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw, &ext); err != nil {
+		return err
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return err
+	}
+	if err := allowOnlyKeys(top, "name", "version", "description", "mcpServers"); err != nil {
+		return err
+	}
+
+	if ext.Name != "last9" {
+		return fmt.Errorf("name = %q, want last9", ext.Name)
+	}
+	if ext.Version == "" || ext.Version != pkgVersion {
+		return fmt.Errorf("version = %q, want package.json version %q", ext.Version, pkgVersion)
 	}
 	if ext.Description == "" {
-		t.Fatal("description must be set for the Gemini gallery")
+		return fmt.Errorf("description must be set for the Gemini gallery")
 	}
 
 	server, ok := ext.MCPServers["last9"]
 	if !ok {
-		t.Fatal("mcpServers must define last9")
+		return fmt.Errorf("mcpServers must define last9")
 	}
-	if server.HTTPURL != "" {
-		t.Fatal(`httpUrl is deprecated; use url with type "http"`)
+	if err := allowOnlyKeys(server, "url", "type"); err != nil {
+		return fmt.Errorf("mcpServers.last9: %w (hosted URL only; OAuth is discovered on 401)", err)
 	}
-	if server.Command != "" {
-		t.Fatal("hosted Gemini extension must not ship a local command")
+	var url, typ string
+	_ = json.Unmarshal(server["url"], &url)
+	_ = json.Unmarshal(server["type"], &typ)
+	if typ != "http" {
+		return fmt.Errorf("type = %q, want http", typ)
 	}
-	if len(server.Headers) != 0 {
-		t.Fatal("hosted Gemini extension must not embed auth headers")
+	if url != geminiExtensionURL {
+		return fmt.Errorf("url = %q, want investigate toolset with gemini-ext attribution", url)
 	}
-	if server.Type != "http" {
-		t.Fatalf("type = %q, want http", server.Type)
+	return nil
+}
+
+func allowOnlyKeys(obj map[string]json.RawMessage, allowed ...string) error {
+	for key := range obj {
+		if !slices.Contains(allowed, key) {
+			return fmt.Errorf("unexpected key %q", key)
+		}
 	}
-	if server.URL != "https://app.last9.io/api/mcp?toolsets=investigate&ref=gemini-ext" {
-		t.Fatalf("url = %q, want investigate toolset with gemini-ext attribution", server.URL)
-	}
+	return nil
 }
