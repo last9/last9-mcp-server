@@ -61,6 +61,9 @@ type traceValidationContext struct {
 	availableOutputs    map[string]struct{}
 	shadowedOutputs     map[string]struct{}
 	stringBackedAliases map[string]struct{}
+	// selectedOutputs types each select label since the last aggregate by its
+	// source, so a label is never classified by its spelling.
+	selectedOutputs map[string]traceColumnKind
 }
 
 type traceColumnKind uint8
@@ -78,6 +81,7 @@ const (
 func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 	hasResult := false
 	stringBackedAliases := map[string]struct{}{}
+	var selectedOutputs map[string]traceColumnKind
 	for i, stage := range stages {
 		stageType, _ := stage["type"].(string)
 		path := fmt.Sprintf("tracejson_query[%d]", i)
@@ -85,7 +89,8 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 		validation := traceValidationContext{
 			availableOutputs:    availableOutputs,
 			shadowedOutputs:     telemetry.CollectShadowedStageAliases(stages, i),
-			stringBackedAliases: traceStringAliasesForStage(stage, stringBackedAliases, availableOutputs),
+			stringBackedAliases: traceStringAliasesForStage(stage, stringBackedAliases, availableOutputs, selectedOutputs),
+			selectedOutputs:     selectedOutputs,
 		}
 		applyImplicitQuantileExactDefault(stage, hasResult)
 
@@ -155,8 +160,12 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 		}
 
 		hasResult = traceStageHasResult(stage, stageType, hasResult)
-		if stageType == "aggregate" || stageType == "window_aggregate" {
-			stringBackedAliases = nextTraceStringBackedAliases(stage, stringBackedAliases, validation.availableOutputs)
+		switch stageType {
+		case "aggregate", "window_aggregate":
+			stringBackedAliases = nextTraceStringBackedAliases(stage, stringBackedAliases, validation.availableOutputs, selectedOutputs)
+			selectedOutputs = nil
+		case "select":
+			selectedOutputs = traceSelectedOutputKinds(stage, validation)
 		}
 	}
 	return nil
@@ -913,34 +922,37 @@ func validateTraceAggregateReferences(function map[string]interface{}, path stri
 		if base == "$count" || base == "$rate" || base == "$uniq" {
 			continue
 		}
-		if kind == traceColumnNumeric {
+		if kind != traceColumnString {
 			continue
 		}
-		if _, stringBacked := traceStringFields[field]; stringBacked {
+		if _, builtIn := traceStringFields[field]; builtIn {
 			return &tracePipelineError{
 				category: traceCategoryInvalidField,
 				path:     fieldPath,
 				msg:      fmt.Sprintf("%s field %q at %s must be numeric; use Duration or a numeric attribute/resource field", name, field, fieldPath),
 			}
 		}
-		if _, stringBacked := validation.stringBackedAliases[field]; !stringBacked {
-			continue
-		}
 		return &tracePipelineError{
 			category: traceCategoryInvalidField,
 			path:     fieldPath,
-			msg:      fmt.Sprintf("%s field %q at %s is a string-backed groupby output and cannot be used by a numeric aggregate", name, field, fieldPath),
+			msg:      fmt.Sprintf("%s field %q at %s is a string-backed output and cannot be used by a numeric aggregate", name, field, fieldPath),
 		}
 	}
 	return nil
 }
 
-func nextTraceStringBackedAliases(stage map[string]interface{}, previous, availableOutputs map[string]struct{}) map[string]struct{} {
+func nextTraceStringBackedAliases(stage map[string]interface{}, previous, availableOutputs map[string]struct{}, selected map[string]traceColumnKind) map[string]struct{} {
 	next := map[string]struct{}{}
 	groupBy, _ := stage["groupby"].(map[string]interface{})
 	for field, rawAlias := range groupBy {
 		alias, _ := rawAlias.(string)
 		if alias == "" {
+			continue
+		}
+		if kind, ok := selected[field]; ok {
+			if kind == traceColumnString {
+				next[alias] = struct{}{}
+			}
 			continue
 		}
 		if _, available := availableOutputs[field]; available {
@@ -955,18 +967,42 @@ func nextTraceStringBackedAliases(stage map[string]interface{}, previous, availa
 	return next
 }
 
-func traceStringAliasesForStage(stage map[string]interface{}, previous, availableOutputs map[string]struct{}) map[string]struct{} {
+func traceStringAliasesForStage(stage map[string]interface{}, previous, availableOutputs map[string]struct{}, selected map[string]traceColumnKind) map[string]struct{} {
 	aliases := make(map[string]struct{}, len(previous))
 	for alias := range previous {
 		aliases[alias] = struct{}{}
 	}
-	for alias := range nextTraceStringBackedAliases(stage, previous, availableOutputs) {
+	for alias := range nextTraceStringBackedAliases(stage, previous, availableOutputs, selected) {
 		aliases[alias] = struct{}{}
 	}
 	return aliases
 }
 
+// traceSelectedOutputKinds types each select label by its source column.
+// Earlier labels stay visible unless the select projects without a wildcard.
+func traceSelectedOutputKinds(stage map[string]interface{}, validation traceValidationContext) map[string]traceColumnKind {
+	labels, _ := stage["labels"].(map[string]interface{})
+	selected := map[string]traceColumnKind{}
+	if _, wildcard := labels["*"]; wildcard || len(labels) == 0 {
+		for label, kind := range validation.selectedOutputs {
+			selected[label] = kind
+		}
+	}
+	for field, rawLabel := range labels {
+		label, _ := rawLabel.(string)
+		if field == "*" || label == "" {
+			continue
+		}
+		kind, _ := validateTraceReference(field, "", validation)
+		selected[label] = kind
+	}
+	return selected
+}
+
 func validateTraceReference(field, path string, validation traceValidationContext) (traceColumnKind, error) {
+	if kind, selected := validation.selectedOutputs[field]; selected {
+		return kind, nil
+	}
 	if _, available := validation.availableOutputs[field]; available {
 		if _, stringBacked := validation.stringBackedAliases[field]; stringBacked {
 			return traceColumnString, nil
