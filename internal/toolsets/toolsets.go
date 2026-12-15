@@ -16,6 +16,7 @@ var named = map[string][]string{
 		"get_service_profile",
 		"get_logs",
 		"get_service_logs",
+		"get_related_logs",
 		"get_log_patterns",
 		"get_emerging_log_patterns",
 		"get_log_attributes",
@@ -34,6 +35,7 @@ var named = map[string][]string{
 		"get_trace_attribute_values",
 		"get_trace_attribute_deviations",
 		"get_trace_waterfall",
+		"get_exceptions",
 	},
 	"metrics": {
 		"did_you_mean",

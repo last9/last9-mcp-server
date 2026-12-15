@@ -567,6 +567,19 @@ func TestDumpToolsHonorsToolsetsFilter(t *testing.T) {
 	}
 }
 
+func TestDumpToolsTracesToolsetIncludesExceptions(t *testing.T) {
+	allowed, err := toolsets.Parse("traces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range dumpServedTools(t, toolsets.Filter{Tools: allowed}) {
+		if tool.Name == "get_exceptions" {
+			return
+		}
+	}
+	t.Fatal("traces toolset does not serve get_exceptions")
+}
+
 func TestDumpToolsLoopsToolset(t *testing.T) {
 	want := map[string]string{
 		"get_loop":            prompts.GetLoopDescription,
@@ -777,6 +790,25 @@ func TestDumpToolsLogPatternToolsServedInLogsAndInvestigate(t *testing.T) {
 			if got := strings.Contains(buf.String(), `"name": "`+tool+`"`); got != want {
 				t.Errorf("toolset %q serves %s = %v, want %v", spec, tool, got, want)
 			}
+		}
+	}
+}
+
+func TestDumpToolsRelatedLogsIsScopedToLogs(t *testing.T) {
+	for spec, want := range map[string]bool{"logs": true, "": true, "metrics": false} {
+		allowed, err := toolsets.Parse(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := dumpTools(&buf, toolsets.Filter{Tools: allowed}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(buf.String(), `"name": "get_related_logs"`); got != want {
+			t.Errorf("toolset %q serves get_related_logs = %v, want %v", spec, got, want)
+		}
+		if want && !strings.Contains(buf.String(), "get_related_logs") {
+			t.Error("instructions omit get_related_logs")
 		}
 	}
 }

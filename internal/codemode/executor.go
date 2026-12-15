@@ -474,6 +474,16 @@ func suggestToolSignatures(reg *Registry, query string, limit int) []string {
 
 func bindGlobals(vm *goja.Runtime, state *runState) error {
 	last9Obj := vm.NewObject()
+	var callLimitError *goja.Object
+	throwToolError := func(err error) {
+		if strings.HasPrefix(err.Error(), "exceeded maximum of ") {
+			if callLimitError == nil {
+				callLimitError = vm.NewGoError(err)
+			}
+			panic(callLimitError)
+		}
+		panic(vm.NewGoError(err))
+	}
 	for _, name := range state.executor.registry.Names() {
 		toolName := name
 		if err := last9Obj.Set(toolName, func(call goja.FunctionCall) goja.Value {
@@ -483,7 +493,7 @@ func bindGlobals(vm *goja.Runtime, state *runState) error {
 			}
 			val, err := state.invokeTool(toolName, args)
 			if err != nil {
-				panic(vm.NewGoError(err))
+				throwToolError(err)
 			}
 			return vm.ToValue(val)
 		}); err != nil {
@@ -502,7 +512,7 @@ func bindGlobals(vm *goja.Runtime, state *runState) error {
 		}
 		val, err := state.invokeTool(toolName, args)
 		if err != nil {
-			panic(vm.NewGoError(err))
+			throwToolError(err)
 		}
 		return vm.ToValue(val)
 	}); err != nil {
@@ -518,7 +528,7 @@ func bindGlobals(vm *goja.Runtime, state *runState) error {
 	if err := last9Obj.Set("parallel", func(call goja.FunctionCall) goja.Value {
 		res, err := runParallel(state, call.Argument(0))
 		if err != nil {
-			panic(vm.NewGoError(err))
+			throwToolError(err)
 		}
 		return vm.ToValue(res)
 	}); err != nil {

@@ -190,6 +190,16 @@ func TestParseLogsIncludesInstantQuery(t *testing.T) {
 	}
 }
 
+func TestParseTracesIncludesExceptions(t *testing.T) {
+	set, err := Parse("traces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set.Allows("get_exceptions") {
+		t.Fatal("traces toolset must include get_exceptions (recommended for event exception grouping)")
+	}
+}
+
 func TestParseDomainToolsetsIncludeServiceProfile(t *testing.T) {
 	for _, spec := range []string{"logs", "traces", "metrics"} {
 		set, err := Parse(spec)
