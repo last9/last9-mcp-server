@@ -42,9 +42,18 @@ type sendFeedbackResult struct {
 	Message    string `json:"message"`
 }
 
+type ReceiptProvider func(context.Context, string) *apifeedback.Receipt
+
 func NewSendFeedbackHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
+	return newSendFeedbackHandler(client, cfg, nil)
+}
+
+func newSendFeedbackHandler(client *http.Client, cfg models.Config, receipt ReceiptProvider) func(context.Context, *mcp.CallToolRequest, SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
 		in := feedbackInput(ctx, args, req, cfg.ServerVersion)
+		if receipt != nil {
+			in.Receipt = receipt(ctx, in.ToolName)
+		}
 		if msg := invalidFeedbackReason(in); msg != "" {
 			return utils.ToolErrorResult(msg), nil, nil
 		}
