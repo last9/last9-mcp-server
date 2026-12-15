@@ -122,8 +122,6 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 	}
 }
 
-// withoutSuccessfulCallEvidence builds the text block the model reads: raw results of
-// successful calls stay in structuredContent only, failed calls keep theirs for recovery.
 func withoutSuccessfulCallEvidence(evidence ExecuteCodeEvidence) ExecuteCodeEvidence {
 	calls := make([]CallRecord, len(evidence.Calls))
 	for i, call := range evidence.Calls {
