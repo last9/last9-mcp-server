@@ -193,10 +193,10 @@ func (l traceResultLinker) resultLinks(query any, result map[string]interface{})
 	for _, id := range ids {
 		links[id] = l.builder.BuildTracesLink(l.startMs, l.endMs, nil, id, "")
 	}
+	// Only an exact TraceId lookup opens in trace mode: a broad filter that
+	// matched one trace in this window should still link to the query.
 	singleID := ""
-	if len(ids) == 1 {
-		singleID = ids[0]
-	} else if pipeline, ok := query.([]map[string]interface{}); ok {
+	if pipeline, ok := query.([]map[string]interface{}); ok {
 		if exactID, ok := extractExactTraceIDLookup(pipeline); ok {
 			singleID = exactID
 		}
