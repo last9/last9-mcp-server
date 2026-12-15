@@ -200,6 +200,29 @@ func TestTraceWaterfallHandlerPreservesEmptySpanArrays(t *testing.T) {
 	}
 }
 
+// The trace service encodes the span arrays of a trace with no spans (unknown
+// ID or wrong environment) as null; that insufficient evidence is terminal.
+func TestTraceWaterfallHandlerRelaysNullSpanArraysWhenNoSpansReturned(t *testing.T) {
+	noSpans := func(p map[string]any) {
+		p["evidence"].(map[string]any)["returned_spans"] = 0
+		p["evidence"].(map[string]any)["evidence_quality"] = "insufficient"
+		data := p["data"].(map[string]any)
+		data["summary"] = map[string]any{
+			"duration_ms": 0, "span_count": 0, "service_count": 0, "error_count": 0, "max_depth": 0, "root_span_ids": nil,
+		}
+		data["spans"], data["slowest_spans"], data["largest_self_time_contributors"] = nil, nil, nil
+	}
+	body := waterfallFixtureWith(t, noSpans)
+	call := callWaterfallHandler(t, http.StatusOK, body, GetTraceWaterfallArgs{TraceID: testValidTraceID})
+	if call.err != nil {
+		t.Fatalf("zero-span waterfall must be relayed: %v", call.err)
+	}
+	structured, ok := call.result.StructuredContent.(json.RawMessage)
+	if text := waterfallText(t, call.result); !ok || !bytes.Equal(structured, body) || text != string(body) {
+		t.Fatalf("service bytes changed between MCP outputs: text=%q structured=%q", text, structured)
+	}
+}
+
 func TestTraceWaterfallHandlerRejectsEnvelopeOutsideEvidenceSchema(t *testing.T) {
 	section := func(p map[string]any, key string) map[string]any { return p[key].(map[string]any) }
 	cases := map[string]func(map[string]any){
@@ -247,6 +270,8 @@ func TestTraceWaterfallHandlerRejectsDataOutsideWaterfallSchema(t *testing.T) {
 		"spans wrong type":      func(p map[string]any) { data(p)["spans"] = map[string]any{} },
 		"missing slowest spans": func(p map[string]any) { delete(data(p), "slowest_spans") },
 		"null contributors":     func(p map[string]any) { data(p)["largest_self_time_contributors"] = nil },
+		"null slowest spans":    func(p map[string]any) { data(p)["slowest_spans"] = nil },
+		"null root span ids":    func(p map[string]any) { data(p)["summary"].(map[string]any)["root_span_ids"] = nil },
 		"span item not object":  func(p map[string]any) { data(p)["spans"] = []any{"span"} },
 		"span missing span_id":  func(p map[string]any) { delete(firstSpan(p), "span_id") },
 		"span duration string":  func(p map[string]any) { firstSpan(p)["duration_ms"] = "12" },
