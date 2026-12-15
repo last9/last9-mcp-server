@@ -2,6 +2,7 @@ package logs
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -401,6 +402,65 @@ func TestPrepareLogJSONQueryPreservesNumericOutputsThroughRegrouping(t *testing.
 					t.Fatalf("unexpected error: %v", err)
 				}
 			})
+		}
+	}
+}
+
+func TestPrepareLogJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
+	grouping := func(stageType, source, alias string) map[string]interface{} {
+		stage := aggregateStage(fn1("$count"), "n")
+		if stageType == "window" {
+			stage = windowStage(fn1("$count"), "n")
+		}
+		stage["groupby"] = map[string]interface{}{source: alias}
+		return stage
+	}
+	consumers := map[string]func(map[string]interface{}, string) map[string]interface{}{
+		"aggregate": aggregateStage,
+		"window":    windowStage,
+	}
+	numericSources := map[string]func(stageType, alias string) []map[string]interface{}{
+		"aggregate output": func(stageType, alias string) []map[string]interface{} {
+			return []map[string]interface{}{aggregateStage(fn1("$sum", aggF), "total"), grouping(stageType, "total", alias)}
+		},
+		"regrouped numeric alias": func(stageType, alias string) []map[string]interface{} {
+			return []map[string]interface{}{
+				aggregateStage(fn1("$sum", aggF), "total"),
+				grouping("aggregate", "total", "ServiceName"),
+				grouping(stageType, "ServiceName", alias),
+			}
+		},
+	}
+	stringSources := map[string]func(stageType, alias string) []map[string]interface{}{
+		"raw SeverityText": func(stageType, alias string) []map[string]interface{} {
+			return []map[string]interface{}{grouping(stageType, "SeverityText", alias)}
+		},
+		"regrouped string alias": func(stageType, alias string) []map[string]interface{} {
+			return []map[string]interface{}{grouping("aggregate", "ServiceName", "svc"), grouping(stageType, "svc", alias)}
+		},
+	}
+
+	for _, alias := range []string{"bucket", "ServiceName", "Body"} {
+		for _, producerType := range []string{"aggregate", "window"} {
+			for kind, consumer := range consumers {
+				for sourceName, source := range numericSources {
+					stages := append(source(producerType, alias), consumer(fn1("$sum", alias), "v"))
+					if _, err := prepareLogJSONQuery(stages, "logjson_query"); err != nil {
+						t.Errorf("%s grouped by %s as %s, %s $sum: %v", sourceName, producerType, alias, kind, err)
+					}
+				}
+				for sourceName, source := range stringSources {
+					stages := append(source(producerType, alias), consumer(fn1("$sum", alias), "v"))
+					path := fmt.Sprintf("logjson_query[%d].function.$sum[0]", len(stages)-1)
+					if kind == "aggregate" {
+						path = fmt.Sprintf("logjson_query[%d].aggregates[0].function.$sum[0]", len(stages)-1)
+					}
+					t.Run(sourceName+"/"+producerType+"/"+alias+"/"+kind, func(t *testing.T) {
+						_, err := prepareLogJSONQuery(stages, "logjson_query")
+						requireInvalidField(t, err, path, "string")
+					})
+				}
+			}
 		}
 	}
 }

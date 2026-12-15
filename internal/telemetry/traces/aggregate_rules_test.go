@@ -2,6 +2,7 @@ package traces
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -513,6 +514,76 @@ func TestSanitizeTraceJSONQueryTypesSelectOutputsBySource(t *testing.T) {
 		aggStage(fn1("$sum", "bucket"), "v"),
 	})
 	requireTraceInvalidField(t, err, "tracejson_query[2].aggregates[0].function.$sum[0]", "string-backed")
+}
+
+func TestSanitizeTraceJSONQueryTypesGroupByOutputsBySource(t *testing.T) {
+	grouping := func(stageType, source, alias string) map[string]interface{} {
+		stage := aggStage(fn1("$count"), "n")
+		if stageType == "window" {
+			stage = winStage(fn1("$count"), "n")
+		}
+		stage["groupby"] = map[string]interface{}{source: alias}
+		return stage
+	}
+	consumers := map[string]func(map[string]interface{}, string) map[string]interface{}{
+		"aggregate": func(fn map[string]interface{}, as string) map[string]interface{} { return aggStage(fn, as) },
+		"window":    winStage,
+	}
+
+	numericSources := map[string]func(stageType, alias string) []map[string]interface{}{
+		"raw Duration": func(stageType, alias string) []map[string]interface{} {
+			return []map[string]interface{}{grouping(stageType, "Duration", alias)}
+		},
+		"selected Duration": func(stageType, alias string) []map[string]interface{} {
+			return []map[string]interface{}{
+				{"type": "select", "labels": map[string]interface{}{"Duration": "SpanName"}},
+				grouping(stageType, "SpanName", alias),
+			}
+		},
+		"aggregate output": func(stageType, alias string) []map[string]interface{} {
+			return []map[string]interface{}{aggStage(fn1("$sum", "Duration"), "total"), grouping(stageType, "total", alias)}
+		},
+		"regrouped numeric alias": func(stageType, alias string) []map[string]interface{} {
+			return []map[string]interface{}{grouping("aggregate", "Duration", "ServiceName"), grouping(stageType, "ServiceName", alias)}
+		},
+	}
+	stringSources := map[string]func(stageType, alias string) []map[string]interface{}{
+		"raw ServiceName": func(stageType, alias string) []map[string]interface{} {
+			return []map[string]interface{}{grouping(stageType, "ServiceName", alias)}
+		},
+		"selected ServiceName": func(stageType, alias string) []map[string]interface{} {
+			return []map[string]interface{}{
+				{"type": "select", "labels": map[string]interface{}{"ServiceName": "label"}},
+				grouping(stageType, "label", alias),
+			}
+		},
+		"regrouped string alias": func(stageType, alias string) []map[string]interface{} {
+			return []map[string]interface{}{grouping("aggregate", "SpanName", "Duration"), grouping(stageType, "Duration", alias)}
+		},
+	}
+
+	for _, alias := range []string{"bucket", "ServiceName", "TraceId"} {
+		for _, producerType := range []string{"aggregate", "window"} {
+			for kind, consumer := range consumers {
+				for sourceName, source := range numericSources {
+					stages := append(source(producerType, alias), consumer(fn1("$sum", alias), "v"))
+					if err := SanitizeTraceJSONQuery(stages); err != nil {
+						t.Errorf("%s grouped by %s as %s, %s $sum: %v", sourceName, producerType, alias, kind, err)
+					}
+				}
+				for sourceName, source := range stringSources {
+					stages := append(source(producerType, alias), consumer(fn1("$sum", alias), "v"))
+					path := fmt.Sprintf("tracejson_query[%d].function.$sum[0]", len(stages)-1)
+					if kind == "aggregate" {
+						path = fmt.Sprintf("tracejson_query[%d].aggregates[0].function.$sum[0]", len(stages)-1)
+					}
+					t.Run(sourceName+"/"+producerType+"/"+alias+"/"+kind, func(t *testing.T) {
+						requireTraceInvalidField(t, SanitizeTraceJSONQuery(stages), path, "numeric")
+					})
+				}
+			}
+		}
+	}
 }
 
 func TestSanitizeTraceJSONQueryRejectsEmptyAlias(t *testing.T) {
