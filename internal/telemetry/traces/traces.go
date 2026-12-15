@@ -182,7 +182,6 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 
 const maxTraceLinksPerResponse = 25
 
-// traceResultLinker builds trace deep links over the window a query ran on.
 type traceResultLinker struct {
 	builder        *deeplink.Builder
 	startMs, endMs int64
