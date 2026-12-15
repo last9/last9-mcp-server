@@ -220,6 +220,7 @@ func TestDeviationResponseRejectsEnvelopeOutsideEvidenceSchema(t *testing.T) {
 		"request.scope.service_name":        {missing, nil, 1, ""},
 		"request.scope.environment":         {missing, nil, 1, ""},
 		"request.scope.operation":           {1, true},
+		"request.scope.trace_id":            {testValidTraceID},
 		"request.requested_window":          {missing, nil, []any{}, map[string]any{}},
 		"request.requested_window.start":    {missing, nil, 1},
 		"request.requested_window.end":      {missing, nil, 1},

@@ -209,6 +209,11 @@ func TestTraceWaterfallHandlerRejectsEnvelopeOutsideEvidenceSchema(t *testing.T)
 		"empty provenance":   func(p map[string]any) { section(p, "evidence")["provenance"] = map[string]any{} },
 		"window boundary":    func(p map[string]any) { section(section(p, "request"), "effective_window")["boundary"] = "closed" },
 		"scope without form": func(p map[string]any) { section(p, "request")["scope"] = map[string]any{} },
+		"scope with both forms": func(p map[string]any) {
+			scope := section(section(p, "request"), "scope")
+			scope["service_name"], scope["environment"] = "checkout", "production"
+		},
+		"trace scope with service": func(p map[string]any) { section(section(p, "request"), "scope")["service_name"] = "checkout" },
 	}
 	args := GetTraceWaterfallArgs{TraceID: testValidTraceID}
 	for name, edit := range cases {
@@ -222,6 +227,12 @@ func TestTraceWaterfallHandlerRejectsEnvelopeOutsideEvidenceSchema(t *testing.T)
 		valid := waterfallFixtureWith(t, func(p map[string]any) { section(p, "evidence")["warnings"] = []any{"spans_truncated"} })
 		if call := callWaterfallHandler(t, http.StatusOK, valid, args); call.err != nil {
 			t.Fatalf("valid re-encoded waterfall must be accepted: %v", call.err)
+		}
+	})
+	t.Run("trace scope with environment control", func(t *testing.T) {
+		valid := waterfallFixtureWith(t, func(p map[string]any) { section(section(p, "request"), "scope")["environment"] = "production" })
+		if call := callWaterfallHandler(t, http.StatusOK, valid, args); call.err != nil {
+			t.Fatalf("trace scope qualified by environment must be accepted: %v", call.err)
 		}
 	})
 }
