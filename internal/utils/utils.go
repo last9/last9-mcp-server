@@ -372,8 +372,26 @@ type Datasource struct {
 	} `json:"properties"`
 }
 
+// normalizeAPIHost trims a configured API host and rejects anything but host[:port]:
+// the same value builds both the API base URL and the dashboard deep links.
+func normalizeAPIHost(raw string) (string, error) {
+	host := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if host == "" {
+		return "", nil
+	}
+	if u, err := url.Parse("https://" + host); err != nil || u.Host != host || strings.ContainsAny(host, "@ \t") {
+		return "", fmt.Errorf("invalid api_host %q (-api_host / LAST9_API_HOST): use a bare host[:port] such as app.last9.io, without scheme or path", raw)
+	}
+	return host, nil
+}
+
 // PopulateAPICfg populates the API configuration with necessary details
 func PopulateAPICfg(cfg *models.Config) error {
+	apiHost, err := normalizeAPIHost(cfg.APIHost)
+	if err != nil {
+		return err
+	}
+	cfg.APIHost = apiHost
 	if cfg.TokenManager == nil {
 		return errors.New("TokenManager is required but not initialized")
 	}
@@ -393,7 +411,6 @@ func PopulateAPICfg(cfg *models.Config) error {
 
 	client := last9mcp.WithHTTPTracing(&http.Client{Timeout: constants.DefaultHTTPTimeout})
 
-	apiHost := cfg.APIHost
 	if apiHost == "" {
 		audURL, parseErr := url.Parse(actionURL)
 		if parseErr != nil {
