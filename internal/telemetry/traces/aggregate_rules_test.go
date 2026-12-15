@@ -441,6 +441,14 @@ func TestSanitizeTraceJSONQueryTypesSelectOutputsBySource(t *testing.T) {
 				{"type": "select", "labels": map[string]interface{}{"Duration": alias}},
 				{"type": "select", "order": []interface{}{alias}},
 			},
+			"column then retained": {
+				{"type": "select", "labels": map[string]interface{}{"Duration": alias}},
+				{"type": "select", "labels": map[string]interface{}{alias: ""}},
+			},
+			"column then retained with wildcard": {
+				{"type": "select", "labels": map[string]interface{}{"Duration": alias}},
+				{"type": "select", "labels": map[string]interface{}{"*": "", alias: ""}},
+			},
 			"aggregate output": {
 				aggStage(fn1("$sum", "Duration"), "total"),
 				{"type": "select", "labels": map[string]interface{}{"total": alias}},
@@ -460,13 +468,18 @@ func TestSanitizeTraceJSONQueryTypesSelectOutputsBySource(t *testing.T) {
 
 	for _, source := range []string{"ServiceName", "TraceId"} {
 		for kind, consumer := range consumers {
-			stages := []map[string]interface{}{
-				{"type": "select", "labels": map[string]interface{}{source: "label"}},
-				consumer(fn1("$sum", "label"), "v"),
-			}
-			err := SanitizeTraceJSONQuery(stages)
-			if err == nil || !strings.Contains(err.Error(), "string-backed") {
-				t.Errorf("%s selected as label, %s $sum: error = %v, want a string-backed error", source, kind, err)
+			for producerName, producer := range map[string][]map[string]interface{}{
+				"selected": {{"type": "select", "labels": map[string]interface{}{source: "label"}}},
+				"selected then retained": {
+					{"type": "select", "labels": map[string]interface{}{source: "label"}},
+					{"type": "select", "labels": map[string]interface{}{"label": ""}},
+				},
+			} {
+				stages := append(append([]map[string]interface{}{}, producer...), consumer(fn1("$sum", "label"), "v"))
+				err := SanitizeTraceJSONQuery(stages)
+				if err == nil || !strings.Contains(err.Error(), "string-backed") {
+					t.Errorf("%s %s as label, %s $sum: error = %v, want a string-backed error", source, producerName, kind, err)
+				}
 			}
 		}
 	}
@@ -480,6 +493,16 @@ func TestSanitizeTraceJSONQueryTypesSelectOutputsBySource(t *testing.T) {
 	}
 	if err := SanitizeTraceJSONQuery(numericRegroup); err != nil {
 		t.Errorf("numeric ServiceName label regrouped: %v", err)
+	}
+	retainedRegroup := aggStage(fn1("$count"), "n")
+	retainedRegroup["groupby"] = map[string]interface{}{"ServiceName": "bucket"}
+	if err := SanitizeTraceJSONQuery([]map[string]interface{}{
+		{"type": "select", "labels": map[string]interface{}{"Duration": "ServiceName"}},
+		{"type": "select", "labels": map[string]interface{}{"ServiceName": ""}},
+		retainedRegroup,
+		aggStage(fn1("$sum", "bucket"), "v"),
+	}); err != nil {
+		t.Errorf("numeric ServiceName label retained then regrouped: %v", err)
 	}
 
 	stringRegroup := aggStage(fn1("$count"), "n")
