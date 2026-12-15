@@ -231,6 +231,31 @@ func TestSanitizeTraceJSONQueryRejectsExactQuantileOfKnownStringField(t *testing
 	}
 }
 
+func TestSanitizeTraceJSONQueryRejectsNumericAggregateOfBuiltInStringField(t *testing.T) {
+	for _, field := range []string{"ServiceName", "SpanName", "StatusCode", "TraceId"} {
+		for _, fn := range []map[string]interface{}{
+			fn1("$sum", field), fn1("$avg", field), fn1("$sum_over_time", field),
+			fn1("$quantile", 0.95, field), fn1("$apdex_score", 0.5, field),
+		} {
+			for kind, stage := range map[string]map[string]interface{}{
+				"aggregate": aggStage(fn, "t"),
+				"window":    winStage(fn, "t"),
+			} {
+				err := SanitizeTraceJSONQuery([]map[string]interface{}{stage})
+				if err == nil || !strings.Contains(err.Error(), "must be numeric") {
+					t.Errorf("%s %v over %s: error = %v, want a numeric-field error", kind, fn, field, err)
+				}
+			}
+		}
+	}
+
+	for _, fn := range []map[string]interface{}{fn1("$count", "SpanName"), fn1("$uniq", "TraceId"), fn1("$sum", "Duration")} {
+		if err := SanitizeTraceJSONQuery([]map[string]interface{}{aggStage(fn, "t")}); err != nil {
+			t.Errorf("%v: %v", fn, err)
+		}
+	}
+}
+
 func TestSanitizeTraceJSONQueryDefaultsQuantileExactToEveryWindowResult(t *testing.T) {
 	for _, operator := range []string{"$quantile_exact"} {
 		for kind, consumer := range map[string]func(map[string]interface{}, string) map[string]interface{}{

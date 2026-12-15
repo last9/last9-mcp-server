@@ -219,6 +219,31 @@ func TestPrepareLogJSONQueryRejectsQuantileOfBuiltInStringField(t *testing.T) {
 	requireInvalidField(t, err, "logjson_query[2].aggregates[0].function.$quantile_exact[1]", "built-in string field")
 }
 
+func TestPrepareLogJSONQueryRejectsNumericAggregateOfBuiltInStringField(t *testing.T) {
+	for _, field := range []string{"Body", "ServiceName", "SeverityText"} {
+		for _, operator := range []string{"$sum", "$avg", "$max", "$sum_over_time"} {
+			for kind, stage := range map[string]map[string]interface{}{
+				"aggregate": aggregateStage(fn1(operator, field), "t"),
+				"window":    windowStage(fn1(operator, field), "t"),
+			} {
+				t.Run(field+"/"+operator+"/"+kind, func(t *testing.T) {
+					_, err := prepareLogJSONQuery([]map[string]interface{}{stage}, "logjson_query")
+					requireInvalidField(t, err, "logjson_query[0]."+map[string]string{
+						"aggregate": "aggregates[0].function.",
+						"window":    "function.",
+					}[kind]+operator+"[0]", "built-in string field")
+				})
+			}
+		}
+	}
+
+	for _, fn := range []map[string]interface{}{fn1("$count", "SeverityText"), fn1("$uniq", "ServiceName")} {
+		if _, err := prepareLogJSONQuery([]map[string]interface{}{aggregateStage(fn, "t")}, "logjson_query"); err != nil {
+			t.Errorf("%v: %v", fn, err)
+		}
+	}
+}
+
 func TestPrepareLogJSONQueryAcceptsNumericOutputNamedForBuiltInStringField(t *testing.T) {
 	for _, field := range []string{"Body", "ServiceName"} {
 		for _, operator := range []string{"$quantile", "$quantile_exact"} {
