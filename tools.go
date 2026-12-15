@@ -23,6 +23,7 @@ import (
 	"last9-mcp/internal/docs"
 	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/grafana"
+	"last9-mcp/internal/knowledge"
 	"last9-mcp/internal/loops"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
@@ -541,6 +542,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Search Last9 Documentation"),
 		Description: prompts.SearchDocsDescription,
 	}, docs.NewSearchDocsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "search_ai_knowledge",
+		Annotations: readOnlyTool("Search AI Knowledge"),
+		Description: prompts.SearchAIKnowledgeDescription,
+	}, knowledge.NewSearchAIKnowledgeHandler(client, cfg)))
 
 	// A write, since a report leaves the caller's context for the Last9 team. It changes
 	// nothing in the caller's organization, so admit still serves it in read-only mode.
