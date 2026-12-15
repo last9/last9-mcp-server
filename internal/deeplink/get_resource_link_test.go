@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/prompts"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -299,5 +302,27 @@ func TestGetResourceLinkValidationErrors(t *testing.T) {
 				t.Errorf("expected non-empty error text, got %+v", res.Content)
 			}
 		})
+	}
+}
+
+// Callers learn which arguments each resource_type reads only from the
+// description; the schema keeps short per-field text to fit the token budget.
+func TestGetResourceLinkDescriptionNamesEveryArgument(t *testing.T) {
+	var names []string
+	argsType := reflect.TypeOf(GetResourceLinkArgs{})
+	for i := 0; i < argsType.NumField(); i++ {
+		name, _, _ := strings.Cut(argsType.Field(i).Tag.Get("json"), ",")
+		if name != "params" {
+			names = append(names, name)
+		}
+	}
+	for key := range allowedResourceLinkParams {
+		names = append(names, "params."+key)
+	}
+
+	for _, name := range names {
+		if !regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`).MatchString(prompts.GetResourceLinkDescription) {
+			t.Errorf("description does not document argument %q", name)
+		}
 	}
 }
