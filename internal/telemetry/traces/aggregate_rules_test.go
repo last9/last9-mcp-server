@@ -14,7 +14,6 @@ type aggregateRuleCase struct {
 	substr string
 }
 
-// fieldError is the invalid-field error a case expects at path.
 type fieldError struct{ path, substr string }
 
 func fn1(op string, args ...interface{}) map[string]interface{} {

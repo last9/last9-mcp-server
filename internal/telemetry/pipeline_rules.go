@@ -159,7 +159,6 @@ func ValidateAggregateAlias(as interface{}, path string) *PipelineArgError {
 	return &PipelineArgError{path, fmt.Sprintf(`"as" at %s must be one plain name (letters, digits, underscore; at least one letter or underscore), e.g. "p99_latency"; got %q`, path, fmt.Sprint(as))}
 }
 
-// Comparison is one filter operator applied to Field, with Value at Path.
 type Comparison struct {
 	Operator, Field string
 	Value           interface{}
