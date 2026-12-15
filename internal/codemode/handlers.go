@@ -100,14 +100,18 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 		res, err := exec.Run(ctx, args.Code)
 		fallback := formatExecuteCodeResponse(res, err, exec.limits.MaxOutputBytes)
 		evidence := executeCodeEvidence(res, fallback, err != nil)
-		evidence, encoded, marshalErr := boundExecuteCodeEvidence(evidence, exec.limits.MaxOutputBytes)
+		structured, _, marshalErr := boundExecuteCodeEvidence(evidence, exec.limits.MaxOutputBytes)
+		if marshalErr != nil {
+			return nil, nil, fmt.Errorf("marshal execute_code result: %w", marshalErr)
+		}
+		_, text, marshalErr := boundExecuteCodeEvidence(withoutSuccessfulCallEvidence(evidence), exec.limits.MaxOutputBytes)
 		if marshalErr != nil {
 			return nil, nil, fmt.Errorf("marshal execute_code result: %w", marshalErr)
 		}
 		result := &mcp.CallToolResult{
 			IsError:           err != nil,
-			Content:           []mcp.Content{&mcp.TextContent{Text: string(encoded)}},
-			StructuredContent: evidence,
+			Content:           []mcp.Content{&mcp.TextContent{Text: string(text)}},
+			StructuredContent: structured,
 		}
 		if errors.Is(err, errExecutionTimeout) {
 			// Keeps the call trace: the tool-call deadline would otherwise
@@ -116,6 +120,19 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 		}
 		return result, nil, nil
 	}
+}
+
+func withoutSuccessfulCallEvidence(evidence ExecuteCodeEvidence) ExecuteCodeEvidence {
+	calls := make([]CallRecord, len(evidence.Calls))
+	for i, call := range evidence.Calls {
+		if !call.IsError && call.Executed {
+			call.Evidence = nil
+			call.EvidenceTruncated = false
+		}
+		calls[i] = call
+	}
+	evidence.Calls = calls
+	return evidence
 }
 
 func boundExecuteCodeEvidence(evidence ExecuteCodeEvidence, maxBytes int) (ExecuteCodeEvidence, []byte, error) {
