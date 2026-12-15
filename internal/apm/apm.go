@@ -33,18 +33,18 @@ type apiPromInstantResp []struct {
 
 // Input structs for MCP SDK handlers
 type ServiceEnvironmentsArgs struct {
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start. Defaults to end minus lookback_minutes."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end. Defaults to start plus lookback_minutes, or now if both bounds are omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Window in minutes (default 60, minimum 1). Ignored with both bounds."`
-	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Optional service name to filter environments for (e.g. my-api). When omitted, returns environments across all services."`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Ignored with both bounds."`
+	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Service filter, default all services"`
 }
 
 type ServiceDependencyGraphArgs struct {
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start. Defaults to end minus lookback_minutes."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end. Defaults to start plus lookback_minutes, or now if both bounds are omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Window in minutes (default 60, minimum 1). Ignored with both bounds."`
-	Env             string  `json:"env,omitempty" jsonschema:"Exact environment, e.g. production or ^production$. Omit, empty or .* for all. No alternation or wildcards. Use get_service_summary for regex."`
-	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Service name to focus on in the dependency graph (e.g. api-service)"`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Ignored with both bounds."`
+	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. For regex use get_service_summary."`
+	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Service to inspect"`
 }
 
 func resolveTimeRange(startTimeISO, endTimeISO string, lookbackMinutes float64) (int64, int64, error) {

@@ -19,7 +19,7 @@ import (
 
 type SetDashboardLockArgs struct {
 	ID     string `json:"id" jsonschema:"(Required) Dashboard UUID"`
-	Locked *bool  `json:"locked" jsonschema:"(Required) true locks the dashboard against edits and deletes; false unlocks it"`
+	Locked *bool  `json:"locked" jsonschema:"(Required) Block edits and deletion"`
 }
 
 func NewSetDashboardLockHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, SetDashboardLockArgs) (*mcp.CallToolResult, any, error) {

@@ -39,12 +39,12 @@ const DefaultAlertsWindow = 15 * time.Minute
 const alertSnapshotClockSkew = 5 * time.Second
 
 type GetAlertsArgs struct {
-	Limit           *int    `json:"limit,omitempty" jsonschema:"Positive maximum number of alert instances to show across all rules after state filtering. Omit for all matches."`
-	State           string  `json:"state,omitempty" jsonschema:"Filter alert instances by firing or normal. For both states omit the state key entirely. Never send null or all."`
+	Limit           *int    `json:"limit,omitempty" jsonschema:"Positive cross-rule cap after filtering, default unlimited"`
+	State           string  `json:"state,omitempty" jsonschema:"firing or normal. Omit for both, never null or all."`
 	TimeISO         string  `json:"time_iso,omitempty" jsonschema:"RFC3339 snapshot time, at or before now; up to 5 seconds of clock skew allowed. Preferred over timestamp; omit both only for a current-time snapshot."`
 	Timestamp       float64 `json:"timestamp,omitempty" jsonschema:"Unix seconds snapshot time, at or before now; up to 5 seconds of clock skew allowed. Deprecated alias; omit both only for a current-time snapshot."`
 	Window          float64 `json:"window,omitempty" jsonschema:"Seconds to look back from the snapshot time (default: 900, range: 1-3600). For an interval, time_iso is its end and window its length."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Time window in minutes (default: 15, range: 1-60). Used only when window is omitted."`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (1–60, default 15) without window"`
 }
 
 func GetAlertsInputSchema() *jsonschema.Schema {

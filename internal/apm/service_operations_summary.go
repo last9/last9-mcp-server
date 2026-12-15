@@ -17,12 +17,12 @@ import (
 )
 
 type ServiceOperationsSummaryArgs struct {
-	Limit           *int    `json:"limit,omitempty" jsonschema:"Maximum number of operations, ranked by descending requests per minute. Positive integer; omitted returns all operations."`
-	ServiceName     string  `json:"service_name" jsonschema:"(Required) Name of the service to get operations summary for"`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start. Defaults to end minus lookback_minutes."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end. Defaults to start plus lookback_minutes, or now if both bounds are omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Window in minutes (default 60, minimum 1). Ignored with both bounds."`
-	Env             string  `json:"env,omitempty" jsonschema:"Exact environment, e.g. production or ^production$. Omit, empty or .* for all. No alternation or wildcards. Use get_service_summary for regex."`
+	Limit           *int    `json:"limit,omitempty" jsonschema:"Top operations by descending requests/minute. Positive, default all."`
+	ServiceName     string  `json:"service_name" jsonschema:"(Required) Service name"`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Ignored with both bounds."`
+	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. For regex use get_service_summary."`
 }
 
 type ServiceOperationsSummaryResponse struct {

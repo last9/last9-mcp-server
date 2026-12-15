@@ -16,7 +16,7 @@ import (
 
 type MuteAlertGroupArgs struct {
 	EntityID string `json:"entity_id" jsonschema:"(Required) Alert group/entity UUID whose rules are all muted"`
-	Until    *int64 `json:"until" jsonschema:"(Required) Unix epoch seconds when the mute ends; 0 unmutes the group; a negative value such as -1 mutes indefinitely"`
+	Until    *int64 `json:"until" jsonschema:"(Required) Unix seconds. Zero unmutes, negative indefinite."`
 }
 
 func NewMuteAlertGroupHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, MuteAlertGroupArgs) (*mcp.CallToolResult, any, error) {

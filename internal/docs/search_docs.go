@@ -51,7 +51,7 @@ type Hit struct {
 
 type SearchDocsArgs struct {
 	Query string `json:"query" jsonschema:"(Required) Search terms; must not be empty"`
-	Limit int    `json:"limit,omitempty" jsonschema:"Maximum pages to return; defaults to 5 and is clamped to 1..5"`
+	Limit int    `json:"limit,omitempty" jsonschema:"Pages (1–5, default 5)"`
 }
 
 func NewSearchDocsHandler(client *http.Client, _ models.Config) func(context.Context, *mcp.CallToolRequest, SearchDocsArgs) (*mcp.CallToolResult, any, error) {
