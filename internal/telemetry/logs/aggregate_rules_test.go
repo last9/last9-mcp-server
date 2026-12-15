@@ -272,9 +272,12 @@ func TestPrepareLogJSONQueryDefaultsQuantileExactToWindowGroupByResult(t *testin
 		} {
 			producer := windowStage(fn1("$count"), "n")
 			producer["groupby"] = map[string]interface{}{aggF: "__result__"}
-			stages := []map[string]interface{}{producer, consumer(fn1(operator, 0.99), "p99")}
+			stages := []map[string]interface{}{testCanonicalNumericFilter(aggF), producer, consumer(fn1(operator, 0.99), "p99")}
 			if _, err := prepareLogJSONQuery(stages, "logjson_query"); err != nil {
 				t.Errorf("%s consumed %s groupby result: %v", kind, operator, err)
+			}
+			if _, err := prepareLogJSONQuery(stages[1:], "logjson_query"); err == nil || !strings.Contains(err.Error(), "numeric $regex") {
+				t.Errorf("%s consumed %s unguarded groupby result: want numeric $regex error, got %v", kind, operator, err)
 			}
 		}
 	}

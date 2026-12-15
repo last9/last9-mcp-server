@@ -389,9 +389,6 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 		groupBy, _ := stage["groupby"].(map[string]interface{})
 		for field, rawAlias := range groupBy {
 			alias, _ := rawAlias.(string)
-			if alias == "__result__" {
-				continue
-			}
 			nextGroupedAliases[alias] = struct{}{}
 			if _, isOutput := aggregateOutputs[field]; isOutput {
 				continue
