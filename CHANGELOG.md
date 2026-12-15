@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `search_ai_knowledge` searches organization-provided AI knowledge, reports pending or failed uploads without claiming their contents, and returns an actionable error when the backend does not support search (#861).
 - `get_related_logs` fetches chronological log entries around one nanosecond timestamp by service, resource or log attributes, or trace ID; it reports partial reads, exhausted windows, failed chunks, trace-to-service fallback, and bounds large responses to entries closest to the anchor (#854).
 - `create_alert_group` creates an empty AlertStudio alert group with UI-matching defaults, refuses case-insensitive duplicate names, and returns its id for the existing alert-authoring workflow (#860).
 - Loops read tools (`loops` toolset): `get_loops_status`, `list_loop_templates`, `list_loops`, and `get_loop`. They call org Loops routes, map `LOOPS_NOT_ENABLED` to an actionable response, and redact secret-bearing graph fields and values, including Cookie headers, on `get_loop`. Create and lifecycle tools are follow-ups (#638).
@@ -34,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - CI uses [tare-mcp](https://github.com/marketplace/actions/tare-mcp) to enforce separate token budgets for standard and Code Mode catalogs with and without writes. It reports the largest tool and schema changes on pull requests and checks the default catalog badge. Refresh the badge with `make tare-badge` (#884).
+- `send_feedback` is annotated as a non-destructive, open-world write instead of read-only, so clients that confirm writes now ask before a report is sent; read-only mode still serves it. Reports have labeled credentials (`key=value`, bearer and basic values), JWTs, and email addresses redacted from `summary` and `details` before sending; bare keys are not, and the description says so (#888).
 - Exception investigation guidance now routes log-heavy or severity-less services to an ERROR-gated `get_logs` aggregate even when the service is known, instead of letting the general known-service preference select `get_service_logs`, which cannot execute aggregate pipelines (#876).
 - The MCP Server Card (`/server-card`, `/mcp/server-card`) and the registry `server.json` now list profiles among the supported data and carry the Last9 icon (`https://last9.io/favicon.png`, 256×256 PNG) in `icons`, so registries and clients can display it (#830).
 - Tool definitions are smaller: dashboard and alert authoring details and emerging-log comparison rules now live in reference resources, repeated schema prose is shorter, and CI caps both individual definitions and the full catalog to prevent token-cost regressions (#719).

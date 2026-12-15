@@ -23,6 +23,7 @@ import (
 	"last9-mcp/internal/docs"
 	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/grafana"
+	"last9-mcp/internal/knowledge"
 	"last9-mcp/internal/loops"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
@@ -42,8 +43,8 @@ import (
 )
 
 // Tool annotations drive client permissions: a client may run a read-only tool
-// without asking, and always confirms a destructive one. Every tool acts only on
-// the caller's own Last9 organization, so none is open-world.
+// without asking, and always confirms a destructive one. Tools built by these helpers
+// act only on the caller's own Last9 organization, so none is open-world.
 func readOnlyTool(title string) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: boolPtr(false)}
 }
@@ -109,7 +110,8 @@ func (g *toolGate) admit(tool *mcp.Tool) bool {
 	// Missing annotations count as write, so read-only mode fails closed.
 	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
 	g.readOnly[tool.Name] = readOnly
-	if !g.filter.Allows(tool.Name, readOnly) {
+	// send_feedback is a write that read-only mode still serves; see its registration.
+	if !g.filter.Allows(tool.Name, readOnly || tool.Name == "send_feedback") {
 		return false
 	}
 	g.served[tool.Name] = struct{}{}
@@ -188,7 +190,7 @@ func (g *toolGate) directlyServedOrder() []string {
 
 func (g *toolGate) servesDirectly(name string) bool {
 	_, configured := g.codeModeDirect[name]
-	return !g.codeMode || !g.readOnly[name] || name == "send_feedback" || configured
+	return !g.codeMode || !g.readOnly[name] || configured
 }
 
 func (g *toolGate) checkCodeModeDirect() error {
@@ -217,8 +219,7 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 		return nil
 	}
 	gate.pending = append(gate.pending, func() error {
-		// Feedback is available in read-only mode, but delivery cannot safely be retried.
-		readOnly := gate.readOnly[tool.Name] && tool.Name != "send_feedback"
+		readOnly := gate.readOnly[tool.Name]
 		if gate.codeMode && readOnly {
 			wrapped := withCallDeadline(gate.callTimeout, true, handler)
 			entry, err := buildCodeModeEntry(tool, wrapped, gate.served.Allows)
@@ -542,11 +543,21 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.SearchDocsDescription,
 	}, docs.NewSearchDocsHandler(client, cfg)))
 
-	// Read-only: feedback changes nothing in the caller's organization, and an agent on
-	// a --read-only server needs a way to report problems too.
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "send_feedback",
-		Annotations: readOnlyTool("Send Feedback"),
+		Name:        "search_ai_knowledge",
+		Annotations: readOnlyTool("Search AI Knowledge"),
+		Description: prompts.SearchAIKnowledgeDescription,
+	}, knowledge.NewSearchAIKnowledgeHandler(client, cfg)))
+
+	// A write, since a report leaves the caller's context for the Last9 team. It changes
+	// nothing in the caller's organization, so admit still serves it in read-only mode.
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name: "send_feedback",
+		Annotations: &mcp.ToolAnnotations{
+			Title:           "Send Feedback",
+			DestructiveHint: boolPtr(false),
+			OpenWorldHint:   boolPtr(true),
+		},
 		Description: prompts.SendFeedbackDescription,
 	}, feedback.NewSendFeedbackHandler(client, cfg)))
 

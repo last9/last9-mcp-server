@@ -73,7 +73,8 @@ func withNames(names []string, extra ...string) []string {
 func TestDumpToolsReadOnlyServesOnlyReadTools(t *testing.T) {
 	served := dumpServedTools(t, toolsets.Filter{ReadOnly: true})
 	for _, tool := range served {
-		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+		// send_feedback is the one write read-only mode serves.
+		if tool.Name != "send_feedback" && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
 			t.Errorf("%s: served in read-only mode without readOnlyHint: true", tool.Name)
 		}
 	}
@@ -270,7 +271,7 @@ func TestHTTPModeHonorsReadOnly(t *testing.T) {
 			t.Fatalf("list tools: %v", err)
 		}
 		listed = append(listed, tool.Name)
-		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+		if tool.Name != "send_feedback" && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
 			t.Errorf("%s: listed over HTTP in read-only mode without readOnlyHint: true", tool.Name)
 		}
 	}

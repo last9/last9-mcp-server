@@ -1199,6 +1199,32 @@
     ],
     "type": "object"
   },
+  "send_feedback": {
+    "additionalProperties": false,
+    "properties": {
+      "category": {
+        "description": "(Required) One of: bug, wrong_result, missing_capability, confusing_description, slow, praise, other",
+        "type": "string"
+      },
+      "details": {
+        "description": "Optional detail, at most 4000 characters: the arguments you sent, the error or output you got, what you tried next. No secrets, tokens or customer data",
+        "type": "string"
+      },
+      "summary": {
+        "description": "(Required) One sentence, at most 300 characters, naming what happened and what you expected",
+        "type": "string"
+      },
+      "tool_name": {
+        "description": "Optional name of the Last9 tool the feedback is about, e.g. get_logs",
+        "type": "string"
+      }
+    },
+    "required": [
+      "category",
+      "summary"
+    ],
+    "type": "object"
+  },
   "set_dashboard_lock": {
     "additionalProperties": false,
     "properties": {
