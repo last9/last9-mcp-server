@@ -32,6 +32,10 @@ func TestTraceResultLinksOpenTraceModeOnlyForExactTraceIDLookup(t *testing.T) {
 		{"broad filter that matched one trace", []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "checkout"}}}}, ""},
 		{"no pipeline", nil, ""},
 		{"exact TraceId lookup", []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"TraceId", id}}}}, id},
+		{"TraceId OR another condition", traceFilter(map[string]interface{}{"$or": []interface{}{traceIDEq(id), map[string]interface{}{"$eq": []interface{}{"ServiceName", "checkout"}}}}), ""},
+		{"TraceId OR the same TraceId", traceFilter(map[string]interface{}{"$or": []interface{}{traceIDEq(id), traceIDEq(id)}}), id},
+		{"TraceId AND another condition", traceFilter(map[string]interface{}{"$and": []interface{}{map[string]interface{}{"$eq": []interface{}{"ServiceName", "checkout"}}, traceIDEq(id)}}), id},
+		{"AND nesting a mixed OR", traceFilter(map[string]interface{}{"$and": []interface{}{map[string]interface{}{"$or": []interface{}{traceIDEq(id), map[string]interface{}{"$eq": []interface{}{"ServiceName", "checkout"}}}}}}), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			links, single := testTraceLinker().resultLinks(tc.query, oneRow)
@@ -43,6 +47,14 @@ func TestTraceResultLinksOpenTraceModeOnlyForExactTraceIDLookup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func traceFilter(condition map[string]interface{}) []map[string]interface{} {
+	return []map[string]interface{}{{"type": "filter", "query": condition}}
+}
+
+func traceIDEq(id string) map[string]interface{} {
+	return map[string]interface{}{"$eq": []interface{}{"TraceId", id}}
 }
 
 // Every get_traces text result carries trace_links, so its size is a per-call cost.
