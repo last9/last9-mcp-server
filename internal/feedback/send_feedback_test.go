@@ -39,6 +39,47 @@ func resultText(t *testing.T, result *mcp.CallToolResult) string {
 	return text.Text
 }
 
+func TestSendFeedbackRedactsCredentialsAndEmailsBeforeSending(t *testing.T) {
+	var got apifeedback.SendMCPFeedbackInput
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"feedback_id":"fb-1"}`))
+	}))
+	defer srv.Close()
+
+	// Synthetic values, assembled so secret scanners do not flag the test source.
+	jwt := "eyJ" + strings.Repeat("A", 16) + "." + strings.Repeat("B", 16) + "." + strings.Repeat("C", 16)
+	apiKey := "synthetic" + "-key-" + "123"
+	handler := NewSendFeedbackHandler(srv.Client(), testConfig(srv.URL))
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SendFeedbackArgs{
+		Category: "bug",
+		Summary:  "get_logs failed for oncall.person@example.com on service=checkout",
+		Details:  "sent api_key=" + apiKey + " and Authorization: Bearer abcdefgh12345678, then " + jwt + " in env=prod",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("result is an error: %s", resultText(t, result))
+	}
+	if want := "get_logs failed for [REDACTED_EMAIL] on service=checkout"; got.Summary != want {
+		t.Errorf("summary = %q, want %q", got.Summary, want)
+	}
+	for _, secret := range []string{apiKey, "abcdefgh12345678", jwt} {
+		if strings.Contains(got.Details, secret) {
+			t.Errorf("details %q still contains %q", got.Details, secret)
+		}
+	}
+	for _, kept := range []string{"sent api_key=", "then ", " in env=prod"} {
+		if !strings.Contains(got.Details, kept) {
+			t.Errorf("details %q lost %q", got.Details, kept)
+		}
+	}
+}
+
 func TestSendFeedbackSendsNormalizedReportWithServerVersion(t *testing.T) {
 	var got apifeedback.SendMCPFeedbackInput
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

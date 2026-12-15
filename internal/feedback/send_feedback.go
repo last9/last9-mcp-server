@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -68,8 +69,8 @@ func NewSendFeedbackHandler(client *http.Client, cfg models.Config) func(context
 func feedbackInput(ctx context.Context, args SendFeedbackArgs, req *mcp.CallToolRequest, serverVersion string) apifeedback.SendMCPFeedbackInput {
 	in := apifeedback.SendMCPFeedbackInput{
 		Category:      strings.ToLower(strings.TrimSpace(args.Category)),
-		Summary:       strings.TrimSpace(args.Summary),
-		Details:       strings.TrimSpace(args.Details),
+		Summary:       scrubFeedbackText(strings.TrimSpace(args.Summary)),
+		Details:       scrubFeedbackText(strings.TrimSpace(args.Details)),
 		ToolName:      strings.TrimSpace(args.ToolName),
 		ServerVersion: serverVersion,
 	}
@@ -116,6 +117,19 @@ func invalidFeedbackReason(in apifeedback.SendMCPFeedbackInput) string {
 		return fmt.Sprintf("tool_name exceeds %d characters", maxToolNameRunes)
 	}
 	return ""
+}
+
+var (
+	emailPattern = regexp.MustCompile(`[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}`)
+	jwtPattern   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+`)
+)
+
+// scrubFeedbackText redacts credentials, tokens, and email addresses the agent pasted into a
+// report despite the description, before the report leaves the caller's context.
+func scrubFeedbackText(s string) string {
+	s = utils.RedactCredentialText(s, "[REDACTED]")
+	s = jwtPattern.ReplaceAllString(s, "[REDACTED]")
+	return emailPattern.ReplaceAllString(s, "[REDACTED_EMAIL]")
 }
 
 func truncateRunes(s string, n int) string {
