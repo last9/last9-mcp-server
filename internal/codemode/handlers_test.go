@@ -99,7 +99,7 @@ func TestExecuteCodeKeepsUnencodableArgumentsAsObject(t *testing.T) {
 	}
 }
 
-func TestExecuteCodeBoundsMirroredEnvelope(t *testing.T) {
+func TestExecuteCodeBoundsBothEnvelopes(t *testing.T) {
 	const maxOutputBytes = 1024
 	reg := NewRegistry([]ToolEntry{{
 		Name: "get_test_data",
@@ -115,19 +115,17 @@ func TestExecuteCodeBoundsMirroredEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("execute code: %v", err)
 	}
-	text := result.Content[0].(*mcp.TextContent).Text
-	if len(text) > maxOutputBytes {
-		t.Fatalf("mirrored response length = %d, want at most %d", len(text), maxOutputBytes)
-	}
 	structured, err := json.Marshal(result.StructuredContent)
 	if err != nil {
 		t.Fatalf("marshal structured content: %v", err)
 	}
-	if text != string(structured) {
-		t.Fatalf("text and structured content differ:\ntext: %s\nstructured: %s", text, structured)
-	}
-	if !strings.Contains(text, "truncated") {
-		t.Fatalf("bounded response does not mark truncation: %s", text)
+	for _, response := range []string{result.Content[0].(*mcp.TextContent).Text, string(structured)} {
+		if len(response) > maxOutputBytes {
+			t.Fatalf("response length = %d, want at most %d", len(response), maxOutputBytes)
+		}
+		if !strings.Contains(response, "truncated") {
+			t.Fatalf("bounded response does not mark truncation: %s", response)
+		}
 	}
 }
 
@@ -341,9 +339,9 @@ func TestExecuteCodeRedactsCompleteQuotedCredentialsInsideEvidenceStrings(t *tes
 				t.Errorf("execute_code response leaked %q: %s", leaked, response)
 			}
 		}
-		if got := strings.Count(response, "[REDACTED]"); got != 3 {
-			t.Errorf("execute_code response contains %d redaction markers, want 3: %s", got, response)
-		}
+	}
+	if got := strings.Count(string(structured), "[REDACTED]"); got != 3 {
+		t.Errorf("structured content contains %d redaction markers, want 3: %s", got, structured)
 	}
 }
 
@@ -470,8 +468,11 @@ func TestExecuteCodeForgedSummaryCannotReplaceCallTrace(t *testing.T) {
 	if len(trace.Calls) != 1 || trace.Calls[0].Tool != "get_test_data" {
 		t.Fatalf("structured call trace trusted forged summary: %s", raw)
 	}
-	if text != string(raw) {
-		t.Fatalf("text = %s, want mirror of structured content %s", text, raw)
+	if err := json.Unmarshal([]byte(text), &trace); err != nil {
+		t.Fatal(err)
+	}
+	if len(trace.Calls) != 1 || trace.Calls[0].Tool != "get_test_data" {
+		t.Fatalf("text call trace trusted forged summary: %s", text)
 	}
 }
 
