@@ -186,6 +186,10 @@ const workerLimitsHeld = "worker limits left room for runtime reservations"
 // the heap outgrows its arenas on 64-bit Linux.
 const heapArenaBytes = 64 << 20
 
+// maxWorkerRuntimeReserve bounds workerRuntimeReserve independently of its
+// value, so the cap stays a backstop however the reserve is tuned.
+const maxWorkerRuntimeReserve = 512 << 20
+
 // A script far under its budget once crashed because growing the heap reserves
 // a whole arena, which a cap of baseline plus budget could not fit (#895).
 func TestWorkerLimitsLeaveRoomForRuntimeReservations(t *testing.T) {
@@ -219,7 +223,7 @@ func TestWorkerLimitsHelper(t *testing.T) {
 	if err := reserve(DefaultMaxMemoryBytes + heapArenaBytes); err != nil {
 		t.Fatalf("reserve the budget plus one heap arena: %v", err)
 	}
-	if err := reserve(DefaultMaxMemoryBytes + workerRuntimeReserve + heapArenaBytes); !errors.Is(err, unix.ENOMEM) {
+	if err := reserve(DefaultMaxMemoryBytes + maxWorkerRuntimeReserve); !errors.Is(err, unix.ENOMEM) {
 		t.Fatalf("reserve far past the cap: %v, want ENOMEM", err)
 	}
 	fmt.Println(workerLimitsHeld)
