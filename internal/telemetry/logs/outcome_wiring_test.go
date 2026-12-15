@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+
+	"last9-mcp/internal/constants"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -15,6 +18,12 @@ func TestGetLogsRawAggregateSkipsOutcomeSummary(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		// A failed series call cancels the concurrent body sample, which then
+		// races its own request; a valid series reply keeps the count fixed.
+		if strings.Contains(r.URL.Path, constants.EndpointLogsSeries) {
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"ServiceName":"api","status_code":"200"}]}`))
+			return
+		}
 		rows := streamsResult([]summaryTestLine{{severity: "INFO", message: "served"}})
 		items := rows["data"].(map[string]interface{})["result"].([]interface{})
 		items[0].(map[string]interface{})["stream"].(map[string]interface{})["status_code"] = "200"
