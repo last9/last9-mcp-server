@@ -662,8 +662,10 @@ func TestExecutorWorkerMemoryLimit(t *testing.T) {
 	}
 
 	_, err = exec.Run(context.Background(), `return new Array(500_000_000).fill("x").length;`)
-	if err == nil || !strings.Contains(err.Error(), "memory limit") {
-		t.Fatalf("large allocation error = %v, want memory limit", err)
+	// Race builds report address-space exhaustion as collisions, without the
+	// heap figure the budget check reads.
+	if err == nil || !strings.Contains(err.Error(), "script exceeded its 16 MiB memory budget") && !strings.Contains(err.Error(), "too many address space collisions for -race mode") {
+		t.Fatalf("large allocation error = %v, want exceeded memory budget", err)
 	}
 
 	result, err = exec.Run(context.Background(), `return "still running";`)

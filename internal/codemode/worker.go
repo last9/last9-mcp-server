@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -156,7 +157,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			if execCtx.Err() != nil {
 				return partial, errExecutionTimeout
 			}
-			return partial, unexpectedWorkerExit(waitErr, stderr.String())
+			return partial, unexpectedWorkerExit(waitErr, stderr.String(), e.limits.MaxMemoryBytes)
 		}
 		switch msg.Type {
 		case "call":
@@ -176,7 +177,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 		case "done":
 			_ = stdin.Close()
 			if err := cmd.Wait(); err != nil {
-				return nil, unexpectedWorkerExit(err, stderr.String())
+				return nil, unexpectedWorkerExit(err, stderr.String(), e.limits.MaxMemoryBytes)
 			}
 			if msg.Error == errExecutionTimeout.Error() {
 				return msg.Run, errExecutionTimeout
@@ -298,8 +299,22 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 	return response
 }
 
-func unexpectedWorkerExit(waitErr error, stderr string) error {
-	message := fmt.Sprintf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
+// goOutOfMemory matches the line the Go runtime prints when an allocation fails.
+var goOutOfMemory = regexp.MustCompile(`out of memory: cannot allocate (\d+)-byte block \((\d+) in use\)`)
+
+// unexpectedWorkerExit says whether the script's heap crossed budget, because a
+// model told its script used too much memory shrinks a script that may be fine.
+func unexpectedWorkerExit(waitErr error, stderr string, budget int64) error {
+	message := fmt.Sprintf("script worker exited unexpectedly: %v", waitErr)
+	if m := goOutOfMemory.FindStringSubmatch(stderr); m != nil {
+		request, _ := strconv.ParseInt(m[1], 10, 64)
+		inUse, _ := strconv.ParseInt(m[2], 10, 64)
+		if inUse+request > budget {
+			message = fmt.Sprintf("script exceeded its %d MiB memory budget: its heap held %d bytes and asked for %d more; keep less data in memory (narrow queries, drop fields you do not need)", budget>>20, inUse, request)
+		} else {
+			message = fmt.Sprintf("script worker ran out of memory with its heap at %d bytes, inside its %d MiB memory budget; this is a server-side limit, not the script, so retry it unchanged", inUse, budget>>20)
+		}
+	}
 	if stderr = strings.TrimSpace(stderr); stderr != "" {
 		message += "; stderr: " + strconv.Quote(stderr)
 	}
