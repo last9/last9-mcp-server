@@ -452,7 +452,7 @@ func tagSystemErrors[In, Out any](toolName string, handler mcp.ToolHandlerFor[In
 	}
 }
 
-// Only the install ref is recorded: never prompt text, tool arguments, or results.
+// This wrapper records only mcp.install.ref; it adds no prompt, argument, or result data.
 func withInstallRefSpan[In, Out any](handler mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		if ref := installRefForCall(ctx, req); ref != "" {
