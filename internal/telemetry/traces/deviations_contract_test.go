@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -269,8 +270,57 @@ func TestDeviationResponseRejectsEnvelopeOutsideEvidenceSchema(t *testing.T) {
 	}
 }
 
+// Each ranked deviation is relayed as validated structured content, so an item
+// missing or mistyping a field the trace service always emits must fail closed.
+func TestDeviationResponseRejectsDeviationsOutsideSchema(t *testing.T) {
+	const missing = "<missing>"
+	invalid := map[string][]any{
+		"data.deviations":                          {[]any{nil}, []any{"service.version"}, []any{1}, []any{[]any{}}},
+		"data.deviations.0.attribute":              {missing, nil, 1, ""},
+		"data.deviations.0.value":                  {missing, nil, 2, map[string]any{}},
+		"data.deviations.0.target_count":           {missing, nil, "60", -1, 1.5},
+		"data.deviations.0.control_count":          {missing, nil, "20", -1, 1.5},
+		"data.deviations.0.target_share":           {missing, nil, "0.6", -0.1, 1.1},
+		"data.deviations.0.control_share":          {missing, nil, "0.2", -0.1, 1.1},
+		"data.deviations.0.percentage_point_delta": {missing, nil, "40"},
+		"data.deviations.0.ratio":                  {missing, "3"},
+		"data.deviations.0.direction":              {missing, nil, 1, ""},
+		"data.deviations.0.score":                  {missing, nil, "40"},
+		"data.deviations.0.rank":                   {missing, nil, "1", 0, 1.5},
+		"data.deviations.0.interpretation":         {missing, nil, 1},
+	}
+	for path, values := range invalid {
+		for _, value := range values {
+			t.Run(fmt.Sprintf("%s=%v", path, value), func(t *testing.T) {
+				if _, err := callDeviationsHandler(t, http.StatusOK, mutateDeviationFixture(t, path, value)); err == nil {
+					t.Fatal("expected the out-of-schema deviation to be rejected")
+				}
+			})
+		}
+	}
+
+	valid := map[string]any{
+		"data.deviations":                  []any{},
+		"data.deviations.0.ratio":          nil,
+		"data.deviations.0.added_in_v1_1":  "additive fields survive",
+		"data.deviations.0.interpretation": "",
+	}
+	for path, value := range valid {
+		t.Run(fmt.Sprintf("control %s=%v", path, value), func(t *testing.T) {
+			body := mutateDeviationFixture(t, path, value)
+			result, err := callDeviationsHandler(t, http.StatusOK, body)
+			if err != nil {
+				t.Fatalf("valid re-encoded response must be accepted: %v", err)
+			}
+			if got := result.StructuredContent.(json.RawMessage); !bytes.Equal(got, body) {
+				t.Fatal("accepted response must be relayed byte for byte")
+			}
+		})
+	}
+}
+
 // mutateDeviationFixture sets the dot-separated path in the endpoint fixture to
-// value, or deletes it when value is "<missing>".
+// value, or deletes it when value is "<missing>". Numeric keys index arrays.
 func mutateDeviationFixture(t *testing.T, path string, value any) []byte {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(deviationEndpointFixture(t)))
@@ -280,10 +330,15 @@ func mutateDeviationFixture(t *testing.T, path string, value any) []byte {
 		t.Fatal(err)
 	}
 	keys := strings.Split(path, ".")
-	parent := envelope
+	var cursor any = envelope
 	for _, key := range keys[:len(keys)-1] {
-		parent = parent[key].(map[string]any)
+		if index, err := strconv.Atoi(key); err == nil {
+			cursor = cursor.([]any)[index]
+		} else {
+			cursor = cursor.(map[string]any)[key]
+		}
 	}
+	parent := cursor.(map[string]any)
 	if last := keys[len(keys)-1]; value == "<missing>" {
 		delete(parent, last)
 	} else {
