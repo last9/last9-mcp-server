@@ -35,6 +35,15 @@ type ExecuteCodeEvidence struct {
 }
 
 func ExecuteCodeOutputSchema() map[string]any {
+	link := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"label": map[string]any{"type": "string"},
+			"url":   map[string]any{"type": "string"},
+		},
+		"required":             []string{"label", "url"},
+		"additionalProperties": false,
+	}
 	call := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -48,6 +57,8 @@ func ExecuteCodeOutputSchema() map[string]any {
 				"object", "array", "string", "number", "boolean", "null",
 			}},
 			"evidence_truncated": map[string]any{"type": "boolean"},
+			"reference_url":      map[string]any{"type": "string"},
+			"links":              map[string]any{"type": "array", "items": link},
 		},
 		"required":             []string{"sequence", "tool", "arguments", "executed", "duration_ms"},
 		"additionalProperties": false,
