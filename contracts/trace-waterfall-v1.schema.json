@@ -1,44 +1,63 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://last9.io/contracts/trace-waterfall-v1.schema.json",
-  "title": "Trace Waterfall v1 data",
-  "comment": "The data section of investigation-evidence/v1 bodies whose analysis_version is trace-waterfall/v1. The shared evidence schema validates the envelope.",
+  "title": "Trace Waterfall v1 response",
+  "comment": "The fields of investigation-evidence/v1 bodies whose analysis_version is trace-waterfall/v1 that the shared evidence schema leaves open: data, the span counts and sanitization in evidence, and the sanitizer attestation. The shared evidence schema validates the rest of the envelope.",
   "type": "object",
-  "required": ["summary", "spans", "slowest_spans", "largest_self_time_contributors"],
+  "required": ["evidence", "data", "sanitizer"],
   "properties": {
-    "summary": {
+    "evidence": {
       "type": "object",
-      "required": ["duration_ms", "span_count", "service_count", "error_count", "max_depth", "root_span_ids"],
+      "required": ["returned_spans", "applied_limit", "sanitization"],
       "properties": {
-        "start": { "type": "string", "format": "date-time" },
-        "end": { "type": "string", "format": "date-time" },
-        "duration_ms": { "type": "number", "minimum": 0 },
-        "span_count": { "type": "integer", "minimum": 0 },
-        "service_count": { "type": "integer", "minimum": 0 },
-        "error_count": { "type": "integer", "minimum": 0 },
-        "max_depth": { "type": "integer", "minimum": 0 },
-        "root_span_ids": { "type": "array", "items": { "type": "string" } }
+        "returned_spans": { "type": "integer", "minimum": 0 },
+        "applied_limit": { "type": "integer", "minimum": 0 },
+        "sanitization": { "$ref": "#/$defs/sanitization" }
       },
       "additionalProperties": true
     },
-    "spans": { "type": "array", "items": { "$ref": "#/$defs/span" } },
-    "slowest_spans": { "type": "array", "items": { "$ref": "#/$defs/span" } },
-    "largest_self_time_contributors": { "type": "array", "items": { "$ref": "#/$defs/span" } },
-    "selected_span": {
-      "type": "object",
-      "required": ["span_id"],
-      "properties": {
-        "span_id": { "type": "string", "minLength": 1 },
-        "resource_attributes": { "type": "object" },
-        "span_attributes": { "type": "object" },
-        "events": { "type": "array", "items": { "type": "object" } },
-        "links": { "type": "array", "items": { "type": "object" } }
-      },
-      "additionalProperties": true
-    }
+    "data": { "$ref": "#/$defs/data" },
+    "sanitizer": { "$ref": "#/$defs/sanitizer" }
   },
   "additionalProperties": true,
   "$defs": {
+    "data": {
+      "type": "object",
+      "required": ["summary", "spans", "slowest_spans", "largest_self_time_contributors"],
+      "properties": {
+        "summary": {
+          "type": "object",
+          "required": ["duration_ms", "span_count", "service_count", "error_count", "max_depth", "root_span_ids"],
+          "properties": {
+            "start": { "type": "string", "format": "date-time" },
+            "end": { "type": "string", "format": "date-time" },
+            "duration_ms": { "type": "number", "minimum": 0 },
+            "span_count": { "type": "integer", "minimum": 0 },
+            "service_count": { "type": "integer", "minimum": 0 },
+            "error_count": { "type": "integer", "minimum": 0 },
+            "max_depth": { "type": "integer", "minimum": 0 },
+            "root_span_ids": { "type": "array", "items": { "type": "string" } }
+          },
+          "additionalProperties": true
+        },
+        "spans": { "type": "array", "items": { "$ref": "#/$defs/span" } },
+        "slowest_spans": { "type": "array", "items": { "$ref": "#/$defs/span" } },
+        "largest_self_time_contributors": { "type": "array", "items": { "$ref": "#/$defs/span" } },
+        "selected_span": {
+          "type": "object",
+          "required": ["span_id"],
+          "properties": {
+            "span_id": { "type": "string", "minLength": 1 },
+            "resource_attributes": { "type": "object" },
+            "span_attributes": { "type": "object" },
+            "events": { "type": "array", "items": { "type": "object" } },
+            "links": { "type": "array", "items": { "type": "object" } }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
     "span": {
       "type": "object",
       "required": ["span_id", "service", "operation", "kind", "status", "start_offset_ms", "duration_ms", "self_time_ms", "depth"],
@@ -53,6 +72,61 @@
         "duration_ms": { "type": "number", "minimum": 0 },
         "self_time_ms": { "type": "number", "minimum": 0 },
         "depth": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "sanitization": {
+      "type": "object",
+      "required": ["version", "redacted", "truncated", "redactions", "truncations", "limits"],
+      "properties": {
+        "version": { "const": "trace-evidence-sanitizer/v1" },
+        "redacted": { "type": "boolean" },
+        "truncated": { "type": "boolean" },
+        "redactions": { "type": "array", "items": { "$ref": "#/$defs/sanitization_action" } },
+        "truncations": { "type": "array", "items": { "$ref": "#/$defs/sanitization_action" } },
+        "limits": {
+          "type": "object",
+          "required": ["max_string_bytes", "max_collection_items", "max_depth", "max_serialized_bytes"],
+          "properties": {
+            "max_string_bytes": { "type": "integer", "minimum": 0 },
+            "max_collection_items": { "type": "integer", "minimum": 0 },
+            "max_depth": { "type": "integer", "minimum": 0 },
+            "max_serialized_bytes": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "sanitization_action": {
+      "type": "object",
+      "required": ["kind", "count"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "count": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "sanitizer": {
+      "type": "object",
+      "required": ["version", "categories_applied", "truncated", "partial", "limits"],
+      "properties": {
+        "version": { "const": "trace-evidence-sanitizer/v1" },
+        "categories_applied": { "type": "array", "items": { "type": "string" } },
+        "truncated": { "type": "boolean" },
+        "partial": { "type": "boolean" },
+        "limits": {
+          "type": "object",
+          "required": ["max_spans", "max_bytes", "max_depth", "include_events", "include_links"],
+          "properties": {
+            "max_spans": { "type": "integer", "minimum": 0 },
+            "max_bytes": { "type": "integer", "minimum": 0 },
+            "max_depth": { "type": "integer", "minimum": 0 },
+            "include_events": { "type": "boolean" },
+            "include_links": { "type": "boolean" }
+          },
+          "additionalProperties": true
+        }
       },
       "additionalProperties": true
     }

@@ -110,8 +110,8 @@ func waterfallAPIError(err error) error {
 }
 
 // checkWaterfallEvidence fails closed unless the body is waterfall evidence that
-// names the sanitizer it went through and carries a waterfall in data, reading
-// keys exactly as readEvidenceEnvelope does.
+// names the sanitizer it went through and satisfies the waterfall response
+// schema, reading keys exactly as readEvidenceEnvelope does.
 func checkWaterfallEvidence(body []byte) error {
 	top, err := readEvidenceEnvelope(body, traceWaterfallAnalysisVersion)
 	if err != nil {
@@ -125,12 +125,10 @@ func checkWaterfallEvidence(body []byte) error {
 	if err := json.Unmarshal(sanitizer["version"], &version); err != nil || version != traceEvidenceSanitizerVersion {
 		return &waterfallRefusedError{Reason: refusalSanitizerVersion}
 	}
-	// The shared schema leaves data optional; the tool promises the waterfall there.
-	if top["data"] == nil {
-		return newTraceInvalidResponseError(fmt.Errorf("response missing required data"))
-	}
-	if err := validateSchema(waterfallDataSchema, top["data"]); err != nil {
-		return newTraceInvalidResponseError(fmt.Errorf("data: %w", err))
+	// The shared schema leaves data, span counts and sanitizer metadata open;
+	// typed clients rely on all of them.
+	if err := validateSchema(waterfallResponseSchema, body); err != nil {
+		return newTraceInvalidResponseError(err)
 	}
 	return nil
 }

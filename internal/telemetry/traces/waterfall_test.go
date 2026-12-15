@@ -109,7 +109,6 @@ func TestTraceWaterfallHandlerPreservesOrganizationRedaction(t *testing.T) {
 	payload["data"].(map[string]any)["selected_span"] = map[string]any{
 		"span_id": "0123456789abcdef", "span_attributes": map[string]any{"account.reference": redacted},
 	}
-	payload["sanitizer"] = map[string]any{"version": traceEvidenceSanitizerVersion}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
