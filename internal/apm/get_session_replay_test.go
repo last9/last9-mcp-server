@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -53,59 +52,50 @@ func TestReplayDiscovery(t *testing.T) {
 	}
 }
 
-// The search API completes every row tied on the page-boundary timestamp before
-// advancing its cursor, so one upstream page can hold far more than 50 rows.
-func TestReplayDiscoveryPagesTiedSessions(t *testing.T) {
-	page := func(rows int) string {
-		sessions := make([]string, rows)
-		for i := range sessions {
-			sessions[i] = fmt.Sprintf(`{"session_id":"s%04d","last_activity_ms":101000,"duration_ms":0}`, i)
+// Rows tied on last_activity_ms have no stable order across requests, so only a
+// page within the limit is safe to return: slicing a larger one can skip or
+// repeat sessions. A larger page fails instead of dropping evidence.
+func TestReplayDiscoveryRequiresBoundedPage(t *testing.T) {
+	page := func(earlier, tied int) string {
+		sessions := make([]string, 0, earlier+tied)
+		for i := range earlier + tied {
+			last := 101000
+			if i < earlier {
+				last = 102000
+			}
+			sessions = append(sessions, fmt.Sprintf(`{"session_id":"s%05d","last_activity_ms":%d,"duration_ms":0}`, i, last))
 		}
 		return `{"sessions":[` + strings.Join(sessions, ",") + `],"next_cursor":"earlier","truncated":false}`
 	}
-	type listed struct {
-		Sessions []struct {
-			ID string `json:"session_id"`
-		} `json:"sessions"`
-		Next string `json:"next_cursor"`
-	}
 	for _, tc := range []struct {
-		rows  int
-		calls []string // cursors passed in turn; the last page continues upstream
+		name          string
+		earlier, tied int
+		ok            bool
 	}{
-		{50, []string{"older"}},
-		{3000, []string{"older", "older.50", "older.2950"}},
+		{"full page", 0, 50, true},
+		{"one over", 0, 51, false},
+		{"tie group after earlier rows", 49, 10000, false},
 	} {
-		t.Run(fmt.Sprint(tc.rows), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			body := page(tc.earlier, tc.tied)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body map[string]any
-				if json.NewDecoder(r.Body).Decode(&body) != nil || body["cursor"] != "older" || body["limit"] != float64(50) {
+				var req map[string]any
+				if json.NewDecoder(r.Body).Decode(&req) != nil || req["cursor"] != "older" || req["limit"] != float64(50) {
 					t.Error("expected the upstream cursor and page size")
 				}
-				_, _ = w.Write([]byte(page(tc.rows)))
+				_, _ = w.Write([]byte(body))
 			}))
 			defer srv.Close()
-			for i, cursor := range tc.calls {
-				args := GetSessionReplayArgs{Application: "cart", Environment: "test", From: 100, To: 111, Cursor: cursor}
-				result, _, err := NewGetSessionReplayHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args)
-				if err != nil {
-					t.Fatal(err)
+			args := GetSessionReplayArgs{Application: "cart", Environment: "test", From: 100, To: 111, Cursor: "older"}
+			result, _, err := NewGetSessionReplayHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args)
+			if !tc.ok {
+				if err == nil || result != nil {
+					t.Fatal("expected an oversized page to fail")
 				}
-				var got listed
-				if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &got); err != nil {
-					t.Fatal(err)
-				}
-				offset := 0
-				if _, after, ok := strings.Cut(cursor, "."); ok {
-					offset, _ = strconv.Atoi(after)
-				}
-				want := "older." + strconv.Itoa(offset+50)
-				if i == len(tc.calls)-1 {
-					want = "earlier"
-				}
-				if len(got.Sessions) != 50 || got.Sessions[0].ID != fmt.Sprintf("s%04d", offset) || got.Next != want {
-					t.Fatalf("cursor %q: got %d sessions from %v, next %q; want 50 from s%04d, next %q", cursor, len(got.Sessions), got.Sessions[0], got.Next, offset, want)
-				}
+				return
+			}
+			if err != nil || result.Content[0].(*mcp.TextContent).Text != body {
+				t.Fatalf("expected the page unchanged, got %v", err)
 			}
 		})
 	}
