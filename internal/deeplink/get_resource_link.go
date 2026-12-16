@@ -26,7 +26,7 @@ type GetResourceLinkArgs struct {
 	PipelineJSON    string            `json:"pipeline_json,omitempty" jsonschema:"Pipeline JSON array"`
 	StartTimeISO    string            `json:"start_time_iso,omitempty" jsonschema:"Start RFC3339"`
 	EndTimeISO      string            `json:"end_time_iso,omitempty" jsonschema:"End RFC3339"`
-	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Minutes >= 1, default 60"`
+	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Minutes >= 1"`
 	Params          map[string]string `json:"params,omitempty" jsonschema:"Keys per resource_type, see description"`
 }
 
