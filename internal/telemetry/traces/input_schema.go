@@ -12,7 +12,7 @@ func GetTraceWaterfallInputSchema() map[string]interface{} {
 		"properties": map[string]interface{}{
 			"trace_id": map[string]interface{}{
 				"type":        "string",
-				"description": "(Required) Exact 32-character hexadecimal OpenTelemetry trace ID.",
+				"description": "(Required) 32-hex trace ID",
 			},
 			"environment": map[string]interface{}{
 				"type":        []string{"string", "null"},
@@ -32,7 +32,7 @@ func GetTraceWaterfallInputSchema() map[string]interface{} {
 			},
 			"selected_span_id": map[string]interface{}{
 				"type":        []string{"string", "null"},
-				"description": "Optional 16-character hexadecimal OpenTelemetry span ID whose attributes, events, and links should be returned.",
+				"description": "16-hex span ID for attributes, events and links",
 			},
 			"max_spans": map[string]interface{}{
 				"type":        []string{"integer", "null"},
@@ -54,15 +54,15 @@ func GetTracesInputSchema() map[string]interface{} {
 			"tracejson_query": tracejsonQuerySchema(),
 			"start_time_iso": map[string]interface{}{
 				"type":        []string{"string", "null"},
-				"description": "Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z). Use with end_time_iso for absolute windows.",
+				"description": "RFC3339 start, pair with end_time_iso",
 			},
 			"end_time_iso": map[string]interface{}{
 				"type":        []string{"string", "null"},
-				"description": "End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z). Defaults to current time.",
+				"description": "RFC3339 end, default now",
 			},
 			"lookback_minutes": map[string]interface{}{
 				"type":        []string{"integer", "null"},
-				"description": "Number of minutes to look back from current time (default: 60, minimum: 1). Use for relative windows.",
+				"description": "Relative minutes (min 1, default 60)",
 			},
 			"limit": map[string]interface{}{
 				"type":        []string{"integer", "null"},
@@ -70,7 +70,7 @@ func GetTracesInputSchema() map[string]interface{} {
 			},
 			"region": map[string]interface{}{
 				"type":        []string{"string", "null"},
-				"description": "Optional region override; defaults to the configured datasource region.",
+				"description": "Omit for configured datasource region",
 			},
 		},
 		"required": []string{"tracejson_query"},
@@ -80,7 +80,7 @@ func GetTracesInputSchema() map[string]interface{} {
 func tracejsonQuerySchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "array",
-		"description": "(Required) JSON pipeline query for traces. An ordered list of stages: filter → parse → transform → aggregate/window_aggregate. Each stage is an object with a 'type' field.",
+		"description": "(Required) Ordered stage objects with type: filter → parse → transform → aggregate/window_aggregate.",
 		"items": map[string]interface{}{
 			"oneOf": []interface{}{
 				filterStageSchema(),
@@ -97,21 +97,13 @@ func tracejsonQuerySchema() map[string]interface{} {
 func filterStageSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "object",
-		"description": "Filter stage: narrows the dataset by condition. Use $and/$or for multiple conditions.",
+		"description": "Combine conditions with $and/$or",
 		"required":    []string{"type", "query"},
 		"properties": map[string]interface{}{
 			"type": stringEnum("filter", "where"),
 			"query": map[string]interface{}{
-				"type": "object",
-				"description": "Condition object. " +
-					"Logical: $and, $or, $not. " +
-					"Equality: $eq, $neq, $ieq (case-insensitive eq), $ineq (case-insensitive neq). " +
-					"Numeric: $gt, $lt, $gte, $lte. " +
-					"String: $contains, $notcontains, $icontains, $inotcontains, $containsWords, $notcontainsWords, $icontainsWords, $inotcontainsWords. " +
-					"Regex: $regex, $notregex, $iregex, $inotregex. " +
-					"Existence: scalar: {\"$neq\":[field,\"\"]}; event: {\"$notnull\":[\"events['key']\"]}. " +
-					"Each operator takes [field, value] except logical operators which take an array of conditions. " +
-					"Example: {\"$and\": [{\"$eq\": [\"ServiceName\", \"api\"]}, {\"$eq\": [\"StatusCode\", \"STATUS_CODE_ERROR\"]}]}",
+				"type":        "object",
+				"description": "$and/$or/$not take conditions. For [field,value] use $eq/$neq/$ieq/$ineq, $gt/$lt/$gte/$lte, $contains, $containsWords, $regex. Prefix strings with i or not, e.g. $inotcontains. Existence: {\"$neq\":[field,\"\"]} or {\"$notnull\":[\"events['key']\"]}.",
 			},
 		},
 	}
@@ -120,19 +112,16 @@ func filterStageSchema() map[string]interface{} {
 func aggregateStageSchema() map[string]interface{} {
 	aggregateFuncSchema := map[string]interface{}{
 		"type":        "object",
-		"description": "Aggregate entry. MUST use 'aggregates' (not 'aggregations') and 'as' (not 'alias'). Function MUST be an object like {\"$count\": []} — never a string like \"count\".",
+		"description": "Use as and a function object such as {\"$count\":[]}.",
 		"required":    []string{"function", "as"},
 		"properties": map[string]interface{}{
 			"function": map[string]interface{}{
-				"type": "object",
-				"description": "Aggregation function as an object — NEVER a string. " +
-					"No-field functions: {\"$count\": []}, {\"$rate\": []}. " +
-					"Single-field functions: {\"$avg\": [\"Duration\"]}, {\"$sum\": [\"Duration\"]}, {\"$min\": [\"Duration\"]}, {\"$max\": [\"Duration\"]}, {\"$median\": [\"Duration\"]}, {\"$stddev\": [\"Duration\"]}, {\"$stddev_pop\": [\"Duration\"]}, {\"$variance\": [\"Duration\"]}, {\"$variance_pop\": [\"Duration\"]}. " +
-					"Two-param functions: {\"$quantile\": [0.95, \"Duration\"]}, {\"$quantile_exact\": [0.99, \"Duration\"]}, {\"$apdex_score\": [0.5, \"Duration\"]}.",
+				"type":        "object",
+				"description": "Object only. {\"$count\":[]} or $rate. {\"$avg\":[\"Duration\"]} or $sum/$min/$max/$median/$stddev/$stddev_pop/$variance/$variance_pop. {\"$quantile\":[0.95,\"Duration\"]} or $quantile_exact/$apdex_score.",
 			},
 			"as": map[string]interface{}{
 				"type":        "string",
-				"description": "Output field name for this aggregate. Use 'as', NOT 'alias'.",
+				"description": "Output name, never alias",
 			},
 		},
 		"additionalProperties": false,
@@ -140,7 +129,7 @@ func aggregateStageSchema() map[string]interface{} {
 
 	return map[string]interface{}{
 		"type":        "object",
-		"description": "Aggregate stage. CRITICAL: use 'aggregates' (NOT 'aggregations') and 'groupby' (NOT 'group_by'). Each aggregate entry uses 'as' (NOT 'alias') and function as object (NOT string).",
+		"description": "Use aggregates and groupby. Entries require as and a function object.",
 		"required":    []string{"type", "aggregates"},
 		"properties": map[string]interface{}{
 			"type": stringEnum("aggregate"),
@@ -150,7 +139,7 @@ func aggregateStageSchema() map[string]interface{} {
 			},
 			"groupby": map[string]interface{}{
 				"type":        "object",
-				"description": "Group-by fields as {\"FieldName\": \"alias\"}. Use 'groupby', NOT 'group_by'. Example: {\"ServiceName\": \"service\", \"SpanName\": \"span\"}",
+				"description": "Map fields to aliases, e.g. {\"ServiceName\":\"service\"}.",
 			},
 		},
 	}
@@ -159,24 +148,24 @@ func aggregateStageSchema() map[string]interface{} {
 func windowAggregateStageSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "object",
-		"description": "Window aggregate stage: time-bucketed aggregation. Use for rates, counts, or percentiles over time windows.",
+		"description": "Aggregate by time bucket",
 		"required":    []string{"type", "function", "as", "window"},
 		"properties": map[string]interface{}{
 			"type": stringEnum("window_aggregate"),
 			"function": map[string]interface{}{
 				"type":        "object",
-				"description": "Aggregation function object. Examples: {\"$count\": []}, {\"$quantile\": [0.99, \"Duration\"]}",
+				"description": "Function object, e.g. {\"$count\":[]}",
 			},
 			"as": map[string]interface{}{
 				"type": "string",
 			},
 			"window": map[string]interface{}{
 				"type":        "array",
-				"description": "Window duration as [\"duration\", \"unit\"]. Units: minutes, seconds, hours, days. Example: [\"5\", \"minutes\"]",
+				"description": "Duration e.g. [\"5\",\"minutes\"]. Units: seconds, minutes, hours, days.",
 			},
 			"groupby": map[string]interface{}{
 				"type":        "object",
-				"description": "Optional group-by fields. Use 'groupby', NOT 'group_by'.",
+				"description": "Field to alias mapping",
 			},
 		},
 	}
@@ -185,17 +174,13 @@ func windowAggregateStageSchema() map[string]interface{} {
 func transformStageSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "object",
-		"description": "Transform stage: computes new fields from existing ones.",
+		"description": "Compute derived fields",
 		"required":    []string{"type", "transforms"},
 		"properties": map[string]interface{}{
 			"type": stringEnum("transform"),
 			"transforms": map[string]interface{}{
-				"type": "array",
-				"description": "List of transform entries, each with 'function' (object) and 'as' (array of output field names, e.g. [\"endpoint\"]). " +
-					"Functions: {\"$split\": [\"field\", \"delim\", index]}, {\"$split_into\": [\"field\", \"delim\"]}, " +
-					"{\"$concat\": [\"f1\", \"f2\"]}, {\"$join\": [\"sep\", \"f1\", \"f2\"]}, " +
-					"{\"$replace_regex\": [\"field\", \"pattern\", \"replacement\"]}, " +
-					"{\"$length\": [\"field\"]}, {\"$arrayElement\": [\"field\", index]}.",
+				"type":        "array",
+				"description": "Entries require function object and as (output name array). Use $split [field,delim,index], $split_into [field,delim], $concat [f1,f2], $join [sep,f1,f2], $replace_regex [field,pattern,replacement], $length [field] or $arrayElement [field,index].",
 				"items": map[string]interface{}{
 					"type": "object",
 				},
@@ -207,7 +192,7 @@ func transformStageSchema() map[string]interface{} {
 func parseStageSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "object",
-		"description": "Parse stage: extracts fields from span content using json, regexp, or logfmt parsers.",
+		"description": "Extract span fields",
 		"required":    []string{"type", "parser"},
 		"properties": map[string]interface{}{
 			"type":   stringEnum("parse"),

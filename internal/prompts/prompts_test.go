@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "70c4a3b20462e134f803f309f34b17251f8c9988610f0dab796cf4a8cdfce176"
+	const want = "d5db85f623fab8cdf904832dabbe646aadfbdcfbce6f1aa937ff8f4bfd6457da"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -862,6 +862,13 @@ func TestDiscoverChartAlertsStayOnCatalogPath(t *testing.T) {
 	}
 	if !strings.Contains(prompts.RecommendAlertConfigDescription, "For a Discover chart, skip this tool") {
 		t.Error("recommend_alert_config must skip Discover-chart authoring")
+	}
+}
+
+func TestDeleteAlertStopsForConfirmation(t *testing.T) {
+	const stop = "Without explicit deletion confirmation, call get_alert_config only, explain the impact and STOP."
+	if !strings.Contains(prompts.DeleteAlertDescription, stop) {
+		t.Error("delete_alert must stop after inspection until the user confirms deletion")
 	}
 }
 

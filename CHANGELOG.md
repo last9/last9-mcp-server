@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rum-setup` and `frontend-performance-investigation` skills and MCP workflow prompts (#908).
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#909).
 
+### Fixed
+- `get_traces` opens `_meta.reference_url` in trace mode only when the filter pins one `TraceId`; a broad filter that matched one trace, or `TraceId = X OR ...`, now links to its query instead. `trace_links` is capped at 10 instead of 25, and `execute_code` keeps at most 25 deep links per inner call and in its `_meta.links`, which previously grew with every call. `get_resource_link` tells callers to window older traces around their timestamp, since links default to the last 60 minutes (#898).
+
+### Changed
+- Complete tool lists now use a single pass to restore registration order. Log summaries and pattern searches process repeated messages faster by reusing tokens within each request (#904).
+- Shortened MCP tool and argument descriptions to reduce the context needed to load the standard catalog, and lowered CI budgets to catch regressions (#900).
+
 ## [0.26.0] - 2026-12-14
 
 ### Added

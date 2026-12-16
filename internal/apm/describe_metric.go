@@ -45,7 +45,7 @@ var legacyMetricExamples = map[string]DescribeMetricResult{
 }
 
 type DescribeMetricArgs struct {
-	Metric string `json:"metric" jsonschema:"(Required) Bare metric name (e.g. trace_endpoint_count); a PromQL selector or expression is rejected"`
+	Metric string `json:"metric" jsonschema:"(Required) Bare metric name only"`
 }
 
 type DescribeMetricResult struct {

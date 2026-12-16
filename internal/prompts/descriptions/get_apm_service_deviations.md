@@ -1,14 +1,10 @@
-Compare APM server-request performance across a current window and an equal-duration baseline. Call this tool first and by itself for what regressed, improved, or changed; do not call `get_service_profile` first. Do not batch speculative corroboration. Use `get_service_summary` for a one-window fleet ranking.
+For regressions or improvements call this tool first and by itself. Do not call `get_service_profile` first. Do not batch speculative corroboration.
 
-Omit `service_name` for fleet scope or set it for one service and operation correlations. Environments remain separate; `env` is an exact literal, not a regex. V1 supports server-request workloads; others may return `unsupported_workload_shape`. `datasource` defaults to the configured source; near matches resolve, ambiguous names return candidates.
+Compare server-request workloads against the preceding equal-duration baseline. Omit service_name for fleet. Environments remain separate. Prefer lookback_minutes or paired minute-aligned bounds. Short lookbacks are unreliable. Override baseline with baseline_start_time_iso and baseline_end_time_iso. Omit datasource for default. `max_services` and `max_operations` each default to 10 and cannot exceed 10.
 
-Current time defaults to 60 minutes. Prefer `lookback_minutes`; short lookbacks are unreliable because only complete minute buckets count and classification usually needs at least four. Alternatively set minute-aligned `start_time_iso` and `end_time_iso`. Baseline defaults to the preceding equal window; override it with both `baseline_start_time_iso` and `baseline_end_time_iso`, also equal-duration and minute-aligned.
+Use returned deltas unchanged. State the returned evidence quality or limitations. With partial_errors successful evidence remains usable, but explicitly qualify conclusions. If all metric queries fail, the tool returns an error. Treat `stable`, `no_data`, and `unsupported_workload_shape` as terminal and do not automatically call follow-up tools.
 
-`max_services` and `max_operations` each default to 10 and cannot exceed 10. Caps bound the response, not analysis; retained regressions precede improvements and stable/throughput rows.
-
-Use returned percentages and deltas; never recompute them. State the returned evidence quality or limitations. `partial_errors` means successful evidence remains usable, but explicitly qualify conclusions; if all metric queries fail, the tool returns an error. Treat `stable`, `no_data`, and `unsupported_workload_shape` as terminal and do not automatically call follow-up tools.
-
-`operation_apdex_reconciliations` reports current/baseline request coverage and `unexplained_delta` over reported coverage. It does not establish contribution, attribution, cause, or root cause.
+operation_apdex_reconciliations shows unexplained_delta over reported coverage. It does not establish contribution, attribution, cause, or root cause.
 
 ## When to use
 Equal-window APM comparison for a fleet or service.

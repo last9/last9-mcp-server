@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -157,6 +158,26 @@ func TestGetLogServicesFiltersByEnvAndIndex(t *testing.T) {
 	want := `physical_index_service_count{destination="logs",env="prod",name="archive"}[300s]`
 	if q := f.recorded(); !strings.Contains(q[0].Query, want) {
 		t.Errorf("query = %s, want it to contain %s", q[0].Query, want)
+	}
+}
+
+// env is matched exactly (PromQL `=`, not `=~`), so the logs link must use $eq, not a regex.
+func TestGetLogServicesEnvIsExactInQueryAndLink(t *testing.T) {
+	f, cfg, client := newLogServicesServer(t, seriesReply(logServiceSeries{"svc-a", "prod.*", "default", 1700000000}))
+
+	_, res := callLogServices(t, client, cfg, GetLogServicesArgs{Env: "prod.*", LookbackMinutes: 5})
+
+	if q := f.recorded(); !strings.Contains(q[0].Query, `env="prod.*"`) {
+		t.Errorf("query = %s, want exact env matcher", q[0].Query)
+	}
+	raw, _ := res.Meta["reference_url"].(string)
+	link, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse reference_url %q: %v", raw, err)
+	}
+	want := `[{"query":{"$and":[{"$eq":["resources['deployment.environment']","prod.*"]}]},"type":"filter"}]`
+	if got := link.Query().Get("pipeline"); got != want {
+		t.Errorf("link pipeline = %s\nwant            %s", got, want)
 	}
 }
 
