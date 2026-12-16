@@ -205,7 +205,7 @@ func TestTraceWaterfallAppAdvertisedOnlyToAppsClients(t *testing.T) {
 
 // TestTraceWaterfallAppLifecycle drives the app module through a fake DOM:
 // handshake, size, fixture rendering, error filter, span detail, theme,
-// open-link and teardown.
+// open-link, an error result replacing the trace, and teardown.
 func TestTraceWaterfallAppLifecycle(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -266,6 +266,8 @@ await ids.open.onclick();
 if(!messages.some(message=>message.method==='ui/open-link'&&message.params.url==='https://app.last9.io/traces'))throw new Error('open-link request missing');
 listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-result',params:{isError:true}}});
 if(!ids.main.hidden||!ids.empty.textContent)throw new Error('error state missing');
+if(ids.trace.textContent||ids.stats.textContent||!ids.badge.hidden||!ids.drawer.hidden||ids.drawer.children.length)throw new Error('previous trace survived the error: '+ids.trace.textContent+' '+ids.stats.textContent);
+if(!ids.open.hidden||ids.open.onclick)throw new Error('previous open link survived the error');
 listener({source:parent,data:{jsonrpc:'2.0',id:99,method:'ui/resource-teardown',params:{}}});
 await new Promise(resolve=>setTimeout(resolve,0));
 const teardown=messages.find(message=>message.id===99&&Object.hasOwn(message,'result'));
