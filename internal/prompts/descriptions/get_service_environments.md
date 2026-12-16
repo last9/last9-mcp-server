@@ -11,3 +11,6 @@
 	- end_time_iso: (Optional) End time of the time range in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z). Defaults to current time.
 
 	Returns an array of environments.
+
+## When not to use
+- Frontend RUM apps: `list_rum_applications`

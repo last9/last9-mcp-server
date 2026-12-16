@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `rum` toolset (`--toolsets=rum`): `list_rum_applications`, `get_rum_summary`, `get_rum_vitals_breakdown`, `get_rum_errors`, `search_rum_sessions`, `get_rum_session`, `get_rum_network`, and `get_rum_setup` (plus `get_trace_waterfall` for browser-to-backend trace drilldown) (#907).
+- `rum-setup` and `frontend-performance-investigation` skills and MCP workflow prompts (#908).
+- `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#909).
+
 ## [0.26.0] - 2026-12-14
 
 ### Added

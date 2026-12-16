@@ -1,0 +1,283 @@
+// Package rum holds the Real User Monitoring tools. RUM data is trace spans
+// emitted by the Last9 browser and mobile SDKs, one service per application.
+package rum
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"last9-mcp/internal/last9api"
+	apitraces "last9-mcp/internal/last9api/traces"
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
+)
+
+const (
+	fieldService = "ServiceName"
+	fieldEnv     = "resources['deployment.environment']"
+	fieldRoute   = "attributes['page.route']"
+	fieldSession = "attributes['session.id']"
+	fieldView    = "attributes['view.id']"
+	fieldUser    = "attributes['user.id']"
+	fieldErrorFP = "attributes['l9.error.fingerprint']"
+	fieldVersion = "resources['app.version']"
+)
+
+const (
+	queryRowLimit    = 5000
+	maxResponseBytes = 16 << 20
+	maxWindow        = 7 * 24 * time.Hour
+)
+
+type window struct {
+	start, end time.Time
+}
+
+func (w window) previous() window {
+	d := w.end.Sub(w.start)
+	return window{start: w.start.Add(-d), end: w.start}
+}
+
+func (w window) fromMs() int64 { return w.start.UnixMilli() }
+func (w window) toMs() int64   { return w.end.UnixMilli() }
+
+type windowArgs struct {
+	startISO, endISO string
+	lookbackMinutes  float64
+	defaultLookback  int
+}
+
+func resolveWindow(in windowArgs) (window, error) {
+	params := map[string]any{}
+	if in.startISO != "" {
+		params["start_time_iso"] = in.startISO
+		if in.endISO == "" {
+			params["end_time_iso"] = utils.Now().UTC().Format(time.RFC3339)
+		}
+	}
+	if in.endISO != "" {
+		params["end_time_iso"] = in.endISO
+	}
+	if in.lookbackMinutes != 0 {
+		params["lookback_minutes"] = in.lookbackMinutes
+	}
+	start, end, err := utils.GetTimeRange(params, in.defaultLookback)
+	if err != nil {
+		return window{}, err
+	}
+	if !end.After(start) {
+		return window{}, errors.New("start_time_iso must be strictly before end_time_iso")
+	}
+	if end.Sub(start) > maxWindow {
+		return window{}, fmt.Errorf("window is %s; RUM tools read at most 7 days, narrow lookback_minutes or the ISO bounds", end.Sub(start).Round(time.Minute))
+	}
+	return window{start: start, end: end}, nil
+}
+
+func requireApp(app string) error {
+	if strings.TrimSpace(app) == "" {
+		return errors.New("app is required: pass a RUM application name from list_rum_applications")
+	}
+	return nil
+}
+
+type cond = map[string]any
+
+func eq(field, value string) cond  { return cond{"$eq": []any{field, value}} }
+func neq(field, value string) cond { return cond{"$neq": []any{field, value}} }
+func re(field, pattern string) cond {
+	return cond{"$regex": []any{field, pattern}}
+}
+
+func scope(app, env string, extra ...cond) []cond {
+	conds := []cond{eq(fieldService, app)}
+	if env != "" {
+		conds = append(conds, eq(fieldEnv, env))
+	}
+	return append(conds, extra...)
+}
+
+func filterStage(conds []cond) map[string]any {
+	items := make([]any, len(conds))
+	for i, c := range conds {
+		items[i] = c
+	}
+	return map[string]any{"type": "filter", "query": cond{"$and": items}}
+}
+
+type agg struct{ fn, field, as string }
+
+func count(as string) agg             { return agg{fn: "$count", as: as} }
+func uniq(field, as string) agg       { return agg{fn: "$uniq", field: field, as: as} }
+func maxOf(field, as string) agg      { return agg{fn: "$max", field: field, as: as} }
+func minOf(field, as string) agg      { return agg{fn: "$min", field: field, as: as} }
+func p75(field, as string) agg        { return agg{fn: "$quantile", field: field, as: as} }
+func quantile95(field, as string) agg { return agg{fn: "$quantile95", field: field, as: as} }
+func avg(field, as string) agg        { return agg{fn: "$avg", field: field, as: as} }
+
+func aggregateStage(groupby map[string]string, aggs ...agg) map[string]any {
+	list := make([]any, len(aggs))
+	for i, a := range aggs {
+		var fn cond
+		switch a.fn {
+		case "$count":
+			fn = cond{"$count": []any{}}
+		case "$quantile":
+			fn = cond{"$quantile": []any{0.75, a.field}}
+		case "$quantile95":
+			fn = cond{"$quantile": []any{0.95, a.field}}
+		default:
+			fn = cond{a.fn: []any{a.field}}
+		}
+		list[i] = map[string]any{"function": fn, "as": a.as}
+	}
+	stage := map[string]any{"type": "aggregate", "aggregates": list}
+	if len(groupby) > 0 {
+		gb := map[string]any{}
+		for field, alias := range groupby {
+			gb[field] = alias
+		}
+		stage["groupby"] = gb
+	}
+	return stage
+}
+
+// selectStage keeps the first limit rows, ordered by field descending.
+func selectStage(field string, limit int) map[string]any {
+	return map[string]any{"type": "select", "order": []any{field}, "limit": limit}
+}
+
+// routeRules fold the dynamic parts of a path so pages group by template. The
+// replacement uses the trace engine's \N backreferences; each rule runs twice
+// because a match consumes the slash the next adjacent segment starts with.
+var routeRules = []struct{ pattern, replacement string }{
+	{`/(organizations|orgs|accounts|tenants|workspaces|projects|teams|users|customers)/[^/?#]+`, `/\1/:id`},
+	{`/([0-9]+|[?]|[0-9a-fA-F]{16,}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(/|[?#]|$)`, `/:id\2`},
+}
+
+// routeTransforms adds the template of src under attributes[as].
+func routeTransforms(src, as string) []map[string]any {
+	var stages []map[string]any
+	field := src
+	step := 0
+	for _, rule := range routeRules {
+		for range 2 {
+			step++
+			out := fmt.Sprintf("%s_%d", as, step)
+			stages = append(stages, map[string]any{"type": "transform", "transforms": []any{
+				map[string]any{"function": cond{"$replace_regex": []any{field, rule.pattern, rule.replacement}}, "as": []any{out}},
+			}})
+			field = "attributes['" + out + "']"
+		}
+	}
+	last := stages[len(stages)-1]["transforms"].([]any)[0].(map[string]any)
+	last["as"] = []any{as}
+	return stages
+}
+
+var goRouteRules = func() []*regexp.Regexp {
+	out := make([]*regexp.Regexp, len(routeRules))
+	for i, rule := range routeRules {
+		out[i] = regexp.MustCompile(rule.pattern)
+	}
+	return out
+}()
+
+var backref = regexp.MustCompile(`\\([0-9])`)
+
+// templateRoute applies routeRules in Go, for values read back from span rows.
+func templateRoute(path string) string {
+	for i, rule := range routeRules {
+		repl := backref.ReplaceAllString(rule.replacement, `$${$1}`)
+		for range 2 {
+			path = goRouteRules[i].ReplaceAllString(path, repl)
+		}
+	}
+	return path
+}
+
+type querier struct {
+	api *last9api.Client
+}
+
+func newQuerier(client *http.Client, cfg models.Config) querier {
+	return querier{api: last9api.NewClient(client, cfg)}
+}
+
+func (q querier) run(ctx context.Context, w window, stages ...map[string]any) ([]apitraces.QueryRangeRow, error) {
+	return apitraces.QueryRange(ctx, q.api, apitraces.QueryRangeInput{
+		Pipeline:         stages,
+		Start:            w.start.Unix(),
+		End:              w.end.Unix(),
+		Limit:            queryRowLimit,
+		MaxResponseBytes: maxResponseBytes,
+	})
+}
+
+func metrics(rows []apitraces.QueryRangeRow) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		if row.Metric != nil {
+			out = append(out, row.Metric)
+		}
+	}
+	return out
+}
+
+// num reads a finite number from an aggregate row; the engine returns some
+// aggregates as strings and NaN for an empty quantile.
+func num(m map[string]any, key string) (float64, bool) {
+	var f float64
+	switch v := m[key].(type) {
+	case float64:
+		f = v
+	case string:
+		parsed, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return 0, false
+		}
+		f = parsed
+	default:
+		return 0, false
+	}
+	return f, !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+func str(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return s
+}
+
+func intOf(m map[string]any, key string) int {
+	f, _ := num(m, key)
+	return int(f)
+}
+
+func round(f float64, places int) float64 {
+	p := math.Pow(10, float64(places))
+	return math.Round(f*p) / p
+}
+
+func changePct(cur, prev float64) *float64 {
+	if prev == 0 {
+		return nil
+	}
+	v := round((cur-prev)/prev*100, 1)
+	return &v
+}
+
+func unixTime(seconds float64) string {
+	if seconds <= 0 {
+		return ""
+	}
+	return time.UnixMilli(int64(seconds * 1000)).UTC().Format(time.RFC3339)
+}
+
+func iso(t time.Time) string { return t.UTC().Format(time.RFC3339) }

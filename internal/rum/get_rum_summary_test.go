@@ -1,0 +1,85 @@
+package rum
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"last9-mcp/internal/utils"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestGetRUMSummaryVitalsRoutesAndChange(t *testing.T) {
+	t.Setenv(utils.FakeNowEnv, "2023-11-14T23:13:20Z")
+	if _, err := utils.InitClock(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = utils.InitClock() })
+
+	client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		isPrev := r.URL.Query().Get("end") == "1700000000"
+		switch {
+		case strings.Contains(body, `"route"`):
+			if isPrev {
+				_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{
+					{"vital": "Web Vital - LCP", "route": "/checkout", "p75": 1500.0, "n": 10},
+				}))
+				return
+			}
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{
+				{"vital": "Web Vital - LCP", "route": "/checkout", "p75": 3000.0, "n": 10},
+				{"vital": "Web Vital - LCP", "route": "/alpha", "p75": 3000.0, "n": 10},
+				{"vital": "Web Vital - LCP", "route": "/tiny", "p75": 9000.0, "n": 2},
+			}))
+		case strings.Contains(body, `"vital"`):
+			if isPrev {
+				_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{{"vital": "Web Vital - LCP", "p75": 2000.0, "n": 10}}))
+				return
+			}
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{
+				{"vital": "Web Vital - LCP", "p75": 3000.0, "n": 20},
+				{"vital": "Web Vital - CLS", "p75": 0.05, "n": 20},
+			}))
+		case strings.Contains(body, `"error_views"`):
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{{"error_views": 3}}))
+		default:
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{{"sessions": 15, "views": 30, "users": 12}}))
+		}
+	})
+
+	res, _, err := NewGetRUMSummaryHandler(client, cfg)(context.Background(), nil, GetRUMSummaryArgs{App: "web-app", Env: "prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out rumSummary
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Vitals) != 2 || out.Vitals[0].Vital != "lcp" || out.Vitals[0].ChangePct == nil || *out.Vitals[0].ChangePct != 50 {
+		t.Fatalf("vitals = %+v", out.Vitals)
+	}
+	if out.Traffic == nil || out.Traffic.ErrorRatePct == nil || *out.Traffic.ErrorRatePct != 10 {
+		t.Fatalf("traffic = %+v", out.Traffic)
+	}
+	if len(out.WorstRoutes) != 2 || out.WorstRoutes[0].Route != "/alpha" || out.WorstRoutes[1].Route != "/checkout" {
+		t.Fatalf("worst_routes tie-breaker = %+v", out.WorstRoutes)
+	}
+	if len(out.RegressedRoutes) != 1 || out.RegressedRoutes[0].Route != "/checkout" {
+		t.Fatalf("regressed_routes = %+v", out.RegressedRoutes)
+	}
+}
+
+func TestGetRUMSummaryAllQueriesFailReturnsError(t *testing.T) {
+	client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusBadGateway)
+	})
+	if _, _, err := NewGetRUMSummaryHandler(client, cfg)(context.Background(), nil, GetRUMSummaryArgs{App: "web-app"}); err == nil {
+		t.Fatal("expected error when all sub-queries fail")
+	}
+}

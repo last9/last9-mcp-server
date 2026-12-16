@@ -11,6 +11,7 @@ At the start of an open-ended investigation, to learn which environments exist a
 
 ## Pairs well with
 - `get_service_summary` (per-service detail)
+- `list_rum_applications` (RUM frontend apps)
 - `get_alerts` (firing alert details)
 
 ## Output shape
@@ -20,6 +21,7 @@ JSON:
 - `environments`: sorted `env` values seen on APM service metrics; `[]` when none.
 - `telemetry`: `{logs, traces, metrics}` booleans for the window in the default scope. `false` means not observed in this window, not that the signal is missing: still query it for the user's requested time range, index or datasource.
 - `service_count`: distinct services `get_service_summary` ranks over the window, across every env, counted from sampled traffic in the hour (its `matched_count` counts service and env pairs, so it can be higher).
+- `rum_application_count`: distinct RUM frontend applications seen over the window across every env.
 - `alert_group_count`: number of groups `get_alert_groups` lists with no filters, read from the group lookup alone, so it stays known when alert rules cannot be read.
 - `firing_alert_count`: alert instances in state `firing` that `get_alerts` lists over its default 15-minute window; pending and resolved instances are not counted.
 - `errors`: `[{field, error}]` for each sub-call that failed or timed out. That field is `null`, which means unknown, not zero or false; the rest of the snapshot is still valid.

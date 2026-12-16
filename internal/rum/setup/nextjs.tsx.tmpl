@@ -1,0 +1,39 @@
+// app/layout.tsx
+import Script from "next/script";
+import { RumInit } from "./rum-init";
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <head>
+        <Script src="https://cdn.last9.io/rum-sdk/builds/stable/v2/l9.umd.js" strategy="beforeInteractive" />
+      </head>
+      <body>
+        <RumInit />
+        {children}
+      </body>
+    </html>
+  );
+}
+
+// app/rum-init.tsx
+"use client";
+import { useEffect } from "react";
+
+declare global { interface Window { L9RUM: any } }
+
+export function RumInit() {
+  useEffect(() => {
+    window.L9RUM?.init({
+      baseUrl: "{{.BaseURL}}",
+      headers: { clientToken: process.env.NEXT_PUBLIC_LAST9_RUM_TOKEN },
+      resourceAttributes: {
+        serviceName: "{{.App}}",
+        deploymentEnvironment: "{{.Env}}",
+        appVersion: process.env.NEXT_PUBLIC_APP_VERSION,
+      },
+      sampleRate: 100, // while verifying; lower it for production traffic
+    });
+  }, []);
+  return null;
+}
