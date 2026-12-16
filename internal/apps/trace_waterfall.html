@@ -17,9 +17,13 @@ function isSelectedSpan(span){return span.span_id!=null&&span.span_id===view?.se
 function isError(span){return span?.status==='STATUS_CODE_ERROR'}
 function matches(span){const query=filters.query.toLowerCase();return(!filters.service||span.service===filters.service)&&(!filters.errors||isError(span))&&(!query||`${span.operation||''} ${span.service||''}`.toLowerCase().includes(query))}
 function showEmpty(message){$('main').hidden=true;$('empty').hidden=false;$('empty').textContent=message}
-function clearTrace(){view=selected=undefined;$('trace').textContent=$('stats').textContent=$('badge').textContent='';$('badge').hidden=$('open').hidden=$('drawer').hidden=true;$('open').onclick=null;$('rows').replaceChildren();$('drawer').replaceChildren()}
-function render(result){
-if(result){const data=result.structuredContent;if(result.isError||!data||!Array.isArray(data.spans)){clearTrace();showEmpty(result.isError?'The trace waterfall could not be loaded.':'No trace waterfall data returned.');return}view=data;selected=data.spans.find(isSelectedSpan)}
+function resetFilters(){Object.assign(filters,{service:'',errors:false,query:''});$('service').value=$('search').value='';$('errors').checked=false}
+function clearTrace(){view=selected=undefined;resetFilters();$('trace').textContent=$('stats').textContent=$('badge').textContent='';$('badge').hidden=$('open').hidden=$('drawer').hidden=true;$('open').onclick=null;$('rows').replaceChildren();$('drawer').replaceChildren()}
+function showResult(result){
+clearTrace();const data=result?.structuredContent;
+if(result?.isError||!data||!Array.isArray(data.spans)){showEmpty(result?.isError?'The trace waterfall could not be loaded.':'No trace waterfall data returned.');return}
+view=data;selected=data.spans.find(isSelectedSpan);render()}
+function render(){
 if(!view)return;
 const summary=view.summary||{},spans=view.spans;
 $('trace').textContent=view.trace_id||'';
@@ -50,5 +54,5 @@ function applyHostContext(context){if(context?.theme){document.documentElement.d
 $('service').onchange=()=>{filters.service=$('service').value;render()};
 $('errors').onchange=()=>{filters.errors=$('errors').checked;render()};
 $('search').oninput=()=>{filters.query=$('search').value;render()};
-app.ontoolresult=render;app.onhostcontextchanged=context=>{applyHostContext(context);render()};app.connect().then(()=>applyHostContext(app.getHostContext()));
+app.ontoolresult=showResult;app.onhostcontextchanged=context=>{applyHostContext(context);render()};app.connect().then(()=>applyHostContext(app.getHostContext()));
 </script></body></html>
