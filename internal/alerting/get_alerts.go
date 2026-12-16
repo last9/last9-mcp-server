@@ -43,7 +43,7 @@ type GetAlertsArgs struct {
 	State           string  `json:"state,omitempty" jsonschema:"firing or normal. Omit for both, never null or all."`
 	TimeISO         string  `json:"time_iso,omitempty" jsonschema:"RFC3339 snapshot time, at or before now; up to 5 seconds of clock skew allowed. Preferred over timestamp; omit both only for a current-time snapshot."`
 	Timestamp       float64 `json:"timestamp,omitempty" jsonschema:"Unix seconds snapshot time, at or before now; up to 5 seconds of clock skew allowed. Deprecated alias; omit both only for a current-time snapshot."`
-	Window          float64 `json:"window,omitempty" jsonschema:"Seconds to look back from the snapshot time (default: 900, range: 1-3600). For an interval, time_iso is its end and window its length."`
+	Window          float64 `json:"window,omitempty" jsonschema:"Seconds to look back from the snapshot time (default: 900, range: 1-3600)"`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (1–60, default 15) without window"`
 }
 
