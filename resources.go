@@ -16,17 +16,18 @@ import (
 )
 
 const (
-	resourceURILogjson       = "last9://reference/logjson"
-	resourceURITracejson     = "last9://reference/tracejson"
-	resourceURIServiceLogs   = "last9://reference/service_logs"
-	resourceURIMetrics       = "last9://reference/metrics"
-	resourceURIInvestigation = "last9://reference/investigation"
-	resourceURIAlerting      = "last9://reference/alerting"
-	resourceURIToolRecipes   = "last9://reference/tool_recipes"
-	resourceURIMetricChart   = "ui://last9/metric-chart"
-	resourceURILogTable      = "ui://last9/log-table"
-	mcpAppsExtension         = "io.modelcontextprotocol/ui"
-	mcpAppsMIMEType          = "text/html;profile=mcp-app"
+	resourceURILogjson        = "last9://reference/logjson"
+	resourceURITracejson      = "last9://reference/tracejson"
+	resourceURIServiceLogs    = "last9://reference/service_logs"
+	resourceURIMetrics        = "last9://reference/metrics"
+	resourceURIInvestigation  = "last9://reference/investigation"
+	resourceURIAlerting       = "last9://reference/alerting"
+	resourceURIToolRecipes    = "last9://reference/tool_recipes"
+	resourceURIMetricChart    = "ui://last9/metric-chart"
+	resourceURILogTable       = "ui://last9/log-table"
+	resourceURITraceWaterfall = "ui://last9/trace-waterfall"
+	mcpAppsExtension          = "io.modelcontextprotocol/ui"
+	mcpAppsMIMEType           = "text/html;profile=mcp-app"
 )
 
 //go:embed internal/apps/metric_chart.html
@@ -34,6 +35,9 @@ var metricChartHTML string
 
 //go:embed internal/apps/log_table.html
 var logTableHTML string
+
+//go:embed internal/apps/trace_waterfall.html
+var traceWaterfallHTML string
 
 //go:embed internal/apps/ext-apps-2.0.4.js
 var mcpAppsBridge string
@@ -96,6 +100,7 @@ type mcpApp struct {
 var mcpApps = []mcpApp{
 	{uri: resourceURIMetricChart, name: "metric-chart", title: "Metric chart", description: "Interactive chart for Prometheus range-query results", html: metricChartHTML, tools: []string{"prometheus_range_query"}},
 	{uri: resourceURILogTable, name: "log-table", title: "Log explorer", description: "Interactive explorer for get_logs and get_service_logs results", html: logTableHTML, tools: []string{"get_logs", "get_service_logs"}},
+	{uri: resourceURITraceWaterfall, name: "trace-waterfall", title: "Trace waterfall", description: "Interactive span waterfall for get_trace_waterfall results", html: traceWaterfallHTML, tools: []string{"get_trace_waterfall"}},
 }
 
 func mcpAppForURI(uri string) (mcpApp, bool) {

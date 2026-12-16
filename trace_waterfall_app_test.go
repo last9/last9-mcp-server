@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,4 +134,159 @@ func TestTraceWaterfallStructuredContentMatchesClientCapability(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTraceWaterfallAppAdvertisedOnlyToAppsClients(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		caps *mcp.ClientCapabilities
+		want bool
+	}{
+		{name: "absent capability", caps: &mcp.ClientCapabilities{}},
+		{name: "Apps MIME type", caps: appsCapabilities, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			session := connectWaterfallClient(t, tc.caps)
+
+			var listed bool
+			for resource, err := range session.Resources(ctx, nil) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				listed = listed || resource.URI == resourceURITraceWaterfall
+			}
+			if listed != tc.want {
+				t.Errorf("waterfall resource listed = %v, want %v", listed, tc.want)
+			}
+
+			read, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: resourceURITraceWaterfall})
+			if !tc.want {
+				if err == nil {
+					t.Error("ordinary client read the waterfall resource")
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			} else {
+				if len(read.Contents) != 1 || read.Contents[0].MIMEType != mcpAppsMIMEType {
+					t.Fatalf("unexpected waterfall resource: %+v", read.Contents)
+				}
+				body := read.Contents[0].Text
+				if len(body) > 32*1024 {
+					t.Errorf("waterfall resource body = %d bytes, want at most 32 KiB", len(body))
+				}
+				for _, want := range []string{"MCP Apps 2025-11-21 bridge", "structuredContent", "prefers-color-scheme:dark", "ui/initialize", "openLink"} {
+					if !strings.Contains(body, want) {
+						t.Errorf("waterfall resource missing %q", want)
+					}
+				}
+				if strings.Contains(body, "src=\"http") || strings.Contains(body, "href=\"http") {
+					t.Error("waterfall resource loads an external URL")
+				}
+			}
+
+			tools, err := session.ListTools(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tools.Tools) != 1 {
+				t.Fatalf("tools = %d, want get_trace_waterfall only", len(tools.Tools))
+			}
+			ui, linked := tools.Tools[0].Meta["ui"].(map[string]any)
+			if linked != tc.want {
+				t.Fatalf("tool UI metadata = %v, want %v", tools.Tools[0].Meta, tc.want)
+			}
+			if tc.want && ui["resourceUri"] != resourceURITraceWaterfall {
+				t.Errorf("tool resourceUri = %v, want %s", ui["resourceUri"], resourceURITraceWaterfall)
+			}
+		})
+	}
+}
+
+// TestTraceWaterfallAppLifecycle drives the app module through a fake DOM:
+// handshake, size, fixture rendering, error filter, span detail, theme,
+// open-link and teardown.
+func TestTraceWaterfallAppLifecycle(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	view, err := traces.NewTraceWaterfallView(traceWaterfallFixture(t), "https://app.last9.io/traces", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prelude := `
+let listener;
+const messages=[];
+const parent={postMessage(message){
+  messages.push(message);
+  if(message.method==='ui/initialize')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{hostContext:{}}}}));
+  if(message.method==='ui/open-link')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{}}}));
+}};
+class Element{
+  constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.hidden=false;this.textContent='';this.className='';this.value='';this.checked=false;this.style={setProperty(name,value){this[name]=value}}}
+  append(...children){this.children.push(...children)}
+  replaceChildren(...children){this.children=children}
+  addEventListener(){}
+  get text(){return this.textContent+this.children.map(child=>child.text).join(' ')}
+}
+const ids={},root=new Element('html');
+root.getBoundingClientRect=()=>({height:300});
+globalThis.requestAnimationFrame=callback=>callback();
+globalThis.ResizeObserver=class {observe(){}disconnect(){}};
+globalThis.window={innerWidth:800,addEventListener(name,handler){if(name==='message')listener=handler},parent};
+globalThis.document={documentElement:root,body:new Element('body'),getElementById(id){return ids[id]??=new Element('div')},createElement(tag){return new Element(tag)}};
+`
+	assertion := `
+await new Promise(resolve=>setTimeout(resolve,0));
+if(!messages.some(message=>message.method==='ui/initialize'))throw new Error('initialize request missing');
+if(!messages.some(message=>message.method==='ui/notifications/size-changed'))throw new Error('size notification missing');
+listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-result',params:{structuredContent:` + string(content) + `}}});
+const rows=()=>ids.rows.children.filter(row=>row.className.startsWith('row'));
+if(rows().length!==3)throw new Error('want 3 span rows, got '+rows().length);
+if(rows().filter(row=>row.className.includes('error')).length!==1)throw new Error('want one error row');
+if(!ids.trace.textContent.includes('seed-trace-confirming-01'))throw new Error('trace id missing');
+if(!ids.stats.textContent.includes('1450 ms')||!ids.stats.textContent.includes('1 errors'))throw new Error('summary missing: '+ids.stats.textContent);
+ids.errors.checked=true;ids.errors.onchange();
+if(rows().length!==1||!rows()[0].className.includes('error'))throw new Error('errors-only filter failed');
+ids.errors.checked=false;ids.errors.onchange();
+ids.search.value='price';ids.search.oninput();
+if(rows().length!==1)throw new Error('search filter failed');
+ids.search.value='';ids.search.oninput();
+rows()[0].onclick();
+if(ids.drawer.hidden||!ids.drawer.text.includes('span_id')||!ids.drawer.text.includes('root'))throw new Error('span detail missing');
+listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/host-context-changed',params:{theme:'dark'}}});
+if(root.dataset.theme!=='dark')throw new Error('host theme not applied');
+if(ids.open.hidden)throw new Error('open link hidden');
+await ids.open.onclick();
+if(!messages.some(message=>message.method==='ui/open-link'&&message.params.url==='https://app.last9.io/traces'))throw new Error('open-link request missing');
+listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-result',params:{isError:true}}});
+if(!ids.main.hidden||!ids.empty.textContent)throw new Error('error state missing');
+listener({source:parent,data:{jsonrpc:'2.0',id:99,method:'ui/resource-teardown',params:{}}});
+await new Promise(resolve=>setTimeout(resolve,0));
+const teardown=messages.find(message=>message.id===99&&Object.hasOwn(message,'result'));
+if(!teardown)throw new Error('teardown response missing');
+process.exit(0);
+`
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(prelude + traceWaterfallModule(t) + assertion)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("drive trace waterfall app: %v: %s", err, output)
+	}
+}
+
+func traceWaterfallModule(t *testing.T) string {
+	t.Helper()
+	body := strings.Replace(traceWaterfallHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1)
+	start := strings.Index(body, `<script type="module">`)
+	end := strings.Index(body, "</script>")
+	if start < 0 || end < 0 || end <= start {
+		t.Fatal("trace waterfall module not found")
+	}
+	return body[start+len(`<script type="module">`) : end]
 }
