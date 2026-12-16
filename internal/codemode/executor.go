@@ -426,6 +426,10 @@ type callOutcome struct {
 	links        []map[string]string
 }
 
+// maxExecuteCodeLinks bounds the deep links kept per inner call and across a
+// whole execute_code result, like the per-result caps of the tools it calls.
+const maxExecuteCodeLinks = 25
+
 func extractMetaLinks(meta mcp.Meta) (string, []map[string]string) {
 	if len(meta) == 0 {
 		return "", nil
@@ -440,6 +444,9 @@ func extractMetaLinks(meta mcp.Meta) (string, []map[string]string) {
 			if u == "" {
 				continue
 			}
+			if len(links) == maxExecuteCodeLinks {
+				break
+			}
 			links = append(links, map[string]string{"label": strings.TrimSpace(item["label"]), "url": u})
 		}
 	case []any:
@@ -452,6 +459,9 @@ func extractMetaLinks(meta mcp.Meta) (string, []map[string]string) {
 			u = strings.TrimSpace(u)
 			if u == "" {
 				continue
+			}
+			if len(links) == maxExecuteCodeLinks {
+				break
 			}
 			label, _ := m["label"].(string)
 			links = append(links, map[string]string{"label": strings.TrimSpace(label), "url": u})

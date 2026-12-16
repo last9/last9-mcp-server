@@ -18,10 +18,10 @@ import (
 )
 
 type GetDatabaseQueriesArgs struct {
-	DBSystem        string  `json:"db_system" jsonschema:"(Required) Database system (e.g. postgresql, mysql, mongodb, redis)"`
-	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Exact calling service name. Omit to include all calling services."`
+	DBSystem        string  `json:"db_system" jsonschema:"(Required) Database system"`
+	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Exact caller, default all"`
 	Host            string  `json:"host,omitempty" jsonschema:"Database host filter (net_peer_name)"`
-	Env             string  `json:"env,omitempty" jsonschema:"(Optional) Exact deployment environment name, e.g. production. Default all environments (empty or .*). Anchored forms like ^production$ are accepted and matched exactly. Alternation (a|b) and wildcards (prod.*) are rejected; list names with get_service_environments."`
+	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. No alternation or wildcards. Discover with get_service_environments."`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back (default: 60)"`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339 format"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339 format"`

@@ -29,14 +29,14 @@ const (
 )
 
 type GetLogServicesArgs struct {
-	Query           string  `json:"query,omitempty" jsonschema:"Service name to rank by: each row gets a similarity percent (word order ignored) and rows sort by it, then name. Omitted sorts by name."`
-	Env             string  `json:"env,omitempty" jsonschema:"Only services sending logs from this environment (exact)."`
-	Index           string  `json:"index,omitempty" jsonschema:"Only services sending logs to this physical index name (exact, e.g. default)."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back from now (default: 60, minimum: 1). When no window is given and nothing is found, the lookup is retried once over the last 4 days."`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start of the window, RFC3339. Takes precedence over lookback_minutes."`
+	Query           string  `json:"query,omitempty" jsonschema:"Rank by service name similarity"`
+	Env             string  `json:"env,omitempty" jsonschema:"Exact environment"`
+	Index           string  `json:"index,omitempty" jsonschema:"Exact physical index name"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Omit for automatic retry."`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start overrides lookback_minutes"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End of the window, RFC3339 (default: now)."`
-	Limit           *int    `json:"limit,omitempty" jsonschema:"Rows to return, 1-100 (default: 10). total always counts every matching service."`
-	Datasource      string  `json:"datasource,omitempty" jsonschema:"Datasource name; omitted uses the default, a near miss its closest match (named in an additional content block)."`
+	Limit           *int    `json:"limit,omitempty" jsonschema:"Rows (1–100, default 10). total counts all matches."`
+	Datasource      string  `json:"datasource,omitempty" jsonschema:"Omit for default. Near misses use the closest match, reported separately."`
 }
 
 type logServiceRow struct {

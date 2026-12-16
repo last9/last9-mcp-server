@@ -29,11 +29,11 @@ var getTracesSlots = make(chan struct{}, maxConcurrentGetTraces)
 // GetTracesArgs represents the input arguments for the traces query tool
 type GetTracesArgs struct {
 	TracejsonQuery  []map[string]interface{} `json:"tracejson_query,omitempty" jsonschema:"(Required) JSON pipeline query for traces"`
-	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
-	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from current time (default: 60, minimum: 1)"`
+	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
+	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
 	Limit           int                      `json:"limit,omitempty" jsonschema:"Maximum number of traces to return (optional, default: 5000)"`
-	Region          string                   `json:"region,omitempty" jsonschema:"Optional region override; defaults to the configured datasource region"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
 }
 
 // NewGetTracesHandler creates a handler for getting traces using tracejson_query parameter
@@ -180,7 +180,7 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 	}, nil
 }
 
-const maxTraceLinksPerResponse = 25
+const maxTraceLinksPerResponse = 10
 
 type traceResultLinker struct {
 	builder        *deeplink.Builder
@@ -193,15 +193,50 @@ func (l traceResultLinker) resultLinks(query any, result map[string]interface{})
 	for _, id := range ids {
 		links[id] = l.builder.BuildTracesLink(l.startMs, l.endMs, nil, id, "")
 	}
+	// Only a filter that pins one TraceId opens in trace mode: a broad filter
+	// that matched one trace in this window should still link to the query.
 	singleID := ""
-	if len(ids) == 1 {
-		singleID = ids[0]
-	} else if pipeline, ok := query.([]map[string]interface{}); ok {
-		if exactID, ok := extractExactTraceIDLookup(pipeline); ok {
-			singleID = exactID
+	if pipeline, ok := query.([]map[string]interface{}); ok && len(pipeline) == 1 && pipeline[0]["type"] == "filter" {
+		if condition, ok := pipeline[0]["query"].(map[string]interface{}); ok {
+			singleID, _ = pinnedTraceID(condition)
 		}
 	}
 	return links, singleID
+}
+
+// pinnedTraceID returns the TraceId a condition restricts results to. Unlike
+// findExactTraceIDInCondition, which is a fetch fast path, it rejects an $or
+// unless every branch pins the same TraceId.
+func pinnedTraceID(condition map[string]interface{}) (string, bool) {
+	if traceID, ok := exactTraceIDEquality(condition["$eq"]); ok {
+		return traceID, true
+	}
+	if conditions, ok := condition["$and"].([]interface{}); ok {
+		for _, raw := range conditions {
+			if nested, ok := raw.(map[string]interface{}); ok {
+				if traceID, ok := pinnedTraceID(nested); ok {
+					return traceID, true
+				}
+			}
+		}
+	}
+	conditions, ok := condition["$or"].([]interface{})
+	if !ok || len(conditions) == 0 {
+		return "", false
+	}
+	pinned := ""
+	for _, raw := range conditions {
+		nested, ok := raw.(map[string]interface{})
+		if !ok {
+			return "", false
+		}
+		traceID, ok := pinnedTraceID(nested)
+		if !ok || (pinned != "" && traceID != pinned) {
+			return "", false
+		}
+		pinned = traceID
+	}
+	return pinned, true
 }
 
 func extractUniqueTraceIDs(result map[string]interface{}, limit int) []string {

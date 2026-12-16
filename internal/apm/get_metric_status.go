@@ -20,9 +20,9 @@ import (
 )
 
 type GetMetricStatusArgs struct {
-	Metric        string  `json:"metric" jsonschema:"(Required) Metric name (e.g. up) or PromQL series selector (e.g. up{job=\"api\"})"`
-	WindowMinutes float64 `json:"window_minutes" jsonschema:"(Required) Lookback window in minutes for liveness and cadence probes (minimum: 1). Prefer a window that can cover at least a few emission intervals for slow metrics (e.g. 5760 for daily CloudWatch metrics)."`
-	Datasource    string  `json:"datasource,omitempty" jsonschema:"Datasource name; omitted uses the default, a near miss its closest match (named in an additional content block)."`
+	Metric        string  `json:"metric" jsonschema:"(Required) Metric or PromQL selector"`
+	WindowMinutes float64 `json:"window_minutes" jsonschema:"(Required) Minutes (min 1). Cover several emission intervals."`
+	Datasource    string  `json:"datasource,omitempty" jsonschema:"Omit for default. Near misses use the closest match, reported separately."`
 }
 
 type GetMetricStatusResult struct {
