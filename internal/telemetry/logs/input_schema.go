@@ -61,7 +61,7 @@ func GetLogsInputSchema() map[string]interface{} {
 func logjsonQuerySchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "array",
-		"description": "(Required) Stage objects with type: filter → parse → aggregate/window_aggregate. Never SQL or a string.",
+		"description": "(Required) LogJSON stage objects, never SQL or a string. Discover fields with get_log_attributes_for_pipeline scoped to ServiceName first. Filter → parse → aggregate/window_aggregate.",
 		"items": map[string]interface{}{
 			"anyOf": []interface{}{
 				logFilterStageSchema(),
@@ -149,7 +149,7 @@ func logAggregateStageSchema() map[string]interface{} {
 func logWindowAggregateStageSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "object",
-		"description": "Time buckets require function, as and window, never aggregates or window_minutes.",
+		"description": "Bucketed percentiles and trends require function, as and window, never aggregates or window_minutes. Use $quantile with [fraction,field] and optional groupby.",
 		// Only "type" is schema-required; validateLogJSONQuery owns function/as/window
 		// so {"type":"window_aggregate","window_minutes":1,...} reaches the tip.
 		"required": []string{"type"},
