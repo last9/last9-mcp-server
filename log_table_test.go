@@ -206,7 +206,9 @@ func runLogTable(t *testing.T, assertion string) {
 		t.Skip("node is unavailable")
 	}
 	cmd := exec.Command(node, "--input-type=module")
-	cmd.Stdin = strings.NewReader(logTableDOM + logTableModule(t) + "\nawait new Promise(resolve=>setTimeout(resolve,0));\n" + assertion + "\nprocess.exit(0);")
+	// The assertion runs in its own block so its locals cannot redeclare the
+	// module's top-level functions (e.g. pills) and fail with a SyntaxError.
+	cmd.Stdin = strings.NewReader(logTableDOM + logTableModule(t) + "\nawait new Promise(resolve=>setTimeout(resolve,0));\n{\n" + assertion + "\n}\nprocess.exit(0);")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("run log table: %v: %s", err, output)
 	}
