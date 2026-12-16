@@ -1,4 +1,4 @@
-Summarize one service. For operations use `get_service_operations_summary`.
+Summarize one service. For a latency spike, check the requested percentile in `response_times` over the full requested window before investigating causes. For operations use `get_service_operations_summary`.
 
 Call `get_service_profile` first. Follow signal_shape and telemetry (`last9://reference/investigation`). Rediscover on conflict (15 min TTL).
 
