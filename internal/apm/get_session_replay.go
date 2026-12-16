@@ -16,11 +16,11 @@ import (
 )
 
 type GetSessionReplayArgs struct {
-	SessionID   string `json:"session_id" jsonschema:"Browser session ID"`
-	Application string `json:"application" jsonschema:"Exact application name"`
-	Environment string `json:"environment" jsonschema:"Exact environment name"`
-	From        int64  `json:"from" jsonschema:"Inclusive Unix seconds"`
-	To          int64  `json:"to" jsonschema:"Exclusive Unix seconds"`
+	SessionID   string `json:"session_id" jsonschema:"(Required) Browser session ID"`
+	Application string `json:"application" jsonschema:"(Required) Exact application"`
+	Environment string `json:"environment" jsonschema:"(Required) Exact environment"`
+	From        int64  `json:"from" jsonschema:"(Required) Inclusive Unix seconds"`
+	To          int64  `json:"to" jsonschema:"(Required) Exclusive Unix seconds"`
 	StreamID    string `json:"stream_id,omitempty" jsonschema:"Recording ID returned by this tool"`
 	OffsetMS    int64  `json:"offset_ms,omitempty" jsonschema:"Milliseconds from the selected recording start"`
 }
