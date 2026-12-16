@@ -13,6 +13,7 @@ import (
 
 	"last9-mcp/internal/telemetry/traces"
 	"last9-mcp/internal/toolsets"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -429,4 +430,48 @@ func traceWaterfallModule(t *testing.T) string {
 		t.Fatal("trace waterfall module not found")
 	}
 	return body[start+len(`<script type="module">`) : end]
+}
+
+// Code Mode scripts read the full get_trace_waterfall evidence, so the Apps view
+// must not replace it, even when stateless HTTP restores the Apps capability into
+// the inner call's context.
+func TestTraceWaterfallKeepsFullResultInsideExecuteCode(t *testing.T) {
+	fixture := traceWaterfallFixture(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(fixture)
+	}))
+	defer upstream.Close()
+	cfg := writeToolTestConfig(upstream.URL)
+	cfg.CodeMode = true
+	code := `return Object.keys(last9.get_trace_waterfall({trace_id: "0af7651916cd43dd8448eb211c80319c"})).sort().join(",");`
+	outputs := map[bool]string{}
+	for _, apps := range []bool{false, true} {
+		server := newRegisterTestServer(t)
+		server.Server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				id := utils.NewClientSessionID(mcp.Implementation{Name: "stateless-http", Version: "1"}, apps)
+				return next(utils.WithClientSession(ctx, id), method, req)
+			}
+		})
+		if _, err := registerTools(server, cfg, upstream.Client()); err != nil {
+			t.Fatal(err)
+		}
+		session := connectAppsSession(t, server, &mcp.ClientCapabilities{})
+		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "execute_code", Arguments: map[string]any{"code": code}})
+		if err != nil {
+			t.Fatalf("apps=%v: %v", apps, err)
+		}
+		if result.IsError {
+			t.Fatalf("apps=%v: %s", apps, toolResultText(result))
+		}
+		output, _ := result.StructuredContent.(map[string]any)["output"].(string)
+		if strings.Contains(output, "slowest_spans") {
+			t.Errorf("apps=%v: inner call returned the trace waterfall view: %s", apps, output)
+		}
+		outputs[apps] = output
+	}
+	if outputs[true] != outputs[false] {
+		t.Errorf("Apps inner result keys = %s, want the non-Apps keys %s", outputs[true], outputs[false])
+	}
 }
