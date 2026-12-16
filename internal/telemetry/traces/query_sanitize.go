@@ -539,9 +539,20 @@ func rewriteLegacyDotNotationFields(value interface{}) {
 	}
 }
 
-// normalizeTraceFilterField converts legacy dot-notation field references to
-// ClickHouse Map bracket syntax. Already-correct bracket forms pass through.
+// normalizeTraceFilterField converts outer-quoted, ClickHouse-column-prefixed,
+// and legacy dot-notation field references to canonical ClickHouse Map bracket
+// syntax. Already-correct bracket forms pass through.
 func normalizeTraceFilterField(field string) string {
+	field = telemetry.UnwrapQuotedFieldRef(field)
+	if field == "service.name" {
+		return "ServiceName"
+	}
+	if hasWrapping(field, "SpanAttributes['", "']") {
+		return "attributes['" + field[len("SpanAttributes['"):len(field)-2] + "']"
+	}
+	if hasWrapping(field, "ResourceAttributes['", "']") {
+		return "resources['" + field[len("ResourceAttributes['"):len(field)-2] + "']"
+	}
 	if strings.HasPrefix(field, `attributes['`) ||
 		strings.HasPrefix(field, `resources['`) ||
 		strings.HasPrefix(field, `events['`) {
@@ -684,8 +695,14 @@ func validateWindowAggregateStage(stage map[string]interface{}, path string) err
 			msg:      `window_aggregate requires "function", "as", and "window"`,
 		}
 	}
+	if err := sanitizeTraceGroupBy(stage, path); err != nil {
+		return err
+	}
 	if function, ok := stage["function"].(map[string]interface{}); ok {
 		if err := validateTraceQuantileFunction(function, path+".function"); err != nil {
+			return err
+		}
+		if err := sanitizeTraceAggregateFunctionFields(function, path+".function"); err != nil {
 			return err
 		}
 	}
@@ -693,12 +710,8 @@ func validateWindowAggregateStage(stage map[string]interface{}, path string) err
 }
 
 func validateAggregateStage(stage map[string]interface{}, path string) error {
-	if groupby, ok := stage["groupby"].(map[string]interface{}); ok {
-		for field := range groupby {
-			if targetsEventField([]interface{}{field}) {
-				return fmt.Errorf("%s.groupby: event fields cannot be aggregate groupby keys; use get_exceptions for exception counts grouped by type, service, span name, span kind, and environment", path)
-			}
-		}
+	if err := sanitizeTraceGroupBy(stage, path); err != nil {
+		return err
 	}
 
 	rawAggregates, ok := stage["aggregates"]
@@ -736,10 +749,109 @@ func validateAggregateStage(stage map[string]interface{}, path string) error {
 				)
 			}
 			if function, ok := fn.(map[string]interface{}); ok {
-				if err := validateTraceQuantileFunction(function, fmt.Sprintf("%s.aggregates[%d].function", path, j)); err != nil {
+				fnPath := fmt.Sprintf("%s.aggregates[%d].function", path, j)
+				if err := validateTraceQuantileFunction(function, fnPath); err != nil {
+					return err
+				}
+				if err := sanitizeTraceAggregateFunctionFields(function, fnPath); err != nil {
 					return err
 				}
 			}
+		}
+	}
+	return nil
+}
+
+var traceAggregateFieldArgIndexes = map[string][]int{
+	"$apdex_score":    {1},
+	"$avg":            {0},
+	"$max":            {0},
+	"$median":         {0},
+	"$min":            {0},
+	"$quantile":       {1},
+	"$quantile_exact": {1},
+	"$stddev":         {0},
+	"$stddev_pop":     {0},
+	"$sum":            {0},
+	"$uniq":           {0},
+	"$variance":       {0},
+	"$variance_pop":   {0},
+}
+
+func sanitizeTraceGroupBy(stage map[string]interface{}, path string) error {
+	raw, exists := stage["groupby"]
+	if !exists || raw == nil {
+		return nil
+	}
+	groupby, ok := raw.(map[string]interface{})
+	if !ok {
+		return &tracePipelineError{
+			category: traceCategoryInvalidField,
+			path:     path + ".groupby",
+			msg:      fmt.Sprintf("groupby at %s.groupby must be an object like {\"ServiceName\":\"service\"}, not %T", path, raw),
+		}
+	}
+
+	keys := make([]string, 0, len(groupby))
+	for fieldRef := range groupby {
+		keys = append(keys, fieldRef)
+	}
+	sort.Strings(keys)
+
+	sanitized := make(map[string]interface{}, len(groupby))
+	originalByNormalized := make(map[string]string, len(groupby))
+	for _, fieldRef := range keys {
+		normalized := normalizeTraceFilterField(fieldRef)
+		if targetsEventField([]interface{}{normalized}) {
+			return fmt.Errorf("%s.groupby: event fields cannot be aggregate groupby keys; use get_exceptions for exception counts grouped by type, service, span name, span kind, and environment", path)
+		}
+		if err := validateFieldSyntax(normalized, path+".groupby."+fieldRef); err != nil {
+			return err
+		}
+		if prev, exists := originalByNormalized[normalized]; exists {
+			return &tracePipelineError{
+				category: traceCategoryInvalidField,
+				path:     path + ".groupby",
+				msg:      fmt.Sprintf("groupby collision at %s.groupby: %q and %q both normalize to %q", path, prev, fieldRef, normalized),
+			}
+		}
+		originalByNormalized[normalized] = fieldRef
+		sanitized[normalized] = groupby[fieldRef]
+	}
+
+	stage["groupby"] = sanitized
+	return nil
+}
+
+func sanitizeTraceAggregateFunctionFields(function map[string]interface{}, path string) error {
+	ops := make([]string, 0, len(function))
+	for op := range function {
+		ops = append(ops, op)
+	}
+	sort.Strings(ops)
+
+	for _, op := range ops {
+		indexes, ok := traceAggregateFieldArgIndexes[op]
+		if !ok {
+			continue
+		}
+		args, ok := function[op].([]interface{})
+		if !ok {
+			continue
+		}
+		for _, idx := range indexes {
+			if idx >= len(args) {
+				continue
+			}
+			fieldRef, ok := args[idx].(string)
+			if !ok {
+				continue
+			}
+			normalized := normalizeTraceFilterField(fieldRef)
+			if err := validateFieldSyntax(normalized, fmt.Sprintf("%s.%s[%d]", path, op, idx)); err != nil {
+				return err
+			}
+			args[idx] = normalized
 		}
 	}
 	return nil
