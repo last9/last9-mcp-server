@@ -28,9 +28,30 @@ func traceWaterfallFixture(t *testing.T) []byte {
 	return body
 }
 
-func connectWaterfallClient(t *testing.T, caps *mcp.ClientCapabilities) *mcp.ClientSession {
+// traceWaterfallFixtureWithSelectedSpan is the evidence returned when
+// selected_span_id names the root span.
+func traceWaterfallFixtureWithSelectedSpan(t *testing.T) []byte {
 	t.Helper()
-	fixture := traceWaterfallFixture(t)
+	var evidence map[string]any
+	if err := json.Unmarshal(traceWaterfallFixture(t), &evidence); err != nil {
+		t.Fatal(err)
+	}
+	evidence["data"].(map[string]any)["selected_span"] = map[string]any{
+		"span_id":             "root",
+		"resource_attributes": map[string]any{"service.name": "checkout"},
+		"span_attributes":     map[string]any{"http.route": "/checkout"},
+		"events":              []any{map[string]any{"name": "exception"}},
+		"links":               []any{},
+	}
+	body, err := json.Marshal(evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func connectWaterfallClient(t *testing.T, caps *mcp.ClientCapabilities, fixture []byte) *mcp.ClientSession {
+	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(fixture)
@@ -75,7 +96,7 @@ func TestTraceWaterfallStructuredContentMatchesClientCapability(t *testing.T) {
 		{name: "Apps MIME type", caps: appsCapabilities, apps: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			session := connectWaterfallClient(t, tc.caps)
+			session := connectWaterfallClient(t, tc.caps, traceWaterfallFixture(t))
 			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 				Name:      "get_trace_waterfall",
 				Arguments: map[string]any{"trace_id": "0af7651916cd43dd8448eb211c80319c"},
@@ -134,6 +155,49 @@ func TestTraceWaterfallStructuredContentMatchesClientCapability(t *testing.T) {
 	}
 }
 
+func TestTraceWaterfallStructuredContentCarriesSelectedSpan(t *testing.T) {
+	session := connectWaterfallClient(t, appsCapabilities, traceWaterfallFixtureWithSelectedSpan(t))
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "get_trace_waterfall",
+		Arguments: map[string]any{"trace_id": "0af7651916cd43dd8448eb211c80319c", "selected_span_id": "00f067aa0ba902b7"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %+v", result.Content)
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view struct {
+		SelectedSpan map[string]any `json:"selected_span"`
+	}
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"span_id", "resource_attributes", "span_attributes", "events", "links"} {
+		if _, ok := view.SelectedSpan[key]; !ok {
+			t.Errorf("structured selected_span lacks %q", key)
+		}
+	}
+}
+
+func TestTraceWaterfallViewOmitsAbsentSelectedSpan(t *testing.T) {
+	view, err := traces.NewTraceWaterfallView(traceWaterfallFixture(t), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "selected_span") {
+		t.Errorf("view without a selected span carries one: %s", raw)
+	}
+}
+
 func TestTraceWaterfallAppAdvertisedOnlyToAppsClients(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -145,7 +209,7 @@ func TestTraceWaterfallAppAdvertisedOnlyToAppsClients(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			session := connectWaterfallClient(t, tc.caps)
+			session := connectWaterfallClient(t, tc.caps, traceWaterfallFixture(t))
 
 			var listed bool
 			for resource, err := range session.Resources(ctx, nil) {
@@ -206,7 +270,7 @@ func TestTraceWaterfallAppLifecycle(t *testing.T) {
 	if err != nil {
 		t.Skip("node is unavailable")
 	}
-	view, err := traces.NewTraceWaterfallView(traceWaterfallFixture(t), "https://app.last9.io/traces", "UTC")
+	view, err := traces.NewTraceWaterfallView(traceWaterfallFixtureWithSelectedSpan(t), "https://app.last9.io/traces", "UTC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,8 +316,11 @@ ids.errors.checked=false;ids.errors.onchange();
 ids.search.value='price';ids.search.oninput();
 if(rows().length!==1)throw new Error('search filter failed');
 ids.search.value='';ids.search.oninput();
+if(ids.drawer.hidden||!ids.drawer.text.includes('span_attributes')||!ids.drawer.text.includes('/checkout')||!ids.drawer.text.includes('exception'))throw new Error('selected span detail missing: '+ids.drawer.text);
+rows()[1].onclick();
+if(ids.drawer.hidden||ids.drawer.text.includes('span_attributes'))throw new Error('selected span attributes shown on another span');
 rows()[0].onclick();
-if(ids.drawer.hidden||!ids.drawer.text.includes('span_id')||!ids.drawer.text.includes('root'))throw new Error('span detail missing');
+if(ids.drawer.hidden||!ids.drawer.text.includes('span_id')||!ids.drawer.text.includes('root')||!ids.drawer.text.includes('/checkout'))throw new Error('span detail missing');
 listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/host-context-changed',params:{theme:'dark'}}});
 if(root.dataset.theme!=='dark')throw new Error('host theme not applied');
 if(ids.open.hidden)throw new Error('open link hidden');
