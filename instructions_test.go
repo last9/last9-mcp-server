@@ -300,6 +300,49 @@ func TestServerInstructionsStartWithWorkspaceOverview(t *testing.T) {
 	}
 }
 
+func TestInvestigationScriptsRequireAllReadsToBeHidden(t *testing.T) {
+	for _, route := range []struct {
+		cue   string
+		tools []string
+	}{
+		{"For a latency spike", []string{"get_service_profile", "get_service_performance_details"}},
+		{"For recovery or equal windows", []string{"get_apm_service_deviations"}},
+		{"For deployment impact by time", []string{"get_change_events", "analyze_change_impact"}},
+	} {
+		t.Run(route.cue, func(t *testing.T) {
+			available := toolsets.Set{}
+			for _, name := range route.tools {
+				available[name] = struct{}{}
+			}
+			render := func(available, direct toolsets.Set) string {
+				t.Helper()
+				text, err := transportInstructions(available, direct)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return text
+			}
+			text := render(available, toolsets.Set{})
+			_, after, found := strings.Cut(text, route.cue)
+			line, _, _ := strings.Cut(after, "\n")
+			if !found || !strings.Contains(line, "`execute_code`") {
+				t.Fatal("missing sandbox route")
+			}
+			for _, name := range route.tools {
+				if !strings.Contains(line, "`last9."+name+"(args)`") {
+					t.Errorf("script omits %s", name)
+				}
+				narrow := maps.Clone(available)
+				delete(narrow, name)
+				if strings.Contains(render(narrow, toolsets.Set{}), route.cue) ||
+					strings.Contains(render(available, toolsets.Set{name: {}}), route.cue) {
+					t.Errorf("script still suggested with %s filtered or direct", name)
+				}
+			}
+		})
+	}
+}
+
 func TestCodeModeInstructionsRouteHiddenToolsThroughExecuteCode(t *testing.T) {
 	tests := []struct {
 		name   string

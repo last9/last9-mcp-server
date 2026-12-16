@@ -109,6 +109,15 @@ They return computed answers with the right scoping; reach for them before writi
 {{- with $coverage}}
 - Alert coverage gaps: {{.}}.
 {{- end}}
+{{- if and (hidden "get_service_profile") (hidden "get_service_performance_details")}}
+- For a latency spike, use one script for {{tools "get_service_profile" "get_service_performance_details"}}. Read the profile with `service_name`, then performance for the requested service, environment and window. Return the requested percentile from `response_times` and any partial errors before investigating causes.
+{{- end}}
+{{- if hidden "get_apm_service_deviations"}}
+- For recovery or equal windows, start with {{tools "get_apm_service_deviations"}} alone. Preserve `service_name` and `env` when given. For a relative window use `lookback_minutes`. Return the outcome, windows, evidence and limitations. Stop on `stable`.
+{{- end}}
+{{- if and (hidden "get_change_events") (hidden "analyze_change_impact")}}
+- For deployment impact by time, use one script for {{tools "get_change_events" "analyze_change_impact"}}. Match `change_events` by Unix seconds in `values[].timestamp`. Pass the matching row unchanged as `change_event`. Return the verdict, regressions and notes.
+{{- end}}
 {{- end}}
 {{- with $raw}}
 
