@@ -2,7 +2,8 @@ package traces
 
 import "encoding/json"
 
-// Spans stay raw so attributes, events and links pass through to the app.
+// Spans stay raw so the app sees every field the evidence carries. Attributes,
+// events and links exist only on SelectedSpan, present when selected_span_id is set.
 type TraceWaterfallView struct {
 	TraceID                     string            `json:"trace_id"`
 	Summary                     json.RawMessage   `json:"summary"`
@@ -12,6 +13,7 @@ type TraceWaterfallView struct {
 	Partial                     bool              `json:"partial"`
 	Truncated                   bool              `json:"truncated"`
 	Warnings                    []json.RawMessage `json:"warnings"`
+	SelectedSpan                json.RawMessage   `json:"selected_span,omitempty"`
 	ReferenceURL                string            `json:"reference_url,omitempty"`
 	Timezone                    string            `json:"timezone,omitempty"`
 }
@@ -31,6 +33,7 @@ func NewTraceWaterfallView(body []byte, referenceURL, timezone string) (TraceWat
 			Spans                       []json.RawMessage `json:"spans"`
 			SlowestSpans                []json.RawMessage `json:"slowest_spans"`
 			LargestSelfTimeContributors []json.RawMessage `json:"largest_self_time_contributors"`
+			SelectedSpan                json.RawMessage   `json:"selected_span"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &evidence); err != nil {
@@ -45,6 +48,7 @@ func NewTraceWaterfallView(body []byte, referenceURL, timezone string) (TraceWat
 		Partial:                     evidence.Evidence.Partial,
 		Truncated:                   evidence.Evidence.Truncated,
 		Warnings:                    orEmpty(evidence.Evidence.Warnings),
+		SelectedSpan:                evidence.Data.SelectedSpan,
 		ReferenceURL:                referenceURL,
 		Timezone:                    timezone,
 	}, nil

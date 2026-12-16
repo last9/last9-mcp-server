@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `get_trace_waterfall` renders as an interactive trace waterfall (`ui://last9/trace-waterfall`) in MCP Apps clients: span timeline by depth, service, errors-only and text filters, span detail drawer, and an Open in Last9 link. Apps clients also get the parsed waterfall as `structuredContent`; `Content[0].Text` is unchanged (#918).
+- `get_trace_waterfall` renders as an interactive trace waterfall (`ui://last9/trace-waterfall`) in MCP Apps clients: span timeline by depth, service, errors-only and text filters, span detail drawer that opens on `selected_span_id` with its attributes, events and links, and an Open in Last9 link. Apps clients also get the parsed waterfall as `structuredContent`; `Content[0].Text` is unchanged (#918).
 - MCP Apps clients get an interactive Log Explorer (`ui://last9/log-table`) for `get_logs` and `get_service_logs`: rows with severity and text filters and an expandable inspector, summary histograms and patterns, sortable aggregate tables, and an "Open in Last9" link. The text result is unchanged, and other clients see neither the resource nor structured content (#917).
 
 ### Fixed
