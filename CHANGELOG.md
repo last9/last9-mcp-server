@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `get_session_replay` lists authorized browser recording bounds and counts and links to a selected recording offset without returning page content.
+
 ## [0.26.0] - 2026-12-14
 
 ### Added
