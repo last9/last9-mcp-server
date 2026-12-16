@@ -180,6 +180,55 @@ func TestWorkerSyscallFilterHelper(t *testing.T) {
 	fmt.Println(syscallFilterHeld)
 }
 
+const workerLimitsHeld = "worker limits left room for runtime reservations"
+
+// heapArenaBytes is how much address space the Go runtime reserves at once when
+// the heap outgrows its arenas on 64-bit Linux.
+const heapArenaBytes = 64 << 20
+
+// maxWorkerRuntimeReserve bounds workerRuntimeReserve independently of its
+// value, so the cap stays a backstop however the reserve is tuned.
+const maxWorkerRuntimeReserve = 512 << 20
+
+// A script far under its budget once crashed because growing the heap reserves
+// a whole arena, which a cap of baseline plus budget could not fit (#895).
+func TestWorkerLimitsLeaveRoomForRuntimeReservations(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWorkerLimitsHelper$", "-test.v")
+	cmd.Env = append(os.Environ(), "LAST9_WORKER_LIMITS_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("limits helper failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), workerLimitsHeld) {
+		t.Fatalf("limits helper did not finish its checks:\n%s", out)
+	}
+}
+
+// TestWorkerLimitsHelper applies the worker limits in its own process, since
+// RLIMIT_AS can never be raised again once lowered.
+func TestWorkerLimitsHelper(t *testing.T) {
+	if os.Getenv("LAST9_WORKER_LIMITS_HELPER") == "" {
+		return
+	}
+	if err := applyWorkerLimits(DefaultMaxMemoryBytes); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(size int64) error {
+		region, err := unix.Mmap(-1, 0, int(size), unix.PROT_NONE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+		if err == nil {
+			err = unix.Munmap(region)
+		}
+		return err
+	}
+	if err := reserve(DefaultMaxMemoryBytes + heapArenaBytes); err != nil {
+		t.Fatalf("reserve the budget plus one heap arena: %v", err)
+	}
+	if err := reserve(DefaultMaxMemoryBytes + maxWorkerRuntimeReserve); !errors.Is(err, unix.ENOMEM) {
+		t.Fatalf("reserve far past the cap: %v, want ENOMEM", err)
+	}
+	fmt.Println(workerLimitsHeld)
+}
+
 const unfilteredWorkerRefused = "unfiltered worker refused to run script"
 
 func TestWorkerRefusesScriptWhenSyscallFilterFails(t *testing.T) {

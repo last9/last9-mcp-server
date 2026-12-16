@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `execute_code` workers no longer die with "out of memory" while their heap holds a few MiB: the address-space cap now reserves 128 MiB for Go runtime arena reservations beyond the 64 MiB budget, and a worker that does run out of memory reports whether the script crossed its budget or hit a server-side limit (#897).
+
 ## [0.26.0] - 2026-12-14
 
 ### Added

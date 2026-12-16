@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -156,7 +157,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			if execCtx.Err() != nil {
 				return partial, errExecutionTimeout
 			}
-			return partial, unexpectedWorkerExit(waitErr, stderr.String())
+			return partial, unexpectedWorkerExit(waitErr, stderr.String(), e.limits.MaxMemoryBytes)
 		}
 		switch msg.Type {
 		case "call":
@@ -176,7 +177,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 		case "done":
 			_ = stdin.Close()
 			if err := cmd.Wait(); err != nil {
-				return nil, unexpectedWorkerExit(err, stderr.String())
+				return nil, unexpectedWorkerExit(err, stderr.String(), e.limits.MaxMemoryBytes)
 			}
 			if msg.Error == errExecutionTimeout.Error() {
 				return msg.Run, errExecutionTimeout
@@ -298,8 +299,31 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 	return response
 }
 
-func unexpectedWorkerExit(waitErr error, stderr string) error {
-	message := fmt.Sprintf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
+// goOutOfMemory matches the line the Go runtime prints when an allocation fails.
+var goOutOfMemory = regexp.MustCompile(`out of memory: cannot allocate (\d+)-byte block \((\d+) in use\)`)
+
+const keepLessInMemory = "keep less data in memory (narrow queries, drop fields you do not need)"
+
+// unexpectedWorkerExit says whether the script's heap neared its budget, since
+// a model told it used too much memory shrinks a script that may be fine. Half
+// counts: freed but still-mapped heap can fill the cap before in-use reaches it.
+func unexpectedWorkerExit(waitErr error, stderr string, budget int64) error {
+	message := fmt.Sprintf("script worker exited unexpectedly: %v", waitErr)
+	if m := goOutOfMemory.FindStringSubmatch(stderr); m != nil {
+		request, _ := strconv.ParseInt(m[1], 10, 64)
+		inUse, _ := strconv.ParseInt(m[2], 10, 64)
+		if inUse+request > budget {
+			message = fmt.Sprintf("script exceeded its %d MiB memory budget: its heap held %d bytes and asked for %d more; %s", budget>>20, inUse, request, keepLessInMemory)
+		} else if inUse+request > budget/2 {
+			message = fmt.Sprintf("script neared its %d MiB memory budget: its heap held %d bytes and asked for %d more; %s", budget>>20, inUse, request, keepLessInMemory)
+		} else {
+			message = fmt.Sprintf("script worker ran out of memory with its heap at %d bytes, inside its %d MiB memory budget; this is a server-side limit, not the script, so retry it unchanged", inUse, budget>>20)
+		}
+	} else if strings.Contains(stderr, "pthread_create failed") {
+		// The worker's threads start before its cap, so a later one fails only
+		// when the heap has filled the address space; its size goes unreported.
+		message = fmt.Sprintf("script worker ran out of address space starting a thread, most likely because the script filled its %d MiB memory budget; %s", budget>>20, keepLessInMemory)
+	}
 	if stderr = strings.TrimSpace(stderr); stderr != "" {
 		message += "; stderr: " + strconv.Quote(stderr)
 	}
@@ -401,6 +425,10 @@ func RunWorker(in io.Reader, out io.Writer) error {
 		return fmt.Errorf("initialize script runtime: %w", err)
 	}
 	runtime.GC()
+	// With one P the collector never wakes an idle P, so it starts no thread
+	// whose stack would need address space after the cap; scripts run on one
+	// goroutine anyway (#897).
+	runtime.GOMAXPROCS(1)
 	if err := applyWorkerLimits(init.Limits.MaxMemoryBytes); err != nil {
 		return err
 	}
