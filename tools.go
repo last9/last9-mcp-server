@@ -359,6 +359,30 @@ func withLogExplorer[In any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandle
 	}
 }
 
+// withTraceWaterfallApp gives Apps clients the parsed waterfall the trace
+// waterfall app renders; Content[0].Text stays the verbatim evidence for everyone.
+func withTraceWaterfallApp(handler mcp.ToolHandlerFor[traces.GetTraceWaterfallArgs, any]) mcp.ToolHandlerFor[traces.GetTraceWaterfallArgs, any] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in traces.GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
+		result, out, err := handler(ctx, req, in)
+		if err != nil || result == nil || result.IsError || len(result.Content) != 1 || !clientSupportsApps(ctx, req) {
+			return result, out, err
+		}
+		text, ok := result.Content[0].(*mcp.TextContent)
+		if !ok {
+			return result, out, err
+		}
+		referenceURL, _ := result.Meta["reference_url"].(string)
+		var timezone string
+		if req != nil && req.Params != nil {
+			timezone, _ = req.Params.Meta["last9/client-timezone"].(string)
+		}
+		if view, parseErr := traces.NewTraceWaterfallView([]byte(text.Text), referenceURL, timezone); parseErr == nil {
+			result.StructuredContent = view
+		}
+		return result, out, err
+	}
+}
+
 // withCallDeadline bounds one tool call as a whole: per-chunk timeouts alone let a chunk loop
 // run for hours. Read handlers can fold canceled requests into a result, so a read result at
 // this deadline is replaced unless it carries timeout guidance; a write's may name its verify call.
@@ -998,7 +1022,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Get Trace Waterfall"),
 		Description: prompts.GetTraceWaterfallDescription,
 		InputSchema: traces.GetTraceWaterfallInputSchema(),
-	}, traces.NewGetTraceWaterfallHandler(client, cfg)))
+	}, withTraceWaterfallApp(traces.NewGetTraceWaterfallHandler(client, cfg))))
 
 	// Register change events tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
