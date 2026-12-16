@@ -1,1 +1,1 @@
-List authorized recordings for session_id, application, environment and from/to Unix seconds (max 366 days). Repeat with a returned stream_id and offset_ms (default 0) for a bounded reference_url. No DOM. Metadata cannot prove playback, actions or backend failures. Partial results cannot rule out a recording.
+Recording metadata only. Add returned `stream_id` for a timestamped link. Logs cannot prove capture.

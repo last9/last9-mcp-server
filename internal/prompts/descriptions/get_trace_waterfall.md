@@ -1,12 +1,10 @@
-# Get Trace Waterfall
-
-Retrieves one exact trace and returns a bounded parent-child waterfall with millisecond timing, interval-correct self-time, graph warnings, slowest spans, largest self-time contributors, and optional selected-span details.
+One trace's bounded parent-child waterfall: milliseconds, interval-correct self-time, graph warnings, slowest spans and top self-time contributors.
 
 Parameters:
-- `trace_id` (required): exact 32-character hexadecimal OpenTelemetry trace ID.
-- `environment`: optional exact deployment environment.
-- `start_time_iso` / `end_time_iso`: optional RFC3339 bounds.
-- `lookback_minutes`: default 4320 for exact lookup.
+- `trace_id`: required 32-hex OpenTelemetry ID.
+- `environment`: exact deployment environment.
+- `start_time_iso` / `end_time_iso`: RFC3339 bounds.
+- `lookback_minutes`: default 4320.
 - `selected_span_id`: include attributes, events, and links for this span only.
 - `max_spans`: default 500, maximum 1000; your org's policy may cap it lower.
 

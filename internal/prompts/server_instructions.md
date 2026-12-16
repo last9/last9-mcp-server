@@ -101,7 +101,7 @@ They return computed answers with the right scoping; reach for them before writi
 - One service's logs, traces and errors: {{.}}.
 {{- end}}
 {{- if has "get_session_replay"}}
-- Browser recording metadata and timestamped links: `get_session_replay`. A RUM log is not a recording.
+- Replay: `get_session_replay`.
 {{- end}}
 {{- with $databases}}
 - Databases: {{.}}.
