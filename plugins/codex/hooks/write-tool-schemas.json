@@ -376,7 +376,7 @@
         "type": "object"
       },
       "bad_minutes": {
-        "description": "Required bad minutes (1 to eval_window, default 3)",
+        "description": "Bad minutes (1 to eval_window, default 3)",
         "type": [
           "null",
           "integer"
@@ -1233,7 +1233,7 @@
         "type": "string"
       },
       "locked": {
-        "description": "(Required) Block edits and deletion",
+        "description": "(Required) true locks, false unlocks",
         "type": [
           "null",
           "boolean"

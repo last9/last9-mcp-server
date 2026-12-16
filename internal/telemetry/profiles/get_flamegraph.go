@@ -21,7 +21,7 @@ type GetFlamegraphArgs struct {
 	Namespace       string `json:"namespace,omitempty" jsonschema:"Filter by k8s.namespace.name"`
 	Runtime         string `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language"`
 	ProfileType     string `json:"profile_type,omitempty" jsonschema:"cpu (default), alloc or wall"`
-	Region          string `json:"region,omitempty" jsonschema:"Override datasource region"`
+	Region          string `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
 	Limit           int    `json:"limit,omitempty" jsonschema:"Stacks (default 1000, max 10000)"`
 	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
 	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`

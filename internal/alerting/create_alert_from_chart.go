@@ -46,7 +46,7 @@ type CreateAlertFromChartArgs struct {
 	Threshold         *float64          `json:"threshold,omitempty" jsonschema:"Nonnegative signal units. Default 0.01 for rate/count. Set scores explicitly."`
 	ThresholdOperator string            `json:"threshold_operator,omitempty" jsonschema:"Comparison operator: > < >= <= == or !=; default >"`
 	EvalWindow        *int              `json:"eval_window,omitempty" jsonschema:"Evaluation window in minutes, range 1-60; default 5"`
-	BadMinutes        *int              `json:"bad_minutes,omitempty" jsonschema:"Required bad minutes (1 to eval_window, default 3)"`
+	BadMinutes        *int              `json:"bad_minutes,omitempty" jsonschema:"Bad minutes (1 to eval_window, default 3)"`
 	Severity          string            `json:"severity,omitempty" jsonschema:"breach or threat, default by algorithm (static breach)"`
 	GroupID           string            `json:"group_id,omitempty" jsonschema:"Omit or use only the group_id returned for this chart"`
 	Description       string            `json:"description,omitempty" jsonschema:"Responder symptom, impact and action"`

@@ -35,7 +35,7 @@ type GetLogsArgs struct {
 	Limit           int                      `json:"limit,omitempty" jsonschema:"Maximum rows to return (optional; default: 1000 for aggregate/dataframe queries, 5000 for chunked raw queries)"`
 	Index           string                   `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit default/unknown."`
 	ResponseMode    string                   `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
-	Region          string                   `json:"region,omitempty" jsonschema:"Override datasource region"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
 	MessageField    string                   `json:"message_field,omitempty" jsonschema:"Attribute used as summary message text; empty values fall back to Body"`
 }
 

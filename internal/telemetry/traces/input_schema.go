@@ -70,7 +70,7 @@ func GetTracesInputSchema() map[string]interface{} {
 			},
 			"region": map[string]interface{}{
 				"type":        []string{"string", "null"},
-				"description": "Override datasource region",
+				"description": "Omit for configured datasource region",
 			},
 		},
 		"required": []string{"tracejson_query"},
