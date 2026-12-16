@@ -64,6 +64,9 @@ func TestReplayEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			q := link.Query()
+			if link.Scheme != "https" || link.Host != "app.last9.io" || q.Get("cluster") != "test-cluster" {
+				t.Fatalf("link %q is not an absolute Last9 UI URL", link)
+			}
 			if link.Path != "/v2/organizations/test-org/rum" || q.Get("rumTab") != "sessions" || q.Get("sessionId") != "checkout" || q.Get("replayOffset") != "8920" || q.Get("replayStream") != id || q.Get("application") != args.Application || q.Get("from") != "100" || q.Get("to") != "111" {
 				t.Fatal("incorrect link scope")
 			}
