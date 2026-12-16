@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `get_session_replay` returns a paginated list of recorded sessions when you omit `session_id`. Pass `next_cursor` as `cursor` to continue, even after an empty page (#912).
+- `get_session_replay` returns a paginated list of recorded sessions, at most 50 per page, when you omit `session_id`. Pass `next_cursor` as `cursor` to continue, even after an empty page (#912).
 - `get_session_replay` lists authorized browser recording bounds and counts and links to a selected recording offset without returning page content; it is served under its own `replay` toolset, not `traces` or `investigate` (#911).
 
 ### Fixed
