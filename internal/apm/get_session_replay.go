@@ -21,7 +21,7 @@ type GetSessionReplayArgs struct {
 	From        int64  `json:"from" jsonschema:"(Required) Inclusive Unix seconds"`
 	To          int64  `json:"to" jsonschema:"(Required) Exclusive Unix seconds"`
 	StreamID    string `json:"stream_id,omitempty" jsonschema:"For timestamped link"`
-	OffsetMS    int64  `json:"offset_ms,omitempty" jsonschema:"From recording start"`
+	OffsetMS    int64  `json:"offset_ms,omitempty" jsonschema:"Milliseconds since recording start (default 0)"`
 }
 
 func NewGetSessionReplayHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetSessionReplayArgs) (*mcp.CallToolResult, any, error) {

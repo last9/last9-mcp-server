@@ -8,6 +8,8 @@ import (
 	"last9-mcp/internal/last9api"
 )
 
+const recordingsPath = "/rum/sessions/replay/search"
+
 type ListRecordingsResponse struct {
 	Sessions []struct {
 		ID       string `json:"session_id"`
@@ -29,7 +31,7 @@ func ListRecordings(ctx context.Context, client *last9api.Client, scope Scope, c
 	}
 	body["platform"], body["cursor"], body["limit"] = "web", cursor, 50
 	var page ListRecordingsResponse
-	err = client.Do(ctx, "list recordings", last9api.Request{Method: http.MethodPost, Path: "/rum/sessions/replay/search", Body: body}, &page, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(128<<10))
+	err = client.Do(ctx, "list recordings", last9api.Request{Method: http.MethodPost, Path: recordingsPath, Body: body}, &page, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(128<<10))
 	if err != nil || page.Sessions == nil || page.Next == nil || page.Truncated == nil {
 		return ListRecordingsResponse{}, errors.New("recording search unavailable; check viewer access and time range")
 	}
