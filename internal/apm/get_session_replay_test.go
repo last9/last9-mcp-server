@@ -21,6 +21,8 @@ func TestReplayDiscovery(t *testing.T) {
 		ok     bool
 	}{
 		{"recorded", 200, `{"sessions":[{"session_id":"short","last_activity_ms":101000,"duration_ms":0,"text":"PRIVATE"}],"next_cursor":"earlier","truncated":false}`, true},
+		{"last included millisecond", 200, `{"sessions":[{"session_id":"short","last_activity_ms":110999,"duration_ms":0}],"next_cursor":"","truncated":false}`, true},
+		{"exclusive end", 200, `{"sessions":[{"session_id":"short","last_activity_ms":111000,"duration_ms":0}],"next_cursor":"","truncated":false}`, false},
 		{"denied", 403, `PRIVATE`, false},
 		{"missing duration", 200, `{"sessions":[{"session_id":"short","last_activity_ms":101000}],"next_cursor":"","truncated":false}`, false},
 		{"missing page state", 200, `{"sessions":[]}`, false},

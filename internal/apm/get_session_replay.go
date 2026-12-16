@@ -32,7 +32,7 @@ func NewGetSessionReplayHandler(client *http.Client, cfg models.Config) func(con
 		scope := replay.Scope{SessionID: args.SessionID, Application: args.Application, Environment: args.Environment, From: args.From, To: args.To}
 		api := last9api.NewClient(client, cfg)
 		if args.SessionID == "" && args.StreamID == "" {
-			page, err := replay.Search(ctx, api, scope, args.Cursor)
+			page, err := replay.ListRecordings(ctx, api, scope, args.Cursor)
 			if err != nil {
 				return nil, nil, err
 			}

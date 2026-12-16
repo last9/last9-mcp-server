@@ -8,7 +8,7 @@ import (
 	"last9-mcp/internal/last9api"
 )
 
-type Page struct {
+type ListRecordingsResponse struct {
 	Sessions []struct {
 		ID       string `json:"session_id"`
 		Last     int64  `json:"last_activity_ms"`
@@ -18,26 +18,27 @@ type Page struct {
 	Truncated *bool   `json:"truncated"`
 }
 
-func Search(ctx context.Context, client *last9api.Client, scope Scope, cursor string) (Page, error) {
+// ListRecordings calls POST /rum/sessions/replay/search.
+func ListRecordings(ctx context.Context, client *last9api.Client, scope Scope, cursor string) (ListRecordingsResponse, error) {
 	body, err := scope.request(client.Region())
 	if err != nil {
-		return Page{}, err
+		return ListRecordingsResponse{}, err
 	}
 	if cursor != "" && !sessionID.MatchString(cursor) {
-		return Page{}, errors.New("invalid recording cursor")
+		return ListRecordingsResponse{}, errors.New("invalid recording cursor")
 	}
 	body["platform"], body["cursor"], body["limit"] = "web", cursor, 50
-	var page Page
+	var page ListRecordingsResponse
 	err = client.Do(ctx, "list recordings", last9api.Request{Method: http.MethodPost, Path: "/rum/sessions/replay/search", Body: body}, &page, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(128<<10))
 	if err != nil || page.Sessions == nil || page.Next == nil || page.Truncated == nil {
-		return Page{}, errors.New("recording search unavailable; check viewer access and time range")
+		return ListRecordingsResponse{}, errors.New("recording search unavailable; check viewer access and time range")
 	}
 	if *page.Next != "" && (*page.Next == cursor || !sessionID.MatchString(*page.Next)) {
-		return Page{}, errors.New("invalid recording continuation")
+		return ListRecordingsResponse{}, errors.New("invalid recording continuation")
 	}
 	for _, row := range page.Sessions {
-		if !sessionID.MatchString(row.ID) || row.Last < scope.From*1000 || row.Last > scope.To*1000 || row.Duration == nil || *row.Duration < 0 || *row.Duration > (scope.To-scope.From)*1000 {
-			return Page{}, errors.New("invalid recording metadata")
+		if !sessionID.MatchString(row.ID) || row.Last < scope.From*1000 || row.Last >= scope.To*1000 || row.Duration == nil || *row.Duration < 0 || *row.Duration > (scope.To-scope.From)*1000 {
+			return ListRecordingsResponse{}, errors.New("invalid recording metadata")
 		}
 	}
 	return page, nil
