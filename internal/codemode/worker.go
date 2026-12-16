@@ -319,6 +319,10 @@ func unexpectedWorkerExit(waitErr error, stderr string, budget int64) error {
 		} else {
 			message = fmt.Sprintf("script worker ran out of memory with its heap at %d bytes, inside its %d MiB memory budget; this is a server-side limit, not the script, so retry it unchanged", inUse, budget>>20)
 		}
+	} else if strings.Contains(stderr, "pthread_create failed") {
+		// The worker's threads start before its cap, so a later one fails only
+		// when the heap has filled the address space; its size goes unreported.
+		message = fmt.Sprintf("script worker ran out of address space starting a thread, most likely because the script filled its %d MiB memory budget; %s", budget>>20, keepLessInMemory)
 	}
 	if stderr = strings.TrimSpace(stderr); stderr != "" {
 		message += "; stderr: " + strconv.Quote(stderr)
@@ -421,6 +425,10 @@ func RunWorker(in io.Reader, out io.Writer) error {
 		return fmt.Errorf("initialize script runtime: %w", err)
 	}
 	runtime.GC()
+	// With one P the collector never wakes an idle P, so it starts no thread
+	// whose stack would need address space after the cap; scripts run on one
+	// goroutine anyway (#897).
+	runtime.GOMAXPROCS(1)
 	if err := applyWorkerLimits(init.Limits.MaxMemoryBytes); err != nil {
 		return err
 	}

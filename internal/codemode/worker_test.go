@@ -410,6 +410,7 @@ func TestUnexpectedWorkerExitSaysWhetherScriptExceededMemoryBudget(t *testing.T)
 		{"exactly at budget", oom(4<<20, budget-(4<<20)), "script neared its 64 MiB memory budget", "unchanged"},
 		{"one byte over budget", oom(4<<20, budget-(4<<20)+1), "script exceeded its 64 MiB memory budget", "inside"},
 		{"huge allocation", oom(8_000_000_000, 2301952), "script exceeded its 64 MiB memory budget", "inside"},
+		{"thread start failed", "runtime/cgo: pthread_create failed: Resource temporarily unavailable\n", "script worker ran out of address space starting a thread", "unchanged"},
 		{"not a memory failure", "panic: boom\n", "script worker exited unexpectedly", "memory"},
 	}
 	for _, tt := range tests {
