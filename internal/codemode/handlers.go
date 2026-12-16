@@ -276,7 +276,6 @@ func RequestMeta(ctx context.Context) mcp.Meta {
 	return copyMeta
 }
 
-// InExecuteCode reports whether ctx belongs to a tool call made by an execute_code script.
 func InExecuteCode(ctx context.Context) bool {
 	_, ok := ctx.Value(requestMetaKey{}).(mcp.Meta)
 	return ok
