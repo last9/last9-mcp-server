@@ -1,1 +1,1 @@
-Recording metadata only. Logs cannot verify `stream_id`.
+Metadata only. Logs cannot verify `stream_id`.
