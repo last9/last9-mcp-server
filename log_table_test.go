@@ -266,6 +266,19 @@ if(find(view,node=>node.className==='sevbar')[0].children.length!==1)throw new E
 `)
 }
 
+// Summaries collapse labels beyond the busiest six into other_severities; the
+// bar must keep those lines rather than rescale the named labels to 100%.
+func TestLogTableSummaryKeepsOtherSeverities(t *testing.T) {
+	runLogTable(t, `
+const view=elements['#view'];
+render({structuredContent:{mode:'summary',summary:{lines_summarized:100,severity_counts:{ERROR:40,INFO:20},other_severities:{labels:3,lines:40},histogram:{counts:[]},patterns:[]}}});
+const segments=find(view,node=>node.className==='sevbar')[0].children;
+if(segments.map(segment=>segment.style).join('|')!==['width:40%;background:#dc2626','width:20%;background:#2563eb','width:40%;background:#a1a1aa'].join('|'))throw new Error('segments: '+segments.map(segment=>segment.style).join('|'));
+if(segments[2].title!=='Other (3 labels): 40')throw new Error('other title: '+segments[2].title);
+if(!text(find(view,node=>node.className==='legend muted')[0]).includes('OTHER 40'))throw new Error('legend: '+text(find(view,node=>node.className==='legend muted')[0]));
+`)
+}
+
 func TestLogTableAggregateView(t *testing.T) {
 	runLogTable(t, `
 const view=elements['#view'];
