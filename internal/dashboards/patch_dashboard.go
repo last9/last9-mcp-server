@@ -33,17 +33,17 @@ var knownPatchOps = map[string]bool{
 
 type PatchDashboardArgs struct {
 	ID  string             `json:"id" jsonschema:"(Required) Dashboard UUID"`
-	Ops []PatchDashboardOp `json:"ops" jsonschema:"(Required) Ops applied in order; if any op is invalid nothing is written"`
+	Ops []PatchDashboardOp `json:"ops" jsonschema:"(Required) Ordered operations, all must validate"`
 }
 
 type PatchDashboardOp struct {
 	Op       string         `json:"op" jsonschema:"(Required) add_panel, update_panel, remove_panel, move_panel, set_title or set_variable"`
 	PanelID  string         `json:"panel_id,omitempty" jsonschema:"Panel id (update_panel, remove_panel, move_panel)"`
-	Panel    map[string]any `json:"panel,omitempty" jsonschema:"Full panel object (add_panel); log queries use index_type (physical or rehydration) and bare index_name"`
-	Fields   map[string]any `json:"fields,omitempty" jsonschema:"Top-level panel fields to replace (update_panel); null removes a field. Log queries use index_type and index_name"`
-	Index    *int           `json:"index,omitempty" jsonschema:"0-based position in panels: insert position for add_panel (default: append), target position for move_panel (required)"`
+	Panel    map[string]any `json:"panel,omitempty" jsonschema:"add_panel object. Logs use index_type (physical or rehydration) and bare index_name."`
+	Fields   map[string]any `json:"fields,omitempty" jsonschema:"update_panel fields, null deletes. Logs use index_type and index_name."`
+	Index    *int           `json:"index,omitempty" jsonschema:"Zero-based panel index. Required for move_panel, default append for add_panel."`
 	Title    string         `json:"title,omitempty" jsonschema:"New dashboard name (set_title)"`
-	Variable map[string]any `json:"variable,omitempty" jsonschema:"Variable object; replaces the variable with the same target, else is appended (set_variable)"`
+	Variable map[string]any `json:"variable,omitempty" jsonschema:"set_variable upserts by target"`
 }
 
 type patchChange struct {

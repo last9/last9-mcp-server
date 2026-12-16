@@ -14,8 +14,8 @@ import (
 )
 
 type DetachNotificationChannelArgs struct {
-	AttachmentID int    `json:"attachment_id" jsonschema:"(Required) Attachment id: the id column of get_notification_channels with scope=attached (default). Not a channel id"`
-	AlertGroupID string `json:"alert_group_id,omitempty" jsonschema:"Alert group id the attachment must belong to; refuses on mismatch. Default: no check"`
+	AttachmentID int    `json:"attachment_id" jsonschema:"(Required) Attachment ID from get_notification_channels scope=attached"`
+	AlertGroupID string `json:"alert_group_id,omitempty" jsonschema:"Verify group if supplied"`
 }
 
 func NewDetachNotificationChannelHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, DetachNotificationChannelArgs) (*mcp.CallToolResult, any, error) {

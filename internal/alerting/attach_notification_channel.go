@@ -15,9 +15,9 @@ import (
 )
 
 type AttachNotificationChannelArgs struct {
-	ChannelID    int    `json:"channel_id" jsonschema:"(Required) Channel id from create_notification_channel or get_notification_channels with scope=channels"`
+	ChannelID    int    `json:"channel_id" jsonschema:"(Required) Channel ID from create or scope=channels"`
 	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) Alert group id; copy from get_alert_groups"`
-	Severity     string `json:"severity" jsonschema:"(Required) breach, threat, or both. both attaches the channel twice, once per severity"`
+	Severity     string `json:"severity" jsonschema:"(Required) breach, threat or both (two attachments)"`
 }
 
 type notificationChannelAttachment struct {

@@ -19,8 +19,8 @@ import (
 )
 
 type CreateAlertGroupArgs struct {
-	Name         string `json:"name" jsonschema:"(Required) Alert group name; trimmed and checked case-insensitively against existing alert groups"`
-	DataSourceID string `json:"data_source_id,omitempty" jsonschema:"Data source UUID for the alert group (optional; defaults to the organization's default data source when omitted)"`
+	Name         string `json:"name" jsonschema:"(Required) Unique group name, trimmed and case-insensitive"`
+	DataSourceID string `json:"data_source_id,omitempty" jsonschema:"Datasource UUID, default organization datasource"`
 }
 
 type createAlertGroupResult struct {
