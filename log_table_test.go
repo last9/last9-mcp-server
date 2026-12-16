@@ -308,6 +308,23 @@ if(!messages.some(message=>message.method==='ui/open-link'&&message.params.url==
 `)
 }
 
+// Hosts reuse the app across calls, so an error or empty result must replace
+// the previous rows and link rather than leave them on screen as current.
+func TestLogTableErrorReplacesPreviousResult(t *testing.T) {
+	runLogTable(t, `
+const view=elements['#view'];
+const rows={mode:'rows',service:'api',count:1,reference_url:'https://app.last9.io/logs',rows:[{time_utc:'04:30Z',severity:'ERROR',message:'old line'}]};
+for(const [result,want] of [[{isError:true,structuredContent:rows},'could not be loaded'],[{},'No log data']]){
+  render({structuredContent:rows});
+  if(!text(view).includes('old line'))throw new Error('rows not rendered');
+  render(result);
+  if(text(view).includes('old line')||!text(view).includes(want))throw new Error('view after '+JSON.stringify(result).slice(0,20)+': '+text(view));
+  if(!elements['#reference'].hidden||elements['#reference'].onclick)throw new Error('previous link survived');
+  if(elements['#title'].textContent!=='Logs'||elements['#badge'].textContent||elements['#window'].textContent||elements['#pills'].children.length)throw new Error('previous header survived: '+elements['#title'].textContent+' '+elements['#badge'].textContent);
+}
+`)
+}
+
 func TestLogTableSummaryView(t *testing.T) {
 	runLogTable(t, `
 const view=elements['#view'];
