@@ -1,4 +1,4 @@
-Choose exactly one ID or service. For services call `get_service_profile` first. Route by signal_shape and telemetry per `last9://reference/investigation`. Rediscover if stale (15 min). RFC3339 bounds override lookback. Widen empty trace searches.
+When a trace ID is known, pass `trace_id` alone, even if a service is named. Otherwise pass `service_name` with optional `env`. For services call `get_service_profile` first. Route by signal_shape and telemetry per `last9://reference/investigation`. Rediscover if stale (15 min). RFC3339 start_time_iso and end_time_iso override lookback_minutes. Widen empty trace searches.
 
 ## When to use
 One exact trace by `trace_id`, or recent traces for one service.

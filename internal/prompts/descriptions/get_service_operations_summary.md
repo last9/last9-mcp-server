@@ -6,6 +6,6 @@ Verify names with `did_you_mean` or `get_service_environments`. Use `get_service
 
 Limit selects the busiest operations by requests per minute. total_operations counts all matches.
 
-For the slowest operations by p95, omit limit, sort by measured p95 descending (prefer `response_time["0.95"]`), then take the requested count.
+For slowest operations omit limit and sort_by. Sort results locally by measured p95 descending (prefer `response_time["0.95"]`), then take the requested count.
 
 Latency is in milliseconds. error_percent and error_rate are the same percentage. env_requested appears when it differs from the matched env.

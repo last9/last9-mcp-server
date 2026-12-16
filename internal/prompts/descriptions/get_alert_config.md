@@ -1,3 +1,5 @@
+List alert rules. Filter by rule_id, alert_group_id, severity, rule_type (static, anomaly, adaptive) or tags (all must match). Use search_term for free text. For substrings use rule_name, alert_group_name, alert_group_type or data_source_name. Omit unused filters.
+
 IDs are case-insensitive. Surrounding spaces are ignored. Prefer rule_id over alert_rule_id. Channel filters inspect per-entity bindings only. Match type OR missing, then require names and severities on the same binding.
 
 Recent evaluations contain 5 one-minute samples, newest first; the newest ends 1-2 minutes before the call. States are firing; ok (normal, resolved, pending or empty state); or unknown (missing row, failed lookup or unrecognized state, e.g. no_data, silenced). Failures noted at top. Disabled rules show none; history is omitted when more than 25 enabled rules match. On No Data: alert fires after 2x eval_window minutes and resolves about 11 minutes after recovery. Absent means off.

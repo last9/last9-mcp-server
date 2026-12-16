@@ -1,4 +1,4 @@
-Query a PromQL time series. Prefer `lookback_minutes` for relative windows. RFC3339 `start_time_iso` and `end_time_iso` override lookback. Retry invalid lookbacks with explicit bounds.
+Get metrics over time. Pass PromQL in `query` (required). Prefer `lookback_minutes` for relative windows. RFC3339 `start_time_iso` and `end_time_iso` override lookback. Retry invalid lookbacks with explicit bounds.
 
 Use the coarsest useful step in integer seconds, at most the window and 11000 points. Omitted or 0 uses default resolution. See `last9://reference/metrics`.
 

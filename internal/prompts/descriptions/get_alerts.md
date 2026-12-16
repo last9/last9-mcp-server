@@ -1,10 +1,10 @@
-List alert instances. Normal means resolved by the snapshot.
+List alert instances. Set state to `firing` or `normal` (resolved by the snapshot). Omit state for all. Never send null or "all". Use limit for the first N matches.
 - time_iso: Preferred RFC3339 snapshot at or before now with up to 5 seconds of clock skew.
 - timestamp: Deprecated Unix seconds alias. For time_iso and timestamp, omit both only for a current-time snapshot.
 - window: Seconds, overrides lookback_minutes.
 
 ## When to use
-Alerts now or in any past interval up to 1 hour: always one call (default window 15 minutes).
+Alerts now or in any past interval up to 1 hour: always one call (default window 15 minutes). For explicit dates use the given interval directly.
 
 ## When not to use
 - For a single snapshot longer than 1 hour, do not call `get_alerts`. Always explain the 3600-second limit instead of shortening or splitting the interval.

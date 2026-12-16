@@ -1,4 +1,4 @@
-Rank server-span services per environment. Use sort_by=http_5xx_count for HTTP server errors. Cite only returned rows. Counts sum series over the interval. RPM is count/window minutes. Missing classes are zero. Never add HTTP and gRPC. Log-only services are absent.
+Rank services by server spans per environment. For busiest use sort_by=request_count. Use sort_by=http_5xx_count for HTTP server errors. Cite only returned rows. Counts sum series over the interval. RPM is count/window minutes. Missing classes are zero. Never add HTTP and gRPC. Log-only services are absent.
 
 Anchor env regex for exact matches. Prefer lookback_minutes unless both RFC3339 bounds are known. A single bound uses lookback for the other.
 

@@ -1,3 +1,3 @@
 Rank traced query patterns by span_name for a required `db_system`. Returns calls/minute, average and p95 latency and error rate. Sort by throughput (default), latency or errors.
 
-Filter by calling service, host (net_peer_name) or exact env. Omit env for all. Anchored literals work, alternation and wildcards fail. Resolve names with did_you_mean or get_service_environments. Window defaults to 60 minutes.
+Filter by `service_name` (caller), `host` (net_peer_name) or exact `env`. Omit env for all. Anchored literals work, alternation and wildcards fail. Resolve names with did_you_mean or get_service_environments. Window defaults to 60 minutes.

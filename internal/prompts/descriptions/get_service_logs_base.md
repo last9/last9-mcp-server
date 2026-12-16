@@ -1,10 +1,10 @@
-Fetch log lines for one service.
+Fetch log lines for one named service, including HTTP errors by status code or class.
 
 **Profile first:** Call `get_service_profile`. Route using `signal_shape` and `telemetry`; see `last9://reference/investigation`. If results contradict the profile, use discovery tools (profile TTL: 15min).
 
-Discover structured fields before body search. Multiple `body_filters` match ANY term.
+Use attribute_filters for named fields. For message text, multiple `body_filters` match ANY term.
 
-Pass `http_status_class` or `http_status_code`, never severity_filters for HTTP status. Specify known http_status_field. Discovery checks only the final hour. For gRPC use `attributes['rpc.grpc.status_code']`.
+Pass `http_status_class` (`5xx`) or `http_status_code` (`500`), never severity_filters for HTTP status. Specify known http_status_field. Discovery checks only the final hour. For gRPC use `attributes['rpc.grpc.status_code']`.
 
 Use attribute_filters [{field,value}] for equality with logjson names discovered via get_log_attributes_for_pipeline. Use `get_logs` for comparisons, parsing, aggregates or multiple HTTP statuses in one `$or`.
 
@@ -17,9 +17,11 @@ Body search requires lookback_minutes or start_time_iso. Prefer RFC3339 bounds f
 Reference: `last9://reference/service_logs`. Logjson: `last9://reference/logjson`
 
 ## When to use
-Lines for one known service, filtered by severity, HTTP status, named attributes or body text.
+Prefer this tool for one service, including HTTP status filters and named-field equality. Use severity filters or body text for line searches.
 
 ## When not to use
+- Triage common templates before fetching lines: `get_log_patterns`
+- New or changing patterns across windows: `get_emerging_log_patterns`
 - Aggregates, percentiles, numeric comparisons or exception aggregates: `get_logs`
 
 ## Pairs well with

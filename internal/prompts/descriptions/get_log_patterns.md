@@ -1,4 +1,4 @@
-During triage rank one service's message templates instead of paging raw lines (variables become `<*>`). Drill into a sample with get_service_logs or get_logs. Compare windows with get_emerging_log_patterns.
+For a service log overview, call this first with service_name instead of paging raw lines. Rank message templates (variables become `<*>`). Drill into a sample with get_service_logs or get_logs. Compare windows with get_emerging_log_patterns.
 
 For constant Body use message_field_hint to choose message_field, e.g. attributes['message']. Empty values fall back to Body. Templates and samples are cut at 500 characters. `other` counts templates beyond top_n.
 

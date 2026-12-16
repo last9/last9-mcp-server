@@ -1,3 +1,3 @@
-Discover server-side database health across Prometheus exporters and CloudWatch, or filter by `db_system`. Check connections, cache, replication, locks, I/O and throughput. Elasticsearch prefers exporter metrics. CloudWatch groups by DomainName.
+Discover server-side database health across Prometheus exporters and CloudWatch, or filter by `db_system`. Use for connection pool utilization, cache hit ratio, replication, locks, I/O and throughput. Elasticsearch prefers exporter metrics. CloudWatch groups by DomainName.
 
 Metrics are instant samples at end_time (default window 60 minutes). Check variant for the metric family. Missing or non-finite samples yield null and missing_metrics. For unavailable systems inspect probed_prefixes and probe_error to distinguish empty from failed probes.
