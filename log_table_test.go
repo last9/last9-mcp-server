@@ -12,6 +12,7 @@ import (
 
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
+	"last9-mcp/internal/utils"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -308,23 +309,6 @@ if(!messages.some(message=>message.method==='ui/open-link'&&message.params.url==
 `)
 }
 
-// Hosts reuse the app across calls, so an error or empty result must replace
-// the previous rows and link rather than leave them on screen as current.
-func TestLogTableErrorReplacesPreviousResult(t *testing.T) {
-	runLogTable(t, `
-const view=elements['#view'];
-const rows={mode:'rows',service:'api',count:1,reference_url:'https://app.last9.io/logs',rows:[{time_utc:'04:30Z',severity:'ERROR',message:'old line'}]};
-for(const [result,want] of [[{isError:true,structuredContent:rows},'could not be loaded'],[{},'No log data']]){
-  render({structuredContent:rows});
-  if(!text(view).includes('old line'))throw new Error('rows not rendered');
-  render(result);
-  if(text(view).includes('old line')||!text(view).includes(want))throw new Error('view after '+JSON.stringify(result).slice(0,20)+': '+text(view));
-  if(!elements['#reference'].hidden||elements['#reference'].onclick)throw new Error('previous link survived');
-  if(elements['#title'].textContent!=='Logs'||elements['#badge'].textContent||elements['#window'].textContent||elements['#pills'].children.length)throw new Error('previous header survived: '+elements['#title'].textContent+' '+elements['#badge'].textContent);
-}
-`)
-}
-
 func TestLogTableSummaryView(t *testing.T) {
 	runLogTable(t, `
 const view=elements['#view'];
@@ -379,6 +363,29 @@ for(const [content,want] of [[{mode:'aggregate',result_type:'matrix',columns:[],
 `)
 }
 
+// Hosts reuse one view across calls, so a failed or empty result must replace
+// the previous rows, header, filters and link rather than leave them on screen.
+func TestLogTableClearsStaleResult(t *testing.T) {
+	runLogTable(t, `
+const view=elements['#view'];
+const ok={structuredContent:{mode:'rows',service:'api',start_time:'t0',end_time:'t1',count:1,logs_truncated:true,reference_url:'https://app.last9.io/logs',rows:[{time_utc:'04:30Z',severity:'ERROR',message:'boom'}]}};
+for(const [next,want] of [
+  [{isError:true,content:[{type:'text',text:'upstream returned 502'}]},'upstream returned 502'],
+  [{content:[{type:'text',text:'no logs'}]},'No log data to show.']]){
+  render(ok);
+  elements['#pills'].children[0].onclick();
+  elements['#search'].value='boom';
+  elements['#search'].oninput({target:{value:'boom'}});
+  if(!text(view).includes('boom'))throw new Error('first result not rendered');
+  render(next);
+  if(text(view).includes('boom')||!text(view).includes(want))throw new Error('view: '+text(view));
+  if(elements['#title'].textContent!=='Logs'||elements['#window'].textContent!==''||elements['#badge'].textContent!=='')throw new Error('header: '+elements['#title'].textContent+'|'+elements['#window'].textContent+'|'+elements['#badge'].textContent);
+  if(!elements['#reference'].hidden)throw new Error('stale link still shown');
+  if(elements['#pills'].children.length||elements['#search'].value!==''||state.severities.size||state.text)throw new Error('stale filters');
+}
+`)
+}
+
 func TestLogTableThemeResizeAndTeardown(t *testing.T) {
 	runLogTable(t, `
 if(root.dataset.theme!=='dark'||root.style.colorScheme!=='dark'||properties['--color-background-primary']!=='#111')throw new Error('initial theme');
@@ -390,4 +397,53 @@ listener({source:parent,data:{jsonrpc:'2.0',id:99,method:'ui/resource-teardown',
 await new Promise(resolve=>setTimeout(resolve,0));
 if(!messages.some(message=>message.id===99&&Object.hasOwn(message,'result')))throw new Error('teardown response missing');
 `)
+}
+
+// Code Mode scripts read the full get_logs/get_service_logs result, so the
+// partial Apps envelope must not replace it, even when stateless HTTP restores
+// the Apps capability into the inner call's context.
+func TestLogExplorerKeepsFullResultInsideExecuteCode(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"query_result":{"status":"success","data":{"resultType":"streams","result":[
+			{"stream":{"severity":"ERROR","service_name":"api"},"values":[["1700000060000000000","boom"]]}]}}}`))
+	}))
+	defer upstream.Close()
+	cfg := writeToolTestConfig(upstream.URL)
+	cfg.UseLogSearchAPI = true
+	cfg.MaxGetLogsEntries = models.DefaultMaxGetLogsEntries
+	cfg.CodeMode = true
+	window := `start_time_iso: "2023-11-14T22:13:20Z", end_time_iso: "2023-11-14T22:23:20Z"`
+	code := `return [
+		Object.keys(last9.get_logs({logjson_query: [{type: "filter", query: {$eq: ["ServiceName", "api"]}}], ` + window + `})).sort().join(","),
+		Object.keys(last9.get_service_logs({service_name: "api", ` + window + `})).sort().join(","),
+	];`
+	outputs := map[bool]string{}
+	for _, apps := range []bool{false, true} {
+		server := newRegisterTestServer(t)
+		server.Server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				id := utils.NewClientSessionID(mcp.Implementation{Name: "stateless-http", Version: "1"}, apps)
+				return next(utils.WithClientSession(ctx, id), method, req)
+			}
+		})
+		if _, err := registerTools(server, cfg, upstream.Client()); err != nil {
+			t.Fatal(err)
+		}
+		session := connectAppsSession(t, server, &mcp.ClientCapabilities{})
+		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "execute_code", Arguments: map[string]any{"code": code}})
+		if err != nil {
+			t.Fatalf("apps=%v: %v", apps, err)
+		}
+		if result.IsError {
+			t.Fatalf("apps=%v: %s", apps, toolResultText(result))
+		}
+		output, _ := result.StructuredContent.(map[string]any)["output"].(string)
+		if strings.Contains(output, "mode") {
+			t.Errorf("apps=%v: inner calls returned the log explorer envelope: %s", apps, output)
+		}
+		outputs[apps] = output
+	}
+	if outputs[true] != outputs[false] {
+		t.Errorf("Apps inner results = %s, want the non-Apps results %s", outputs[true], outputs[false])
+	}
 }

@@ -345,11 +345,12 @@ func withStructuredRangeSeries(handler mcp.ToolHandlerFor[apm.PromqlRangeQueryAr
 	}
 }
 
-// withLogExplorer gives Apps clients the ui://last9/log-table envelope as
-// structured content; the text content every client reads is left unchanged.
+// withLogExplorer gives Apps clients the ui://last9/log-table envelope as structured
+// content, leaving text unchanged. Code Mode reads structured content over text, so
+// execute_code scripts skip this partial view and keep the full result.
 func withLogExplorer[In any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandlerFor[In, any] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
-		if !clientSupportsApps(ctx, req) {
+		if !clientSupportsApps(ctx, req) || codemode.InExecuteCode(ctx) {
 			return handler(ctx, req, in)
 		}
 		ctx = logs.WithLogExplorerWindow(ctx)
