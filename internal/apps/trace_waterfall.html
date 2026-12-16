@@ -16,8 +16,9 @@ function pct(value){return Math.min(100,Math.max(0,value*100)).toFixed(3)+'%'}
 function isError(span){return span?.status==='STATUS_CODE_ERROR'}
 function matches(span){const query=filters.query.toLowerCase();return(!filters.service||span.service===filters.service)&&(!filters.errors||isError(span))&&(!query||`${span.operation||''} ${span.service||''}`.toLowerCase().includes(query))}
 function showEmpty(message){$('main').hidden=true;$('empty').hidden=false;$('empty').textContent=message}
+function clearTrace(){view=selected=undefined;$('trace').textContent=$('stats').textContent=$('badge').textContent='';$('badge').hidden=$('open').hidden=$('drawer').hidden=true;$('open').onclick=null;$('rows').replaceChildren();$('drawer').replaceChildren()}
 function render(result){
-if(result){const data=result.structuredContent;if(result.isError||!data||!Array.isArray(data.spans)){view=undefined;showEmpty(result.isError?'The trace waterfall could not be loaded.':'No trace waterfall data returned.');return}view=data;selected=undefined}
+if(result){const data=result.structuredContent;if(result.isError||!data||!Array.isArray(data.spans)){clearTrace();showEmpty(result.isError?'The trace waterfall could not be loaded.':'No trace waterfall data returned.');return}view=data;selected=undefined}
 if(!view)return;
 const summary=view.summary||{},spans=view.spans;
 $('trace').textContent=view.trace_id||'';
