@@ -2,14 +2,18 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
 
+	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -26,7 +30,6 @@ var appsCapabilities = &mcp.ClientCapabilities{Extensions: map[string]any{mcpApp
 func connectLogTableServer(t *testing.T, caps *mcp.ClientCapabilities) *mcp.ClientSession {
 	t.Helper()
 	server := newRegisterTestServer(t)
-	registerReferenceResources(server)
 	gate := newToolGate(toolsets.Filter{})
 	handler := withLogExplorer(func(_ context.Context, _ *mcp.CallToolRequest, args struct {
 		Shape string `json:"shape"`
@@ -47,6 +50,14 @@ func connectLogTableServer(t *testing.T, caps *mcp.ClientCapabilities) *mcp.Clie
 	if err := gate.registerAdmitted(); err != nil {
 		t.Fatal(err)
 	}
+	return connectAppsSession(t, server, caps)
+}
+
+// connectAppsSession serves server with its reference resources to a client
+// declaring caps, over in-memory transports.
+func connectAppsSession(t *testing.T, server *last9mcp.Last9MCPServer, caps *mcp.ClientCapabilities) *mcp.ClientSession {
+	t.Helper()
+	registerReferenceResources(server)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
@@ -147,6 +158,57 @@ func TestLogTableStructuredContentOnlyForAppsClients(t *testing.T) {
 	}
 }
 
+// The tests above register a stand-in handler; this one drives the production
+// registrations so dropping withLogExplorer from either tool fails here.
+func TestLogTableProductionToolsReturnStructuredContent(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"query_result":{"status":"success","data":{"resultType":"streams","result":[
+			{"stream":{"severity":"ERROR","service_name":"api"},"values":[["1700000060000000000","boom"]]}]}}}`))
+	}))
+	defer upstream.Close()
+	cfg := writeToolTestConfig(upstream.URL)
+	cfg.UseLogSearchAPI = true
+	cfg.MaxGetLogsEntries = models.DefaultMaxGetLogsEntries
+	window := map[string]any{"start_time_iso": "2023-11-14T22:13:20Z", "end_time_iso": "2023-11-14T22:23:20Z"}
+	calls := map[string]map[string]any{
+		"get_logs":         {"logjson_query": []map[string]any{{"type": "filter", "query": map[string]any{"$eq": []any{"ServiceName", "api"}}}}},
+		"get_service_logs": {"service_name": "api"},
+	}
+	for _, apps := range []bool{false, true} {
+		caps := &mcp.ClientCapabilities{}
+		if apps {
+			caps = appsCapabilities
+		}
+		server := newRegisterTestServer(t)
+		if _, err := registerTools(server, cfg, upstream.Client()); err != nil {
+			t.Fatal(err)
+		}
+		session := connectAppsSession(t, server, caps)
+		for tool, args := range calls {
+			for key, value := range window {
+				args[key] = value
+			}
+			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			if err != nil {
+				t.Fatalf("apps=%v %s: %v", apps, tool, err)
+			}
+			if result.IsError {
+				t.Fatalf("apps=%v %s: %s", apps, tool, toolResultText(result))
+			}
+			envelope, _ := result.StructuredContent.(map[string]any)
+			if !apps {
+				if result.StructuredContent != nil {
+					t.Errorf("%s: ordinary client got structured content %v", tool, result.StructuredContent)
+				}
+				continue
+			}
+			if envelope["mode"] != "rows" || envelope["start_time"] != "2023-11-14T22:13:20Z" || envelope["end_time"] != "2023-11-14T22:23:20Z" {
+				t.Errorf("%s: structured content = %v, want rows over the requested window", tool, envelope)
+			}
+		}
+	}
+}
+
 func TestLogTableIsSmallAndOffline(t *testing.T) {
 	body := strings.Replace(logTableHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1)
 	if len(body) > 32*1024 {
@@ -205,10 +267,10 @@ func runLogTable(t *testing.T, assertion string) {
 	if err != nil {
 		t.Skip("node is unavailable")
 	}
-	// The assertion runs in its own block so its locals (rows, pills, ...)
-	// cannot collide with the module's top-level declarations.
 	cmd := exec.Command(node, "--input-type=module")
-	cmd.Stdin = strings.NewReader(logTableDOM + logTableModule(t) + "\nawait new Promise(resolve=>setTimeout(resolve,0));\n{" + assertion + "}\nprocess.exit(0);")
+	// The assertion runs in its own block so its locals cannot redeclare the
+	// module's top-level functions (e.g. pills) and fail with a SyntaxError.
+	cmd.Stdin = strings.NewReader(logTableDOM + logTableModule(t) + "\nawait new Promise(resolve=>setTimeout(resolve,0));\n{\n" + assertion + "\n}\nprocess.exit(0);")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("run log table: %v: %s", err, output)
 	}
@@ -263,6 +325,19 @@ patterns()[0].onclick();
 if(!find(view,node=>node.tag==='pre'&&node.textContent.includes('timeout after 5 ms')).length)throw new Error('samples not expanded');
 elements['#pills'].children[1].onclick();
 if(find(view,node=>node.className==='sevbar')[0].children.length!==1)throw new Error('severity pill filter');
+`)
+}
+
+// Summaries collapse labels beyond the busiest six into other_severities; the
+// bar must keep those lines rather than rescale the named labels to 100%.
+func TestLogTableSummaryKeepsOtherSeverities(t *testing.T) {
+	runLogTable(t, `
+const view=elements['#view'];
+render({structuredContent:{mode:'summary',summary:{lines_summarized:100,severity_counts:{ERROR:40,INFO:20},other_severities:{labels:3,lines:40},histogram:{counts:[]},patterns:[]}}});
+const segments=find(view,node=>node.className==='sevbar')[0].children;
+if(segments.map(segment=>segment.style).join('|')!==['width:40%;background:#dc2626','width:20%;background:#2563eb','width:40%;background:#a1a1aa'].join('|'))throw new Error('segments: '+segments.map(segment=>segment.style).join('|'));
+if(segments[2].title!=='Other (3 labels): 40')throw new Error('other title: '+segments[2].title);
+if(!text(find(view,node=>node.className==='legend muted')[0]).includes('OTHER 40'))throw new Error('legend: '+text(find(view,node=>node.className==='legend muted')[0]));
 `)
 }
 
