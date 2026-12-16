@@ -25,10 +25,12 @@ var named = map[string][]string{
 		"get_exceptions",
 		"prometheus_instant_query",
 	},
+	"replay": {
+		"get_session_replay",
+	},
 	"traces": {
 		"did_you_mean",
 		"get_service_profile",
-		"get_session_replay",
 		"get_traces",
 		"get_service_traces",
 		"get_trace_attributes",
