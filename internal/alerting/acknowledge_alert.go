@@ -17,11 +17,11 @@ import (
 )
 
 type AcknowledgeAlertArgs struct {
-	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) Alert group id; copy from the alert in get_alerts"`
-	RuleID       string `json:"rule_id" jsonschema:"(Required) Alert rule id; copy from the alert in get_alerts"`
-	RuleType     string `json:"rule_type" jsonschema:"(Required) Alert rule type; copy from the alert in get_alerts"`
-	Action       string `json:"action,omitempty" jsonschema:"ack (default) takes ownership; unack releases it. Only ack accepts mute_until"`
-	MuteUntil    int64  `json:"mute_until,omitempty" jsonschema:"Unix epoch seconds of a mute already applied to this alert; recorded on the claim, does not mute. Omit or 0 for none. Only with action ack"`
+	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) Group ID from get_alerts"`
+	RuleID       string `json:"rule_id" jsonschema:"(Required) Rule ID from get_alerts"`
+	RuleType     string `json:"rule_type" jsonschema:"(Required) Rule type from get_alerts"`
+	Action       string `json:"action,omitempty" jsonschema:"ack (default) or unack"`
+	MuteUntil    int64  `json:"mute_until,omitempty" jsonschema:"ack only. Existing mute deadline in Unix seconds, 0 or omitted for none. Does not mute."`
 }
 
 func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, AcknowledgeAlertArgs) (*mcp.CallToolResult, any, error) {

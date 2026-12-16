@@ -23,7 +23,7 @@ import (
 // --- get_database_slow_queries tool ---
 
 type GetDatabaseSlowQueriesArgs struct {
-	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Database system filter (e.g. postgresql, mysql, mongodb, redis)"`
+	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Database system filter"`
 	Host            string  `json:"host,omitempty" jsonschema:"Database host filter (net_peer_name)"`
 	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Calling service name filter"`
 	Env             string  `json:"env,omitempty" jsonschema:"Deployment environment filter"`

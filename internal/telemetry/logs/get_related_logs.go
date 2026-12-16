@@ -25,17 +25,17 @@ const (
 )
 
 type GetRelatedLogsArgs struct {
-	TimestampNS       string            `json:"timestamp_ns,omitempty" jsonschema:"Anchor timestamp as Unix nanoseconds; provide exactly one of timestamp_ns or timestamp_iso"`
-	TimestampISO      string            `json:"timestamp_iso,omitempty" jsonschema:"Anchor timestamp in RFC3339Nano; provide exactly one of timestamp_iso or timestamp_ns"`
+	TimestampNS       string            `json:"timestamp_ns,omitempty" jsonschema:"Unix nanoseconds string, excludes timestamp_iso"`
+	TimestampISO      string            `json:"timestamp_iso,omitempty" jsonschema:"RFC3339Nano anchor, excludes timestamp_ns"`
 	Service           string            `json:"service,omitempty" jsonschema:"Service scope; required with no filters when trace_id is absent, and used for trace fallback"`
 	ResourceFilters   map[string]string `json:"resource_filters,omitempty" jsonschema:"Exact resource attribute filters, such as host.name or k8s.pod.name"`
 	AttributeFilters  map[string]string `json:"attribute_filters,omitempty" jsonschema:"Exact log attribute filters, such as component or request_id"`
-	TraceID           string            `json:"trace_id,omitempty" jsonschema:"Trace ID correlation mode; service and filters otherwise select scope mode"`
-	FallbackToService bool              `json:"fallback_to_service,omitempty" jsonschema:"In trace mode, retry using service scope when trace correlation finds no logs (default: false)"`
+	TraceID           string            `json:"trace_id,omitempty" jsonschema:"Trace ID for correlation"`
+	FallbackToService bool              `json:"fallback_to_service,omitempty" jsonschema:"Fall back to service for empty trace results (default false)"`
 	Before            *int              `json:"before,omitempty" jsonschema:"Entries before the anchor (default: 20, range: 0..1000)"`
-	After             *int              `json:"after,omitempty" jsonschema:"Entries at and after the anchor (default: 20, range: 0..1000); the anchor is included when it is a matching log"`
-	MaxWindowSeconds  *int              `json:"max_window_seconds,omitempty" jsonschema:"Maximum search distance on each side in seconds (default: 3600, range: 60..3600)"`
-	Index             string            `json:"index,omitempty" jsonschema:"Log index as physical_index:<name> or rehydration_index:<name>; defaults to the standard log index"`
+	After             *int              `json:"after,omitempty" jsonschema:"Entries from anchor inclusive (0–1000, default 20)"`
+	MaxWindowSeconds  *int              `json:"max_window_seconds,omitempty" jsonschema:"Seconds per side (60–3600, default 3600)"`
+	Index             string            `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<name>. Omit for default."`
 }
 
 func NewGetRelatedLogsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetRelatedLogsArgs) (*mcp.CallToolResult, any, error) {

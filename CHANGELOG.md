@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `get_traces` opens `_meta.reference_url` in trace mode only when the filter pins one `TraceId`; a broad filter that matched one trace, or `TraceId = X OR ...`, now links to its query instead. `trace_links` is capped at 10 instead of 25, and `execute_code` keeps at most 25 deep links per inner call and in its `_meta.links`, which previously grew with every call. `get_resource_link` tells callers to window older traces around their timestamp, since links default to the last 60 minutes (#898).
 
+### Changed
+- Shortened MCP tool and argument descriptions to reduce the context needed to load the standard catalog, and lowered CI budgets to catch regressions (#900).
+
 ## [0.26.0] - 2026-12-14
 
 ### Added

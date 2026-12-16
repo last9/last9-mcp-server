@@ -54,7 +54,7 @@ type notificationChannelService struct {
 }
 
 type GetNotificationChannelsArgs struct {
-	Scope string `json:"scope,omitempty" jsonschema:"attached (default) lists per-alert-group attachment rows; channels lists the org's channels (id, name, type, send_resolved), keyed by channel id rather than attachment id"`
+	Scope string `json:"scope,omitempty" jsonschema:"attached (default) for group attachment IDs, channels for channel IDs"`
 }
 
 func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetNotificationChannelsArgs) (*mcp.CallToolResult, any, error) {
