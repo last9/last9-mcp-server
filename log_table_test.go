@@ -363,6 +363,29 @@ for(const [content,want] of [[{mode:'aggregate',result_type:'matrix',columns:[],
 `)
 }
 
+// Hosts reuse one view across calls, so a failed or empty result must replace
+// the previous rows, header, filters and link rather than leave them on screen.
+func TestLogTableClearsStaleResult(t *testing.T) {
+	runLogTable(t, `
+const view=elements['#view'];
+const ok={structuredContent:{mode:'rows',service:'api',start_time:'t0',end_time:'t1',count:1,logs_truncated:true,reference_url:'https://app.last9.io/logs',rows:[{time_utc:'04:30Z',severity:'ERROR',message:'boom'}]}};
+for(const [next,want] of [
+  [{isError:true,content:[{type:'text',text:'upstream returned 502'}]},'upstream returned 502'],
+  [{content:[{type:'text',text:'no logs'}]},'No log data to show.']]){
+  render(ok);
+  elements['#pills'].children[0].onclick();
+  elements['#search'].value='boom';
+  elements['#search'].oninput({target:{value:'boom'}});
+  if(!text(view).includes('boom'))throw new Error('first result not rendered');
+  render(next);
+  if(text(view).includes('boom')||!text(view).includes(want))throw new Error('view: '+text(view));
+  if(elements['#title'].textContent!=='Logs'||elements['#window'].textContent!==''||elements['#badge'].textContent!=='')throw new Error('header: '+elements['#title'].textContent+'|'+elements['#window'].textContent+'|'+elements['#badge'].textContent);
+  if(!elements['#reference'].hidden)throw new Error('stale link still shown');
+  if(elements['#pills'].children.length||elements['#search'].value!==''||state.severities.size||state.text)throw new Error('stale filters');
+}
+`)
+}
+
 func TestLogTableThemeResizeAndTeardown(t *testing.T) {
 	runLogTable(t, `
 if(root.dataset.theme!=='dark'||root.style.colorScheme!=='dark'||properties['--color-background-primary']!=='#111')throw new Error('initial theme');
