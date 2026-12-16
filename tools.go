@@ -349,9 +349,13 @@ func withStructuredRangeSeries(handler mcp.ToolHandlerFor[apm.PromqlRangeQueryAr
 // structured content; the text content every client reads is left unchanged.
 func withLogExplorer[In any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandlerFor[In, any] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		if !clientSupportsApps(ctx, req) {
+			return handler(ctx, req, in)
+		}
+		ctx = logs.WithLogExplorerWindow(ctx)
 		result, out, err := handler(ctx, req, in)
-		if err == nil && clientSupportsApps(ctx, req) {
-			if envelope := logs.LogExplorerContent(result); envelope != nil {
+		if err == nil {
+			if envelope := logs.LogExplorerContent(ctx, result); envelope != nil {
 				result.StructuredContent = envelope
 			}
 		}

@@ -1,8 +1,10 @@
 package logs
 
 import (
+	"context"
 	"encoding/json"
 	"sort"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -15,10 +17,29 @@ const maxLogExplorerRows = 500
 // the envelope when present.
 var logExplorerMetadataKeys = []string{"service", "start_time", "end_time", "count", "total_matching_lines", "logs_truncated", "l9_time"}
 
+type logExplorerWindowKey struct{}
+
+// logExplorerWindow is the effective query window a handler records for the
+// envelope when its text result does not render one (get_logs).
+type logExplorerWindow struct{ start, end string }
+
+// WithLogExplorerWindow returns a context in which get_logs records its
+// effective window for LogExplorerContent, leaving its text result unchanged.
+func WithLogExplorerWindow(ctx context.Context) context.Context {
+	return context.WithValue(ctx, logExplorerWindowKey{}, &logExplorerWindow{})
+}
+
+func recordLogExplorerWindow(ctx context.Context, startMs, endMs int64) {
+	if window, ok := ctx.Value(logExplorerWindowKey{}).(*logExplorerWindow); ok {
+		window.start = time.UnixMilli(startMs).UTC().Format(time.RFC3339)
+		window.end = time.UnixMilli(endMs).UTC().Format(time.RFC3339)
+	}
+}
+
 // LogExplorerContent derives the ui://last9/log-table envelope from the final
-// text of a get_logs or get_service_logs result, so the app shows what the model
-// saw. It returns nil for errors and for results with no rows, summary or data.
-func LogExplorerContent(result *mcp.CallToolResult) map[string]any {
+// text of a get_logs or get_service_logs result (plus any window recorded in
+// ctx), so the app shows what the model saw. Errors and shapeless results: nil.
+func LogExplorerContent(ctx context.Context, result *mcp.CallToolResult) map[string]any {
 	if result == nil || result.IsError || len(result.Content) == 0 {
 		return nil
 	}
@@ -52,6 +73,9 @@ func LogExplorerContent(result *mcp.CallToolResult) map[string]any {
 		return nil
 	}
 
+	if window, ok := ctx.Value(logExplorerWindowKey{}).(*logExplorerWindow); ok && window.start != "" {
+		envelope["start_time"], envelope["end_time"] = window.start, window.end
+	}
 	for _, key := range logExplorerMetadataKeys {
 		if value, ok := rendered[key]; ok {
 			envelope[key] = value
