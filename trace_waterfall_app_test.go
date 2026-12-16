@@ -28,8 +28,6 @@ func traceWaterfallFixture(t *testing.T) []byte {
 	return body
 }
 
-// traceWaterfallFixtureWithSelectedSpan is the evidence returned when
-// selected_span_id names the root span.
 func traceWaterfallFixtureWithSelectedSpan(t *testing.T) []byte {
 	t.Helper()
 	var evidence map[string]any
