@@ -363,8 +363,6 @@ func withLogExplorer[In any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandle
 	}
 }
 
-// withTraceWaterfallApp gives Apps clients the parsed waterfall the trace
-// waterfall app renders; Content[0].Text stays the verbatim evidence for everyone.
 func withTraceWaterfallApp(handler mcp.ToolHandlerFor[traces.GetTraceWaterfallArgs, any]) mcp.ToolHandlerFor[traces.GetTraceWaterfallArgs, any] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in traces.GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
 		result, out, err := handler(ctx, req, in)

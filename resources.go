@@ -90,7 +90,6 @@ func registerReferenceResources(server *last9mcp.Last9MCPServer) {
 	registerMCPApps(server)
 }
 
-// mcpApp is one MCP Apps view: an HTML resource and the tools whose results it renders.
 type mcpApp struct {
 	uri, name, title, description string
 	html                          string

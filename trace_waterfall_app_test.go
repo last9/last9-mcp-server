@@ -28,8 +28,6 @@ func traceWaterfallFixture(t *testing.T) []byte {
 	return body
 }
 
-// connectWaterfallClient serves get_trace_waterfall against the golden fixture
-// and connects a client advertising caps.
 func connectWaterfallClient(t *testing.T, caps *mcp.ClientCapabilities) *mcp.ClientSession {
 	t.Helper()
 	fixture := traceWaterfallFixture(t)
@@ -203,9 +201,6 @@ func TestTraceWaterfallAppAdvertisedOnlyToAppsClients(t *testing.T) {
 	}
 }
 
-// TestTraceWaterfallAppLifecycle drives the app module through a fake DOM:
-// handshake, size, fixture rendering, error filter, span detail, theme,
-// open-link, an error result replacing the trace, and teardown.
 func TestTraceWaterfallAppLifecycle(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

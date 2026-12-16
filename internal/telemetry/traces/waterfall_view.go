@@ -2,8 +2,7 @@ package traces
 
 import "encoding/json"
 
-// TraceWaterfallView is the flattened waterfall evidence the trace waterfall
-// MCP App renders. Spans stay raw so attributes, events and links pass through.
+// Spans stay raw so attributes, events and links pass through to the app.
 type TraceWaterfallView struct {
 	TraceID                     string            `json:"trace_id"`
 	Summary                     json.RawMessage   `json:"summary"`
@@ -17,8 +16,6 @@ type TraceWaterfallView struct {
 	Timezone                    string            `json:"timezone,omitempty"`
 }
 
-// NewTraceWaterfallView reads the trace-waterfall/v1 evidence body returned by
-// get_trace_waterfall.
 func NewTraceWaterfallView(body []byte, referenceURL, timezone string) (TraceWaterfallView, error) {
 	var evidence struct {
 		Request struct {
