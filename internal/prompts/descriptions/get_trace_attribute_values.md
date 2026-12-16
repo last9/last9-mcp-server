@@ -1,1 +1,1 @@
-Discover distinct values for a `get_trace_attributes` field (raw name or filter syntax). Returns filter_field and a sample condition for get_traces. Pass a pipeline to narrow global results. RFC3339 bounds override lookback_minutes (15).
+List distinct values for one trace attribute, e.g. deployment environments, teams or HTTP methods. Pass `tag_name` from `get_trace_attributes` (raw or filter syntax). Optional pipeline scopes results. RFC3339 bounds override lookback_minutes (15). Returns filter_field and a sample condition.

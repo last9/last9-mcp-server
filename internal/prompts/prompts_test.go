@@ -857,6 +857,13 @@ func TestDiscoverChartAlertsStayOnCatalogPath(t *testing.T) {
 	}
 }
 
+func TestDeleteAlertStopsForConfirmation(t *testing.T) {
+	const stop = "Without explicit deletion confirmation, call get_alert_config only, explain the impact and STOP."
+	if !strings.Contains(prompts.DeleteAlertDescription, stop) {
+		t.Error("delete_alert must stop after inspection until the user confirms deletion")
+	}
+}
+
 // Cleanup and bulk removals must stay on resources an MCP agent created unless the user
 // names one; each tool must also say where the marker is listed.
 func TestRemovalDescriptionsScopeCleanupToMarkedResources(t *testing.T) {
