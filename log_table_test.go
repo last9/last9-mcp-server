@@ -2,14 +2,18 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
 
+	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -26,7 +30,6 @@ var appsCapabilities = &mcp.ClientCapabilities{Extensions: map[string]any{mcpApp
 func connectLogTableServer(t *testing.T, caps *mcp.ClientCapabilities) *mcp.ClientSession {
 	t.Helper()
 	server := newRegisterTestServer(t)
-	registerReferenceResources(server)
 	gate := newToolGate(toolsets.Filter{})
 	handler := withLogExplorer(func(_ context.Context, _ *mcp.CallToolRequest, args struct {
 		Shape string `json:"shape"`
@@ -47,6 +50,14 @@ func connectLogTableServer(t *testing.T, caps *mcp.ClientCapabilities) *mcp.Clie
 	if err := gate.registerAdmitted(); err != nil {
 		t.Fatal(err)
 	}
+	return connectAppsSession(t, server, caps)
+}
+
+// connectAppsSession serves server with its reference resources to a client
+// declaring caps, over in-memory transports.
+func connectAppsSession(t *testing.T, server *last9mcp.Last9MCPServer, caps *mcp.ClientCapabilities) *mcp.ClientSession {
+	t.Helper()
+	registerReferenceResources(server)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
@@ -142,6 +153,57 @@ func TestLogTableStructuredContentOnlyForAppsClients(t *testing.T) {
 				if envelope["mode"] != want.mode || envelope["reference_url"] != "https://app.last9.io/logs" {
 					t.Errorf("%s %s: structured content = %v, want mode %s with reference_url", tool, shape, envelope, want.mode)
 				}
+			}
+		}
+	}
+}
+
+// The tests above register a stand-in handler; this one drives the production
+// registrations so dropping withLogExplorer from either tool fails here.
+func TestLogTableProductionToolsReturnStructuredContent(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"query_result":{"status":"success","data":{"resultType":"streams","result":[
+			{"stream":{"severity":"ERROR","service_name":"api"},"values":[["1700000060000000000","boom"]]}]}}}`))
+	}))
+	defer upstream.Close()
+	cfg := writeToolTestConfig(upstream.URL)
+	cfg.UseLogSearchAPI = true
+	cfg.MaxGetLogsEntries = models.DefaultMaxGetLogsEntries
+	window := map[string]any{"start_time_iso": "2023-11-14T22:13:20Z", "end_time_iso": "2023-11-14T22:23:20Z"}
+	calls := map[string]map[string]any{
+		"get_logs":         {"logjson_query": []map[string]any{{"type": "filter", "query": map[string]any{"$eq": []any{"ServiceName", "api"}}}}},
+		"get_service_logs": {"service_name": "api"},
+	}
+	for _, apps := range []bool{false, true} {
+		caps := &mcp.ClientCapabilities{}
+		if apps {
+			caps = appsCapabilities
+		}
+		server := newRegisterTestServer(t)
+		if _, err := registerTools(server, cfg, upstream.Client()); err != nil {
+			t.Fatal(err)
+		}
+		session := connectAppsSession(t, server, caps)
+		for tool, args := range calls {
+			for key, value := range window {
+				args[key] = value
+			}
+			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			if err != nil {
+				t.Fatalf("apps=%v %s: %v", apps, tool, err)
+			}
+			if result.IsError {
+				t.Fatalf("apps=%v %s: %s", apps, tool, toolResultText(result))
+			}
+			envelope, _ := result.StructuredContent.(map[string]any)
+			if !apps {
+				if result.StructuredContent != nil {
+					t.Errorf("%s: ordinary client got structured content %v", tool, result.StructuredContent)
+				}
+				continue
+			}
+			if envelope["mode"] != "rows" || envelope["start_time"] != "2023-11-14T22:13:20Z" || envelope["end_time"] != "2023-11-14T22:23:20Z" {
+				t.Errorf("%s: structured content = %v, want rows over the requested window", tool, envelope)
 			}
 		}
 	}
