@@ -36,7 +36,7 @@ func Search(ctx context.Context, client *last9api.Client, scope Scope, cursor st
 		return Page{}, errors.New("invalid recording continuation")
 	}
 	for _, row := range page.Sessions {
-		if !sessionID.MatchString(row.ID) || row.Last < scope.From*1000 || row.Last > scope.To*1000 || row.Duration == nil || *row.Duration < 0 || *row.Duration > (scope.To-scope.From)*1000 {
+		if !sessionID.MatchString(row.ID) || row.Last < scope.From*1000 || row.Last >= scope.To*1000 || row.Duration == nil || *row.Duration < 0 || *row.Duration > (scope.To-scope.From)*1000 {
 			return Page{}, errors.New("invalid recording metadata")
 		}
 	}
