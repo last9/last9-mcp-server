@@ -17,7 +17,7 @@ import (
 )
 
 type GetAlertConfigArgs struct {
-	RuleID                         string   `json:"rule_id,omitempty" jsonschema:"Exact rule ID"`
+	RuleID                         string   `json:"rule_id,omitempty" jsonschema:"Exact rule ID, case-insensitive, spaces ignored"`
 	AlertRuleID                    string   `json:"alert_rule_id,omitempty" jsonschema:"Alias, must agree with rule_id"`
 	SearchTerm                     string   `json:"search_term,omitempty" jsonschema:"Rule/group metadata substring, case-insensitive"`
 	RuleName                       string   `json:"rule_name,omitempty" jsonschema:"Rule substring, case-insensitive"`
