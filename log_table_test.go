@@ -12,6 +12,7 @@ import (
 
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
+	"last9-mcp/internal/utils"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -373,4 +374,53 @@ listener({source:parent,data:{jsonrpc:'2.0',id:99,method:'ui/resource-teardown',
 await new Promise(resolve=>setTimeout(resolve,0));
 if(!messages.some(message=>message.id===99&&Object.hasOwn(message,'result')))throw new Error('teardown response missing');
 `)
+}
+
+// Code Mode scripts read the full get_logs/get_service_logs result, so the
+// partial Apps envelope must not replace it, even when stateless HTTP restores
+// the Apps capability into the inner call's context.
+func TestLogExplorerKeepsFullResultInsideExecuteCode(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"query_result":{"status":"success","data":{"resultType":"streams","result":[
+			{"stream":{"severity":"ERROR","service_name":"api"},"values":[["1700000060000000000","boom"]]}]}}}`))
+	}))
+	defer upstream.Close()
+	cfg := writeToolTestConfig(upstream.URL)
+	cfg.UseLogSearchAPI = true
+	cfg.MaxGetLogsEntries = models.DefaultMaxGetLogsEntries
+	cfg.CodeMode = true
+	window := `start_time_iso: "2023-11-14T22:13:20Z", end_time_iso: "2023-11-14T22:23:20Z"`
+	code := `return [
+		Object.keys(last9.get_logs({logjson_query: [{type: "filter", query: {$eq: ["ServiceName", "api"]}}], ` + window + `})).sort().join(","),
+		Object.keys(last9.get_service_logs({service_name: "api", ` + window + `})).sort().join(","),
+	];`
+	outputs := map[bool]string{}
+	for _, apps := range []bool{false, true} {
+		server := newRegisterTestServer(t)
+		server.Server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				id := utils.NewClientSessionID(mcp.Implementation{Name: "stateless-http", Version: "1"}, apps)
+				return next(utils.WithClientSession(ctx, id), method, req)
+			}
+		})
+		if _, err := registerTools(server, cfg, upstream.Client()); err != nil {
+			t.Fatal(err)
+		}
+		session := connectAppsSession(t, server, &mcp.ClientCapabilities{})
+		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "execute_code", Arguments: map[string]any{"code": code}})
+		if err != nil {
+			t.Fatalf("apps=%v: %v", apps, err)
+		}
+		if result.IsError {
+			t.Fatalf("apps=%v: %s", apps, toolResultText(result))
+		}
+		output, _ := result.StructuredContent.(map[string]any)["output"].(string)
+		if strings.Contains(output, "mode") {
+			t.Errorf("apps=%v: inner calls returned the log explorer envelope: %s", apps, output)
+		}
+		outputs[apps] = output
+	}
+	if outputs[true] != outputs[false] {
+		t.Errorf("Apps inner results = %s, want the non-Apps results %s", outputs[true], outputs[false])
+	}
 }
