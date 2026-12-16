@@ -1,0 +1,299 @@
+package main
+
+import (
+	"context"
+	"os/exec"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"last9-mcp/internal/toolsets"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+var logTableShapes = map[string]struct{ text, mode string }{
+	"rows":      {`{"service":"api","count":1,"rows":[{"time_utc":"2026-01-01T00:00:00Z","severity":"ERROR","message":"boom"}]}`, "rows"},
+	"summary":   {`{"service":"api","count":30,"summary":{"lines_summarized":30,"severity_counts":{"ERROR":30},"histogram":{"start":"t","bucket_seconds":60,"counts":[30]},"patterns":[{"template":"boom","count":30,"samples":[]}]}}`, "summary"},
+	"dataframe": {`{"data":{"resultType":"dataframe","result":[{"metric":{"level":"error","count":30},"values":[]}]}}`, "aggregate"},
+}
+
+var appsCapabilities = &mcp.ClientCapabilities{Extensions: map[string]any{mcpAppsExtension: map[string]any{"mimeTypes": []any{mcpAppsMIMEType}}}}
+
+// connectLogTableServer serves get_logs and get_service_logs, registered as in
+// registerAllTools, with a handler that returns the shape named by args.shape.
+func connectLogTableServer(t *testing.T, caps *mcp.ClientCapabilities) *mcp.ClientSession {
+	t.Helper()
+	server := newRegisterTestServer(t)
+	registerReferenceResources(server)
+	gate := newToolGate(toolsets.Filter{})
+	handler := withLogExplorer(func(_ context.Context, _ *mcp.CallToolRequest, args struct {
+		Shape string `json:"shape"`
+	}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{
+			Meta:    mcp.Meta{"reference_url": "https://app.last9.io/logs"},
+			Content: []mcp.Content{&mcp.TextContent{Text: logTableShapes[args.Shape].text}},
+		}, nil, nil
+	})
+	for _, tool := range []*mcp.Tool{
+		{Name: "get_logs", Meta: anthropicToolMeta(0, true, nil), Annotations: readOnlyTool("Get Logs")},
+		{Name: "get_service_logs", Meta: anthropicToolMeta(32000, false, mcp.Meta{"last9/coverage": true}), Annotations: readOnlyTool("Get Service Logs")},
+	} {
+		if err := registerIfAllowed(server, gate, tool, handler); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := gate.registerAdmitted(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { serverSession.Close() })
+	client := mcp.NewClient(&mcp.Implementation{Name: "apps-test", Version: Version}, &mcp.ClientOptions{Capabilities: caps})
+	session, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close() })
+	return session
+}
+
+func TestLogTableAdvertisedOnlyToAppsClients(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		caps *mcp.ClientCapabilities
+		apps bool
+	}{
+		{name: "absent capability", caps: &mcp.ClientCapabilities{}},
+		{name: "Apps MIME type", caps: appsCapabilities, apps: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			session := connectLogTableServer(t, tc.caps)
+
+			var advertised bool
+			for resource, err := range session.Resources(ctx, nil) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				advertised = advertised || resource.URI == resourceURILogTable
+			}
+			if advertised != tc.apps {
+				t.Errorf("log table advertised = %v, want %v", advertised, tc.apps)
+			}
+			read, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: resourceURILogTable})
+			if !tc.apps {
+				if err == nil {
+					t.Error("ordinary client read the log table resource")
+				}
+			} else if err != nil || len(read.Contents) != 1 || read.Contents[0].MIMEType != mcpAppsMIMEType {
+				t.Errorf("read log table = %+v, %v", read, err)
+			}
+
+			tools, err := session.ListTools(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tool := range tools.Tools {
+				ui, linked := tool.Meta["ui"].(map[string]any)
+				if linked != tc.apps || (linked && ui["resourceUri"] != resourceURILogTable) {
+					t.Errorf("%s ui meta = %v, want linked=%v to %s", tool.Name, tool.Meta["ui"], tc.apps, resourceURILogTable)
+				}
+				if tool.Name == "get_service_logs" && (tool.Meta["anthropic/maxResultSizeChars"] != float64(32000) || tool.Meta["last9/coverage"] != true) {
+					t.Errorf("get_service_logs meta = %v, want existing keys kept", tool.Meta)
+				}
+				if tool.Name == "get_logs" && tool.Meta["anthropic/alwaysLoad"] != true {
+					t.Errorf("get_logs meta = %v, want anthropic/alwaysLoad kept", tool.Meta)
+				}
+			}
+		})
+	}
+}
+
+func TestLogTableStructuredContentOnlyForAppsClients(t *testing.T) {
+	for _, apps := range []bool{false, true} {
+		caps := &mcp.ClientCapabilities{}
+		if apps {
+			caps = appsCapabilities
+		}
+		session := connectLogTableServer(t, caps)
+		for _, tool := range []string{"get_logs", "get_service_logs"} {
+			for shape, want := range logTableShapes {
+				result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"shape": shape}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if text := result.Content[0].(*mcp.TextContent).Text; text != want.text {
+					t.Errorf("apps=%v %s %s: text changed to %s", apps, tool, shape, text)
+				}
+				envelope, _ := result.StructuredContent.(map[string]any)
+				if !apps {
+					if result.StructuredContent != nil {
+						t.Errorf("%s %s: ordinary client got structured content %v", tool, shape, result.StructuredContent)
+					}
+					continue
+				}
+				if envelope["mode"] != want.mode || envelope["reference_url"] != "https://app.last9.io/logs" {
+					t.Errorf("%s %s: structured content = %v, want mode %s with reference_url", tool, shape, envelope, want.mode)
+				}
+			}
+		}
+	}
+}
+
+func TestLogTableIsSmallAndOffline(t *testing.T) {
+	body := strings.Replace(logTableHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1)
+	if len(body) > 32*1024 {
+		t.Errorf("log table = %d bytes, want at most 32 KiB", len(body))
+	}
+	external := regexp.MustCompile(`(?i)(src|href|action)\s*=\s*["']?\s*(https?:)?//|url\(\s*["']?\s*(https?:)?//|@import|import\s*\(?\s*["'](https?:)?//`)
+	if loc := external.FindString(body); loc != "" {
+		t.Errorf("log table loads an external asset: %q", loc)
+	}
+	for _, want := range []string{"MCP Apps 2025-11-21 bridge", "prefers-color-scheme:dark", "ui/initialize", "openLink"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("log table missing %q", want)
+		}
+	}
+}
+
+func logTableModule(t *testing.T) string {
+	t.Helper()
+	body := strings.Replace(logTableHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1)
+	start := strings.Index(body, `<script type="module">`)
+	end := strings.Index(body, "</script>")
+	if start < 0 || end <= start {
+		t.Fatal("log table module not found")
+	}
+	return body[start+len(`<script type="module">`) : end]
+}
+
+// logTableDOM is a minimal DOM for running the log table module under node:
+// elements keep children, properties and attributes, and text() flattens them.
+const logTableDOM = `
+let listener;
+const messages=[];
+const parent={postMessage(message){
+  messages.push(message);
+  if(message.method==='ui/initialize')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{hostContext:{theme:'dark',styles:{variables:{'--color-background-primary':'#111'}}}}}}));
+  if(message.method==='ui/open-link')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{}}}));
+}};
+class Node{constructor(tag){this.tag=tag;this.children=[];this.attributes={};this.style={setProperty(name,value){properties[name]=value}};this.dataset={}}
+  append(...children){for(const child of children)this.children.push(typeof child==='string'?{text:child}:child)}
+  replaceChildren(...children){this.children=[];this.append(...children)}
+  setAttribute(name,value){this.attributes[name]=value}
+  getBoundingClientRect(){return {height:300}}}
+const text=node=>node.text??((node.textContent??'')+(node.children||[]).map(text).join(''));
+const find=(node,predicate,found=[])=>{if(predicate(node))found.push(node);for(const child of node.children||[])if(child.children)find(child,predicate,found);return found};
+const properties={},elements={},root=new Node('html');
+for(const id of ['title','window','badge','reference','pills','search','view'])elements['#'+id]=new Node(id);
+globalThis.requestAnimationFrame=callback=>callback();
+globalThis.ResizeObserver=class{observe(){}disconnect(){}};
+globalThis.window={innerWidth:800,addEventListener(name,handler){if(name==='message')listener=handler},parent};
+globalThis.document={documentElement:root,body:new Node('body'),createElement:tag=>new Node(tag),createElementNS:(_,tag)=>new Node(tag),querySelector:selector=>elements[selector]};
+`
+
+func runLogTable(t *testing.T, assertion string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(logTableDOM + logTableModule(t) + "\nawait new Promise(resolve=>setTimeout(resolve,0));\n" + assertion + "\nprocess.exit(0);")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run log table: %v: %s", err, output)
+	}
+}
+
+func TestLogTableRowsFilterAndExpand(t *testing.T) {
+	runLogTable(t, `
+const view=elements['#view'];
+const send=structuredContent=>listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-result',params:{structuredContent}}});
+send({mode:'rows',service:'api',count:3,logs_truncated:true,reference_url:'https://app.last9.io/logs',rows:[
+  {time:'10:00 IST',time_utc:'04:30Z',severity:'error',message:'<img src=x onerror=alert(1)>',attributes:{user:'u1'},matched_terms:['img']},
+  {time_utc:'04:31Z',severity:'INFO',message:'started'},
+  {time_utc:'04:32Z',severity:'WARN',message:'slow query',labels:{pod:'p1'}}]});
+if(elements['#title'].textContent!=='api')throw new Error('title: '+elements['#title'].textContent);
+if(!elements['#badge'].textContent.includes('truncated'))throw new Error('badge: '+elements['#badge'].textContent);
+const rows=()=>find(view,node=>node.className==='item');
+if(rows().length!==3)throw new Error('rows: '+rows().length);
+if(!find(view,node=>node.className==='msg'&&node.textContent==='<img src=x onerror=alert(1)>').length)throw new Error('message not rendered as text');
+const time=find(view,node=>node.className==='time')[0];
+if(time.textContent!=='10:00 IST'||time.title!=='04:30Z')throw new Error('time: '+time.textContent+'/'+time.title);
+const pills=elements['#pills'].children;
+if(pills.map(pill=>pill.textContent).join(',')!=='ERROR,INFO,WARN')throw new Error('pills: '+pills.map(pill=>pill.textContent));
+pills[0].onclick();
+if(rows().length!==1||elements['#pills'].children[0].ariaPressed!=='true')throw new Error('severity filter');
+elements['#pills'].children[0].onclick();
+elements['#search'].oninput({target:{value:'SLOW'}});
+if(rows().length!==1||!text(rows()[0]).includes('slow query'))throw new Error('text filter');
+elements['#search'].oninput({target:{value:'u1'}});
+rows()[0].onclick();
+const detail=find(view,node=>node.tag==='pre')[0];
+if(!detail||!detail.textContent.includes('"user": "u1"')||!detail.textContent.includes('matched_terms'))throw new Error('inspector: '+detail?.textContent);
+elements['#reference'].onclick();
+await new Promise(resolve=>setTimeout(resolve,0));
+if(!messages.some(message=>message.method==='ui/open-link'&&message.params.url==='https://app.last9.io/logs'))throw new Error('open-link missing');
+`)
+}
+
+func TestLogTableSummaryView(t *testing.T) {
+	runLogTable(t, `
+const view=elements['#view'];
+render({structuredContent:{mode:'summary',service:'api',summary:{lines_summarized:40,truncated:true,severity_counts:{ERROR:30,INFO:10},
+  histogram:{start:'t',bucket_seconds:60,counts:[10,0,30]},
+  patterns:[{template:'timeout after <*> ms',count:30,samples:[{time:'t1',text:'timeout after 5 ms'}]},{template:'started',count:10,samples:[]}]}}});
+if(find(view,node=>node.tag==='rect').length!==3)throw new Error('histogram bars');
+if(find(view,node=>node.className==='sevbar')[0].children.length!==2)throw new Error('severity bar');
+if(!elements['#badge'].textContent.startsWith('40 lines')||!elements['#badge'].textContent.includes('truncated'))throw new Error('badge: '+elements['#badge'].textContent);
+const patterns=()=>find(view,node=>node.className==='item');
+if(patterns().length!==2)throw new Error('patterns');
+elements['#search'].oninput({target:{value:'timeout'}});
+if(patterns().length!==1)throw new Error('pattern filter');
+patterns()[0].onclick();
+if(!find(view,node=>node.tag==='pre'&&node.textContent.includes('timeout after 5 ms')).length)throw new Error('samples not expanded');
+elements['#pills'].children[1].onclick();
+if(find(view,node=>node.className==='sevbar')[0].children.length!==1)throw new Error('severity pill filter');
+`)
+}
+
+func TestLogTableAggregateView(t *testing.T) {
+	runLogTable(t, `
+const view=elements['#view'];
+render({structuredContent:{mode:'aggregate',result_type:'dataframe',columns:['count','level'],rows:[{level:'info',count:2},{level:'error',count:10},{level:'warn',count:5}]}});
+const column=index=>find(view,node=>node.tag==='tr'&&!find(node,child=>child.tag==='th').length).map(row=>row.children[index].textContent);
+if(column(0).join()!=='2,10,5')throw new Error('rows: '+column(0));
+const heads=()=>find(view,node=>node.tag==='th');
+heads()[0].onclick();
+if(column(0).join()!=='2,5,10')throw new Error('ascending: '+column(0));
+heads()[0].onclick();
+if(column(0).join()!=='10,5,2')throw new Error('descending: '+column(0));
+elements['#search'].oninput({target:{value:'warn'}});
+if(column(1).join()!=='warn')throw new Error('filter: '+column(1));
+elements['#search'].oninput({target:{value:''}});
+for(const [content,want] of [[{mode:'aggregate',result_type:'matrix',columns:[],rows:[]},'matrix'],[{mode:'aggregate',result_type:'dataframe',columns:[],rows:[]},'no rows']]){
+  render({structuredContent:content});
+  if(!text(view).includes(want))throw new Error('fallback: '+text(view));
+}
+`)
+}
+
+func TestLogTableThemeResizeAndTeardown(t *testing.T) {
+	runLogTable(t, `
+if(root.dataset.theme!=='dark'||root.style.colorScheme!=='dark'||properties['--color-background-primary']!=='#111')throw new Error('initial theme');
+listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/host-context-changed',params:{theme:'light',styles:{variables:{'--color-background-primary':'#eee'}}}}});
+if(root.dataset.theme!=='light'||properties['--color-background-primary']!=='#eee')throw new Error('changed theme');
+const size=messages.find(message=>message.method==='ui/notifications/size-changed');
+if(size?.params?.width!==800||size?.params?.height!==300)throw new Error('size notification missing');
+listener({source:parent,data:{jsonrpc:'2.0',id:99,method:'ui/resource-teardown',params:{}}});
+await new Promise(resolve=>setTimeout(resolve,0));
+if(!messages.some(message=>message.id===99&&Object.hasOwn(message,'result')))throw new Error('teardown response missing');
+`)
+}

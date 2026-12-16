@@ -24,12 +24,16 @@ const (
 	resourceURIAlerting      = "last9://reference/alerting"
 	resourceURIToolRecipes   = "last9://reference/tool_recipes"
 	resourceURIMetricChart   = "ui://last9/metric-chart"
+	resourceURILogTable      = "ui://last9/log-table"
 	mcpAppsExtension         = "io.modelcontextprotocol/ui"
 	mcpAppsMIMEType          = "text/html;profile=mcp-app"
 )
 
 //go:embed internal/apps/metric_chart.html
 var metricChartHTML string
+
+//go:embed internal/apps/log_table.html
+var logTableHTML string
 
 //go:embed internal/apps/ext-apps-2.0.4.js
 var mcpAppsBridge string
@@ -91,6 +95,7 @@ type mcpApp struct {
 
 var mcpApps = []mcpApp{
 	{uri: resourceURIMetricChart, name: "metric-chart", title: "Metric chart", description: "Interactive chart for Prometheus range-query results", html: metricChartHTML, tools: []string{"prometheus_range_query"}},
+	{uri: resourceURILogTable, name: "log-table", title: "Log explorer", description: "Interactive explorer for get_logs and get_service_logs results", html: logTableHTML, tools: []string{"get_logs", "get_service_logs"}},
 }
 
 func mcpAppForURI(uri string) (mcpApp, bool) {
