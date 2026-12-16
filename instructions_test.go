@@ -133,7 +133,7 @@ func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 		filter toolsets.Filter
 	}
 	var variants []variant
-	for _, spec := range []string{"", "logs", "traces", "metrics", "alerts", "dashboards", "profiles", "grafana", "investigate", "logs,alerts"} {
+	for _, spec := range []string{"", "logs", "traces", "replay", "metrics", "alerts", "dashboards", "profiles", "grafana", "investigate", "logs,alerts"} {
 		variants = append(variants, variant{"toolsets=" + spec, toolFilter(t, spec, false, "")})
 	}
 	variants = append(variants,
@@ -385,7 +385,7 @@ func TestSearchDocsInstructionStaysRoutingOnly(t *testing.T) {
 // maxInvestigateInstructionsBytes caps the policy automation sessions receive,
 // near its size: it precedes every tool description and growing it moved
 // log_query evals, so each increase is a reviewed decision.
-const maxInvestigateInstructionsBytes = 3474
+const maxInvestigateInstructionsBytes = 3442
 
 func TestInvestigateInstructionsBounded(t *testing.T) {
 	instructions, _ := initializeOver(t, "investigate")
