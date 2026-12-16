@@ -50,7 +50,7 @@ type Hit struct {
 }
 
 type SearchDocsArgs struct {
-	Query string `json:"query" jsonschema:"(Required) Search terms; must not be empty"`
+	Query string `json:"query" jsonschema:"(Required) Nonempty documentation search terms. For query syntax use tool examples first."`
 	Limit int    `json:"limit,omitempty" jsonschema:"Pages (1–5, default 5)"`
 }
 

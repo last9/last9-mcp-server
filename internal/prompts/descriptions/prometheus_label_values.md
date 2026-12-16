@@ -1,4 +1,4 @@
-List values of label for a PromQL selector (match_query). For daily or sparse metrics, leave time unset. An empty 60-minute result for one named metric retries once over 5760 minutes (4 days).
+List label values. Required: label (name) and match_query (PromQL selector). Explicit RFC3339 start_time_iso and end_time_iso override lookback_minutes. For sparse metrics omit unspecified bounds. One named metric with no data retries from 60 to 5760 minutes.
 
 ## When to use
 Find values before filtering.

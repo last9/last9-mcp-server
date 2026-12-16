@@ -1,4 +1,4 @@
-Discover databases from spans and infrastructure metrics, busiest first. Optional exact db_system and regex env default to all. Window defaults to 60 minutes, maximum 7 days.
+Discover databases from spans and infrastructure metrics, busiest first. Filters: exact db_system (e.g. "postgresql"), env regex. Defaults to all engines and environments, 60 minutes (max 7 days).
 
 Check `capabilities` before calling get_database_queries or get_database_slow_queries. Metrics-only rows show activity. Missing trace metrics are unmeasured, never zero.
 

@@ -1,7 +1,9 @@
 Start broad service investigations here (`last9://reference/investigation`). Skip it when a specialized tool directly answers the request. Use `get_apm_service_deviations` for equal-window comparisons, `get_service_performance_details` for snapshots and dashboard tools for dashboard changes.
 
-Returns a brief then JSON. Telemetry is present, absent or unknown (undetermined). If logs and traces are both absent, verify spelling with did_you_mean. For severity_set partial or none, parse level_field from Body and omit severity_filters.
+For log field discovery skip this profile. Call get_log_attributes_for_pipeline directly with ServiceName. Parse Body before grouping by its keys. For severity_set partial or none, parse level_field from Body and omit severity_filters. Copy any discovered parse hint verbatim.
 
-Match `domains` and `log_indexes` via `domain_envs` and `log_index_envs`. Missing fields give no evidence, so never infer their environments from `deployment.envs`. Query each matching index separately as physical_index:<name>, omitting index for default.
+Brief then JSON. Telemetry is present, absent or unknown (undetermined). If logs and traces are absent, check spelling with did_you_mean.
 
-Trust fresh evidence over the cached profile (~15 min) and flag mismatches. freshness.traces_stale means spans stopped while logs continued. Investigate a regression around freshness.traces.last_seen.
+Match `domains` and `log_indexes` via `domain_envs` and `log_index_envs`, never infer their environments from `deployment.envs`. Query each matching index separately as physical_index:<name>. Omit default.
+
+Flag conflicts with the cached profile (~15 min). Trust fresh data. freshness.traces_stale means spans stopped while logs continued. Investigate a regression around freshness.traces.last_seen.
