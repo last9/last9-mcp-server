@@ -37,7 +37,7 @@ type serviceProfileCacheEntry struct {
 // GetServiceProfileArgs are the input parameters for the get_service_profile tool.
 type GetServiceProfileArgs struct {
 	ServiceName string `json:"service_name" jsonschema:"(Required) Service to derive a telemetry profile for"`
-	Datasource  string `json:"datasource,omitempty" jsonschema:"Datasource name; omitted uses the default, a near miss its closest match (named in an additional content block)."`
+	Datasource  string `json:"datasource,omitempty" jsonschema:"Omit for default. Near misses use the closest match, reported separately."`
 }
 
 // NewGetServiceProfileHandler returns the handler for the get_service_profile MCP tool.

@@ -28,9 +28,9 @@ const (
 )
 
 type ListDashboardsArgs struct {
-	Name   string `json:"name,omitempty" jsonschema:"Case-insensitive substring of the dashboard name; only matching dashboards are listed and counted"`
-	Limit  *int   `json:"limit,omitempty" jsonschema:"Dashboards per page, 1-200 (default 100); a page also ends early to stay under 32 KB"`
-	Cursor string `json:"cursor,omitempty" jsonschema:"next_cursor from the previous page; pass the same name with it. Omit for the first page"`
+	Name   string `json:"name,omitempty" jsonschema:"Name substring, case-insensitive"`
+	Limit  *int   `json:"limit,omitempty" jsonschema:"Page size (1–200, default 100). 32 KB cap."`
+	Cursor string `json:"cursor,omitempty" jsonschema:"Previous next_cursor with same name. Omit initially."`
 }
 
 type dashboardSummary struct {
