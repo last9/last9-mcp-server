@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `get_session_replay` lists authorized browser recording bounds and counts and links to a selected recording offset without returning page content (#911).
+- `get_session_replay` lists authorized browser recording bounds and counts and links to a selected recording offset without returning page content; it is served under its own `replay` toolset, not `traces` or `investigate` (#911).
 
 ### Fixed
 - `get_traces` opens `_meta.reference_url` in trace mode only when the filter pins one `TraceId`; a broad filter that matched one trace, or `TraceId = X OR ...`, now links to its query instead. `trace_links` is capped at 10 instead of 25, and `execute_code` keeps at most 25 deep links per inner call and in its `_meta.links`, which previously grew with every call. `get_resource_link` tells callers to window older traces around their timestamp, since links default to the last 60 minutes (#898).
