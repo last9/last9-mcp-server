@@ -363,25 +363,30 @@ for(const [content,want] of [[{mode:'aggregate',result_type:'matrix',columns:[],
 `)
 }
 
-// Hosts reuse one view across calls, so a failed or empty result must replace
-// the previous rows, header, filters and link rather than leave them on screen.
-func TestLogTableClearsStaleResult(t *testing.T) {
+// Hosts reuse one view across calls, so every result must replace the previous
+// rows, header, filters and link: the same success-to-success, success-to-error
+// and success-to-empty matrix as TestTraceWaterfallAppResultTransitions.
+func TestLogTableResultTransitions(t *testing.T) {
 	runLogTable(t, `
 const view=elements['#view'];
-const ok={structuredContent:{mode:'rows',service:'api',start_time:'t0',end_time:'t1',count:1,logs_truncated:true,reference_url:'https://app.last9.io/logs',rows:[{time_utc:'04:30Z',severity:'ERROR',message:'boom'}]}};
-for(const [next,want] of [
-  [{isError:true,content:[{type:'text',text:'upstream returned 502'}]},'upstream returned 502'],
-  [{content:[{type:'text',text:'no logs'}]},'No log data to show.']]){
+const ok={structuredContent:{mode:'rows',service:'api',start_time:'t0',end_time:'t1',count:1,logs_truncated:true,reference_url:'https://app.last9.io/logs',rows:[{time_utc:'04:30Z',severity:'ERROR',message:'old boom'}]}};
+const fresh={structuredContent:{mode:'rows',service:'web',count:1,rows:[{time_utc:'04:31Z',severity:'INFO',message:'fresh start'}]}};
+for(const [next,want,title] of [
+  [fresh,'fresh start','web'],
+  [{isError:true,content:[{type:'text',text:'upstream returned 502'}]},'upstream returned 502','Logs'],
+  [{content:[{type:'text',text:'no logs'}]},'No log data to show.','Logs']]){
   render(ok);
   elements['#pills'].children[0].onclick();
-  elements['#search'].value='boom';
-  elements['#search'].oninput({target:{value:'boom'}});
-  if(!text(view).includes('boom'))throw new Error('first result not rendered');
+  elements['#search'].value='old';
+  elements['#search'].oninput({target:{value:'old'}});
+  find(view,node=>node.className==='item')[0].onclick();
+  if(!text(view).includes('old boom')||!state.open.size)throw new Error('first result not rendered');
   render(next);
-  if(text(view).includes('boom')||!text(view).includes(want))throw new Error('view: '+text(view));
-  if(elements['#title'].textContent!=='Logs'||elements['#window'].textContent!==''||elements['#badge'].textContent!=='')throw new Error('header: '+elements['#title'].textContent+'|'+elements['#window'].textContent+'|'+elements['#badge'].textContent);
-  if(!elements['#reference'].hidden)throw new Error('stale link still shown');
-  if(elements['#pills'].children.length||elements['#search'].value!==''||state.severities.size||state.text)throw new Error('stale filters');
+  if(text(view).includes('old boom')||!text(view).includes(want))throw new Error('view: '+text(view));
+  if(elements['#title'].textContent!==title)throw new Error('title: '+elements['#title'].textContent);
+  if(title==='Logs'&&(elements['#window'].textContent!==''||elements['#badge'].textContent!==''||!elements['#reference'].hidden||elements['#pills'].children.length))throw new Error('stale header: '+elements['#window'].textContent+'|'+elements['#badge'].textContent);
+  if(next===fresh&&elements['#reference'].hidden===false)throw new Error('stale link still shown');
+  if(elements['#search'].value!==''||state.severities.size||state.text||state.open.size||state.sort)throw new Error('stale filters');
 }
 `)
 }
