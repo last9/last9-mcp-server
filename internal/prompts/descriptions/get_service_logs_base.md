@@ -2,7 +2,7 @@ Fetch log lines for one named service, including HTTP errors by status code or c
 
 **Profile first:** Call `get_service_profile`. Route using `signal_shape` and `telemetry`; see `last9://reference/investigation`. If results contradict the profile, use discovery tools (profile TTL: 15min).
 
-**Use this tool (not `get_logs`)** for one known service's logs filtered by severity, HTTP status (`http_status_code`/`http_status_class`), named attributes, or `body_filters` (multiple match ANY term).
+**Use this tool (not `get_logs`)** for one known service's logs filtered by severity, HTTP status (`http_status_code`/`http_status_class`), named attributes, or text (multiple `body_filters` match ANY term).
 
 **HTTP status:** Pass `http_status_code` (`500`) or `http_status_class` (`5xx`), never `severity_filters` for HTTP status. Specify known `http_status_field`; discovery checks only the final hour. For gRPC use `attributes['rpc.grpc.status_code']`.
 
