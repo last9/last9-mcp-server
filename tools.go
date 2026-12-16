@@ -364,10 +364,13 @@ func withLogExplorer[In any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandle
 	}
 }
 
+// withTraceWaterfallApp gives Apps clients the ui://last9/trace-waterfall view as
+// structured content, leaving text unchanged. Like withLogExplorer, it skips
+// execute_code calls so scripts keep the full evidence.
 func withTraceWaterfallApp(handler mcp.ToolHandlerFor[traces.GetTraceWaterfallArgs, any]) mcp.ToolHandlerFor[traces.GetTraceWaterfallArgs, any] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in traces.GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
 		result, out, err := handler(ctx, req, in)
-		if err != nil || result == nil || result.IsError || len(result.Content) != 1 || !clientSupportsApps(ctx, req) {
+		if err != nil || result == nil || result.IsError || len(result.Content) != 1 || !clientSupportsApps(ctx, req) || codemode.InExecuteCode(ctx) {
 			return result, out, err
 		}
 		text, ok := result.Content[0].(*mcp.TextContent)
