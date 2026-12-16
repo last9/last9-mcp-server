@@ -404,8 +404,10 @@ func TestUnexpectedWorkerExitSaysWhetherScriptExceededMemoryBudget(t *testing.T)
 		reject string
 	}{
 		{"far inside budget", oom(4<<20, 7766016), "inside its 64 MiB memory budget", "exceeded"},
-		{"one byte under budget", oom(4<<20, budget-(4<<20)-1), "inside its 64 MiB memory budget", "exceeded"},
-		{"exactly at budget", oom(4<<20, budget-(4<<20)), "inside its 64 MiB memory budget", "exceeded"},
+		{"half the budget", oom(4<<20, budget/2-(4<<20)), "inside its 64 MiB memory budget", "exceeded"},
+		{"one byte past half the budget", oom(4<<20, budget/2-(4<<20)+1), "script neared its 64 MiB memory budget", "unchanged"},
+		{"near budget", oom(4<<20, 58359808), "script neared its 64 MiB memory budget", "unchanged"},
+		{"exactly at budget", oom(4<<20, budget-(4<<20)), "script neared its 64 MiB memory budget", "unchanged"},
 		{"one byte over budget", oom(4<<20, budget-(4<<20)+1), "script exceeded its 64 MiB memory budget", "inside"},
 		{"huge allocation", oom(8_000_000_000, 2301952), "script exceeded its 64 MiB memory budget", "inside"},
 		{"not a memory failure", "panic: boom\n", "script worker exited unexpectedly", "memory"},

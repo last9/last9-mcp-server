@@ -302,15 +302,20 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 // goOutOfMemory matches the line the Go runtime prints when an allocation fails.
 var goOutOfMemory = regexp.MustCompile(`out of memory: cannot allocate (\d+)-byte block \((\d+) in use\)`)
 
-// unexpectedWorkerExit says whether the script's heap crossed budget, because a
-// model told its script used too much memory shrinks a script that may be fine.
+const keepLessInMemory = "keep less data in memory (narrow queries, drop fields you do not need)"
+
+// unexpectedWorkerExit says whether the script's heap neared its budget, since
+// a model told it used too much memory shrinks a script that may be fine. Half
+// counts: freed but still-mapped heap can fill the cap before in-use reaches it.
 func unexpectedWorkerExit(waitErr error, stderr string, budget int64) error {
 	message := fmt.Sprintf("script worker exited unexpectedly: %v", waitErr)
 	if m := goOutOfMemory.FindStringSubmatch(stderr); m != nil {
 		request, _ := strconv.ParseInt(m[1], 10, 64)
 		inUse, _ := strconv.ParseInt(m[2], 10, 64)
 		if inUse+request > budget {
-			message = fmt.Sprintf("script exceeded its %d MiB memory budget: its heap held %d bytes and asked for %d more; keep less data in memory (narrow queries, drop fields you do not need)", budget>>20, inUse, request)
+			message = fmt.Sprintf("script exceeded its %d MiB memory budget: its heap held %d bytes and asked for %d more; %s", budget>>20, inUse, request, keepLessInMemory)
+		} else if inUse+request > budget/2 {
+			message = fmt.Sprintf("script neared its %d MiB memory budget: its heap held %d bytes and asked for %d more; %s", budget>>20, inUse, request, keepLessInMemory)
 		} else {
 			message = fmt.Sprintf("script worker ran out of memory with its heap at %d bytes, inside its %d MiB memory budget; this is a server-side limit, not the script, so retry it unchanged", inUse, budget>>20)
 		}
