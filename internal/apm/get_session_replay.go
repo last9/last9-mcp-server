@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
-	"strconv"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"last9-mcp/internal/deeplink"
@@ -45,7 +43,7 @@ func NewGetSessionReplayHandler(client *http.Client, cfg models.Config) func(con
 		}
 		for _, stream := range data.Streams {
 			if stream.ID == args.StreamID && args.OffsetMS <= stream.Last-stream.First {
-				result.Meta = deeplink.ToMeta(args.link(cfg))
+				result.Meta = deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildSessionReplayLink(args.replay()))
 				return result, nil, nil
 			}
 		}
@@ -53,10 +51,6 @@ func NewGetSessionReplayHandler(client *http.Client, cfg models.Config) func(con
 	}
 }
 
-func (a GetSessionReplayArgs) link(cfg models.Config) string {
-	q := url.Values{"rumTab": {"sessions"}, "platform": {"web"}, "application": {a.Application}, "environment": {a.Environment}, "sessionId": {a.SessionID}, "replayStream": {a.StreamID}, "replayOffset": {strconv.FormatInt(a.OffsetMS, 10)}, "from": {strconv.FormatInt(a.From, 10)}, "to": {strconv.FormatInt(a.To, 10)}}
-	if cfg.ClusterID != "" {
-		q.Set("cluster", cfg.ClusterID)
-	}
-	return "/v2/organizations/" + url.PathEscape(cfg.OrgSlug) + "/rum?" + q.Encode()
+func (a GetSessionReplayArgs) replay() deeplink.SessionReplay {
+	return deeplink.SessionReplay{SessionID: a.SessionID, Application: a.Application, Environment: a.Environment, StreamID: a.StreamID, From: a.From, To: a.To, OffsetMS: a.OffsetMS}
 }
