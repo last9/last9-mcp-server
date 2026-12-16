@@ -3,9 +3,11 @@ package apm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -46,6 +48,79 @@ func TestReplayDiscovery(t *testing.T) {
 			}
 			if err != nil || result.Meta != nil || result.Content[0].(*mcp.TextContent).Text != strings.Replace(tc.body, `,"text":"PRIVATE"`, "", 1) {
 				t.Fatal("expected only scoped recording metadata and continuation")
+			}
+		})
+	}
+}
+
+// The search API completes every row tied on the page-boundary timestamp before
+// advancing its cursor, so one upstream page can hold far more than 50 rows.
+func TestReplayDiscoveryPagesTiedSessions(t *testing.T) {
+	page := func(rows int) string {
+		sessions := make([]string, rows)
+		for i := range sessions {
+			sessions[i] = fmt.Sprintf(`{"session_id":"s%04d","last_activity_ms":101000,"duration_ms":0}`, i)
+		}
+		return `{"sessions":[` + strings.Join(sessions, ",") + `],"next_cursor":"earlier","truncated":false}`
+	}
+	type listed struct {
+		Sessions []struct {
+			ID string `json:"session_id"`
+		} `json:"sessions"`
+		Next string `json:"next_cursor"`
+	}
+	for _, tc := range []struct {
+		rows  int
+		calls []string // cursors passed in turn; the last page continues upstream
+	}{
+		{50, []string{"older"}},
+		{3000, []string{"older", "older.50", "older.2950"}},
+	} {
+		t.Run(fmt.Sprint(tc.rows), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if json.NewDecoder(r.Body).Decode(&body) != nil || body["cursor"] != "older" || body["limit"] != float64(50) {
+					t.Error("expected the upstream cursor and page size")
+				}
+				_, _ = w.Write([]byte(page(tc.rows)))
+			}))
+			defer srv.Close()
+			for i, cursor := range tc.calls {
+				args := GetSessionReplayArgs{Application: "cart", Environment: "test", From: 100, To: 111, Cursor: cursor}
+				result, _, err := NewGetSessionReplayHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got listed
+				if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &got); err != nil {
+					t.Fatal(err)
+				}
+				offset := 0
+				if _, after, ok := strings.Cut(cursor, "."); ok {
+					offset, _ = strconv.Atoi(after)
+				}
+				want := "older." + strconv.Itoa(offset+50)
+				if i == len(tc.calls)-1 {
+					want = "earlier"
+				}
+				if len(got.Sessions) != 50 || got.Sessions[0].ID != fmt.Sprintf("s%04d", offset) || got.Next != want {
+					t.Fatalf("cursor %q: got %d sessions from %v, next %q; want 50 from s%04d, next %q", cursor, len(got.Sessions), got.Sessions[0], got.Next, offset, want)
+				}
+			}
+		})
+	}
+}
+
+func TestReplayDiscoveryRejectsBadContinuation(t *testing.T) {
+	for _, cursor := range []string{"older.0", "older.50x", "older.3000", "older.10000", ".", "a.b.50"} {
+		t.Run(cursor, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"sessions":[{"session_id":"short","last_activity_ms":101000,"duration_ms":0}],"next_cursor":"","truncated":false}`))
+			}))
+			defer srv.Close()
+			args := GetSessionReplayArgs{Application: "cart", Environment: "test", From: 100, To: 111, Cursor: cursor}
+			if result, _, err := NewGetSessionReplayHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args); err == nil || result != nil {
+				t.Fatal("expected an invalid continuation error")
 			}
 		})
 	}
