@@ -266,10 +266,6 @@ func TestTraceWaterfallAppAdvertisedOnlyToAppsClients(t *testing.T) {
 }
 
 func TestTraceWaterfallAppLifecycle(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is unavailable")
-	}
 	view, err := traces.NewTraceWaterfallView(traceWaterfallFixtureWithSelectedSpan(t), "https://app.last9.io/traces", "UTC")
 	if err != nil {
 		t.Fatal(err)
@@ -278,28 +274,6 @@ func TestTraceWaterfallAppLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prelude := `
-let listener;
-const messages=[];
-const parent={postMessage(message){
-  messages.push(message);
-  if(message.method==='ui/initialize')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{hostContext:{}}}}));
-  if(message.method==='ui/open-link')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{}}}));
-}};
-class Element{
-  constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.hidden=false;this.textContent='';this.className='';this.value='';this.checked=false;this.style={setProperty(name,value){this[name]=value}}}
-  append(...children){this.children.push(...children)}
-  replaceChildren(...children){this.children=children}
-  addEventListener(){}
-  get text(){return this.textContent+this.children.map(child=>child.text).join(' ')}
-}
-const ids={},root=new Element('html');
-root.getBoundingClientRect=()=>({height:300});
-globalThis.requestAnimationFrame=callback=>callback();
-globalThis.ResizeObserver=class {observe(){}disconnect(){}};
-globalThis.window={innerWidth:800,addEventListener(name,handler){if(name==='message')listener=handler},parent};
-globalThis.document={documentElement:root,body:new Element('body'),getElementById(id){return ids[id]??=new Element('div')},createElement(tag){return new Element(tag)}};
-`
 	assertion := `
 await new Promise(resolve=>setTimeout(resolve,0));
 if(!messages.some(message=>message.method==='ui/initialize'))throw new Error('initialize request missing');
@@ -326,18 +300,122 @@ if(root.dataset.theme!=='dark')throw new Error('host theme not applied');
 if(ids.open.hidden)throw new Error('open link hidden');
 await ids.open.onclick();
 if(!messages.some(message=>message.method==='ui/open-link'&&message.params.url==='https://app.last9.io/traces'))throw new Error('open-link request missing');
-listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-result',params:{isError:true}}});
-if(!ids.main.hidden||!ids.empty.textContent)throw new Error('error state missing');
-if(ids.trace.textContent||ids.stats.textContent||!ids.badge.hidden||!ids.drawer.hidden||ids.drawer.children.length)throw new Error('previous trace survived the error: '+ids.trace.textContent+' '+ids.stats.textContent);
-if(!ids.open.hidden||ids.open.onclick)throw new Error('previous open link survived the error');
 listener({source:parent,data:{jsonrpc:'2.0',id:99,method:'ui/resource-teardown',params:{}}});
 await new Promise(resolve=>setTimeout(resolve,0));
 const teardown=messages.find(message=>message.id===99&&Object.hasOwn(message,'result'));
 if(!teardown)throw new Error('teardown response missing');
 process.exit(0);
 `
+	runTraceWaterfallApp(t, assertion)
+}
+
+func TestTraceWaterfallAppResultTransitions(t *testing.T) {
+	first, err := traces.NewTraceWaterfallView(traceWaterfallFixtureWithSelectedSpan(t), "https://app.last9.io/traces", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstContent, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkoutOnly, err := json.Marshal(map[string]any{
+		"trace_id": "checkout-only-trace",
+		"summary":  map[string]any{"duration_ms": 100, "span_count": 2, "service_count": 1, "error_count": 0},
+		"spans": []any{
+			map[string]any{"span_id": "a", "service": "checkout", "operation": "POST /checkout", "duration_ms": 100, "depth": 0},
+			map[string]any{"span_id": "b", "parent_span_id": "a", "service": "checkout", "operation": "publish audit", "start_offset_ms": 10, "duration_ms": 20, "depth": 1},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name   string
+		params string
+		check  string
+	}{
+		{
+			name:   "success to success",
+			params: `{structuredContent:` + string(checkoutOnly) + `}`,
+			check: `
+if(rows().length!==2)throw new Error('want 2 span rows for the new trace, got '+rows().length);
+if(!ids.trace.textContent.includes('checkout-only-trace'))throw new Error('new trace id missing');
+if(ids.service.children.some(option=>option.value==='pricing-service'))throw new Error('vanished service still offered');
+if(ids.open.hidden===false)throw new Error('previous open link survived');
+`,
+		},
+		{
+			name:   "success to error",
+			params: `{isError:true}`,
+			check: `
+if(!ids.main.hidden||ids.empty.textContent!=='The trace waterfall could not be loaded.')throw new Error('error state missing: '+ids.empty.textContent);
+if(ids.trace.textContent||ids.stats.textContent||!ids.badge.hidden||ids.rows.children.length)throw new Error('previous trace survived the error');
+if(!ids.open.hidden||ids.open.onclick)throw new Error('previous open link survived the error');
+`,
+		},
+		{
+			name:   "success to no content",
+			params: `{}`,
+			check: `
+if(!ids.main.hidden||ids.empty.textContent!=='No trace waterfall data returned.')throw new Error('empty state missing: '+ids.empty.textContent);
+if(ids.trace.textContent||ids.stats.textContent||!ids.badge.hidden||ids.rows.children.length)throw new Error('previous trace survived the empty result');
+if(!ids.open.hidden||ids.open.onclick)throw new Error('previous open link survived the empty result');
+`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runTraceWaterfallApp(t, `
+await new Promise(resolve=>setTimeout(resolve,0));
+const result=params=>listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-result',params}});
+const rows=()=>ids.rows.children.filter(row=>row.className.startsWith('row'));
+result({structuredContent:`+string(firstContent)+`});
+ids.service.value='pricing-service';ids.service.onchange();
+ids.errors.checked=true;ids.errors.onchange();
+ids.search.value='price';ids.search.oninput();
+rows()[0].onclick();
+if(rows().length!==1||ids.drawer.hidden)throw new Error('filtered selection setup failed');
+result(`+tc.params+`);
+if(ids.service.value!==''||ids.errors.checked||ids.search.value!=='')throw new Error('filter controls kept the previous trace: '+JSON.stringify([ids.service.value,ids.errors.checked,ids.search.value]));
+if(!ids.drawer.hidden||ids.drawer.children.length)throw new Error('previous span detail survived');
+`+tc.check+`
+process.exit(0);
+`)
+		})
+	}
+}
+
+func runTraceWaterfallApp(t *testing.T, script string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	prelude := `
+let listener;
+const messages=[];
+const parent={postMessage(message){
+  messages.push(message);
+  if(message.method==='ui/initialize')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{hostContext:{}}}}));
+  if(message.method==='ui/open-link')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{}}}));
+}};
+class Element{
+  constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.hidden=false;this.textContent='';this.className='';this.value='';this.checked=false;this.style={setProperty(name,value){this[name]=value}}}
+  append(...children){this.children.push(...children)}
+  replaceChildren(...children){this.children=children}
+  addEventListener(){}
+  get text(){return this.textContent+this.children.map(child=>child.text).join(' ')}
+}
+const ids={},root=new Element('html');
+root.getBoundingClientRect=()=>({height:300});
+globalThis.requestAnimationFrame=callback=>callback();
+globalThis.ResizeObserver=class {observe(){}disconnect(){}};
+globalThis.window={innerWidth:800,addEventListener(name,handler){if(name==='message')listener=handler},parent};
+globalThis.document={documentElement:root,body:new Element('body'),getElementById(id){return ids[id]??=new Element('div')},createElement(tag){return new Element(tag)}};
+`
 	cmd := exec.Command(node, "--input-type=module")
-	cmd.Stdin = strings.NewReader(prelude + traceWaterfallModule(t) + assertion)
+	cmd.Stdin = strings.NewReader(prelude + traceWaterfallModule(t) + script)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("drive trace waterfall app: %v: %s", err, output)
