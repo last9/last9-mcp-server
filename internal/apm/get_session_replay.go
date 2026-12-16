@@ -14,13 +14,14 @@ import (
 )
 
 type GetSessionReplayArgs struct {
-	SessionID   string `json:"session_id" jsonschema:"(Required) Browser session"`
+	SessionID   string `json:"session_id,omitempty" jsonschema:"Omit to list recordings"`
+	Cursor      string `json:"cursor,omitempty" jsonschema:"next_cursor"`
 	Application string `json:"application" jsonschema:"(Required) App"`
 	Environment string `json:"environment" jsonschema:"(Required) Environment"`
 	From        int64  `json:"from" jsonschema:"(Required) Inclusive Unix seconds"`
 	To          int64  `json:"to" jsonschema:"(Required) Exclusive Unix seconds"`
-	StreamID    string `json:"stream_id,omitempty" jsonschema:"Recording ID"`
-	OffsetMS    int64  `json:"offset_ms,omitempty" jsonschema:"Milliseconds since recording start (default 0)"`
+	StreamID    string `json:"stream_id,omitempty" jsonschema:"For timestamped link"`
+	OffsetMS    int64  `json:"offset_ms,omitempty" jsonschema:"From recording start"`
 }
 
 func NewGetSessionReplayHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetSessionReplayArgs) (*mcp.CallToolResult, any, error) {
@@ -29,15 +30,26 @@ func NewGetSessionReplayHandler(client *http.Client, cfg models.Config) func(con
 			return nil, nil, errors.New("a nonnegative offset requires a recording ID")
 		}
 		scope := replay.Scope{SessionID: args.SessionID, Application: args.Application, Environment: args.Environment, From: args.From, To: args.To}
-		data, err := replay.Read(ctx, last9api.NewClient(client, cfg), scope)
+		api := last9api.NewClient(client, cfg)
+		if args.SessionID == "" && args.StreamID == "" {
+			page, err := replay.Search(ctx, api, scope, args.Cursor)
+			if err != nil {
+				return nil, nil, err
+			}
+			result, err := replayResult(page)
+			return result, nil, err
+		}
+		if args.Cursor != "" {
+			return nil, nil, errors.New("cursor is only for listing recordings")
+		}
+		data, err := replay.Read(ctx, api, scope)
 		if err != nil {
 			return nil, nil, err
 		}
-		payload, err := json.Marshal(data)
+		result, err := replayResult(data)
 		if err != nil {
 			return nil, nil, err
 		}
-		result := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}}}
 		if data.Status != "available" || args.StreamID == "" {
 			return result, nil, nil
 		}
@@ -49,6 +61,14 @@ func NewGetSessionReplayHandler(client *http.Client, cfg models.Config) func(con
 		}
 		return nil, nil, errors.New("recording or offset outside returned bounds")
 	}
+}
+
+func replayResult(metadata any) (*mcp.CallToolResult, error) {
+	payload, err := json.Marshal(metadata)
+	if err != nil {
+		return nil, err
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}}}, nil
 }
 
 func (a GetSessionReplayArgs) replay() deeplink.SessionReplay {

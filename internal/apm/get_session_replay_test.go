@@ -12,6 +12,43 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func TestReplayDiscovery(t *testing.T) {
+	args := GetSessionReplayArgs{Application: "cart", Environment: "test", From: 100, To: 111, Cursor: "older"}
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		ok     bool
+	}{
+		{"recorded", 200, `{"sessions":[{"session_id":"short","last_activity_ms":101000,"duration_ms":0,"text":"PRIVATE"}],"next_cursor":"earlier","truncated":false}`, true},
+		{"denied", 403, `PRIVATE`, false},
+		{"missing duration", 200, `{"sessions":[{"session_id":"short","last_activity_ms":101000}],"next_cursor":"","truncated":false}`, false},
+		{"missing page state", 200, `{"sessions":[]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if json.NewDecoder(r.Body).Decode(&body) != nil || body["cursor"] != "older" || body["region"] == nil || body["platform"] != "web" || !strings.HasSuffix(r.URL.Path, "/replay/search") {
+					t.Error("missing discovery scope")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			result, _, err := NewGetSessionReplayHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args)
+			if !tc.ok {
+				if err == nil || result != nil || strings.Contains(err.Error(), "PRIVATE") {
+					t.Fatal("expected safe failure")
+				}
+				return
+			}
+			if err != nil || result.Meta != nil || result.Content[0].(*mcp.TextContent).Text != strings.Replace(tc.body, `,"text":"PRIVATE"`, "", 1) {
+				t.Fatal("expected only scoped recording metadata and continuation")
+			}
+		})
+	}
+}
+
 func TestReplayEvidence(t *testing.T) {
 	const id = "12345678-1234-1234-1234-123456789012"
 	const payload = `{"streams":[{"stream_id":"12345678-1234-1234-1234-123456789011","first_timestamp_ms":100000,"last_timestamp_ms":100100,"event_count":2},{"stream_id":"` + id + `","first_timestamp_ms":101000,"last_timestamp_ms":110920,"event_count":17}],"events":[{"text":"PRIVATE"}],"incomplete_reason":null}`

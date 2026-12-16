@@ -1,1 +1,1 @@
-Recording metadata only. Add returned `stream_id` for a timestamped link. Logs cannot prove capture.
+Recording metadata only. Logs cannot verify `stream_id`.
