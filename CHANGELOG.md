@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `get_service_logs` asks clients with MCP form elicitation to choose among two or three close service-name matches after an empty lookup, then retries with the selected exact name; signed, one-time state rejects altered choices, while legacy clients retain the existing empty-result response (#789).
+
 ### Fixed
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
