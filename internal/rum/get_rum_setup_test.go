@@ -47,3 +47,29 @@ func TestGetRUMSetupAllFrameworksAndValidation(t *testing.T) {
 		t.Fatalf("unexpected empty org message: %q", src)
 	}
 }
+
+// Next.js runs useEffect only after hydration commits the first render, so
+// init must run from a beforeInteractive script that follows the SDK script.
+func TestGetRUMSetupInitializesNextJSBeforeFirstRender(t *testing.T) {
+	h := NewGetRUMSetupHandler(nil, models.Config{Region: "ap-south-1", OrgSlug: "acme"})
+	res, _, err := h(context.Background(), nil, GetRUMSetupArgs{Framework: "nextjs", App: "web-store"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var guide setupGuide
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &guide); err != nil {
+		t.Fatal(err)
+	}
+	code := guide.Snippets[0].Code
+	if strings.Contains(code, "useEffect") || strings.Contains(code, "use client") {
+		t.Fatalf("defers L9RUM.init to a client effect, after the first render:\n%s", code)
+	}
+	sdk := strings.Index(code, "l9.umd.js")
+	initAt := strings.Index(code, "L9RUM.init")
+	if sdk < 0 || initAt < sdk {
+		t.Fatalf("L9RUM.init must follow the SDK script:\n%s", code)
+	}
+	if strings.Count(code, `strategy="beforeInteractive"`) != 2 {
+		t.Fatalf("SDK and init scripts must both be beforeInteractive:\n%s", code)
+	}
+}
