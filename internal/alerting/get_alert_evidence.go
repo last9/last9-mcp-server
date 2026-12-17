@@ -47,7 +47,7 @@ func NewGetAlertEvidenceHandler(client *http.Client, cfg models.Config) func(con
 			return nil, nil, err
 		}
 		if len(body) == 0 || body[0] != '{' {
-			return utils.ToolErrorResult(fmt.Sprintf("get_alert_evidence: upstream response is not a JSON object: %.200s", body)), nil, nil
+			return utils.ToolErrorResult("get_alert_evidence: upstream response is not a JSON object"), nil, nil
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}, nil, nil
 	}
