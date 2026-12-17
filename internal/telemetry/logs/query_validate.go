@@ -227,16 +227,17 @@ func validateLogJSONQuery(stages []map[string]interface{}, pathPrefix string) er
 			if err := validateGroupByForTraceFields(stage, stagePath); err != nil {
 				return err
 			}
+			hasResult = logStageEmitsResult(stage, stageType)
 		case "aggregate":
 			if err := validateAggregateStage(stage, stagePath, hasResult); err != nil {
 				return err
 			}
+			hasResult = logStageEmitsResult(stage, stageType)
 		case "filter":
 			if err := validateFilterStage(stage, stagePath); err != nil {
 				return err
 			}
 		}
-		hasResult = hasResult || logStageEmitsResult(stage, stageType)
 	}
 	return nil
 }
