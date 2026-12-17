@@ -200,6 +200,10 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 // prompts, tools and the instructions that name them, behind middleware.
 // middleware is added last so it runs before the per-tool argument middleware.
 func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
+	return buildServerWithRegistry(cfg, newSessionRegistry(), middleware...)
+}
+
+func buildServerWithRegistry(cfg models.Config, reg *sessionRegistry, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
 	if cfg.CodeMode {
 		if err := codemode.ValidatePlatform(); err != nil {
 			return nil, err
@@ -221,6 +225,9 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 	registry := skillCatalogContext{served: served, known: known}
 	if err := registerSkills(server, cfg.ToolFilter, registry); err != nil {
 		return nil, fmt.Errorf("failed to register skills: %w", err)
+	}
+	if _, err := registerEvents(server, cfg, served, reg); err != nil {
+		return nil, fmt.Errorf("failed to register events: %w", err)
 	}
 	server.Server.AddReceivingMiddleware(middleware...)
 	return server, nil
@@ -364,6 +371,25 @@ func run() int {
 	)
 
 	// From here on, return instead of log.Fatal: os.Exit would skip the deferred telemetry flush.
+	if !cfg.HTTPMode {
+		reg := newSessionRegistry()
+		server, err := buildServerWithRegistry(cfg, reg)
+		if err != nil {
+			slog.Error("failed to build server", "error", err)
+			return 1
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		// Restore default signal handling once shutdown starts, so a second signal
+		// still kills a process stuck in shutdown.
+		context.AfterFunc(ctx, stop)
+		if err := serveStdio(ctx, server, wrapNotifyTransport(&mcp.StdioTransport{}, reg)); err != nil {
+			slog.Error("stdio server error", "error", err)
+			return 1
+		}
+		return 0
+	}
+
 	build := toolsetServerBuilder(cfg)
 	server, err := build(cfg.ToolFilter.Tools)
 	if err != nil {
@@ -403,16 +429,6 @@ func run() int {
 			return 1
 		}
 		return 0
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	// Restore default signal handling once shutdown starts, so a second signal
-	// still kills a process stuck in shutdown.
-	context.AfterFunc(ctx, stop)
-	if err := serveStdio(ctx, server, &mcp.StdioTransport{}); err != nil {
-		slog.Error("stdio server error", "error", err)
-		return 1
 	}
 	return 0
 }

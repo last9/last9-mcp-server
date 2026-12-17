@@ -48,61 +48,91 @@ type GetChangeEventsArgs struct {
 	EventName       string `json:"event_name,omitempty" jsonschema:"Exact event name filter (optional). Use available_event_names from a previous call."`
 }
 
+// ChangeEventsQueryResult holds parsed change events and window metadata.
+type ChangeEventsQueryResult struct {
+	AvailableEventNames []string
+	ChangeEvents        []TimeSeries
+	StartTime           time.Time
+	EndTime             time.Time
+	Selectors           []string
+}
+
+// QueryChangeEvents fetches and parses change events for the given filter args.
+func QueryChangeEvents(ctx context.Context, client *http.Client, cfg models.Config, args GetChangeEventsArgs) (ChangeEventsQueryResult, error) {
+	if args.LookbackMinutes != nil && *args.LookbackMinutes < 1 {
+		return ChangeEventsQueryResult{}, fmt.Errorf("lookback_minutes must be at least 1, got %d", *args.LookbackMinutes)
+	}
+	timeParams := map[string]interface{}{}
+	if args.LookbackMinutes != nil {
+		timeParams["lookback_minutes"] = *args.LookbackMinutes
+	}
+	if args.StartTimeISO != "" {
+		timeParams["start_time_iso"] = args.StartTimeISO
+	}
+	if args.EndTimeISO != "" {
+		timeParams["end_time_iso"] = args.EndTimeISO
+	}
+
+	startTime, endTime, err := utils.GetTimeRange(timeParams, utils.DefaultLookbackMinutes)
+	if err != nil {
+		return ChangeEventsQueryResult{}, err
+	}
+	startTimeParam := startTime.Unix()
+	endTimeParam := endTime.Unix()
+
+	api := last9api.NewClient(client, cfg)
+	datasource := prom.Datasource{ReadURL: cfg.PrometheusReadURL, Username: cfg.PrometheusUsername, Password: cfg.PrometheusPassword}
+	// The instant transport uses whole seconds. Cover both endpoints, then
+	// discard any fringe samples outside the caller's precise bounds.
+	evaluation := endTimeParam
+	if endTime.Nanosecond() != 0 {
+		evaluation++
+	}
+	queryEvents := func(selector string) ([]TimeSeries, error) {
+		raw, err := prom.QueryInstantRaw(ctx, api, prom.QueryInstantInput{
+			Datasource: datasource, Query: fmt.Sprintf("%s[%ds]", selector, evaluation-startTimeParam+1), Timestamp: evaluation,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to query change events: %w", err)
+		}
+		series, err := parseChangeEventsTimeSeries(raw, startTime, endTime)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse change events: %w", err)
+		}
+		return series, nil
+	}
+
+	selectors := changeEventSelectors(args)
+	changeEvents := []TimeSeries{}
+	for _, selector := range selectors {
+		series, err := queryEvents(selector)
+		if err != nil {
+			return ChangeEventsQueryResult{}, err
+		}
+		changeEvents = append(changeEvents, series...)
+	}
+	return ChangeEventsQueryResult{
+		AvailableEventNames: eventNames(changeEvents),
+		ChangeEvents:        changeEvents,
+		StartTime:           startTime,
+		EndTime:             endTime,
+		Selectors:           selectors,
+	}, nil
+}
+
 func NewGetChangeEventsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetChangeEventsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetChangeEventsArgs) (*mcp.CallToolResult, any, error) {
-		if args.LookbackMinutes != nil && *args.LookbackMinutes < 1 {
-			return nil, nil, fmt.Errorf("lookback_minutes must be at least 1, got %d", *args.LookbackMinutes)
-		}
-		timeParams := map[string]interface{}{}
-		if args.LookbackMinutes != nil {
-			timeParams["lookback_minutes"] = *args.LookbackMinutes
-		}
-		if args.StartTimeISO != "" {
-			timeParams["start_time_iso"] = args.StartTimeISO
-		}
-		if args.EndTimeISO != "" {
-			timeParams["end_time_iso"] = args.EndTimeISO
-		}
-
-		startTime, endTime, err := utils.GetTimeRange(timeParams, utils.DefaultLookbackMinutes)
+		queried, err := QueryChangeEvents(ctx, client, cfg, args)
 		if err != nil {
 			return nil, nil, err
 		}
+		startTime := queried.StartTime
+		endTime := queried.EndTime
 		startTimeParam := startTime.Unix()
 		endTimeParam := endTime.Unix()
-
-		api := last9api.NewClient(client, cfg)
-		datasource := prom.Datasource{ReadURL: cfg.PrometheusReadURL, Username: cfg.PrometheusUsername, Password: cfg.PrometheusPassword}
-		// The instant transport uses whole seconds. Cover both endpoints, then
-		// discard any fringe samples outside the caller's precise bounds.
-		evaluation := endTimeParam
-		if endTime.Nanosecond() != 0 {
-			evaluation++
-		}
-		queryEvents := func(selector string) ([]TimeSeries, error) {
-			raw, err := prom.QueryInstantRaw(ctx, api, prom.QueryInstantInput{
-				Datasource: datasource, Query: fmt.Sprintf("%s[%ds]", selector, evaluation-startTimeParam+1), Timestamp: evaluation,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("failed to query change events: %w", err)
-			}
-			series, err := parseChangeEventsTimeSeries(raw, startTime, endTime)
-			if err != nil {
-				return nil, fmt.Errorf("failed to parse change events: %w", err)
-			}
-			return series, nil
-		}
-
-		selectors := changeEventSelectors(args)
-		changeEvents := []TimeSeries{}
-		for _, selector := range selectors {
-			series, err := queryEvents(selector)
-			if err != nil {
-				return nil, nil, err
-			}
-			changeEvents = append(changeEvents, series...)
-		}
-		availableEventNames := eventNames(changeEvents)
+		changeEvents := queried.ChangeEvents
+		availableEventNames := queried.AvailableEventNames
+		selectors := queried.Selectors
 
 		result := map[string]any{
 			"available_event_names": availableEventNames,

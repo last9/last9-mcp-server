@@ -1,0 +1,89 @@
+package events
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+)
+
+const (
+	cursorVersion   = 1
+	cursorRetention = 24 * time.Hour
+	maxSeenIDs      = 400
+	maxStateEntries = 400
+)
+
+type cursorState struct {
+	Version int               `json:"v"`
+	Event   string            `json:"e"`
+	SinceMs int64             `json:"s"`
+	Seen    []string          `json:"seen,omitempty"`
+	State   map[string]string `json:"st,omitempty"`
+}
+
+func encodeCursor(state cursorState) (string, error) {
+	state.Version = cursorVersion
+	if len(state.Seen) > maxSeenIDs {
+		state.Seen = append([]string(nil), state.Seen[len(state.Seen)-maxSeenIDs:]...)
+	}
+	if len(state.State) > maxStateEntries {
+		state.State = trimStateMap(state.State, maxStateEntries)
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+func decodeCursor(raw string, expectedEvent string, now time.Time) (cursorState, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return cursorState{}, NewEventsError(CodeCursorExpired, "invalid event cursor")
+	}
+	var state cursorState
+	if err := json.Unmarshal(decoded, &state); err != nil {
+		return cursorState{}, NewEventsError(CodeCursorExpired, "invalid event cursor")
+	}
+	if state.Version != cursorVersion || state.Event != expectedEvent || state.SinceMs <= 0 {
+		return cursorState{}, NewEventsError(CodeCursorExpired, fmt.Sprintf("cursor does not match event %q", expectedEvent))
+	}
+	issuedAt := time.UnixMilli(state.SinceMs)
+	if now.Sub(issuedAt) > cursorRetention {
+		return cursorState{}, NewEventsError(CodeCursorExpired, "event cursor expired")
+	}
+	if state.State == nil {
+		state.State = map[string]string{}
+	}
+	return state, nil
+}
+
+func hasSeenID(seen []string, id string) bool {
+	return slices.Contains(seen, id)
+}
+
+func appendSeenID(seen []string, id string) []string {
+	if id == "" || hasSeenID(seen, id) {
+		return seen
+	}
+	seen = append(seen, id)
+	if len(seen) > maxSeenIDs {
+		seen = append([]string(nil), seen[len(seen)-maxSeenIDs:]...)
+	}
+	return seen
+}
+
+func trimStateMap(values map[string]string, limit int) map[string]string {
+	trimmed := make(map[string]string, limit)
+	count := 0
+	for key, value := range values {
+		trimmed[key] = value
+		count++
+		if count >= limit {
+			break
+		}
+	}
+	return trimmed
+}

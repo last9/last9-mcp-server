@@ -1,0 +1,458 @@
+package events
+
+import (
+	"context"
+	"crypto/hmac"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/toolsets"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+)
+
+func testConfig(baseURL string) models.Config {
+	return models.Config{
+		APIBaseURL:        baseURL,
+		PrometheusReadURL: baseURL + "/prom",
+		OrgSlug:           "test-org",
+		ClusterID:         "cluster-1",
+		TokenManager: &auth.TokenManager{
+			AccessToken: "test-token",
+			ExpiresAt:   time.Now().Add(time.Hour),
+		},
+	}
+}
+
+func TestCatalogToolsetGatingAndList(t *testing.T) {
+	logsOnly, err := toolsets.NewFilter("logs", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(http.DefaultClient, models.Config{}, logsOnly.Tools)
+	listed, err := mgr.List(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Events) != 2 || listed.Events[0].Name != EventExceptionDetected || listed.Events[1].Name != EventLogEmergingPattern {
+		t.Fatalf("logs-only events = %+v, want [exception, log_pattern]", listed.Events)
+	}
+
+	allMgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	allListed, err := allMgr.List(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allListed.Events) != 6 {
+		t.Fatalf("all events = %d, want 6", len(allListed.Events))
+	}
+	if _, err := allMgr.List(context.Background(), "bad-cursor"); err == nil {
+		t.Fatal("expected invalid cursor error")
+	}
+}
+
+func TestPollAlertsAndChangeEventsTransitions(t *testing.T) {
+	var phase atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/alerts/monitor"):
+			state := "normal"
+			lastFired := int64(0)
+			if phase.Load() > 0 {
+				state = "firing"
+				lastFired = 1765965600
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600,
+				"window":    900,
+				"alert_rules": []map[string]any{{
+					"alert_group_id":   "ag-1",
+					"alert_group_name": "Checkout",
+					"rule_id":          "rule-1",
+					"rule_name":        "<b>High 5xx</b>",
+					"state":            state,
+					"severity":         "critical",
+					"last_fired_at":    lastFired,
+					"alerts":           []any{},
+				}},
+			})
+		case strings.Contains(r.URL.Path, "/prom_query_instant") || strings.Contains(r.URL.Path, "/api/v1/query"):
+			if phase.Load() == 0 {
+				_, _ = io.WriteString(w, `[]`)
+				return
+			}
+			_, _ = io.WriteString(w, `[{"metric":{"event_name":"deploy","event_state":"start","service_name":"checkout","deployment_environment":"prod"},"values":[[1765965660,"1"]]}]`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Unix(1765965600, 0).UTC()
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+
+	boot, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(boot.Events) != 0 || boot.Cursor == nil {
+		t.Fatalf("bootstrap alerts = %+v", boot)
+	}
+
+	phase.Store(1)
+	now = now.Add(time.Minute)
+	next, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name:   EventAlertStateChanged,
+		Cursor: boot.Cursor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Events) != 1 || next.Events[0].Data["state"] != "firing" || next.Events[0].Data["rule_name"] != "High 5xx" {
+		t.Fatalf("alert transition = %+v", next.Events)
+	}
+
+	phase.Store(0)
+	now = time.Unix(1765965600, 0).UTC()
+	chgBoot, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded})
+	if err != nil {
+		t.Fatal(err)
+	}
+	phase.Store(1)
+	now = now.Add(2 * time.Minute)
+	chgNext, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name:      EventChangeEventRecorded,
+		Arguments: json.RawMessage(`{"service_name":"checkout","env":"prod","event_state":"start"}`),
+		Cursor:    chgBoot.Cursor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chgNext.Events) != 1 || chgNext.Events[0].Data["event_name"] != "deploy" {
+		t.Fatalf("change event = %+v", chgNext.Events)
+	}
+}
+
+func TestPollRemainingFourEventSources(t *testing.T) {
+	var phase atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		bodyBytes, _ := io.ReadAll(r.Body)
+		queryText := r.URL.Query().Get("query") + string(bodyBytes)
+		switch {
+		case strings.Contains(r.URL.Path, "/loops/loops"):
+			runID := "run-1"
+			status := "completed"
+			if phase.Load() > 0 {
+				runID = "run-2"
+				status = "failed"
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"id":          "loop-1",
+				"name":        "Error Triage",
+				"enabled":     true,
+				"action_mode": "auto",
+				"last_run": map[string]any{
+					"id":         runID,
+					"status":     status,
+					"started_at": "2026-12-17T10:01:00Z",
+				},
+			}})
+		case strings.Contains(r.URL.Path, "/logs/list_indexes"):
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "default_logs"}})
+		case strings.Contains(r.URL.Path, "/logs/api/v2/query_range/json") || strings.Contains(r.URL.Path, "/logs/query"):
+			startParam := r.URL.Query().Get("start")
+			var startSec float64
+			if startParam != "" {
+				if parsed, parseErr := json.Number(startParam).Float64(); parseErr == nil {
+					startSec = parsed
+				}
+			} else {
+				var reqBody map[string]any
+				_ = json.Unmarshal(bodyBytes, &reqBody)
+				startSec, _ = reqBody["start"].(float64)
+			}
+			if phase.Load() == 0 || int64(startSec) < 1765964820 {
+				_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"streams","result":[]}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"severity":"ERROR"},"values":[["1765965660000000000","panic: timeout connecting to db"],["1765965661000000000","panic: timeout connecting to db"],["1765965662000000000","panic: timeout connecting to db"]]}]}}`)
+		case strings.Contains(queryText, "exception_type"):
+			if phase.Load() == 0 {
+				_, _ = io.WriteString(w, `[]`)
+				return
+			}
+			_, _ = io.WriteString(w, `[{"metric":{"exception_type":"TimeoutError","service_name":"checkout","span_name":"POST /pay","span_kind":"SERVER","env":"prod"},"value":[1765965660,"7"]}]`)
+		case strings.Contains(r.URL.Path, "/apm/") || strings.Contains(r.URL.Path, "/prom"):
+			// Return empty array cleanly so service deviations / seen queries complete without failing.
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			_, _ = io.WriteString(w, `[]`)
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Unix(1765965600, 0).UTC()
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+
+	// Exceptions
+	excBoot, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventExceptionDetected})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Loops
+	loopBoot, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventLoopRunCompleted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Emerging log patterns (requires service_name)
+	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventLogEmergingPattern}); err == nil {
+		t.Fatal("expected missing service_name to fail schema validation")
+	}
+	logBoot, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name:      EventLogEmergingPattern,
+		Arguments: json.RawMessage(`{"service_name":"checkout","min_count":2}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	phase.Store(1)
+	now = now.Add(2 * time.Minute)
+
+	excNext, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventExceptionDetected, Cursor: excBoot.Cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(excNext.Events) != 1 || excNext.Events[0].Data["exception_type"] != "TimeoutError" {
+		t.Fatalf("exceptions = %+v", excNext.Events)
+	}
+
+	loopNext, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventLoopRunCompleted, Cursor: loopBoot.Cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loopNext.Events) != 1 || loopNext.Events[0].Data["run_id"] != "run-2" {
+		t.Fatalf("loops = %+v", loopNext.Events)
+	}
+
+	logNext, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name:      EventLogEmergingPattern,
+		Arguments: json.RawMessage(`{"service_name":"checkout","min_count":2}`),
+		Cursor:    logBoot.Cursor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logNext.Events) != 1 || logNext.Events[0].Data["change"] != "new" {
+		t.Fatalf("log patterns = %+v", logNext.Events)
+	}
+}
+
+func TestPollCursorValidationAndErrors(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: "last9.unknown"}); err == nil {
+		t.Fatal("expected unknown event error")
+	} else {
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeEventNotFound {
+			t.Fatalf("code = %v, want %d", err, CodeEventNotFound)
+		}
+	}
+
+	oldCursor, err := encodeCursor(cursorState{
+		Version: cursorVersion,
+		Event:   EventAlertStateChanged,
+		SinceMs: time.Now().Add(-48 * time.Hour).UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &oldCursor}); err == nil {
+		t.Fatal("expected expired cursor error")
+	} else {
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeCursorExpired {
+			t.Fatalf("code = %v, want %d", err, CodeCursorExpired)
+		}
+	}
+}
+
+type recordingSender struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (r *recordingSender) SendNotification(_ context.Context, method string, _ any) error {
+	r.mu.Lock()
+	r.events = append(r.events, method)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *recordingSender) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.events...)
+}
+
+func TestRunStreamEmitsActiveEventHeartbeatAndExitsCleanly(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		n := calls.Add(1)
+		state := "normal"
+		if n == 2 {
+			state = "firing"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600,
+			"window":    900,
+			"alert_rules": []map[string]any{{
+				"alert_group_id": "ag-1",
+				"rule_id":        "rule-1",
+				"rule_name":      "High Latency",
+				"state":          state,
+				"alerts":         []any{},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	var tick atomic.Int64
+	base := time.Unix(1765965600, 0).UTC()
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time {
+		return base.Add(time.Duration(tick.Add(1)) * time.Second)
+	})
+	mgr.SetStreamTimingForTests(20, 15)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	sender := &recordingSender{}
+	res, err := RunStream(ctx, mgr, &StreamEventsParams{
+		Name:        EventAlertStateChanged,
+		HeartbeatMs: 15,
+	}, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ResultType != "complete" {
+		t.Fatalf("resultType = %q", res.ResultType)
+	}
+	recorded := sender.snapshot()
+	if len(recorded) < 2 || recorded[0] != NotifyActive {
+		t.Fatalf("notifications = %v", recorded)
+	}
+	hasEvent := false
+	for _, m := range recorded {
+		if m == NotifyEvent {
+			hasEvent = true
+		}
+	}
+	if !hasEvent {
+		t.Fatalf("expected %s in %v", NotifyEvent, recorded)
+	}
+}
+
+func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
+	rawKey := []byte("0123456789abcdef0123456789abcdef")
+	secret := "whsec_" + base64.StdEncoding.EncodeToString(rawKey)
+
+	var deliveredCount atomic.Int32
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		id := r.Header.Get("webhook-id")
+		ts := r.Header.Get("webhook-timestamp")
+		sig := r.Header.Get("webhook-signature")
+		wantSig, err := SignStandardWebhook(secret, id, ts, body)
+		if err != nil || !hmac.Equal([]byte(sig), []byte(wantSig)) {
+			t.Errorf("invalid webhook signature: got %q want %q", sig, wantSig)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var msg map[string]any
+		_ = json.Unmarshal(body, &msg)
+		if msg["type"] == "challenge" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": msg["challenge"].(string)})
+			return
+		}
+		deliveredCount.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer receiver.Close()
+
+	var alertPhase atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		state := "normal"
+		if alertPhase.Load() > 0 {
+			state = "firing"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600,
+			"window":    900,
+			"alert_rules": []map[string]any{{
+				"alert_group_id": "ag-1",
+				"rule_id":        "rule-1",
+				"rule_name":      "Errors",
+				"state":          state,
+				"alerts":         []any{},
+			}},
+		})
+	}))
+	defer upstream.Close()
+
+	cfg := testConfig(upstream.URL)
+	mgr := NewManager(upstream.Client(), cfg, nil)
+	memStore := NewMemorySubscriptionStore()
+	memStore.SetHTTPClientForTests(receiver.Client())
+	mgr.SetSubscriptionStoreForTests(memStore)
+
+	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name: EventAlertStateChanged,
+		Delivery: DeliveryConfig{
+			Mode:   DeliveryModeWebhook,
+			URL:    receiver.URL + "/hook",
+			Secret: secret,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.ID == "" || sub.DeliveryStatus != "healthy" {
+		t.Fatalf("subscribe = %+v", sub)
+	}
+
+	alertPhase.Store(1)
+	if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if deliveredCount.Load() != 1 {
+		t.Fatalf("deliveredCount = %d, want 1", deliveredCount.Load())
+	}
+
+	if _, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{ID: sub.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{ID: sub.ID}); err == nil {
+		t.Fatal("expected SubscriptionNotFound on second unsubscribe")
+	}
+}
