@@ -83,3 +83,23 @@ func TestGetRUMSummaryAllQueriesFailReturnsError(t *testing.T) {
 		t.Fatal("expected error when all sub-queries fail")
 	}
 }
+
+func TestGetRUMSummaryFailsWhenEveryCurrentWindowQueryFails(t *testing.T) {
+	t.Setenv(utils.FakeNowEnv, "2023-11-14T23:13:20Z")
+	if _, err := utils.InitClock(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = utils.InitClock() })
+
+	client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("end") != "1700000000" {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		_, _ = io.WriteString(w, traceResultJSON(t, nil))
+	})
+
+	if _, _, err := NewGetRUMSummaryHandler(client, cfg)(context.Background(), nil, GetRUMSummaryArgs{App: "web-app"}); err == nil {
+		t.Fatal("expected error when every current-window query fails")
+	}
+}
