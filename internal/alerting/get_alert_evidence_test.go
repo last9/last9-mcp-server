@@ -76,6 +76,11 @@ func TestGetAlertEvidenceValidationRejectsBadArgsBeforeAPI(t *testing.T) {
 			args: GetAlertEvidenceArgs{EntityID: "e1", RuleID: "r1", Labelset: map[string]string{}, From: 100, To: 100 + maxEvidenceWindowSeconds + 1},
 			want: "7-day maximum",
 		},
+		{
+			name: "window duration overflows int64",
+			args: GetAlertEvidenceArgs{EntityID: "e1", RuleID: "r1", Labelset: map[string]string{}, From: -1 << 63, To: 1<<63 - 1},
+			want: "7-day maximum",
+		},
 	}
 
 	for _, tc := range cases {
