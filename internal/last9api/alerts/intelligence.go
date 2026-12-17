@@ -43,6 +43,15 @@ type IntelligenceRequest struct {
 	last9api.CreatedVia
 }
 
+type resolveEpisodeRequest struct {
+	Operation string            `json:"operation"`
+	EntityID  string            `json:"entity_id"`
+	RuleID    string            `json:"rule_id"`
+	Labelset  map[string]string `json:"labelset"`
+	From      int64             `json:"from"`
+	To        int64             `json:"to"`
+}
+
 // IntelligenceResponse is a permissive decode target for both operations; unknown fields
 // are ignored.
 type IntelligenceResponse struct {
@@ -84,12 +93,18 @@ func CreateAlertFromChart(
 func ResolveAlertEpisode(
 	ctx context.Context, c *last9api.Client, in IntelligenceRequest,
 ) (json.RawMessage, error) {
-	in.Operation = operationResolveEpisode
-	return callIntelligence(ctx, c, in)
+	return callIntelligence(ctx, c, resolveEpisodeRequest{
+		Operation: operationResolveEpisode,
+		EntityID:  in.EntityID,
+		RuleID:    in.RuleID,
+		Labelset:  in.Labelset,
+		From:      in.From,
+		To:        in.To,
+	})
 }
 
 func callIntelligence(
-	ctx context.Context, c *last9api.Client, in IntelligenceRequest,
+	ctx context.Context, c *last9api.Client, in any,
 ) (json.RawMessage, error) {
 	var out json.RawMessage
 	err := c.Do(ctx, opAlertIntelligence,

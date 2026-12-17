@@ -46,6 +46,9 @@ func TestCreateAlertFromChartRequestAndResponse(t *testing.T) {
 	if !bytes.Contains(gotBody, []byte(`"operation":"create_from_chart"`)) {
 		t.Errorf("request body missing operation: %s", gotBody)
 	}
+	if bytes.Contains(gotBody, []byte(`"labelset"`)) {
+		t.Errorf("chart request includes episode labelset: %s", gotBody)
+	}
 	var resp IntelligenceResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		t.Fatal(err)
