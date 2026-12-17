@@ -44,9 +44,13 @@ func TestInfrastructureValidationPrecedesUpstream(t *testing.T) {
 		wantError  string
 	}{
 		{name: "host without identity", entityType: "host", wantError: "instance, host_id, or host_name"},
+		{name: "host with blank identity", entityType: "host", selectors: InfrastructureSelectors{HostName: "  "}, wantError: "instance, host_id, or host_name"},
+		{name: "node without cluster", entityType: "k8s_node", selectors: InfrastructureSelectors{Node: "node-1"}, wantError: "cluster"},
 		{name: "node without node", entityType: "k8s_node", selectors: InfrastructureSelectors{Cluster: "prod"}, wantError: "node"},
+		{name: "pod uid without cluster", entityType: "k8s_pod", selectors: InfrastructureSelectors{UID: "uid-1"}, wantError: "cluster"},
 		{name: "pod without identity", entityType: "k8s_pod", selectors: InfrastructureSelectors{Cluster: "prod"}, wantError: "uid or namespace and pod"},
 		{name: "pod with partial name", entityType: "k8s_pod", selectors: InfrastructureSelectors{Cluster: "prod", Namespace: "default"}, wantError: "uid or namespace and pod"},
+		{name: "pod without namespace", entityType: "k8s_pod", selectors: InfrastructureSelectors{Cluster: "prod", Pod: "web-1"}, wantError: "uid or namespace and pod"},
 	}
 	for _, tc := range invalidSelectors {
 		t.Run(tc.name, func(t *testing.T) {

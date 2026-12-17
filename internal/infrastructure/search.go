@@ -70,30 +70,45 @@ func NewSearchInfrastructureEntitiesHandler(client *http.Client, cfg models.Conf
 }
 
 func runSearch(ctx context.Context, q searchQuery) (searchPage, error) {
-	entityType := strings.TrimSpace(q.args.EntityType)
-	if err := validateSearchType(entityType); err != nil {
+	q, ts, offset, err := prepareSearch(q)
+	if err != nil {
 		return searchPage{}, err
-	}
-	q.args.EntityType = entityType
-	if err := validateSearchConfig(q.cfg); err != nil {
-		return searchPage{}, err
-	}
-	if err := validateSearchDatasource(q.args.ClusterID, q.cfg.ClusterID); err != nil {
-		return searchPage{}, err
-	}
-	ts := q.args.Timestamp
-	if ts <= 0 {
-		ts = utils.Now().Unix()
 	}
 	metrics, err := fetchSearchMetrics(ctx, q, ts)
 	if err != nil {
 		return searchPage{}, err
 	}
 	clusterID := firstNonEmpty(q.args.ClusterID, q.cfg.ClusterID)
-	entities := entitiesFromMetrics(entityType, clusterID, q.cfg.OrgSlug, metrics)
+	entities := entitiesFromMetrics(q.args.EntityType, clusterID, q.cfg.OrgSlug, metrics)
 	entities = filterEntities(entities, q.args.Query)
 	entities, truncated := capSearchEntities(entities)
-	return paginateEntities(entityType, entities, clampSearchLimit(q.args.Limit), q.args.Cursor, truncated)
+	return paginateEntities(q.args.EntityType, entities, clampSearchLimit(q.args.Limit), offset, truncated), nil
+}
+
+func prepareSearch(q searchQuery) (searchQuery, int64, int, error) {
+	entityType := strings.TrimSpace(q.args.EntityType)
+	if err := validateSearchType(entityType); err != nil {
+		return searchQuery{}, 0, 0, err
+	}
+	q.args.EntityType = entityType
+	if err := validateSearchDatasource(q.args.ClusterID, q.cfg.ClusterID); err != nil {
+		return searchQuery{}, 0, 0, err
+	}
+	offset, err := parseSearchCursor(q.args.Cursor)
+	if err != nil {
+		return searchQuery{}, 0, 0, err
+	}
+	if _, err := searchPromQL(q.args.EntityType, q.args.Query); err != nil {
+		return searchQuery{}, 0, 0, err
+	}
+	if err := validateSearchConfig(q.cfg); err != nil {
+		return searchQuery{}, 0, 0, err
+	}
+	ts := q.args.Timestamp
+	if ts <= 0 {
+		ts = utils.Now().Unix()
+	}
+	return q, ts, offset, nil
 }
 
 func validateSearchDatasource(requested, configured string) error {

@@ -147,11 +147,7 @@ func capSearchEntities(entities []searchEntity) ([]searchEntity, bool) {
 	return entities[:maxSearchFetch], true
 }
 
-func paginateEntities(entityType string, entities []searchEntity, limit int, cursor string, truncated bool) (searchPage, error) {
-	offset, err := parseSearchCursor(cursor)
-	if err != nil {
-		return searchPage{}, err
-	}
+func paginateEntities(entityType string, entities []searchEntity, limit, offset int, truncated bool) searchPage {
 	if offset > len(entities) {
 		offset = len(entities)
 	}
@@ -166,7 +162,7 @@ func paginateEntities(entityType string, entities []searchEntity, limit int, cur
 	if end < len(entities) {
 		page.NextCursor = strconv.Itoa(end)
 	}
-	return page, nil
+	return page
 }
 
 func parseSearchCursor(cursor string) (int, error) {

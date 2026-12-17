@@ -73,6 +73,10 @@ func buildResolveRequest(cfg models.Config, args GetInfrastructureContextArgs) (
 	if err := validateEntityType(entityType); err != nil {
 		return apiinfrastructure.ResolveInfrastructureInput{}, "", err
 	}
+	selectors := selectorMap(args.Selectors)
+	if err := validateSelectors(entityType, selectors); err != nil {
+		return apiinfrastructure.ResolveInfrastructureInput{}, "", err
+	}
 	clusterID := strings.TrimSpace(args.ClusterID)
 	if clusterID == "" {
 		clusterID = strings.TrimSpace(cfg.ClusterID)
@@ -92,8 +96,32 @@ func buildResolveRequest(cfg models.Config, args GetInfrastructureContextArgs) (
 		ClusterID:  clusterID,
 		EntityType: entityType,
 		Timestamp:  ts,
-		Selectors:  selectorMap(args.Selectors),
+		Selectors:  selectors,
 	}, region, nil
+}
+
+func validateSelectors(entityType string, selectors map[string]string) error {
+	switch entityType {
+	case "host":
+		if selectors["instance"] == "" && selectors["host_id"] == "" && selectors["host_name"] == "" {
+			return errors.New("host selectors require instance, host_id, or host_name")
+		}
+	case "k8s_node":
+		if selectors["cluster"] == "" {
+			return errors.New("k8s_node selectors require cluster")
+		}
+		if selectors["node"] == "" {
+			return errors.New("k8s_node selectors require node")
+		}
+	case "k8s_pod":
+		if selectors["cluster"] == "" {
+			return errors.New("k8s_pod selectors require cluster")
+		}
+		if selectors["uid"] == "" && (selectors["namespace"] == "" || selectors["pod"] == "") {
+			return errors.New("k8s_pod selectors require uid or namespace and pod")
+		}
+	}
+	return nil
 }
 
 func validateEntityType(entityType string) error {
