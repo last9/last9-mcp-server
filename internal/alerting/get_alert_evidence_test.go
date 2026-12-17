@@ -157,6 +157,62 @@ func TestGetAlertEvidenceSuccessAndMapMiss(t *testing.T) {
 	}
 }
 
+func TestGetAlertEvidencePreservesLabelset(t *testing.T) {
+	cases := []struct {
+		name     string
+		labelset map[string]string
+	}{
+		{name: "empty", labelset: map[string]string{}},
+		{name: "populated", labelset: map[string]string{"service_name": "checkout"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotBody map[string]json.RawMessage
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+					t.Errorf("decode request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = w.Write([]byte(`{"evidence":{"dimensions":[]}}`))
+			}))
+			defer srv.Close()
+
+			handler := NewGetAlertEvidenceHandler(srv.Client(), newAlertEvidenceTestConfig(srv.URL))
+			res, _, err := handler(context.Background(), nil, GetAlertEvidenceArgs{
+				EntityID: "ent-1",
+				RuleID:   "rule-1",
+				Labelset: tc.labelset,
+				From:     1000,
+				To:       1300,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.IsError {
+				t.Fatalf("unexpected tool error: %s", res.Content[0].(*mcp.TextContent).Text)
+			}
+			var gotLabelset map[string]string
+			raw, ok := gotBody["labelset"]
+			if !ok {
+				t.Fatalf("request omitted labelset: %v", gotBody)
+			}
+			if err := json.Unmarshal(raw, &gotLabelset); err != nil {
+				t.Fatalf("decode labelset: %v", err)
+			}
+			if len(gotLabelset) != len(tc.labelset) {
+				t.Fatalf("labelset = %v, want %v", gotLabelset, tc.labelset)
+			}
+			for key, want := range tc.labelset {
+				if gotLabelset[key] != want {
+					t.Fatalf("labelset[%q] = %q, want %q", key, gotLabelset[key], want)
+				}
+			}
+		})
+	}
+}
+
 func TestGetAlertEvidenceUpstreamErrorsSanitized(t *testing.T) {
 	cases := []struct {
 		name       string
