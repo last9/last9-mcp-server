@@ -3,6 +3,8 @@ package events
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -20,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/last9api"
 	apievents "last9-mcp/internal/last9api/mcpevents"
 	"last9-mcp/internal/models"
@@ -35,15 +38,16 @@ const (
 
 // SubscriptionRecord holds a webhook subscription managed by SubscriptionStore.
 type SubscriptionRecord struct {
-	ID             string
-	EventName      string
-	Arguments      json.RawMessage
-	CallbackURL    string
-	Secret         string
-	Cursor         string
-	RefreshBefore  string
-	ExpiresAt      time.Time
-	DeliveryStatus string
+	ID                   string
+	EventName            string
+	Arguments            json.RawMessage
+	CallbackURL          string
+	Secret               string
+	Cursor               string
+	RefreshBefore        string
+	ExpiresAt            time.Time
+	DeliveryStatus       string
+	AuthorizationContext string
 }
 
 // SubscriptionStore persists and delivers webhook subscriptions.
@@ -75,13 +79,14 @@ func (s *APISubscriptionStore) CreateOrRefresh(ctx context.Context, record Subsc
 		ttlMs = max(time.Until(record.ExpiresAt).Milliseconds(), 60000)
 	}
 	sub, err := apievents.CreateSubscription(ctx, s.client(), apievents.CreateSubscriptionInput{
-		ID:          record.ID,
-		EventName:   record.EventName,
-		Arguments:   record.Arguments,
-		CallbackURL: record.CallbackURL,
-		Secret:      record.Secret,
-		Cursor:      record.Cursor,
-		TTLMs:       ttlMs,
+		ID:                   record.ID,
+		EventName:            record.EventName,
+		Arguments:            record.Arguments,
+		CallbackURL:          record.CallbackURL,
+		Secret:               record.Secret,
+		Cursor:               record.Cursor,
+		TTLMs:                ttlMs,
+		AuthorizationContext: record.AuthorizationContext,
 	})
 	if err != nil {
 		var upstreamErr *utils.UpstreamHTTPError
@@ -92,14 +97,15 @@ func (s *APISubscriptionStore) CreateOrRefresh(ctx context.Context, record Subsc
 	}
 	expiresAt, _ := time.Parse(time.RFC3339, sub.ExpiresAt)
 	return SubscriptionRecord{
-		ID:             sub.ID,
-		EventName:      sub.EventName,
-		Arguments:      sub.Arguments,
-		CallbackURL:    sub.CallbackURL,
-		Cursor:         sub.Cursor,
-		RefreshBefore:  sub.RefreshBefore,
-		ExpiresAt:      expiresAt,
-		DeliveryStatus: sub.DeliveryStatus,
+		ID:                   sub.ID,
+		EventName:            sub.EventName,
+		Arguments:            sub.Arguments,
+		CallbackURL:          sub.CallbackURL,
+		Cursor:               sub.Cursor,
+		RefreshBefore:        sub.RefreshBefore,
+		ExpiresAt:            expiresAt,
+		DeliveryStatus:       sub.DeliveryStatus,
+		AuthorizationContext: sub.AuthorizationContext,
 	}, nil
 }
 
@@ -121,14 +127,15 @@ func (s *APISubscriptionStore) ListActive(ctx context.Context) ([]SubscriptionRe
 	for _, item := range items {
 		expiresAt, _ := time.Parse(time.RFC3339, item.ExpiresAt)
 		records = append(records, SubscriptionRecord{
-			ID:             item.ID,
-			EventName:      item.EventName,
-			Arguments:      item.Arguments,
-			CallbackURL:    item.CallbackURL,
-			Cursor:         item.Cursor,
-			RefreshBefore:  item.RefreshBefore,
-			ExpiresAt:      expiresAt,
-			DeliveryStatus: item.DeliveryStatus,
+			ID:                   item.ID,
+			EventName:            item.EventName,
+			Arguments:            item.Arguments,
+			CallbackURL:          item.CallbackURL,
+			Cursor:               item.Cursor,
+			RefreshBefore:        item.RefreshBefore,
+			ExpiresAt:            expiresAt,
+			DeliveryStatus:       item.DeliveryStatus,
+			AuthorizationContext: item.AuthorizationContext,
 		})
 	}
 	return records, nil
@@ -369,13 +376,14 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		ttlMs = defaultSubscriptionTTLMs
 	}
 	saved, err := m.store.CreateOrRefresh(ctx, SubscriptionRecord{
-		ID:          strings.TrimSpace(params.ID),
-		EventName:   params.Name,
-		Arguments:   params.Arguments,
-		CallbackURL: strings.TrimSpace(params.Delivery.URL),
-		Secret:      strings.TrimSpace(params.Delivery.Secret),
-		Cursor:      initialCursor,
-		ExpiresAt:   m.now().Add(time.Duration(ttlMs) * time.Millisecond),
+		ID:                   strings.TrimSpace(params.ID),
+		EventName:            params.Name,
+		Arguments:            params.Arguments,
+		CallbackURL:          strings.TrimSpace(params.Delivery.URL),
+		Secret:               strings.TrimSpace(params.Delivery.Secret),
+		Cursor:               initialCursor,
+		ExpiresAt:            m.now().Add(time.Duration(ttlMs) * time.Millisecond),
+		AuthorizationContext: m.authorizationContext(ctx),
 	})
 	if err != nil {
 		return nil, err
@@ -444,8 +452,13 @@ func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		dispatchCtx, err := m.subscriptionContext(ctx, sub.AuthorizationContext)
+		if err != nil {
+			dispatchErr = errors.Join(dispatchErr, err)
+			continue
+		}
 		cursor := sub.Cursor
-		polled, err := m.Poll(ctx, &PollEventsParams{
+		polled, err := m.Poll(dispatchCtx, &PollEventsParams{
 			Name:      sub.EventName,
 			Arguments: sub.Arguments,
 			Cursor:    &cursor,
@@ -463,13 +476,61 @@ func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
 			if i == len(polled.Events)-1 {
 				deliveryCursor = nextCursor
 			}
-			if err := m.store.Deliver(ctx, sub, occurrence, deliveryCursor); err != nil {
+			if err := m.store.Deliver(dispatchCtx, sub, occurrence, deliveryCursor); err != nil {
 				dispatchErr = errors.Join(dispatchErr, err)
 				break
 			}
 		}
 	}
 	return dispatchErr
+}
+
+func (m *Manager) authorizationContext(ctx context.Context) string {
+	token, ok := auth.RequestTokenFromContext(ctx)
+	if !ok {
+		return ""
+	}
+	block, err := aes.NewCipher(m.cursorKey)
+	if err != nil {
+		return ""
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return ""
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return ""
+	}
+	sealed := gcm.Seal(nonce, nonce, []byte(token), nil)
+	return base64.RawURLEncoding.EncodeToString(sealed)
+}
+
+func (m *Manager) subscriptionContext(ctx context.Context, encoded string) (context.Context, error) {
+	if encoded == "" {
+		return ctx, nil
+	}
+	sealed, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("invalid subscription authorization context")
+	}
+	block, err := aes.NewCipher(m.cursorKey)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < gcm.NonceSize() {
+		return nil, fmt.Errorf("invalid subscription authorization context")
+	}
+	token, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], nil)
+	if err != nil {
+		return nil, fmt.Errorf("invalid subscription authorization context")
+	}
+	withIdentity := auth.WithCallerIdentity(ctx, string(token))
+	return auth.WithRequestToken(withIdentity, string(token)), nil
 }
 
 // SignStandardWebhook returns the Standard Webhooks v1 HMAC-SHA256 signature header.

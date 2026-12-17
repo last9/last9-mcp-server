@@ -16,29 +16,31 @@ const (
 
 // CreateSubscriptionInput holds parameters for creating or refreshing a webhook subscription.
 type CreateSubscriptionInput struct {
-	ID          string          `json:"id,omitempty"`
-	EventName   string          `json:"event_name"`
-	Arguments   json.RawMessage `json:"arguments,omitempty"`
-	CallbackURL string          `json:"callback_url"`
-	Secret      string          `json:"secret,omitempty"`
-	Cursor      string          `json:"cursor,omitempty"`
-	TTLMs       int64           `json:"ttl_ms,omitempty"`
+	ID                   string          `json:"id,omitempty"`
+	EventName            string          `json:"event_name"`
+	Arguments            json.RawMessage `json:"arguments,omitempty"`
+	CallbackURL          string          `json:"callback_url"`
+	Secret               string          `json:"secret,omitempty"`
+	Cursor               string          `json:"cursor,omitempty"`
+	TTLMs                int64           `json:"ttl_ms,omitempty"`
+	AuthorizationContext string          `json:"authorization_context,omitempty"`
 }
 
 // Subscription represents one persisted webhook subscription.
 type Subscription struct {
-	ID              string          `json:"id"`
-	EventName       string          `json:"event_name"`
-	Arguments       json.RawMessage `json:"arguments"`
-	CallbackURL     string          `json:"callback_url"`
-	Cursor          string          `json:"cursor,omitempty"`
-	Status          string          `json:"status"`
-	DeliveryStatus  string          `json:"delivery_status"`
-	RefreshBefore   string          `json:"refresh_before"`
-	ExpiresAt       string          `json:"expires_at"`
-	LastDeliveredAt string          `json:"last_delivered_at,omitempty"`
-	LastError       string          `json:"last_error,omitempty"`
-	FailureCount    int             `json:"failure_count"`
+	ID                   string          `json:"id"`
+	EventName            string          `json:"event_name"`
+	Arguments            json.RawMessage `json:"arguments"`
+	CallbackURL          string          `json:"callback_url"`
+	Cursor               string          `json:"cursor,omitempty"`
+	Status               string          `json:"status"`
+	DeliveryStatus       string          `json:"delivery_status"`
+	RefreshBefore        string          `json:"refresh_before"`
+	ExpiresAt            string          `json:"expires_at"`
+	LastDeliveredAt      string          `json:"last_delivered_at,omitempty"`
+	LastError            string          `json:"last_error,omitempty"`
+	FailureCount         int             `json:"failure_count"`
+	AuthorizationContext string          `json:"authorization_context,omitempty"`
 }
 
 // ListSubscriptionsResponse wraps the subscriptions collection.
