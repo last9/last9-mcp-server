@@ -1,0 +1,112 @@
+package apps
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func runAppActionTest(t *testing.T, slug, setup, assertion string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	var spec AppSpec
+	for _, candidate := range All() {
+		if candidate.Slug == slug {
+			spec = candidate
+			break
+		}
+	}
+	rendered := RenderHTML(spec)
+	start := strings.Index(rendered, `<script type="module">`)
+	end := strings.LastIndex(rendered, `</script>`)
+	if start < 0 || end <= start {
+		t.Fatalf("%s: script module missing", slug)
+	}
+	module := rendered[start+len(`<script type="module">`) : end]
+	prelude := `
+let listener;
+const calls = [];
+const elements = new Map();
+const makeEl = (tag = '') => ({ tag, dataset: {}, style: { setProperty(){} }, className: '', hidden: false, disabled: false, value: '', textContent: '', children: [], append(...c){ this.children.push(...c); }, replaceChildren(...c){ this.children = c; }, addEventListener(){}, setAttribute(){}, querySelectorAll(){ return []; }, getBoundingClientRect(){ return { height: 260, left: 0 }; } });
+const getEl = (selector) => { if (!elements.has(selector)) elements.set(selector, makeEl()); return elements.get(selector); };
+const parent = { postMessage(msg) {
+  if (msg.method === 'ui/initialize') queueMicrotask(() => listener({ source: parent, data: { jsonrpc: '2.0', id: msg.id, result: { hostCapabilities: { serverTools: {}, openLinks: {}, updateModelContext: {} }, hostContext: {} } } }));
+  if (msg.method === 'tools/call') { calls.push(msg.params); queueMicrotask(() => listener({ source: parent, data: { jsonrpc: '2.0', id: msg.id, result: toolResult(msg.params) } })); }
+}};
+globalThis.window = { addEventListener(name, fn) { if (name === 'message') listener = fn; }, parent };
+globalThis.document = { documentElement: makeEl(), body: makeEl(), createElement: makeEl, querySelector: getEl };
+globalThis.ResizeObserver = class { observe(){} disconnect(){} };
+globalThis.requestAnimationFrame = (cb) => cb();
+globalThis.getComputedStyle = () => ({ getPropertyValue(){ return ''; } });
+`
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(prelude + setup + module + assertion)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s interaction failed: %v\n%s", slug, err, out)
+	}
+}
+
+func TestAlertBuilderActionsUseDiscoveredBindings(t *testing.T) {
+	setup := `
+function toolResult(call) {
+  if (call.name === 'get_alert_groups') return { content: [{ type: 'text', text: '{"groups":[{"id":"group-1","name":"Checkout"}]}' }] };
+  if (call.name === 'get_entity_kpis') return { content: [{ type: 'text', text: '{"kpis":[{"id":"kpi-1","name":"latency"}]}' }] };
+  return { content: [{ type: 'text', text: 'ok' }] };
+}
+`
+	assertion := `
+await new Promise(r => setTimeout(r, 0));
+listener({ source: parent, data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { signal: 'latency', expression: 'latency', severity: 'breach' } } } });
+getEl('#f-group').value = 'group-1';
+await getEl('#load-bindings-btn').onclick();
+getEl('#f-name').value = 'Latency';
+getEl('#f-expr').value = 'latency';
+await getEl('#validate-btn').onclick();
+await getEl('#create-btn').onclick();
+const validate = calls.find(c => c.name === 'validate_alert_expression');
+if (JSON.stringify(validate?.arguments) !== JSON.stringify({ entity_id: 'group-1', expression: 'latency', indicators_used: { latency: 'kpi-1' } })) throw new Error('invalid validate payload: ' + JSON.stringify(validate));
+const create = calls.find(c => c.name === 'create_alert');
+if (create?.arguments?.entity_id !== 'group-1') throw new Error('create entity_id missing');
+const rule = create?.arguments?.alert_rule;
+if (rule?.primary_indicator !== 'latency' || rule?.expression_args?.latency?.id !== 'kpi-1' || rule?.expression !== 'latency') throw new Error('invalid alert_rule: ' + JSON.stringify(rule));
+`
+	runAppActionTest(t, "alert-builder", setup, assertion)
+}
+
+func TestDropRuleBuilderDoesNotExposeUnscopedCreate(t *testing.T) {
+	setup := `function toolResult() { return { content: [] }; }`
+	assertion := `
+await new Promise(r => setTimeout(r, 0));
+listener({ source: parent, data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { service: 'checkout', patterns: [{ template: 'failed *', count: 3 }] } } } });
+const descendants = (node) => [node, ...(Array.isArray(node?.children) ? node.children.flatMap(descendants) : [])];
+const labels = [...elements.values()].flatMap(descendants).map(e => e.textContent);
+if (labels.includes('Create drop rule')) throw new Error('unsafe create action is still exposed');
+if (calls.some(c => c.name === 'add_drop_rule')) throw new Error('add_drop_rule was called');
+`
+	runAppActionTest(t, "drop-rule-builder", setup, assertion)
+}
+
+func TestTraceWaterfallRelatedLogsUseTraceWindow(t *testing.T) {
+	setup := `function toolResult() { return { content: [{ type: 'text', text: 'logs' }] }; }`
+	assertion := `
+await new Promise(r => setTimeout(r, 0));
+listener({ source: parent, data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: {
+  request: { scope: { environment: 'prod' }, effective_window: { start: '2026-12-15T08:00:00Z', end: '2026-12-15T08:05:00Z' } },
+  data: { summary: { start: '2026-12-15T08:01:00Z', end: '2026-12-15T08:02:00Z' }, spans: [{ span_id: 'span-1', service: 'checkout', operation: 'GET', duration_ms: 10, self_time_ms: 5 }] }, evidence: { warnings: [] }
+} } } });
+const row = getEl('#timeline').children.find(e => e.className === 'wf-row');
+if (!row) throw new Error('span row missing');
+row.children[0].onclick();
+const descendants = (node) => [node, ...(Array.isArray(node?.children) ? node.children.flatMap(descendants) : [])];
+const pull = descendants(getEl('#timeline')).find(e => e.textContent === 'Pull related logs');
+if (!pull) throw new Error('related logs action missing');
+await pull.onclick();
+const call = calls.find(c => c.name === 'get_service_logs');
+if (call?.arguments?.start_time_iso !== '2026-12-15T08:00:00Z' || call?.arguments?.end_time_iso !== '2026-12-15T08:05:00Z') throw new Error('trace window missing: ' + JSON.stringify(call));
+if ('lookback_minutes' in call.arguments) throw new Error('lookback must not accompany absolute bounds');
+`
+	runAppActionTest(t, "trace-waterfall", setup, assertion)
+}

@@ -96,12 +96,14 @@ async function pullLogs(span) {
   logsCache.set(span.span_id, { loading: true });
   render();
   try {
+    const window = latest?.request?.effective_window || latest?.data?.summary;
     const res = await app.callServerTool({
       name: 'get_service_logs',
       arguments: {
         service_name: span.service,
         env: latest?.request?.scope?.environment || undefined,
-        lookback_minutes: 60,
+        start_time_iso: window?.start,
+        end_time_iso: window?.end,
         limit: 20,
         response_mode: 'raw',
       },

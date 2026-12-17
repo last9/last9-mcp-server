@@ -62,25 +62,6 @@ function btn(label, cls, onClick) {
 
 function sharePct(p) { return Number(p.share_percent ?? p.share ?? 0).toFixed(1); }
 
-async function createDropRule(ruleName, matchSubstring) {
-  if (!ruleName || !matchSubstring) { showBanner('Rule name and match pattern are required.', 'error'); return; }
-  showBanner('Submitting drop rule…', '');
-  try {
-    const res = await app.callServerTool({
-      name: 'add_drop_rule',
-      arguments: {
-        name: ruleName,
-        filters: [{ key: 'attributes["service.name"]', value: latest?.service || '', operator: 'equals' }],
-        body_match: matchSubstring,
-      },
-    });
-    if (res?.isError) showBanner(res?.content?.[0]?.text || 'Failed to add drop rule', 'error');
-    else showBanner(`Created drop rule "${ruleName}".`, 'ok');
-  } catch (err) {
-    showBanner(err?.message || 'Drop rule creation failed or cancelled', 'error');
-  }
-}
-
 function renderDrawer(pattern) {
   const caps = app.getHostCapabilities() || {};
   const d = document.createElement('div'); d.className = 'l9-drawer';
@@ -102,16 +83,10 @@ function renderDrawer(pattern) {
     d.append(sample);
   }
   const acts = document.createElement('div'); acts.className = 'dr-form';
-  const nameIn = document.createElement('input'); nameIn.className = 'l9-input'; nameIn.type = 'text';
-  nameIn.value = `drop-${latest?.service || 'logs'}-${pattern.idx + 1}`;
-  nameIn.setAttribute('aria-label', 'Drop rule name');
-  if (caps.serverTools) {
-    acts.append(nameIn, btn('Create drop rule', 'primary', () => createDropRule(nameIn.value.trim(), pattern.template)));
-  }
   if (caps.updateModelContext) {
     acts.append(btn('Pin pattern', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned log pattern (${sharePct(pattern)}% share, count=${pattern.count}): ${pattern.template}` }] })));
   }
-  d.append(acts);
+  if (acts.children.length) d.append(acts);
   return d;
 }
 

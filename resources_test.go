@@ -572,7 +572,7 @@ func TestAll14AppsAdvertisedAndPreserveToolMeta(t *testing.T) {
 		"get_change_events", "acknowledge_alert", "mute_alert_group", "reassign_alert",
 		"get_service_performance_details", "get_service_traces", "get_service_logs",
 		"get_top_functions", "validate_alert_expression", "create_alert",
-		"validate_dashboard", "create_dashboard", "patch_dashboard", "add_drop_rule",
+		"validate_dashboard", "create_dashboard", "patch_dashboard",
 	}
 	for _, appsEnabled := range []bool{false, true} {
 		name := "plain"
