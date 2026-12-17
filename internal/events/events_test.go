@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -392,6 +393,44 @@ func TestPollRebaselinesOverflowedAlertState(t *testing.T) {
 				t.Fatalf("truncated = %v, want %v", next.Truncated, count > maxStateEntries)
 			}
 		})
+	}
+}
+
+func TestPollOverflowStillReportsTrackedTransitions(t *testing.T) {
+	rules := make([]map[string]any, maxStateEntries+1)
+	state := make(map[string]string, maxStateEntries)
+	for i := range rules {
+		id := fmt.Sprintf("rule-%03d", i)
+		ruleState := "normal"
+		if i == 0 {
+			ruleState = "firing"
+		} else if i < maxStateEntries {
+			state[id] = "normal"
+		}
+		rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": ruleState, "alerts": []any{}}
+	}
+	state["rule-000"] = "normal"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": rules})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	cursor, err := encodeCursor(cursorState{
+		Event: EventAlertStateChanged, SinceMs: time.Now().Add(-time.Minute).UnixMilli(), State: state, Overflow: true,
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Events) != 1 || result.Events[0].Data["rule_id"] != "rule-000" {
+		t.Fatalf("events = %+v, want tracked rule-000 transition", result.Events)
+	}
+	if !result.Truncated {
+		t.Fatal("truncated = false, want true")
 	}
 }
 
