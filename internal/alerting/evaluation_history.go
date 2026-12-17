@@ -14,8 +14,6 @@ import (
 const (
 	evaluationHistorySamples = 5
 	evaluationHistoryStep    = time.Minute
-	// Bounds the response: every enabled rule adds a line of samples.
-	evaluationHistoryMaxRules = 25
 )
 
 const (
@@ -38,12 +36,6 @@ func attachRecentEvaluations(ctx context.Context, api *last9api.Client, rules Al
 	}
 	if len(enabled) == 0 {
 		return ""
-	}
-	if len(enabled) > evaluationHistoryMaxRules {
-		return fmt.Sprintf(
-			"Recent Evaluations omitted: %d enabled rules matched, more than the %d that get history; narrow the filters (e.g. rule_id or rule_name) to see them.\n\n",
-			len(enabled), evaluationHistoryMaxRules,
-		)
 	}
 
 	minutes := evaluationMinutes(now)

@@ -33,6 +33,7 @@ type alertConfigTestServerState struct {
 	monitorRules               []AlertRuleData
 	monitorStatus              int
 	monitorCalls               atomic.Int32
+	kpiCalls                   atomic.Int32
 }
 
 func applyUpstreamFilters(
@@ -811,6 +812,7 @@ func newAlertConfigTestServer(
 				parts := strings.Split(r.URL.Path, "/")
 				// path: ["", "entities", entityID, "kpis", kpiID]
 				if len(parts) == 5 {
+					state.kpiCalls.Add(1)
 					kpiID := parts[4]
 					if kpi, ok := state.kpiResponses[kpiID]; ok {
 						w.Header().Set("Content-Type", "application/json")
@@ -1004,11 +1006,11 @@ func sampleAlertConfigRules() AlertConfigResponse {
 	}
 }
 
-func TestFormatAlertConfigResponseShowsEnabledOnNoDataOnly(t *testing.T) {
-	got := formatAlertConfigResponse(AlertConfigResponse{
+func TestFormatAlertConfigRulesShowsEnabledOnNoDataOnly(t *testing.T) {
+	got := strings.Join(formatAlertConfigRules(alertConfigPage{rules: AlertConfigResponse{
 		{ID: "enabled", OnNoData: ptrString("alert")},
 		{ID: "off"},
-	}, nil, nil, "", false)
+	}}, nil, nil, ""), "")
 	if strings.Count(got, "On No Data: alert") != 1 {
 		t.Fatalf("output = %q", got)
 	}

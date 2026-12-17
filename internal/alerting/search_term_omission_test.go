@@ -8,7 +8,7 @@ import (
 // TestSearchTermOmitsTeamTierLabels guards the bug introduced in commit
 // 5d9757f, which added Team, Tier, and Labels to alertGroupEntity /
 // alertGroupEntityMetadata and rendered all three in every
-// get_alert_config rule row via formatAlertConfigResponse, but did not
+// get_alert_config rule row via formatAlertConfigRules, but did not
 // extend matchesAlertConfigSearchTerm (the function backing the
 // search_term filter) to search them.
 //

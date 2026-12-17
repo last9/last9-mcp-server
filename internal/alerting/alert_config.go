@@ -656,23 +656,25 @@ func formatAlertRuleProperty(v any) (value string, ok bool) {
 	return string(b), true
 }
 
-func formatAlertConfigResponse(
-	alertConfig AlertConfigResponse,
+func formatAlertConfigCount(total int, onlyWithoutNotificationChannel bool) string {
+	if onlyWithoutNotificationChannel {
+		return fmt.Sprintf(
+			"Found %d alert rule(s) with no per-entity notification channel configured:\n\n",
+			total,
+		)
+	}
+	return fmt.Sprintf("Found %d alert rules:\n\n", total)
+}
+
+func formatAlertConfigRules(
+	page alertConfigPage,
 	entitiesByID map[string]alertGroupEntity,
 	entityChannelsByID map[string][]NotificationChannel,
 	notificationChannelsErr string,
-	onlyWithoutNotificationChannel bool,
-) string {
-	header := fmt.Sprintf("Found %d alert rules:\n\n", len(alertConfig))
-	if onlyWithoutNotificationChannel {
-		header = fmt.Sprintf(
-			"Found %d alert rule(s) with no per-entity notification channel configured:\n\n",
-			len(alertConfig),
-		)
-	}
-	formattedResponse := header
-	for i, rule := range alertConfig {
-		formattedResponse += fmt.Sprintf("Alert Rule %d:\n", i+1)
+) []string {
+	entries := make([]string, 0, len(page.rules))
+	for i, rule := range page.rules {
+		formattedResponse := fmt.Sprintf("Alert Rule %d:\n", page.start+i+1)
 		formattedResponse += fmt.Sprintf("  ID: %s\n", rule.ID)
 		formattedResponse += fmt.Sprintf("  Rule Name: %s\n", rule.RuleName)
 		formattedResponse += fmt.Sprintf("  Primary Indicator: %s\n", rule.PrimaryIndicator)
@@ -771,8 +773,8 @@ func formatAlertConfigResponse(
 		if rule.OnNoData != nil && *rule.OnNoData == "alert" {
 			formattedResponse += "  On No Data: alert\n"
 		}
-		formattedResponse += "\n"
+		entries = append(entries, formattedResponse+"\n")
 	}
 
-	return formattedResponse
+	return entries
 }
