@@ -132,11 +132,12 @@ func (q querier) summary(ctx context.Context, args GetRUMSummaryArgs, w window) 
 		rows []map[string]any
 		err  error
 	}
-	run := func(target *res, w window, stages ...map[string]any) func() {
-		return func() {
-			rows, err := q.run(ctx, w, stages...)
-			*target = res{metrics(rows), err}
-		}
+	type branch struct {
+		name    string
+		window  window
+		stages  []map[string]any
+		result  *res
+		current bool
 	}
 	appStartPipeline := func() []map[string]any {
 		return []map[string]any{
@@ -152,52 +153,43 @@ func (q querier) summary(ctx context.Context, args GetRUMSummaryArgs, w window) 
 	}
 	var vCur, vPrev, totals, errs, rCur, rPrev res
 	var msCur, msPrev, ttidCur, ttidPrev, ttfdCur, ttfdPrev, scCur, scPrev res
+	branches := []branch{}
+	add := func(name string, queryWindow window, result *res, current bool, stages ...map[string]any) {
+		branches = append(branches, branch{name: name, window: queryWindow, stages: stages, result: result, current: current})
+	}
+	add("vitals", w, &vCur, true, vitalPipeline(map[string]string{"SpanName": "vital"})...)
+	add("vitals.previous_p75", prev, &vPrev, false, vitalPipeline(map[string]string{"SpanName": "vital"})...)
+	add("traffic", w, &totals, true, filterStage(scope(args.App, args.Env, neq(fieldSession, ""))), aggregateStage(nil, uniq(fieldSession, "sessions"), uniq(fieldView, "views"), uniq(fieldUser, "users")))
+	add("traffic.error_views", w, &errs, true, filterStage(scope(args.App, args.Env, rumErrorFilter())), aggregateStage(nil, uniq(fieldView, "error_views")))
+	add("worst_routes", w, &rCur, true, routePipeline()...)
+	add("regressed_routes", prev, &rPrev, false, routePipeline()...)
+	add("app_start", w, &msCur, true, appStartPipeline()...)
+	add("app_start.previous_p75", prev, &msPrev, false, appStartPipeline()...)
+	add("ttid", w, &ttidCur, true, viewVitalPipeline(fieldViewTTID, "p75", nil)...)
+	add("ttid.previous_p75", prev, &ttidPrev, false, viewVitalPipeline(fieldViewTTID, "p75", nil)...)
+	add("ttfd", w, &ttfdCur, true, viewVitalPipeline(fieldViewTTFD, "p75", nil)...)
+	add("ttfd.previous_p75", prev, &ttfdPrev, false, viewVitalPipeline(fieldViewTTFD, "p75", nil)...)
+	add("worst_screens", w, &scCur, true, viewVitalPipeline(fieldViewTTID, "p75", map[string]string{fieldScreen: "screen"})...)
+	add("regressed_screens", prev, &scPrev, false, viewVitalPipeline(fieldViewTTID, "p75", map[string]string{fieldScreen: "screen"})...)
 	var wg sync.WaitGroup
-	wg.Go(run(&vCur, w, vitalPipeline(map[string]string{"SpanName": "vital"})...))
-	wg.Go(run(&vPrev, prev, vitalPipeline(map[string]string{"SpanName": "vital"})...))
-	wg.Go(run(&totals, w, filterStage(scope(args.App, args.Env, neq(fieldSession, ""))), aggregateStage(nil, uniq(fieldSession, "sessions"), uniq(fieldView, "views"), uniq(fieldUser, "users"))))
-	wg.Go(run(&errs, w, filterStage(scope(args.App, args.Env, rumErrorFilter())), aggregateStage(nil, uniq(fieldView, "error_views"))))
-	wg.Go(run(&rCur, w, routePipeline()...))
-	wg.Go(run(&rPrev, prev, routePipeline()...))
-	wg.Go(run(&msCur, w, appStartPipeline()...))
-	wg.Go(run(&msPrev, prev, appStartPipeline()...))
-	wg.Go(run(&ttidCur, w, viewVitalPipeline(fieldViewTTID, "p75", nil)...))
-	wg.Go(run(&ttidPrev, prev, viewVitalPipeline(fieldViewTTID, "p75", nil)...))
-	wg.Go(run(&ttfdCur, w, viewVitalPipeline(fieldViewTTFD, "p75", nil)...))
-	wg.Go(run(&ttfdPrev, prev, viewVitalPipeline(fieldViewTTFD, "p75", nil)...))
-	wg.Go(run(&scCur, w, viewVitalPipeline(fieldViewTTID, "p75", map[string]string{fieldScreen: "screen"})...))
-	wg.Go(run(&scPrev, prev, viewVitalPipeline(fieldViewTTID, "p75", map[string]string{fieldScreen: "screen"})...))
+	for i := range branches {
+		b := branches[i]
+		wg.Go(func() {
+			rows, err := q.run(ctx, b.window, b.stages...)
+			*b.result = res{metrics(rows), err}
+		})
+	}
 	wg.Wait()
 
 	out := rumSummary{
 		App: args.App, Env: args.Env, Start: iso(w.start), End: iso(w.end), PreviousStart: iso(prev.start),
 		Vitals: []vitalStat{}, WorstRoutes: []routeStat{}, RegressedRoutes: []routeStat{},
 	}
-	branches := []struct {
-		name    string
-		result  res
-		current bool
-	}{
-		{"vitals", vCur, true},
-		{"vitals.previous_p75", vPrev, false},
-		{"traffic", totals, true},
-		{"traffic.error_views", errs, true},
-		{"worst_routes", rCur, true},
-		{"regressed_routes", rPrev, false},
-		{"app_start", msCur, true},
-		{"app_start.previous_p75", msPrev, false},
-		{"ttid", ttidCur, true},
-		{"ttid.previous_p75", ttidPrev, false},
-		{"ttfd", ttfdCur, true},
-		{"ttfd.previous_p75", ttfdPrev, false},
-		{"worst_screens", scCur, true},
-		{"regressed_screens", scPrev, false},
-	}
 	usable := false
-	for _, branch := range branches {
-		if branch.result.err != nil {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: %v", branch.name, branch.result.err))
-		} else if branch.current {
+	for _, b := range branches {
+		if b.result.err != nil {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: %v", b.name, b.result.err))
+		} else if b.current {
 			usable = true
 		}
 	}
