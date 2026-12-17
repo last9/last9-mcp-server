@@ -177,7 +177,7 @@ func (q querier) summary(ctx context.Context, args GetRUMSummaryArgs, w window) 
 		}
 		out.WorstRoutes, out.RegressedRoutes = routeStats(rCur.rows, prevRows)
 	}
-	allFailed := vCur.err != nil && vPrev.err != nil && totals.err != nil && errs.err != nil && rCur.err != nil && rPrev.err != nil
+	allFailed := vCur.err != nil && totals.err != nil && rCur.err != nil
 	return out, allFailed
 }
 
