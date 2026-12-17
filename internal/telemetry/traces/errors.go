@@ -57,6 +57,12 @@ func (e *traceUpstreamError) Unwrap() error {
 	return e.cause
 }
 
+func isTraceClientRequestError(err error) bool {
+	var upstream *traceUpstreamError
+	return errors.As(err, &upstream) &&
+		(upstream.statusCode == http.StatusBadRequest || upstream.statusCode == http.StatusUnprocessableEntity)
+}
+
 func traceUpstreamStatusMessage(statusCode int) string {
 	switch statusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
