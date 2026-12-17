@@ -12,7 +12,7 @@ import (
 
 func TestGetRUMSessionTimelineAndZeroTimestamps(t *testing.T) {
 	client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{
+		_, _ = io.WriteString(w, selectResultJSON(t, []map[string]any{
 			{"ts": "bad-ts", "name": "interaction:click", "view": "v1"},
 			{"ts": "1700000000.0", "name": "View", "route": "/orgs/acme/home", "view": "v1", "user_id": "u1"},
 			{"ts": 1700000010.0, "name": "POST /api/pay", "kind": "SPAN_KIND_CLIENT", "status": "STATUS_CODE_ERROR", "duration": 250000000.0, "fingerprint": "fp1", "exc_type": "FetchError", "exc_message": "500", "trace": "tr1", "view": "v1"},

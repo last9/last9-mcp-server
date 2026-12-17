@@ -60,6 +60,17 @@ func traceResultJSON(t *testing.T, metrics []map[string]any) string {
 	return string(raw)
 }
 
+// selectResultJSON mirrors the endpoint's select-stage shape: each selected
+// span is a plain object, not wrapped in "metric" like aggregate rows.
+func selectResultJSON(t *testing.T, spans []map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"data": map[string]any{"result": spans}})
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	return string(raw)
+}
+
 func TestResolveWindow(t *testing.T) {
 	t.Setenv(utils.FakeNowEnv, "2026-05-01T12:00:00Z")
 	if _, err := utils.InitClock(); err != nil {
