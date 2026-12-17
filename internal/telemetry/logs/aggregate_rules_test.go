@@ -110,6 +110,32 @@ func TestPrepareLogJSONQueryChainedAggregateAliases(t *testing.T) {
 	}
 }
 
+func TestPrepareLogJSONQueryUsesClosestAggregateForImplicitResult(t *testing.T) {
+	for name, middle := range map[string]map[string]interface{}{
+		"stale result":   aggregateStage(fn1("$count"), "n"),
+		"closest result": aggregateStage(fn1("$count"), "__result__"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			stages := []map[string]interface{}{
+				aggregateStage(fn1("$count"), "__result__"),
+				middle,
+				aggregateStage(fn1("$quantile_exact", 0.95), "p95"),
+			}
+			_, err := prepareLogJSONQuery(stages, "logjson_query")
+			if name == "stale result" {
+				requireInvalidField(t, err, fieldError{
+					"logjson_query[2].aggregates[0].function.$quantile_exact",
+					"[level, field]",
+				})
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
 func TestPrepareLogJSONQueryAcceptsSupportedAggregateMapKeys(t *testing.T) {
 	for _, field := range []string{
 		`attributes['label']`,
