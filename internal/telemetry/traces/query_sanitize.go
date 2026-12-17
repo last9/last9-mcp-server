@@ -171,13 +171,13 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 			}
 		}
 
-		hasResult = traceStageHasResult(stage, stageType, hasResult)
 		switch stageType {
 		case "aggregate", "window_aggregate":
+			hasResult = traceStageHasResult(stage, stageType)
 			groupedOutputs = stageGroupedOutputs
 			selectedOutputs = nil
 		case "select":
-			selectedOutputs = traceSelectedOutputKinds(stage, validation)
+			selectedOutputs, hasResult = traceSelectOutputs(stage, validation, hasResult)
 		}
 	}
 	return nil
@@ -213,17 +213,7 @@ func applyImplicitQuantileExactDefault(stage map[string]interface{}, hasResult b
 	}
 }
 
-func traceStageHasResult(stage map[string]interface{}, stageType string, previous bool) bool {
-	if stageType == "select" {
-		labels, _ := stage["labels"].(map[string]interface{})
-		for field, rawAlias := range labels {
-			alias, _ := rawAlias.(string)
-			if alias == "__result__" || (field == "__result__" && alias == "") || (field == "*" && previous) {
-				return true
-			}
-		}
-		return false
-	}
+func traceStageHasResult(stage map[string]interface{}, stageType string) bool {
 	if stageType == "window_aggregate" {
 		if alias, _ := stage["as"].(string); alias == "" || alias == "__result__" {
 			return true
@@ -235,9 +225,6 @@ func traceStageHasResult(stage map[string]interface{}, stageType string, previou
 			}
 		}
 		return false
-	}
-	if stageType != "aggregate" {
-		return previous
 	}
 	aggregates, _ := stage["aggregates"].([]interface{})
 	for _, raw := range aggregates {
@@ -980,13 +967,15 @@ func traceGroupedOutputKinds(stage map[string]interface{}, validation traceValid
 	return grouped
 }
 
-// traceSelectedOutputKinds types each select label by its source column.
+// traceSelectOutputs types each select label by its source column.
 // An empty label retains the field's name and type. Earlier labels stay
 // visible unless the select projects without a wildcard.
-func traceSelectedOutputKinds(stage map[string]interface{}, validation traceValidationContext) map[string]traceColumnKind {
+func traceSelectOutputs(stage map[string]interface{}, validation traceValidationContext, hadResult bool) (map[string]traceColumnKind, bool) {
 	labels, _ := stage["labels"].(map[string]interface{})
 	selected := map[string]traceColumnKind{}
-	if _, wildcard := labels["*"]; wildcard || len(labels) == 0 {
+	_, wildcard := labels["*"]
+	hasResult := hadResult && (wildcard || len(labels) == 0)
+	if wildcard || len(labels) == 0 {
 		for label, kind := range validation.selectedOutputs {
 			selected[label] = kind
 		}
@@ -1001,8 +990,11 @@ func traceSelectedOutputKinds(stage map[string]interface{}, validation traceVali
 		}
 		kind, _ := validateTraceReference(field, "", validation)
 		selected[label] = kind
+		if label == "__result__" {
+			hasResult = true
+		}
 	}
-	return selected
+	return selected, hasResult
 }
 
 func validateTraceReference(field, path string, validation traceValidationContext) (traceColumnKind, error) {
