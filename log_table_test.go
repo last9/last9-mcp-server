@@ -237,8 +237,9 @@ func logTableModule(t *testing.T) string {
 	return body[start+len(`<script type="module">`) : end]
 }
 
-// logTableDOM is a minimal DOM for running the log table module under node:
-// elements keep children, properties and attributes, and text() flattens them.
+// logTableDOM is a minimal DOM for running the log table module under node.
+// press() models a keyboard user: only a native button takes focus, and Enter
+// or Space clicks it, bubbling to its ancestors' handlers.
 const logTableDOM = `
 let listener;
 const messages=[];
@@ -248,12 +249,13 @@ const parent={postMessage(message){
   if(message.method==='ui/open-link')queueMicrotask(()=>listener({source:parent,data:{jsonrpc:'2.0',id:message.id,result:{}}}));
 }};
 class Node{constructor(tag){this.tag=tag;this.children=[];this.attributes={};this.style={setProperty(name,value){properties[name]=value}};this.dataset={}}
-  append(...children){for(const child of children)this.children.push(typeof child==='string'?{text:child}:child)}
+  append(...children){for(const child of children){const node=typeof child==='string'?{text:child}:child;node.parent=this;this.children.push(node)}}
   replaceChildren(...children){this.children=[];this.append(...children)}
   setAttribute(name,value){this.attributes[name]=value}
   getBoundingClientRect(){return {height:300}}}
 const text=node=>node.text??((node.textContent??'')+(node.children||[]).map(text).join(''));
 const find=(node,predicate,found=[])=>{if(predicate(node))found.push(node);for(const child of node.children||[])if(child.children)find(child,predicate,found);return found};
+const press=(node,key)=>{if(node?.tag!=='button'||node.hidden||node.disabled)throw new Error('not keyboard-focusable: '+node?.tag);if(key!=='Enter'&&key!==' ')throw new Error('key does not activate a button: '+key);for(let target=node;target;target=target.parent)target.onclick?.({target:node})};
 const properties={},elements={},root=new Node('html');
 for(const id of ['title','window','badge','reference','pills','search','view'])elements['#'+id]=new Node(id);
 globalThis.requestAnimationFrame=callback=>callback();
@@ -348,10 +350,10 @@ const view=elements['#view'];
 render({structuredContent:{mode:'aggregate',result_type:'dataframe',columns:['count','level'],rows:[{level:'info',count:2},{level:'error',count:10},{level:'warn',count:5}]}});
 const column=index=>find(view,node=>node.tag==='tr'&&!find(node,child=>child.tag==='th').length).map(row=>row.children[index].textContent);
 if(column(0).join()!=='2,10,5')throw new Error('rows: '+column(0));
-const heads=()=>find(view,node=>node.tag==='th');
-heads()[0].onclick();
+const sorts=()=>find(view,node=>node.tag==='button'&&node.parent?.tag==='th');
+sorts()[0].onclick();
 if(column(0).join()!=='2,5,10')throw new Error('ascending: '+column(0));
-heads()[0].onclick();
+sorts()[0].onclick();
 if(column(0).join()!=='10,5,2')throw new Error('descending: '+column(0));
 elements['#search'].oninput({target:{value:'warn'}});
 if(column(1).join()!=='warn')throw new Error('filter: '+column(1));
@@ -360,6 +362,39 @@ for(const [content,want] of [[{mode:'aggregate',result_type:'matrix',columns:[],
   render({structuredContent:content});
   if(!text(view).includes(want))throw new Error('fallback: '+text(view));
 }
+`)
+}
+
+// Expanding a row or pattern and sorting a column must work from the keyboard:
+// every clickable element is a native button or contains exactly one, and that
+// button reports its state through aria-expanded or the header's aria-sort.
+func TestLogTableControlsWorkFromKeyboard(t *testing.T) {
+	runLogTable(t, `
+const view=elements['#view'];
+const clickable=()=>find(view,node=>typeof node.onclick==='function');
+const assertKeyboardReachable=()=>{for(const node of clickable())if(node.tag!=='button'&&find(node,child=>child.tag==='button').length!==1)throw new Error(node.tag+' is clickable without one button')};
+const toggles=()=>find(view,node=>node.tag==='button'&&node.ariaExpanded!=null);
+const details=()=>find(view,node=>node.tag==='pre');
+for(const content of [
+  {mode:'rows',rows:[{time_utc:'t1',severity:'ERROR',message:'boom',attributes:{user:'u1'}},{time_utc:'t2',severity:'INFO',message:'ok'}]},
+  {mode:'summary',summary:{lines_summarized:2,severity_counts:{ERROR:2},histogram:{counts:[2]},patterns:[{template:'boom <*>',count:2,samples:[{time:'t1',text:'boom 1'}]},{template:'ok',count:1,samples:[]}]}}]){
+  render({structuredContent:content});
+  assertKeyboardReachable();
+  if(toggles().length!==2||toggles().some(button=>button.ariaExpanded!=='false'))throw new Error(content.mode+' toggles: '+toggles().map(button=>button.ariaExpanded));
+  press(toggles()[0],'Enter');
+  if(details().length!==1||toggles()[0].ariaExpanded!=='true'||toggles()[1].ariaExpanded!=='false')throw new Error(content.mode+' Enter did not expand');
+  press(toggles()[0],' ');
+  if(details().length||toggles()[0].ariaExpanded!=='false')throw new Error(content.mode+' Space did not collapse');
+}
+render({structuredContent:{mode:'aggregate',result_type:'dataframe',columns:['count','level'],rows:[{level:'info',count:2},{level:'error',count:10}]}});
+assertKeyboardReachable();
+const heads=()=>find(view,node=>node.tag==='th');
+const column=()=>find(view,node=>node.tag==='tr'&&!find(node,child=>child.tag==='th').length).map(row=>row.children[0].textContent).join();
+if(heads().map(head=>head.ariaSort).join()!=='none,none')throw new Error('initial aria-sort: '+heads().map(head=>head.ariaSort));
+press(find(heads()[0],node=>node.tag==='button')[0],'Enter');
+if(heads().map(head=>head.ariaSort).join()!=='ascending,none'||column()!=='2,10')throw new Error('ascending: '+heads().map(head=>head.ariaSort)+' '+column());
+press(find(heads()[0],node=>node.tag==='button')[0],' ');
+if(heads()[0].ariaSort!=='descending'||column()!=='10,2')throw new Error('descending: '+heads()[0].ariaSort+' '+column());
 `)
 }
 
