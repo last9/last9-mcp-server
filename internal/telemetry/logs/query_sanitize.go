@@ -102,6 +102,13 @@ func sanitizeLogJSONQueryPrefixed(stages []map[string]interface{}, pathPrefix st
 			if field, _ := sanitizedStage["field"].(string); strings.TrimSpace(field) == "" {
 				sanitizedStage["field"] = "Body"
 			}
+			if parser, _ := sanitizedStage["parser"].(string); parser == "regexp" {
+				labels, _ := sanitizedStage["labels"].(map[string]interface{})
+				pattern, _ := sanitizedStage["pattern"].(string)
+				if isRedundantRegexpLabels(labels, pattern) {
+					delete(sanitizedStage, "labels")
+				}
+			}
 		}
 
 		sanitized = append(sanitized, sanitizedStage)

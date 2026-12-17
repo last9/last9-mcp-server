@@ -1732,12 +1732,16 @@ func TestQuotedJSONParseSourceKeys(t *testing.T) {
 		{"json", "`-flag`", "flag", "invalid"},
 		{"json", "`/root`", "root", "invalid"},
 		{"logfmt", "`@timestamp`", "parsed_timestamp", "invalid"},
-		{"regexp", "`@timestamp`", "parsed_timestamp", "invalid"},
+		{"regexp", "`@timestamp`", "parsed_timestamp", "must start with $"},
 	} {
 		t.Run(tc.parser+"/"+tc.key, func(t *testing.T) {
-			got, err := prepareLogJSONQuery([]map[string]interface{}{{
+			stage := map[string]interface{}{
 				"type": "parse", "parser": tc.parser, "labels": map[string]interface{}{tc.key: tc.alias},
-			}}, "logjson_query")
+			}
+			if tc.parser == "regexp" {
+				stage["pattern"] = `(?P<ts>\S+)`
+			}
+			got, err := prepareLogJSONQuery([]map[string]interface{}{stage}, "logjson_query")
 			if tc.wantError == "" {
 				if err != nil {
 					t.Fatal(err)
