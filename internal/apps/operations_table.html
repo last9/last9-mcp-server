@@ -1,0 +1,214 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.op-num{font-family:var(--l9-font-mono);text-align:right;white-space:nowrap}
+.op-sub{font-size:11px;color:var(--l9-fg-secondary)}
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Discover Services · Operations</h1>
+        <span id="err-pill" class="l9-pill breach" hidden></span>
+        <span id="ok-pill" class="l9-pill ok" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <a id="reference" class="l9-link" target="_blank" rel="noopener" hidden>Open in Discover Services</a>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading operations" hidden></div>
+  <div id="banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div id="controls" class="l9-controls" hidden>
+    <input id="search" class="l9-input" type="search" placeholder="Filter operations…" aria-label="Filter operations">
+    <select id="sort" class="l9-select" aria-label="Sort operations">
+      <option value="error_percent">Sort: Error %</option>
+      <option value="p95">Sort: P95 Latency</option>
+      <option value="throughput">Sort: Throughput (rpm)</option>
+    </select>
+  </div>
+  <div id="triage" class="l9-triage"></div>
+  <div id="table-wrap" class="l9-table-wrap" hidden>
+    <table class="l9-table">
+      <thead><tr><th>Operation</th><th class="op-num">RPM</th><th class="op-num">P95 (ms)</th><th class="op-num">P50 (ms)</th><th class="op-num">Error %</th><th>Actions</th></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+  <div id="empty" class="l9-empty" hidden>No operations found in this window.</div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 operations table', version: '1.0.0' }, {});
+let latest = null, refURL = '', expanded = false, query = '', sortCol = 'error_percent', selectedName = null;
+const el = (s) => document.querySelector(s);
+const fmtNum = (n, d = 1) => Number.isFinite(Number(n)) ? Number(n).toFixed(d) : '0';
+
+function parseResult(result) {
+  if (result?.structuredContent && typeof result.structuredContent === 'object') return result.structuredContent;
+  const txt = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+  if (!txt) return null;
+  try { return JSON.parse(txt); } catch { return null; }
+}
+
+function btn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `l9-btn${cls ? ' ' + cls : ''}`;
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+function p95Of(op) { return Number(op?.response_time?.p95 ?? op?.response_time?.P95 ?? 0); }
+function p50Of(op) { return Number(op?.response_time?.p50 ?? op?.response_time?.P50 ?? 0); }
+
+function renderDrawer(op) {
+  const caps = app.getHostCapabilities() || {};
+  const d = document.createElement('div'); d.className = 'l9-drawer';
+  const grid = document.createElement('div'); grid.className = 'l9-kv-grid';
+  const rt = op.response_time || {};
+  for (const [k, v] of [
+    ['Operation', op.name],
+    ['Service / Env', `${op.service_name} (${op.env || 'all'})`],
+    ['Throughput', `${fmtNum(op.throughput)} rpm`],
+    ['Error %', `${fmtNum(op.error_percent, 2)}%`],
+    ['P50 / P95', `${fmtNum(rt.p50)}ms / ${fmtNum(rt.p95)}ms`],
+    ['Avg / Max', `${fmtNum(rt.avg)}ms / ${fmtNum(rt.max)}ms`],
+    ['Dependency', op.db_system || op.rpc_system || op.messaging_system || 'Internal'],
+  ]) {
+    const box = document.createElement('div');
+    const kl = document.createElement('div'); kl.className = 'l9-kv-label'; kl.textContent = k;
+    const kv = document.createElement('div'); kv.className = 'l9-kv-value l9-mono'; kv.textContent = v;
+    box.append(kl, kv); grid.append(box);
+  }
+  d.append(grid);
+  const acts = document.createElement('div'); acts.className = 'l9-actions';
+  if (caps.message) {
+    acts.append(btn('Find traces', 'primary', () => app.sendMessage({ role: 'user', content: [{ type: 'text', text: `Find traces for operation ${op.name} on service ${op.service_name}.` }] })));
+  }
+  if (caps.updateModelContext) {
+    acts.append(btn('Pin operation', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned operation: ${op.name} (${op.service_name}), rpm=${fmtNum(op.throughput)}, p95=${fmtNum(p95Of(op))}ms, err=${fmtNum(op.error_percent, 2)}%` }] })));
+  }
+  d.append(acts);
+  return d;
+}
+
+function render(result) {
+  const parsed = parseResult(result);
+  if (parsed) {
+    latest = parsed;
+    if (result?._meta?.reference_url) refURL = result._meta.reference_url;
+    el('#loading').hidden = true;
+    el('#banner').hidden = true;
+  }
+  if (!latest) return;
+  const ops = [...(latest.operations || [])];
+  const errOps = ops.filter((o) => Number(o.error_percent || 0) > 0).length;
+  const totalRpm = ops.reduce((s, o) => s + Number(o.throughput || 0), 0);
+  const peakP95 = ops.reduce((m, o) => Math.max(m, p95Of(o)), 0);
+  const maxErrPct = ops.reduce((m, o) => Math.max(m, Number(o.error_percent || 0)), 0);
+
+  el('#err-pill').hidden = errOps === 0;
+  el('#err-pill').textContent = `▲ ${errOps} with errors`;
+  el('#ok-pill').hidden = errOps > 0 || ops.length === 0;
+  el('#ok-pill').textContent = '✓ 0% errors';
+  el('#meta').textContent = `${latest.service_name || 'Service'} · Env ${latest.env || 'all'}`;
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[
+    ['Operations', String(latest.total_operations ?? ops.length)],
+    ['Total RPM', fmtNum(totalRpm)],
+    ['Peak P95', `${fmtNum(peakP95)}ms`],
+    ['Max Err %', `${fmtNum(maxErrPct, 2)}%`],
+  ].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+
+  const ref = el('#reference'); ref.hidden = !refURL;
+  ref.onclick = (e) => { e.preventDefault(); app.openLink({ url: refURL }); };
+
+  const q = query.trim().toLowerCase();
+  const filtered = ops.filter((o) => !q || `${o.name} ${o.db_system || ''} ${o.rpc_system || ''}`.toLowerCase().includes(q));
+  filtered.sort((a, b) => {
+    if (sortCol === 'p95') return p95Of(b) - p95Of(a);
+    if (sortCol === 'throughput') return Number(b.throughput || 0) - Number(a.throughput || 0);
+    return Number(b.error_percent || 0) - Number(a.error_percent || 0) || p95Of(b) - p95Of(a);
+  });
+
+  const caps = app.getHostCapabilities() || {};
+  el('#controls').hidden = !expanded && ops.length <= 3;
+  el('#empty').hidden = filtered.length > 0;
+  el('#triage').hidden = expanded || filtered.length === 0;
+  el('#table-wrap').hidden = !expanded || filtered.length === 0;
+
+  if (!expanded) {
+    el('#triage').replaceChildren(...filtered.slice(0, 3).map((op) => {
+      const card = document.createElement('div'); card.className = 'l9-card';
+      const head = document.createElement('div'); head.className = 'l9-card-head';
+      const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'l9-row-btn';
+      rb.setAttribute('aria-expanded', String(selectedName === op.name));
+      rb.onclick = () => { selectedName = selectedName === op.name ? null : op.name; render(); };
+      const hasErr = Number(op.error_percent || 0) > 0;
+      const pill = document.createElement('span'); pill.className = `l9-pill ${hasErr ? 'breach' : 'ok'}`;
+      pill.textContent = hasErr ? `▲ ${fmtNum(op.error_percent, 1)}%` : '✓ 0%';
+      const title = document.createElement('strong'); title.className = 'l9-truncate'; title.textContent = op.name;
+      const sub = document.createElement('span'); sub.className = 'op-sub l9-mono';
+      sub.textContent = `${fmtNum(op.throughput)} rpm · p95 ${fmtNum(p95Of(op))}ms`;
+      rb.append(pill, title, sub);
+      const acts = document.createElement('div'); acts.className = 'l9-actions';
+      if (caps.updateModelContext) acts.append(btn('Pin', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned operation ${op.name}: p95=${fmtNum(p95Of(op))}ms, err=${fmtNum(op.error_percent, 2)}%` }] })));
+      head.append(rb, acts); card.append(head);
+      if (selectedName === op.name) card.append(renderDrawer(op));
+      return card;
+    }));
+  } else {
+    const out = [];
+    for (const op of filtered) {
+      const tr = document.createElement('tr');
+      if (selectedName === op.name) tr.className = 'selected';
+      const tdName = document.createElement('td');
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'l9-row-btn'; b.textContent = op.name;
+      b.setAttribute('aria-expanded', String(selectedName === op.name));
+      b.onclick = () => { selectedName = selectedName === op.name ? null : op.name; render(); };
+      tdName.append(b);
+      const tdRpm = document.createElement('td'); tdRpm.className = 'op-num'; tdRpm.textContent = fmtNum(op.throughput);
+      const tdP95 = document.createElement('td'); tdP95.className = 'op-num'; tdP95.textContent = fmtNum(p95Of(op));
+      const tdP50 = document.createElement('td'); tdP50.className = 'op-num'; tdP50.textContent = fmtNum(p50Of(op));
+      const tdErr = document.createElement('td'); tdErr.className = 'op-num'; tdErr.textContent = `${fmtNum(op.error_percent, 2)}%`;
+      const tdAct = document.createElement('td');
+      if (caps.updateModelContext) tdAct.append(btn('Pin', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned operation ${op.name}` }] })));
+      tr.append(tdName, tdRpm, tdP95, tdP50, tdErr, tdAct); out.push(tr);
+      if (selectedName === op.name) {
+        const dtr = document.createElement('tr'); const dtd = document.createElement('td'); dtd.colSpan = 6;
+        dtd.append(renderDrawer(op)); dtr.append(dtd); out.push(dtr);
+      }
+    }
+    el('#tbody').replaceChildren(...out);
+  }
+
+  const expWrap = el('#expand-wrap'), expBtn = el('#expand-btn');
+  expWrap.hidden = filtered.length <= 3 && !expanded;
+  expBtn.setAttribute('aria-expanded', String(expanded));
+  expBtn.textContent = expanded ? 'Show top 3 operations' : `Show all ${filtered.length} operations`;
+  expBtn.onclick = () => { expanded = !expanded; render(); };
+}
+
+el('#search').oninput = (e) => { query = e.target.value; render(); };
+el('#sort').onchange = (e) => { sortCol = e.target.value; render(); };
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = () => { el('#loading').hidden = false; el('#banner').hidden = true; };
+app.ontoolcancelled = () => { el('#loading').hidden = true; el('#banner').hidden = false; el('#banner').className = 'l9-banner error'; el('#banner').textContent = 'Operations query cancelled.'; };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

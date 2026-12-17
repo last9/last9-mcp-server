@@ -35,6 +35,144 @@ type GetTraceWaterfallArgs struct {
 	MaxSpans        int    `json:"max_spans,omitempty" jsonschema:"Maximum spans; default 500, maximum 1000"`
 }
 
+type TraceWaterfallResult struct {
+	ContractVersion string                  `json:"contract_version"`
+	AnalysisVersion string                  `json:"analysis_version"`
+	Request         WaterfallRequest        `json:"request"`
+	Evidence        WaterfallEvidence       `json:"evidence"`
+	Interpretation  WaterfallInterpretation `json:"interpretation"`
+	Data            WaterfallData           `json:"data"`
+	FollowUps       []string                `json:"follow_ups,omitempty"`
+	Sanitizer       *WaterfallSanitizer     `json:"sanitizer,omitempty"`
+}
+
+type WaterfallWindow struct {
+	Start    string `json:"start"`
+	End      string `json:"end"`
+	Boundary string `json:"boundary"`
+}
+
+type WaterfallScope struct {
+	ServiceName string  `json:"service_name,omitempty"`
+	Environment string  `json:"environment,omitempty"`
+	Operation   *string `json:"operation,omitempty"`
+	TraceID     string  `json:"trace_id,omitempty"`
+}
+
+type WaterfallRequest struct {
+	Scope           WaterfallScope  `json:"scope"`
+	RequestedWindow WaterfallWindow `json:"requested_window"`
+	EffectiveWindow WaterfallWindow `json:"effective_window"`
+	TraceID         string          `json:"trace_id,omitempty"`
+	MaxSpans        int             `json:"max_spans,omitempty"`
+	SelectedSpanID  string          `json:"selected_span_id,omitempty"`
+}
+
+type WaterfallProvenance struct {
+	Source     string  `json:"source"`
+	ObservedAt string  `json:"observed_at"`
+	QueryID    *string `json:"query_id,omitempty"`
+}
+
+type WaterfallSanitizationLimits struct {
+	MaxStringBytes     int `json:"max_string_bytes,omitempty"`
+	MaxCollectionItems int `json:"max_collection_items,omitempty"`
+	MaxDepth           int `json:"max_depth,omitempty"`
+	MaxSerializedBytes int `json:"max_serialized_bytes,omitempty"`
+}
+
+type WaterfallSanitization struct {
+	Version     string                       `json:"version"`
+	Redacted    bool                         `json:"redacted"`
+	Truncated   bool                         `json:"truncated"`
+	Redactions  []map[string]any             `json:"redactions"`
+	Truncations []map[string]any             `json:"truncations"`
+	Limits      *WaterfallSanitizationLimits `json:"limits,omitempty"`
+}
+
+type WaterfallEvidence struct {
+	Partial       bool                   `json:"partial"`
+	Truncated     bool                   `json:"truncated"`
+	Warnings      []string               `json:"warnings"`
+	PartialErrors []map[string]any       `json:"partial_errors,omitempty"`
+	ReturnedSpans int                    `json:"returned_spans,omitempty"`
+	AppliedLimit  int                    `json:"applied_limit,omitempty"`
+	Provenance    WaterfallProvenance    `json:"provenance"`
+	Sanitization  *WaterfallSanitization `json:"sanitization,omitempty"`
+}
+
+type WaterfallInterpretation struct {
+	EvidenceQuality string   `json:"evidence_quality"`
+	ClaimType       string   `json:"claim_type"`
+	Summary         string   `json:"summary"`
+	Limitations     []string `json:"limitations"`
+}
+
+type WaterfallSummary struct {
+	Start        string   `json:"start"`
+	End          string   `json:"end"`
+	DurationMs   int64    `json:"duration_ms"`
+	SpanCount    int      `json:"span_count"`
+	ServiceCount int      `json:"service_count"`
+	ErrorCount   int      `json:"error_count"`
+	MaxDepth     int      `json:"max_depth"`
+	RootSpanIDs  []string `json:"root_span_ids"`
+}
+
+type WaterfallSpan struct {
+	SpanID        string `json:"span_id"`
+	ParentSpanID  string `json:"parent_span_id,omitempty"`
+	Service       string `json:"service"`
+	Operation     string `json:"operation"`
+	Kind          string `json:"kind"`
+	Status        string `json:"status"`
+	StartOffsetMs int64  `json:"start_offset_ms"`
+	DurationMs    int64  `json:"duration_ms"`
+	SelfTimeMs    int64  `json:"self_time_ms"`
+	Depth         int    `json:"depth"`
+}
+
+type WaterfallSelectedSpan struct {
+	SpanID             string           `json:"span_id"`
+	ParentSpanID       string           `json:"parent_span_id,omitempty"`
+	Service            string           `json:"service"`
+	Operation          string           `json:"operation"`
+	Kind               string           `json:"kind"`
+	Status             string           `json:"status"`
+	StartOffsetMs      int64            `json:"start_offset_ms"`
+	DurationMs         int64            `json:"duration_ms"`
+	SelfTimeMs         int64            `json:"self_time_ms"`
+	Depth              int              `json:"depth"`
+	Attributes         map[string]any   `json:"attributes,omitempty"`
+	ResourceAttributes map[string]any   `json:"resource_attributes,omitempty"`
+	Events             []map[string]any `json:"events,omitempty"`
+	Links              []map[string]any `json:"links,omitempty"`
+}
+
+type WaterfallData struct {
+	Summary                    WaterfallSummary       `json:"summary"`
+	Spans                      []WaterfallSpan        `json:"spans"`
+	SlowestSpans               []WaterfallSpan        `json:"slowest_spans,omitempty"`
+	LargestSelfTimeContributors []WaterfallSpan       `json:"largest_self_time_contributors,omitempty"`
+	SelectedSpan               *WaterfallSelectedSpan `json:"selected_span,omitempty"`
+}
+
+type WaterfallSanitizerLimits struct {
+	MaxSpans      int  `json:"max_spans,omitempty"`
+	MaxBytes      int  `json:"max_bytes,omitempty"`
+	MaxDepth      int  `json:"max_depth,omitempty"`
+	IncludeEvents bool `json:"include_events,omitempty"`
+	IncludeLinks  bool `json:"include_links,omitempty"`
+}
+
+type WaterfallSanitizer struct {
+	Version           string                    `json:"version"`
+	CategoriesApplied []string                  `json:"categories_applied,omitempty"`
+	Truncated         bool                      `json:"truncated"`
+	Partial           bool                      `json:"partial"`
+	Limits            *WaterfallSanitizerLimits `json:"limits,omitempty"`
+}
+
 // NewGetTraceWaterfallHandler relays the trace service's sanitized waterfall
 // evidence verbatim; building and redaction happen server-side.
 func NewGetTraceWaterfallHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {

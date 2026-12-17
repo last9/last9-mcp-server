@@ -1,0 +1,183 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.dr-sample{font:11px/1.35 var(--l9-font-mono);background:var(--l9-bg-secondary);padding:7px 9px;border:1px solid var(--l9-border);border-radius:4px;word-break:break-word}
+.dr-form{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Drop Rule Builder</h1>
+        <span id="share-pill" class="l9-pill info" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <a id="reference" class="l9-link" target="_blank" rel="noopener" hidden>Open in Logs</a>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading log patterns" hidden></div>
+  <div id="banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div id="controls" class="l9-controls" hidden>
+    <input id="search" class="l9-input" type="search" placeholder="Filter patterns…" aria-label="Filter patterns">
+  </div>
+  <div id="list" class="l9-triage"></div>
+  <div id="empty" class="l9-empty" hidden>No recurring log patterns found.</div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 drop rule builder', version: '1.0.0' }, {});
+let latest = null, refURL = '', expanded = false, query = '', selectedIdx = null;
+const el = (s) => document.querySelector(s);
+
+function parseResult(result) {
+  if (result?.structuredContent && typeof result.structuredContent === 'object') return result.structuredContent;
+  const txt = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+  if (!txt) return null;
+  try { return JSON.parse(txt); } catch { return null; }
+}
+
+function showBanner(msg, kind) {
+  const b = el('#banner');
+  b.hidden = !msg;
+  b.className = `l9-banner${kind ? ' ' + kind : ''}`;
+  b.textContent = msg || '';
+}
+
+function btn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `l9-btn${cls ? ' ' + cls : ''}`;
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+function sharePct(p) { return Number(p.share_percent ?? p.share ?? 0).toFixed(1); }
+
+async function createDropRule(ruleName, matchSubstring) {
+  if (!ruleName || !matchSubstring) { showBanner('Rule name and match pattern are required.', 'error'); return; }
+  showBanner('Submitting drop rule…', '');
+  try {
+    const res = await app.callServerTool({
+      name: 'add_drop_rule',
+      arguments: {
+        name: ruleName,
+        filters: [{ key: 'attributes["service.name"]', value: latest?.service || '', operator: 'equals' }],
+        body_match: matchSubstring,
+      },
+    });
+    if (res?.isError) showBanner(res?.content?.[0]?.text || 'Failed to add drop rule', 'error');
+    else showBanner(`Created drop rule "${ruleName}".`, 'ok');
+  } catch (err) {
+    showBanner(err?.message || 'Drop rule creation failed or cancelled', 'error');
+  }
+}
+
+function renderDrawer(pattern) {
+  const caps = app.getHostCapabilities() || {};
+  const d = document.createElement('div'); d.className = 'l9-drawer';
+  const grid = document.createElement('div'); grid.className = 'l9-kv-grid';
+  for (const [k, v] of [
+    ['Template', pattern.template],
+    ['Occurrences', String(pattern.count ?? 0)],
+    ['Est. Volume Saved', `${sharePct(pattern)}%`],
+    ['Service / Env', `${latest?.service || '—'} (${latest?.env || 'all'})`],
+  ]) {
+    const box = document.createElement('div');
+    const kl = document.createElement('div'); kl.className = 'l9-kv-label'; kl.textContent = k;
+    const kv = document.createElement('div'); kv.className = 'l9-kv-value l9-mono'; kv.textContent = v;
+    box.append(kl, kv); grid.append(box);
+  }
+  d.append(grid);
+  if (pattern.sample) {
+    const sample = document.createElement('div'); sample.className = 'dr-sample'; sample.textContent = pattern.sample;
+    d.append(sample);
+  }
+  const acts = document.createElement('div'); acts.className = 'dr-form';
+  const nameIn = document.createElement('input'); nameIn.className = 'l9-input'; nameIn.type = 'text';
+  nameIn.value = `drop-${latest?.service || 'logs'}-${pattern.idx + 1}`;
+  nameIn.setAttribute('aria-label', 'Drop rule name');
+  if (caps.serverTools) {
+    acts.append(nameIn, btn('Create drop rule', 'primary', () => createDropRule(nameIn.value.trim(), pattern.template)));
+  }
+  if (caps.updateModelContext) {
+    acts.append(btn('Pin pattern', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned log pattern (${sharePct(pattern)}% share, count=${pattern.count}): ${pattern.template}` }] })));
+  }
+  d.append(acts);
+  return d;
+}
+
+function render(result) {
+  const parsed = parseResult(result);
+  if (parsed) {
+    latest = parsed;
+    if (result?._meta?.reference_url) refURL = result._meta.reference_url;
+    el('#loading').hidden = true;
+    showBanner('', '');
+  }
+  if (!latest) return;
+  const patterns = (latest.patterns || []).map((p, i) => ({ ...p, idx: i }));
+  const topShare = patterns.length ? sharePct(patterns[0]) : '0.0';
+
+  el('#share-pill').hidden = patterns.length === 0;
+  el('#share-pill').textContent = `Top pattern ${topShare}%`;
+  el('#meta').textContent = `${latest.service || 'Service'} · Env ${latest.env || 'all'}`;
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[
+    ['Patterns', String(latest.total_patterns ?? patterns.length)],
+    ['Top Share', `${topShare}%`],
+    ['Service', latest.service || '—'],
+  ].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+
+  const ref = el('#reference'); ref.hidden = !refURL;
+  ref.onclick = (e) => { e.preventDefault(); app.openLink({ url: refURL }); };
+
+  const q = query.trim().toLowerCase();
+  const filtered = patterns.filter((p) => !q || `${p.template} ${p.sample || ''}`.toLowerCase().includes(q));
+  el('#controls').hidden = !expanded && patterns.length <= 3;
+  el('#empty').hidden = filtered.length > 0;
+  const visible = expanded ? filtered : filtered.slice(0, 3);
+  el('#list').replaceChildren(...visible.map((p) => {
+    const card = document.createElement('div'); card.className = 'l9-card';
+    const head = document.createElement('div'); head.className = 'l9-card-head';
+    const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'l9-row-btn';
+    rb.setAttribute('aria-expanded', String(selectedIdx === p.idx));
+    rb.onclick = () => { selectedIdx = selectedIdx === p.idx ? null : p.idx; render(); };
+    const pill = document.createElement('span'); pill.className = 'l9-pill info'; pill.textContent = `${sharePct(p)}%`;
+    const tpl = document.createElement('strong'); tpl.className = 'l9-truncate l9-mono'; tpl.textContent = p.template;
+    const cnt = document.createElement('span'); cnt.className = 'l9-meta l9-mono'; cnt.textContent = `${p.count} hits`;
+    rb.append(pill, tpl, cnt);
+    head.append(rb); card.append(head);
+    if (selectedIdx === p.idx) card.append(renderDrawer(p));
+    return card;
+  }));
+
+  const expWrap = el('#expand-wrap'), expBtn = el('#expand-btn');
+  expWrap.hidden = filtered.length <= 3 && !expanded;
+  expBtn.setAttribute('aria-expanded', String(expanded));
+  expBtn.textContent = expanded ? 'Show top 3 patterns' : `Show all ${filtered.length} patterns`;
+  expBtn.onclick = () => { expanded = !expanded; render(); };
+}
+
+el('#search').oninput = (e) => { query = e.target.value; render(); };
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = () => { el('#loading').hidden = false; showBanner('', ''); };
+app.ontoolcancelled = () => { el('#loading').hidden = true; showBanner('Log pattern query cancelled.', 'error'); };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

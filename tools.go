@@ -953,7 +953,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Get Trace Waterfall"),
 		Description: prompts.GetTraceWaterfallDescription,
 		InputSchema: traces.GetTraceWaterfallInputSchema(),
-	}, traces.NewGetTraceWaterfallHandler(client, cfg)))
+	}, withStructuredJSON[traces.GetTraceWaterfallArgs, traces.TraceWaterfallResult](traces.NewGetTraceWaterfallHandler(client, cfg))))
 
 	// Register change events tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{

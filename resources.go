@@ -2,9 +2,8 @@ package main
 
 import (
 	"context"
-	_ "embed"
-	"strings"
 
+	"last9-mcp/internal/apps"
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/utils"
 	"last9-mcp/internal/workflows"
@@ -21,16 +20,10 @@ const (
 	resourceURIInvestigation = "last9://reference/investigation"
 	resourceURIAlerting      = "last9://reference/alerting"
 	resourceURIToolRecipes   = "last9://reference/tool_recipes"
-	resourceURIMetricChart   = "ui://last9/metric-chart"
-	mcpAppsExtension         = "io.modelcontextprotocol/ui"
-	mcpAppsMIMEType          = "text/html;profile=mcp-app"
+	resourceURIMetricChart   = apps.URIMetricChart
+	mcpAppsExtension         = apps.ExtensionID
+	mcpAppsMIMEType          = apps.MIMEType
 )
-
-//go:embed internal/apps/metric_chart.html
-var metricChartHTML string
-
-//go:embed internal/apps/ext-apps-2.0.4.js
-var mcpAppsBridge string
 
 // registerReferenceResources registers whale tool manuals as MCP resources.
 // Always registered (not gated by toolsets) so a metrics-only session can still
@@ -77,23 +70,26 @@ func registerReferenceResources(server *last9mcp.Last9MCPServer) {
 			MIMEType:    "text/markdown",
 		}, handler)
 	}
-	registerMetricChart(server)
+	registerMCPApps(server)
 }
 
-func registerMetricChart(server *last9mcp.Last9MCPServer) {
-	server.Server.AddResource(&mcp.Resource{
-		URI: resourceURIMetricChart, Name: "metric-chart", Title: "Metric chart",
-		Description: "Interactive chart for Prometheus range-query results",
-		MIMEType:    mcpAppsMIMEType, Meta: mcp.Meta{"ui": map[string]any{}},
-	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		if req.Params.URI != resourceURIMetricChart {
-			return nil, mcp.ResourceNotFoundError(req.Params.URI)
-		}
-		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
-			URI: resourceURIMetricChart, MIMEType: mcpAppsMIMEType, Text: strings.Replace(metricChartHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1),
-			Meta: mcp.Meta{"ui": map[string]any{"prefersBorder": true}},
-		}}}, nil
-	})
+func registerMCPApps(server *last9mcp.Last9MCPServer) {
+	for _, spec := range apps.All() {
+		appSpec := spec
+		server.Server.AddResource(&mcp.Resource{
+			URI: appSpec.URI, Name: appSpec.Name, Title: appSpec.Title,
+			Description: appSpec.Description,
+			MIMEType:    mcpAppsMIMEType, Meta: mcp.Meta{"ui": map[string]any{}},
+		}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			if req.Params.URI != appSpec.URI {
+				return nil, mcp.ResourceNotFoundError(req.Params.URI)
+			}
+			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+				URI: appSpec.URI, MIMEType: mcpAppsMIMEType, Text: apps.RenderHTML(appSpec),
+				Meta: mcp.Meta{"ui": map[string]any{"prefersBorder": appSpec.PrefersBorder}},
+			}}}, nil
+		})
+	}
 	server.Server.AddReceivingMiddleware(mcpAppsMiddleware)
 }
 
@@ -101,8 +97,10 @@ func mcpAppsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		if method == "resources/read" {
 			read, ok := req.(*mcp.ReadResourceRequest)
-			if ok && read.Params != nil && read.Params.URI == resourceURIMetricChart && !clientSupportsApps(ctx, req) {
-				return nil, mcp.ResourceNotFoundError(read.Params.URI)
+			if ok && read.Params != nil {
+				if _, isApp := apps.ByURI(read.Params.URI); isApp && !clientSupportsApps(ctx, req) {
+					return nil, mcp.ResourceNotFoundError(read.Params.URI)
+				}
 			}
 		}
 		result, err := next(ctx, method, req)
@@ -119,19 +117,30 @@ func mcpAppsMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 				break
 			}
 			for i, tool := range result.Tools {
-				if tool.Name != "prometheus_range_query" {
+				spec, hasApp := apps.ByTool(tool.Name)
+				isAction := apps.IsAppCallableTool(tool.Name)
+				if !hasApp && !isAction {
 					continue
 				}
-				copy := *tool
-				tool = &copy
-				result.Tools[i] = tool
-				tool.Meta = mcp.Meta{"ui": map[string]any{"resourceUri": resourceURIMetricChart, "visibility": []string{"model", "app"}}}
+				copyTool := *tool
+				meta := make(mcp.Meta, len(tool.Meta)+2)
+				for k, v := range tool.Meta {
+					meta[k] = v
+				}
+				uiMeta := map[string]any{"visibility": []string{"model", "app"}}
+				if hasApp {
+					uiMeta["resourceUri"] = spec.URI
+					meta["ui/resourceUri"] = spec.URI
+				}
+				meta["ui"] = uiMeta
+				copyTool.Meta = meta
+				result.Tools[i] = &copyTool
 			}
 		case *mcp.ListResourcesResult:
 			if !enabled {
 				resources := result.Resources[:0]
 				for _, resource := range result.Resources {
-					if resource.URI != resourceURIMetricChart {
+					if _, isApp := apps.ByURI(resource.URI); !isApp {
 						resources = append(resources, resource)
 					}
 				}

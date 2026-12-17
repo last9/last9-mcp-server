@@ -1,0 +1,262 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.fg-layers{display:flex;flex-direction:column;gap:3px;padding:8px;border:1px solid var(--l9-border);border-radius:6px;background:var(--l9-bg-secondary);overflow-x:auto}
+.fg-row{position:relative;height:22px;min-width:100%}
+.fg-frame{position:absolute;top:0;height:20px;border:1px solid rgba(0,0,0,.22);border-radius:3px;padding:0 5px;font:11px/18px var(--l9-font-mono);color:#111;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.fg-frame:focus-visible{outline:2px solid var(--l9-blue);outline-offset:1px}
+.fg-sub{font-size:11px;color:var(--l9-fg-secondary)}
+.fg-fn-list{display:flex;flex-direction:column;gap:3px;font:11px var(--l9-font-mono);background:var(--l9-bg-secondary);padding:8px;border-radius:4px;border:1px solid var(--l9-border)}
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Flamegraph</h1>
+        <span id="type-pill" class="l9-pill info" hidden></span>
+        <span id="trunc-pill" class="l9-pill threat" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <button id="zoom-reset" class="l9-btn" type="button" hidden>Reset zoom</button>
+      <a id="reference" class="l9-link" target="_blank" rel="noopener" hidden>Open in Profiles</a>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading flamegraph" hidden></div>
+  <div id="banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div id="controls" class="l9-controls" hidden>
+    <input id="search" class="l9-input" type="search" placeholder="Search functions…" aria-label="Search functions">
+  </div>
+  <div id="triage" class="l9-triage"></div>
+  <div id="layers" class="fg-layers" hidden></div>
+  <div id="drawer-host"></div>
+  <div id="empty" class="l9-empty" hidden>No profile samples returned.</div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 flamegraph', version: '1.0.0' }, {});
+const PALETTE = ['#f59e0b', '#fb923c', '#f87171', '#fbbf24', '#34d399', '#60a5fa', '#a78bfa'];
+let latest = null, refURL = '', expanded = false, query = '', zoomNode = null, selectedFrame = null;
+const topFnCache = new Map();
+const el = (s) => document.querySelector(s);
+
+function parseResult(result) {
+  if (result?.structuredContent && typeof result.structuredContent === 'object') return result.structuredContent;
+  const txt = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+  if (!txt) return null;
+  try { return JSON.parse(txt); } catch { return null; }
+}
+
+function btn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `l9-btn${cls ? ' ' + cls : ''}`;
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+function flattenFrames(root) {
+  const out = [];
+  function walk(node, depth) {
+    if (!node) return;
+    if (node.name && node.name !== 'root') out.push({ node, depth, name: node.name, self: Number(node.self || 0), value: Number(node.value || 0) });
+    for (const c of (node.children || [])) walk(c, depth + 1);
+  }
+  walk(root, 0);
+  out.sort((a, b) => (b.self - a.self) || (b.value - a.value));
+  return out;
+}
+
+function collectBars(root, maxDepth = 8) {
+  const levels = [];
+  const total = Math.max(1, Number(root?.value || 1));
+  function walk(node, depth, leftPct, widthPct) {
+    if (!node || depth >= maxDepth || widthPct < 0.8) return;
+    if (!levels[depth]) levels[depth] = [];
+    levels[depth].push({ node, depth, leftPct, widthPct });
+    let offset = leftPct;
+    const base = Math.max(1, Number(node.value || 1));
+    for (const child of (node.children || [])) {
+      const cw = (Number(child.value || 0) / base) * widthPct;
+      walk(child, depth + 1, offset, cw);
+      offset += cw;
+    }
+  }
+  walk(root, 0, 0, 100);
+  return { levels, total };
+}
+
+async function fetchTopFunctions(service) {
+  topFnCache.set(service, { loading: true });
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'get_top_functions',
+      arguments: { service, profile_type: latest?.profile_type || 'cpu', limit: 8 },
+    });
+    const parsed = parseResult(res);
+    if (res?.isError) topFnCache.set(service, { error: res?.content?.[0]?.text || 'Failed to load top functions' });
+    else topFnCache.set(service, { data: parsed });
+  } catch (err) {
+    topFnCache.set(service, { error: err?.message || 'Top functions unavailable' });
+  }
+  render();
+}
+
+function renderDrawer(frame, totalSamples) {
+  const caps = app.getHostCapabilities() || {};
+  const d = document.createElement('div'); d.className = 'l9-drawer';
+  const pct = totalSamples > 0 ? ((frame.value / totalSamples) * 100).toFixed(1) : '0.0';
+  const selfPct = totalSamples > 0 ? ((frame.self / totalSamples) * 100).toFixed(1) : '0.0';
+  const grid = document.createElement('div'); grid.className = 'l9-kv-grid';
+  for (const [k, v] of [
+    ['Function', frame.name],
+    ['Self Samples', `${frame.self} (${selfPct}%)`],
+    ['Total Samples', `${frame.value} (${pct}%)`],
+    ['Service', latest?.service || '—'],
+  ]) {
+    const box = document.createElement('div');
+    const kl = document.createElement('div'); kl.className = 'l9-kv-label'; kl.textContent = k;
+    const kv = document.createElement('div'); kv.className = 'l9-kv-value l9-mono'; kv.textContent = v;
+    box.append(kl, kv); grid.append(box);
+  }
+  d.append(grid);
+  const acts = document.createElement('div'); acts.className = 'l9-actions';
+  if (frame.node && frame.node !== zoomNode) {
+    acts.append(btn('Zoom subtree', 'primary', () => { zoomNode = frame.node; expanded = true; render(); }));
+  }
+  if (caps.serverTools && latest?.service) {
+    acts.append(btn('Top functions', '', () => fetchTopFunctions(latest.service)));
+  }
+  if (caps.updateModelContext) {
+    acts.append(btn('Pin hotspot', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned profile hotspot: ${frame.name} on ${latest?.service} (self=${frame.self}, total=${frame.value}, ${pct}%)` }] })));
+  }
+  d.append(acts);
+  const tf = topFnCache.get(latest?.service);
+  if (tf) {
+    const box = document.createElement('div'); box.className = 'fg-fn-list';
+    if (tf.loading) box.textContent = 'Loading top functions…';
+    else if (tf.error) { const b = document.createElement('div'); b.className = 'l9-banner error'; b.textContent = tf.error; box.append(b); }
+    else {
+      const list = tf.data?.top_functions || tf.data?.functions || [];
+      for (const fn of list.slice(0, 5)) {
+        const line = document.createElement('div');
+        line.textContent = `${fn.name}: self ${fn.self_percent ?? fn.self_samples}% · total ${fn.total_percent ?? fn.total_samples}%`;
+        box.append(line);
+      }
+      if (!list.length) box.textContent = 'No top functions returned.';
+    }
+    d.append(box);
+  }
+  return d;
+}
+
+function render(result) {
+  const parsed = parseResult(result);
+  if (parsed) {
+    latest = parsed;
+    zoomNode = parsed.flamegraph || null;
+    if (result?._meta?.reference_url) refURL = result._meta.reference_url;
+    el('#loading').hidden = true;
+    el('#banner').hidden = true;
+  }
+  if (!latest) return;
+  const root = latest.flamegraph;
+  const total = Number(latest.total_samples ?? root?.value ?? 0);
+  const frames = flattenFrames(root);
+
+  el('#type-pill').hidden = !latest.profile_type;
+  el('#type-pill').textContent = String(latest.profile_type || 'cpu').toUpperCase();
+  el('#trunc-pill').hidden = !latest.truncated;
+  el('#trunc-pill').textContent = '● Truncated';
+  el('#meta').textContent = `${latest.service || 'Service'} · ${latest.start || ''} – ${latest.end || ''}`;
+  const topName = frames[0]?.name || '—';
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[
+    ['Total Samples', String(total)],
+    ['Stacks', String(latest.row_count ?? frames.length)],
+    ['Top Hotspot', topName.length > 26 ? topName.slice(0, 26) + '…' : topName],
+  ].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+
+  const ref = el('#reference'); ref.hidden = !refURL;
+  ref.onclick = (e) => { e.preventDefault(); app.openLink({ url: refURL }); };
+  const zr = el('#zoom-reset'); zr.hidden = !zoomNode || zoomNode === root;
+  zr.onclick = () => { zoomNode = root; render(); };
+
+  const q = query.trim().toLowerCase();
+  const filtered = frames.filter((f) => !q || f.name.toLowerCase().includes(q));
+  el('#controls').hidden = !expanded && frames.length <= 3;
+  el('#empty').hidden = frames.length > 0;
+  el('#triage').hidden = expanded || filtered.length === 0;
+  el('#layers').hidden = !expanded || !root;
+
+  if (!expanded) {
+    el('#drawer-host').replaceChildren();
+    el('#triage').replaceChildren(...filtered.slice(0, 3).map((frame) => {
+      const card = document.createElement('div'); card.className = 'l9-card';
+      const head = document.createElement('div'); head.className = 'l9-card-head';
+      const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'l9-row-btn';
+      rb.setAttribute('aria-expanded', String(selectedFrame?.name === frame.name));
+      rb.onclick = () => { selectedFrame = selectedFrame?.name === frame.name ? null : frame; render(); };
+      const pill = document.createElement('span'); pill.className = 'l9-pill threat';
+      const selfPct = total > 0 ? ((frame.self / total) * 100).toFixed(1) : '0.0';
+      pill.textContent = `● ${selfPct}% self`;
+      const title = document.createElement('strong'); title.className = 'l9-truncate l9-mono'; title.textContent = frame.name;
+      const sub = document.createElement('span'); sub.className = 'fg-sub l9-mono'; sub.textContent = `${frame.self} self / ${frame.value} total`;
+      rb.append(pill, title, sub);
+      head.append(rb); card.append(head);
+      if (selectedFrame?.name === frame.name) card.append(renderDrawer(frame, total));
+      return card;
+    }));
+  } else {
+    const activeRoot = zoomNode || root;
+    const { levels } = collectBars(activeRoot);
+    const layerNodes = levels.map((bars, depth) => {
+      const row = document.createElement('div'); row.className = 'fg-row';
+      for (const bar of bars) {
+        const match = !q || bar.node.name.toLowerCase().includes(q);
+        const fb = document.createElement('button'); fb.type = 'button'; fb.className = 'fg-frame';
+        fb.style.left = `${bar.leftPct}%`;
+        fb.style.width = `${Math.max(1.2, bar.widthPct)}%`;
+        fb.style.background = PALETTE[(depth + bar.node.name.length) % PALETTE.length];
+        fb.style.opacity = match ? '1' : '0.3';
+        fb.textContent = bar.node.name;
+        fb.title = `${bar.node.name} (${bar.node.value})`;
+        fb.onclick = () => { selectedFrame = { node: bar.node, name: bar.node.name, self: Number(bar.node.self || 0), value: Number(bar.node.value || 0) }; render(); };
+        row.append(fb);
+      }
+      return row;
+    });
+    el('#layers').replaceChildren(...layerNodes);
+    el('#drawer-host').replaceChildren(...(selectedFrame ? [renderDrawer(selectedFrame, total)] : []));
+  }
+
+  const expWrap = el('#expand-wrap'), expBtn = el('#expand-btn');
+  expWrap.hidden = frames.length <= 3 && !expanded;
+  expBtn.setAttribute('aria-expanded', String(expanded));
+  expBtn.textContent = expanded ? 'Show top 3 hotspots' : `Expand flamegraph (${frames.length} frames)`;
+  expBtn.onclick = () => { expanded = !expanded; render(); };
+}
+
+el('#search').oninput = (e) => { query = e.target.value; render(); };
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = () => { el('#loading').hidden = false; el('#banner').hidden = true; };
+app.ontoolcancelled = () => { el('#loading').hidden = true; el('#banner').hidden = false; el('#banner').className = 'l9-banner error'; el('#banner').textContent = 'Flamegraph query cancelled.'; };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

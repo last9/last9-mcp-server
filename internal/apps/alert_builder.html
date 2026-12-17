@@ -1,0 +1,172 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.ab-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px;border:1px solid var(--l9-border);border-radius:6px;background:var(--l9-bg-secondary)}
+.ab-field{display:flex;flex-direction:column;gap:3px}
+.ab-field.full{grid-column:1 / -1}
+.ab-field label{font-size:10px;font-weight:700;text-transform:uppercase;color:var(--l9-fg-secondary)}
+.ab-field input, .ab-field select{width:100%;max-width:none;flex:0 0 auto;min-height:28px}
+.ab-actions{grid-column:1 / -1;justify-content:flex-start}
+.ab-prose{font:11px/1.45 var(--l9-font-mono);white-space:pre-wrap;background:var(--l9-bg-secondary);padding:8px;border:1px solid var(--l9-border);border-radius:4px;max-height:200px;overflow:auto}
+@media (max-width: 480px) { .ab-form{grid-template-columns:1fr} }
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Alert Builder</h1>
+        <span id="sev-pill" class="l9-pill breach" hidden></span>
+        <span id="type-pill" class="l9-pill info" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <button id="pin" class="l9-btn" type="button" hidden>Pin draft</button>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading alert draft" hidden></div>
+  <div id="banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div class="ab-form">
+    <div class="ab-field"><label for="f-name">Rule Name</label><input id="f-name" class="l9-input" type="text" placeholder="Checkout 5xx Breach"></div>
+    <div class="ab-field"><label for="f-group">Alert Group ID</label><input id="f-group" class="l9-input" type="text" placeholder="entity_id"></div>
+    <div class="ab-field"><label for="f-sev">Severity</label><select id="f-sev" class="l9-select"><option value="breach">Breach</option><option value="threat">Threat</option></select></div>
+    <div class="ab-field"><label for="f-rtype">Algorithm Type</label><select id="f-rtype" class="l9-select"><option value="static">Static</option><option value="anomaly">Anomaly</option></select></div>
+    <div class="ab-field full"><label for="f-expr">Expression (PromQL / KPI comparison)</label><input id="f-expr" class="l9-input l9-mono" type="text" placeholder="sum(rate(http_requests_total[5m])) > 5"></div>
+    <div class="l9-actions ab-actions">
+      <button id="validate-btn" class="l9-btn" type="button">Validate expression</button>
+      <button id="create-btn" class="l9-btn primary" type="button">Create disabled alert</button>
+    </div>
+  </div>
+  <div id="lifecycle-wrap" hidden><pre id="lifecycle" class="ab-prose"></pre></div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 alert builder', version: '1.0.0' }, {});
+let latest = null, expanded = false;
+const el = (s) => document.querySelector(s);
+
+function parseProse(rawText) {
+  const get = (k) => {
+    const m = rawText.match(new RegExp(`^${k}:\\s*(.+)$`, 'mi'));
+    return m ? m[1].trim() : '';
+  };
+  const header = (rawText.split('\n')[0] || '').toLowerCase();
+  return {
+    signal: get('Signal'),
+    objective: get('Objective'),
+    environment: get('Environment'),
+    severity: get('Severity').toLowerCase() === 'threat' ? 'threat' : 'breach',
+    rule_type: header.includes('anomaly') ? 'anomaly' : 'static',
+    raw_text: rawText,
+  };
+}
+
+function parseResult(result) {
+  if (result?.structuredContent && typeof result.structuredContent === 'object') {
+    const sc = result.structuredContent;
+    if (typeof sc.raw_text === 'string' && !sc.signal) return parseProse(sc.raw_text);
+    return sc;
+  }
+  const txt = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+  if (!txt) return null;
+  try { return JSON.parse(txt); } catch { return parseProse(txt); }
+}
+
+function showBanner(msg, kind) {
+  const b = el('#banner');
+  b.hidden = !msg;
+  b.className = `l9-banner${kind ? ' ' + kind : ''}`;
+  b.textContent = msg || '';
+}
+
+function render(result) {
+  const parsed = parseResult(result);
+  if (parsed) {
+    latest = parsed;
+    el('#loading').hidden = true;
+    showBanner('', '');
+    el('#f-sev').value = parsed.severity === 'threat' ? 'threat' : 'breach';
+    el('#f-rtype').value = parsed.rule_type === 'anomaly' ? 'anomaly' : 'static';
+    if (!el('#f-name').value && parsed.signal) el('#f-name').value = `${parsed.signal} Alert`;
+    if (parsed.expression) el('#f-expr').value = parsed.expression;
+  }
+  if (!latest) return;
+  const sev = el('#f-sev').value;
+  el('#sev-pill').hidden = false;
+  el('#sev-pill').className = `l9-pill ${sev === 'threat' ? 'threat' : 'breach'}`;
+  el('#sev-pill').textContent = sev === 'threat' ? '● Threat' : '▲ Breach';
+  el('#type-pill').hidden = false;
+  el('#type-pill').textContent = el('#f-rtype').value === 'anomaly' ? 'Anomaly' : 'Static';
+  el('#meta').textContent = latest.objective || latest.signal || 'Configure alert draft';
+
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[
+    ['Signal', latest.signal || '—'],
+    ['Severity', sev === 'threat' ? 'Threat' : 'Breach'],
+    ['Environment', latest.environment || '—'],
+  ].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+
+  const caps = app.getHostCapabilities() || {};
+  el('#pin').hidden = !caps.updateModelContext;
+  el('#pin').onclick = () => app.updateModelContext({ content: [{ type: 'text', text: `Alert draft: name=${el('#f-name').value}, severity=${el('#f-sev').value}, expr=${el('#f-expr').value}` }] });
+
+  const hasTools = Boolean(caps.serverTools);
+  el('#validate-btn').disabled = !hasTools;
+  el('#create-btn').disabled = !hasTools;
+
+  const hasRaw = Boolean(latest.raw_text);
+  el('#lifecycle').textContent = latest.raw_text || '';
+  el('#lifecycle-wrap').hidden = !expanded || !hasRaw;
+  el('#expand-wrap').hidden = !hasRaw;
+  el('#expand-btn').setAttribute('aria-expanded', String(expanded));
+  el('#expand-btn').textContent = expanded ? 'Hide lifecycle checklist' : 'Show lifecycle checklist';
+  el('#expand-btn').onclick = () => { expanded = !expanded; render(); };
+}
+
+el('#validate-btn').onclick = async () => {
+  const expr = el('#f-expr').value.trim();
+  if (!expr) { showBanner('Enter an expression first.', 'error'); return; }
+  showBanner('Validating expression…', '');
+  try {
+    const res = await app.callServerTool({ name: 'validate_alert_expression', arguments: { expression: expr, rule_type: el('#f-rtype').value } });
+    if (res?.isError) showBanner(res?.content?.[0]?.text || 'Validation failed', 'error');
+    else showBanner(res?.content?.[0]?.text || 'Expression valid.', 'ok');
+  } catch (err) {
+    showBanner(err?.message || 'Validation failed', 'error');
+  }
+};
+
+el('#create-btn').onclick = async () => {
+  const name = el('#f-name').value.trim(), groupID = el('#f-group').value.trim(), expr = el('#f-expr').value.trim();
+  if (!name || !groupID || !expr) { showBanner('Rule Name, Alert Group ID, and Expression are required.', 'error'); return; }
+  showBanner('Submitting disabled alert rule…', '');
+  try {
+    const res = await app.callServerTool({
+      name: 'create_alert',
+      arguments: { alert_group_id: groupID, rule_name: name, expression: expr, severity: el('#f-sev').value, is_disabled: true },
+    });
+    if (res?.isError) showBanner(res?.content?.[0]?.text || 'Create alert failed', 'error');
+    else showBanner(`Created disabled alert "${name}".`, 'ok');
+  } catch (err) {
+    showBanner(err?.message || 'Create alert cancelled or failed', 'error');
+  }
+};
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = () => { el('#loading').hidden = false; showBanner('', ''); };
+app.ontoolcancelled = () => { el('#loading').hidden = true; showBanner('Alert recommendation cancelled.', 'error'); };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

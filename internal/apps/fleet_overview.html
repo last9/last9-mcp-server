@@ -1,0 +1,275 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.fo-sub{font-size:11px;color:var(--l9-fg-secondary)}
+.fo-num{font-family:var(--l9-font-mono);text-align:right;white-space:nowrap}
+.fo-sort{background:none;border:0;color:inherit;font:inherit;font-weight:600;cursor:pointer;padding:0}
+.fo-sort:focus-visible{outline:2px solid var(--l9-blue);outline-offset:2px}
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Discover Services</h1>
+        <span id="err-pill" class="l9-pill breach" hidden></span>
+        <span id="ok-pill" class="l9-pill ok" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <a id="reference" class="l9-link" target="_blank" rel="noopener" hidden>Open in Discover Services</a>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading fleet overview" hidden></div>
+  <div id="banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div id="controls" class="l9-controls" hidden>
+    <input id="search" class="l9-input" type="search" placeholder="Filter service or env..." aria-label="Filter services">
+    <select id="sort" class="l9-select" aria-label="Sort services">
+      <option value="http_5xx_count">Sort: 5xx errors</option>
+      <option value="request_count">Sort: Requests</option>
+      <option value="throughput_rpm">Sort: RPM</option>
+      <option value="http_4xx_count">Sort: 4xx errors</option>
+      <option value="grpc_error_count">Sort: gRPC errors</option>
+    </select>
+  </div>
+  <div id="triage" class="l9-triage"></div>
+  <div id="table-wrap" class="l9-table-wrap" hidden>
+    <table class="l9-table">
+      <thead><tr><th>Service</th><th>Env</th><th class="fo-num">Requests</th><th class="fo-num">RPM</th><th class="fo-num">4xx</th><th class="fo-num">5xx</th><th class="fo-num">gRPC Err</th><th>Actions</th></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+  <div id="empty" class="l9-empty" hidden>No services matched in this window.</div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 fleet overview', version: '1.0.0' }, {});
+let latest = null, refURL = '', expanded = false, query = '', sortCol = null, selectedKey = null;
+const perfCache = new Map();
+const el = (s) => document.querySelector(s);
+const fmtNum = (n) => Number.isFinite(Number(n)) ? Number(n).toLocaleString(undefined, { maximumFractionDigits: 1 }) : '0';
+
+function btn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `l9-btn${cls ? ' ' + cls : ''}`;
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+function rowKey(r) { return `${r.service}::${r.env || ''}`; }
+
+async function loadPerf(row) {
+  const key = rowKey(row);
+  perfCache.set(key, { loading: true });
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'get_service_performance_details',
+      arguments: {
+        service_name: row.service,
+        env: row.env || undefined,
+        start_time_iso: latest?.start_time,
+        end_time_iso: latest?.end_time,
+        top_n: 5,
+      },
+    });
+    if (res?.isError) {
+      perfCache.set(key, { error: res?.content?.[0]?.text || 'Performance lookup failed' });
+    } else {
+      let data = res?.structuredContent;
+      if (!data && res?.content?.[0]?.text) {
+        try { data = JSON.parse(res.content[0].text); } catch { data = { raw: res.content[0].text.slice(0, 400) }; }
+      }
+      perfCache.set(key, { data });
+    }
+  } catch (err) {
+    perfCache.set(key, { error: err?.message || 'Performance lookup failed' });
+  }
+  render();
+}
+
+function renderPerfBlock(state) {
+  const box = document.createElement('div');
+  if (state.loading) { box.className = 'l9-meta'; box.textContent = 'Loading performance details…'; return box; }
+  if (state.error) { box.className = 'l9-banner error'; box.textContent = state.error; return box; }
+  const d = state.data || {};
+  if (d.raw) { box.className = 'l9-meta'; box.textContent = d.raw; return box; }
+  const grid = document.createElement('div'); grid.className = 'l9-kv-grid';
+  const summary = d.response_times_summary || d.latency || {};
+  const entries = [];
+  if (d.apdex_score_latest != null) entries.push(['Apdex', String(d.apdex_score_latest)]);
+  if (d.availability_latest != null) entries.push(['Availability', `${d.availability_latest}%`]);
+  if (d.error_percentage_latest != null) entries.push(['Error %', `${d.error_percentage_latest}%`]);
+  for (const [k, v] of Object.entries(summary)) entries.push([k.toUpperCase(), String(v)]);
+  if (!entries.length && d.top_operations?.by_response_time?.length) {
+    for (const op of d.top_operations.by_response_time.slice(0, 3)) {
+      const [name, val] = Object.entries(op)[0] || [];
+      if (name) entries.push([name, `${fmtNum(val)}ms`]);
+    }
+  }
+  if (!entries.length) {
+    entries.push(['Service', d.service_name || '—'], ['Env', d.env || '—']);
+  }
+  for (const [k, v] of entries.slice(0, 6)) {
+    const item = document.createElement('div');
+    const kl = document.createElement('div'); kl.className = 'l9-kv-label'; kl.textContent = k;
+    const kv = document.createElement('div'); kv.className = 'l9-kv-value l9-mono'; kv.textContent = v;
+    item.append(kl, kv); grid.append(item);
+  }
+  box.append(grid);
+  return box;
+}
+
+function renderDrawer(row) {
+  const caps = app.getHostCapabilities() || {};
+  const d = document.createElement('div'); d.className = 'l9-drawer';
+  const grid = document.createElement('div'); grid.className = 'l9-kv-grid';
+  for (const [k, v] of [
+    ['Service', row.service],
+    ['Environment', row.env || '—'],
+    ['Requests', fmtNum(row.request_count)],
+    ['Throughput', `${fmtNum(row.throughput_rpm)} rpm`],
+    ['HTTP 4xx', fmtNum(row.http_4xx_count)],
+    ['HTTP 5xx', fmtNum(row.http_5xx_count)],
+    ['gRPC Errors', fmtNum(row.grpc_error_count)],
+  ]) {
+    const box = document.createElement('div');
+    const kl = document.createElement('div'); kl.className = 'l9-kv-label'; kl.textContent = k;
+    const kv = document.createElement('div'); kv.className = 'l9-kv-value l9-mono'; kv.textContent = v;
+    box.append(kl, kv); grid.append(box);
+  }
+  d.append(grid);
+  const acts = document.createElement('div'); acts.className = 'l9-actions';
+  if (caps.serverTools) acts.append(btn('Inspect performance', 'primary', () => loadPerf(row)));
+  if (caps.updateModelContext) acts.append(btn('Pin service', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned service: ${row.service} (env=${row.env}), req=${row.request_count}, 5xx=${row.http_5xx_count}, grpc_err=${row.grpc_error_count}` }] })));
+  if (caps.message) acts.append(btn('Check logs', '', () => app.sendMessage({ role: 'user', content: [{ type: 'text', text: `Check error logs for service ${row.service} in ${row.env || 'current env'}.` }] })));
+  d.append(acts);
+  const perf = perfCache.get(rowKey(row));
+  if (perf) d.append(renderPerfBlock(perf));
+  return d;
+}
+
+function render(result) {
+  if (result?.structuredContent) {
+    latest = result.structuredContent;
+    if (result._meta?.reference_url) refURL = result._meta.reference_url;
+    el('#loading').hidden = true;
+    el('#banner').hidden = true;
+  }
+  if (!latest) return;
+  const rows = [...(latest.rows || [])];
+  const sum = (k) => rows.reduce((a, r) => a + Number(r[k] || 0), 0);
+  const total5xx = sum('http_5xx_count');
+  const totalGRPC = sum('grpc_error_count');
+  const total4xx = sum('http_4xx_count');
+  const totalReq = sum('request_count');
+  const errSvcs = rows.filter((r) => (r.http_5xx_count || 0) + (r.grpc_error_count || 0) > 0).length;
+
+  el('#err-pill').hidden = errSvcs === 0;
+  el('#err-pill').textContent = `▲ ${errSvcs} with 5xx/gRPC errors`;
+  el('#ok-pill').hidden = errSvcs > 0 || rows.length === 0;
+  el('#ok-pill').textContent = '✓ 0 server errors';
+  el('#meta').textContent = `Env ${latest.env_scope || '.*'} · ${latest.window_minutes || 60}m window · ${latest.matched_count ?? rows.length} matched`;
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[['Services', String(rows.length)], ['Requests', fmtNum(totalReq)], ['5xx', fmtNum(total5xx)], ['4xx', fmtNum(total4xx)], ['gRPC Err', fmtNum(totalGRPC)]].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+  const ref = el('#reference'); ref.hidden = !refURL;
+  ref.onclick = (e) => { e.preventDefault(); app.openLink({ url: refURL }); };
+
+  const activeSort = sortCol || (errSvcs > 0 ? 'http_5xx_count' : (latest.sort_by || 'request_count'));
+  el('#sort').value = activeSort;
+  const q = query.trim().toLowerCase();
+  const filtered = rows.filter((r) => !q || `${r.service} ${r.env}`.toLowerCase().includes(q));
+  filtered.sort((a, b) => (Number(b[activeSort] || 0) - Number(a[activeSort] || 0)) || (a.rank - b.rank));
+
+  const caps = app.getHostCapabilities() || {};
+  el('#controls').hidden = !expanded && rows.length <= 3;
+  el('#empty').hidden = filtered.length > 0;
+  el('#triage').hidden = expanded || filtered.length === 0;
+  el('#table-wrap').hidden = !expanded || filtered.length === 0;
+
+  if (!expanded) {
+    el('#triage').replaceChildren(...filtered.slice(0, 3).map((row) => {
+      const key = rowKey(row);
+      const hasErr = (row.http_5xx_count || 0) + (row.grpc_error_count || 0) > 0;
+      const card = document.createElement('div'); card.className = 'l9-card';
+      const head = document.createElement('div'); head.className = 'l9-card-head';
+      const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'l9-row-btn';
+      rb.setAttribute('aria-expanded', String(selectedKey === key));
+      rb.onclick = () => { selectedKey = selectedKey === key ? null : key; render(); };
+      const badge = document.createElement('span'); badge.className = `l9-pill ${hasErr ? 'breach' : 'ok'}`;
+      badge.textContent = hasErr ? `▲ ${fmtNum((row.http_5xx_count || 0) + (row.grpc_error_count || 0))} err` : '✓ Healthy';
+      const title = document.createElement('strong'); title.className = 'l9-truncate'; title.textContent = row.service;
+      const sub = document.createElement('span'); sub.className = 'fo-sub';
+      sub.textContent = `${row.env || '—'} · ${fmtNum(row.request_count)} req · ${fmtNum(row.throughput_rpm)} rpm`;
+      rb.append(badge, title, sub);
+      const acts = document.createElement('div'); acts.className = 'l9-actions';
+      if (caps.serverTools) acts.append(btn('Perf', '', () => { selectedKey = key; loadPerf(row); }));
+      if (caps.updateModelContext) acts.append(btn('Pin', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned service: ${row.service} (${row.env}), req=${row.request_count}, 5xx=${row.http_5xx_count}` }] })));
+      head.append(rb, acts); card.append(head);
+      if (selectedKey === key) card.append(renderDrawer(row));
+      return card;
+    }));
+  } else {
+    const out = [];
+    for (const row of filtered) {
+      const key = rowKey(row);
+      const tr = document.createElement('tr');
+      if (selectedKey === key) tr.className = 'selected';
+      const tdSvc = document.createElement('td');
+      const sb = document.createElement('button'); sb.type = 'button'; sb.className = 'l9-row-btn';
+      sb.setAttribute('aria-expanded', String(selectedKey === key));
+      sb.textContent = row.service;
+      sb.onclick = () => { selectedKey = selectedKey === key ? null : key; render(); };
+      tdSvc.append(sb);
+      const tdEnv = document.createElement('td'); tdEnv.textContent = row.env || '—';
+      const tdReq = document.createElement('td'); tdReq.className = 'fo-num'; tdReq.textContent = fmtNum(row.request_count);
+      const tdRpm = document.createElement('td'); tdRpm.className = 'fo-num'; tdRpm.textContent = fmtNum(row.throughput_rpm);
+      const td4 = document.createElement('td'); td4.className = 'fo-num'; td4.textContent = fmtNum(row.http_4xx_count);
+      const td5 = document.createElement('td'); td5.className = 'fo-num'; td5.textContent = fmtNum(row.http_5xx_count);
+      const tdG = document.createElement('td'); tdG.className = 'fo-num'; tdG.textContent = fmtNum(row.grpc_error_count);
+      const tdAct = document.createElement('td');
+      const acts = document.createElement('div'); acts.className = 'l9-actions';
+      if (caps.serverTools) acts.append(btn('Perf', '', () => { selectedKey = key; loadPerf(row); }));
+      if (caps.updateModelContext) acts.append(btn('Pin', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned service: ${row.service} (${row.env})` }] })));
+      tdAct.append(acts);
+      tr.append(tdSvc, tdEnv, tdReq, tdRpm, td4, td5, tdG, tdAct);
+      out.push(tr);
+      if (selectedKey === key) {
+        const dtr = document.createElement('tr');
+        const dtd = document.createElement('td'); dtd.colSpan = 8; dtd.append(renderDrawer(row));
+        dtr.append(dtd); out.push(dtr);
+      }
+    }
+    el('#tbody').replaceChildren(...out);
+  }
+
+  const expWrap = el('#expand-wrap'), expBtn = el('#expand-btn');
+  expWrap.hidden = filtered.length <= 3 && !expanded;
+  expBtn.setAttribute('aria-expanded', String(expanded));
+  expBtn.textContent = expanded ? 'Show top 3 triage services' : `Show all ${filtered.length} services`;
+  expBtn.onclick = () => { expanded = !expanded; render(); };
+}
+
+el('#search').oninput = (e) => { query = e.target.value; render(); };
+el('#sort').onchange = (e) => { sortCol = e.target.value; render(); };
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = () => { el('#loading').hidden = false; el('#banner').hidden = true; };
+app.ontoolcancelled = () => { el('#loading').hidden = true; el('#banner').hidden = false; el('#banner').className = 'l9-banner error'; el('#banner').textContent = 'Service summary cancelled.'; };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added 14 interactive SEP-1865 MCP Apps (`ui://last9/*`) for `prometheus_range_query` (with deploy/change-event overlays and thresholds), `get_alerts`, `get_exceptions` (with collapsible in-app stack-trace frames), `get_service_summary`, `get_trace_waterfall`, `get_service_logs`/`get_logs`, `get_service_traces`/`get_traces`, `get_service_operations_summary`, `get_workspace_overview`, `get_flamegraph`, `get_service_dependency_graph` (with directed SVG topology and error callouts), `recommend_alert_config`, `preview_dashboard`, and `get_log_patterns`, gated behind `io.modelcontextprotocol/ui` with `_meta.ui` and `_meta["ui/resourceUri"]` metadata and `hostContext.displayMode` support.
 - `create_alert_group` creates an empty AlertStudio alert group with UI-matching defaults, refuses case-insensitive duplicate names, and returns its id for the existing alert-authoring workflow (#860).
 - Loops read tools (`loops` toolset): `get_loops_status`, `list_loop_templates`, `list_loops`, and `get_loop`. They call org Loops routes, map `LOOPS_NOT_ENABLED` to an actionable response, and redact secret-bearing graph fields and values, including Cookie headers, on `get_loop`. Create and lifecycle tools are follow-ups (#638).
 - `search_tools` can return names only, typed signatures, or full schemas through `detail_level`; its documented and schema-enforced limit is 500, and Code Mode emits compact JSON for discovery and script results (#821).

@@ -1,0 +1,379 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.ex-sub{font-size:11px;color:var(--l9-fg-secondary);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ex-msg{font:11px/1.35 var(--l9-font-mono);color:var(--l9-fg-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.ex-traces{display:flex;flex-direction:column;gap:4px;margin-top:4px}
+.ex-trace-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:5px 8px;border:1px solid var(--l9-border);border-radius:4px;background:var(--l9-bg-secondary)}
+.ex-stack{border:1px solid var(--l9-border);border-radius:6px;background:var(--l9-bg-secondary);padding:8px;display:flex;flex-direction:column;gap:5px}
+.ex-stack-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+.ex-frame{display:flex;flex-direction:column;gap:3px;padding:4px 7px;border:1px solid var(--l9-border-subtle);border-radius:4px;background:var(--l9-bg-primary)}
+.ex-frame.inapp{border-color:var(--l9-info-bd)}
+.ex-frame-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font:11px/1.35 var(--l9-font-mono)}
+.ex-frame-loc{color:var(--l9-fg-secondary);overflow-wrap:anywhere}
+.ex-code{margin:0;padding:4px 6px;border-radius:4px;background:var(--l9-bg-tertiary);font:11px/1.35 var(--l9-font-mono);overflow-x:auto;color:var(--l9-fg-primary)}
+.ex-muted{opacity:.78}
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Exceptions</h1>
+        <span id="status-pill" class="l9-pill breach" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <a id="reference" class="l9-link" target="_blank" rel="noopener" hidden>Open in Discover Exceptions</a>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading exceptions" hidden></div>
+  <div id="banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div id="controls" class="l9-controls" hidden>
+    <input id="search" class="l9-input" type="search" placeholder="Filter exceptions…" aria-label="Filter exceptions">
+    <select id="sort" class="l9-select" aria-label="Sort exceptions">
+      <option value="count">Sort: Count</option>
+      <option value="service">Sort: Service</option>
+      <option value="recent">Sort: Last seen</option>
+    </select>
+  </div>
+  <div id="triage" class="l9-triage"></div>
+  <div id="table-wrap" class="l9-table-wrap" hidden>
+    <table class="l9-table">
+      <thead><tr><th>Exception</th><th>Service</th><th>Span</th><th>Env</th><th>Count</th><th>Last seen</th><th>Actions</th></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+  <div id="empty" class="l9-empty" hidden>No exceptions found in this window.</div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 exceptions board', version: '1.1.0' }, {});
+let latest = null, refURL = '', expanded = false, query = '', sortKey = 'count', selectedID = null;
+const traceCache = new Map();
+const expandedStacks = new Set();
+const el = (s) => document.querySelector(s);
+const fmtTime = (iso) => iso ? new Date(iso).toLocaleString() : '—';
+const isVendorFrame = (fn, loc) => /node_modules|node:internal|\/usr\/lib|site-packages|\/runtime\/|^runtime\.|^net\/http\.|^java\.|^javax\.|^sun\.|^jdk\.|vendor\/|<anonymous>/i.test(`${fn} ${loc}`);
+
+function btn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `l9-btn${cls ? ' ' + cls : ''}`;
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+function parseStackFrames(row) {
+  if (Array.isArray(row?.frames) && row.frames.length) {
+    return row.frames.map((f) => {
+      const fn = f.function || f.func || f.name || '(anonymous)';
+      const loc = [f.file || f.filename, f.line ?? f.lineno].filter((v) => v !== undefined && v !== '').join(':');
+      const inApp = typeof f.in_app === 'boolean' ? f.in_app : !isVendorFrame(fn, loc);
+      return { fn, loc, inApp, code: f.code || f.context_line || '' };
+    });
+  }
+  const raw = row?.stacktrace || row?.exception_stacktrace || row?.stack || '';
+  if (!raw || typeof raw !== 'string') return [];
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const frames = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let m = line.match(/^at\s+(?:(.+?)\s+\((.+?)\)|(.+?:\d+(?::\d+)?))$/);
+    if (m) {
+      const fn = m[1] || '(anonymous)', loc = m[2] || m[3] || '';
+      frames.push({ fn, loc, inApp: !isVendorFrame(fn, loc), code: '' });
+      continue;
+    }
+    m = line.match(/^File\s+"([^"]+)",\s+line\s+(\d+),\s+in\s+(.+)$/);
+    if (m) {
+      const loc = `${m[1]}:${m[2]}`, fn = m[3];
+      const next = lines[i + 1] && !lines[i + 1].startsWith('File ') ? lines[++i] : '';
+      frames.push({ fn, loc, inApp: !isVendorFrame(fn, loc), code: next });
+      continue;
+    }
+    if (lines[i + 1] && /^[^\s].+:\d+$/.test(lines[i + 1])) {
+      const fn = line, loc = lines[++i];
+      frames.push({ fn, loc, inApp: !isVendorFrame(fn, loc), code: '' });
+    }
+  }
+  return frames;
+}
+
+function extractTraceIDs(res) {
+  const txt = (res?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+  const matches = txt.match(/\b[0-9a-f]{32}\b/gi) || [];
+  return [...new Set(matches)].slice(0, 6);
+}
+
+async function pullTraces(row) {
+  const key = row.exception_id || row.fingerprint;
+  traceCache.set(key, { loading: true });
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'get_service_traces',
+      arguments: {
+        service_name: row.service_name,
+        env: row.deployment_environment || undefined,
+        start_time_iso: latest?.start_time,
+        end_time_iso: latest?.end_time,
+        limit: 10,
+      },
+    });
+    if (res?.isError) {
+      traceCache.set(key, { error: res?.content?.[0]?.text || 'Failed to fetch traces' });
+    } else {
+      traceCache.set(key, { ids: extractTraceIDs(res), raw: (res?.content?.[0]?.text || '').slice(0, 280) });
+    }
+  } catch (err) {
+    traceCache.set(key, { error: err?.message || 'Trace lookup unavailable' });
+  }
+  render();
+}
+
+function renderDrawer(row) {
+  const caps = app.getHostCapabilities() || {};
+  const id = row.exception_id || row.fingerprint;
+  const msg = row.exception_message || row.message || '';
+  const rel = row.release || row.service_version || row.version || '';
+  const users = row.affected_users ?? row.users;
+  const d = document.createElement('div'); d.className = 'l9-drawer';
+
+  if (msg) {
+    const mEl = document.createElement('div'); mEl.className = 'ex-code'; mEl.textContent = msg;
+    d.append(mEl);
+  }
+
+  const grid = document.createElement('div'); grid.className = 'l9-kv-grid';
+  const pairs = [
+    ['Exception Type', row.exception_type || '—'],
+    ['Service', row.service_name || '—'],
+    ['Span', row.span_name || '—'],
+    ['Environment', row.deployment_environment || 'Not Set'],
+    ['Fingerprint', row.fingerprint || '—'],
+    ['First Seen', fmtTime(row.first_seen_local || row.first_seen)],
+    ['Last Seen', fmtTime(row.last_seen_local || row.last_seen)],
+    ['Occurrences', String(row.count ?? 0)],
+  ];
+  if (rel) pairs.push(['Release', rel]);
+  if (users !== undefined && users !== null) pairs.push(['Users', String(users)]);
+
+  for (const [k, v] of pairs) {
+    const box = document.createElement('div');
+    const kl = document.createElement('div'); kl.className = 'l9-kv-label'; kl.textContent = k;
+    const kv = document.createElement('div'); kv.className = 'l9-kv-value l9-mono'; kv.textContent = v;
+    box.append(kl, kv); grid.append(box);
+  }
+  d.append(grid);
+
+  const frames = parseStackFrames(row);
+  if (frames.length) {
+    const inAppFrames = frames.filter((f) => f.inApp);
+    const hasHiddenRuntime = inAppFrames.length > 0 && inAppFrames.length < frames.length;
+    const showAll = expandedStacks.has(id) || !hasHiddenRuntime;
+    const visibleFrames = showAll ? frames : inAppFrames;
+    const stackBox = document.createElement('div'); stackBox.className = 'ex-stack';
+    const sh = document.createElement('div'); sh.className = 'ex-stack-head';
+    const stTitle = document.createElement('span'); stTitle.className = 'l9-kv-label';
+    stTitle.textContent = `Stack Trace · ${inAppFrames.length} In app / ${frames.length} total`;
+    sh.append(stTitle);
+    if (hasHiddenRuntime) {
+      const tBtn = btn(showAll ? 'Hide runtime frames' : `Show all ${frames.length} frames`, 'ex-stack-toggle', () => {
+        if (expandedStacks.has(id)) expandedStacks.delete(id); else expandedStacks.add(id);
+        render();
+      });
+      tBtn.setAttribute('aria-expanded', String(showAll));
+      sh.append(tBtn);
+    }
+    stackBox.append(sh);
+    for (const f of visibleFrames) {
+      const rowEl = document.createElement('div'); rowEl.className = `ex-frame${f.inApp ? ' inapp' : ' ex-muted'}`;
+      const top = document.createElement('div'); top.className = 'ex-frame-top';
+      const tag = document.createElement('span'); tag.className = `l9-pill ${f.inApp ? 'info' : 'threat'}`;
+      tag.textContent = f.inApp ? 'In app' : 'Runtime';
+      const fnEl = document.createElement('strong'); fnEl.textContent = f.fn;
+      const locEl = document.createElement('span'); locEl.className = 'ex-frame-loc'; locEl.textContent = f.loc;
+      top.append(tag, fnEl, locEl);
+      rowEl.append(top);
+      if (f.code) {
+        const pre = document.createElement('pre'); pre.className = 'ex-code'; pre.textContent = f.code;
+        rowEl.append(pre);
+      }
+      stackBox.append(rowEl);
+    }
+    d.append(stackBox);
+  }
+
+  const acts = document.createElement('div'); acts.className = 'l9-actions';
+  if (caps.serverTools) {
+    acts.append(btn('Open related traces', 'primary', () => pullTraces(row)));
+  } else if (caps.message) {
+    acts.append(btn('Ask chat for traces', 'primary', () => app.sendMessage({ role: 'user', content: [{ type: 'text', text: `Find traces for ${row.exception_type} on ${row.service_name} (${row.span_name}).` }] })));
+  }
+  if (caps.updateModelContext) {
+    acts.append(btn('Pin to chat', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned exception: ${row.exception_type} in ${row.service_name} (${row.span_name}), count=${row.count}, fingerprint=${row.fingerprint}` }] })));
+  }
+  if (row.url) {
+    const a = document.createElement('a'); a.className = 'l9-link'; a.textContent = 'Open in Last9'; a.href = row.url; a.target = '_blank'; a.rel = 'noopener';
+    a.onclick = (e) => { e.preventDefault(); app.openLink({ url: row.url }); };
+    acts.append(a);
+  }
+  d.append(acts);
+  const state = traceCache.get(id);
+  if (state) {
+    const box = document.createElement('div'); box.className = 'ex-traces';
+    if (state.loading) {
+      box.textContent = 'Loading related traces…';
+    } else if (state.error) {
+      const b = document.createElement('div'); b.className = 'l9-banner error'; b.textContent = state.error; box.append(b);
+    } else if (state.ids?.length) {
+      for (const tid of state.ids) {
+        const tr = document.createElement('div'); tr.className = 'ex-trace-row';
+        const span = document.createElement('span'); span.className = 'l9-mono'; span.textContent = tid;
+        const tActs = document.createElement('div'); tActs.className = 'l9-actions';
+        if (caps.updateModelContext) {
+          tActs.append(btn('Pin trace', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned trace_id=${tid} for ${row.service_name} (${row.exception_type})` }] })));
+        }
+        if (caps.message) {
+          tActs.append(btn('Inspect waterfall', 'primary', () => app.sendMessage({ role: 'user', content: [{ type: 'text', text: `Show the trace waterfall for trace_id ${tid}.` }] })));
+        }
+        tr.append(span, tActs); box.append(tr);
+      }
+    } else {
+      const m = document.createElement('div'); m.className = 'l9-meta'; m.textContent = state.raw || 'No trace IDs found in service traces.'; box.append(m);
+    }
+    d.append(box);
+  }
+  return d;
+}
+
+function render(result) {
+  if (result?.structuredContent) {
+    latest = result.structuredContent;
+    if (result._meta?.reference_url) refURL = result._meta.reference_url;
+    el('#loading').hidden = true;
+    el('#banner').hidden = true;
+  }
+  if (!latest) return;
+  const rows = [...(latest.exceptions || [])];
+  const totalCount = rows.reduce((s, r) => s + Number(r.count || 0), 0);
+  const services = new Set(rows.map((r) => r.service_name).filter(Boolean));
+  const pill = el('#status-pill');
+  pill.hidden = rows.length === 0;
+  pill.textContent = `▲ ${rows.length} groups`;
+  el('#meta').textContent = `${fmtTime(latest.start_time_local || latest.start_time)} – ${fmtTime(latest.end_time_local || latest.end_time)}`;
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[['Occurrences', String(totalCount)], ['Matched', String(latest.matched_count ?? rows.length)], ['Services', String(services.size)]].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+  const linkURL = refURL || rows.find((r) => r.url)?.url || '';
+  const ref = el('#reference'); ref.hidden = !linkURL;
+  ref.onclick = (e) => { e.preventDefault(); app.openLink({ url: linkURL }); };
+
+  const q = query.trim().toLowerCase();
+  const filtered = rows.filter((r) => !q || `${r.exception_type} ${r.exception_message || r.message || ''} ${r.service_name} ${r.span_name} ${r.deployment_environment}`.toLowerCase().includes(q));
+  filtered.sort((a, b) => {
+    if (sortKey === 'service') return String(a.service_name).localeCompare(String(b.service_name)) || (b.count - a.count);
+    if (sortKey === 'recent') return String(b.last_seen || '').localeCompare(String(a.last_seen || ''));
+    return (b.count || 0) - (a.count || 0);
+  });
+
+  const caps = app.getHostCapabilities() || {};
+  el('#controls').hidden = !expanded && rows.length <= 3;
+  el('#empty').hidden = filtered.length > 0;
+  el('#triage').hidden = expanded || filtered.length === 0;
+  el('#table-wrap').hidden = !expanded || filtered.length === 0;
+
+  if (!expanded) {
+    el('#triage').replaceChildren(...filtered.slice(0, 3).map((row) => {
+      const id = row.exception_id || row.fingerprint;
+      const rel = row.release || row.service_version || row.version || '';
+      const users = row.affected_users ?? row.users;
+      const msg = row.exception_message || row.message || '';
+      const card = document.createElement('div'); card.className = 'l9-card';
+      const head = document.createElement('div'); head.className = 'l9-card-head';
+      const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'l9-row-btn';
+      rb.setAttribute('aria-expanded', String(selectedID === id));
+      rb.onclick = () => { selectedID = selectedID === id ? null : id; render(); };
+      const cnt = document.createElement('span'); cnt.className = 'l9-pill breach'; cnt.textContent = `▲ ${row.count}`;
+      const title = document.createElement('strong'); title.className = 'l9-truncate'; title.textContent = row.exception_type || 'Exception';
+      const sub = document.createElement('span'); sub.className = 'ex-sub';
+      sub.textContent = `${row.service_name} · ${row.span_name} · ${row.deployment_environment || 'Not Set'}`;
+      rb.append(cnt, title, sub);
+      if (rel) { const rp = document.createElement('span'); rp.className = 'l9-pill info'; rp.textContent = rel; rb.append(rp); }
+      if (users !== undefined && users !== null) { const up = document.createElement('span'); up.className = 'l9-pill threat'; up.textContent = `${users} users`; rb.append(up); }
+      if (msg) { const me = document.createElement('div'); me.className = 'ex-msg'; me.textContent = msg; rb.append(me); }
+      const acts = document.createElement('div'); acts.className = 'l9-actions';
+      if (caps.serverTools) acts.append(btn('Traces', '', () => { selectedID = id; pullTraces(row); }));
+      if (caps.updateModelContext) acts.append(btn('Pin', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned exception: ${row.exception_type} on ${row.service_name} (${row.span_name}), count=${row.count}` }] })));
+      head.append(rb, acts); card.append(head);
+      if (selectedID === id) card.append(renderDrawer(row));
+      return card;
+    }));
+  } else {
+    const tbody = el('#tbody');
+    const out = [];
+    for (const row of filtered) {
+      const id = row.exception_id || row.fingerprint;
+      const tr = document.createElement('tr');
+      if (selectedID === id) tr.className = 'selected';
+      const tdType = document.createElement('td');
+      const selBtn = document.createElement('button'); selBtn.type = 'button'; selBtn.className = 'l9-row-btn';
+      selBtn.setAttribute('aria-expanded', String(selectedID === id));
+      selBtn.textContent = row.exception_type || 'Exception';
+      selBtn.onclick = () => { selectedID = selectedID === id ? null : id; render(); };
+      tdType.append(selBtn);
+      const tdSvc = document.createElement('td'); tdSvc.textContent = row.service_name || '—';
+      const tdSpan = document.createElement('td'); tdSpan.className = 'l9-mono'; tdSpan.textContent = row.span_name || '—';
+      const tdEnv = document.createElement('td'); tdEnv.textContent = row.deployment_environment || 'Not Set';
+      const tdCnt = document.createElement('td'); tdCnt.className = 'l9-mono'; tdCnt.textContent = String(row.count ?? 0);
+      const tdLast = document.createElement('td'); tdLast.textContent = fmtTime(row.last_seen_local || row.last_seen);
+      const tdAct = document.createElement('td');
+      const acts = document.createElement('div'); acts.className = 'l9-actions';
+      if (caps.serverTools) acts.append(btn('Traces', '', () => { selectedID = id; pullTraces(row); }));
+      if (row.url) {
+        const a = document.createElement('a'); a.className = 'l9-link'; a.textContent = 'View'; a.href = row.url; a.target = '_blank'; a.rel = 'noopener';
+        a.onclick = (e) => { e.preventDefault(); app.openLink({ url: row.url }); };
+        acts.append(a);
+      }
+      tdAct.append(acts);
+      tr.append(tdType, tdSvc, tdSpan, tdEnv, tdCnt, tdLast, tdAct);
+      out.push(tr);
+      if (selectedID === id) {
+        const dtr = document.createElement('tr');
+        const dtd = document.createElement('td'); dtd.colSpan = 7; dtd.append(renderDrawer(row));
+        dtr.append(dtd); out.push(dtr);
+      }
+    }
+    tbody.replaceChildren(...out);
+  }
+
+  const expWrap = el('#expand-wrap'), expBtn = el('#expand-btn');
+  expWrap.hidden = filtered.length <= 3 && !expanded;
+  expBtn.setAttribute('aria-expanded', String(expanded));
+  expBtn.textContent = expanded ? 'Show top 3 triage exceptions' : `Show all ${filtered.length} exceptions`;
+  expBtn.onclick = () => { expanded = !expanded; render(); };
+}
+
+el('#search').oninput = (e) => { query = e.target.value; render(); };
+el('#sort').onchange = (e) => { sortKey = e.target.value; render(); };
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  if (context?.displayMode) document.documentElement.dataset.displayMode = context.displayMode;
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = () => { el('#loading').hidden = false; el('#banner').hidden = true; };
+app.ontoolcancelled = () => { el('#loading').hidden = true; el('#banner').hidden = false; el('#banner').className = 'l9-banner error'; el('#banner').textContent = 'Exceptions query cancelled.'; };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

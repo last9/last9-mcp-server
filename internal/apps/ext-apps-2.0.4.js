@@ -6,10 +6,19 @@ class qB {
     this.pending = new Map();
     this.nextID = 1;
     this.resizeObserver = undefined;
+    this.hostCapabilities = {};
+  }
+
+  set ontoolinput(handler) {
+    this.handlers.set("ui/notifications/tool-input", handler);
   }
 
   set ontoolresult(handler) {
     this.handlers.set("ui/notifications/tool-result", handler);
+  }
+
+  set ontoolcancelled(handler) {
+    this.handlers.set("ui/notifications/tool-cancelled", handler);
   }
 
   set onhostcontextchanged(handler) {
@@ -20,8 +29,24 @@ class qB {
     return this.hostContext;
   }
 
+  getHostCapabilities() {
+    return this.hostCapabilities || {};
+  }
+
   openLink(params) {
     return this.request("ui/open-link", params);
+  }
+
+  callServerTool(params) {
+    return this.request("tools/call", params);
+  }
+
+  updateModelContext(params) {
+    return this.request("ui/update-model-context", params);
+  }
+
+  sendMessage(params) {
+    return this.request("ui/message", params);
   }
 
   request(method, params) {
@@ -42,7 +67,8 @@ class qB {
       appCapabilities: this.appCapabilities,
       protocolVersion: "2025-11-21"
     });
-    this.hostContext = initialized.hostContext;
+    this.hostContext = initialized?.hostContext;
+    this.hostCapabilities = initialized?.hostCapabilities || {};
     this.notify("ui/notifications/initialized");
     this.observeSize();
   }
@@ -69,7 +95,7 @@ class qB {
     report();
     this.resizeObserver = new ResizeObserver(report);
     this.resizeObserver.observe(root);
-    this.resizeObserver.observe(document.body);
+    if (document.body) this.resizeObserver.observe(document.body);
   }
 
   receive(event) {
@@ -89,8 +115,18 @@ class qB {
       else pending.resolve(message.result);
       return;
     }
+    if (message.method === "ui/notifications/tool-input") {
+      const handler = this.handlers.get("ui/notifications/tool-input");
+      if (handler) handler(message.params);
+      return;
+    }
     if (message.method === "ui/notifications/tool-result") {
       const handler = this.handlers.get("ui/notifications/tool-result");
+      if (handler) handler(message.params);
+      return;
+    }
+    if (message.method === "ui/notifications/tool-cancelled") {
+      const handler = this.handlers.get("ui/notifications/tool-cancelled");
       if (handler) handler(message.params);
       return;
     }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/apm"
+	"last9-mcp/internal/apps"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
@@ -207,6 +208,10 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 				if linked != tc.want {
 					t.Errorf("tool UI metadata = %v, want %v", linked, tc.want)
 				}
+				legacyURI, hasLegacyURI := tool.Meta["ui/resourceUri"].(string)
+				if hasLegacyURI != tc.want || (tc.want && legacyURI != resourceURIMetricChart) {
+					t.Errorf("tool compat ui/resourceUri = %q (%v), want %v", legacyURI, hasLegacyURI, tc.want)
+				}
 			}
 		})
 	}
@@ -308,7 +313,7 @@ func TestMetricChartModuleBindsApp(t *testing.T) {
 }
 
 func TestMetricChartBridgeDoesNotDispatchUntrustedMethodNames(t *testing.T) {
-	if strings.Contains(mcpAppsBridge, "handlers.get(message.method)") {
+	if strings.Contains(apps.BridgeJS(), "handlers.get(message.method)") {
 		t.Fatal("bridge dispatches a host-controlled method name")
 	}
 }
@@ -531,11 +536,133 @@ process.exit(0);
 
 func metricChartModule(t *testing.T) string {
 	t.Helper()
-	body := strings.Replace(metricChartHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1)
+	spec, ok := apps.ByURI(resourceURIMetricChart)
+	if !ok {
+		t.Fatal("metric-chart app spec missing")
+	}
+	body := apps.RenderHTML(spec)
 	start := strings.Index(body, `<script type="module">`)
 	end := strings.Index(body, "</script>")
 	if start < 0 || end < 0 || end <= start {
 		t.Fatal("metric chart module not found")
 	}
 	return body[start+len(`<script type="module">`) : end]
+}
+
+func TestAll14AppsAdvertisedAndPreserveToolMeta(t *testing.T) {
+	wantApps := map[string]string{
+		"prometheus_range_query":         apps.URIMetricChart,
+		"get_alerts":                     apps.URIAlertsPanel,
+		"get_exceptions":                 apps.URIExceptionsBoard,
+		"get_service_summary":            apps.URIFleetOverview,
+		"get_trace_waterfall":            apps.URITraceWaterfall,
+		"get_service_logs":               apps.URILogExplorer,
+		"get_logs":                       apps.URILogExplorer,
+		"get_service_traces":             apps.URITraceList,
+		"get_traces":                     apps.URITraceList,
+		"get_service_operations_summary": apps.URIOperationsTable,
+		"get_workspace_overview":         apps.URIWorkspaceOverview,
+		"get_flamegraph":                 apps.URIFlamegraph,
+		"get_service_dependency_graph":   apps.URIDependencyMap,
+		"recommend_alert_config":         apps.URIAlertBuilder,
+		"preview_dashboard":              apps.URIDashboardPreview,
+		"get_log_patterns":               apps.URIDropRuleBuilder,
+	}
+	actionTools := []string{
+		"get_change_events", "acknowledge_alert", "mute_alert_group", "reassign_alert",
+		"get_service_performance_details", "get_service_traces", "get_service_logs",
+		"get_top_functions", "validate_alert_expression", "create_alert",
+		"validate_dashboard", "create_dashboard", "patch_dashboard", "add_drop_rule",
+	}
+	for _, appsEnabled := range []bool{false, true} {
+		name := "plain"
+		caps := &mcp.ClientCapabilities{}
+		if appsEnabled {
+			name = "apps"
+			caps = &mcp.ClientCapabilities{Extensions: map[string]any{
+				mcpAppsExtension: map[string]any{"mimeTypes": []any{mcpAppsMIMEType}},
+			}}
+		}
+		t.Run(name, func(t *testing.T) {
+			server := newRegisterTestServer(t)
+			registerReferenceResources(server)
+			if _, err := registerAllTools(server, testToolRegistrationConfig()); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			ct, st := mcp.NewInMemoryTransports()
+			ss, err := server.Server.Connect(ctx, st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ss.Close()
+			session, err := mcp.NewClient(&mcp.Implementation{Name: "multi-app-test", Version: Version}, &mcp.ClientOptions{Capabilities: caps}).Connect(ctx, ct, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+
+			resMap := map[string]bool{}
+			for r, err := range session.Resources(ctx, nil) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				resMap[r.URI] = true
+			}
+			for _, spec := range apps.All() {
+				if resMap[spec.URI] != appsEnabled {
+					t.Errorf("resource %s listed = %v, want %v", spec.URI, resMap[spec.URI], appsEnabled)
+				}
+				_, readErr := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: spec.URI})
+				if appsEnabled && readErr != nil {
+					t.Errorf("ReadResource(%s) failed: %v", spec.URI, readErr)
+				}
+				if !appsEnabled && readErr == nil {
+					t.Errorf("ReadResource(%s) succeeded for plain client", spec.URI)
+				}
+			}
+
+			listed, err := session.ListTools(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			byName := map[string]*mcp.Tool{}
+			for _, tool := range listed.Tools {
+				byName[tool.Name] = tool
+			}
+			for toolName, wantURI := range wantApps {
+				tool := byName[toolName]
+				if tool == nil {
+					t.Fatalf("missing tool %s", toolName)
+				}
+				ui, hasUI := tool.Meta["ui"].(map[string]any)
+				if hasUI != appsEnabled {
+					t.Errorf("%s _meta.ui present = %v, want %v", toolName, hasUI, appsEnabled)
+				}
+				if appsEnabled && ui["resourceUri"] != wantURI {
+					t.Errorf("%s resourceUri = %v, want %s", toolName, ui["resourceUri"], wantURI)
+				}
+				legacyURI, hasLegacy := tool.Meta["ui/resourceUri"].(string)
+				if hasLegacy != appsEnabled || (appsEnabled && legacyURI != wantURI) {
+					t.Errorf("%s ui/resourceUri = %q (%v), want %v (%s)", toolName, legacyURI, hasLegacy, appsEnabled, wantURI)
+				}
+			}
+			for _, preserved := range []string{"get_alerts", "get_service_summary"} {
+				if got, _ := byName[preserved].Meta["anthropic/alwaysLoad"].(bool); !got {
+					t.Errorf("%s lost anthropic/alwaysLoad when appsEnabled=%v", preserved, appsEnabled)
+				}
+			}
+			for _, actionName := range actionTools {
+				tool := byName[actionName]
+				if tool == nil {
+					t.Fatalf("missing action tool %s", actionName)
+				}
+				_, hasUI := tool.Meta["ui"]
+				if hasUI != appsEnabled {
+					t.Errorf("action tool %s _meta.ui present = %v, want %v", actionName, hasUI, appsEnabled)
+				}
+			}
+		})
+	}
 }

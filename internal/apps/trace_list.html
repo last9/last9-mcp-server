@@ -1,0 +1,264 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.tl-sub{font-size:11px;color:var(--l9-fg-secondary)}
+.tl-num{font-family:var(--l9-font-mono);text-align:right;white-space:nowrap}
+.tl-wf{display:flex;flex-direction:column;gap:4px;background:var(--l9-bg-secondary);padding:8px;border:1px solid var(--l9-border);border-radius:4px}
+.tl-wf-row{display:flex;justify-content:space-between;gap:8px;font:11px var(--l9-font-mono)}
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Traces</h1>
+        <span id="err-pill" class="l9-pill breach" hidden></span>
+        <span id="ok-pill" class="l9-pill ok" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <a id="reference" class="l9-link" target="_blank" rel="noopener" hidden>Open in Traces</a>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading traces" hidden></div>
+  <div id="banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div id="controls" class="l9-controls" hidden>
+    <input id="search" class="l9-input" type="search" placeholder="Filter traces…" aria-label="Filter traces">
+    <select id="sort" class="l9-select" aria-label="Sort traces">
+      <option value="duration">Sort: Slowest</option>
+      <option value="errors">Sort: Errors first</option>
+      <option value="recent">Sort: Most recent</option>
+    </select>
+  </div>
+  <div id="triage" class="l9-triage"></div>
+  <div id="table-wrap" class="l9-table-wrap" hidden>
+    <table class="l9-table">
+      <thead><tr><th>Status</th><th>Operation</th><th>Service</th><th>Trace ID</th><th class="tl-num">Duration</th><th>Actions</th></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+  <div id="empty" class="l9-empty" hidden>No traces found in this window.</div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 trace list', version: '1.0.0' }, {});
+let latest = null, refURL = '', expanded = false, query = '', sortKey = 'duration', selectedID = null;
+const wfCache = new Map();
+const el = (s) => document.querySelector(s);
+
+function parseResult(result) {
+  if (result?.structuredContent && typeof result.structuredContent === 'object') return result.structuredContent;
+  const txt = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+  if (!txt) return null;
+  try { const parsed = JSON.parse(txt); return Array.isArray(parsed) ? { data: parsed } : parsed; }
+  catch { return null; }
+}
+
+function toMs(val) {
+  const n = Number(val || 0);
+  if (!Number.isFinite(n)) return 0;
+  return n > 100000 ? Math.round((n / 1e6) * 10) / 10 : Math.round(n * 10) / 10;
+}
+
+function isErr(row) {
+  const st = String(row.status_code || row.StatusCode || '').toUpperCase();
+  return st.includes('ERROR') || st.includes('ERR') || st.startsWith('5');
+}
+
+function normalizeRows(data) {
+  const raw = data?.data || data?.traces || data?.items || [];
+  return (Array.isArray(raw) ? raw : []).map((r, idx) => ({
+    key: String(r.trace_id || r.TraceId || idx) + ':' + String(r.span_id || r.SpanId || idx),
+    traceID: String(r.trace_id || r.TraceId || ''),
+    spanID: String(r.span_id || r.SpanId || ''),
+    operation: String(r.span_name || r.SpanName || r.operation || 'span'),
+    service: String(r.service_name || r.ServiceName || r.service || '—'),
+    kind: String(r.span_kind || r.SpanKind || '—'),
+    durationMs: toMs(r.duration ?? r.Duration ?? r.duration_ms),
+    timestamp: r.timestamp || r.Timestamp || '',
+    isError: isErr(r),
+    status: String(r.status_code || r.StatusCode || 'OK'),
+  }));
+}
+
+function btn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `l9-btn${cls ? ' ' + cls : ''}`;
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+async function loadWaterfall(row) {
+  if (!row.traceID) return;
+  wfCache.set(row.key, { loading: true });
+  render();
+  try {
+    const res = await app.callServerTool({ name: 'get_trace_waterfall', arguments: { trace_id: row.traceID } });
+    const parsed = parseResult(res);
+    if (res?.isError) wfCache.set(row.key, { error: res?.content?.[0]?.text || 'Failed to load waterfall' });
+    else wfCache.set(row.key, { data: parsed?.data || parsed });
+  } catch (err) {
+    wfCache.set(row.key, { error: err?.message || 'Waterfall unavailable' });
+  }
+  render();
+}
+
+function renderDrawer(row) {
+  const caps = app.getHostCapabilities() || {};
+  const d = document.createElement('div'); d.className = 'l9-drawer';
+  const grid = document.createElement('div'); grid.className = 'l9-kv-grid';
+  for (const [k, v] of [
+    ['Trace ID', row.traceID || '—'],
+    ['Span ID', row.spanID || '—'],
+    ['Service', row.service],
+    ['Operation', row.operation],
+    ['Duration', `${row.durationMs} ms`],
+    ['Status', row.isError ? `▲ ${row.status}` : row.status],
+  ]) {
+    const box = document.createElement('div');
+    const kl = document.createElement('div'); kl.className = 'l9-kv-label'; kl.textContent = k;
+    const kv = document.createElement('div'); kv.className = 'l9-kv-value l9-mono'; kv.textContent = v;
+    box.append(kl, kv); grid.append(box);
+  }
+  d.append(grid);
+  const acts = document.createElement('div'); acts.className = 'l9-actions';
+  if (caps.serverTools && row.traceID) acts.append(btn('Load waterfall', 'primary', () => loadWaterfall(row)));
+  if (caps.message && row.traceID) acts.append(btn('Ask chat', '', () => app.sendMessage({ role: 'user', content: [{ type: 'text', text: `Inspect full waterfall for trace_id ${row.traceID}.` }] })));
+  if (caps.updateModelContext) acts.append(btn('Pin trace', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned trace ${row.traceID} (${row.service} ${row.operation}, ${row.durationMs}ms, status=${row.status})` }] })));
+  d.append(acts);
+
+  const wf = wfCache.get(row.key);
+  if (wf) {
+    const box = document.createElement('div'); box.className = 'tl-wf';
+    if (wf.loading) box.textContent = 'Loading trace spans…';
+    else if (wf.error) { const b = document.createElement('div'); b.className = 'l9-banner error'; b.textContent = wf.error; box.append(b); }
+    else {
+      const spans = wf.data?.spans || wf.data?.slowest_spans || [];
+      for (const s of spans.slice(0, 6)) {
+        const line = document.createElement('div'); line.className = 'tl-wf-row';
+        const left = document.createElement('span'); left.textContent = `${s.service}: ${s.operation}`;
+        const right = document.createElement('span'); right.textContent = `${s.duration_ms}ms`;
+        line.append(left, right); box.append(line);
+      }
+      if (!spans.length) box.textContent = 'Waterfall loaded.';
+    }
+    d.append(box);
+  }
+  return d;
+}
+
+function render(result) {
+  const parsed = parseResult(result);
+  if (parsed) {
+    latest = parsed;
+    if (result?._meta?.reference_url) refURL = result._meta.reference_url;
+    el('#loading').hidden = true;
+    el('#banner').hidden = true;
+  }
+  if (!latest) return;
+  const rows = normalizeRows(latest);
+  const errs = rows.filter((r) => r.isError).length;
+  const maxMs = rows.reduce((m, r) => Math.max(m, r.durationMs), 0);
+  const avgMs = rows.length ? Math.round((rows.reduce((s, r) => s + r.durationMs, 0) / rows.length) * 10) / 10 : 0;
+
+  el('#err-pill').hidden = errs === 0;
+  el('#err-pill').textContent = `▲ ${errs} Error trace${errs === 1 ? '' : 's'}`;
+  el('#ok-pill').hidden = errs > 0 || rows.length === 0;
+  el('#ok-pill').textContent = '✓ All OK';
+  el('#meta').textContent = latest.message || `${rows.length} traces returned`;
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[['Traces', String(rows.length)], ['Errors', String(errs)], ['Max', `${maxMs}ms`], ['Avg', `${avgMs}ms`]].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+
+  const ref = el('#reference'); ref.hidden = !refURL;
+  ref.onclick = (e) => { e.preventDefault(); app.openLink({ url: refURL }); };
+
+  const q = query.trim().toLowerCase();
+  const filtered = rows.filter((r) => !q || `${r.traceID} ${r.service} ${r.operation} ${r.status}`.toLowerCase().includes(q));
+  filtered.sort((a, b) => {
+    if (sortKey === 'errors') return (Number(b.isError) - Number(a.isError)) || (b.durationMs - a.durationMs);
+    if (sortKey === 'recent') return String(b.timestamp).localeCompare(String(a.timestamp));
+    return b.durationMs - a.durationMs;
+  });
+
+  const caps = app.getHostCapabilities() || {};
+  el('#controls').hidden = !expanded && rows.length <= 3;
+  el('#empty').hidden = filtered.length > 0;
+  el('#triage').hidden = expanded || filtered.length === 0;
+  el('#table-wrap').hidden = !expanded || filtered.length === 0;
+
+  if (!expanded) {
+    el('#triage').replaceChildren(...filtered.slice(0, 3).map((row) => {
+      const card = document.createElement('div'); card.className = 'l9-card';
+      const head = document.createElement('div'); head.className = 'l9-card-head';
+      const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'l9-row-btn';
+      rb.setAttribute('aria-expanded', String(selectedID === row.key));
+      rb.onclick = () => { selectedID = selectedID === row.key ? null : row.key; render(); };
+      const pill = document.createElement('span'); pill.className = `l9-pill ${row.isError ? 'breach' : 'ok'}`;
+      pill.textContent = row.isError ? '▲ Error' : '✓ OK';
+      const title = document.createElement('strong'); title.className = 'l9-truncate'; title.textContent = `${row.service}: ${row.operation}`;
+      const sub = document.createElement('span'); sub.className = 'tl-sub l9-mono'; sub.textContent = `${row.durationMs}ms · ${row.traceID.slice(0, 12)}…`;
+      rb.append(pill, title, sub);
+      const acts = document.createElement('div'); acts.className = 'l9-actions';
+      if (caps.serverTools && row.traceID) acts.append(btn('Waterfall', '', () => { selectedID = row.key; loadWaterfall(row); }));
+      if (caps.updateModelContext) acts.append(btn('Pin', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned trace ${row.traceID} (${row.service}, ${row.durationMs}ms)` }] })));
+      head.append(rb, acts); card.append(head);
+      if (selectedID === row.key) card.append(renderDrawer(row));
+      return card;
+    }));
+  } else {
+    const out = [];
+    for (const row of filtered) {
+      const tr = document.createElement('tr');
+      if (selectedID === row.key) tr.className = 'selected';
+      const tdSt = document.createElement('td');
+      const pill = document.createElement('span'); pill.className = `l9-pill ${row.isError ? 'breach' : 'ok'}`; pill.textContent = row.isError ? '▲ Error' : '✓ OK';
+      tdSt.append(pill);
+      const tdOp = document.createElement('td');
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'l9-row-btn'; b.textContent = row.operation;
+      b.setAttribute('aria-expanded', String(selectedID === row.key));
+      b.onclick = () => { selectedID = selectedID === row.key ? null : row.key; render(); };
+      tdOp.append(b);
+      const tdSvc = document.createElement('td'); tdSvc.textContent = row.service;
+      const tdId = document.createElement('td'); tdId.className = 'l9-mono'; tdId.textContent = row.traceID.slice(0, 12) || '—';
+      const tdDur = document.createElement('td'); tdDur.className = 'tl-num'; tdDur.textContent = `${row.durationMs}ms`;
+      const tdAct = document.createElement('td');
+      if (caps.serverTools && row.traceID) tdAct.append(btn('Waterfall', '', () => { selectedID = row.key; loadWaterfall(row); }));
+      tr.append(tdSt, tdOp, tdSvc, tdId, tdDur, tdAct); out.push(tr);
+      if (selectedID === row.key) {
+        const dtr = document.createElement('tr'); const dtd = document.createElement('td'); dtd.colSpan = 6;
+        dtd.append(renderDrawer(row)); dtr.append(dtd); out.push(dtr);
+      }
+    }
+    el('#tbody').replaceChildren(...out);
+  }
+
+  const expWrap = el('#expand-wrap'), expBtn = el('#expand-btn');
+  expWrap.hidden = filtered.length <= 3 && !expanded;
+  expBtn.setAttribute('aria-expanded', String(expanded));
+  expBtn.textContent = expanded ? 'Show top 3 triage traces' : `Show all ${filtered.length} traces`;
+  expBtn.onclick = () => { expanded = !expanded; render(); };
+}
+
+el('#search').oninput = (e) => { query = e.target.value; render(); };
+el('#sort').onchange = (e) => { sortKey = e.target.value; render(); };
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = () => { el('#loading').hidden = false; el('#banner').hidden = true; };
+app.ontoolcancelled = () => { el('#loading').hidden = true; el('#banner').hidden = false; el('#banner').className = 'l9-banner error'; el('#banner').textContent = 'Trace query cancelled.'; };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ var typedOutputTools = []string{
 	"get_exceptions",
 	"get_service_operations_summary",
 	"get_service_summary",
+	"get_trace_waterfall",
 	"get_workspace_overview",
 	"list_datasources",
 	"prometheus_instant_query",
@@ -427,5 +429,24 @@ func testTypedWorkspaceContract(t *testing.T, populated bool) {
 	cfg := typedOutputConfig(server.URL)
 	assertRegisteredOutputContract(t, registeredOutputContract[workspace.GetWorkspaceOverviewArgs, any]{
 		name: "get_workspace_overview", handler: workspace.NewGetWorkspaceOverviewHandler(server.Client(), cfg), args: workspace.GetWorkspaceOverviewArgs{},
+	})
+}
+
+func TestTypedTraceWaterfallContract(t *testing.T) {
+	fixture, err := os.ReadFile("contracts/fixtures/evidence-trace-waterfall.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(fixture)
+	}))
+	defer server.Close()
+	cfg := typedOutputConfig(server.URL)
+	handler := withStructuredJSON[traces.GetTraceWaterfallArgs, traces.TraceWaterfallResult](traces.NewGetTraceWaterfallHandler(server.Client(), cfg))
+	assertRegisteredOutputContract(t, registeredOutputContract[traces.GetTraceWaterfallArgs, traces.TraceWaterfallResult]{
+		name:    "get_trace_waterfall",
+		handler: handler,
+		args:    traces.GetTraceWaterfallArgs{TraceID: "0123456789abcdef0123456789abcdef"},
 	})
 }
