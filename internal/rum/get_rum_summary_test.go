@@ -34,7 +34,12 @@ func TestGetRUMSummaryAccountsForEveryQueryBranch(t *testing.T) {
 	for _, soleSuccess := range branches {
 		t.Run("sole_success/"+soleSuccess, func(t *testing.T) {
 			client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
-				branch := summaryQueryBranch(t, r)
+				branch, err := summaryQueryBranch(r)
+				if err != nil {
+					t.Error(err)
+					http.Error(w, "invalid query", http.StatusBadRequest)
+					return
+				}
 				if branch != soleSuccess {
 					http.Error(w, "down", http.StatusBadGateway)
 					return
@@ -64,7 +69,13 @@ func TestGetRUMSummaryAccountsForEveryQueryBranch(t *testing.T) {
 	for _, soleFailure := range branches {
 		t.Run("sole_failure/"+soleFailure, func(t *testing.T) {
 			client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
-				if summaryQueryBranch(t, r) == soleFailure {
+				branch, err := summaryQueryBranch(r)
+				if err != nil {
+					t.Error(err)
+					http.Error(w, "invalid query", http.StatusBadRequest)
+					return
+				}
+				if branch == soleFailure {
 					http.Error(w, "down", http.StatusBadGateway)
 					return
 				}
@@ -86,11 +97,10 @@ func TestGetRUMSummaryAccountsForEveryQueryBranch(t *testing.T) {
 	}
 }
 
-func summaryQueryBranch(t *testing.T, r *http.Request) string {
-	t.Helper()
+func summaryQueryBranch(r *http.Request) (string, error) {
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		t.Fatal(err)
+		return "", fmt.Errorf("read summary query: %w", err)
 	}
 	body := string(raw)
 	previous := r.URL.Query().Get("end") == "1700000000"
@@ -113,18 +123,18 @@ func summaryQueryBranch(t *testing.T, r *http.Request) string {
 	case strings.Contains(body, `"sessions"`):
 		name = "traffic"
 	default:
-		t.Fatalf("unclassified summary query: %s", body)
+		return "", fmt.Errorf("unclassified summary query: %s", body)
 	}
 	if previous {
 		if name == "worst_routes" {
-			return "regressed_routes"
+			return "regressed_routes", nil
 		}
 		if name == "worst_screens" {
-			return "regressed_screens"
+			return "regressed_screens", nil
 		}
-		return fmt.Sprintf("%s.previous_p75", name)
+		return fmt.Sprintf("%s.previous_p75", name), nil
 	}
-	return name
+	return name, nil
 }
 
 func TestGetRUMSummaryVitalsRoutesAndChange(t *testing.T) {
