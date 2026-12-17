@@ -39,8 +39,8 @@ const DefaultAlertsWindow = 15 * time.Minute
 const alertSnapshotClockSkew = 5 * time.Second
 
 type GetAlertsArgs struct {
-	Limit           *int    `json:"limit,omitempty" jsonschema:"Positive cross-rule cap after filtering, default unlimited"`
-	State           string  `json:"state,omitempty" jsonschema:"firing or normal. Omit for both, never null or all."`
+	Limit           *int    `json:"limit,omitempty" jsonschema:"First N matches, default unlimited"`
+	State           string  `json:"state,omitempty" jsonschema:"firing or normal"`
 	TimeISO         string  `json:"time_iso,omitempty" jsonschema:"RFC3339 snapshot time, at or before now; up to 5 seconds of clock skew allowed. Preferred over timestamp; omit both only for a current-time snapshot."`
 	Timestamp       float64 `json:"timestamp,omitempty" jsonschema:"Unix seconds snapshot time, at or before now; up to 5 seconds of clock skew allowed. Deprecated alias; omit both only for a current-time snapshot."`
 	Window          float64 `json:"window,omitempty" jsonschema:"Seconds to look back from the snapshot time (default: 900, range: 1-3600)"`
