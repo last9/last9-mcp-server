@@ -19,7 +19,7 @@ import (
 )
 
 type GetDatabaseServerMetricsArgs struct {
-	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Focus on a specific database type (e.g. postgresql, mysql, oracle, redis, mongodb, mssql, elasticsearch, aerospike). Aerospike metrics include open_connections, memory_free_pct, namespace_memory_free_pct, namespace_memory_used_bytes, reads_per_sec, writes_per_sec, errors_per_sec, disk_available_pct"`
+	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Database type from get_databases"`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back (default: 60)"`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339 format"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339 format"`
@@ -333,7 +333,7 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 		}
 		metricsWg.Wait()
 
-		dbLinkMeta := deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildDatabasesLink())
+		dbLinkMeta := deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildDatabasesLink())
 		if len(results) == 0 {
 			return &mcp.CallToolResult{
 				Meta: dbLinkMeta,

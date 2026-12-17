@@ -18,11 +18,11 @@ var muteWeekdays = map[string]struct{}{"sun": {}, "mon": {}, "tue": {}, "wed": {
 type RecurringMuteWindow struct {
 	Weekdays  []string `json:"weekdays" jsonschema:"(Required) Days the window starts on: sun, mon, tue, wed, thu, fri, sat (1-7 entries)"`
 	StartTime string   `json:"start_time" jsonschema:"(Required) Window start, 24-hour HH:MM in the schedule timezone"`
-	EndTime   string   `json:"end_time" jsonschema:"(Required) Window end, 24-hour HH:MM in the schedule timezone; must differ from start_time. An end at or before start_time ends on the following day"`
+	EndTime   string   `json:"end_time" jsonschema:"(Required) Local HH:MM end. Earlier means next day. Equal times invalid."`
 }
 
 type RecurringMuteSchedule struct {
-	Enabled  bool                  `json:"enabled" jsonschema:"Set true to suppress notifications during the windows, false to keep the schedule stored but inactive"`
+	Enabled  bool                  `json:"enabled" jsonschema:"Suppress during windows, false pauses schedule"`
 	Timezone string                `json:"timezone" jsonschema:"(Required) IANA timezone name, for example Asia/Kolkata"`
 	Windows  []RecurringMuteWindow `json:"windows" jsonschema:"(Required) 1-20 weekly mute windows"`
 }

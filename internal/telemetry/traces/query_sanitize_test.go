@@ -173,6 +173,28 @@ func TestSanitizeTraceJSONQuery_ValidPipelines(t *testing.T) {
 	}
 }
 
+func TestSanitizeTraceJSONQueryRejectsEventGroupby(t *testing.T) {
+	stages := []map[string]interface{}{
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{
+				map[string]interface{}{"function": map[string]interface{}{"$count": []interface{}{}}, "as": "count"},
+			},
+			"groupby": map[string]interface{}{"events['exception.type']": "exception_type"},
+		},
+	}
+
+	err := SanitizeTraceJSONQuery(stages)
+	if err == nil {
+		t.Fatal("expected event groupby to be rejected")
+	}
+	for _, want := range []string{"event fields cannot be aggregate groupby keys", "get_exceptions"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+}
+
 func TestSanitizeTraceJSONQuery_UnknownStageType(t *testing.T) {
 	err := SanitizeTraceJSONQuery([]map[string]interface{}{
 		{"type": "trace_filter"},
@@ -917,6 +939,49 @@ func TestSanitizeTraceJSONQuery_RewritesBrokenExistenceOperators(t *testing.T) {
 			t.Fatalf("missing $notnull rewrite in: %s", s)
 		}
 	})
+
+	t.Run("event $notnull rejects extra operands", func(t *testing.T) {
+		pipeline := []map[string]interface{}{
+			{"type": "filter", "query": map[string]interface{}{
+				"$notnull": []interface{}{"events['exception.type']", "extra"},
+			}},
+		}
+		err := SanitizeTraceJSONQuery(pipeline)
+		if err == nil || !strings.Contains(err.Error(), "$notnull requires exactly one string field") {
+			t.Fatalf("SanitizeTraceJSONQuery() error = %v, want event arity error", err)
+		}
+	})
+
+	t.Run("$notnull rejects a non-string operand", func(t *testing.T) {
+		pipeline := []map[string]interface{}{
+			{"type": "filter", "query": map[string]interface{}{
+				"$notnull": []interface{}{true},
+			}},
+		}
+		err := SanitizeTraceJSONQuery(pipeline)
+		if err == nil || !strings.Contains(err.Error(), "$notnull requires exactly one string field") {
+			t.Fatalf("SanitizeTraceJSONQuery() error = %v, want operand type error", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		operator string
+		args     []interface{}
+	}{
+		{name: "$notnull", operator: "$notnull", args: []interface{}{` `}},
+		{name: "$exists", operator: "$exists", args: []interface{}{``, true}},
+	} {
+		t.Run(tc.name+" rejects an empty field", func(t *testing.T) {
+			pipeline := []map[string]interface{}{
+				{"type": "filter", "query": map[string]interface{}{tc.operator: tc.args}},
+			}
+			err := SanitizeTraceJSONQuery(pipeline)
+			if err == nil || !strings.Contains(err.Error(), "requires a non-empty string field") {
+				t.Fatalf("SanitizeTraceJSONQuery() error = %v, want empty-field error", err)
+			}
+		})
+	}
 
 	t.Run("$exists alongside sibling $neq folds into $and", func(t *testing.T) {
 		stages := []map[string]interface{}{

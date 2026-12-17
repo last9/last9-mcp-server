@@ -110,7 +110,7 @@ func TestCreateAlertGroupSendsAlertManagerClass(t *testing.T) {
 			if !strings.HasPrefix(text, tt.wantJSON) || !strings.Contains(text, "entity_id") || !strings.Contains(text, "do not call create_alert_group again") {
 				t.Fatalf("text = %s", text)
 			}
-			assertAlertLinkMeta(t, result, expectedAlertLink{URL: "/v2/organizations/acme/alerting/groups?alertGroupNames=Checkout", Label: "Open alert group"})
+			assertAlertLinkMeta(t, result, expectedAlertLink{URL: "https://app.last9.io/v2/organizations/acme/alerting/groups?alertGroupNames=Checkout", Label: "Open alert group"})
 		})
 	}
 }
@@ -122,7 +122,7 @@ func TestCreateAlertGroupLinkEncodesName(t *testing.T) {
 	if err != nil || result.IsError {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "/v2/organizations/acme/alerting/groups?alertGroupNames=checkout+%26+payments", Label: "Open alert group"})
+	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "https://app.last9.io/v2/organizations/acme/alerting/groups?alertGroupNames=checkout+%26+payments", Label: "Open alert group"})
 }
 
 func TestCreateAlertGroupBlankNameMakesNoCall(t *testing.T) {

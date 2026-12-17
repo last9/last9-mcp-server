@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "70c4a3b20462e134f803f309f34b17251f8c9988610f0dab796cf4a8cdfce176"
+	const want = "d5db85f623fab8cdf904832dabbe646aadfbdcfbce6f1aa937ff8f4bfd6457da"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -62,6 +62,7 @@ var promptDescriptionFiles = map[string]string{
 	"execute_code.md":                      prompts.ExecuteCodeDescription,
 	"search_tools.md":                      prompts.SearchToolsDescription,
 	"search_docs.md":                       prompts.SearchDocsDescription,
+	"search_ai_knowledge.md":               prompts.SearchAIKnowledgeDescription,
 	"get_alert_config.md":                  prompts.GetAlertConfigDescription,
 	"get_alert_coverage.md":                prompts.GetAlertCoverageDescription,
 	"get_alert_groups.md":                  prompts.GetAlertGroupsDescription,
@@ -90,6 +91,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_log_attributes_for_pipeline.md":   prompts.GetLogAttributesForPipelineDescription,
 	"get_log_patterns.md":                  prompts.GetLogPatternsDescription,
 	"get_logs_base.md":                     prompts.GetLogsDescription,
+	"get_related_logs.md":                  prompts.GetRelatedLogsDescription,
 	"get_metric_status.md":                 prompts.GetMetricStatusDescription,
 	"describe_metric.md":                   prompts.DescribeMetricDescription,
 	"get_notification_channels.md":         prompts.GetNotificationChannelsDescription,
@@ -110,6 +112,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_trace_attributes_for_pipeline.md": prompts.GetTraceAttributesForPipelineDescription,
 	"get_trace_waterfall.md":               prompts.GetTraceWaterfallDescription,
 	"get_workspace_overview.md":            prompts.GetWorkspaceOverviewDescription,
+	"get_resource_link.md":                 prompts.GetResourceLinkDescription,
 	"get_traces_base.md":                   prompts.GetTracesDescription,
 	"grafana_get_dashboard.md":             prompts.GrafanaGetDashboardDescription,
 	"grafana_list_datasources.md":          prompts.GrafanaListDatasourcesDescription,
@@ -779,6 +782,18 @@ func TestDescribeAlertChartDescriptionSaysChartRulesAreDrafts(t *testing.T) {
 	}
 }
 
+// The feedback scrubber matches labeled secrets, JWTs and emails only, so the description must
+// not promise that every credential is redacted.
+func TestSendFeedbackDescriptionStatesRedactionLimits(t *testing.T) {
+	desc := prompts.SendFeedbackDescription
+	if strings.Contains(desc, "Credentials and email addresses are also redacted") {
+		t.Error("send_feedback promises that every credential is redacted")
+	}
+	if !strings.Contains(desc, "Labeled secrets, JWTs and emails are redacted; bare keys are not.") {
+		t.Error("send_feedback does not say which values are redacted and that bare keys are not")
+	}
+}
+
 // Write tools return their UI link in _meta, which many clients do not show the model.
 func TestDescriptionsSayWhereTheLinkIs(t *testing.T) {
 	for file, desc := range promptDescriptionFiles {
@@ -839,6 +854,13 @@ func TestDiscoverChartAlertsStayOnCatalogPath(t *testing.T) {
 	}
 	if !strings.Contains(prompts.RecommendAlertConfigDescription, "For a Discover chart, skip this tool") {
 		t.Error("recommend_alert_config must skip Discover-chart authoring")
+	}
+}
+
+func TestDeleteAlertStopsForConfirmation(t *testing.T) {
+	const stop = "Without explicit deletion confirmation, call get_alert_config only, explain the impact and STOP."
+	if !strings.Contains(prompts.DeleteAlertDescription, stop) {
+		t.Error("delete_alert must stop after inspection until the user confirms deletion")
 	}
 }
 

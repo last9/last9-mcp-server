@@ -151,7 +151,7 @@ func TestGetTraceAttributes_TracesExplorerLink(t *testing.T) {
 				t.Fatalf("handler returned error: %v", err)
 			}
 			raw, _ := res.Meta["reference_url"].(string)
-			want := "/v2/organizations/acme/traces?cluster=cluster-1&from=1770649445&to=1770653045"
+			want := "https://app.last9.io/v2/organizations/acme/traces?cluster=cluster-1&from=1770649445&to=1770653045"
 			if raw != want {
 				t.Fatalf("reference_url = %q, want %q", raw, want)
 			}

@@ -230,8 +230,6 @@ func stableLegacyText(t *testing.T, name, text string) string {
 	t.Helper()
 	var volatile []string
 	switch name {
-	case "get_service_summary":
-		volatile = []string{"start_time", "end_time"}
 	case "get_workspace_overview":
 		volatile = []string{"current_time"}
 	default:
@@ -323,7 +321,7 @@ func testTypedServiceContracts(t *testing.T, populated bool) {
 	defer server.Close()
 	cfg := typedOutputConfig(server.URL)
 	assertRegisteredOutputContract(t, registeredOutputContract[apm.ServiceSummaryArgs, apm.ServiceSummaryResult]{
-		name: "get_service_summary", handler: withStructuredJSON[apm.ServiceSummaryArgs, apm.ServiceSummaryResult](apm.NewServiceSummaryHandler(server.Client(), cfg)), args: apm.ServiceSummaryArgs{LookbackMinutes: 5},
+		name: "get_service_summary", handler: withStructuredJSON[apm.ServiceSummaryArgs, apm.ServiceSummaryResult](apm.NewServiceSummaryHandler(server.Client(), cfg)), args: apm.ServiceSummaryArgs{StartTimeISO: "2023-11-14T22:08:20Z", EndTimeISO: "2023-11-14T22:13:20Z"},
 	})
 	assertRegisteredOutputContract(t, registeredOutputContract[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse]{
 		name: "get_service_operations_summary", handler: withStructuredJSON[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse](apm.NewServiceOperationsSummaryHandler(server.Client(), cfg)), args: apm.ServiceOperationsSummaryArgs{ServiceName: "checkout", LookbackMinutes: 5},
