@@ -393,6 +393,7 @@ func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var dispatchErr error
 	for _, sub := range subs {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -404,17 +405,25 @@ func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
 			Cursor:    &cursor,
 		})
 		if err != nil {
+			dispatchErr = errors.Join(dispatchErr, err)
 			continue
 		}
 		nextCursor := cursor
 		if polled.Cursor != nil {
 			nextCursor = *polled.Cursor
 		}
-		for _, occurrence := range polled.Events {
-			_ = m.store.Deliver(ctx, sub, occurrence, nextCursor)
+		for i, occurrence := range polled.Events {
+			deliveryCursor := cursor
+			if i == len(polled.Events)-1 {
+				deliveryCursor = nextCursor
+			}
+			if err := m.store.Deliver(ctx, sub, occurrence, deliveryCursor); err != nil {
+				dispatchErr = errors.Join(dispatchErr, err)
+				break
+			}
 		}
 	}
-	return nil
+	return dispatchErr
 }
 
 // SignStandardWebhook returns the Standard Webhooks v1 HMAC-SHA256 signature header.

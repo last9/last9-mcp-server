@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -483,5 +484,57 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 	}
 	if _, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{ID: sub.ID}); err == nil {
 		t.Fatal("expected SubscriptionNotFound on second unsubscribe")
+	}
+}
+
+type failingDeliveryStore struct {
+	record         SubscriptionRecord
+	failAt         int
+	deliveries     int
+	deliverCursors []string
+}
+
+func (s *failingDeliveryStore) CreateOrRefresh(_ context.Context, record SubscriptionRecord) (SubscriptionRecord, error) {
+	s.record = record
+	return record, nil
+}
+func (s *failingDeliveryStore) Delete(context.Context, string) error { return nil }
+func (s *failingDeliveryStore) ListActive(context.Context) ([]SubscriptionRecord, error) {
+	return []SubscriptionRecord{s.record}, nil
+}
+func (s *failingDeliveryStore) Deliver(_ context.Context, _ SubscriptionRecord, _ EventOccurrence, cursor string) error {
+	s.deliveries++
+	s.deliverCursors = append(s.deliverCursors, cursor)
+	if s.deliveries == s.failAt {
+		return errors.New("delivery failed")
+	}
+	s.record.Cursor = cursor
+	return nil
+}
+
+func TestDispatchWebhooksDoesNotCommitPartialBatch(t *testing.T) {
+	for _, failAt := range []int{1, 2} {
+		t.Run(strconv.Itoa(failAt), func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []map[string]any{
+					{"rule_id": "one", "rule_name": "One", "state": "firing", "alerts": []any{}},
+					{"rule_id": "two", "rule_name": "Two", "state": "firing", "alerts": []any{}},
+				}})
+			}))
+			defer upstream.Close()
+			mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+			initial, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().Add(-time.Minute).UnixMilli(), State: map[string]string{}}, mgr.cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := &failingDeliveryStore{failAt: failAt, record: SubscriptionRecord{ID: "sub", EventName: EventAlertStateChanged, Cursor: initial}}
+			mgr.SetSubscriptionStoreForTests(store)
+			if err := mgr.DispatchWebhooksOnce(context.Background()); err == nil {
+				t.Fatal("delivery failure was discarded")
+			}
+			if store.record.Cursor != initial {
+				t.Fatalf("cursor = %q, want initial cursor after partial failure", store.record.Cursor)
+			}
+		})
 	}
 }
