@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_trace_waterfall` renders as an interactive trace waterfall (`ui://last9/trace-waterfall`) in MCP Apps clients: span timeline by depth, service, errors-only and text filters, span detail drawer that opens on `selected_span_id` with its attributes, events and links, and an Open in Last9 link. Apps clients also get the parsed waterfall as `structuredContent`; `Content[0].Text` is unchanged (#918).
 - MCP Apps clients get an interactive Log Explorer (`ui://last9/log-table`) for `get_logs` and `get_service_logs`: rows with severity and text filters and an expandable inspector, summary histograms and patterns, sortable aggregate tables, and an "Open in Last9" link. The text result is unchanged, and other clients see neither the resource nor structured content (#917).
 
+## [0.26.1] - 2026-12-16
+
 ### Fixed
 - `get_traces` opens `_meta.reference_url` in trace mode only when the filter pins one `TraceId`; a broad filter that matched one trace, or `TraceId = X OR ...`, now links to its query instead. `trace_links` is capped at 10 instead of 25, and `execute_code` keeps at most 25 deep links per inner call and in its `_meta.links`, which previously grew with every call. `get_resource_link` tells callers to window older traces around their timestamp, since links default to the last 60 minutes (#898).
 
