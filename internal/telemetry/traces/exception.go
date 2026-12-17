@@ -66,13 +66,13 @@ type ExceptionsResult struct {
 
 // GetExceptionsArgs defines the input structure for getting exceptions
 type GetExceptionsArgs struct {
-	Limit           float64 `json:"limit,omitempty" jsonschema:"Maximum number of exceptions to return (optional, default: 20)"`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from current time (default: 60, minimum: 1)"`
-	StartTimeISO    *string `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
+	Limit           float64 `json:"limit,omitempty" jsonschema:"Maximum rows (default 20)"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
+	StartTimeISO    *string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Filter exceptions by service name (e.g. api-service)"`
 	SpanName        *string `json:"span_name,omitempty" jsonschema:"Filter exceptions by span name (e.g. user_service)"`
-	Env             string  `json:"env,omitempty" jsonschema:"Environment to filter exceptions by (e.g. production, staging)"`
+	Env             string  `json:"env,omitempty" jsonschema:"Environment filter"`
 }
 
 // NewGetExceptionsHandler creates a handler for getting exceptions

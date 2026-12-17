@@ -3,6 +3,9 @@ package utils
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -177,5 +180,125 @@ func TestRunChunksParallelHonorsPerCallContextTimeout(t *testing.T) {
 
 	if !errors.Is(results[0].Err, context.DeadlineExceeded) {
 		t.Fatalf("expected context deadline error from chunk fn, got %v", results[0].Err)
+	}
+}
+
+func TestRunChunksParallelStopOnClientErrorCancelsSiblings(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnprocessableEntity} {
+		chunks := make([]TimeChunk, 24)
+		clientErr := &UpstreamHTTPError{StatusCode: status, message: "logs query failed"}
+		var started atomic.Int32
+
+		results := RunChunksParallel(context.Background(), chunks, 2,
+			func(ctx context.Context, idx int, _ TimeChunk) (int, error) {
+				if started.Add(1) == 1 {
+					return 0, fmt.Errorf("request failed: %w", clientErr)
+				}
+				select {
+				case <-ctx.Done():
+					return 0, ctx.Err()
+				case <-time.After(10 * time.Second):
+					return idx, nil
+				}
+			}, StopOnClientError())
+
+		if n := started.Load(); n > 2 {
+			t.Fatalf("HTTP %d: %d chunks started, want at most the 2 admitted before the error", status, n)
+		}
+		clientErrs := 0
+		for _, r := range results {
+			switch {
+			case errors.Is(r.Err, clientErr):
+				clientErrs++
+			case !errors.Is(r.Err, ErrSiblingChunkFailed):
+				t.Fatalf("HTTP %d: chunk %d err = %v, want ErrSiblingChunkFailed", status, r.Index, r.Err)
+			}
+		}
+		if clientErrs != 1 {
+			t.Fatalf("HTTP %d: %d chunks report the client error, want 1", status, clientErrs)
+		}
+	}
+}
+
+func TestRunChunksParallelStopOnClientErrorReportsOnlyFirstSimultaneousFailure(t *testing.T) {
+	const admitted = 3
+	chunks := make([]TimeChunk, 12)
+	clientErr := &UpstreamHTTPError{StatusCode: http.StatusBadRequest, message: "logs query failed"}
+	var barrier sync.WaitGroup
+	barrier.Add(admitted)
+
+	results := RunChunksParallel(context.Background(), chunks, admitted,
+		func(context.Context, int, TimeChunk) (int, error) {
+			// Every admitted chunk returns the 400 only once all of them are in flight.
+			barrier.Done()
+			barrier.Wait()
+			return 0, clientErr
+		}, StopOnClientError())
+
+	clientErrs := 0
+	for _, r := range results {
+		switch {
+		case errors.Is(r.Err, clientErr):
+			clientErrs++
+		case !errors.Is(r.Err, ErrSiblingChunkFailed):
+			t.Fatalf("chunk %d err = %v, want ErrSiblingChunkFailed", r.Index, r.Err)
+		}
+	}
+	if clientErrs != 1 {
+		t.Fatalf("%d chunks report the simultaneous client error, want exactly 1", clientErrs)
+	}
+}
+
+func TestRunChunksParallelStopOnClientErrorKeepsSiblingsAfterTransientError(t *testing.T) {
+	for _, err := range []error{
+		&UpstreamHTTPError{StatusCode: http.StatusBadGateway},
+		&UpstreamHTTPError{StatusCode: http.StatusGatewayTimeout},
+		&UpstreamHTTPError{StatusCode: http.StatusTooManyRequests},
+		context.DeadlineExceeded,
+	} {
+		chunks := make([]TimeChunk, 12)
+		results := RunChunksParallel(context.Background(), chunks, 3,
+			func(_ context.Context, idx int, _ TimeChunk) (int, error) {
+				if idx == 2 {
+					return 0, err
+				}
+				return idx, nil
+			}, StopOnClientError())
+
+		for _, r := range results {
+			if r.Index == 2 {
+				if !errors.Is(r.Err, err) {
+					t.Fatalf("%v: chunk 2 err = %v", err, r.Err)
+				}
+				continue
+			}
+			if r.Err != nil || r.Value != r.Index {
+				t.Fatalf("%v: sibling chunk %d = %#v, want success", err, r.Index, r)
+			}
+		}
+	}
+}
+
+func TestRunChunksParallelRunsEveryChunkAfterClientErrorByDefault(t *testing.T) {
+	var started atomic.Int32
+	RunChunksParallel(context.Background(), make([]TimeChunk, 6), 1,
+		func(context.Context, int, TimeChunk) (int, error) {
+			started.Add(1)
+			return 0, &UpstreamHTTPError{StatusCode: http.StatusBadRequest}
+		})
+	if n := started.Load(); n != 6 {
+		t.Fatalf("%d chunks started without StopOnClientError, want 6", n)
+	}
+}
+
+func TestRunChunksParallelStopOnClientErrorReportsCallerCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	results := RunChunksParallel(ctx, make([]TimeChunk, 4), 2,
+		func(context.Context, int, TimeChunk) (int, error) { return 0, nil }, StopOnClientError())
+	for _, r := range results {
+		if !errors.Is(r.Err, context.Canceled) {
+			t.Fatalf("chunk %d err = %v, want context.Canceled", r.Index, r.Err)
+		}
 	}
 }

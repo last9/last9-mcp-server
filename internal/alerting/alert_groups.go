@@ -17,13 +17,13 @@ import (
 const alertRuleStateDisabled = "disabled"
 
 type GetAlertGroupsArgs struct {
-	AlertGroupName string `json:"alert_group_name,omitempty" jsonschema:"Case-insensitive substring match on alert group name (optional)"`
-	AlertGroupType string `json:"alert_group_type,omitempty" jsonschema:"Case-insensitive substring match on alert group type (optional)"`
-	DataSourceName string `json:"data_source_name,omitempty" jsonschema:"Case-insensitive substring match on alert group data source name (optional)"`
-	Team           string `json:"team,omitempty" jsonschema:"Exact case-insensitive match on configured alert group team (optional)"`
-	Tier           string `json:"tier,omitempty" jsonschema:"Exact case-insensitive match on configured alert group tier (optional)"`
-	LabelKey       string `json:"label_key,omitempty" jsonschema:"Configured metadata label key. Must be set together with label_value (optional). Exact case-insensitive match"`
-	LabelValue     string `json:"label_value,omitempty" jsonschema:"Configured metadata label value. Must be set together with label_key (optional). Exact case-insensitive match"`
+	AlertGroupName string `json:"alert_group_name,omitempty" jsonschema:"Group name substring, case-insensitive"`
+	AlertGroupType string `json:"alert_group_type,omitempty" jsonschema:"Group type substring, case-insensitive"`
+	DataSourceName string `json:"data_source_name,omitempty" jsonschema:"Datasource substring, case-insensitive"`
+	Team           string `json:"team,omitempty" jsonschema:"Exact team, case-insensitive"`
+	Tier           string `json:"tier,omitempty" jsonschema:"Exact tier, case-insensitive"`
+	LabelKey       string `json:"label_key,omitempty" jsonschema:"Exact label key with label_value, case-insensitive"`
+	LabelValue     string `json:"label_value,omitempty" jsonschema:"Exact label value with label_key, case-insensitive"`
 }
 
 type alertGroupsResponse struct {
