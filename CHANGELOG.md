@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `get_infrastructure_context` and `search_infrastructure_entities` (`metrics` and `investigate` toolsets) correlate hosts with Kubernetes. Search lists hosts, clusters, nodes or pods from the configured datasource's live Prometheus inventory (`node_uname_info`, `kube_node_info`, `kube_pod_info`) as typed ids, with a literal, case-insensitive name filter, pages of up to 100 and a `next_cursor`; filtering, deduplication and sorting run before the 500-entity cap, so a name query still finds entities past the first 500 in the inventory. A supplied `cluster_id` must match the configured datasource, and pod links retain the pod UID. Context resolves one host, node or pod through the Last9 API to its cluster, node, pods or host, with match status, evidence and a dashboard link, and sends no Prometheus credentials. Both tools reject malformed cursors and incomplete entity selectors before upstream I/O. `did_you_mean` accepts `type=k8s_node` (#224).
+
 ### Fixed
 - Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).

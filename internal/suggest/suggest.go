@@ -26,7 +26,7 @@ const (
 // DidYouMeanArgs are the input parameters for the did_you_mean tool.
 type DidYouMeanArgs struct {
 	Query           string `json:"query" jsonschema:"(Required) Uncertain entity name"`
-	Type            string `json:"type,omitempty" jsonschema:"Optional entity type filter: service, environment, host, database, k8s_deployment, k8s_namespace, job, or log_attribute for log attribute names"`
+	Type            string `json:"type,omitempty" jsonschema:"Optional entity type filter: service, environment, host, database, k8s_deployment, k8s_namespace, k8s_node, job, or log_attribute for log attribute names"`
 	Service         string `json:"service,omitempty" jsonschema:"log_attribute service includes body fields. Default workspace indexed keys."`
 	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"log_attribute minutes (min 1, default 15)"`
 	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"log_attribute RFC3339 start overrides lookback_minutes"`
