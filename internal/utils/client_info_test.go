@@ -33,6 +33,15 @@ func TestClientSessionIDRoundTripsAppsCapability(t *testing.T) {
 	}
 }
 
+func TestClientSessionIDRoundTripsTasksCapability(t *testing.T) {
+	for _, tasks := range []bool{false, true} {
+		ctx := WithClientSession(context.Background(), NewClientSessionIDWithCapabilities(mcp.Implementation{Name: "client"}, false, tasks))
+		if got := RequestSupportsTasks(ctx); got != tasks {
+			t.Errorf("RequestSupportsTasks = %v, want %v", got, tasks)
+		}
+	}
+}
+
 func TestWithClientSessionIgnoresMalformedIDs(t *testing.T) {
 	for _, id := range []string{"", "abc123", "l9c1-", "l9c1-nonce", "l9c1-nonce.!!!", "l9c1-nonce.bnVsbA", "l9c1-nonce.e30"} {
 		if info := RequestClientInfo(WithClientSession(context.Background(), id), nil); info != nil {

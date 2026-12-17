@@ -244,8 +244,8 @@ func withClientSessions(next http.Handler) http.Handler {
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
-			if info, apps := initializeClientSession(body); info != nil {
-				w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info, apps))
+			if info, apps, tasks := initializeClientSession(body); info != nil {
+				w.Header().Set(sessionIDHeader, utils.NewClientSessionIDWithCapabilities(*info, apps, tasks))
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -267,7 +267,7 @@ func withRequestLifetime(next http.Handler) http.Handler {
 // call ends, as when the client cancels or disconnects. Outside HTTP it returns ctx.
 func stopWithRequest(ctx context.Context) (context.Context, context.CancelFunc) {
 	request, ok := ctx.Value(requestLifetimeKey{}).(context.Context)
-	if !ok {
+	if !ok || request == nil {
 		return ctx, func() {}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -276,6 +276,12 @@ func stopWithRequest(ctx context.Context) (context.Context, context.CancelFunc) 
 		stop()
 		cancel()
 	}
+}
+
+// detachRequestLifetime preserves request context values for a background task
+// while severing cancellation from the initiating HTTP request.
+func detachRequestLifetime(ctx context.Context) context.Context {
+	return context.WithValue(context.WithoutCancel(ctx), requestLifetimeKey{}, nil)
 }
 
 func cancelHTTPRequestsOn(shutdown context.Context, next http.Handler) http.Handler {
@@ -288,7 +294,7 @@ func cancelHTTPRequestsOn(shutdown context.Context, next http.Handler) http.Hand
 }
 
 // initializeClientSession returns metadata from a single initialize request, else nil.
-func initializeClientSession(body []byte) (*mcp.Implementation, bool) {
+func initializeClientSession(body []byte) (*mcp.Implementation, bool, bool) {
 	var msg struct {
 		Method string `json:"method"`
 		Params struct {
@@ -297,9 +303,9 @@ func initializeClientSession(body []byte) (*mcp.Implementation, bool) {
 		} `json:"params"`
 	}
 	if json.Unmarshal(body, &msg) != nil || msg.Method != "initialize" || msg.Params.ClientInfo == nil || msg.Params.ClientInfo.Name == "" {
-		return nil, false
+		return nil, false, false
 	}
-	return msg.Params.ClientInfo, hasAppsCapability(msg.Params.Capabilities)
+	return msg.Params.ClientInfo, hasAppsCapability(msg.Params.Capabilities), hasTasksCapability(msg.Params.Capabilities)
 }
 
 // streamableOptions ties a tool call to its POST, so a client that cancels or

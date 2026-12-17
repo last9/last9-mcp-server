@@ -23,14 +23,21 @@ type clientSessionKey struct{}
 
 type clientSession struct {
 	mcp.Implementation
-	Apps bool `json:"apps,omitempty"`
+	Apps  bool `json:"apps,omitempty"`
+	Tasks bool `json:"tasks,omitempty"`
 }
 
 // NewClientSessionID returns a unique session ID carrying bounded initialize metadata.
 func NewClientSessionID(info mcp.Implementation, apps bool) string {
+	return NewClientSessionIDWithCapabilities(info, apps, false)
+}
+
+// NewClientSessionIDWithCapabilities returns a session ID carrying initialize capabilities.
+func NewClientSessionIDWithCapabilities(info mcp.Implementation, apps, tasks bool) string {
 	payload, _ := json.Marshal(clientSession{
 		Implementation: mcp.Implementation{Name: truncateRunes(info.Name, maxClientInfoRunes), Version: truncateRunes(info.Version, maxClientInfoRunes)},
 		Apps:           apps,
+		Tasks:          tasks,
 	})
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
@@ -79,6 +86,12 @@ func RequestClientInfo(ctx context.Context, req *mcp.CallToolRequest) *mcp.Imple
 func RequestSupportsApps(ctx context.Context) bool {
 	session, _ := ctx.Value(clientSessionKey{}).(*clientSession)
 	return session != nil && session.Apps
+}
+
+// RequestSupportsTasks reports the Tasks capability restored from stateless HTTP metadata.
+func RequestSupportsTasks(ctx context.Context) bool {
+	session, _ := ctx.Value(clientSessionKey{}).(*clientSession)
+	return session != nil && session.Tasks
 }
 
 func truncateRunes(s string, n int) string {
