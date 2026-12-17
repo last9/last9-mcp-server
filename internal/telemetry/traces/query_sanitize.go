@@ -52,10 +52,12 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 		stageType, _ := stage["type"].(string)
 		path := fmt.Sprintf("tracejson_query[%d]", i)
 
-		if err := validateStageKeys(stage, stageType, path); err != nil {
-			return err
+		if stageType == "aggregate" || stageType == "window_aggregate" {
+			if err := rewriteStageAggregateAliases(stage, path); err != nil {
+				return err
+			}
 		}
-		if err := rewriteStageAggregateAliases(stage, path); err != nil {
+		if err := validateStageKeys(stage, stageType, path); err != nil {
 			return err
 		}
 
