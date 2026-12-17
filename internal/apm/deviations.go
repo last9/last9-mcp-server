@@ -227,6 +227,9 @@ func runAPMServiceDeviations(ctx context.Context, client *http.Client, baseCfg m
 		}
 	}
 	result.RecommendedFollowups = recommendedDeviationFollowups(result, args)
+	if result.Outcome == "stable" && result.Windows.BaselineMode == "previous_period" {
+		result.Warnings = append(result.Warnings, "The baseline is the immediately preceding window. It may include the incident. Stability across these windows does not establish a return to pre-incident levels.")
+	}
 	result.Warnings = uniqueSorted(result.Warnings)
 	result.PartialErrors = sortedPartialErrors(result.PartialErrors)
 	if len(result.PartialErrors) > 0 {
