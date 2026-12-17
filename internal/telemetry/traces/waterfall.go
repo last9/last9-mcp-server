@@ -150,11 +150,11 @@ type WaterfallSelectedSpan struct {
 }
 
 type WaterfallData struct {
-	Summary                    WaterfallSummary       `json:"summary"`
-	Spans                      []WaterfallSpan        `json:"spans"`
-	SlowestSpans               []WaterfallSpan        `json:"slowest_spans,omitempty"`
-	LargestSelfTimeContributors []WaterfallSpan       `json:"largest_self_time_contributors,omitempty"`
-	SelectedSpan               *WaterfallSelectedSpan `json:"selected_span,omitempty"`
+	Summary                     WaterfallSummary       `json:"summary"`
+	Spans                       []WaterfallSpan        `json:"spans"`
+	SlowestSpans                []WaterfallSpan        `json:"slowest_spans,omitempty"`
+	LargestSelfTimeContributors []WaterfallSpan        `json:"largest_self_time_contributors,omitempty"`
+	SelectedSpan                *WaterfallSelectedSpan `json:"selected_span,omitempty"`
 }
 
 type WaterfallSanitizerLimits struct {
