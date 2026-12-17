@@ -408,6 +408,17 @@ for(const content of [
   {mode:'rows',rows:[{time_utc:'t1',severity:'ERROR',message:'boom',attributes:{user:'u1'}}]},
   {mode:'summary',summary:{lines_summarized:1,severity_counts:{ERROR:1},histogram:{counts:[1]},patterns:[{template:'boom <*>',count:1,samples:[{time:'t1',text:'boom 1'}]}]}}]){
   render({structuredContent:content});
+  elements['#search'].focus();
+  elements['#search'].value='boom';
+  elements['#search'].oninput({target:elements['#search']});
+  if(document.activeElement!==elements['#search'])throw new Error(content.mode+' search redraw discarded keyboard focus');
+  elements['#search'].value='';
+  elements['#search'].oninput({target:elements['#search']});
+  const pill=elements['#pills'].children[0];
+  pill.focus();
+  pill.onclick();
+  if(document.activeElement!==elements['#pills'].children[0])throw new Error(content.mode+' severity redraw discarded keyboard focus');
+  elements['#pills'].children[0].onclick();
   toggles()[0].focus();
   press(toggles()[0],'Enter');
   if(document.activeElement!==toggles()[0]||toggles()[0].ariaExpanded!=='true')throw new Error(content.mode+' open discarded keyboard focus');
