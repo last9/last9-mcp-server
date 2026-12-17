@@ -1137,13 +1137,13 @@ func TestSanitizeTraceJSONQuery_GroupByNormalization(t *testing.T) {
 					},
 				},
 				"groupby": map[string]interface{}{
-					`"attributes['logs.result_format']"`:         "format",
-					`'attributes['http.status_code']'`:           "status",
-					"`resources['deployment.environment']`":      "env",
-					"ResourceAttributes['k8s.deployment.name']":  "dep",
-					"SpanAttributes['mcp.tool.name']":            "tool",
-					"attributes.server.address":                  "dest",
-					"service.name":                               "service",
+					`"attributes['logs.result_format']"`:        "format",
+					`'attributes['http.status_code']'`:          "status",
+					"`resources['deployment.environment']`":     "env",
+					"ResourceAttributes['k8s.deployment.name']": "dep",
+					"SpanAttributes['mcp.tool.name']":           "tool",
+					"attributes.server.address":                 "dest",
+					"service.name":                              "service",
 				},
 			},
 		}
@@ -1153,13 +1153,13 @@ func TestSanitizeTraceJSONQuery_GroupByNormalization(t *testing.T) {
 		}
 
 		wantGroupBy := map[string]interface{}{
-			"attributes['logs.result_format']":     "format",
-			"attributes['http.status_code']":       "status",
-			"resources['deployment.environment']":  "env",
-			"resources['k8s.deployment.name']":     "dep",
-			"attributes['mcp.tool.name']":          "tool",
-			"attributes['server.address']":         "dest",
-			"ServiceName":                          "service",
+			"attributes['logs.result_format']":    "format",
+			"attributes['http.status_code']":      "status",
+			"resources['deployment.environment']": "env",
+			"resources['k8s.deployment.name']":    "dep",
+			"attributes['mcp.tool.name']":         "tool",
+			"attributes['server.address']":        "dest",
+			"ServiceName":                         "service",
 		}
 		if got := stages[0]["groupby"]; !reflect.DeepEqual(got, wantGroupBy) {
 			t.Fatalf("groupby mismatch:\n got: %#v\nwant: %#v", got, wantGroupBy)
@@ -1240,8 +1240,8 @@ func TestSanitizeTraceJSONQuery_GroupByNormalization(t *testing.T) {
 					"type":       "aggregate",
 					"aggregates": []interface{}{map[string]interface{}{"function": map[string]interface{}{"$count": []interface{}{}}, "as": "c"}},
 					"groupby": map[string]interface{}{
-						"attributes['bash_argv0']":     "cmd1",
-						`"attributes['bash_argv0']"`:   "cmd2",
+						"attributes['bash_argv0']":   "cmd1",
+						`"attributes['bash_argv0']"`: "cmd2",
 					},
 				},
 				errContains: "groupby collision",

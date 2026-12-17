@@ -2158,10 +2158,10 @@ func TestSanitizeLogJSONQueryUnwrapsOuterQuotedAndRawMapFields(t *testing.T) {
 				},
 			},
 			"groupby": map[string]interface{}{
-				`"attributes['http.status_code']"`:           "status",
-				`'resources['deployment.environment']'`:      "env",
-				"LogAttributes['route']":                     "route",
-				"ResourceAttributes['k8s.deployment.name']":  "dep",
+				`"attributes['http.status_code']"`:          "status",
+				`'resources['deployment.environment']'`:     "env",
+				"LogAttributes['route']":                    "route",
+				"ResourceAttributes['k8s.deployment.name']": "dep",
 			},
 		},
 	})
