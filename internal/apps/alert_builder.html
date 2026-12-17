@@ -32,7 +32,12 @@
     <div class="ab-field"><label for="f-kpi">Primary KPI</label><select id="f-kpi" class="l9-select" disabled><option value="">Load alert bindings first</option></select></div>
     <div class="ab-field"><label for="f-sev">Severity</label><select id="f-sev" class="l9-select"><option value="breach">Breach</option><option value="threat">Threat</option></select></div>
     <div class="ab-field"><label for="f-rtype">Algorithm Type</label><select id="f-rtype" class="l9-select"><option value="static">Static</option><option value="anomaly">Anomaly</option></select></div>
-    <div class="ab-field full"><label for="f-expr">Expression (PromQL / KPI comparison)</label><input id="f-expr" class="l9-input l9-mono" type="text" placeholder="sum(rate(http_requests_total[5m])) > 5"></div>
+    <div class="ab-field full"><label for="f-expr">Expression</label><input id="f-expr" class="l9-input l9-mono" type="text" placeholder="latency"></div>
+    <div id="static-fields" class="ab-field full">
+      <label for="f-condition">Static Condition</label><input id="f-condition" class="l9-input l9-mono" type="text" placeholder="expr > 500">
+    </div>
+    <div id="static-alert-condition" class="ab-field"><label for="f-alert-condition">Firing Condition</label><input id="f-alert-condition" class="l9-input l9-mono" type="text" value="count_true(result) >= 3"></div>
+    <div id="static-eval-window" class="ab-field"><label for="f-eval-window">Evaluation Window (minutes)</label><input id="f-eval-window" class="l9-input" type="number" min="0" max="60" value="5"></div>
     <div class="l9-actions ab-actions">
       <button id="load-bindings-btn" class="l9-btn" type="button">Load alert bindings</button>
       <button id="validate-btn" class="l9-btn" type="button" disabled>Validate expression</button>
@@ -99,7 +104,11 @@ function render(result) {
   el('#sev-pill').className = `l9-pill ${sev === 'threat' ? 'threat' : 'breach'}`;
   el('#sev-pill').textContent = sev === 'threat' ? '● Threat' : '▲ Breach';
   el('#type-pill').hidden = false;
-  el('#type-pill').textContent = el('#f-rtype').value === 'anomaly' ? 'Anomaly' : 'Static';
+  const isStatic = el('#f-rtype').value === 'static';
+  el('#type-pill').textContent = isStatic ? 'Static' : 'Anomaly';
+  el('#static-fields').hidden = !isStatic;
+  el('#static-alert-condition').hidden = !isStatic;
+  el('#static-eval-window').hidden = !isStatic;
   el('#meta').textContent = latest.objective || latest.signal || 'Configure alert draft';
 
   const kpis = el('#kpis'); kpis.hidden = false;
@@ -179,6 +188,7 @@ el('#f-group').oninput = () => {
     render();
   }
 };
+el('#f-rtype').oninput = () => render();
 
 el('#validate-btn').onclick = async () => {
   const expr = el('#f-expr').value.trim();
@@ -197,6 +207,13 @@ el('#validate-btn').onclick = async () => {
 el('#create-btn').onclick = async () => {
   const name = el('#f-name').value.trim(), expr = el('#f-expr').value.trim(), kpi = selectedBinding();
   if (!name || !expr || !kpi) { showBanner('Rule Name, Expression, and loaded KPI binding are required.', 'error'); return; }
+  const isStatic = el('#f-rtype').value === 'static';
+  const condition = el('#f-condition').value.trim(), alertCondition = el('#f-alert-condition').value.trim();
+  const evalWindow = Number(el('#f-eval-window').value);
+  if (isStatic && (!condition || !alertCondition || !Number.isInteger(evalWindow) || evalWindow < 0 || evalWindow > 60)) {
+    showBanner('Static Condition, Firing Condition, and an Evaluation Window from 0 to 60 minutes are required.', 'error');
+    return;
+  }
   showBanner('Submitting disabled alert rule…', '');
   try {
     const res = await app.callServerTool({
@@ -210,6 +227,7 @@ el('#create-btn').onclick = async () => {
           rule_name: name,
           severity: el('#f-sev').value,
           is_disabled: true,
+          ...(isStatic ? { condition, alert_condition: alertCondition, eval_window: evalWindow } : {}),
         },
       },
     });
