@@ -199,6 +199,30 @@ func TestTasksRequireCapabilityOnEachRequest(t *testing.T) {
 	}
 }
 
+func TestTasksDoNotPromoteToolsOutsideActiveToolset(t *testing.T) {
+	cfg := testToolRegistrationConfig()
+	cfg.ToolFilter = toolFilter(t, "logs", false, "")
+	server, err := buildServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	handler := NewHTTPServer(server, cfg, nil).Handler()
+
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"task-client","version":"1"}}}`
+	_, sessionID, _ := postMCPHandler(t, handler, "", initBody)
+
+	_, _, raw := postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
+	if result := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); result["resultType"] != "task" {
+		t.Fatalf("served heavy tool did not return a task: %s", raw)
+	}
+
+	_, _, raw = postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"prometheus_range_query","arguments":{}}}`)
+	if result, ok := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); ok && result["resultType"] == "task" {
+		t.Fatalf("tool outside active toolset returned a task: %s", raw)
+	}
+}
+
 func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 	store := newMemoryTaskStore(16, time.Now)
 	var detachedAlive atomic.Bool
