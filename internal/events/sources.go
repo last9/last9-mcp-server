@@ -427,8 +427,8 @@ func (m *Manager) pollServiceDeviations(
 ) ([]EventOccurrence, cursorState, error) {
 	maxServices := intArg(args, "max_services", 10)
 	deviations, err := apm.QueryServiceDeviations(ctx, m.httpClient, m.cfg, apm.DeviationArgs{
-		ServiceName: stringArg(args, "service_name"),
-		Env:         stringArg(args, "env"),
+		ServiceName:  stringArg(args, "service_name"),
+		Env:          stringArg(args, "env"),
 		StartTimeISO: now.Add(-15 * time.Minute).Format(time.RFC3339),
 		EndTimeISO:   now.Format(time.RFC3339),
 		MaxServices:  maxServices,

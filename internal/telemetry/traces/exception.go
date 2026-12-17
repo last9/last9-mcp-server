@@ -195,7 +195,7 @@ func QueryExceptions(ctx context.Context, client *http.Client, cfg models.Config
 		aggregates = aggregates[:limit]
 	}
 
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
 	isAllEnvs := args.Env == ""
 	seenByKey := <-seenResult
 
@@ -244,7 +244,7 @@ func NewGetExceptionsHandler(client *http.Client, cfg models.Config) func(contex
 		startMs := startTime.UnixMilli()
 		endMs := endTime.UnixMilli()
 		matchedCount := queried.MatchedCount
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 
 		exceptions := make([]map[string]interface{}, 0, len(queried.Exceptions))
 		for _, item := range queried.Exceptions {

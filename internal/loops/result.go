@@ -24,9 +24,9 @@ func jsonResult(v any, link string) *mcp.CallToolResult {
 }
 
 func loopsIndexLink(cfg models.Config) string {
-	return deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildLoopsLink()
+	return deeplink.NewBuilderForConfig(cfg).BuildLoopsLink()
 }
 
 func loopsDetailLink(cfg models.Config, id string) string {
-	return deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildLoopLink(id)
+	return deeplink.NewBuilderForConfig(cfg).BuildLoopLink(id)
 }

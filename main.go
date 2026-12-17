@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -33,7 +34,10 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/codemode"
+	"last9-mcp/internal/last9api"
+	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/sessionsignals"
 	l9telemetry "last9-mcp/internal/telemetry"
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/utils"
@@ -67,6 +71,7 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 	fs.StringVar(&cfg.DatasourceName, "datasource", os.Getenv("LAST9_DATASOURCE"), "Datasource name to use (overrides default datasource)")
 	fs.StringVar(&cfg.APIHost, "api_host", os.Getenv("LAST9_API_HOST"), "API host (defaults to app.last9.io)")
 	fs.BoolVar(&cfg.DisableTelemetry, "disable_telemetry", true, "Disable OpenTelemetry tracing/metrics")
+	fs.BoolVar(&cfg.ReportToolSignals, "report-tool-signals", false, "Report content-free per-session tool struggle signals (env LAST9_REPORT_TOOL_SIGNALS)")
 	fs.BoolVar(&cfg.UseLogSearchAPI, "use_log_search_api", false, "Route get_logs through the server-side log search API instead of client-side chunking")
 	fs.Float64Var(&cfg.RequestRateLimit, "rate", 1, "Requests per second limit")
 	fs.IntVar(&cfg.RequestRateBurst, "burst", 1, "Request burst capacity")
@@ -186,13 +191,22 @@ func parseDumpArgs(args []string) (toolsets.Filter, bool, toolsets.Set, error) {
 // only the configured toolsets.
 func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 	var middleware []mcp.Middleware
+	var signalTracker *sessionsignals.Tracker
+	eventRegistry := newSessionRegistry()
 	if cfg.HTTPMode {
 		middleware = append(middleware, userTokenMiddleware(cfg, newUserTokenVerifier(apiUserTokenCheck(cfg))))
+		if cfg.ReportToolSignals {
+			client := last9api.NewClient(http.DefaultClient, cfg)
+			signalTracker = sessionsignals.NewTracker(cfg.ServerVersion, func(ctx context.Context, in apisignals.Input) error {
+				_, err := apisignals.Send(ctx, client, in)
+				return err
+			})
+		}
 	}
 	return func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 		c := cfg
 		c.ToolFilter.Tools = allowed
-		return buildServer(c, middleware...)
+		return buildServerWithState(c, signalTracker, eventRegistry, middleware...)
 	}
 }
 
@@ -204,6 +218,14 @@ func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Las
 }
 
 func buildServerWithRegistry(cfg models.Config, reg *sessionRegistry, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
+	return buildServerWithState(cfg, nil, reg, middleware...)
+}
+
+func buildServerWithSignalTracker(cfg models.Config, tracker *sessionsignals.Tracker, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
+	return buildServerWithState(cfg, tracker, newSessionRegistry(), middleware...)
+}
+
+func buildServerWithState(cfg models.Config, tracker *sessionsignals.Tracker, reg *sessionRegistry, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
 	if cfg.CodeMode {
 		if err := codemode.ValidatePlatform(); err != nil {
 			return nil, err
@@ -228,6 +250,9 @@ func buildServerWithRegistry(cfg models.Config, reg *sessionRegistry, middleware
 	}
 	if _, err := registerEvents(server, cfg, served, reg); err != nil {
 		return nil, fmt.Errorf("failed to register events: %w", err)
+	}
+	if tracker != nil {
+		middleware = append(middleware, tracker.MiddlewareFor(served.Allows))
 	}
 	server.Server.AddReceivingMiddleware(middleware...)
 	return server, nil

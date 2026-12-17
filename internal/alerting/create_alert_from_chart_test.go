@@ -75,7 +75,7 @@ func TestCreateAlertFromChartAllDefaultsOmitted(t *testing.T) { // AE1
 		}
 	}
 
-	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "/v2/organizations/acme/alerting/groups?group_id=grp-2&rule=rule-9", Label: "Open alert"})
+	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "https://app.last9.io/v2/organizations/acme/alerting/groups?group_id=grp-2&rule=rule-9", Label: "Open alert"})
 }
 
 func TestCreateAlertFromChartExplicitScoreUnitThreshold(t *testing.T) { // AE4
@@ -507,7 +507,7 @@ func TestCreateAlertFromChartDisablesInPassedGroupWhenResponseOmitsIt(t *testing
 	if err != nil || result.IsError {
 		t.Fatalf("result=%s err=%v", resultText(result), err)
 	}
-	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "/v2/organizations/acme/alerting/groups?group_id=grp-7&rule=rule-9", Label: "Open alert"})
+	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "https://app.last9.io/v2/organizations/acme/alerting/groups?group_id=grp-7&rule=rule-9", Label: "Open alert"})
 	if reqs := requests(); len(reqs) != 2 || reqs[1].path != "/entities/grp-7/alert-rules/rule-9" {
 		t.Fatalf("requests = %+v, want the disable in grp-7", reqs)
 	}

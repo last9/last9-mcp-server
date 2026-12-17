@@ -68,6 +68,9 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 				} else {
 					log.Printf("user_token_shadow result=%s method=%s", result, method)
 				}
+				if result == "ok" {
+					ctx = auth.WithCallerIdentity(ctx, token)
+				}
 				return next(ctx, method, req)
 			}
 			if result != "ok" {
@@ -78,6 +81,7 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 				log.Printf("user_token_rejected result=%s method=%s", result, method)
 				return nil, &jsonrpc.Error{Code: jsonrpcCodeUnauthorized, Message: userTokenErrorMessage(result)}
 			}
+			ctx = auth.WithCallerIdentity(ctx, token)
 			return next(auth.WithRequestToken(ctx, token), method, req)
 		}
 	}
@@ -157,6 +161,17 @@ func extractUserToken(meta map[string]any, headerMap http.Header) (string, bool,
 		return "", true, true
 	}
 	return token, true, false
+}
+
+func requestUserToken(req *mcp.CallToolRequest) (string, bool, bool) {
+	if req == nil || req.Params == nil {
+		return "", false, false
+	}
+	var header http.Header
+	if req.Extra != nil {
+		header = req.Extra.Header
+	}
+	return extractUserToken(req.Params.Meta, header)
 }
 
 // validateUserToken checks the token's claims (shape, exp, aud host) and
