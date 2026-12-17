@@ -24,7 +24,7 @@ const (
 type GetAlertEvidenceArgs struct {
 	EntityID string            `json:"entity_id" jsonschema:"(Required) Entity ID"`
 	RuleID   string            `json:"rule_id" jsonschema:"(Required) Rule ID"`
-	Labelset map[string]string `json:"labelset" jsonschema:"(Required) Annotations; {} if absent"`
+	Labelset map[string]string `json:"labelset" jsonschema:"(Required) Annotations; {} if none"`
 	From     int64             `json:"from" jsonschema:"(Required) Unix start seconds"`
 	To       int64             `json:"to" jsonschema:"(Required) Unix end seconds; > from; max 7 days"`
 }

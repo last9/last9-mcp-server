@@ -1,7 +1,7 @@
-Set `state` to `firing` or `normal` at the snapshot; omit it for all, never null or `"all"`.
-- time_iso: Preferred RFC3339 snapshot at or before now with up to 5 seconds of clock skew.
-- timestamp: Deprecated Unix seconds alias. For time_iso and timestamp, omit both only for a current-time snapshot.
-- window: Seconds, overrides lookback_minutes.
+`state`: `firing`/`normal`; omit for all (not null/`"all"`).
+- time_iso: RFC3339 snapshot, at most 5s after now.
+- timestamp: Deprecated Unix seconds; omit both times for current.
+- window: Seconds; overrides lookback_minutes.
 
 ## When to use
 Alerts now or in any past interval up to 1 hour: always one call (default window 15 minutes). For explicit dates use the given interval directly.
@@ -18,7 +18,7 @@ Alerts now or in any past interval up to 1 hour: always one call (default window
 - `get_current_time` for evaluation time
 
 ## Output shape
-Matches grouped by rule with group, state, severity and displayed/total counts. Claims identify the owner and who recorded the claim. Claim and optional mute times are Unix seconds shown in UTC.
+Rules with group, state, severity and displayed/total counts. Claims identify the owner and recorder. Claim and optional mute times are Unix seconds shown in UTC.
 
 ## Known traps
-Set time_iso to the interval end and window to its length in seconds. For example, between 09:00 and 09:45 UTC → `{"time_iso":"2026-01-05T09:45:00Z","window":2700}`.
+Use the interval end as time_iso and its seconds as window. Example, 09:00–09:45 UTC → `{"time_iso":"2026-01-05T09:45:00Z","window":2700}`.
