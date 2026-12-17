@@ -267,21 +267,18 @@ func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 		t.Fatalf("initialize failed: %d session=%q", status, sessionID)
 	}
 
-	// Fast read returns inline without creating a task.
 	_, _, raw := postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fast_read","arguments":{}}}`)
 	fastRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if fastRes["resultType"] == "task" {
 		t.Fatalf("fast_read unexpectedly promoted to task: %s", raw)
 	}
 
-	// Write tools are never auto-promoted even when slower than threshold.
 	_, _, raw = postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write_tool","arguments":{}}}`)
 	writeRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if writeRes["resultType"] == "task" {
 		t.Fatalf("write_tool unexpectedly promoted to task: %s", raw)
 	}
 
-	// Heavy tool returns a task handle immediately and survives POST end.
 	_, _, raw = postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
 	heavyRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if heavyRes["resultType"] != "task" || heavyRes["status"] != "working" {
@@ -303,7 +300,6 @@ func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 		t.Fatalf("heavy task did not complete with detached lifetime: final=%v detached=%v", final, detachedAlive.Load())
 	}
 
-	// Slow non-heavy read promotes adaptively to a task and completes.
 	_, _, raw = postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"slow_read","arguments":{}}}`)
 	slowRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if slowRes["resultType"] != "task" {
@@ -354,17 +350,14 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 	_, sessionA, _ := postMCPHandler(t, handler, "", initA)
 	_, sessionB, _ := postMCPHandler(t, handler, "", initB)
 
-	// Start blocking task so the 1-slot store is occupied with a working task.
 	_, _, raw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"blocking","arguments":{}}}`)
 	taskID := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)["taskId"].(string)
 
-	// Owner isolation: clientB cannot read clientA's task.
 	_, _, rawB := postTasksMCPHandler(t, handler, sessionB, `{"jsonrpc":"2.0","id":4,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 	if decodeSSEOrJSONRPC(t, rawB)["error"] == nil {
 		t.Fatalf("expected owner isolation error for clientB, got %s", rawB)
 	}
 
-	// Store full (capacity=1, active working task): second task falls back to inline completion.
 	_, _, inlineRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fallback_heavy","arguments":{}}}`)
 	inlineMsg := decodeSSEOrJSONRPC(t, inlineRaw)
 	inlineRes, ok := inlineMsg["result"].(map[string]any)
@@ -382,14 +375,12 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// TTL expires the completed task.
 	now = now.Add(2 * time.Minute)
 	_, _, expiredRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":8,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 	if decodeSSEOrJSONRPC(t, expiredRaw)["error"] == nil {
 		t.Fatalf("expected expired task error, got %s", expiredRaw)
 	}
 
-	// Cooperative cancellation cancels handler ctx and is idempotent.
 	_, _, cancelCallRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}`)
 	cancelID := decodeSSEOrJSONRPC(t, cancelCallRaw)["result"].(map[string]any)["taskId"].(string)
 	_, _, cancelRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":10,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
@@ -468,7 +459,6 @@ func TestTasksInputRequiredAndUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Trigger interactive tool over the 2026-07-28 server session.
 	if _, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "interactive", Arguments: map[string]any{}}); err != nil {
 		t.Fatalf("CallTool failed: %v", err)
 	}
