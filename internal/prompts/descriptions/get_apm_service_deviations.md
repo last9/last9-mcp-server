@@ -1,4 +1,4 @@
-For recovery, regressions or improvements across two equal windows, call this tool first and by itself. Do not call `get_service_profile` first. Do not batch speculative corroboration.
+For recovery, regressions or improvements across two equal windows (latency is p95 only), call this tool first and by itself. Do not call `get_service_profile` first. Do not batch speculative corroboration.
 
 Treat `stable`, `no_data`, and `unsupported_workload_shape` as terminal and do not automatically call follow-up tools. For a stable comparison, answer from the returned windows and limitations, then stop. Stability alone cannot prove a return to an earlier baseline.
 
@@ -12,6 +12,7 @@ operation_apdex_reconciliations shows unexplained_delta over reported coverage. 
 Equal-window APM comparison for a fleet or service.
 
 ## When not to use
+- p99 or halves of one window: `get_service_performance_details`
 - Latency spike within one window: `get_service_performance_details`
 - One-window fleet ranking: `get_service_summary`
 - Trace cohorts: `get_trace_attribute_deviations`

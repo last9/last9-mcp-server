@@ -300,6 +300,35 @@ func TestServerInstructionsStartWithWorkspaceOverview(t *testing.T) {
 	}
 }
 
+func TestPercentileRouteWithSandboxProfile(t *testing.T) {
+	const profile, performance = "get_service_profile", "get_service_performance_details"
+	both := toolsets.Set{profile: {}, performance: {}}
+	for _, tc := range []struct {
+		name              string
+		available, direct toolsets.Set
+		want              string
+	}{
+		{"sandbox", both, toolsets.Set{}, "`last9.get_service_performance_details(args)`"},
+		{"hybrid", both, toolsets.Set{performance: {}}, "`get_service_performance_details`"},
+		{"direct", both, both, ""},
+		{"no performance", toolsets.Set{profile: {}}, toolsets.Set{}, ""},
+		{"no profile", toolsets.Set{performance: {}}, toolsets.Set{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, err := transportInstructions(tc.available, tc.direct)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rest, found := strings.Cut(text, "For p99 or halves of one window")
+			line, _, _ := strings.Cut(rest, "\n")
+			_, afterProfile, ordered := strings.Cut(line, "`last9.get_service_profile(args)`")
+			if found != (tc.want != "") || found && (!ordered || !strings.Contains(afterProfile, tc.want)) {
+				t.Errorf("unexpected percentile route: %s", text)
+			}
+		})
+	}
+}
+
 func TestInvestigationScriptsRequireAllReadsToBeHidden(t *testing.T) {
 	for _, route := range []struct {
 		cue   string

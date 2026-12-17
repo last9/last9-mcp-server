@@ -115,6 +115,9 @@ They return computed answers with the right scoping; reach for them before writi
 {{- if hidden "get_apm_service_deviations"}}
 - For recovery or equal windows, start with {{tools "get_apm_service_deviations"}} alone. Preserve `service_name` and `env` when given. For a relative window use `lookback_minutes`. Return the outcome, windows, evidence and limitations. Stop on `stable`.
 {{- end}}
+{{- if and (hidden "get_service_profile") (has "get_service_performance_details")}}
+- For p99 or halves of one window, first use {{tools "get_service_profile"}} with `service_name` only, then {{tools "get_service_performance_details"}} with `service_name`, `env` if given and the full window. For relative time use `lookback_minutes`. Read the percentile from `response_times`. A change alone cannot establish cause.
+{{- end}}
 {{- if and (hidden "get_change_events") (hidden "analyze_change_impact")}}
 - For deployment impact by time, use one script for {{tools "get_change_events" "analyze_change_impact"}}. Match `change_events` by Unix seconds in `values[].timestamp`. Pass the matching row unchanged as `change_event`. Return the verdict, regressions and notes.
   For the matched deployment row, pass `{change_event: row}` to the impact tool. Never include `service` or `timestamp` alongside `change_event`.

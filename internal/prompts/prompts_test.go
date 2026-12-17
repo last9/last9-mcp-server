@@ -609,12 +609,12 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 		{
 			name:        "latency spike evidence",
 			description: prompts.GetServicePerformanceDetails,
-			phrases:     []string{"For a latency spike", "requested percentile in `response_times`", "full requested window"},
+			phrases:     []string{"For a latency spike", "requested percentile in `response_times`", "full requested window", "p99", "halves", "Call `get_service_profile` first"},
 		},
 		{
 			name:        "recovery versus a spike within one window",
 			description: prompts.GetAPMServiceDeviationsDescription,
-			phrases:     []string{"Latency spike within one window: `get_service_performance_details`", "returned windows and limitations, then stop"},
+			phrases:     []string{"Latency spike within one window: `get_service_performance_details`", "returned windows and limitations, then stop", "p99 or halves of one window: `get_service_performance_details`"},
 		},
 		{
 			name:        "get_service_logs last-N raw mode",
