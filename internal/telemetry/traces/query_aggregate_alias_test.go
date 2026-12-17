@@ -2,6 +2,7 @@ package traces
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -25,6 +26,29 @@ func TestSanitizeTraceJSONQueryRewritesDistinctCountAliasesToUniq(t *testing.T) 
 				t.Errorf("window_aggregate function = %v, want %v", stages[1]["function"], want)
 			}
 		})
+	}
+}
+
+func TestSanitizeTraceJSONQueryRejectsDistinctCountAliasCollisions(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		function map[string]interface{}
+	}{
+		{name: "canonical operator", function: map[string]interface{}{"$countDistinct": []interface{}{"TraceId"}, "$uniq": []interface{}{"SpanName"}}},
+		{name: "second alias", function: map[string]interface{}{"$countDistinct": []interface{}{"TraceId"}, "$count_distinct": []interface{}{"SpanName"}}},
+	} {
+		for _, stage := range []string{"aggregate", "window_aggregate"} {
+			t.Run(test.name+"/"+stage, func(t *testing.T) {
+				stages := []map[string]interface{}{{"type": stage, "function": test.function, "as": "count", "window": []interface{}{"5", "minutes"}}}
+				if stage == "aggregate" {
+					stages[0] = map[string]interface{}{"type": stage, "aggregates": []interface{}{map[string]interface{}{"function": test.function, "as": "count"}}}
+				}
+				err := SanitizeTraceJSONQuery(stages)
+				if err == nil || !strings.Contains(err.Error(), "conflicting distinct-count operators") {
+					t.Fatalf("error = %v, want distinct-count collision rejection", err)
+				}
+			})
+		}
 	}
 }
 
