@@ -124,18 +124,28 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		page := paginateAlertConfig(filteredAlertConfig, afterID, limit)
-		if !unconfiguredOnly {
-			resolveAlertConfigKPIs(ctx, client, cfg, page.rules)
-		}
-
 		heading := attachRecentEvaluations(ctx, last9api.NewClient(client, cfg), page.rules, utils.Now())
 		if unconfiguredOnly {
 			heading += globalChannelAdvisory + "\n"
 		}
 		heading += formatAlertConfigCount(page.total, unconfiguredOnly)
 
-		entries := formatAlertConfigRules(page, entitiesByID, entityChannelsByID, notificationChannelsErr)
-		entries = fitAlertConfigEntries(entries, alertConfigResponseBound-alertConfigPagingNoteReserve-len(heading))
+		// Rules join one at a time, so a page the byte cap cuts short looks up KPIs for one
+		// dropped rule at most. The first always joins so paging advances.
+		details := alertConfigRuleDetails{entitiesByID: entitiesByID, channelsByID: entityChannelsByID, channelsErr: notificationChannelsErr}
+		kpis := newKPIResolver(client, cfg)
+		budget := alertConfigResponseBound - alertConfigPagingNoteReserve - len(heading)
+		entries := make([]string, 0, len(page.rules))
+		for i := range page.rules {
+			if !unconfiguredOnly {
+				kpis.resolve(ctx, &page.rules[i])
+			}
+			entry := formatAlertConfigRule(page.start+i+1, page.rules[i], details)
+			if budget -= len(entry); budget < 0 && i > 0 {
+				break
+			}
+			entries = append(entries, entry)
+		}
 		formattedResponse := heading + formatAlertConfigPagingNote(page, len(entries), filterKey) + strings.Join(entries, "")
 
 		// Build deep link URL to alerting groups page
@@ -180,18 +190,6 @@ func paginateAlertConfig(matched AlertConfigResponse, afterID string, limit int)
 	}
 	end := min(start+limit, len(matched))
 	return alertConfigPage{rules: matched[start:end], start: start, total: len(matched)}
-}
-
-// fitAlertConfigEntries always keeps at least one entry so paging advances.
-func fitAlertConfigEntries(entries []string, budget int) []string {
-	size := 0
-	for i, entry := range entries {
-		size += len(entry)
-		if size > budget && i > 0 {
-			return entries[:i]
-		}
-	}
-	return entries
 }
 
 func formatAlertConfigPagingNote(page alertConfigPage, shown int, filterKey string) string {

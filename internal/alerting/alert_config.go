@@ -168,45 +168,50 @@ func fetchKPI(
 	return kpi, nil
 }
 
-func resolveAlertConfigKPIs(
-	ctx context.Context,
-	client *http.Client,
-	cfg models.Config,
-	alertConfig AlertConfigResponse,
-) {
-	// Cache KPI results by "entityID/kpiID" to avoid redundant fetches when
-	// multiple rules share the same KPI (common across entity-scoped rules).
-	type kpiCacheKey struct{ entityID, kpiID string }
-	cache := make(map[kpiCacheKey]kpiResponse)
-	errCache := make(map[kpiCacheKey]string)
+type kpiCacheKey struct{ entityID, kpiID string }
 
-	for i := range alertConfig {
-		rule := &alertConfig[i]
-		for indicatorName, arg := range rule.ExpressionArgs {
-			if ctx.Err() != nil {
-				arg.LookupError = "context cancelled"
-				rule.ExpressionArgs[indicatorName] = arg
-				continue
-			}
-			key := kpiCacheKey{rule.EntityID, arg.ID}
-			if errMsg, ok := errCache[key]; ok {
-				arg.LookupError = errMsg
-			} else if kpi, ok := cache[key]; ok {
+// kpiResolver caches lookups, failed ones included, since rules of one entity often share KPIs.
+type kpiResolver struct {
+	client *http.Client
+	cfg    models.Config
+	found  map[kpiCacheKey]kpiResponse
+	failed map[kpiCacheKey]string
+}
+
+func newKPIResolver(client *http.Client, cfg models.Config) *kpiResolver {
+	return &kpiResolver{
+		client: client,
+		cfg:    cfg,
+		found:  make(map[kpiCacheKey]kpiResponse),
+		failed: make(map[kpiCacheKey]string),
+	}
+}
+
+func (r *kpiResolver) resolve(ctx context.Context, rule *AlertRule) {
+	for indicatorName, arg := range rule.ExpressionArgs {
+		if ctx.Err() != nil {
+			arg.LookupError = "context cancelled"
+			rule.ExpressionArgs[indicatorName] = arg
+			continue
+		}
+		key := kpiCacheKey{rule.EntityID, arg.ID}
+		if errMsg, ok := r.failed[key]; ok {
+			arg.LookupError = errMsg
+		} else if kpi, ok := r.found[key]; ok {
+			arg.PromQL = kpi.Definition.Query
+			arg.Unit = kpi.Definition.Unit
+		} else {
+			kpi, err := fetchKPI(ctx, r.client, r.cfg, rule.EntityID, arg.ID)
+			if err != nil {
+				r.failed[key] = err.Error()
+				arg.LookupError = err.Error()
+			} else {
+				r.found[key] = kpi
 				arg.PromQL = kpi.Definition.Query
 				arg.Unit = kpi.Definition.Unit
-			} else {
-				kpi, err := fetchKPI(ctx, client, cfg, rule.EntityID, arg.ID)
-				if err != nil {
-					errCache[key] = err.Error()
-					arg.LookupError = err.Error()
-				} else {
-					cache[key] = kpi
-					arg.PromQL = kpi.Definition.Query
-					arg.Unit = kpi.Definition.Unit
-				}
 			}
-			rule.ExpressionArgs[indicatorName] = arg
 		}
+		rule.ExpressionArgs[indicatorName] = arg
 	}
 }
 
@@ -666,115 +671,112 @@ func formatAlertConfigCount(total int, onlyWithoutNotificationChannel bool) stri
 	return fmt.Sprintf("Found %d alert rules:\n\n", total)
 }
 
-func formatAlertConfigRules(
-	page alertConfigPage,
-	entitiesByID map[string]alertGroupEntity,
-	entityChannelsByID map[string][]NotificationChannel,
-	notificationChannelsErr string,
-) []string {
-	entries := make([]string, 0, len(page.rules))
-	for i, rule := range page.rules {
-		formattedResponse := fmt.Sprintf("Alert Rule %d:\n", page.start+i+1)
-		formattedResponse += fmt.Sprintf("  ID: %s\n", rule.ID)
-		formattedResponse += fmt.Sprintf("  Rule Name: %s\n", rule.RuleName)
-		formattedResponse += fmt.Sprintf("  Primary Indicator: %s\n", rule.PrimaryIndicator)
-		if rule.Expression != "" {
-			formattedResponse += fmt.Sprintf("  Expression: %s\n", rule.Expression)
+type alertConfigRuleDetails struct {
+	entitiesByID map[string]alertGroupEntity
+	channelsByID map[string][]NotificationChannel
+	channelsErr  string
+}
+
+func formatAlertConfigRule(position int, rule AlertRule, details alertConfigRuleDetails) string {
+	formattedResponse := fmt.Sprintf("Alert Rule %d:\n", position)
+	formattedResponse += fmt.Sprintf("  ID: %s\n", rule.ID)
+	formattedResponse += fmt.Sprintf("  Rule Name: %s\n", rule.RuleName)
+	formattedResponse += fmt.Sprintf("  Primary Indicator: %s\n", rule.PrimaryIndicator)
+	if rule.Expression != "" {
+		formattedResponse += fmt.Sprintf("  Expression: %s\n", rule.Expression)
+	}
+	if rule.Condition != "" {
+		formattedResponse += fmt.Sprintf("  Condition: %s\n", rule.Condition)
+	}
+	if rule.AlertCondition != "" {
+		formattedResponse += fmt.Sprintf("  Alert Condition: %s\n", rule.AlertCondition)
+	}
+	if rule.EvalWindow > 0 {
+		formattedResponse += fmt.Sprintf("  Eval Window: %d minutes\n", rule.EvalWindow)
+	}
+	if len(rule.ExpressionArgs) > 0 {
+		formattedResponse += "  Indicators:\n"
+		indicatorNames := make([]string, 0, len(rule.ExpressionArgs))
+		for name := range rule.ExpressionArgs {
+			indicatorNames = append(indicatorNames, name)
 		}
-		if rule.Condition != "" {
-			formattedResponse += fmt.Sprintf("  Condition: %s\n", rule.Condition)
-		}
-		if rule.AlertCondition != "" {
-			formattedResponse += fmt.Sprintf("  Alert Condition: %s\n", rule.AlertCondition)
-		}
-		if rule.EvalWindow > 0 {
-			formattedResponse += fmt.Sprintf("  Eval Window: %d minutes\n", rule.EvalWindow)
-		}
-		if len(rule.ExpressionArgs) > 0 {
-			formattedResponse += "  Indicators:\n"
-			indicatorNames := make([]string, 0, len(rule.ExpressionArgs))
-			for name := range rule.ExpressionArgs {
-				indicatorNames = append(indicatorNames, name)
-			}
-			sort.Strings(indicatorNames)
-			for _, indicatorName := range indicatorNames {
-				arg := rule.ExpressionArgs[indicatorName]
-				formattedResponse += fmt.Sprintf("    %s (KPI ID: %s)\n", indicatorName, arg.ID)
-				if arg.LookupError != "" {
-					formattedResponse += fmt.Sprintf("      PromQL: [lookup failed: %s]\n", arg.LookupError)
-				} else if arg.PromQL != "" {
-					formattedResponse += fmt.Sprintf("      PromQL: %s\n", arg.PromQL)
-					if arg.Unit != "" {
-						formattedResponse += fmt.Sprintf("      Unit: %s\n", arg.Unit)
-					}
-				}
-				varKeys := make([]string, 0, len(arg.Variables))
-				for k := range arg.Variables {
-					varKeys = append(varKeys, k)
-				}
-				sort.Strings(varKeys)
-				for _, k := range varKeys {
-					formattedResponse += fmt.Sprintf("      Variable %s: %s\n", k, arg.Variables[k])
+		sort.Strings(indicatorNames)
+		for _, indicatorName := range indicatorNames {
+			arg := rule.ExpressionArgs[indicatorName]
+			formattedResponse += fmt.Sprintf("    %s (KPI ID: %s)\n", indicatorName, arg.ID)
+			if arg.LookupError != "" {
+				formattedResponse += fmt.Sprintf("      PromQL: [lookup failed: %s]\n", arg.LookupError)
+			} else if arg.PromQL != "" {
+				formattedResponse += fmt.Sprintf("      PromQL: %s\n", arg.PromQL)
+				if arg.Unit != "" {
+					formattedResponse += fmt.Sprintf("      Unit: %s\n", arg.Unit)
 				}
 			}
-		}
-		formattedResponse += fmt.Sprintf("  State: %s\n", rule.State)
-		formattedResponse += formatRuleLifecycle(rule)
-		formattedResponse += formatRecentEvaluations(rule)
-		formattedResponse += fmt.Sprintf("  Severity: %s\n", rule.Severity)
-		formattedResponse += fmt.Sprintf("  Algorithm: %s\n", rule.Algorithm)
-		formattedResponse += fmt.Sprintf("  Entity ID: %s\n", rule.EntityID)
-
-		if entity, ok := entitiesByID[rule.EntityID]; ok {
-			formattedResponse += fmt.Sprintf("  Alert Group: %s\n", entity.Name)
-			if entity.DataSourceName != "" {
-				formattedResponse += fmt.Sprintf("  Data Source: %s\n", entity.DataSourceName)
+			varKeys := make([]string, 0, len(arg.Variables))
+			for k := range arg.Variables {
+				varKeys = append(varKeys, k)
 			}
-			if len(entity.Metadata.Tags) > 0 {
-				formattedResponse += fmt.Sprintf("  Tags: %s\n", strings.Join(entity.Metadata.Tags, ", "))
-			}
-			if team := strings.TrimSpace(entity.Metadata.Team); team != "" {
-				formattedResponse += fmt.Sprintf("  Team: %s\n", team)
-			}
-			if tier := strings.TrimSpace(entity.Tier); tier != "" {
-				formattedResponse += fmt.Sprintf("  Tier: %s\n", tier)
-			}
-			if formatted := formatAlertGroupLabels(entity.Metadata.Labels); formatted != "" {
-				formattedResponse += fmt.Sprintf("  Labels: %s\n", formatted)
+			sort.Strings(varKeys)
+			for _, k := range varKeys {
+				formattedResponse += fmt.Sprintf("      Variable %s: %s\n", k, arg.Variables[k])
 			}
 		}
+	}
+	formattedResponse += fmt.Sprintf("  State: %s\n", rule.State)
+	formattedResponse += formatRuleLifecycle(rule)
+	formattedResponse += formatRecentEvaluations(rule)
+	formattedResponse += fmt.Sprintf("  Severity: %s\n", rule.Severity)
+	formattedResponse += fmt.Sprintf("  Algorithm: %s\n", rule.Algorithm)
+	formattedResponse += fmt.Sprintf("  Entity ID: %s\n", rule.EntityID)
 
-		if notificationChannelsErr != "" {
-			formattedResponse += fmt.Sprintf(
-				"  Notification Channels: [lookup failed: %s]\n",
-				notificationChannelsErr,
-			)
-		} else {
-			bindings := entityChannelsByID[rule.EntityID]
-			formattedResponse += fmt.Sprintf(
-				"  Notification Channels: %s\n",
-				formatNotificationChannelSummary(bindings),
-			)
-			formattedResponse += formatNotificationChannelBindingDetails(bindings)
+	if entity, ok := details.entitiesByID[rule.EntityID]; ok {
+		formattedResponse += fmt.Sprintf("  Alert Group: %s\n", entity.Name)
+		if entity.DataSourceName != "" {
+			formattedResponse += fmt.Sprintf("  Data Source: %s\n", entity.DataSourceName)
 		}
-
-		if rule.ErrorSince != nil {
-			errorTime := time.Unix(*rule.ErrorSince, 0).UTC().Format("2006-01-02 15:04:05 UTC")
-			formattedResponse += fmt.Sprintf("  Error Since: %s\n", errorTime)
+		if len(entity.Metadata.Tags) > 0 {
+			formattedResponse += fmt.Sprintf("  Tags: %s\n", strings.Join(entity.Metadata.Tags, ", "))
 		}
-
-		formattedResponse += formatAlertRuleProperties(rule)
-
-		createdTime := time.Unix(rule.CreatedAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
-		updatedTime := time.Unix(rule.UpdatedAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
-		formattedResponse += fmt.Sprintf("  Created: %s\n", createdTime)
-		formattedResponse += fmt.Sprintf("  Updated: %s\n", updatedTime)
-		formattedResponse += fmt.Sprintf("  Group Timeseries Notifications: %v\n", rule.GroupTimeseriesNotifications)
-		if rule.OnNoData != nil && *rule.OnNoData == "alert" {
-			formattedResponse += "  On No Data: alert\n"
+		if team := strings.TrimSpace(entity.Metadata.Team); team != "" {
+			formattedResponse += fmt.Sprintf("  Team: %s\n", team)
 		}
-		entries = append(entries, formattedResponse+"\n")
+		if tier := strings.TrimSpace(entity.Tier); tier != "" {
+			formattedResponse += fmt.Sprintf("  Tier: %s\n", tier)
+		}
+		if formatted := formatAlertGroupLabels(entity.Metadata.Labels); formatted != "" {
+			formattedResponse += fmt.Sprintf("  Labels: %s\n", formatted)
+		}
 	}
 
-	return entries
+	if details.channelsErr != "" {
+		formattedResponse += fmt.Sprintf(
+			"  Notification Channels: [lookup failed: %s]\n",
+			details.channelsErr,
+		)
+	} else {
+		bindings := details.channelsByID[rule.EntityID]
+		formattedResponse += fmt.Sprintf(
+			"  Notification Channels: %s\n",
+			formatNotificationChannelSummary(bindings),
+		)
+		formattedResponse += formatNotificationChannelBindingDetails(bindings)
+	}
+
+	if rule.ErrorSince != nil {
+		errorTime := time.Unix(*rule.ErrorSince, 0).UTC().Format("2006-01-02 15:04:05 UTC")
+		formattedResponse += fmt.Sprintf("  Error Since: %s\n", errorTime)
+	}
+
+	formattedResponse += formatAlertRuleProperties(rule)
+
+	createdTime := time.Unix(rule.CreatedAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
+	updatedTime := time.Unix(rule.UpdatedAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
+	formattedResponse += fmt.Sprintf("  Created: %s\n", createdTime)
+	formattedResponse += fmt.Sprintf("  Updated: %s\n", updatedTime)
+	formattedResponse += fmt.Sprintf("  Group Timeseries Notifications: %v\n", rule.GroupTimeseriesNotifications)
+	if rule.OnNoData != nil && *rule.OnNoData == "alert" {
+		formattedResponse += "  On No Data: alert\n"
+	}
+
+	return formattedResponse + "\n"
 }

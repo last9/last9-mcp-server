@@ -150,6 +150,9 @@ func TestGetAlertConfigCursorPagingReturnsEveryRuleOnce(t *testing.T) {
 					if page < tc.minPages || page > tc.maxPages {
 						t.Errorf("paged in %d calls, want %d to %d", page, tc.minPages, tc.maxPages)
 					}
+					if got := int(state.kpiCalls.Load()); got > len(rules)+page {
+						t.Errorf("KPI lookups = %d for %d rules in %d pages, want at most one extra per page", got, len(rules), page)
+					}
 					break
 				}
 				if page > len(rules) {

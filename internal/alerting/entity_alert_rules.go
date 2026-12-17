@@ -46,7 +46,10 @@ func NewGetEntityAlertRulesHandler(client *http.Client, cfg models.Config) func(
 			rules = filtered
 		}
 
-		resolveAlertConfigKPIs(ctx, client, cfg, rules)
+		kpis := newKPIResolver(client, cfg)
+		for i := range rules {
+			kpis.resolve(ctx, &rules[i])
+		}
 
 		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		ruleID := ""
