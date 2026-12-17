@@ -305,6 +305,96 @@ func TestServerInstructionsStartWithWorkspaceOverview(t *testing.T) {
 	}
 }
 
+func TestPercentileRouteWithSandboxProfile(t *testing.T) {
+	const profile, performance = "get_service_profile", "get_service_performance_details"
+	both := toolsets.Set{profile: {}, performance: {}}
+	for _, tc := range []struct {
+		name              string
+		available, direct toolsets.Set
+		want              string
+	}{
+		{"sandbox", both, toolsets.Set{}, "`last9.get_service_performance_details(args)`"},
+		{"hybrid", both, toolsets.Set{performance: {}}, "`get_service_performance_details`"},
+		{"direct", both, both, ""},
+		{"no performance", toolsets.Set{profile: {}}, toolsets.Set{}, ""},
+		{"no profile", toolsets.Set{performance: {}}, toolsets.Set{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, err := transportInstructions(tc.available, tc.direct)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rest, found := strings.Cut(text, "For p99 or halves of one window")
+			line, _, _ := strings.Cut(rest, "\n")
+			_, afterProfile, ordered := strings.Cut(line, "`last9.get_service_profile(args)`")
+			if found != (tc.want != "") || found && (!ordered || !strings.Contains(afterProfile, tc.want)) {
+				t.Errorf("unexpected percentile route: %s", text)
+			}
+		})
+	}
+}
+
+func TestInvestigationScriptsRequireAllReadsToBeHidden(t *testing.T) {
+	for _, route := range []struct {
+		cue   string
+		tools []string
+	}{
+		{"For a latency spike", []string{"get_service_profile", "get_service_performance_details"}},
+		{"For recovery or equal windows", []string{"get_apm_service_deviations"}},
+		{"For deployment impact by time", []string{"get_change_events", "analyze_change_impact"}},
+	} {
+		t.Run(route.cue, func(t *testing.T) {
+			available := toolsets.Set{}
+			for _, name := range route.tools {
+				available[name] = struct{}{}
+			}
+			render := func(available, direct toolsets.Set) string {
+				t.Helper()
+				text, err := transportInstructions(available, direct)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return text
+			}
+			text := render(available, toolsets.Set{})
+			_, after, found := strings.Cut(text, route.cue)
+			line, _, _ := strings.Cut(after, "\n")
+			if !found || !strings.Contains(line, "`execute_code`") {
+				t.Fatal("missing sandbox route")
+			}
+			const mixed = "For a deployment time without a service"
+			if strings.Contains(text, mixed) {
+				t.Fatal("fully sandboxed route suggests a direct call")
+			}
+			const window = "Set `lookback_minutes` to the length of one window"
+			if strings.Contains(text, window) != available.Allows("get_apm_service_deviations") {
+				t.Fatal("relative comparison guidance must accompany the deviations route")
+			}
+			const eventArgs = "`{change_event: row}`"
+			if strings.Contains(text, eventArgs) != available.Allows("analyze_change_impact") {
+				t.Fatal("event argument example must accompany the deployment route")
+			}
+			for _, name := range route.tools {
+				if !strings.Contains(line, "`last9."+name+"(args)`") {
+					t.Errorf("script omits %s", name)
+				}
+				narrow := maps.Clone(available)
+				delete(narrow, name)
+				filtered := render(narrow, toolsets.Set{})
+				hybrid := render(available, toolsets.Set{name: {}})
+				if strings.Contains(filtered, mixed) || strings.Contains(hybrid, mixed) != (name == "analyze_change_impact") {
+					t.Errorf("unexpected mixed deployment route for %s", name)
+				}
+				for _, instructions := range []string{filtered, hybrid} {
+					if strings.Contains(instructions, route.cue) || strings.Contains(instructions, eventArgs) || strings.Contains(instructions, window) {
+						t.Errorf("script still suggested with %s filtered or direct", name)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestCodeModeInstructionsRouteHiddenToolsThroughExecuteCode(t *testing.T) {
 	tests := []struct {
 		name   string
