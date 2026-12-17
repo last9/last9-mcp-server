@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Added 14 interactive SEP-1865 MCP Apps (`ui://last9/*`) for `prometheus_range_query` (with deploy/change-event overlays and thresholds), `get_alerts`, `get_exceptions` (with collapsible in-app stack-trace frames), `get_service_summary`, `get_trace_waterfall`, `get_service_logs`/`get_logs`, `get_service_traces`/`get_traces`, `get_service_operations_summary`, `get_workspace_overview`, `get_flamegraph`, `get_service_dependency_graph` (with directed SVG topology and error callouts), `recommend_alert_config`, `preview_dashboard`, and `get_log_patterns`, gated behind `io.modelcontextprotocol/ui` with `_meta.ui` and `_meta["ui/resourceUri"]` metadata and `hostContext.displayMode` support (#925).
 
+### Fixed
+- `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
+
 ## [0.26.1] - 2026-12-16
 
 ### Fixed
