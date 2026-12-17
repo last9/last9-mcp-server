@@ -22,11 +22,11 @@ const (
 
 // GetAlertEvidenceArgs holds the input arguments for get_alert_evidence.
 type GetAlertEvidenceArgs struct {
-	EntityID string            `json:"entity_id" jsonschema:"(Required) Entity UUID (alert group entity_id) from get_alerts"`
-	RuleID   string            `json:"rule_id" jsonschema:"(Required) Alert rule UUID from get_alerts"`
-	Labelset map[string]string `json:"labelset" jsonschema:"(Required) Firing labelset map from the alert instance annotations in get_alerts"`
-	From     int64             `json:"from" jsonschema:"(Required) Window start in Unix seconds"`
-	To       int64             `json:"to" jsonschema:"(Required) Window end in Unix seconds (must be after from; max 7-day window)"`
+	EntityID string            `json:"entity_id" jsonschema:"(Required) Entity ID"`
+	RuleID   string            `json:"rule_id" jsonschema:"(Required) Rule ID"`
+	Labelset map[string]string `json:"labelset" jsonschema:"(Required) Annotations; {} if absent"`
+	From     int64             `json:"from" jsonschema:"(Required) Unix start seconds"`
+	To       int64             `json:"to" jsonschema:"(Required) Unix end seconds; > from; max 7 days"`
 }
 
 // NewGetAlertEvidenceHandler returns the read-only MCP tool handler for

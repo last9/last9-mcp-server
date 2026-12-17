@@ -1,4 +1,4 @@
-List alert instances. Set state to `firing` or `normal` (resolved by the snapshot). Omit state for all. Never send null or "all". Use limit for the first N matches.
+Set `state` to `firing` or `normal` at the snapshot; omit it for all, never null or `"all"`.
 - time_iso: Preferred RFC3339 snapshot at or before now with up to 5 seconds of clock skew.
 - timestamp: Deprecated Unix seconds alias. For time_iso and timestamp, omit both only for a current-time snapshot.
 - window: Seconds, overrides lookback_minutes.
