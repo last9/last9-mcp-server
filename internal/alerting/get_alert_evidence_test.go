@@ -225,3 +225,30 @@ func TestGetAlertEvidenceUpstreamErrorsSanitized(t *testing.T) {
 		})
 	}
 }
+
+func TestGetAlertEvidenceMalformedSuccessDoesNotExposeBody(t *testing.T) {
+	const secret = "private-upstream-content"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`"` + secret + `"`))
+	}))
+	defer srv.Close()
+
+	handler := NewGetAlertEvidenceHandler(srv.Client(), newAlertEvidenceTestConfig(srv.URL))
+	res, _, err := handler(context.Background(), nil, GetAlertEvidenceArgs{
+		EntityID: "ent-1",
+		RuleID:   "rule-1",
+		Labelset: map[string]string{},
+		From:     1000,
+		To:       1300,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatal("expected tool error")
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(text, secret) {
+		t.Fatalf("tool error exposed upstream body: %q", text)
+	}
+}
