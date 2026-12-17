@@ -121,6 +121,8 @@ They return computed answers with the right scoping; reach for them before writi
 {{- if and (hidden "get_change_events") (hidden "analyze_change_impact")}}
 - For deployment impact by time, use one script for {{tools "get_change_events" "analyze_change_impact"}}. Match `change_events` by Unix seconds in `values[].timestamp`. Pass the matching row unchanged as `change_event`. Return the verdict, regressions and notes.
   For the matched deployment row, pass `{change_event: row}` to the impact tool. Never include `service` or `timestamp` alongside `change_event`.
+{{- else if and (hidden "get_change_events") (has "analyze_change_impact")}}
+- For a deployment time without a service, first use {{tools "get_change_events"}} to match the event by Unix seconds, then call {{tools "analyze_change_impact"}} directly with only `change_event` set to the matched row.
 {{- end}}
 {{- end}}
 {{- with $raw}}
