@@ -49,7 +49,7 @@ globalThis.getComputedStyle = () => ({ getPropertyValue(){ return ''; } });
 	}
 }
 
-func TestAlertBuilderActionsUseDiscoveredBindings(t *testing.T) {
+func TestAlertBuilderStaticCreateIncludesRequiredFields(t *testing.T) {
 	setup := `
 function toolResult(call) {
   if (call.name === 'get_alert_groups') return { content: [{ type: 'text', text: '{"groups":[{"id":"group-1","name":"Checkout"}]}' }] };
@@ -64,6 +64,9 @@ getEl('#f-group').value = 'group-1';
 await getEl('#load-bindings-btn').onclick();
 getEl('#f-name').value = 'Latency';
 getEl('#f-expr').value = 'latency';
+getEl('#f-condition').value = 'expr > 500';
+getEl('#f-alert-condition').value = 'count_true(result) >= 3';
+getEl('#f-eval-window').value = '5';
 await getEl('#validate-btn').onclick();
 await getEl('#create-btn').onclick();
 const validate = calls.find(c => c.name === 'validate_alert_expression');
@@ -72,6 +75,7 @@ const create = calls.find(c => c.name === 'create_alert');
 if (create?.arguments?.entity_id !== 'group-1') throw new Error('create entity_id missing');
 const rule = create?.arguments?.alert_rule;
 if (rule?.primary_indicator !== 'latency' || rule?.expression_args?.latency?.id !== 'kpi-1' || rule?.expression !== 'latency') throw new Error('invalid alert_rule: ' + JSON.stringify(rule));
+if (rule?.condition !== 'expr > 500' || rule?.alert_condition !== 'count_true(result) >= 3' || rule?.eval_window !== 5) throw new Error('static fields missing: ' + JSON.stringify(rule));
 `
 	runAppActionTest(t, "alert-builder", setup, assertion)
 }
