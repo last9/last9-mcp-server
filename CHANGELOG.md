@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - For stable comparisons against the automatic previous period, `get_apm_service_deviations` now warns that both windows may include the incident, so stability alone cannot confirm recovery (#919).
-- Tool descriptions route p99 and comparisons between halves of a window to service performance details. They guide agents to stop after a stable recovery comparison, and identify a deployment by time when the service is unknown. Code Mode suggests combining related reads in one script when all required tools are sandbox-only (#919).
+- Tool descriptions route p99 and comparisons between halves of a window to service performance details. They guide agents to stop after a stable recovery comparison and identify a deployment by time when the service is unknown. Code Mode explains that a relative baseline comparison takes one window’s length and suggests combining related reads when all required tools are sandbox-only (#919).
 - Complete tool lists now use a single pass to restore registration order. Log summaries and pattern searches process repeated messages faster by reusing tokens within each request (#904).
 - Shortened MCP tool and argument descriptions to reduce the context needed to load the standard catalog, and lowered CI budgets to catch regressions (#900).
 

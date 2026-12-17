@@ -361,6 +361,10 @@ func TestInvestigationScriptsRequireAllReadsToBeHidden(t *testing.T) {
 			if strings.Contains(text, mixed) {
 				t.Fatal("fully sandboxed route suggests a direct call")
 			}
+			const window = "Set `lookback_minutes` to the length of one window"
+			if strings.Contains(text, window) != available.Allows("get_apm_service_deviations") {
+				t.Fatal("relative comparison guidance must accompany the deviations route")
+			}
 			const eventArgs = "`{change_event: row}`"
 			if strings.Contains(text, eventArgs) != available.Allows("analyze_change_impact") {
 				t.Fatal("event argument example must accompany the deployment route")
@@ -377,7 +381,7 @@ func TestInvestigationScriptsRequireAllReadsToBeHidden(t *testing.T) {
 					t.Errorf("unexpected mixed deployment route for %s", name)
 				}
 				for _, instructions := range []string{filtered, hybrid} {
-					if strings.Contains(instructions, route.cue) || strings.Contains(instructions, eventArgs) {
+					if strings.Contains(instructions, route.cue) || strings.Contains(instructions, eventArgs) || strings.Contains(instructions, window) {
 						t.Errorf("script still suggested with %s filtered or direct", name)
 					}
 				}
