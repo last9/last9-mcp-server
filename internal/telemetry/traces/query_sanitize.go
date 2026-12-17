@@ -47,6 +47,7 @@ var traceFilterLogicalOperators = map[string]struct{}{
 // the model can self-correct without waiting for a 400 from the upstream API.
 // Normalizations are applied in place — callers forward the slice they passed in.
 func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
+	aliasesInScope := false
 	for i, stage := range stages {
 		stageType, _ := stage["type"].(string)
 		path := fmt.Sprintf("tracejson_query[%d]", i)
@@ -93,6 +94,13 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 				return err
 			}
 		}
+
+		if stageType == "select" && !aliasesInScope {
+			if err := normalizeSelectLabels(stage, path); err != nil {
+				return err
+			}
+		}
+		aliasesInScope = aliasesInScope || stageProducesAliases(stageType)
 
 		if stageType == "select" && i == len(stages)-1 {
 			if err := validateFinalSelectBounds(stage, path); err != nil {
