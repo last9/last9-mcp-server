@@ -26,6 +26,16 @@ func TestSanitizeTraceJSONQueryRejectsUnknownSelectColumns(t *testing.T) {
 	}
 }
 
+func TestSanitizeTraceJSONQueryReportsFirstUnknownSelectColumnInKeyOrder(t *testing.T) {
+	labels := map[string]interface{}{"Zeta": "z", "Alpha": "a", "Mid": "m", "TraceId": "trace"}
+	for i := 0; i < 20; i++ {
+		err := SanitizeTraceJSONQuery(selectPipeline(labels))
+		if err == nil || !strings.Contains(err.Error(), `"Alpha"`) {
+			t.Fatalf("error = %v, want the first unknown column in sorted order (Alpha)", err)
+		}
+	}
+}
+
 func TestSanitizeTraceJSONQueryNormalizesSelectLabels(t *testing.T) {
 	stages := selectPipeline(map[string]interface{}{
 		"ServiceName":                  "service",

@@ -3,6 +3,7 @@ package traces
 import (
 	"fmt"
 	"regexp"
+	"sort"
 )
 
 var bareTraceColumn = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -25,8 +26,14 @@ func normalizeSelectLabels(stage map[string]interface{}, path string) error {
 	if !ok {
 		return nil
 	}
+	fields := make([]string, 0, len(labels))
+	for field := range labels {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
 	normalized := make(map[string]interface{}, len(labels))
-	for field, alias := range labels {
+	for _, field := range fields {
+		alias := labels[field]
 		fieldPath := path + ".labels"
 		if err := validateFieldSyntax(field, fieldPath); err != nil {
 			return err
