@@ -425,6 +425,10 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 			if partialErr == nil {
 				partialErr = fmt.Errorf("chunk %d/%d failed: %w", chunkNum, len(chunks), r.Err)
 			}
+			// Every chunk sends the same query, so a 400/422 here is the answer for all of them.
+			if isTraceClientRequestError(r.Err) {
+				break
+			}
 			continue
 		}
 
