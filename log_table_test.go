@@ -250,7 +250,9 @@ const parent={postMessage(message){
 }};
 class Node{constructor(tag){this.tag=tag;this.children=[];this.attributes={};this.style={setProperty(name,value){properties[name]=value}};this.dataset={}}
   append(...children){for(const child of children){const node=typeof child==='string'?{text:child}:child;node.parent=this;this.children.push(node)}}
-  replaceChildren(...children){this.children=[];this.append(...children)}
+  replaceChildren(...children){if(this.contains(document.activeElement))document.activeElement=null;this.children=[];this.append(...children)}
+  contains(node){for(let current=node;current;current=current.parent)if(current===this)return true;return false}
+  focus(){document.activeElement=this}
   setAttribute(name,value){this.attributes[name]=value}
   getBoundingClientRect(){return {height:300}}}
 const text=node=>node.text??((node.textContent??'')+(node.children||[]).map(text).join(''));
@@ -261,7 +263,7 @@ for(const id of ['title','window','badge','reference','pills','search','view'])e
 globalThis.requestAnimationFrame=callback=>callback();
 globalThis.ResizeObserver=class{observe(){}disconnect(){}};
 globalThis.window={innerWidth:800,addEventListener(name,handler){if(name==='message')listener=handler},parent};
-globalThis.document={documentElement:root,body:new Node('body'),createElement:tag=>new Node(tag),createElementNS:(_,tag)=>new Node(tag),querySelector:selector=>elements[selector]};
+globalThis.document={activeElement:null,documentElement:root,body:new Node('body'),createElement:tag=>new Node(tag),createElementNS:(_,tag)=>new Node(tag),querySelector:selector=>elements[selector]};
 `
 
 func runLogTable(t *testing.T, assertion string) {
@@ -395,6 +397,30 @@ press(find(heads()[0],node=>node.tag==='button')[0],'Enter');
 if(heads().map(head=>head.ariaSort).join()!=='ascending,none'||column()!=='2,10')throw new Error('ascending: '+heads().map(head=>head.ariaSort)+' '+column());
 press(find(heads()[0],node=>node.tag==='button')[0],' ');
 if(heads()[0].ariaSort!=='descending'||column()!=='10,2')throw new Error('descending: '+heads()[0].ariaSort+' '+column());
+`)
+}
+
+func TestLogTableKeepsFocusAcrossInteractionRedraws(t *testing.T) {
+	runLogTable(t, `
+const view=elements['#view'];
+const toggles=()=>find(view,node=>node.tag==='button'&&node.ariaExpanded!=null);
+for(const content of [
+  {mode:'rows',rows:[{time_utc:'t1',severity:'ERROR',message:'boom',attributes:{user:'u1'}}]},
+  {mode:'summary',summary:{lines_summarized:1,severity_counts:{ERROR:1},histogram:{counts:[1]},patterns:[{template:'boom <*>',count:1,samples:[{time:'t1',text:'boom 1'}]}]}}]){
+  render({structuredContent:content});
+  toggles()[0].focus();
+  press(toggles()[0],'Enter');
+  if(document.activeElement!==toggles()[0]||toggles()[0].ariaExpanded!=='true')throw new Error(content.mode+' open discarded keyboard focus');
+  press(toggles()[0],' ');
+  if(document.activeElement!==toggles()[0]||toggles()[0].ariaExpanded!=='false')throw new Error(content.mode+' close discarded keyboard focus');
+}
+render({structuredContent:{mode:'aggregate',result_type:'dataframe',columns:['count','level'],rows:[{level:'info',count:2},{level:'error',count:10}]}});
+const sorts=()=>find(view,node=>node.tag==='button'&&node.parent?.tag==='th');
+sorts()[1].focus();
+press(sorts()[1],'Enter');
+if(document.activeElement!==sorts()[1]||sorts()[1].parent.ariaSort!=='ascending')throw new Error('ascending sort discarded keyboard focus');
+press(sorts()[1],' ');
+if(document.activeElement!==sorts()[1]||sorts()[1].parent.ariaSort!=='descending')throw new Error('descending sort discarded keyboard focus');
 `)
 }
 
