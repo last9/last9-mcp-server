@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
+
 ## [0.26.1] - 2026-12-16
 
 ### Fixed
