@@ -4,6 +4,7 @@ package rum
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -221,6 +222,23 @@ func (q querier) run(ctx context.Context, w window, stages ...map[string]any) ([
 	})
 }
 
+// selectedRows decodes select-stage rows, which the endpoint returns as plain
+// span objects rather than the {"metric": ...} wrapper aggregates use.
+func selectedRows(rows []apitraces.QueryRangeRow) ([]map[string]any, error) {
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		var m map[string]any
+		if err := json.Unmarshal(row.Raw, &m); err != nil {
+			return nil, fmt.Errorf("decode selected row: %w", err)
+		}
+		if m != nil {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// metrics reads aggregate-stage rows; use selectedRows for select stages.
 func metrics(rows []apitraces.QueryRangeRow) []map[string]any {
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {

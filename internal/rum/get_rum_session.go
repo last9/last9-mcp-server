@@ -87,7 +87,10 @@ func NewGetRUMSessionHandler(client *http.Client, cfg models.Config) func(contex
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to read RUM session: %w", err)
 		}
-		spans := metrics(rows)
+		spans, err := selectedRows(rows)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to read RUM session: %w", err)
+		}
 		if len(spans) == 0 {
 			return &mcp.CallToolResult{Meta: deeplink.ToMeta(url), Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(
 				"No spans for session %q of app %q between %s and %s. Widen the window or check the id with search_rum_sessions.", args.SessionID, args.App, iso(w.start), iso(w.end))}}}, nil, nil

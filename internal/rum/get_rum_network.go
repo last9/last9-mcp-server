@@ -134,7 +134,11 @@ func (q querier) endpoints(ctx context.Context, args GetRUMNetworkArgs, w window
 	wg.Go(func() {
 		r, err := q.run(ctx, w, base, map[string]any{"type": "select", "limit": networkSampleSpans,
 			"labels": map[string]any{"SpanName": "name", "attributes['net.peer.name']": "host", "TraceId": "trace", "Duration": "duration", "StatusCode": "status"}})
-		samples, samplesErr = metrics(r), err
+		if err != nil {
+			samplesErr = err
+			return
+		}
+		samples, samplesErr = selectedRows(r)
 	})
 	wg.Wait()
 	for _, err := range []error{totalsErr, flagsErr} {
