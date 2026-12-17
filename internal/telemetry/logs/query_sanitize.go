@@ -10,14 +10,17 @@ import (
 	"strings"
 
 	"last9-mcp/internal/otelids"
+	"last9-mcp/internal/telemetry"
 	"last9-mcp/internal/utils"
 )
 
 var (
-	logAttributeFieldRefPattern = regexp.MustCompile(`^attributes\['[^'\[\]]+'\]$`)
-	logResourceFieldRefPattern  = regexp.MustCompile(`^resources\['[^'\[\]]+'\]$`)
-	logKubernetesAliasPattern   = regexp.MustCompile(`^k8s(?:\.[A-Za-z0-9_/-]+)+$`)
-	logSimpleFieldRefPattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	logAttributeFieldRefPattern    = regexp.MustCompile(`^attributes\['[^'\[\]]+'\]$`)
+	logResourceFieldRefPattern     = regexp.MustCompile(`^resources\['[^'\[\]]+'\]$`)
+	logRawAttributeFieldRefPattern = regexp.MustCompile(`^LogAttributes\['([^'\[\]]+)'\]$`)
+	logRawResourceFieldRefPattern  = regexp.MustCompile(`^ResourceAttributes\['([^'\[\]]+)'\]$`)
+	logKubernetesAliasPattern      = regexp.MustCompile(`^k8s(?:\.[A-Za-z0-9_/-]+)+$`)
+	logSimpleFieldRefPattern       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 var logFilterFieldOperators = map[string]int{
@@ -417,9 +420,16 @@ func sanitizeLogGroupBy(value interface{}, path string) (interface{}, error) {
 }
 
 func sanitizeLogFieldRef(fieldRef, path string) (string, error) {
-	trimmed := strings.TrimSpace(fieldRef)
+	trimmed := telemetry.UnwrapQuotedFieldRef(fieldRef)
 	if trimmed == "" {
 		return fieldRef, nil
+	}
+
+	if m := logRawAttributeFieldRefPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		return fmt.Sprintf("attributes['%s']", m[1]), nil
+	}
+	if m := logRawResourceFieldRefPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		return fmt.Sprintf("resources['%s']", m[1]), nil
 	}
 
 	switch {
