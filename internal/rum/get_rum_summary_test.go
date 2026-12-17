@@ -3,6 +3,7 @@ package rum
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -12,6 +13,90 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestGetRUMSummaryAccountsForEveryQueryBranch(t *testing.T) {
+	t.Setenv(utils.FakeNowEnv, "2023-11-14T23:13:20Z")
+	if _, err := utils.InitClock(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = utils.InitClock() })
+
+	branches := []string{
+		"vitals", "vitals.previous_p75", "traffic", "traffic.error_views",
+		"worst_routes", "regressed_routes", "app_start", "app_start.previous_p75",
+		"ttid", "ttid.previous_p75", "ttfd", "ttfd.previous_p75",
+		"worst_screens", "regressed_screens",
+	}
+	current := map[string]bool{
+		"vitals": true, "traffic": true, "traffic.error_views": true, "worst_routes": true,
+		"app_start": true, "ttid": true, "ttfd": true, "worst_screens": true,
+	}
+	for _, soleSuccess := range branches {
+		t.Run(soleSuccess, func(t *testing.T) {
+			client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+				branch := summaryQueryBranch(t, r)
+				if branch != soleSuccess {
+					http.Error(w, "down", http.StatusBadGateway)
+					return
+				}
+				_, _ = io.WriteString(w, traceResultJSON(t, nil))
+			})
+
+			res, _, err := NewGetRUMSummaryHandler(client, cfg)(context.Background(), nil, GetRUMSummaryArgs{App: "app"})
+			if current[soleSuccess] {
+				if err != nil {
+					t.Fatalf("current branch was not treated as usable: %v", err)
+				}
+				var out rumSummary
+				if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+					t.Fatal(err)
+				}
+				if len(out.Warnings) != len(branches)-1 {
+					t.Fatalf("warnings = %d, want %d: %v", len(out.Warnings), len(branches)-1, out.Warnings)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("comparison-only success should not make current data usable")
+			}
+		})
+	}
+}
+
+func summaryQueryBranch(t *testing.T, r *http.Request) string {
+	t.Helper()
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(raw)
+	previous := r.URL.Query().Get("end") == "1700000000"
+	name := ""
+	switch {
+	case strings.Contains(body, `"start_type"`):
+		name = "app_start"
+	case strings.Contains(body, `"screen"`):
+		name = "worst_screens"
+	case strings.Contains(body, `view.ttid`):
+		name = "ttid"
+	case strings.Contains(body, `view.ttfd`):
+		name = "ttfd"
+	case strings.Contains(body, `"route"`):
+		name = "worst_routes"
+	case strings.Contains(body, `"vital"`):
+		name = "vitals"
+	case strings.Contains(body, `"error_views"`):
+		name = "traffic.error_views"
+	case strings.Contains(body, `"sessions"`):
+		name = "traffic"
+	default:
+		t.Fatalf("unclassified summary query: %s", body)
+	}
+	if previous {
+		return fmt.Sprintf("%s.previous_p75", name)
+	}
+	return name
+}
 
 func TestGetRUMSummaryVitalsRoutesAndChange(t *testing.T) {
 	t.Setenv(utils.FakeNowEnv, "2023-11-14T23:13:20Z")
