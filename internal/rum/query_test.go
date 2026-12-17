@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	apitraces "last9-mcp/internal/last9api/traces"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 )
@@ -119,5 +120,20 @@ func TestTemplateRouteAndHelpers(t *testing.T) {
 	}
 	if got := regexp.MustCompile(sampleValue).MatchString("1.2e-05"); !got {
 		t.Fatal("expected sampleValue regex to accept scientific-notation CLS")
+	}
+}
+
+func TestSelectedRowsUnwrapsMetricAndPlainRows(t *testing.T) {
+	var rows []apitraces.QueryRangeRow
+	payload := `[{"metric":{"name":"View","trace":"tr-df"},"values":[]},{"name":"Click","trace":"tr-raw"}]`
+	if err := json.Unmarshal([]byte(payload), &rows); err != nil {
+		t.Fatal(err)
+	}
+	got, err := selectedRows(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0]["trace"] != "tr-df" || got[1]["trace"] != "tr-raw" {
+		t.Fatalf("selectedRows = %#v", got)
 	}
 }

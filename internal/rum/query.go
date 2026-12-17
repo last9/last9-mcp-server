@@ -222,11 +222,15 @@ func (q querier) run(ctx context.Context, w window, stages ...map[string]any) ([
 	})
 }
 
-// selectedRows decodes select-stage rows, which the endpoint returns as plain
-// span objects rather than the {"metric": ...} wrapper aggregates use.
+// selectedRows decodes select-stage rows, unwrapping dataframe {"metric": ...}
+// rows from labeled selects and falling back to raw objects for plain span rows.
 func selectedRows(rows []apitraces.QueryRangeRow) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
+		if row.Metric != nil {
+			out = append(out, row.Metric)
+			continue
+		}
 		var m map[string]any
 		if err := json.Unmarshal(row.Raw, &m); err != nil {
 			return nil, fmt.Errorf("decode selected row: %w", err)
