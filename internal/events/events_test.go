@@ -323,6 +323,19 @@ func TestCursorRejectsTamperedState(t *testing.T) {
 	}
 }
 
+func TestCursorKeyIsStableAcrossManagers(t *testing.T) {
+	cfg := models.Config{RefreshToken: "stable-refresh-token"}
+	first := NewManager(http.DefaultClient, cfg, nil)
+	second := NewManager(http.DefaultClient, cfg, nil)
+	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().UnixMilli()}, first.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeCursor(cursor, EventAlertStateChanged, time.Now(), second.cursorKey); err != nil {
+		t.Fatalf("second manager rejected cursor: %v", err)
+	}
+}
+
 type recordingSender struct {
 	mu     sync.Mutex
 	events []string

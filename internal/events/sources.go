@@ -92,9 +92,11 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 	} else {
 		store = NewMemorySubscriptionStore()
 	}
-	cursorKey := make([]byte, sha256.Size)
-	if _, err := rand.Read(cursorKey); err != nil {
-		panic(fmt.Sprintf("generate event cursor key: %v", err))
+	cursorKey := sha256.Sum256([]byte("last9-mcp-events-cursor\x00" + cfg.RefreshToken))
+	if cfg.RefreshToken == "" {
+		if _, err := rand.Read(cursorKey[:]); err != nil {
+			panic(fmt.Sprintf("generate event cursor key: %v", err))
+		}
 	}
 	return &Manager{
 		httpClient:         httpClient,
@@ -102,7 +104,7 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 		served:             served,
 		now:                func() time.Time { return utils.Now().UTC() },
 		store:              store,
-		cursorKey:          cursorKey,
+		cursorKey:          cursorKey[:],
 		defaultPollMs:      defaultNextPollMs,
 		defaultHeartbeatMs: defaultHeartbeatMs,
 		webhookPollMs:      defaultNextPollMs,
