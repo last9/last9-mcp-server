@@ -54,8 +54,21 @@ func TestCreateDashboardHandler_POSTsEnvelope(t *testing.T) {
 		t.Fatalf("captured %v", captured)
 	}
 	refURL, ok := result.Meta["reference_url"].(string)
-	if !ok || refURL != "/v2/organizations/test-org/dashboards/new-id" {
+	if !ok || refURL != "https://app.last9.io/v2/organizations/test-org/dashboards/new-id" {
 		t.Fatalf("reference_url %q", refURL)
+	}
+}
+
+func TestCreateDashboardHandler_PreservesLiteralHTMLCharacters(t *testing.T) {
+	srv := createDashboardAPI(t, `{"dashboard":{"id":"new-id","name":"a\u003cb\u003e\u0026c"}}`, nil)
+
+	result, _, err := NewCreateDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))(
+		context.Background(), &mcp.CallToolRequest{}, validCreateArgs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := result.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, `"name":"a<b>&c"`) {
+		t.Fatalf("HTML characters were not preserved literally: %s", text)
 	}
 }
 
@@ -223,5 +236,22 @@ func TestCreateDashboardHandler_RejectsQueryTypeForOtherTelemetry(t *testing.T) 
 	want := "panels[1].queries[0]: query_type 'log_json' is not valid for telemetry metrics; use promql"
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
+	}
+}
+
+func TestDashboardWritesRejectInvalidQueryMode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected %s for invalid query mode", r.Method)
+		http.Error(w, "unexpected request", http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	cfg := testDashboardConfig(srv.URL)
+	req := DashboardRequest{Dashboard: json.RawMessage(`{"name":"Example","panels":[{"queries":[{"type":"metrics","query_type":"promql","telemetry":"metrics","expr":"up"}]}]}`)}
+	_, _, createErr := NewCreateDashboardHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, CreateDashboardArgs{DashboardRequest: req})
+	_, _, updateErr := NewUpdateDashboardHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, UpdateDashboardArgs{ID: "dash-1", DashboardRequest: req})
+	for name, err := range map[string]error{"create": createErr, "update": updateErr} {
+		if err == nil || err.Error() != `panels[0].queries[0].type: got "metrics", want one of range, instant` {
+			t.Errorf("%s error = %v", name, err)
+		}
 	}
 }

@@ -2,8 +2,11 @@ package alerting
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
@@ -14,19 +17,21 @@ import (
 )
 
 type GetAlertConfigArgs struct {
-	RuleID                         string   `json:"rule_id,omitempty" jsonschema:"Exact match on alert rule ID (optional)"`
-	SearchTerm                     string   `json:"search_term,omitempty" jsonschema:"Case-insensitive substring search across rule name and alert group metadata (optional)"`
-	RuleName                       string   `json:"rule_name,omitempty" jsonschema:"Case-insensitive substring match on rule name (optional)"`
-	Severity                       string   `json:"severity,omitempty" jsonschema:"Exact case-insensitive severity filter (optional, e.g. breach or threat)"`
+	RuleID                         string   `json:"rule_id,omitempty" jsonschema:"Preferred exact rule ID, case-insensitive. Ignores surrounding spaces."`
+	AlertRuleID                    string   `json:"alert_rule_id,omitempty" jsonschema:"Alias, must agree with rule_id"`
+	SearchTerm                     string   `json:"search_term,omitempty" jsonschema:"Rule/group metadata substring, case-insensitive"`
+	RuleName                       string   `json:"rule_name,omitempty" jsonschema:"Rule substring, case-insensitive"`
+	Severity                       string   `json:"severity,omitempty" jsonschema:"Exact severity, case-insensitive"`
 	RuleType                       string   `json:"rule_type,omitempty" jsonschema:"Derived rule type filter (optional, allowed values: static, anomaly, or adaptive)"`
-	AlertGroupName                 string   `json:"alert_group_name,omitempty" jsonschema:"Case-insensitive substring match on alert group name (optional)"`
-	AlertGroupType                 string   `json:"alert_group_type,omitempty" jsonschema:"Case-insensitive substring match on alert group type (optional)"`
-	DataSourceName                 string   `json:"data_source_name,omitempty" jsonschema:"Case-insensitive substring match on alert group data source name (optional)"`
-	Tags                           []string `json:"tags,omitempty" jsonschema:"Alert group tag filters combined with AND semantics (optional)"`
-	OnlyWithoutNotificationChannel bool     `json:"only_without_notification_channel,omitempty" jsonschema:"If true, include rules whose alert group has no per-entity notification channel binding (dashboard Not configured). OR-combined with notification_channel_types when both are set. Global org-wide channels do not satisfy per-entity filters."`
-	NotificationChannelTypes       []string `json:"notification_channel_types,omitempty" jsonschema:"Include rules whose alert group has a per-entity channel binding with any listed type (case-insensitive, e.g. slack, email, pagerduty, generic_webhook). OR-combined with only_without_notification_channel when both are set."`
-	NotificationChannelNames       []string `json:"notification_channel_names,omitempty" jsonschema:"Include rules whose alert group has a per-entity channel binding with any listed channel name (case-insensitive exact match). AND-combined with other notification_channel_* filters on the same binding row."`
-	NotificationChannelSeverities  []string `json:"notification_channel_severities,omitempty" jsonschema:"Include rules whose alert group has a per-entity channel binding with any listed severity (breach or threat, case-insensitive). AND-combined with notification_channel_types and notification_channel_names on the same binding row. OR-combined with only_without_notification_channel when both are set."`
+	AlertGroupID                   string   `json:"alert_group_id,omitempty" jsonschema:"Exact alert group ID from get_alert_groups (optional; omit to include all groups)"`
+	AlertGroupName                 string   `json:"alert_group_name,omitempty" jsonschema:"Group name substring, case-insensitive"`
+	AlertGroupType                 string   `json:"alert_group_type,omitempty" jsonschema:"Group type substring, case-insensitive"`
+	DataSourceName                 string   `json:"data_source_name,omitempty" jsonschema:"Datasource substring, case-insensitive"`
+	Tags                           []string `json:"tags,omitempty" jsonschema:"All group tags must match"`
+	OnlyWithoutNotificationChannel bool     `json:"only_without_notification_channel,omitempty" jsonschema:"Include groups without per-entity bindings, OR with notification_channel_types. Ignore global channels."`
+	NotificationChannelTypes       []string `json:"notification_channel_types,omitempty" jsonschema:"Any per-entity channel type (case-insensitive), OR with only_without_notification_channel."`
+	NotificationChannelNames       []string `json:"notification_channel_names,omitempty" jsonschema:"Any exact channel name, case-insensitive. Match the same binding as other channel filters."`
+	NotificationChannelSeverities  []string `json:"notification_channel_severities,omitempty" jsonschema:"Any binding severity (breach or threat, case-insensitive). Match the same row as other channel filters."`
 }
 
 func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetAlertConfigArgs) (*mcp.CallToolResult, any, error) {
@@ -113,7 +118,7 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 		formattedResponse = evaluationNote + formattedResponse
 
 		// Build deep link URL to alerting groups page
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildAlertingGroupsLink()
 
 		return &mcp.CallToolResult{
@@ -125,4 +130,35 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 			},
 		}, nil, nil
 	}
+}
+
+func PrepareAlertConfigArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return raw, nil
+	}
+	if _, ok := fields["alert_id"]; ok {
+		return nil, errors.New(`get_alert_config does not take "alert_id": it looks up rules, not alert instances. Pass the triggering rule's rule_id, shown as Rule ID by get_alerts.`)
+	}
+	alias, ok := fields["alert_rule_id"]
+	if !ok {
+		return raw, nil
+	}
+	var id string
+	if err := json.Unmarshal(alias, &id); err != nil || strings.TrimSpace(id) == "" {
+		return nil, errors.New("alert_rule_id must be a nonempty string")
+	}
+	if canonical, ok := fields["rule_id"]; ok {
+		var current *string
+		if err := json.Unmarshal(canonical, &current); err != nil || current == nil || strings.TrimSpace(*current) == "" {
+			return nil, errors.New("rule_id must be a nonempty string when alert_rule_id is also supplied")
+		}
+		// Same equivalence as the rule_id filter, so two spellings of one rule never conflict.
+		if !strings.EqualFold(strings.TrimSpace(*current), strings.TrimSpace(id)) {
+			return nil, errors.New("conflicting rule_id and alert_rule_id: supply one rule ID")
+		}
+	}
+	fields["rule_id"] = alias
+	delete(fields, "alert_rule_id")
+	return json.Marshal(fields)
 }

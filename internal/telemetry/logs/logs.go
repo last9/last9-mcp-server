@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -28,17 +30,24 @@ const (
 // GetLogsArgs represents the input arguments for the get_logs tool
 type GetLogsArgs struct {
 	LogjsonQuery    []map[string]interface{} `json:"logjson_query,omitempty" jsonschema:"(Required) JSON pipeline query for logs"`
-	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
+	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 5, minimum: 1)"`
 	Limit           int                      `json:"limit,omitempty" jsonschema:"Maximum rows to return (optional; default: 1000 for aggregate/dataframe queries, 5000 for chunked raw queries)"`
-	Index           string                   `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
+	Index           string                   `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit default/unknown."`
 	ResponseMode    string                   `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
+	MessageField    string                   `json:"message_field,omitempty" jsonschema:"Attribute used as summary message text; empty values fall back to Body"`
 }
 
 // NewGetLogsHandler creates a handler for getting logs using logjson_query parameter
 func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogsArgs) (*mcp.CallToolResult, any, error) {
+	attributeCache := newAttributeDiscoveryCache()
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogsArgs) (*mcp.CallToolResult, any, error) {
+		requestCfg := cfg
+		if region := strings.TrimSpace(args.Region); region != "" {
+			requestCfg.Region = region
+		}
 		// Check if logjson_query is provided
 		if len(args.LogjsonQuery) == 0 {
 			return nil, nil, fmt.Errorf("logjson_query parameter is required. logjson_query is a JSON array of stages (filter/parse/aggregate/window_aggregate) — see last9://reference/logjson")
@@ -46,15 +55,30 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 		if err := validateLogResponseMode(args.ResponseMode); err != nil {
 			return nil, nil, err
 		}
+		if _, err := compileLogProjection(args.MessageField, nil); err != nil {
+			return nil, nil, err
+		}
 
 		sanitizedQuery, err := prepareLogJSONQuery(args.LogjsonQuery, "logjson_query")
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := utils.NormalizeWindowAggregateDays(sanitizedQuery); err != nil {
+			return nil, nil, err
+		}
 		args.LogjsonQuery = sanitizedQuery
+		if err := logindex.Validate(args.Index); err != nil {
+			return nil, nil, err
+		}
+		if args.LookbackMinutes < 0 {
+			return nil, nil, fmt.Errorf("lookback_minutes must be at least 1")
+		}
+		if pipelineHasBodySearch(sanitizedQuery) && !hasExplicitLogWindow(args.StartTimeISO, args.LookbackMinutes) {
+			return nil, nil, fmt.Errorf("body searches require an explicit window: set lookback_minutes or start_time_iso")
+		}
 
 		// Handle logjson_query directly
-		result, err := handleLogJSONQuery(ctx, client, cfg, sanitizedQuery, args)
+		result, err := handleLogJSONQuery(ctx, logJSONRequest{req: req, client: client, cfg: requestCfg, query: sanitizedQuery, args: args, attributeCache: attributeCache})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -62,16 +86,125 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 	}
 }
 
-func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, logjsonQuery interface{}, args GetLogsArgs) (*mcp.CallToolResult, error) {
+func hasExplicitLogWindow(startTimeISO string, lookbackMinutes int) bool {
+	return startTimeISO != "" || lookbackMinutes != 0
+}
+
+func pipelineHasBodySearch(stages []map[string]interface{}) bool {
+	for _, stage := range stages {
+		if stage["type"] == "filter" && conditionHasFieldOperator(stage["query"], "Body", map[string]struct{}{
+			"$contains": {}, "$containsWords": {}, "$icontains": {}, "$icontainsWords": {},
+			"$notcontains": {}, "$notcontainsWords": {}, "$inotcontains": {}, "$inotcontainsWords": {},
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+func conditionHasFieldOperator(value any, field string, operators map[string]struct{}) bool {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		for key, child := range typed {
+			if _, ok := operators[key]; ok {
+				args, ok := child.([]interface{})
+				if ok && len(args) > 0 && args[0] == field {
+					return true
+				}
+			}
+			if conditionHasFieldOperator(child, field, operators) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, child := range typed {
+			if conditionHasFieldOperator(child, field, operators) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type logJSONRequest struct {
+	req            *mcp.CallToolRequest
+	client         *http.Client
+	cfg            models.Config
+	query          interface{}
+	args           GetLogsArgs
+	attributeCache *attributeDiscoveryCache
+}
+
+func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToolResult, error) {
+	req, client, cfg, logjsonQuery, args := input.req, input.client, input.cfg, input.query, input.args
 	// Determine time range from parameters
 	startTime, endTime, err := parseTimeRangeFromArgs(args)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
 	}
-
-	result, err := fetchLogJSONQuery(ctx, client, cfg, logjsonQuery, startTime, endTime, args)
+	resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
 	if err != nil {
 		return nil, err
+	}
+	args.Index = resolvedIndex.QueryParam
+	if stages, ok := logjsonQuery.([]map[string]interface{}); ok {
+		check := unparsedAttributeCheck{client: client, cfg: cfg, stages: stages, startMs: startTime, endMs: endTime, index: resolvedIndex.QueryParam}
+		if rejection := input.attributeCache.check(ctx, check); rejection != nil {
+			return rejection, nil
+		}
+	}
+
+	hasExplicitIndex := resolvedIndex.QueryParam != ""
+	dashboardIndex := resolvedIndex.DashboardParam
+	var cancelLink context.CancelFunc
+	var resolvedIndexCh chan string
+	if hasExplicitIndex && dashboardIndex == "" {
+		var linkCtx context.Context
+		linkCtx, cancelLink = context.WithCancel(ctx)
+		defer cancelLink()
+		resolvedIndexCh = make(chan string, 1)
+		go func() {
+			resolved, _ := logindex.ResolveDashboardParam(linkCtx, client, cfg, resolvedIndex.QueryParam)
+			resolvedIndexCh <- resolved
+		}()
+	}
+
+	endFetch := utils.StartToolPhase(ctx, "get_logs", "fetch")
+	result, err := fetchLogJSONQuery(ctx, client, cfg, logjsonQuery, startTime, endTime, args)
+	endFetch(err)
+	if err != nil {
+		if cancelLink != nil {
+			cancelLink()
+			<-resolvedIndexCh
+		}
+		if stages, ok := logjsonQuery.([]map[string]interface{}); ok {
+			if rangeResult := rangeLimitResult(err, stages, utils.TimeChunk{StartMs: startTime, EndMs: endTime}); rangeResult != nil {
+				return rangeResult, nil
+			}
+		}
+		if scanResult := scanErrorResult(err, getLogsScanSteps, cfg.Region); scanResult != nil {
+			return scanResult, nil
+		}
+		return nil, err
+	}
+	if stages, ok := logjsonQuery.([]map[string]interface{}); ok {
+		endParseCheck := utils.StartToolPhase(ctx, "get_logs", "parse_check")
+		scope := parseCheckScope{client: client, cfg: cfg, startMs: startTime, endMs: endTime, index: args.Index}
+		appendParseCheck(ctx, scope, stages, result)
+		endParseCheck(nil)
+	}
+	if args.ResponseMode == logResponseModeRaw {
+		if stages, ok := logjsonQuery.([]map[string]interface{}); ok {
+			if !utils.PipelineHasAggregateStage(stages) {
+				appendOutcomeSummary(ctx, client, cfg, outcomeSummaryRequest{query: stages, index: args.Index, startMs: startTime, endMs: endTime, result: result})
+			}
+		}
+	}
+	endProcess := utils.StartToolPhase(ctx, "get_logs", "post_process")
+	defaultWindow := args.StartTimeISO == "" && args.EndTimeISO == "" && args.LookbackMinutes == 0
+	if defaultWindow {
+		result["window_source"] = "default"
+		result["window_minutes"] = defaultGetLogsLookbackMinutes
 	}
 	truncated := addGetLogsGuidance(result, args, getLogsGuidanceContext{
 		startMs:        startTime,
@@ -79,35 +212,83 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 		effectiveLimit: effectiveGetLogsResultLimit(cfg, args.Limit),
 		maxLimit:       effectiveGetLogsResultLimit(cfg, 0),
 	})
-	if args.ResponseMode != logResponseModeRaw {
-		result = summarizeLogResult(result, startTime, endTime, truncated)
+	if defaultWindow {
+		setDefaultWindowEmptyGuidance(result, "logs", defaultGetLogsLookbackMinutes)
 	}
-
-	// Build deep link URL
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-	dashboardIndex := ""
-	hasExplicitIndex := strings.TrimSpace(args.Index) != ""
-	if hasExplicitIndex {
-		resolvedIndex, err := utils.ResolveLogIndexDashboardParam(ctx, client, cfg, args.Index)
-		if err == nil {
-			dashboardIndex = resolvedIndex
-		}
+	endLink := utils.StartToolPhase(ctx, "get_logs", "deep_link")
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
+	if resolvedIndexCh != nil {
+		dashboardIndex = <-resolvedIndexCh
 	}
 	dashboardURL := dlBuilder.BuildLogsLink(startTime, endTime, logjsonQuery, dashboardIndex)
 	var meta mcp.Meta
 	if !hasExplicitIndex || dashboardIndex != "" {
 		meta = deeplink.ToMeta(dashboardURL)
 	}
+	endLink(nil)
+
+	serialized := result
+	summarized := false
+	if args.ResponseMode != logResponseModeRaw {
+		kind, items, extractErr := extractResultItems(result)
+		rawResultOverBudget := false
+		var rawSerialized map[string]interface{}
+		if extractErr == nil && summaryModeNeedsRawSize(kind, countLogEntriesInResultItems(items)) {
+			rawSerialized = mapsClone(result)
+			projectLogTimes(req, rawSerialized)
+			rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(rawSerialized)}}}
+			rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
+			rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
+		}
+		processed := summarizeLogResultForWire(result, logSummaryScope{
+			startMs: startTime, endMs: endTime, truncated: truncated, rawResultOverBudget: rawResultOverBudget, messageField: args.MessageField,
+		})
+		if _, ok := processed["summary"]; ok {
+			result, serialized = processed, processed
+			projectSummaryTimes(req, serialized)
+			summarized = true
+		} else if rawSerialized != nil {
+			serialized = rawSerialized
+		} else {
+			serialized = mapsClone(result)
+			projectLogTimes(req, serialized)
+		}
+	} else {
+		serialized = mapsClone(result)
+		projectLogTimes(req, serialized)
+	}
+	text := formatJSON(serialized)
+	endProcess(nil)
 
 	// Return the result in MCP format with deep link
-	return &mcp.CallToolResult{
+	full := &mcp.CallToolResult{
 		Meta: meta,
 		Content: []mcp.Content{
 			&mcp.TextContent{
-				Text: formatJSON(result),
+				Text: text,
 			},
 		},
-	}, nil
+	}
+	if summarized {
+		return boundResult(full, cfg.MCPServerInfo)
+	}
+	kind, items, err := extractResultItems(result)
+	if err != nil || kind != "streams" {
+		return full, nil
+	}
+	count := countLogEntriesInResultItems(items)
+	budget := rawResultBudget{count: count, responseMode: args.ResponseMode}
+	return boundRawResult(full, budget, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
+		limited := mapsClone(result)
+		data := mapsClone(result["data"].(map[string]interface{}))
+		data["result"] = truncateResultItemsByEntryLimit(items, n)
+		limited["data"] = data
+		limited["logs_truncated"] = true
+		limited["l9_raw_limit"] = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
+		limited["l9_guidance"] = map[string]any{"message": rawLimitHint(n, count, effectiveGetLogsResultLimit(cfg, args.Limit))}
+		projectLogTimes(req, limited)
+		return &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(limited)}}}, nil
+	})
 }
 
 func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, logjsonQuery interface{}, startTime, endTime int64, args GetLogsArgs) (map[string]interface{}, error) {
@@ -150,7 +331,9 @@ func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Conf
 			}
 		}
 		if stages, ok := logjsonQuery.([]map[string]interface{}); ok && !partial {
+			endSanity := utils.StartToolPhase(ctx, "get_logs", "count_sanity")
 			result = utils.AppendCountSanity(ctx, client, cfg, stages, startTime, endTime, result)
+			endSanity(nil)
 		}
 		return result, nil
 	}
@@ -229,7 +412,7 @@ func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Conf
 			chunkCtx, cancel := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
 			defer cancel()
 			return executeLogJSONQuery(chunkCtx, client, cfg, logjsonQuery, chunk.StartMs, chunk.EndMs, effectiveLimit, args.Index)
-		})
+		}, utils.StopOnClientError())
 
 	var (
 		baseResponse map[string]interface{}
@@ -245,6 +428,9 @@ func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Conf
 	for _, r := range results {
 		chunkNum := r.Index + 1
 
+		if errors.Is(r.Err, utils.ErrSiblingChunkFailed) {
+			continue
+		}
 		if r.Err != nil {
 			slog.Error("chunked log query failed",
 				"tool", "get_logs",
@@ -372,7 +558,7 @@ func fetchViaLogSearchAPI(
 		req.Limit = effectiveGetLogsChunkLimit(cfg, args.Limit)
 	}
 
-	result, err := utils.SearchLogs(ctx, client, cfg, req)
+	result, err := searchLogsByWindow(ctx, client, cfg, req)
 	if err != nil {
 		return nil, err
 	}
@@ -388,7 +574,9 @@ func fetchViaLogSearchAPI(
 		}
 	}
 	if hasStages && !partial {
+		endSanity := utils.StartToolPhase(ctx, "get_logs", "count_sanity")
 		result = utils.AppendCountSanity(ctx, client, cfg, stages, startTime, endTime, result)
+		endSanity(nil)
 	}
 	return result, nil
 }

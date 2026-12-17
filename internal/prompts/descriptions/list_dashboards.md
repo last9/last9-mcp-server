@@ -1,1 +1,1 @@
-List custom dashboards in the Last9 organization. Returns JSON array of dashboard summaries (id, name, metadata).
+List all custom dashboards in the organization, newest update first. Optional `name` substring filter. Skip listing for net-new dashboards. Returns IDs, updated_at (Unix seconds string), creator and lock state when known. Total covers all matches. Pages may stop at 32 KB. Pass next_cursor as cursor with the same name. Use get_dashboard for panels.

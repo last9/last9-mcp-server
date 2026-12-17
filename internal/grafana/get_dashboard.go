@@ -16,7 +16,7 @@ type GetDashboardArgs struct {
 	UID string `json:"uid" jsonschema:"(Required) Grafana dashboard UID from grafana_search_dashboards or grafana_list_folder_dashboards"`
 	// FullJSON returns the raw Grafana dashboard JSON (dashboard definition
 	// plus metadata) instead of the filtered summary.
-	FullJSON bool `json:"full_json,omitempty" jsonschema:"Return the raw Grafana dashboard JSON instead of the filtered summary (default false)"`
+	FullJSON bool `json:"full_json,omitempty" jsonschema:"Full dashboard JSON (default false)"`
 }
 
 func NewGetDashboardHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetDashboardArgs) (*mcp.CallToolResult, any, error) {
@@ -30,8 +30,10 @@ func NewGetDashboardHandler(client *http.Client, cfg models.Config) func(context
 		if err != nil {
 			return nil, nil, err
 		}
+		meta := grafanaLinkMeta(cfg, "/d/"+url.PathEscape(args.UID))
 		if args.FullJSON {
 			return &mcp.CallToolResult{
+				Meta:    meta,
 				Content: []mcp.Content{&mcp.TextContent{Text: string(body)}},
 			}, nil, nil
 		}
@@ -46,6 +48,7 @@ func NewGetDashboardHandler(client *http.Client, cfg models.Config) func(context
 			return nil, nil, err
 		}
 		return &mcp.CallToolResult{
+			Meta:    meta,
 			Content: []mcp.Content{&mcp.TextContent{Text: string(out)}},
 		}, nil, nil
 	}

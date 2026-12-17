@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,10 +20,21 @@ import (
 )
 
 // writeToolFixture is what one write tool needs to reach its write request: valid
-// arguments, and canned answers (by path) to the GETs it makes first.
+// arguments, and canned answers to the reads it makes first, keyed by path for GETs and
+// by "METHOD path" for reads sent with another method (POST lookups).
 type writeToolFixture struct {
 	args  string
 	reads map[string]string
+}
+
+// read returns the canned answer for r, and whether r is a read rather than the write.
+func (f writeToolFixture) read(r *http.Request) (body string, known, isRead bool) {
+	key := r.URL.Path
+	if r.Method != http.MethodGet {
+		key = r.Method + " " + key
+	}
+	body, known = f.reads[key]
+	return body, known, known || r.Method == http.MethodGet
 }
 
 const testDashboard = `{"name":"Checkout","panels":[{"name":"p","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"stat"},"queries":[{"name":"A","type":"range","expr":"1","telemetry":"metrics","query_type":"promql","legend":{"type":"auto","value":""}}]}]}`
@@ -35,13 +47,20 @@ var writeToolFixtures = map[string]writeToolFixture{
 	"add_drop_rule":      {args: `{"name":"drop debug","filters":[{"key":"attributes[\"level\"]","value":"debug","operator":"equals","conjunction":"and"}]}`},
 	"add_remapping_rule": {args: `{"rule_type":"logs_map","name":"map service","remap_keys":["attributes[\"app\"]"],"target_attribute":"service"}`},
 	"create_dashboard":   {args: `{"dashboard":` + testDashboard + `,"metadata":{"_category":"custom","_type":"metrics"}}`},
-	"update_dashboard":   {args: `{"id":"dash-1","dashboard":` + testDashboard + `}`},
+	"update_dashboard": {
+		args:  `{"id":"dash-1","dashboard":` + testDashboard + `}`,
+		reads: map[string]string{"/dashboards/dash-1": `{"dashboard":` + testDashboard + `}`},
+	},
 	"patch_dashboard": {
 		args:  `{"id":"dash-1","ops":[{"op":"set_title","title":"Checkout v2"}]}`,
 		reads: map[string]string{"/dashboards/dash-1": `{"dashboard":` + testDashboard + `}`},
 	},
-	"delete_dashboard":          {args: `{"id":"dash-1"}`},
+	"delete_dashboard": {
+		args:  `{"id":"dash-1"}`,
+		reads: map[string]string{"/dashboards/dash-1": `{"dashboard":` + testDashboard + `}`},
+	},
 	"delete_dashboard_snapshot": {args: `{"id":"snap-1"}`},
+	"set_dashboard_lock":        {args: `{"id":"dash-1","locked":true}`},
 	"create_alert": {
 		args:  `{"entity_id":"entity-1","alert_rule":` + testAlertRule + `}`,
 		reads: map[string]string{"/entities/entity-1/alert-rules": `{"rules":[]}`},
@@ -51,6 +70,10 @@ var writeToolFixtures = map[string]writeToolFixture{
 	"delete_alert":     {args: `{"entity_id":"entity-1","id":"rule-1"}`, reads: ruleOwnedByEntity},
 	"mute_alert_group": {args: `{"entity_id":"entity-1","until":1900000000}`},
 	"create_kpi":       {args: `{"entity_id":"entity-1","name":"checkout latency","query":"histogram_quantile(0.95, rate(http_duration_seconds_bucket[5m]))","unit":"seconds"}`},
+	"create_alert_group": {
+		args:  `{"name":"checkout alerts"}`,
+		reads: map[string]string{"POST /entities/list": `[]`},
+	},
 	"acknowledge_alert": {
 		args:  `{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}`,
 		reads: map[string]string{"/alerts/monitor": `{"alert_rules":[{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}]}`},
@@ -90,6 +113,7 @@ func connectTestSession(t *testing.T, cfg models.Config, client *http.Client) *m
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	if _, err := registerTools(server, cfg, client); err != nil {
 		t.Fatalf("register tools: %v", err)
 	}
@@ -119,6 +143,11 @@ func servedWriteTools(t *testing.T) (writes []string, reads map[string]bool) {
 			t.Fatalf("list tools: %v", err)
 		}
 		readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+		// send_feedback changes no organization state and has no verify read; its
+		// unknown outcomes are covered in tool_deadline_test.go.
+		if tool.Name == "send_feedback" {
+			continue
+		}
 		if !readOnly || hasWriteVerb(tool.Name) {
 			writes = append(writes, tool.Name)
 		} else {
@@ -170,13 +199,13 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 				t.Parallel()
 				var writesSeen atomic.Int32
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.Method != http.MethodGet {
+					body, known, isRead := fixture.read(r)
+					if !isRead {
 						writesSeen.Add(1)
 						writefault.Serve(w, r, fault)
 						return
 					}
-					body, ok := fixture.reads[r.URL.Path]
-					if !ok {
+					if !known {
 						t.Errorf("unexpected GET %s; add it to the %s fixture", r.URL.Path, name)
 						http.NotFound(w, r)
 						return
@@ -249,4 +278,45 @@ func toolResultText(result *mcp.CallToolResult) string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// A 2xx whose body names no usable result may still have applied the write, so the agent
+// must check before retrying rather than read a plain failure as "nothing happened".
+func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
+	oversized := strings.Repeat(" ", 5*1024*1024+1)
+	cases := map[string][]string{
+		"create_alert":            {"", "{}", "<html>ok</html>"},
+		"update_alert":            {"", "{}", "<html>ok</html>"},
+		"create_kpi":              {"", "{}"},
+		"create_alert_group":      {"", "{}", "<html>ok</html>"},
+		"create_alert_from_chart": {"", "{}", "<html>ok</html>"},
+		"create_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
+		"update_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
+	}
+	for name, bodies := range cases {
+		fixture := writeToolFixtures[name]
+		for i, body := range bodies {
+			t.Run(fmt.Sprintf("%s/%d", name, i), func(t *testing.T) {
+				t.Parallel()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if read, _, isRead := fixture.read(r); isRead {
+						_, _ = w.Write([]byte(read))
+						return
+					}
+					_, _ = w.Write([]byte(body))
+				}))
+				defer srv.Close()
+
+				session := connectTestSession(t, writeToolTestConfig(srv.URL), srv.Client())
+				result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: json.RawMessage(fixture.args)})
+				if err != nil {
+					t.Fatalf("call: %v", err)
+				}
+				text := toolResultText(result)
+				if !result.IsError || !strings.HasPrefix(text, name+" may or may not have been applied (") {
+					t.Fatalf("unusable 2xx body not reported as an unknown outcome:\n%.500s", text)
+				}
+			})
+		}
+	}
 }

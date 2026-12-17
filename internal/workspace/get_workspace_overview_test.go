@@ -194,6 +194,30 @@ func TestWorkspaceOverviewAllOK(t *testing.T) {
 	}
 }
 
+func TestWorkspaceOverviewReturnsStructuredContent(t *testing.T) {
+	api := &overviewAPI{responses: healthyResponses()}
+	api.requests, api.bodies = map[string]*http.Request{}, map[string]map[string]any{}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	cfg := models.Config{
+		APIBaseURL: srv.URL, Region: "ap-south-1",
+		PrometheusReadURL: "https://prom.example", PrometheusUsername: "user", PrometheusPassword: "pass",
+		TokenManager: &auth.TokenManager{AccessToken: "mock-token", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+	opts := overviewOptions{now: fixedClock(time.Date(2026, 10, 16, 19, 0, 0, 0, time.UTC)), callTimeout: time.Second}
+	res, _, err := newWorkspaceOverviewHandler(srv.Client(), cfg, opts)(context.Background(), &mcp.CallToolRequest{}, GetWorkspaceOverviewArgs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	structured, ok := res.StructuredContent.(WorkspaceOverview)
+	if !ok {
+		t.Fatalf("structured content type = %T, want WorkspaceOverview", res.StructuredContent)
+	}
+	if structured.ServiceCount == nil || *structured.ServiceCount != 3 {
+		t.Fatalf("structured service count = %v, want 3", structured.ServiceCount)
+	}
+}
+
 // Toolsets filter the served tools, not backend reads (README, AGENTS.md):
 // under a logs-only surface the overview still probes every source.
 func TestWorkspaceOverviewProbesEverySourceUnderNarrowToolsets(t *testing.T) {

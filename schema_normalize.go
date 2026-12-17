@@ -53,6 +53,40 @@ func normalizeSchema(s map[string]any, needsType bool) {
 	}
 }
 
+// nullableMaps lets a nested map be null. A nil map encodes as null, and a plain
+// "object" type makes the SDK reject it. Structs set additionalProperties false.
+func nullableMaps(s map[string]any, root bool) {
+	props, _ := s["properties"].(map[string]any)
+	if extra, ok := s["additionalProperties"]; !root && ok && extra != false && s["type"] == "object" && len(props) == 0 {
+		s["type"] = []any{"null", "object"}
+	}
+	for _, v := range props {
+		if sub, ok := v.(map[string]any); ok {
+			nullableMaps(sub, false)
+		}
+	}
+	for _, key := range []string{"items", "additionalProperties"} {
+		if sub, ok := s[key].(map[string]any); ok {
+			nullableMaps(sub, false)
+		}
+	}
+	for _, key := range []string{"anyOf", "oneOf", "allOf"} {
+		branches, _ := s[key].([]any)
+		for _, b := range branches {
+			if sub, ok := b.(map[string]any); ok {
+				nullableMaps(sub, false)
+			}
+		}
+	}
+	if defs, ok := s["$defs"].(map[string]any); ok {
+		for _, v := range defs {
+			if sub, ok := v.(map[string]any); ok {
+				nullableMaps(sub, false)
+			}
+		}
+	}
+}
+
 func hasKey(s map[string]any, keys []string) bool {
 	for _, k := range keys {
 		if _, ok := s[k]; ok {

@@ -51,6 +51,9 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 			tool := safeToolName(call.Params.Name)
 			if cfg.UserTokenFallback {
 				log.Printf("user_token_shadow result=%s method=tools/call tool=%s", result, tool)
+				if result == "ok" {
+					ctx = auth.WithCallerIdentity(ctx, token)
+				}
 				return next(ctx, method, req)
 			}
 			// Claims are unsigned: only the API can prove the token is genuine.
@@ -61,6 +64,7 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 				log.Printf("user_token_rejected result=%s method=tools/call tool=%s", result, tool)
 				return userTokenRejection(result), nil
 			}
+			ctx = auth.WithCallerIdentity(ctx, token)
 			return next(auth.WithRequestToken(ctx, token), method, req)
 		}
 	}

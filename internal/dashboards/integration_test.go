@@ -62,6 +62,9 @@ func TestListDashboardsHandler_Integration(t *testing.T) {
 	if !json.Valid([]byte(text)) {
 		t.Fatalf("expected JSON body, got: %s", text)
 	}
+	if len(text) >= listDashboardsResponseBound {
+		t.Fatalf("default list is %d bytes, want < %d", len(text), listDashboardsResponseBound)
+	}
 	t.Logf("list_dashboards ok (reference_url=%s, bytes=%d)", refURL, len(text))
 }
 
@@ -77,12 +80,15 @@ func TestGetDashboardHandler_Integration(t *testing.T) {
 	}
 
 	listText := utils.GetTextContent(t, listResult)
-	var overviews []struct {
-		ID string `json:"id"`
+	var page struct {
+		Dashboards []struct {
+			ID string `json:"id"`
+		} `json:"dashboards"`
 	}
-	if err := json.Unmarshal([]byte(listText), &overviews); err != nil {
+	if err := json.Unmarshal([]byte(listText), &page); err != nil {
 		t.Fatalf("decode list response: %v\nbody: %s", err, listText)
 	}
+	overviews := page.Dashboards
 	if len(overviews) == 0 {
 		t.Skip("no dashboards in org; skipping get_dashboard integration test")
 	}
@@ -98,10 +104,10 @@ func TestGetDashboardHandler_Integration(t *testing.T) {
 		return
 	}
 
-	wantRef := "/v2/organizations/" + cfg.OrgSlug + "/dashboards/" + dashboardID
+	wantRefSuffix := "/v2/organizations/" + cfg.OrgSlug + "/dashboards/" + dashboardID
 	refURL, ok := result.Meta["reference_url"].(string)
-	if !ok || refURL != wantRef {
-		t.Fatalf("reference_url %q want %q", refURL, wantRef)
+	if !ok || !strings.HasPrefix(refURL, "https://") || !strings.HasSuffix(refURL, wantRefSuffix) {
+		t.Fatalf("reference_url %q want https://*%s", refURL, wantRefSuffix)
 	}
 
 	text := utils.GetTextContent(t, result)
@@ -145,9 +151,9 @@ func TestDashboardCRUD_Integration(t *testing.T) {
 		t.Fatalf("create response missing dashboard.id: %s", createText)
 	}
 
-	wantCreateRef := "/v2/organizations/" + cfg.OrgSlug + "/dashboards/" + dashboardID
-	if createRef, ok := createResult.Meta["reference_url"].(string); !ok || createRef != wantCreateRef {
-		t.Fatalf("create reference_url %q want %q", createResult.Meta["reference_url"], wantCreateRef)
+	wantCreateRefSuffix := "/v2/organizations/" + cfg.OrgSlug + "/dashboards/" + dashboardID
+	if createRef, ok := createResult.Meta["reference_url"].(string); !ok || !strings.HasPrefix(createRef, "https://") || !strings.HasSuffix(createRef, wantCreateRefSuffix) {
+		t.Fatalf("create reference_url %q want https://*%s", createResult.Meta["reference_url"], wantCreateRefSuffix)
 	}
 
 	t.Cleanup(func() {
@@ -187,9 +193,9 @@ func TestDashboardCRUD_Integration(t *testing.T) {
 		return
 	}
 
-	wantDeleteRef := "/v2/organizations/" + cfg.OrgSlug + "/dashboards"
-	if deleteRef, ok := deleteResult.Meta["reference_url"].(string); !ok || deleteRef != wantDeleteRef {
-		t.Fatalf("delete reference_url %q want %q", deleteResult.Meta["reference_url"], wantDeleteRef)
+	wantDeleteRefSuffix := "/v2/organizations/" + cfg.OrgSlug + "/dashboards"
+	if deleteRef, ok := deleteResult.Meta["reference_url"].(string); !ok || !strings.HasPrefix(deleteRef, "https://") || !strings.HasSuffix(deleteRef, wantDeleteRefSuffix) {
+		t.Fatalf("delete reference_url %q want https://*%s", deleteResult.Meta["reference_url"], wantDeleteRefSuffix)
 	}
 
 	_, _, err = NewGetDashboardHandler(client, *cfg)(ctx, &mcp.CallToolRequest{}, GetDashboardArgs{ID: dashboardID})
@@ -303,9 +309,9 @@ func TestDashboardSnapshotCRUD_Integration(t *testing.T) {
 	if len(snap.DashboardDefinition) == 0 || len(snap.PanelData) == 0 || len(snap.TimeRange) == 0 {
 		t.Fatalf("get snapshot missing frozen fields: %+v", snap)
 	}
-	wantSnapRef := "/v2/organizations/" + cfg.OrgSlug + "/dashboards/snapshots/" + snapshotID
-	if ref, ok := getSnapResult.Meta["reference_url"].(string); !ok || ref != wantSnapRef {
-		t.Fatalf("get snapshot reference_url %q want %q", getSnapResult.Meta["reference_url"], wantSnapRef)
+	wantSnapRefSuffix := "/v2/organizations/" + cfg.OrgSlug + "/dashboards/snapshots/" + snapshotID
+	if ref, ok := getSnapResult.Meta["reference_url"].(string); !ok || !strings.HasPrefix(ref, "https://") || !strings.HasSuffix(ref, wantSnapRefSuffix) {
+		t.Fatalf("get snapshot reference_url %q want https://*%s", getSnapResult.Meta["reference_url"], wantSnapRefSuffix)
 	}
 
 	deleteResult, _, err := NewDeleteDashboardSnapshotHandler(client, *deleteCfg)(ctx, &mcp.CallToolRequest{}, DeleteDashboardSnapshotArgs{ID: snapshotID})

@@ -12,7 +12,7 @@ import (
 )
 
 func NewCreateDashboardHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, CreateDashboardArgs) (*mcp.CallToolResult, any, error) {
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args CreateDashboardArgs) (*mcp.CallToolResult, any, error) {
 		if err := validateDashboardRequest(args.Dashboard); err != nil {
 			return nil, nil, err
@@ -30,6 +30,9 @@ func NewCreateDashboardHandler(client *http.Client, cfg models.Config) func(cont
 		body, _, err := doJSONRequest(ctx, client, cfg, http.MethodPost, u, payload)
 		if err != nil {
 			return nil, nil, mapDashboardAPIError(err)
+		}
+		if err := requireDashboardInResponse(body); err != nil {
+			return nil, nil, err
 		}
 
 		id := dashboardIDFromResponse(body)

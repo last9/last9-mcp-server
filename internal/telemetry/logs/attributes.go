@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
+	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -16,11 +19,11 @@ import (
 
 // GetLogAttributesArgs represents the input arguments for the get_log_attributes tool
 type GetLogAttributesArgs struct {
-	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 15, minimum: 1)"`
-	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
-	Region          string `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
-	Index           string `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
+	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 15)"`
+	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
+	Region          string `json:"region,omitempty" jsonschema:"Region override, default configured region"`
+	Index           string `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit default/unknown."`
 }
 
 // fetchLogLabels calls GET /logs/api/v1/labels and returns the attribute names.
@@ -49,9 +52,7 @@ func fetchLogLabels(ctx context.Context, client *http.Client, cfg models.Config,
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		var errorBody map[string]interface{}
-		json.NewDecoder(resp.Body).Decode(&errorBody)
-		return nil, fmt.Errorf("API returned status %d: %v", resp.StatusCode, errorBody)
+		return nil, utils.NewUpstreamHTTPError(resp, "log labels API")
 	}
 
 	var result struct {
@@ -72,6 +73,10 @@ func fetchLogLabels(ctx context.Context, client *http.Client, cfg models.Config,
 // NewGetLogAttributesHandler creates a handler for fetching log attributes
 func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogAttributesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogAttributesArgs) (*mcp.CallToolResult, any, error) {
+		if err := logindex.Validate(args.Index); err != nil {
+			return nil, nil, fmt.Errorf("invalid index: %w", err)
+		}
+
 		params := make(map[string]interface{})
 		if args.LookbackMinutes > 0 {
 			params["lookback_minutes"] = args.LookbackMinutes
@@ -97,26 +102,27 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			startTime = endTime - maxWindowSeconds
 		}
 
-		// Get region parameter or use default from config
 		region := cfg.Region
-		if args.Region != "" {
-			region = args.Region
+		if r := strings.TrimSpace(args.Region); r != "" {
+			region = r
 		}
 
-		normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
+		requestCfg := cfg
+		requestCfg.Region = region
+		resolvedIndex, err := logindex.Resolve(ctx, client, requestCfg, args.Index)
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid index: %w", err)
+			return nil, nil, err
 		}
 
 		queryParams := url.Values{}
 		queryParams.Set("region", region)
 		queryParams.Set("start", fmt.Sprintf("%d", startTime))
 		queryParams.Set("end", fmt.Sprintf("%d", endTime))
-		if normalizedIndex != "" {
-			queryParams.Set("index", normalizedIndex)
+		if resolvedIndex.QueryParam != "" {
+			queryParams.Set("index", resolvedIndex.QueryParam)
 		}
 
-		data, err := fetchLogLabels(ctx, client, cfg, queryParams)
+		data, err := fetchLogLabels(ctx, client, requestCfg, queryParams)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -154,7 +160,9 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			}
 		}
 
+		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildLogsLink(startTime*1000, endTime*1000, nil, resolvedIndex.DashboardParam)
 		return &mcp.CallToolResult{
+			Meta: deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: summary,

@@ -8,10 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
+	"last9-mcp/internal/last9api/alerts"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 )
@@ -73,7 +75,7 @@ func TestCreateAlertFromChartAllDefaultsOmitted(t *testing.T) { // AE1
 		}
 	}
 
-	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "/v2/organizations/acme/alerting/groups?group_id=grp-2&rule=rule-9", Label: "Open alert"})
+	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "https://app.last9.io/v2/organizations/acme/alerting/groups?group_id=grp-2&rule=rule-9", Label: "Open alert"})
 }
 
 func TestCreateAlertFromChartExplicitScoreUnitThreshold(t *testing.T) { // AE4
@@ -116,6 +118,29 @@ func TestCreateAlertFromChartExplicitScoreUnitThreshold(t *testing.T) { // AE4
 	}
 }
 
+func TestCreateAlertFromChartSendsOnNoData(t *testing.T) {
+	var gotBody []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			gotBody, _ = io.ReadAll(r.Body)
+		}
+		_, _ = w.Write([]byte(`{"id":"rule-9","group_id":"grp-2"}`))
+	}))
+	defer server.Close()
+
+	handler := NewCreateAlertFromChartHandler(server.Client(), createAlertFromChartTestConfig(server.URL))
+	_, _, err := handler(context.Background(), nil, CreateAlertFromChartArgs{
+		Surface: "discover-service", ChartKey: "error_rate", ServiceName: "checkout",
+		SignalKey: "error_ratio", Name: "checkout-errors", OnNoData: "alert",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(gotBody, []byte(`"on_no_data":"alert"`)) {
+		t.Fatalf("on_no_data not passed through: %s", gotBody)
+	}
+}
+
 func float64Ptr(v float64) *float64 { return &v }
 
 func TestCreateAlertFromChartLocalValidationRejects(t *testing.T) {
@@ -137,6 +162,7 @@ func TestCreateAlertFromChartLocalValidationRejects(t *testing.T) {
 		name   string
 		mutate func(*CreateAlertFromChartArgs)
 	}{
+		{"invalid on_no_data", func(a *CreateAlertFromChartArgs) { a.OnNoData = "resolve" }},
 		{"empty name", func(a *CreateAlertFromChartArgs) { a.Name = "   " }},
 		{"negative threshold", func(a *CreateAlertFromChartArgs) { a.Threshold = float64Ptr(-0.5) }},
 		{"bad_minutes exceeds eval_window", func(a *CreateAlertFromChartArgs) {
@@ -202,11 +228,60 @@ func TestCreateAlertFromChartDuplicateNameGuidance(t *testing.T) {
 	}
 }
 
+func TestCreateAlertFromChartUnknownSignalListsValidKeys(t *testing.T) {
+	var operations []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request alerts.IntelligenceRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode request: %v", err)
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		operations = append(operations, request.Operation)
+		switch request.Operation {
+		case "create_from_chart":
+			http.Error(w, `{"message":"unknown signal key: response_time_median"}`, http.StatusBadRequest)
+		case "describe_chart":
+			_, _ = w.Write([]byte(`{"signals":[{"key":"response_time_p50"},{"key":"response_time_p95"},{"key":"response_time_p99"},{"key":"response_time_avg"},{"key":"response_time_max"}]}`))
+		default:
+			http.Error(w, "unexpected operation", http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	result, _, err := NewCreateAlertFromChartHandler(server.Client(), createAlertFromChartTestConfig(server.URL))(context.Background(), nil, CreateAlertFromChartArgs{
+		Surface: "discover-service", ChartKey: "response_time", ServiceName: "checkout",
+		SignalKey: "response_time_median", Name: "checkout-median-latency",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatalf("expected tool error, got: %s", resultText(result))
+	}
+	text := resultText(result)
+	for _, want := range []string{"response_time_median", "response_time_p50", "response_time_p95", "response_time_p99", "response_time_avg", "response_time_max", "closest match"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("unknown-signal guidance missing %q:\n%s", want, text)
+		}
+	}
+	for _, unwanted := range []string{"combination is not covered", "Genuinely uncataloged"} {
+		if strings.Contains(text, unwanted) {
+			t.Errorf("unknown-signal guidance calls the chart uncovered with %q:\n%s", unwanted, text)
+		}
+	}
+	if want := []string{"create_from_chart", "describe_chart"}; !reflect.DeepEqual(operations, want) {
+		t.Fatalf("operations = %v, want %v", operations, want)
+	}
+}
+
 func TestAlertIntelEntityAttrsCannotOverrideReservedKeys(t *testing.T) {
 	var gotBody []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotBody, _ = io.ReadAll(r.Body)
-		_, _ = w.Write([]byte(`{}`))
+		if r.Method == http.MethodPost {
+			gotBody, _ = io.ReadAll(r.Body)
+		}
+		_, _ = w.Write([]byte(`{"id":"rule-1","group_id":"group-1"}`))
 	}))
 	defer server.Close()
 
@@ -281,7 +356,8 @@ func TestCreateAlertFromChartGarbageBodyIsUnknownOutcome(t *testing.T) {
 	}
 }
 
-func TestCreateAlertFromChartSuccessWithoutRuleID(t *testing.T) {
+// A 2xx naming no rule id most likely created a live rule, so it is an unknown outcome too.
+func TestCreateAlertFromChartSuccessWithoutRuleIDIsUnknownOutcome(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{}`))
 	}))
@@ -295,20 +371,9 @@ func TestCreateAlertFromChartSuccessWithoutRuleID(t *testing.T) {
 		SignalKey:   "error_ratio",
 		Name:        "checkout-error-rate",
 	})
-	if err != nil {
-		t.Fatalf("no-rule-id must surface as tool error result, got Go error: %v", err)
-	}
-	if !result.IsError {
-		t.Fatalf("expected error result, got: %s", resultText(result))
-	}
-	if len(result.Meta) != 0 {
-		t.Errorf("missing rule ID must not produce links: %v", result.Meta)
-	}
-	text := resultText(result)
-	for _, want := range []string{"no rule id", "get_alert_config"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("no-rule-id guidance missing %q:\n%s", want, text)
-		}
+	var unknown *utils.WriteOutcomeUnknownError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("expected an unknown-outcome error, got result %v err %v", result, err)
 	}
 }
 
@@ -442,7 +507,7 @@ func TestCreateAlertFromChartDisablesInPassedGroupWhenResponseOmitsIt(t *testing
 	if err != nil || result.IsError {
 		t.Fatalf("result=%s err=%v", resultText(result), err)
 	}
-	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "/v2/organizations/acme/alerting/groups?group_id=grp-7&rule=rule-9", Label: "Open alert"})
+	assertAlertLinkMeta(t, result, expectedAlertLink{URL: "https://app.last9.io/v2/organizations/acme/alerting/groups?group_id=grp-7&rule=rule-9", Label: "Open alert"})
 	if reqs := requests(); len(reqs) != 2 || reqs[1].path != "/entities/grp-7/alert-rules/rule-9" {
 		t.Fatalf("requests = %+v, want the disable in grp-7", reqs)
 	}

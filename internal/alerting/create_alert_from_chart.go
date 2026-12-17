@@ -36,20 +36,21 @@ var validThresholdOperators = map[string]bool{
 // CreateAlertFromChartArgs holds the input arguments for
 // create_alert_from_chart: chart identity plus flat rule-editor fields.
 type CreateAlertFromChartArgs struct {
-	Surface           string            `json:"surface" jsonschema:"(Required) Surface identifier; one of discover-service or discover-exceptions"`
-	ChartKey          string            `json:"chart_key" jsonschema:"(Required) Chart key within the surface, for example apdex, error_rate, response_time, exception_count"`
-	ServiceName       string            `json:"service_name" jsonschema:"(Required) Service/entity name the chart is scoped to"`
-	SignalKey         string            `json:"signal_key" jsonschema:"(Required) Signal key returned by describe_alert_chart for this chart"`
-	Name              string            `json:"name" jsonschema:"(Required) Alert rule name; duplicate names are rejected with a conflict"`
-	Env               string            `json:"env,omitempty" jsonschema:"Environment when the chart distinguishes one, for example prod"`
-	Attributes        map[string]string `json:"attributes,omitempty" jsonschema:"Extra identity dimensions some charts need; use exactly the key names describe_alert_chart reports"`
-	Threshold         *float64          `json:"threshold,omitempty" jsonschema:"Breach threshold in the signal's own unit as reported by describe_alert_chart; must be 0 or more; omit for the backend default 0.01 (rate/count signals only — score-unit signals like apdex need an explicit threshold)"`
+	Surface           string            `json:"surface" jsonschema:"(Required) discover-service or discover-exceptions"`
+	ChartKey          string            `json:"chart_key" jsonschema:"(Required) Chart key on the chosen surface"`
+	ServiceName       string            `json:"service_name" jsonschema:"(Required) Chart service"`
+	SignalKey         string            `json:"signal_key" jsonschema:"(Required) Signal from describe_alert_chart"`
+	Name              string            `json:"name" jsonschema:"(Required) Unique rule name"`
+	Env               string            `json:"env,omitempty" jsonschema:"Chart environment when applicable"`
+	Attributes        map[string]string `json:"attributes,omitempty" jsonschema:"Exact identity keys from describe_alert_chart"`
+	Threshold         *float64          `json:"threshold,omitempty" jsonschema:"Nonnegative signal units. Default 0.01 for rate/count. Set scores explicitly."`
 	ThresholdOperator string            `json:"threshold_operator,omitempty" jsonschema:"Comparison operator: > < >= <= == or !=; default >"`
 	EvalWindow        *int              `json:"eval_window,omitempty" jsonschema:"Evaluation window in minutes, range 1-60; default 5"`
-	BadMinutes        *int              `json:"bad_minutes,omitempty" jsonschema:"Minutes within eval_window the condition must hold before firing, range 1-eval_window; default 3"`
-	Severity          string            `json:"severity,omitempty" jsonschema:"Severity: breach or threat; when omitted the backend derives it from the algorithm and static chart rules default to breach"`
-	GroupID           string            `json:"group_id,omitempty" jsonschema:"Alert group UUID the chart resolves to; normally omit. The backend rejects any group other than the chart's own, so use only a group_id already returned for this chart"`
-	Description       string            `json:"description,omitempty" jsonschema:"Responder-facing symptom, impact, and intended action stored on the rule as properties.description"`
+	BadMinutes        *int              `json:"bad_minutes,omitempty" jsonschema:"Bad minutes (1 to eval_window, default 3)"`
+	Severity          string            `json:"severity,omitempty" jsonschema:"breach or threat, default by algorithm (static breach)"`
+	GroupID           string            `json:"group_id,omitempty" jsonschema:"Omit or use only the group_id returned for this chart"`
+	Description       string            `json:"description,omitempty" jsonschema:"Responder symptom, impact and action"`
+	OnNoData          string            `json:"on_no_data,omitempty" jsonschema:"alert fires after 2x eval_window minutes without data. Default off."`
 }
 
 // NewCreateAlertFromChartHandler returns the MCP tool handler for
@@ -99,6 +100,11 @@ func NewCreateAlertFromChartHandler(client *http.Client, cfg models.Config) func
 		if args.Severity != "" && args.Severity != severityBreach && args.Severity != severityThreat {
 			return utils.ToolErrorResult("severity must be breach or threat"), nil, nil
 		}
+		if args.OnNoData != "" && args.OnNoData != "alert" {
+			return utils.ToolErrorResult("on_no_data must be alert or omitted"), nil, nil
+		}
+		ctx, cancel := newAlertWriteContext(ctx)
+		defer cancel()
 
 		req := alerts.IntelligenceRequest{
 			Surface:    surface,
@@ -123,6 +129,7 @@ func NewCreateAlertFromChartHandler(client *http.Client, cfg models.Config) func
 		req.Severity = args.Severity
 		req.GroupID = strings.TrimSpace(args.GroupID)
 		req.Description = args.Description
+		req.OnNoData = args.OnNoData
 
 		api := last9api.NewClient(client, cfg)
 		body, err := alerts.CreateAlertFromChart(ctx, api, req)
@@ -130,6 +137,16 @@ func NewCreateAlertFromChartHandler(client *http.Client, cfg models.Config) func
 			var apiErr *utils.UpstreamHTTPError
 			var unknown *utils.WriteOutcomeUnknownError
 			if errors.As(err, &apiErr) && !errors.As(err, &unknown) {
+				if classifyAlertIntelligenceError(apiErr.StatusCode, apiErr.Body) == classUnknownSignal {
+					describedBody, describeErr := alerts.DescribeAlertChart(ctx, api, alerts.IntelligenceRequest{
+						Surface: req.Surface, ChartKey: req.ChartKey, Entity: req.Entity,
+					})
+					var described alerts.IntelligenceResponse
+					if describeErr == nil {
+						_ = json.Unmarshal(describedBody, &described)
+					}
+					return utils.ToolErrorResult(unknownSignalGuidance(apiErr, signalKey, described.Signals)), nil, nil
+				}
 				return utils.ToolErrorResult(alertIntelGuidance(apiErr)), nil, nil
 			}
 			return nil, nil, err
@@ -137,10 +154,10 @@ func NewCreateAlertFromChartHandler(client *http.Client, cfg models.Config) func
 
 		var resp alerts.IntelligenceResponse
 		if err := json.Unmarshal(body, &resp); err != nil {
-			return nil, nil, fmt.Errorf("failed to parse alert intelligence response: %w", err)
+			return nil, nil, utils.MarkUnusableWriteResponse(fmt.Errorf("failed to parse alert intelligence response: %w", err))
 		}
 		if strings.TrimSpace(resp.ID) == "" {
-			return utils.ToolErrorResult("alert intelligence create returned success but no rule id; do not assume the rule was created - verify via get_alert_config before retrying"), nil, nil
+			return nil, nil, utils.MarkUnusableWriteResponse(errors.New("alert intelligence create returned success but no rule id"))
 		}
 		if resp.GroupID == "" {
 			resp.GroupID = req.GroupID

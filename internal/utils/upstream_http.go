@@ -2,6 +2,8 @@ package utils
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 const (
 	UpstreamBodyLimit              = 512
 	MetricsTooManySamplesErrorCode = "METRICS_QUERY_TOO_MANY_SAMPLES"
+	AlertingNotEnabledMessage      = "Alerting is not enabled for this org, so there is no alert data. Enable alerting in the Last9 app to use alert tools."
 
 	timeoutNarrowingAdvice = "Try narrowing the time range, such as a smaller time window, or adding a service filter. Do not retry the same request unchanged."
 )
@@ -21,12 +24,13 @@ var (
 	upstreamBodyURLPattern    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
 	upstreamBodyBearerPattern = regexp.MustCompile(`(?i)\bbearer\s+[^\s"',}]+`)
 	upstreamBodySecretPattern = regexp.MustCompile(`(?i)\b(` + CredentialKeyAlternation + `)\b"?\s*[:=]\s*"?[^"',}\s]+`)
+	upstreamConfigCodePattern = regexp.MustCompile(`^ERR_[A-Z0-9_]{1,48}$`)
 )
 
-// CredentialKeyAlternation is shared with the log sample-body sanitizer, which
-// needs its own compiled pattern (capture groups preserve the key) but must
+// CredentialKeyAlternation is shared with the log sample-body sanitizer and the
+// Code Mode evidence redactor, which compile their own patterns but must
 // redact the same key names.
-const CredentialKeyAlternation = `token|api[_-]?key|secret|password|authorization`
+const CredentialKeyAlternation = `token|api[_.-]?key|secret|password|authorization`
 
 // SanitizeUpstreamBody redacts URLs/credentials, strips controls, and bounds size
 // so 400 bodies can be relayed to the model without leaking internals.
@@ -56,7 +60,24 @@ func SanitizeUpstreamBody(raw string) string {
 type UpstreamHTTPError struct {
 	StatusCode int
 	Body       string
+	ErrorCode  string
 	message    string
+}
+
+type expectedEmptyStateError struct {
+	message string
+	cause   error
+}
+
+func (e *expectedEmptyStateError) Error() string { return e.cause.Error() }
+func (e *expectedEmptyStateError) Unwrap() error { return e.cause }
+
+func ExpectedEmptyStateMessage(err error) (string, bool) {
+	var state *expectedEmptyStateError
+	if !errors.As(err, &state) {
+		return "", false
+	}
+	return state.message, true
 }
 
 func (e *UpstreamHTTPError) Error() string { return e.message }
@@ -69,6 +90,12 @@ func NewUpstreamHTTPError(resp *http.Response, op string, hint ...string) error 
 		return fmt.Errorf("%s failed: empty upstream response", op)
 	}
 	status := resp.StatusCode
+	expectedEmptyState := false
+	if status == http.StatusUnprocessableEntity {
+		body := ReadLimitedResponseBody(resp.Body, 4<<10)
+		expectedEmptyState = upstreamErrorCode(body) == "alerting_not_enabled"
+		resp.Body = io.NopCloser(strings.NewReader(body))
+	}
 	if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
 		body := ReadLimitedResponseBody(resp.Body, 4<<10)
 		if status == http.StatusUnprocessableEntity && strings.Contains(strings.ToLower(body), "too many samples") {
@@ -83,15 +110,71 @@ func NewUpstreamHTTPError(resp *http.Response, op string, hint ...string) error 
 		if len(hint) > 0 && strings.TrimSpace(hint[0]) != "" {
 			msg += "\n\n" + hint[0]
 		}
-		return &UpstreamHTTPError{StatusCode: status, Body: body, message: msg}
+		upstreamErr := &UpstreamHTTPError{StatusCode: status, Body: body, message: msg}
+		if expectedEmptyState {
+			return &expectedEmptyStateError{message: AlertingNotEnabledMessage, cause: upstreamErr}
+		}
+		return upstreamErr
 	}
-	var body string
+	var body, errorCode string
 	if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
 		body = ReadLimitedResponseBody(resp.Body, 4<<10)
+	} else if status >= http.StatusInternalServerError {
+		errorCode = ReadUpstreamConfigurationCode(resp.Body)
 	} else {
 		DrainResponseBody(resp.Body)
 	}
-	return &UpstreamHTTPError{StatusCode: status, Body: body, message: fmt.Sprintf("%s failed with HTTP %d. %s", op, status, upstreamStatusAdvice(status))}
+	message := fmt.Sprintf("%s failed with HTTP %d. %s", op, status, upstreamStatusAdvice(status))
+	if errorCode != "" {
+		message = fmt.Sprintf("%s failed with HTTP %d. The backend reported %s. This is a configuration error; retrying will not help.", op, status, errorCode)
+	}
+	return &UpstreamHTTPError{StatusCode: status, Body: body, ErrorCode: errorCode, message: message}
+}
+
+func ReadUpstreamConfigurationCode(body io.Reader) string {
+	raw := ReadLimitedResponseBody(body, 4<<10)
+	var envelope struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(raw), &envelope) != nil || !upstreamConfigCodePattern.MatchString(envelope.Error) {
+		return ""
+	}
+	return envelope.Error
+}
+
+func UpstreamConfigurationErrorMessage(code, region string) string {
+	location := ""
+	if region = strings.TrimSpace(region); region != "" {
+		location = " for region " + region
+	}
+	return fmt.Sprintf("The backend reported %s%s. This is a configuration error; retrying will not help. If this data is in another region, pass `region`.", code, location)
+}
+
+func UpstreamConfigurationError(err error, region string) (error, bool) {
+	var upstream *UpstreamHTTPError
+	if !errors.As(err, &upstream) || upstream.ErrorCode == "" {
+		return nil, false
+	}
+	return &UpstreamHTTPError{
+		StatusCode: upstream.StatusCode,
+		ErrorCode:  upstream.ErrorCode,
+		message:    UpstreamConfigurationErrorMessage(upstream.ErrorCode, region),
+	}, true
+}
+
+func upstreamErrorCode(body string) string {
+	var envelope struct {
+		ErrorDetails *struct {
+			Code string `json:"code"`
+		} `json:"error_details"`
+	}
+	if json.Unmarshal([]byte(body), &envelope) != nil {
+		return ""
+	}
+	if envelope.ErrorDetails != nil {
+		return envelope.ErrorDetails.Code
+	}
+	return ""
 }
 
 func upstreamStatusAdvice(statusCode int) string {

@@ -70,6 +70,7 @@ type TraceData struct {
 	Timestamp   int64  `json:"timestamp"`
 	TraceState  string `json:"trace_state"`
 	StatusCode  string `json:"status_code"`
+	URL         string `json:"url,omitempty"`
 }
 
 // TraceQueryResponse represents the structured response
@@ -277,13 +278,21 @@ func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(contex
 			traceResponse.Message = fmt.Sprintf("Retrieved %d traces for service: %s", len(traceResponse.Data), queryParams.ServiceName)
 		}
 
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
+		startMs, endMs := startTime.UnixMilli(), endTime.UnixMilli()
+		for i := range traceResponse.Data {
+			row := &traceResponse.Data[i]
+			if row.TraceID != "" {
+				row.URL = dlBuilder.BuildTracesLink(startMs, endMs, nil, row.TraceID, row.SpanID)
+			}
+		}
+
 		jsonData, err := json.Marshal(traceResponse)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
+		jsonData = projectTraceJSON(req, jsonData)
 
-		// Build deep link URL
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
 		// Build pipeline from filters
 		pipeline := []map[string]interface{}{
 			{
@@ -291,7 +300,7 @@ func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(contex
 				"query": map[string]interface{}{"$and": buildGetTracesFilters(queryParams)},
 			},
 		}
-		dashboardURL := dlBuilder.BuildTracesLink(startTime.UnixMilli(), endTime.UnixMilli(), pipeline, queryParams.TraceID, "")
+		dashboardURL := dlBuilder.BuildTracesLink(startMs, endMs, pipeline, queryParams.TraceID, "")
 
 		return &mcp.CallToolResult{
 			// Escalate soft failures (e.g. malformed 200 body) per the

@@ -108,6 +108,7 @@ last9-mcp-server
 # Test output files
 *_output.txt
 *_output.json
+testdata/live-output-schema-report.json
 test_input.txt
 init.json
 query.json

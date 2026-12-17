@@ -13,6 +13,122 @@ permissions:
   contents: read
 
 jobs:
+  tare:
+    name: MCP tool token budget
+    runs-on: ubuntu-latest
+    outputs:
+      data: ${{ steps.measure.outputs.comment-data }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: "go.mod"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+
+      - name: Check out the PR base
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .tare-base
+          persist-credentials: false
+
+      - name: Build the credential-free server and read the badge budget
+        id: profiles
+        run: |
+          go test -c -o .github/tare/last9.test .
+          budget=$(jq -er '.profiles.standard.budget | numbers' .github/tare/tare.config.json)
+          echo "budget=$budget" >> "$GITHUB_OUTPUT"
+
+      - name: Build the PR base with the same helper and profiles
+        if: github.event_name == 'pull_request'
+        run: |
+          cp tare_stdio_test.go .tare-base/
+          mkdir -p .tare-base/.github/tare
+          cp .github/tare/.mcp.json .github/tare/*.json .tare-base/.github/tare/
+          go -C .tare-base test -c -o .github/tare/last9.test .
+
+      - name: Check all four tool catalogs and explain PR changes
+        id: measure
+        uses: nishantmodak/tare-mcp@64749d30814a45ceddb5b90cb29ef9a50a7d112d # v0.8.0
+        with:
+          working-directory: .github/tare
+          config: tare.config.json
+          live: "true"
+          explain: "true"
+          base-directory: ${{ github.event_name == 'pull_request' && '.tare-base/.github/tare' || '' }}
+          comment: ${{ github.event_name == 'pull_request' }}
+          timeout: 15000
+
+      - name: Generate the standard catalog badge
+        uses: nishantmodak/tare-mcp@64749d30814a45ceddb5b90cb29ef9a50a7d112d # v0.8.0
+        with:
+          working-directory: .github/tare
+          budget: ${{ steps.profiles.outputs.budget }}
+          tokenizer: claude
+          badge: budget.svg
+          timeout: 15000
+
+      - name: Check the README badge
+        run: |
+          git ls-files --error-unmatch .github/tare/budget.svg
+          git diff --exit-code -- .github/tare/budget.svg || {
+            echo "::error::Run make tare-badge and commit .github/tare/budget.svg."
+            exit 1
+          }
+
+  tare-comment:
+    name: Report MCP token changes
+    needs: tare
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]' && needs.tare.outputs.data != ''
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    concurrency: tare-comment-${{ github.event.pull_request.number }}
+    steps:
+      - uses: nishantmodak/tare-mcp/comment@64749d30814a45ceddb5b90cb29ef9a50a7d112d # v0.8.0
+        with:
+          data: ${{ needs.tare.outputs.data }}
+
+  skill-validation:
+    name: Validate Agent Skills
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: "go.mod"
+          cache: false
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Install Agent Skills validator
+        run: python3 -m pip install "git+https://github.com/agentskills/agentskills.git@83021e2be457a9b6679148719c1f6074f0ad975e#subdirectory=skills-ref"
+
+      - name: Validate Agent Skills
+        run: find skills -mindepth 1 -maxdepth 1 -type d -exec skills-ref validate {} \;
+
+      - name: Check generated plugin bundles
+        run: |
+          make plugins
+          git diff --exit-code -- plugins
+          find plugins -name SKILL.md -exec dirname {} \; | xargs -n1 skills-ref validate
+
   test:
     name: Run Tests
     runs-on: ubuntu-latest
@@ -29,11 +145,17 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      - name: Check changelog order
+        if: github.event_name == 'pull_request'
+        run: |
+          scripts/prioritize-changelog.sh ${{ github.event.pull_request.number }}
+          git diff --exit-code -- CHANGELOG.md
+
       - name: Lint test goroutine assertions
         run: go vet -testinggoroutine ./...
 
       - name: Run tests
-        run: go test -v -race ./...
+        run: go test -v -race -timeout 15m ./...
         env:
           # Integration tests will be skipped if TEST_REFRESH_TOKEN is not set
           TEST_REFRESH_TOKEN: ${{ secrets.TEST_REFRESH_TOKEN }}
