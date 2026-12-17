@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -576,6 +577,118 @@ type failingDeliveryStore struct {
 	failAt         int
 	deliveries     int
 	deliverCursors []string
+}
+
+type authorizationRecordingStore struct {
+	record    SubscriptionRecord
+	delivered chan string
+	ready     chan struct{}
+}
+
+func (s *authorizationRecordingStore) CreateOrRefresh(_ context.Context, record SubscriptionRecord) (SubscriptionRecord, error) {
+	record.ID = "sub"
+	s.record = record
+	return record, nil
+}
+func (s *authorizationRecordingStore) Delete(context.Context, string) error { return nil }
+func (s *authorizationRecordingStore) ListActive(context.Context) ([]SubscriptionRecord, error) {
+	<-s.ready
+	return []SubscriptionRecord{s.record}, nil
+}
+func (s *authorizationRecordingStore) Deliver(ctx context.Context, _ SubscriptionRecord, _ EventOccurrence, _ string) error {
+	token, _ := auth.RequestTokenFromContext(ctx)
+	s.delivered <- token
+	return nil
+}
+
+func TestWebhookDispatchUsesSubscriberAuthorization(t *testing.T) {
+	requests := make(chan string, 4)
+	var phase atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- strings.TrimPrefix(r.Header.Get("X-LAST9-API-TOKEN"), "Bearer ")
+		state := "normal"
+		if phase.Load() > 0 {
+			state = "firing"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []map[string]any{
+			{"rule_id": "rule", "rule_name": "Rule", "state": state, "alerts": []any{}},
+		}})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	store := &authorizationRecordingStore{delivered: make(chan string, 1), ready: make(chan struct{})}
+	mgr.SetSubscriptionStoreForTests(store)
+	defer mgr.Close()
+	ctx := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "subscriber-token"), "subscriber-token")
+	if _, err := mgr.Subscribe(ctx, &SubscribeEventsParams{
+		Name:     EventAlertStateChanged,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "secret"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-requests; got != "subscriber-token" {
+		t.Fatalf("setup authorization = %q", got)
+	}
+	phase.Store(1)
+	close(store.ready)
+	select {
+	case got := <-store.delivered:
+		if got != "subscriber-token" {
+			t.Fatalf("delivery authorization = %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("webhook was not dispatched")
+	}
+}
+
+func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
+	refreshToken := "stable-refresh-token"
+	key := sha256.Sum256([]byte("last9-mcp-events-cursor\x00" + refreshToken))
+	seed := &Manager{cursorKey: key[:]}
+	authorizationContext := seed.authorizationContext(auth.WithRequestToken(context.Background(), "subscriber-token"))
+	cursor, err := encodeCursor(cursorState{
+		Version: cursorVersion,
+		Event:   EventAlertStateChanged,
+		SinceMs: time.Now().Add(-time.Minute).UnixMilli(),
+		State:   map[string]string{},
+	}, key[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivered := make(chan string, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.Header.Get("X-LAST9-API-TOKEN"), "Bearer ")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/mcp_event_subscriptions":
+			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []map[string]any{{
+				"id": "sub", "event_name": EventAlertStateChanged, "cursor": cursor,
+				"expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "authorization_context": authorizationContext,
+			}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/alerts/monitor":
+			_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []map[string]any{
+				{"rule_id": "rule", "rule_name": "Rule", "state": "firing", "alerts": []any{}},
+			}})
+		case r.Method == http.MethodPost && r.URL.Path == "/mcp_event_subscriptions/sub/deliver":
+			delivered <- token
+			_ = json.NewEncoder(w).Encode(map[string]any{"delivered": true, "subscription_id": "sub", "event_id": "event"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	cfg := testConfig(upstream.URL)
+	cfg.RefreshToken = refreshToken
+	mgr := NewManager(upstream.Client(), cfg, nil)
+	defer mgr.Close()
+	select {
+	case token := <-delivered:
+		if token != "subscriber-token" {
+			t.Fatalf("delivery authorization = %q", token)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("persisted subscription was not dispatched at startup")
+	}
 }
 
 func (s *failingDeliveryStore) CreateOrRefresh(_ context.Context, record SubscriptionRecord) (SubscriptionRecord, error) {
