@@ -324,10 +324,13 @@ const clickable=()=>find(ids.rows,node=>typeof node.onclick==='function');
 for(const node of clickable())if(node.tagName!=='button'&&find(node,child=>child.tagName==='button').length!==1)throw new Error(node.className+' is clickable without one button');
 const toggles=()=>find(ids.rows,node=>node.tagName==='button');
 if(toggles().length!==3||toggles().some(button=>button['aria-expanded']!=='false'||button['aria-controls']!=='drawer'))throw new Error('span toggles: '+toggles().map(button=>button['aria-expanded']));
+toggles()[1].focus();
 press(toggles()[1],'Enter');
 if(ids.drawer.hidden||toggles()[1]['aria-expanded']!=='true'||toggles()[0]['aria-expanded']!=='false')throw new Error('Enter did not open the span');
+if(document.activeElement!==toggles()[1])throw new Error('span toggle discarded keyboard focus');
 press(toggles()[1],' ');
 if(!ids.drawer.hidden||toggles()[1]['aria-expanded']!=='false')throw new Error('Space did not close the span');
+if(document.activeElement!==toggles()[1])throw new Error('span toggle discarded keyboard focus when closing');
 process.exit(0);
 `)
 }
@@ -426,8 +429,9 @@ const parent={postMessage(message){
 class Element{
   constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.hidden=false;this.textContent='';this.className='';this.value='';this.checked=false;this.style={setProperty(name,value){this[name]=value}}}
   append(...children){for(const child of children)if(child instanceof Element)child.parent=this;this.children.push(...children)}
-  replaceChildren(...children){this.children=[];this.append(...children)}
+  replaceChildren(...children){if(find(this,node=>node===document.activeElement).length)document.activeElement=null;this.children=[];this.append(...children)}
   setAttribute(name,value){this[name]=String(value)}
+  focus(){document.activeElement=this}
   addEventListener(){}
   get text(){return this.textContent+this.children.map(child=>child.text).join(' ')}
 }
@@ -436,7 +440,7 @@ root.getBoundingClientRect=()=>({height:300});
 globalThis.requestAnimationFrame=callback=>callback();
 globalThis.ResizeObserver=class {observe(){}disconnect(){}};
 globalThis.window={innerWidth:800,addEventListener(name,handler){if(name==='message')listener=handler},parent};
-globalThis.document={documentElement:root,body:new Element('body'),getElementById(id){return ids[id]??=new Element('div')},createElement(tag){return new Element(tag)}};
+globalThis.document={activeElement:null,documentElement:root,body:new Element('body'),getElementById(id){return ids[id]??=new Element('div')},createElement(tag){return new Element(tag)}};
 `
 	prelude += `
 const find=(node,predicate)=>[...(predicate(node)?[node]:[]),...node.children.filter(child=>child instanceof Element).flatMap(child=>find(child,predicate))];
