@@ -385,11 +385,6 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 	// Chunks are merged newest-first as they arrive, with at most
 	// MaxParallelChunks fetched or held at once. Each chunk asks only for the
 	// budget still unfilled when it starts, and none starts once it is filled.
-	//
-	// Every chunk sends the same query, so a 400/422 from any chunk is the
-	// answer for all of them: its worker cancels the rest at once rather than
-	// waiting for the in-order merge to reach it, which would refill a slot on
-	// every earlier success first.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	clientErr := make(chan utils.ChunkResult[map[string]interface{}], 1)
@@ -403,6 +398,8 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 			defer cancelChunk()
 			value, err := executeTraceJSONQuery(chunkCtx, client, cfg, tracejsonQuery, chunk.StartMs, chunk.EndMs, limit)
 			result := utils.ChunkResult[map[string]interface{}]{Index: idx, Chunk: chunk, Value: value, Err: err}
+			// Every chunk sends the same query, so a 400/422 answers them all. Cancel
+			// here: waiting for the in-order merge would refill a slot per success.
 			if isTraceClientRequestError(err) {
 				select {
 				case clientErr <- result:
