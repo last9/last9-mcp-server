@@ -190,6 +190,11 @@ func parseDumpArgs(args []string) (toolsets.Filter, bool, toolsets.Set, error) {
 // narrowing toolsets cannot bypass token enforcement. The builder changes
 // only the configured toolsets.
 func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+	build, _ := toolsetServerBuilderWithRegistry(cfg)
+	return build
+}
+
+func toolsetServerBuilderWithRegistry(cfg models.Config) (func(toolsets.Set) (*last9mcp.Last9MCPServer, error), *sessionRegistry) {
 	var middleware []mcp.Middleware
 	var signalTracker *sessionsignals.Tracker
 	eventRegistry := newSessionRegistry()
@@ -203,11 +208,12 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 			})
 		}
 	}
-	return func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+	build := func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 		c := cfg
 		c.ToolFilter.Tools = allowed
 		return buildServerWithState(c, signalTracker, eventRegistry, middleware...)
 	}
+	return build, eventRegistry
 }
 
 // buildServer creates the served MCP server for cfg.ToolFilter: resources,
@@ -398,6 +404,7 @@ func run() int {
 	// From here on, return instead of log.Fatal: os.Exit would skip the deferred telemetry flush.
 	if !cfg.HTTPMode {
 		reg := newSessionRegistry()
+		defer reg.closeEventManagers()
 		server, err := buildServerWithRegistry(cfg, reg)
 		if err != nil {
 			slog.Error("failed to build server", "error", err)
@@ -415,7 +422,8 @@ func run() int {
 		return 0
 	}
 
-	build := toolsetServerBuilder(cfg)
+	build, eventRegistry := toolsetServerBuilderWithRegistry(cfg)
+	defer eventRegistry.closeEventManagers()
 	server, err := build(cfg.ToolFilter.Tools)
 	if err != nil {
 		slog.Error("failed to build server", "error", err)
@@ -448,7 +456,9 @@ func run() int {
 	if cfg.HTTPMode {
 		altCfg := cfg
 		altCfg.CodeMode = !cfg.CodeMode
-		httpServer := NewHTTPServer(server, cfg, build).WithAlternateModeBuilder(toolsetServerBuilder(altCfg))
+		altBuild, altEventRegistry := toolsetServerBuilderWithRegistry(altCfg)
+		defer altEventRegistry.closeEventManagers()
+		httpServer := NewHTTPServer(server, cfg, build).WithAlternateModeBuilder(altBuild)
 		if err := httpServer.Start(); err != nil {
 			slog.Error("HTTP server error", "error", err)
 			return 1

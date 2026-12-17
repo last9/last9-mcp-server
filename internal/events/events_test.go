@@ -455,6 +455,8 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 	memStore := NewMemorySubscriptionStore()
 	memStore.SetHTTPClientForTests(receiver.Client())
 	mgr.SetSubscriptionStoreForTests(memStore)
+	mgr.SetWebhookTimingForTests(10)
+	defer mgr.Close()
 
 	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
 		Name: EventAlertStateChanged,
@@ -472,11 +474,12 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 	}
 
 	alertPhase.Store(1)
-	if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
-		t.Fatal(err)
+	deadline := time.Now().Add(time.Second)
+	for deliveredCount.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
 	}
-	if deliveredCount.Load() != 1 {
-		t.Fatalf("deliveredCount = %d, want 1", deliveredCount.Load())
+	if deliveredCount.Load() == 0 {
+		t.Fatal("background dispatcher did not deliver the event")
 	}
 
 	if _, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{ID: sub.ID}); err != nil {

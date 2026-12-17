@@ -21,6 +21,7 @@ func registerEvents(
 	if err := registerEventsMethods(server.Server, manager, reg); err != nil {
 		return nil, err
 	}
+	reg.addEventManager(manager)
 	server.Server.AddReceivingMiddleware(eventsHeaderMiddleware)
 	server.Server.AddReceivingMiddleware(eventsCapabilitiesMiddleware)
 	return manager, nil

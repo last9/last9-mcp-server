@@ -366,6 +366,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if err != nil {
 		return nil, err
 	}
+	m.startWebhookDispatcher()
 	cursorCopy := saved.Cursor
 	return &SubscribeEventsResult{
 		ResultType:     "complete",
@@ -374,6 +375,36 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		Cursor:         &cursorCopy,
 		DeliveryStatus: saved.DeliveryStatus,
 	}, nil
+}
+
+func (m *Manager) startWebhookDispatcher() {
+	m.dispatchOnce.Do(func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		m.dispatchCancel = cancel
+		m.dispatchDone = make(chan struct{})
+		go func() {
+			defer close(m.dispatchDone)
+			ticker := time.NewTicker(time.Duration(max(m.webhookPollMs, 1)) * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					_ = m.DispatchWebhooksOnce(ctx)
+				}
+			}
+		}()
+	})
+}
+
+// Close stops background webhook delivery and waits for the active pass to finish.
+func (m *Manager) Close() {
+	if m.dispatchCancel == nil {
+		return
+	}
+	m.dispatchCancel()
+	<-m.dispatchDone
 }
 
 // Unsubscribe removes an active webhook subscription.

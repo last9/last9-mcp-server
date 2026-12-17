@@ -59,8 +59,12 @@ type Manager struct {
 	inflightMu sync.Mutex
 	inflight   map[string]*inflightPoll
 
-	subMu  sync.Mutex
-	subSeq int64
+	subMu          sync.Mutex
+	subSeq         int64
+	dispatchOnce   sync.Once
+	dispatchCancel context.CancelFunc
+	dispatchDone   chan struct{}
+	webhookPollMs  int64
 }
 
 type inflightPoll struct {
@@ -101,6 +105,7 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 		cursorKey:          cursorKey,
 		defaultPollMs:      defaultNextPollMs,
 		defaultHeartbeatMs: defaultHeartbeatMs,
+		webhookPollMs:      defaultNextPollMs,
 		inflight:           map[string]*inflightPoll{},
 	}
 }
@@ -114,6 +119,11 @@ func (m *Manager) SetClockForTests(now func() time.Time) {
 func (m *Manager) SetStreamTimingForTests(pollMs, heartbeatMs int64) {
 	m.defaultPollMs = pollMs
 	m.defaultHeartbeatMs = heartbeatMs
+}
+
+// SetWebhookTimingForTests overrides the webhook polling interval.
+func (m *Manager) SetWebhookTimingForTests(pollMs int64) {
+	m.webhookPollMs = pollMs
 }
 
 // SetSubscriptionStoreForTests replaces the webhook subscription store.

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"sync"
 
+	"last9-mcp/internal/events"
+
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -13,9 +15,32 @@ import (
 // sessionRegistry tracks active transport connections so custom server handlers
 // (such as events/stream) can push JSON-RPC notifications on stdio or in-memory sessions.
 type sessionRegistry struct {
-	mu       sync.RWMutex
-	conns    map[string]mcp.Connection
-	fallback mcp.Connection
+	mu            sync.RWMutex
+	conns         map[string]mcp.Connection
+	fallback      mcp.Connection
+	eventManagers []*events.Manager
+}
+
+func (r *sessionRegistry) addEventManager(manager *events.Manager) {
+	if r == nil || manager == nil {
+		return
+	}
+	r.mu.Lock()
+	r.eventManagers = append(r.eventManagers, manager)
+	r.mu.Unlock()
+}
+
+func (r *sessionRegistry) closeEventManagers() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	managers := r.eventManagers
+	r.eventManagers = nil
+	r.mu.Unlock()
+	for _, manager := range managers {
+		manager.Close()
+	}
 }
 
 func newSessionRegistry() *sessionRegistry {
