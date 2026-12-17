@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -595,7 +596,7 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 			chunkCtx, cancel := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
 			defer cancel()
 			return fetchServiceLogsChunk(chunkCtx, client, cfg, service, logjsonQuery, chunk.StartMs, chunk.EndMs, limit, index, projection)
-		})
+		}, utils.StopOnClientError())
 
 	logs := make([]LogEntry, 0, limit)
 	verified := len(chunks) > 0 && startTime.Nanosecond() == 0 && endTime.Nanosecond() == 0
@@ -611,6 +612,9 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 	for _, r := range results {
 		chunkNum := r.Index + 1
 
+		if errors.Is(r.Err, utils.ErrSiblingChunkFailed) {
+			continue
+		}
 		if r.Err != nil {
 			slog.Error("chunked service_logs query failed",
 				"tool", "get_service_logs",
