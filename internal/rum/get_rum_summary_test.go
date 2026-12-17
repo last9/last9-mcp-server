@@ -32,7 +32,7 @@ func TestGetRUMSummaryAccountsForEveryQueryBranch(t *testing.T) {
 		"app_start": true, "ttid": true, "ttfd": true, "worst_screens": true,
 	}
 	for _, soleSuccess := range branches {
-		t.Run(soleSuccess, func(t *testing.T) {
+		t.Run("sole_success/"+soleSuccess, func(t *testing.T) {
 			client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
 				branch := summaryQueryBranch(t, r)
 				if branch != soleSuccess {
@@ -58,6 +58,29 @@ func TestGetRUMSummaryAccountsForEveryQueryBranch(t *testing.T) {
 			}
 			if err == nil {
 				t.Fatal("comparison-only success should not make current data usable")
+			}
+		})
+	}
+	for _, soleFailure := range branches {
+		t.Run("sole_failure/"+soleFailure, func(t *testing.T) {
+			client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+				if summaryQueryBranch(t, r) == soleFailure {
+					http.Error(w, "down", http.StatusBadGateway)
+					return
+				}
+				_, _ = io.WriteString(w, traceResultJSON(t, nil))
+			})
+
+			res, _, err := NewGetRUMSummaryHandler(client, cfg)(context.Background(), nil, GetRUMSummaryArgs{App: "app"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out rumSummary
+			if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Warnings) != 1 || !strings.HasPrefix(out.Warnings[0], soleFailure+":") {
+				t.Fatalf("warnings = %v, want only %q", out.Warnings, soleFailure)
 			}
 		})
 	}
@@ -93,6 +116,12 @@ func summaryQueryBranch(t *testing.T, r *http.Request) string {
 		t.Fatalf("unclassified summary query: %s", body)
 	}
 	if previous {
+		if name == "worst_routes" {
+			return "regressed_routes"
+		}
+		if name == "worst_screens" {
+			return "regressed_screens"
+		}
 		return fmt.Sprintf("%s.previous_p75", name)
 	}
 	return name

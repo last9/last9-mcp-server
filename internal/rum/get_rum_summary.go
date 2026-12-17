@@ -173,27 +173,49 @@ func (q querier) summary(ctx context.Context, args GetRUMSummaryArgs, w window) 
 		App: args.App, Env: args.Env, Start: iso(w.start), End: iso(w.end), PreviousStart: iso(prev.start),
 		Vitals: []vitalStat{}, WorstRoutes: []routeStat{}, RegressedRoutes: []routeStat{},
 	}
-	note := func(field string, r res) bool {
-		if r.err != nil {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: %v", field, r.err))
-		}
-		return r.err == nil
+	branches := []struct {
+		name    string
+		result  res
+		current bool
+	}{
+		{"vitals", vCur, true},
+		{"vitals.previous_p75", vPrev, false},
+		{"traffic", totals, true},
+		{"traffic.error_views", errs, true},
+		{"worst_routes", rCur, true},
+		{"regressed_routes", rPrev, false},
+		{"app_start", msCur, true},
+		{"app_start.previous_p75", msPrev, false},
+		{"ttid", ttidCur, true},
+		{"ttid.previous_p75", ttidPrev, false},
+		{"ttfd", ttfdCur, true},
+		{"ttfd.previous_p75", ttfdPrev, false},
+		{"worst_screens", scCur, true},
+		{"regressed_screens", scPrev, false},
 	}
-	if note("vitals", vCur) {
+	usable := false
+	for _, branch := range branches {
+		if branch.result.err != nil {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: %v", branch.name, branch.result.err))
+		} else if branch.current {
+			usable = true
+		}
+	}
+	if vCur.err == nil {
 		var prevRows []map[string]any
-		if note("vitals.previous_p75", vPrev) {
+		if vPrev.err == nil {
 			prevRows = vPrev.rows
 		}
 		out.Vitals = vitalStats(vCur.rows, prevRows)
 	}
 	out.Vitals = append(out.Vitals, mobileVitalStats(msCur.rows, msPrev.rows, ttidCur.rows, ttidPrev.rows, ttfdCur.rows, ttfdPrev.rows)...)
-	if note("traffic", totals) {
+	if totals.err == nil {
 		t := traffic{}
 		if len(totals.rows) > 0 {
 			m := totals.rows[0]
 			t.Sessions, t.Views, t.Users = intOf(m, "sessions"), intOf(m, "views"), intOf(m, "users")
 		}
-		if note("traffic.error_views", errs) && len(errs.rows) > 0 {
+		if errs.err == nil && len(errs.rows) > 0 {
 			t.ErrorViews = intOf(errs.rows[0], "error_views")
 			if t.Views > 0 {
 				pct := round(float64(t.ErrorViews)/float64(t.Views)*100, 2)
@@ -202,9 +224,9 @@ func (q querier) summary(ctx context.Context, args GetRUMSummaryArgs, w window) 
 		}
 		out.Traffic = &t
 	}
-	if note("worst_routes", rCur) {
+	if rCur.err == nil {
 		var prevRows []map[string]any
-		if note("regressed_routes", rPrev) {
+		if rPrev.err == nil {
 			prevRows = rPrev.rows
 		}
 		out.WorstRoutes, out.RegressedRoutes = routeStats(rCur.rows, prevRows)
@@ -212,8 +234,7 @@ func (q querier) summary(ctx context.Context, args GetRUMSummaryArgs, w window) 
 	if scCur.err == nil {
 		out.WorstScreens, out.RegressedScreens = screenStats(scCur.rows, scPrev.rows)
 	}
-	allFailed := vCur.err != nil && totals.err != nil && rCur.err != nil && msCur.err != nil && ttidCur.err != nil && scCur.err != nil
-	return out, allFailed
+	return out, !usable
 }
 
 func mobileVitalStats(msCur, msPrev, ttidCur, ttidPrev, ttfdCur, ttfdPrev []map[string]any) []vitalStat {
