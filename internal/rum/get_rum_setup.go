@@ -66,7 +66,7 @@ var frameworks = map[string]frameworkSetup{
 	"react":        webEntry("src/main.tsx (or src/index.js)", "import.meta.env.VITE_APP_VERSION"),
 	"vue":          webEntry("src/main.ts, before app.mount()", "import.meta.env.VITE_APP_VERSION"),
 	"angular":      webEntry("src/main.ts, before bootstrapApplication()", "environment.appVersion"),
-	"nextjs":       {platform: "web", docs: webDocs, files: []snippet{{File: "app/layout.tsx and app/rum-init.tsx", Language: "tsx", Code: "nextjs.tsx.tmpl"}}},
+	"nextjs":       {platform: "web", docs: webDocs, files: []snippet{{File: "app/layout.tsx", Language: "tsx", Code: "nextjs.tsx.tmpl"}}},
 	"react-native": {platform: "react-native", docs: "https://last9.io/docs/real-user-monitoring/react-native/", files: []snippet{{File: "App entry (index.js or App.tsx)", Language: "typescript", Code: "react-native.ts.tmpl"}}},
 	"flutter":      {platform: "flutter", docs: "https://last9.io/docs/real-user-monitoring/flutter/", files: []snippet{{File: "lib/main.dart", Language: "dart", Code: "flutter.dart.tmpl"}}},
 	"ios":          {platform: "ios", docs: "https://last9.io/docs/real-user-monitoring/ios/", files: []snippet{{File: "App entry (the @main App struct)", Language: "swift", Code: "ios.swift.tmpl"}}},
