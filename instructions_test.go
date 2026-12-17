@@ -328,15 +328,20 @@ func TestInvestigationScriptsRequireAllReadsToBeHidden(t *testing.T) {
 			if !found || !strings.Contains(line, "`execute_code`") {
 				t.Fatal("missing sandbox route")
 			}
+			const eventArgs = "`{change_event: row}`"
+			if strings.Contains(text, eventArgs) != available.Allows("analyze_change_impact") {
+				t.Fatal("event argument example must accompany the deployment route")
+			}
 			for _, name := range route.tools {
 				if !strings.Contains(line, "`last9."+name+"(args)`") {
 					t.Errorf("script omits %s", name)
 				}
 				narrow := maps.Clone(available)
 				delete(narrow, name)
-				if strings.Contains(render(narrow, toolsets.Set{}), route.cue) ||
-					strings.Contains(render(available, toolsets.Set{name: {}}), route.cue) {
-					t.Errorf("script still suggested with %s filtered or direct", name)
+				for _, instructions := range []string{render(narrow, toolsets.Set{}), render(available, toolsets.Set{name: {}})} {
+					if strings.Contains(instructions, route.cue) || strings.Contains(instructions, eventArgs) {
+						t.Errorf("script still suggested with %s filtered or direct", name)
+					}
 				}
 			}
 		})
