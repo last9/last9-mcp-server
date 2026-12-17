@@ -71,7 +71,7 @@ func validateGetAlertEvidenceArgs(args GetAlertEvidenceArgs) (alerts.Intelligenc
 	if args.To <= args.From {
 		return alerts.IntelligenceRequest{}, "to must be after from"
 	}
-	if args.To-args.From > maxEvidenceWindowSeconds {
+	if uint64(args.To)-uint64(args.From) > uint64(maxEvidenceWindowSeconds) {
 		return alerts.IntelligenceRequest{}, "window exceeds the 7-day maximum"
 	}
 	return alerts.IntelligenceRequest{
