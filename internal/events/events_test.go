@@ -309,6 +309,59 @@ func TestPollCursorValidationAndErrors(t *testing.T) {
 	}
 }
 
+func TestPollDoesNotCoalesceDifferentCallers(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+		name := strings.TrimPrefix(r.Header.Get("X-LAST9-API-TOKEN"), "Bearer ")
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []map[string]any{
+			{"rule_id": name, "rule_name": name, "state": "firing", "alerts": []any{}},
+		}})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	cursor, err := encodeCursor(cursorState{
+		Version: cursorVersion,
+		Event:   EventAlertStateChanged,
+		SinceMs: time.Now().Add(-time.Minute).UnixMilli(),
+		State:   map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan *PollEventsResult, 2)
+	for _, token := range []string{"user-a", "user-b"} {
+		go func(token string) {
+			ctx := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), token), token)
+			result, err := mgr.Poll(ctx, &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+			if err != nil {
+				t.Errorf("Poll(%s): %v", token, err)
+				return
+			}
+			results <- result
+		}(token)
+	}
+	<-started
+	select {
+	case <-started:
+	case <-time.After(100 * time.Millisecond):
+		close(release)
+		t.Fatal("different callers were coalesced")
+	}
+	close(release)
+	got := map[string]bool{}
+	for range 2 {
+		result := <-results
+		got[result.Events[0].Data["rule_name"].(string)] = true
+	}
+	if len(got) != 2 {
+		t.Fatalf("different callers shared one poll result: %v", got)
+	}
+}
+
 func TestCursorRejectsTamperedState(t *testing.T) {
 	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
 	cursor, err := encodeCursor(cursorState{
