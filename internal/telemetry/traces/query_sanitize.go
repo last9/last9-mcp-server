@@ -54,6 +54,7 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 		if err := validateStageKeys(stage, stageType, path); err != nil {
 			return err
 		}
+		rewriteStageAggregateAliases(stage)
 
 		if stageType == "filter" || stageType == "where" {
 			if query, ok := stage["query"]; ok {
@@ -108,6 +109,20 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 		}
 	}
 	return nil
+}
+
+func rewriteStageAggregateAliases(stage map[string]interface{}) {
+	if function, ok := stage["function"].(map[string]interface{}); ok {
+		telemetry.RewriteAggregateAliases(function)
+	}
+	aggregates, _ := stage["aggregates"].([]interface{})
+	for _, rawEntry := range aggregates {
+		if entry, ok := rawEntry.(map[string]interface{}); ok {
+			if function, ok := entry["function"].(map[string]interface{}); ok {
+				telemetry.RewriteAggregateAliases(function)
+			}
+		}
+	}
 }
 
 // SanitizeTraceFilterConditions is SanitizeTraceJSONQuery without the top-level

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"last9-mcp/internal/otelids"
+	"last9-mcp/internal/telemetry"
 	"last9-mcp/internal/utils"
 )
 
@@ -55,6 +56,7 @@ var logAggregateFieldArgIndexes = map[string][]int{
 	"$min":      {0},
 	"$quantile": {1},
 	"$sum":      {0},
+	"$uniq":     {0},
 }
 
 func sanitizeLogJSONQuery(stages []map[string]interface{}) ([]map[string]interface{}, error) {
@@ -364,6 +366,7 @@ func sanitizeLogFunction(value interface{}, path string) (interface{}, error) {
 			continue
 		}
 
+		operator = telemetry.CanonicalAggregateOperator(operator, args)
 		sanitizedArgs := append([]interface{}(nil), args...)
 		for _, fieldArgIndex := range logAggregateFieldArgIndexes[operator] {
 			if fieldArgIndex >= len(sanitizedArgs) {
