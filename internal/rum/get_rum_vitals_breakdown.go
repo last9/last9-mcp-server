@@ -24,6 +24,7 @@ const (
 
 var breakdownDimensions = map[string]string{
 	"route":      "attributes['route']",
+	"screen":     fieldScreen,
 	"browser":    "resources['browser.name']",
 	"os":         "resources['os.name']",
 	"device":     "resources['device.type']",
@@ -45,8 +46,8 @@ var attribution = map[string]struct {
 
 type GetRUMVitalsBreakdownArgs struct {
 	App             string  `json:"app" jsonschema:"(Required) RUM application name, exactly as list_rum_applications returns it"`
-	Vital           string  `json:"vital" jsonschema:"(Required) One of lcp, inp, cls, fcp, ttfb"`
-	By              string  `json:"by,omitempty" jsonschema:"Dimension to group by: route (default), browser, os, device, country, connection, version"`
+	Vital           string  `json:"vital" jsonschema:"(Required) lcp, inp, cls, fcp, ttfb, ttid, ttfd, app_start_cold, app_start_warm, or app_start_hot"`
+	By              string  `json:"by,omitempty" jsonschema:"Dimension: route (web default), screen (mobile default), browser, os, device, country, connection, version"`
 	Env             string  `json:"env,omitempty" jsonschema:"Exact deployment environment, e.g. production. Default all environments."`
 	Limit           int     `json:"limit,omitempty" jsonschema:"Groups to return, slowest p75 first (default: 10, maximum: 50)"`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back from now (default: 60, minimum: 1, maximum: 10080). Ignored when start_time_iso is set."`
@@ -75,11 +76,19 @@ func NewGetRUMVitalsBreakdownHandler(client *http.Client, cfg models.Config) fun
 		}
 		v, ok := vitalByKey(args.Vital)
 		if !ok {
-			return nil, nil, fmt.Errorf("vital %q is not one of lcp, inp, cls, fcp, ttfb", args.Vital)
+			return nil, nil, fmt.Errorf("vital %q is not supported", args.Vital)
 		}
-		by := strings.ToLower(defaultTo(args.By, "route"))
+		defBy := "route"
+		if v.isMobile() {
+			if v.startType != "" {
+				defBy = "os"
+			} else {
+				defBy = "screen"
+			}
+		}
+		by := strings.ToLower(defaultTo(args.By, defBy))
 		if _, ok := breakdownDimensions[by]; !ok {
-			return nil, nil, fmt.Errorf("by %q is not one of route, browser, os, device, country, connection, version", args.By)
+			return nil, nil, fmt.Errorf("by %q is not one of route, screen, browser, os, device, country, connection, version", args.By)
 		}
 		limit, err := limitArg(args.Limit, breakdownDefaultLimit, breakdownMaxLimit)
 		if err != nil {
@@ -126,12 +135,25 @@ type breakdownOpts struct {
 func (q querier) breakdown(ctx context.Context, opts breakdownOpts) (map[string]any, error) {
 	args, v, by, w := opts.args, opts.v, opts.by, opts.w
 	value := v.valueField()
-	base := []map[string]any{filterStage(scope(args.App, args.Env, eq("SpanName", v.span), re(value, sampleValue)))}
+	conds := []cond{eq("SpanName", v.span), re(value, sampleValue)}
+	if v.startType != "" {
+		conds = append(conds, eq(fieldStartType, v.startType))
+	}
+	base := []map[string]any{filterStage(scope(args.App, args.Env, conds...))}
 	var routeStages []map[string]any
-	if by == "route" {
+	if !v.isMobile() && by == "route" {
 		routeStages = routeTransforms(fieldRoute, "route")
 	}
-	grouped := slices.Concat(base, routeStages, []map[string]any{aggregateStage(map[string]string{breakdownDimensions[by]: "value"}, p75(value, "p75"), count("n"))})
+	groupBy := map[string]string{breakdownDimensions[by]: "value"}
+	if v.isMobile() {
+		switch by {
+		case "version":
+			groupBy = map[string]string{fieldVersion: "value", fieldServiceVersion: "value_alt"}
+		case "device":
+			groupBy = map[string]string{"resources['device.type']": "value", "resources['device.model.name']": "value_alt"}
+		}
+	}
+	grouped := slices.Concat(base, routeStages, []map[string]any{aggregateStage(groupBy, p75(value, "p75"), count("n"))})
 
 	attr := attribution[v.key]
 	targetGroup := map[string]string{}
@@ -180,7 +202,7 @@ func (q querier) breakdown(ctx context.Context, opts breakdownOpts) (map[string]
 			continue
 		}
 		n := intOf(m, "n")
-		groups = append(groups, breakdownGroup{Value: str(m, "value"), P75: round(p, v.places()), Rating: v.rate(p), Samples: n, SharePct: round(float64(n)/float64(max(total, 1))*100, 1)})
+		groups = append(groups, breakdownGroup{Value: firstNonEmpty(str(m, "value"), str(m, "value_alt")), P75: round(p, v.places()), Rating: v.rate(p), Samples: n, SharePct: round(float64(n)/float64(max(total, 1))*100, 1)})
 	}
 	sort.Slice(groups, func(i, j int) bool {
 		if few, other := groups[i].Samples < routeMinSamples, groups[j].Samples < routeMinSamples; few != other {

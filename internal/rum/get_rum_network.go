@@ -111,12 +111,12 @@ func sortEndpoints(stats []endpointStat, by string) {
 func (q querier) endpoints(ctx context.Context, args GetRUMNetworkArgs, w window) ([]endpointStat, []string, error) {
 	conds := []cond{eq("SpanKind", "SPAN_KIND_CLIENT"), neq(fieldSession, "")}
 	if args.Host != "" {
-		conds = append(conds, eq("attributes['net.peer.name']", args.Host))
+		conds = append(conds, cond{"$or": []any{eq("attributes['net.peer.name']", args.Host), eq(fieldServerAddress, args.Host)}})
 	}
 	base := filterStage(scope(args.App, args.Env, conds...))
 	templated := slices.Concat([]map[string]any{base}, routeTransforms("SpanName", "endpoint"))
-	key := map[string]string{"attributes['endpoint']": "endpoint", "attributes['net.peer.name']": "host"}
-	flags := map[string]string{"attributes['endpoint']": "endpoint", "attributes['net.peer.name']": "host", "StatusCode": "status", "attributes['l9.correlation.skipped']": "skipped"}
+	key := map[string]string{"attributes['endpoint']": "endpoint", "attributes['net.peer.name']": "host", fieldServerAddress: "server_addr"}
+	flags := map[string]string{"attributes['endpoint']": "endpoint", "attributes['net.peer.name']": "host", fieldServerAddress: "server_addr", "StatusCode": "status", "attributes['l9.correlation.skipped']": "skipped"}
 	totalsStages := slices.Concat(templated, []map[string]any{aggregateStage(key, count("n"), quantile95("Duration", "p95"))})
 	flagsStages := slices.Concat(templated, []map[string]any{aggregateStage(flags, count("n"))})
 
@@ -133,7 +133,7 @@ func (q querier) endpoints(ctx context.Context, args GetRUMNetworkArgs, w window
 	})
 	wg.Go(func() {
 		r, err := q.run(ctx, w, base, map[string]any{"type": "select", "limit": networkSampleSpans,
-			"labels": map[string]any{"SpanName": "name", "attributes['net.peer.name']": "host", "TraceId": "trace", "Duration": "duration", "StatusCode": "status"}})
+			"labels": map[string]any{"SpanName": "name", "attributes['net.peer.name']": "host", fieldServerAddress: "server_addr", "TraceId": "trace", "Duration": "duration", "StatusCode": "status"}})
 		if err != nil {
 			samplesErr = err
 			return
@@ -149,7 +149,7 @@ func (q querier) endpoints(ctx context.Context, args GetRUMNetworkArgs, w window
 
 	byKey := map[endpointKey]*endpointStat{}
 	for _, m := range totals {
-		k := endpointKey{str(m, "endpoint"), str(m, "host")}
+		k := endpointKey{str(m, "endpoint"), firstNonEmpty(str(m, "host"), str(m, "server_addr"))}
 		stat := &endpointStat{Endpoint: k.endpoint, Host: k.host, Requests: intOf(m, "n")}
 		if p, ok := num(m, "p95"); ok {
 			stat.P95Ms = round(p/1e6, 1)
@@ -157,7 +157,7 @@ func (q querier) endpoints(ctx context.Context, args GetRUMNetworkArgs, w window
 		byKey[k] = stat
 	}
 	for _, m := range flagRows {
-		stat := byKey[endpointKey{str(m, "endpoint"), str(m, "host")}]
+		stat := byKey[endpointKey{str(m, "endpoint"), firstNonEmpty(str(m, "host"), str(m, "server_addr"))}]
 		if stat == nil {
 			continue
 		}
@@ -193,7 +193,7 @@ func pickSampleTraces(byKey map[endpointKey]*endpointStat, samples []map[string]
 	}
 	best := map[endpointKey]pick{}
 	for _, m := range samples {
-		k := endpointKey{templateRoute(str(m, "name")), str(m, "host")}
+		k := endpointKey{templateRoute(str(m, "name")), firstNonEmpty(str(m, "host"), str(m, "server_addr"))}
 		stat := byKey[k]
 		if stat == nil || str(m, "trace") == "" {
 			continue

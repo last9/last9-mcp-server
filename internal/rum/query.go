@@ -21,14 +21,25 @@ import (
 )
 
 const (
-	fieldService = "ServiceName"
-	fieldEnv     = "resources['deployment.environment']"
-	fieldRoute   = "attributes['page.route']"
-	fieldSession = "attributes['session.id']"
-	fieldView    = "attributes['view.id']"
-	fieldUser    = "attributes['user.id']"
-	fieldErrorFP = "attributes['l9.error.fingerprint']"
-	fieldVersion = "resources['app.version']"
+	fieldService        = "ServiceName"
+	fieldEnv            = "resources['deployment.environment']"
+	fieldRoute          = "attributes['page.route']"
+	fieldScreen         = "attributes['app.screen.name']"
+	fieldSession        = "attributes['session.id']"
+	fieldView           = "attributes['view.id']"
+	fieldUser           = "attributes['user.id']"
+	fieldErrorFP        = "attributes['l9.error.fingerprint']"
+	fieldVersion        = "resources['app.version']"
+	fieldServiceVersion = "resources['service.version']"
+	fieldSDKVersion     = "resources['telemetry.sdk.version']"
+	fieldDistroVersion  = "resources['telemetry.distro.version']"
+	fieldStartType      = "attributes['start.type']"
+	fieldStartDuration  = "attributes['app.start.duration_ms']"
+	fieldViewTTID       = "attributes['view.ttid']"
+	fieldViewTTFD       = "attributes['view.ttfd']"
+	fieldErrorType      = "attributes['error.type']"
+	fieldANRDurationMs  = "attributes['anr.duration_ms']"
+	fieldServerAddress  = "attributes['server.address']"
 )
 
 const (
@@ -95,6 +106,27 @@ func eq(field, value string) cond  { return cond{"$eq": []any{field, value}} }
 func neq(field, value string) cond { return cond{"$neq": []any{field, value}} }
 func re(field, pattern string) cond {
 	return cond{"$regex": []any{field, pattern}}
+}
+
+// rumErrorFilter matches web errors (fingerprint) and mobile non-client error spans.
+func rumErrorFilter() cond {
+	return cond{"$or": []any{
+		neq(fieldErrorFP, ""),
+		cond{"$and": []any{
+			eq("StatusCode", "STATUS_CODE_ERROR"),
+			neq("SpanKind", "SPAN_KIND_CLIENT"),
+			neq("SpanName", "View"),
+		}},
+	}}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func scope(app, env string, extra ...cond) []cond {

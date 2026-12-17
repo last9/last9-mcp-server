@@ -24,7 +24,7 @@ const (
 type GetRUMErrorsArgs struct {
 	App             string  `json:"app" jsonschema:"(Required) RUM application name, exactly as list_rum_applications returns it"`
 	Env             string  `json:"env,omitempty" jsonschema:"Exact deployment environment, e.g. production. Default all environments."`
-	Source          string  `json:"source,omitempty" jsonschema:"Keep one error source as the SDK labels it, e.g. network, console, global, manual. Default all."`
+	Source          string  `json:"source,omitempty" jsonschema:"Keep one error source, e.g. network, console, global, manual, anr, mobile. Default all."`
 	Limit           int     `json:"limit,omitempty" jsonschema:"Error issues to return, most frequent first (default: 20, maximum: 100)"`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back from now (default: 60, minimum: 1, maximum: 10080). Ignored when start_time_iso is set."`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start of the window, RFC3339 (e.g. 2026-02-09T15:04:05Z)"`
@@ -166,6 +166,9 @@ func (q querier) errorIssues(ctx context.Context, args GetRUMErrorsArgs, w windo
 			latest[f], issue.ExampleSessionID = last, str(m, "session")
 		}
 	}
+	if err := q.mergeMobileErrors(ctx, mobileErrorQuery{args: args, w: w, byFP: byFP, releases: releases, total: &total}); err != nil {
+		return nil, 0, err
+	}
 
 	issues := make([]errorIssue, 0, len(byFP))
 	for f, issue := range byFP {
@@ -179,6 +182,107 @@ func (q querier) errorIssues(ctx context.Context, args GetRUMErrorsArgs, w windo
 		return issues[i].Fingerprint < issues[j].Fingerprint
 	})
 	return issues, total, nil
+}
+
+type mobileErrorQuery struct {
+	args     GetRUMErrorsArgs
+	w        window
+	byFP     map[string]*errorIssue
+	releases map[string]map[string]int
+	total    *int
+}
+
+func (q querier) mergeMobileErrors(ctx context.Context, in mobileErrorQuery) error {
+	src := strings.ToLower(strings.TrimSpace(in.args.Source))
+	if src != "" && src != "anr" && src != "mobile" {
+		return nil
+	}
+	mobileBase := filterStage(scope(in.args.App, in.args.Env,
+		eq(fieldErrorFP, ""), eq("StatusCode", "STATUS_CODE_ERROR"),
+		neq("SpanKind", "SPAN_KIND_CLIENT"), neq("SpanName", "View")))
+	gb := map[string]string{
+		"SpanName": "mobile_name", fieldErrorType: "etype",
+		"attributes['exception.type']": "exc_type", "attributes['exception.message']": "exc_msg",
+		fieldScreen: "screen", fieldServiceVersion: "svc_ver", fieldVersion: "app_ver",
+	}
+	gbSess := map[string]string{"SpanName": "mobile_name", fieldErrorType: "etype", fieldSession: "mobile_session"}
+	var aggRows, sessRows []map[string]any
+	var aggErr, sessErr error
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		r, err := q.run(ctx, in.w, mobileBase, aggregateStage(gb, count("n"), uniq(fieldUser, "users"), uniq(fieldSession, "sessions"), uniq(fieldView, "views"), minOf("Timestamp", "first"), maxOf("Timestamp", "last")))
+		aggRows, aggErr = metrics(r), err
+	})
+	wg.Go(func() {
+		r, err := q.run(ctx, in.w, mobileBase, aggregateStage(gbSess, maxOf("Timestamp", "last")))
+		sessRows, sessErr = metrics(r), err
+	})
+	wg.Wait()
+	if aggErr != nil {
+		return aggErr
+	}
+	sessByKey := map[string]struct {
+		id   string
+		last float64
+	}{}
+	if sessErr == nil {
+		for _, m := range sessRows {
+			name, sess := str(m, "mobile_name"), str(m, "mobile_session")
+			if name == "" || sess == "" {
+				continue
+			}
+			k := name + "\x00" + str(m, "etype")
+			last, _ := num(m, "last")
+			if last >= sessByKey[k].last {
+				sessByKey[k] = struct {
+					id   string
+					last float64
+				}{id: sess, last: last}
+			}
+		}
+	}
+	for _, m := range aggRows {
+		name := str(m, "mobile_name")
+		if name == "" {
+			continue
+		}
+		errSource := "mobile"
+		if strings.EqualFold(str(m, "etype"), "ANR") || strings.Contains(strings.ToLower(name), "anr") {
+			errSource = "anr"
+		}
+		if src != "" && errSource != src {
+			continue
+		}
+		typ := firstNonEmpty(str(m, "exc_type"), str(m, "etype"), name)
+		fp := "mobile:" + typ + ":" + name
+		issue := in.byFP[fp]
+		if issue == nil {
+			issue = &errorIssue{
+				Fingerprint: fp, Type: typ, Message: firstNonEmpty(str(m, "exc_msg"), name),
+				Source: errSource, TopRoute: str(m, "screen"), ExampleSessionID: sessByKey[name+"\x00"+str(m, "etype")].id,
+			}
+			in.byFP[fp] = issue
+		}
+		n := intOf(m, "n")
+		issue.Count += n
+		issue.Users += intOf(m, "users")
+		issue.Sessions += intOf(m, "sessions")
+		issue.Views += intOf(m, "views")
+		*in.total += n
+		if f, ok := num(m, "first"); ok && (issue.FirstSeen == "" || unixTime(f) < issue.FirstSeen) {
+			issue.FirstSeen = unixTime(f)
+		}
+		if l, ok := num(m, "last"); ok && unixTime(l) > issue.LastSeen {
+			issue.LastSeen = unixTime(l)
+		}
+		if ver := firstNonEmpty(str(m, "svc_ver"), str(m, "app_ver")); ver != "" {
+			if in.releases[fp] == nil {
+				in.releases[fp] = map[string]int{}
+			}
+			in.releases[fp][ver] += n
+		}
+	}
+	return nil
 }
 
 // applyErrorDetail sets each issue's most frequent message, type, source,

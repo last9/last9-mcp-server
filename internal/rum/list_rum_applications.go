@@ -122,9 +122,16 @@ func (q querier) applicationStats(ctx context.Context, w window, apps []Applicat
 		}
 	}
 	rumSpans := []cond{{"$or": anyApp}, neq(fieldSession, "")}
-	errSpans := slices.Concat(rumSpans, []cond{neq(fieldErrorFP, "")})
+	errSpans := slices.Concat(rumSpans, []cond{rumErrorFilter()})
 	groupApp := map[string]string{fieldService: "app", fieldEnv: "env"}
-	versions := map[string]string{fieldService: "app", fieldEnv: "env", "resources['telemetry.distro.version']": "sdk", fieldVersion: "version"}
+	versions := map[string]string{
+		fieldService:        "app",
+		fieldEnv:            "env",
+		fieldDistroVersion:  "sdk",
+		fieldSDKVersion:     "sdk_ver",
+		fieldVersion:        "version",
+		fieldServiceVersion: "svc_ver",
+	}
 
 	var (
 		totals, errs, vers []map[string]any
@@ -166,8 +173,8 @@ func (q querier) applicationStats(ctx context.Context, w window, apps []Applicat
 	for _, m := range vers {
 		k := appKey{str(m, "app"), str(m, "env")}
 		n := intOf(m, "n")
-		tally(sdk, k, versionCount{str(m, "sdk"), n})
-		tally(app, k, versionCount{str(m, "version"), n})
+		tally(sdk, k, versionCount{firstNonEmpty(str(m, "sdk"), str(m, "sdk_ver")), n})
+		tally(app, k, versionCount{firstNonEmpty(str(m, "version"), str(m, "svc_ver")), n})
 	}
 	for _, item := range apps {
 		k := appKey{item.Name, item.Env}

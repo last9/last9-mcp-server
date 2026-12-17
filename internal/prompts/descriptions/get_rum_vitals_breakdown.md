@@ -1,11 +1,11 @@
-One Core Web Vital for a RUM application, broken down by page route, browser, OS, device, country, connection type, or app version, with attribution: what was slow and which phase took the time.
+One Web or Mobile RUM vital for an application, broken down by route, screen, browser, OS, device, country, connection type, or app version, with attribution where available.
 
 Use it after `get_rum_summary` names a slow or regressed vital, to find where it is slow and why.
 
 Parameters:
 - app: (Required) Application name from `list_rum_applications`.
-- vital: (Required) `lcp`, `inp`, `cls`, `fcp`, or `ttfb`.
-- by: (Optional) `route` (default, grouped by template), `browser`, `os`, `device`, `country`, `connection`, or `version`.
+- vital: (Required) Web: `lcp`, `inp`, `cls`, `fcp`, `ttfb`. Mobile: `ttid`, `ttfd`, `app_start_cold`, `app_start_warm`, `app_start_hot`.
+- by: (Optional) `route` (web default), `screen` (mobile `ttid`/`ttfd` default), `browser`, `os`, `device`, `country`, `connection`, `version`.
 - env: (Optional) Exact environment. Default all.
 - limit: (Optional) Groups to return, slowest p75 first. Default 10, maximum 50. Groups with fewer than 5 samples rank last.
 - lookback_minutes: (Optional) Default 60, maximum 10080 (7 days).

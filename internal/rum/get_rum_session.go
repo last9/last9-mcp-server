@@ -55,10 +55,14 @@ type sessionCounts struct {
 
 var sessionLabels = map[string]string{
 	"Timestamp": "ts", "SpanName": "name", "SpanKind": "kind", "Duration": "duration", "TraceId": "trace", "StatusCode": "status",
-	fieldView: "view", fieldRoute: "route", "attributes['exception.type']": "exc_type", "attributes['exception.message']": "exc_message",
+	fieldView: "view", fieldRoute: "route", fieldScreen: "screen",
+	"attributes['exception.type']": "exc_type", "attributes['exception.message']": "exc_message",
 	"attributes['http.status_code']": "http_status", "attributes['user.id']": "user_id", "attributes['user.email']": "user_email",
-	"resources['browser.name']": "browser", "resources['os.name']": "os", "resources['enduser.geo.country']": "country", fieldVersion: "version",
-	"resources['device.type']": "device", fieldErrorFP: "fingerprint",
+	"resources['browser.name']": "browser", "resources['os.name']": "os", "resources['enduser.geo.country']": "country",
+	fieldVersion: "version", fieldServiceVersion: "svc_version",
+	"resources['device.type']": "device", "resources['device.model.name']": "device_model",
+	fieldErrorFP: "fingerprint", fieldStartType: "start_type", fieldStartDuration: "start_dur",
+	fieldViewTTID: "ttid", fieldViewTTFD: "ttfd", fieldErrorType: "error_type", fieldANRDurationMs: "anr_dur",
 }
 
 func NewGetRUMSessionHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetRUMSessionArgs) (*mcp.CallToolResult, any, error) {
@@ -125,8 +129,15 @@ func buildSession(spans []map[string]any) map[string]any {
 	var first, last time.Time
 	for _, s := range spans {
 		for _, k := range []string{"user_id", "user_email", "browser", "os", "device", "country", "version"} {
-			if who[k] == "" && str(s, k) != "" {
-				who[k] = str(s, k)
+			val := str(s, k)
+			if val == "" && k == "device" {
+				val = str(s, "device_model")
+			}
+			if val == "" && k == "version" {
+				val = str(s, "svc_version")
+			}
+			if who[k] == "" && val != "" {
+				who[k] = val
 			}
 		}
 		if v := str(s, "view"); v != "" {
@@ -146,7 +157,7 @@ func buildSession(spans []map[string]any) map[string]any {
 		if !ts.IsZero() {
 			timeStr = iso(ts)
 		}
-		ev := timelineEvent{Time: timeStr, Name: name, Route: templateRoute(str(s, "route")), ViewID: str(s, "view")}
+		ev := timelineEvent{Time: timeStr, Name: name, Route: templateRoute(firstNonEmpty(str(s, "route"), str(s, "screen"))), ViewID: str(s, "view")}
 		durMs, hasDur := num(s, "duration")
 		durMs /= 1e6
 		isClient := str(s, "kind") == "SPAN_KIND_CLIENT"
@@ -168,6 +179,25 @@ func buildSession(spans []map[string]any) map[string]any {
 			ev.Type, ev.Status, ev.TraceID = "request", str(s, "http_status"), str(s, "trace")
 		case name == "View":
 			ev.Type = "view"
+			if ttid, ok := num(s, "ttid"); ok {
+				ev.Detail = fmt.Sprintf("ttid %v ms", round(ttid, 0))
+			}
+		case name == "AppStart":
+			ev.Type = "app_start"
+			if st := str(s, "start_type"); st != "" {
+				ev.Detail = st + " start"
+			}
+			if sd, ok := num(s, "start_dur"); ok {
+				durMs, hasDur = sd, true
+			}
+		case str(s, "status") == "STATUS_CODE_ERROR":
+			counts.Errors++
+			ev.Type, ev.Status, ev.TraceID = "error", firstNonEmpty(str(s, "exc_type"), str(s, "error_type"), name), str(s, "trace")
+			if msg := str(s, "exc_message"); msg != "" {
+				ev.Detail = msg
+			} else if anrMs, ok := num(s, "anr_dur"); ok {
+				ev.Detail = fmt.Sprintf("ANR %v ms", round(anrMs, 0))
+			}
 		case strings.HasPrefix(name, "Web Vital - "):
 			ev.Type = "vital"
 			if v, ok := vitalBySpan(name); ok {

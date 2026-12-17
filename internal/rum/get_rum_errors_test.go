@@ -72,3 +72,41 @@ func TestGetRUMErrors(t *testing.T) {
 		t.Fatalf("unexpected issues: %+v", out)
 	}
 }
+
+func TestGetRUMErrorsMobileANRAndVersionFallback(t *testing.T) {
+	client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		switch {
+		case strings.Contains(body, `"mobile_session"`):
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{
+				{"mobile_name": "ANR detected", "etype": "ANR", "mobile_session": "mob-sess-1", "last": 1700001000.0},
+			}))
+		case strings.Contains(body, `"mobile_name"`):
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{
+				{"mobile_name": "ANR detected", "etype": "ANR", "screen": "CheckoutActivity", "svc_ver": "3.1.0", "n": 5, "users": 3, "sessions": 4, "views": 0, "first": 1700000000.0, "last": 1700001000.0},
+			}))
+		default:
+			_, _ = io.WriteString(w, traceResultJSON(t, nil))
+		}
+	})
+
+	res, _, err := NewGetRUMErrorsHandler(client, cfg)(context.Background(), nil, GetRUMErrorsArgs{App: "shop-android", Source: "anr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		ErrorCount int          `json:"error_count"`
+		Issues     []errorIssue `json:"issues"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.ErrorCount != 5 || len(out.Issues) != 1 {
+		t.Fatalf("unexpected mobile errors: %+v", out)
+	}
+	got := out.Issues[0]
+	if got.Source != "anr" || got.Type != "ANR" || got.TopRoute != "CheckoutActivity" || got.ExampleSessionID != "mob-sess-1" || len(got.Releases) != 1 || got.Releases[0] != "3.1.0" {
+		t.Fatalf("unexpected ANR issue: %+v", got)
+	}
+}

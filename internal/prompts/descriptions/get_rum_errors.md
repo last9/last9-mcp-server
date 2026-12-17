@@ -3,7 +3,7 @@ RUM error issues for an application, grouped by the SDK's error fingerprint: mes
 Parameters:
 - app: (Required) Application name from `list_rum_applications`.
 - env: (Optional) Exact environment. Default all.
-- source: (Optional) One error source as the SDK labels it: `network` (failed requests), `console`, `global` (unhandled exceptions), `manual`, and others the SDK emits. Default all.
+- source: (Optional) One error source: `network`, `console`, `global`, `manual`, `anr`, or `mobile`. Default all.
 - limit: (Optional) Issues to return, most frequent first. Default 20, maximum 100.
 - lookback_minutes: (Optional) Default 60, maximum 10080 (7 days).
 - start_time_iso / end_time_iso: (Optional) RFC3339 bounds; override lookback_minutes.

@@ -10,6 +10,8 @@ import (
 type vital struct {
 	key        string
 	span       string
+	attr       string
+	startType  string
 	unit       string
 	good, poor float64
 }
@@ -22,11 +24,21 @@ var vitals = []vital{
 	{key: "ttfb", span: "Web Vital - TTFB", unit: "ms", good: 800, poor: 1800},
 }
 
+var mobileVitals = []vital{
+	{key: "app_start_cold", span: "AppStart", attr: fieldStartDuration, startType: "cold", unit: "ms", good: 2000, poor: 5000},
+	{key: "app_start_warm", span: "AppStart", attr: fieldStartDuration, startType: "warm", unit: "ms", good: 1000, poor: 2000},
+	{key: "app_start_hot", span: "AppStart", attr: fieldStartDuration, startType: "hot", unit: "ms", good: 500, poor: 1000},
+	{key: "ttid", span: "View", attr: fieldViewTTID, unit: "ms", good: 500, poor: 1500},
+	{key: "ttfd", span: "View", attr: fieldViewTTFD, unit: "ms", good: 1000, poor: 3000},
+}
+
 func vitalByKey(key string) (vital, bool) {
 	normalized := strings.ToLower(strings.TrimSpace(key))
-	for _, v := range vitals {
-		if v.key == normalized {
-			return v, true
+	for _, list := range [][]vital{vitals, mobileVitals} {
+		for _, v := range list {
+			if v.key == normalized {
+				return v, true
+			}
 		}
 	}
 	return vital{}, false
@@ -41,7 +53,26 @@ func vitalBySpan(span string) (vital, bool) {
 	return vital{}, false
 }
 
-func (v vital) valueField() string { return fmt.Sprintf("attributes['web_vital.%s.value']", v.key) }
+func (v vital) valueField() string {
+	if v.attr != "" {
+		return v.attr
+	}
+	return fmt.Sprintf("attributes['web_vital.%s.value']", v.key)
+}
+
+func (v vital) isMobile() bool { return v.attr != "" }
+
+func appStartVitalKey(startType string) string {
+	switch strings.ToLower(strings.TrimSpace(startType)) {
+	case "cold":
+		return "app_start_cold"
+	case "warm":
+		return "app_start_warm"
+	case "hot":
+		return "app_start_hot"
+	}
+	return ""
+}
 
 func (v vital) rate(p75 float64) string {
 	switch {

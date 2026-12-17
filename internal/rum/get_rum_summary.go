@@ -50,18 +50,28 @@ type routeStat struct {
 	INPSamples   int      `json:"inp_samples"`
 }
 
+type screenStat struct {
+	Screen        string   `json:"screen"`
+	TTIDP75Ms     *float64 `json:"ttid_p75_ms,omitempty"`
+	TTIDSamples   int      `json:"ttid_samples"`
+	TTIDPrevP75Ms *float64 `json:"ttid_previous_p75_ms,omitempty"`
+	TTIDChangePct *float64 `json:"ttid_change_pct,omitempty"`
+}
+
 type rumSummary struct {
-	App             string      `json:"app"`
-	Env             string      `json:"env,omitempty"`
-	Start           string      `json:"start"`
-	End             string      `json:"end"`
-	PreviousStart   string      `json:"previous_start"`
-	Vitals          []vitalStat `json:"vitals"`
-	Traffic         *traffic    `json:"traffic,omitempty"`
-	WorstRoutes     []routeStat `json:"worst_routes"`
-	RegressedRoutes []routeStat `json:"regressed_routes"`
-	Warnings        []string    `json:"_warnings,omitempty"`
-	URL             string      `json:"url"`
+	App              string       `json:"app"`
+	Env              string       `json:"env,omitempty"`
+	Start            string       `json:"start"`
+	End              string       `json:"end"`
+	PreviousStart    string       `json:"previous_start"`
+	Vitals           []vitalStat  `json:"vitals"`
+	Traffic          *traffic     `json:"traffic,omitempty"`
+	WorstRoutes      []routeStat  `json:"worst_routes"`
+	RegressedRoutes  []routeStat  `json:"regressed_routes"`
+	WorstScreens     []screenStat `json:"worst_screens,omitempty"`
+	RegressedScreens []screenStat `json:"regressed_screens,omitempty"`
+	Warnings         []string     `json:"_warnings,omitempty"`
+	URL              string       `json:"url"`
 }
 
 func NewGetRUMSummaryHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetRUMSummaryArgs) (*mcp.CallToolResult, any, error) {
@@ -128,14 +138,35 @@ func (q querier) summary(ctx context.Context, args GetRUMSummaryArgs, w window) 
 			*target = res{metrics(rows), err}
 		}
 	}
+	appStartPipeline := func() []map[string]any {
+		return []map[string]any{
+			filterStage(scope(args.App, args.Env, eq("SpanName", "AppStart"), re(fieldStartDuration, sampleValue))),
+			aggregateStage(map[string]string{fieldStartType: "start_type"}, p75(fieldStartDuration, "p75"), count("n")),
+		}
+	}
+	viewVitalPipeline := func(field, alias string, gb map[string]string) []map[string]any {
+		return []map[string]any{
+			filterStage(scope(args.App, args.Env, eq("SpanName", "View"), re(field, sampleValue))),
+			aggregateStage(gb, p75(field, alias), count("n")),
+		}
+	}
 	var vCur, vPrev, totals, errs, rCur, rPrev res
+	var msCur, msPrev, ttidCur, ttidPrev, ttfdCur, ttfdPrev, scCur, scPrev res
 	var wg sync.WaitGroup
 	wg.Go(run(&vCur, w, vitalPipeline(map[string]string{"SpanName": "vital"})...))
 	wg.Go(run(&vPrev, prev, vitalPipeline(map[string]string{"SpanName": "vital"})...))
 	wg.Go(run(&totals, w, filterStage(scope(args.App, args.Env, neq(fieldSession, ""))), aggregateStage(nil, uniq(fieldSession, "sessions"), uniq(fieldView, "views"), uniq(fieldUser, "users"))))
-	wg.Go(run(&errs, w, filterStage(scope(args.App, args.Env, neq(fieldErrorFP, ""))), aggregateStage(nil, uniq(fieldView, "error_views"))))
+	wg.Go(run(&errs, w, filterStage(scope(args.App, args.Env, rumErrorFilter())), aggregateStage(nil, uniq(fieldView, "error_views"))))
 	wg.Go(run(&rCur, w, routePipeline()...))
 	wg.Go(run(&rPrev, prev, routePipeline()...))
+	wg.Go(run(&msCur, w, appStartPipeline()...))
+	wg.Go(run(&msPrev, prev, appStartPipeline()...))
+	wg.Go(run(&ttidCur, w, viewVitalPipeline(fieldViewTTID, "p75", nil)...))
+	wg.Go(run(&ttidPrev, prev, viewVitalPipeline(fieldViewTTID, "p75", nil)...))
+	wg.Go(run(&ttfdCur, w, viewVitalPipeline(fieldViewTTFD, "p75", nil)...))
+	wg.Go(run(&ttfdPrev, prev, viewVitalPipeline(fieldViewTTFD, "p75", nil)...))
+	wg.Go(run(&scCur, w, viewVitalPipeline(fieldViewTTID, "p75", map[string]string{fieldScreen: "screen"})...))
+	wg.Go(run(&scPrev, prev, viewVitalPipeline(fieldViewTTID, "p75", map[string]string{fieldScreen: "screen"})...))
 	wg.Wait()
 
 	out := rumSummary{
@@ -155,6 +186,7 @@ func (q querier) summary(ctx context.Context, args GetRUMSummaryArgs, w window) 
 		}
 		out.Vitals = vitalStats(vCur.rows, prevRows)
 	}
+	out.Vitals = append(out.Vitals, mobileVitalStats(msCur.rows, msPrev.rows, ttidCur.rows, ttidPrev.rows, ttfdCur.rows, ttfdPrev.rows)...)
 	if note("traffic", totals) {
 		t := traffic{}
 		if len(totals.rows) > 0 {
@@ -177,8 +209,112 @@ func (q querier) summary(ctx context.Context, args GetRUMSummaryArgs, w window) 
 		}
 		out.WorstRoutes, out.RegressedRoutes = routeStats(rCur.rows, prevRows)
 	}
-	allFailed := vCur.err != nil && totals.err != nil && rCur.err != nil
+	if scCur.err == nil {
+		out.WorstScreens, out.RegressedScreens = screenStats(scCur.rows, scPrev.rows)
+	}
+	allFailed := vCur.err != nil && totals.err != nil && rCur.err != nil && msCur.err != nil && ttidCur.err != nil && scCur.err != nil
 	return out, allFailed
+}
+
+func mobileVitalStats(msCur, msPrev, ttidCur, ttidPrev, ttfdCur, ttfdPrev []map[string]any) []vitalStat {
+	byKey := map[string]vitalStat{}
+	prevByKey := map[string]float64{}
+	for _, m := range msPrev {
+		if k := appStartVitalKey(str(m, "start_type")); k != "" {
+			if p, ok := num(m, "p75"); ok {
+				prevByKey[k] = p
+			}
+		}
+	}
+	for _, m := range msCur {
+		k := appStartVitalKey(str(m, "start_type"))
+		v, okV := vitalByKey(k)
+		p, okP := num(m, "p75")
+		if !okV || !okP || intOf(m, "n") == 0 {
+			continue
+		}
+		byKey[k] = buildMobileVitalStat(v, p, intOf(m, "n"), prevByKey[k])
+	}
+	addSingle := func(key string, cur, prev []map[string]any) {
+		v, _ := vitalByKey(key)
+		if len(cur) == 0 || intOf(cur[0], "n") == 0 {
+			return
+		}
+		p, ok := num(cur[0], "p75")
+		if !ok {
+			return
+		}
+		var prevVal float64
+		if len(prev) > 0 {
+			prevVal, _ = num(prev[0], "p75")
+		}
+		byKey[key] = buildMobileVitalStat(v, p, intOf(cur[0], "n"), prevVal)
+	}
+	addSingle("ttid", ttidCur, ttidPrev)
+	addSingle("ttfd", ttfdCur, ttfdPrev)
+	out := make([]vitalStat, 0, len(mobileVitals))
+	for _, v := range mobileVitals {
+		if s, ok := byKey[v.key]; ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func buildMobileVitalStat(v vital, p float64, samples int, prev float64) vitalStat {
+	stat := vitalStat{Vital: v.key, Unit: v.unit, P75: round(p, v.places()), Rating: v.rate(p), Samples: samples}
+	if prev > 0 {
+		rounded := round(prev, v.places())
+		stat.PrevP75 = &rounded
+		stat.ChangePct = changePct(p, prev)
+	}
+	return stat
+}
+
+func screenStats(cur, prev []map[string]any) (worst, regressed []screenStat) {
+	prevTTID := map[string]float64{}
+	for _, m := range prev {
+		if p, ok := num(m, "p75"); ok && str(m, "screen") != "" && intOf(m, "n") >= routeMinSamples {
+			prevTTID[str(m, "screen")] = p
+		}
+	}
+	eligible := []screenStat{}
+	for _, m := range cur {
+		screen := str(m, "screen")
+		p, ok := num(m, "p75")
+		n := intOf(m, "n")
+		if screen == "" || !ok || n < routeMinSamples {
+			continue
+		}
+		val := round(p, 0)
+		s := screenStat{Screen: screen, TTIDP75Ms: &val, TTIDSamples: n}
+		if pp, ok := prevTTID[screen]; ok {
+			rp := round(pp, 0)
+			s.TTIDPrevP75Ms, s.TTIDChangePct = &rp, changePct(p, pp)
+		}
+		eligible = append(eligible, s)
+	}
+	sort.Slice(eligible, func(i, j int) bool {
+		if *eligible[i].TTIDP75Ms != *eligible[j].TTIDP75Ms {
+			return *eligible[i].TTIDP75Ms > *eligible[j].TTIDP75Ms
+		}
+		return eligible[i].Screen < eligible[j].Screen
+	})
+	worst = append([]screenStat{}, eligible[:min(routeListSize, len(eligible))]...)
+	for _, s := range eligible {
+		if s.TTIDChangePct != nil && *s.TTIDChangePct > 0 {
+			regressed = append(regressed, s)
+		}
+	}
+	sort.Slice(regressed, func(i, j int) bool {
+		di := *regressed[i].TTIDP75Ms - *regressed[i].TTIDPrevP75Ms
+		dj := *regressed[j].TTIDP75Ms - *regressed[j].TTIDPrevP75Ms
+		if di != dj {
+			return di > dj
+		}
+		return regressed[i].Screen < regressed[j].Screen
+	})
+	return worst, regressed[:min(routeListSize, len(regressed))]
 }
 
 func vitalStats(cur, prev []map[string]any) []vitalStat {

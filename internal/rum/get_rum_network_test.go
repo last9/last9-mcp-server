@@ -116,3 +116,36 @@ func TestGetRUMNetworkSampleTraceFromDataframeSelectRows(t *testing.T) {
 		t.Fatalf("endpoints = %+v", out.Endpoints)
 	}
 }
+
+func TestGetRUMNetworkServerAddressFallback(t *testing.T) {
+	client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		switch {
+		case strings.Contains(body, `"p95"`):
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{
+				{"endpoint": "GET /v1/cart", "host": "", "server_addr": "api.example.com", "n": 8, "p95": 350000000.0},
+			}))
+		case strings.Contains(body, `"skipped"`):
+			_, _ = io.WriteString(w, traceResultJSON(t, nil))
+		default:
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{
+				{"name": "GET /v1/cart", "host": "", "server_addr": "api.example.com", "trace": "tr-mob", "duration": 200000000.0, "status": "STATUS_CODE_OK"},
+			}))
+		}
+	})
+
+	res, _, err := NewGetRUMNetworkHandler(client, cfg)(context.Background(), nil, GetRUMNetworkArgs{App: "shop-ios", Host: "api.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Endpoints []endpointStat `json:"endpoints"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Endpoints) != 1 || out.Endpoints[0].Host != "api.example.com" || out.Endpoints[0].SampleTraceID != "tr-mob" {
+		t.Fatalf("endpoints = %+v", out.Endpoints)
+	}
+}

@@ -103,3 +103,58 @@ func TestGetRUMSummaryFailsWhenEveryCurrentWindowQueryFails(t *testing.T) {
 		t.Fatal("expected error when every current-window query fails")
 	}
 }
+
+func TestGetRUMSummaryMobileVitalsAndScreens(t *testing.T) {
+	t.Setenv(utils.FakeNowEnv, "2023-11-14T23:13:20Z")
+	if _, err := utils.InitClock(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = utils.InitClock() })
+
+	client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		isPrev := r.URL.Query().Get("end") == "1700000000"
+		switch {
+		case strings.Contains(body, `"start_type"`):
+			if isPrev {
+				_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{{"start_type": "cold", "p75": 1500.0, "n": 10}}))
+				return
+			}
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{{"start_type": "cold", "p75": 2400.0, "n": 12}}))
+		case strings.Contains(body, `"screen"`):
+			if isPrev {
+				_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{{"screen": "CheckoutActivity", "p75": 400.0, "n": 10}}))
+				return
+			}
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{
+				{"screen": "CheckoutActivity", "p75": 900.0, "n": 10},
+				{"screen": "CartScreen", "p75": 300.0, "n": 10},
+			}))
+		case strings.Contains(body, `view.ttid`):
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{{"p75": 650.0, "n": 20}}))
+		case strings.Contains(body, `"sessions"`):
+			_, _ = io.WriteString(w, traceResultJSON(t, []map[string]any{{"sessions": 10, "views": 20, "users": 8}}))
+		default:
+			_, _ = io.WriteString(w, traceResultJSON(t, nil))
+		}
+	})
+
+	res, _, err := NewGetRUMSummaryHandler(client, cfg)(context.Background(), nil, GetRUMSummaryArgs{App: "shop-android", Env: "production"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out rumSummary
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Vitals) != 2 || out.Vitals[0].Vital != "app_start_cold" || out.Vitals[1].Vital != "ttid" {
+		t.Fatalf("mobile vitals = %+v", out.Vitals)
+	}
+	if len(out.WorstScreens) != 2 || out.WorstScreens[0].Screen != "CheckoutActivity" {
+		t.Fatalf("worst_screens = %+v", out.WorstScreens)
+	}
+	if len(out.RegressedScreens) != 1 || out.RegressedScreens[0].Screen != "CheckoutActivity" {
+		t.Fatalf("regressed_screens = %+v", out.RegressedScreens)
+	}
+}

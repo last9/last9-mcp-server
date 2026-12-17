@@ -35,3 +35,23 @@ func TestVitalHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestMobileVitalHelpers(t *testing.T) {
+	for _, key := range []string{"app_start_cold", "app_start_warm", "app_start_hot", "ttid", "ttfd"} {
+		v, ok := vitalByKey(key)
+		if !ok || !v.isMobile() || v.unit != "ms" {
+			t.Fatalf("vitalByKey(%q) = (%+v, %v)", key, v, ok)
+		}
+	}
+	if appStartVitalKey("COLD") != "app_start_cold" || appStartVitalKey("unknown") != "" {
+		t.Fatalf("unexpected appStartVitalKey mapping")
+	}
+	cold, _ := vitalByKey("app_start_cold")
+	if cold.rate(1500) != "good" || cold.rate(3000) != "needs-improvement" || cold.rate(6000) != "poor" {
+		t.Fatalf("unexpected cold start ratings")
+	}
+	ttid, _ := vitalByKey("ttid")
+	if ttid.rate(400) != "good" || ttid.rate(800) != "needs-improvement" || ttid.rate(2000) != "poor" {
+		t.Fatalf("unexpected ttid ratings")
+	}
+}
