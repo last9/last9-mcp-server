@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_trace_waterfall` renders as an interactive trace waterfall (`ui://last9/trace-waterfall`) in MCP Apps clients: span timeline by depth, service, errors-only and text filters, span detail drawer that opens on `selected_span_id` with its attributes, events and links, and an Open in Last9 link. Apps clients also get the parsed waterfall as `structuredContent`; `Content[0].Text` is unchanged (#918).
 - MCP Apps clients get an interactive Log Explorer (`ui://last9/log-table`) for `get_logs` and `get_service_logs`: rows with severity and text filters and an expandable inspector, summary histograms and patterns, sortable aggregate tables, and an "Open in Last9" link. The text result is unchanged, and other clients see neither the resource nor structured content (#917).
 
+### Fixed
+- `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
+
 ## [0.26.1] - 2026-12-16
 
 ### Fixed
