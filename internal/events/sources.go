@@ -18,6 +18,7 @@ import (
 
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/apm"
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/change_events"
 	"last9-mcp/internal/last9api"
 	apiloops "last9-mcp/internal/last9api/loops"
@@ -202,7 +203,8 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		}
 	}
 
-	flightKey := pollFlightKey(params.Name, argsMap, rawCursor)
+	identity, _ := auth.CallerIdentityFromContext(ctx)
+	flightKey := pollFlightKey(params.Name, argsMap, rawCursor, identity)
 	call, leader := m.acquireFlight(flightKey)
 	if !leader {
 		select {
@@ -257,9 +259,9 @@ func (m *Manager) releaseFlight(key string, call *inflightPoll) {
 	close(call.done)
 }
 
-func pollFlightKey(name string, args map[string]any, cursor string) string {
+func pollFlightKey(name string, args map[string]any, cursor string, identity auth.CallerIdentity) string {
 	encoded, _ := json.Marshal(args)
-	return name + "|" + string(encoded) + "|" + cursor
+	return name + "|" + string(encoded) + "|" + cursor + "|" + hex.EncodeToString(identity[:])
 }
 
 func (m *Manager) pollSource(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
