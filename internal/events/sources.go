@@ -226,7 +226,6 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		nextState.Overflow = true
 	}
 	if prev.Overflow || nextState.Overflow {
-		occurrences = nil
 		truncated = true
 	}
 	nextCursorStr, err := encodeCursor(nextState, m.cursorKey)
@@ -325,6 +324,9 @@ func (m *Manager) pollAlerts(ctx context.Context, in pollSourceInput) ([]EventOc
 		previousState, existed := prev.State[key]
 		next.State[key] = rule.State
 		if bootstrap {
+			continue
+		}
+		if prev.Overflow && !existed {
 			continue
 		}
 		if existed && previousState == rule.State {
@@ -446,9 +448,10 @@ func (m *Manager) pollExceptions(ctx context.Context, in pollSourceInput) ([]Eve
 	next := cloneCursorState(prev, now)
 	var events []EventOccurrence
 	for _, row := range queried.Exceptions {
-		prevCount, _ := strconv.ParseFloat(prev.State[row.Fingerprint], 64)
+		previousCount, existed := prev.State[row.Fingerprint]
+		prevCount, _ := strconv.ParseFloat(previousCount, 64)
 		next.State[row.Fingerprint] = strconv.FormatFloat(row.Count, 'f', 0, 64)
-		if bootstrap || row.Count <= prevCount {
+		if bootstrap || (prev.Overflow && !existed) || row.Count <= prevCount {
 			continue
 		}
 		eventID := deterministicID("exc", row.Fingerprint, strconv.FormatFloat(row.Count, 'f', 0, 64))
@@ -496,7 +499,7 @@ func (m *Manager) pollServiceDeviations(ctx context.Context, in pollSourceInput)
 		sig := fmt.Sprintf("%s:%.4f", entry.Comparison.Direction, entry.Comparison.Current.Value)
 		prevSig, existed := prev.State[key]
 		next.State[key] = sig
-		if bootstrap || (existed && prevSig == sig) {
+		if bootstrap || (prev.Overflow && !existed) || (existed && prevSig == sig) {
 			continue
 		}
 		if entry.Comparison.Direction == "improved" {
@@ -615,7 +618,7 @@ func (m *Manager) pollLoopRuns(ctx context.Context, in pollSourceInput) ([]Event
 		runKey := item.LastRun.ID + ":" + item.LastRun.Status
 		prevKey, existed := prev.State[item.ID]
 		next.State[item.ID] = runKey
-		if bootstrap || (existed && prevKey == runKey) {
+		if bootstrap || (prev.Overflow && !existed) || (existed && prevKey == runKey) {
 			continue
 		}
 		eventID := deterministicID("loop", item.ID, item.LastRun.ID, item.LastRun.Status)
@@ -646,11 +649,12 @@ func cloneCursorState(prev cursorState, now time.Time) cursorState {
 		stateCopy[k] = v
 	}
 	return cursorState{
-		Version: cursorVersion,
-		Event:   prev.Event,
-		SinceMs: now.UnixMilli(),
-		Seen:    append([]string(nil), prev.Seen...),
-		State:   stateCopy,
+		Version:  cursorVersion,
+		Event:    prev.Event,
+		SinceMs:  now.UnixMilli(),
+		Seen:     append([]string(nil), prev.Seen...),
+		State:    stateCopy,
+		Overflow: prev.Overflow,
 	}
 }
 

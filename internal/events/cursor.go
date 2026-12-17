@@ -97,14 +97,17 @@ func appendSeenID(seen []string, id string) []string {
 }
 
 func trimStateMap(values map[string]string, limit int) map[string]string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
 	trimmed := make(map[string]string, limit)
-	count := 0
-	for key, value := range values {
-		trimmed[key] = value
-		count++
-		if count >= limit {
-			break
-		}
+	for _, key := range keys {
+		trimmed[key] = values[key]
 	}
 	return trimmed
 }

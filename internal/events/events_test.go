@@ -397,6 +397,21 @@ func TestPollRebaselinesOverflowedAlertState(t *testing.T) {
 }
 
 func TestPollOverflowStillReportsTrackedTransitions(t *testing.T) {
+	mgr, cursor := overflowAlertManager(t)
+	result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Events) != 1 || result.Events[0].Data["rule_id"] != "rule-000" {
+		t.Fatalf("events = %+v, want tracked rule-000 transition", result.Events)
+	}
+	if !result.Truncated {
+		t.Fatal("truncated = false, want true")
+	}
+}
+
+func overflowAlertManager(t *testing.T) (*Manager, string) {
+	t.Helper()
 	rules := make([]map[string]any, maxStateEntries+1)
 	state := make(map[string]string, maxStateEntries)
 	for i := range rules {
@@ -413,7 +428,7 @@ func TestPollOverflowStillReportsTrackedTransitions(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": rules})
 	}))
-	defer upstream.Close()
+	t.Cleanup(upstream.Close)
 
 	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
 	cursor, err := encodeCursor(cursorState{
@@ -422,16 +437,7 @@ func TestPollOverflowStillReportsTrackedTransitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Events) != 1 || result.Events[0].Data["rule_id"] != "rule-000" {
-		t.Fatalf("events = %+v, want tracked rule-000 transition", result.Events)
-	}
-	if !result.Truncated {
-		t.Fatal("truncated = false, want true")
-	}
+	return mgr, cursor
 }
 
 func TestCursorRejectsTamperedState(t *testing.T) {
@@ -481,6 +487,19 @@ type recordingSender struct {
 	events []string
 }
 
+type cancelingSender struct {
+	cancel context.CancelFunc
+	events []EventOccurrence
+}
+
+func (s *cancelingSender) SendNotification(_ context.Context, method string, params any) error {
+	if method == NotifyEvent {
+		s.events = append(s.events, params.(EventOccurrence))
+		s.cancel()
+	}
+	return nil
+}
+
 func (r *recordingSender) SendNotification(_ context.Context, method string, _ any) error {
 	r.mu.Lock()
 	r.events = append(r.events, method)
@@ -492,6 +511,35 @@ func (r *recordingSender) snapshot() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.events...)
+}
+
+func TestOverflowTransitionReachesPushAndWebhookDelivery(t *testing.T) {
+	t.Run("push", func(t *testing.T) {
+		mgr, cursor := overflowAlertManager(t)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		sender := &cancelingSender{cancel: cancel}
+		if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged, Cursor: &cursor}, sender); err != nil {
+			t.Fatal(err)
+		}
+		if len(sender.events) != 1 || sender.events[0].Data["rule_id"] != "rule-000" {
+			t.Fatalf("events = %+v, want tracked rule-000 transition", sender.events)
+		}
+	})
+
+	t.Run("webhook", func(t *testing.T) {
+		mgr, cursor := overflowAlertManager(t)
+		store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
+			ID: "sub", EventName: EventAlertStateChanged, Cursor: cursor,
+		}}
+		mgr.SetSubscriptionStoreForTests(store)
+		if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if store.deliveries != 1 {
+			t.Fatalf("deliveries = %d, want 1", store.deliveries)
+		}
+	})
 }
 
 func TestRunStreamEmitsActiveEventHeartbeatAndExitsCleanly(t *testing.T) {
