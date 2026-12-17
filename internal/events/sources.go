@@ -69,6 +69,14 @@ type inflightPoll struct {
 	err    error
 }
 
+type pollSourceInput struct {
+	name      string
+	args      map[string]any
+	previous  cursorState
+	bootstrap bool
+	now       time.Time
+}
+
 // NewManager constructs an events Manager backed by Last9 read helpers and subscription storage.
 func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set) *Manager {
 	if httpClient == nil {
@@ -182,7 +190,8 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 	defer m.releaseFlight(flightKey, call)
 
-	occurrences, nextState, err := m.pollSource(ctx, params.Name, argsMap, prev, isBootstrap, now)
+	input := pollSourceInput{name: params.Name, args: argsMap, previous: prev, bootstrap: isBootstrap, now: now}
+	occurrences, nextState, err := m.pollSource(ctx, input)
 	if err != nil {
 		call.err = err
 		return nil, err
@@ -228,30 +237,27 @@ func pollFlightKey(name string, args map[string]any, cursor string) string {
 	return name + "|" + string(encoded) + "|" + cursor
 }
 
-func (m *Manager) pollSource(
-	ctx context.Context, name string, args map[string]any, prev cursorState, bootstrap bool, now time.Time,
-) ([]EventOccurrence, cursorState, error) {
-	switch name {
+func (m *Manager) pollSource(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	switch in.name {
 	case EventAlertStateChanged:
-		return m.pollAlerts(ctx, args, prev, bootstrap, now)
+		return m.pollAlerts(ctx, in)
 	case EventChangeEventRecorded:
-		return m.pollChangeEvents(ctx, args, prev, bootstrap, now)
+		return m.pollChangeEvents(ctx, in)
 	case EventExceptionDetected:
-		return m.pollExceptions(ctx, args, prev, bootstrap, now)
+		return m.pollExceptions(ctx, in)
 	case EventServiceDeviation:
-		return m.pollServiceDeviations(ctx, args, prev, bootstrap, now)
+		return m.pollServiceDeviations(ctx, in)
 	case EventLogEmergingPattern:
-		return m.pollEmergingLogPatterns(ctx, args, prev, bootstrap, now)
+		return m.pollEmergingLogPatterns(ctx, in)
 	case EventLoopRunCompleted:
-		return m.pollLoopRuns(ctx, args, prev, bootstrap, now)
+		return m.pollLoopRuns(ctx, in)
 	default:
-		return nil, prev, NewEventsError(CodeEventNotFound, fmt.Sprintf("unknown event %q", name))
+		return nil, in.previous, NewEventsError(CodeEventNotFound, fmt.Sprintf("unknown event %q", in.name))
 	}
 }
 
-func (m *Manager) pollAlerts(
-	ctx context.Context, args map[string]any, prev cursorState, bootstrap bool, now time.Time,
-) ([]EventOccurrence, cursorState, error) {
+func (m *Manager) pollAlerts(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
 	query := alerting.AlertsMonitorQuery{
 		Timestamp:    now.Unix(),
 		Window:       900,
@@ -314,9 +320,8 @@ func (m *Manager) pollAlerts(
 	return events, next, nil
 }
 
-func (m *Manager) pollChangeEvents(
-	ctx context.Context, args map[string]any, prev cursorState, bootstrap bool, now time.Time,
-) ([]EventOccurrence, cursorState, error) {
+func (m *Manager) pollChangeEvents(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
 	start := time.UnixMilli(prev.SinceMs).UTC()
 	if bootstrap || !start.Before(now) {
 		start = now.Add(-15 * time.Minute)
@@ -372,9 +377,8 @@ func (m *Manager) pollChangeEvents(
 	return events, next, nil
 }
 
-func (m *Manager) pollExceptions(
-	ctx context.Context, args map[string]any, prev cursorState, bootstrap bool, now time.Time,
-) ([]EventOccurrence, cursorState, error) {
+func (m *Manager) pollExceptions(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
 	start := time.UnixMilli(prev.SinceMs).UTC()
 	if bootstrap || now.Sub(start) < time.Minute {
 		start = now.Add(-15 * time.Minute)
@@ -430,9 +434,8 @@ func (m *Manager) pollExceptions(
 	return events, next, nil
 }
 
-func (m *Manager) pollServiceDeviations(
-	ctx context.Context, args map[string]any, prev cursorState, bootstrap bool, now time.Time,
-) ([]EventOccurrence, cursorState, error) {
+func (m *Manager) pollServiceDeviations(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
 	maxServices := intArg(args, "max_services", 10)
 	deviations, err := apm.QueryServiceDeviations(ctx, m.httpClient, m.cfg, apm.DeviationArgs{
 		ServiceName:  stringArg(args, "service_name"),
@@ -484,9 +487,8 @@ func (m *Manager) pollServiceDeviations(
 	return events, next, nil
 }
 
-func (m *Manager) pollEmergingLogPatterns(
-	ctx context.Context, args map[string]any, prev cursorState, bootstrap bool, now time.Time,
-) ([]EventOccurrence, cursorState, error) {
+func (m *Manager) pollEmergingLogPatterns(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
 	serviceName := stringArg(args, "service_name")
 	start := now.Add(-15 * time.Minute)
 	var changeFactorPtr *float64
@@ -548,9 +550,8 @@ func (m *Manager) pollEmergingLogPatterns(
 	return events, next, nil
 }
 
-func (m *Manager) pollLoopRuns(
-	ctx context.Context, args map[string]any, prev cursorState, bootstrap bool, now time.Time,
-) ([]EventOccurrence, cursorState, error) {
+func (m *Manager) pollLoopRuns(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
 	items, err := apiloops.ListLoops(ctx, last9api.NewClient(m.httpClient, m.cfg), stringArg(args, "query"))
 	if err != nil {
 		return nil, prev, err
