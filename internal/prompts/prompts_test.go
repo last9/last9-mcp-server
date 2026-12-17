@@ -64,6 +64,7 @@ var promptDescriptionFiles = map[string]string{
 	"search_docs.md":                       prompts.SearchDocsDescription,
 	"get_alert_config.md":                  prompts.GetAlertConfigDescription,
 	"get_alert_coverage.md":                prompts.GetAlertCoverageDescription,
+	"get_alert_evidence.md":                prompts.GetAlertEvidenceDescription,
 	"get_alert_groups.md":                  prompts.GetAlertGroupsDescription,
 	"get_alert_hygiene.md":                 prompts.GetAlertHygieneDescription,
 	"get_alert_operations_summary.md":      prompts.GetAlertOperationsSummaryDescription,

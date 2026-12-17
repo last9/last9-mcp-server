@@ -164,6 +164,9 @@ var GetAlertHygieneDescription string
 //go:embed descriptions/describe_alert_chart.md
 var DescribeAlertChartDescription string
 
+//go:embed descriptions/get_alert_evidence.md
+var GetAlertEvidenceDescription string
+
 //go:embed descriptions/create_alert_from_chart.md
 var CreateAlertFromChartDescription string
 

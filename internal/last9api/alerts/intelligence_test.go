@@ -70,3 +70,42 @@ func TestDescribeAlertChartSetsOperation(t *testing.T) {
 		t.Errorf("request body missing operation: %s", gotBody)
 	}
 }
+
+func TestResolveAlertEpisodeSetsOperationAndFields(t *testing.T) {
+	var gotBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.EscapedPath() != "/alert_intelligence" {
+			t.Errorf("request = %s %s", r.Method, r.URL.EscapedPath())
+		}
+		gotBody, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"evidence":{"dimensions":[]}}`))
+	}))
+	defer srv.Close()
+
+	raw, err := ResolveAlertEpisode(context.Background(), newTestClient(srv), IntelligenceRequest{
+		Operation: "ignored",
+		EntityID:  "ent-1",
+		RuleID:    "rule-1",
+		Labelset:  map[string]string{"service_name": "checkout"},
+		From:      100,
+		To:        400,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"operation":"resolve_episode"`,
+		`"entity_id":"ent-1"`,
+		`"rule_id":"rule-1"`,
+		`"service_name":"checkout"`,
+		`"from":100`,
+		`"to":400`,
+	} {
+		if !bytes.Contains(gotBody, []byte(want)) {
+			t.Errorf("request body missing %s: %s", want, gotBody)
+		}
+	}
+	if !bytes.Contains(raw, []byte(`"dimensions":[]`)) {
+		t.Errorf("unexpected response: %s", raw)
+	}
+}
