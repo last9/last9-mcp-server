@@ -23,7 +23,7 @@ function showResult(result){
 clearTrace();const data=result?.structuredContent;
 if(result?.isError||!data||!Array.isArray(data.spans)){showEmpty(result?.isError?'The trace waterfall could not be loaded.':'No trace waterfall data returned.');return}
 view=data;selected=data.spans.find(isSelectedSpan);render()}
-function render(){
+function render(focusSpanID){
 if(!view)return;
 const summary=view.summary||{},spans=view.spans;
 $('trace').textContent=view.trace_id||'';
@@ -35,13 +35,14 @@ $('main').hidden=false;$('empty').hidden=true;
 const services=[...new Set(spans.map(span=>span.service).filter(Boolean))].sort(),all=el('option',null,'All services');all.value='';
 $('service').replaceChildren(all,...services.map(name=>{const option=el('option',null,name);option.value=name;return option}));$('service').value=filters.service;
 const total=Number(summary.duration_ms)||Math.max(1,...spans.map(span=>Number(span.start_offset_ms||0)+Number(span.duration_ms||0)));
-const rows=spans.filter(matches).map(span=>{
+let focusTarget;const rows=spans.filter(matches).map(span=>{
 const row=el('div','row'+(isError(span)?' error':'')+(span===selected?' selected':'')),label=el('button','label'),track=el('div','track'),bar=el('div','bar');
 label.setAttribute('aria-expanded',span===selected);label.setAttribute('aria-controls','drawer');label.style.paddingLeft=(Number(span.depth||0)*14)+'px';label.title=`${span.service||''} ${span.operation||''}`;label.append(el('span','svc',span.service||''),el('span','op',span.operation||''));
+if(span.span_id===focusSpanID)focusTarget=label;
 bar.style.left=pct(Number(span.start_offset_ms||0)/total);bar.style.width=pct(Number(span.duration_ms||0)/total);track.append(bar);
-row.append(label,track,el('div','times',`${ms(span.duration_ms)} · self ${ms(span.self_time_ms)}`));row.onclick=()=>{selected=span===selected?undefined:span;render()};return row});
+row.append(label,track,el('div','times',`${ms(span.duration_ms)} · self ${ms(span.self_time_ms)}`));row.onclick=()=>{const keepFocus=document.activeElement===label;selected=span===selected?undefined:span;render(keepFocus?span.span_id:undefined)};return row});
 $('rows').replaceChildren(...(rows.length?rows:[el('div','empty','No spans match the filters.')]));
-renderDrawer()}
+renderDrawer();focusTarget?.focus()}
 function renderDrawer(){
 const drawer=$('drawer');drawer.hidden=!selected;if(!selected){drawer.replaceChildren();return}
 const title=el('h2',null,selected.operation||selected.span_id),close=el('button',null,'Close'),list=el('dl');
