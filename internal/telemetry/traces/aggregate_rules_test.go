@@ -302,6 +302,48 @@ func TestSanitizeTraceJSONQueryDefaultsQuantileExactToSelectedResult(t *testing.
 	}
 }
 
+func TestSanitizeTraceJSONQueryPreservesImplicitResultThroughSelect(t *testing.T) {
+	selects := map[string]map[string]interface{}{
+		"labels absent with order": {"type": "select", "order": "__result__"},
+		"labels null with limit":   {"type": "select", "labels": nil, "limit": 10.0},
+		"labels empty":             {"type": "select", "labels": map[string]interface{}{}},
+		"wildcard":                 {"type": "select", "labels": map[string]interface{}{"*": ""}},
+	}
+	consumers := map[string]func(map[string]interface{}, string) map[string]interface{}{
+		"aggregate": func(fn map[string]interface{}, as string) map[string]interface{} { return aggStage(fn, as) },
+		"window":    winStage,
+	}
+	for selectName, selected := range selects {
+		for consumerName, consumer := range consumers {
+			t.Run(selectName+"/"+consumerName, func(t *testing.T) {
+				stages := []map[string]interface{}{
+					aggStage(fn1("$count"), "__result__"),
+					selected,
+					consumer(fn1("$quantile_exact", 0.95), "p95"),
+				}
+				if err := SanitizeTraceJSONQuery(stages); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+
+	projected := map[string]interface{}{"type": "select", "labels": map[string]interface{}{"ServiceName": "service"}}
+	for consumerName, consumer := range consumers {
+		t.Run("explicit projection/"+consumerName, func(t *testing.T) {
+			stages := []map[string]interface{}{
+				aggStage(fn1("$count"), "__result__"),
+				projected,
+				consumer(fn1("$quantile_exact", 0.95), "p95"),
+			}
+			err := SanitizeTraceJSONQuery(stages)
+			if err == nil || !strings.Contains(err.Error(), "[level, field]") {
+				t.Fatalf("error = %v, want two-argument arity error", err)
+			}
+		})
+	}
+}
+
 func TestSanitizeTraceJSONQueryDoesNotDefaultQuantileExactAfterResultProjection(t *testing.T) {
 	for _, operator := range []string{"$quantile_exact", "$quantile_exact_over_time"} {
 		for kind, consumer := range map[string]func(map[string]interface{}, string) map[string]interface{}{
