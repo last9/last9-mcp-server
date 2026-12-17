@@ -6,10 +6,10 @@ func PromqlInstantQueryInputSchema() map[string]interface{} {
 		"required": []string{"query"},
 		"properties": map[string]interface{}{
 			"query":            map[string]interface{}{"type": "string", "description": "(Required) PromQL query to execute."},
-			"time":             map[string]interface{}{"type": []string{"string", "number"}, "description": "Alias for evaluation time: RFC3339 or positive Unix seconds; evaluated at whole-second precision. Prefer time_iso."},
-			"time_iso":         map[string]interface{}{"type": []string{"string", "null"}, "description": "Preferred evaluation-time spelling, in RFC3339/ISO8601; time also accepts positive Unix seconds. Defaults to now or now minus lookback_minutes."},
-			"lookback_minutes": map[string]interface{}{"type": []string{"number", "null"}, "description": "Minutes before now when time_iso is omitted (default: 0, minimum when set: 1)."},
-			"datasource":       map[string]interface{}{"type": []string{"string", "null"}, "description": "Datasource name; omitted uses the default, a near miss its closest match (named in an additional content block)."},
+			"time":             map[string]interface{}{"type": []string{"string", "number"}, "description": "RFC3339 or positive Unix seconds alias. Prefer time_iso."},
+			"time_iso":         map[string]interface{}{"type": []string{"string", "null"}, "description": "RFC3339 instant, default now minus lookback"},
+			"lookback_minutes": map[string]interface{}{"type": []string{"number", "null"}, "description": "Minutes ago without time_iso (min 1, default now)"},
+			"datasource":       map[string]interface{}{"type": []string{"string", "null"}, "description": "Omit for default. Near misses use the closest match, reported separately."},
 		},
 	}
 }

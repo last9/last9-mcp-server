@@ -24,6 +24,9 @@ var SendFeedbackDescription string
 //go:embed descriptions/get_workspace_overview.md
 var GetWorkspaceOverviewDescription string
 
+//go:embed descriptions/get_resource_link.md
+var GetResourceLinkDescription string
+
 //go:embed descriptions/search_tools.md
 var SearchToolsDescription string
 
@@ -218,6 +221,9 @@ var DidYouMeanDescription string
 //go:embed descriptions/search_docs.md
 var SearchDocsDescription string
 
+//go:embed descriptions/search_ai_knowledge.md
+var SearchAIKnowledgeDescription string
+
 //go:embed descriptions/get_service_profile.md
 var GetServiceProfileDescription string
 
@@ -289,6 +295,9 @@ var GetLogsDescription string
 
 //go:embed descriptions/get_service_logs_base.md
 var GetServiceLogsDescription string
+
+//go:embed descriptions/get_related_logs.md
+var GetRelatedLogsDescription string
 
 //go:embed descriptions/get_log_patterns.md
 var GetLogPatternsDescription string
