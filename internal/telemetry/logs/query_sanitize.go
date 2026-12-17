@@ -359,6 +359,9 @@ func sanitizeLogFunction(value interface{}, path string) (interface{}, error) {
 	if !ok {
 		return value, nil
 	}
+	if err := telemetry.ValidateAggregateAliases(functionMap); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 
 	sanitized := make(map[string]interface{}, len(functionMap))
 	for operator, rawArgs := range functionMap {

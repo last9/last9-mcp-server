@@ -55,7 +55,9 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 		if err := validateStageKeys(stage, stageType, path); err != nil {
 			return err
 		}
-		rewriteStageAggregateAliases(stage)
+		if err := rewriteStageAggregateAliases(stage, path); err != nil {
+			return err
+		}
 
 		if stageType == "filter" || stageType == "where" {
 			if query, ok := stage["query"]; ok {
@@ -119,18 +121,23 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 	return nil
 }
 
-func rewriteStageAggregateAliases(stage map[string]interface{}) {
+func rewriteStageAggregateAliases(stage map[string]interface{}, path string) error {
 	if function, ok := stage["function"].(map[string]interface{}); ok {
-		telemetry.RewriteAggregateAliases(function)
+		if err := telemetry.RewriteAggregateAliases(function); err != nil {
+			return fmt.Errorf("%s.function: %w", path, err)
+		}
 	}
 	aggregates, _ := stage["aggregates"].([]interface{})
-	for _, rawEntry := range aggregates {
+	for i, rawEntry := range aggregates {
 		if entry, ok := rawEntry.(map[string]interface{}); ok {
 			if function, ok := entry["function"].(map[string]interface{}); ok {
-				telemetry.RewriteAggregateAliases(function)
+				if err := telemetry.RewriteAggregateAliases(function); err != nil {
+					return fmt.Errorf("%s.aggregates[%d].function: %w", path, i, err)
+				}
 			}
 		}
 	}
+	return nil
 }
 
 // SanitizeTraceFilterConditions is SanitizeTraceJSONQuery without the top-level
