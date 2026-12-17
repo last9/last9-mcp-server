@@ -409,6 +409,7 @@ func (m *Manager) startWebhookDispatcher() {
 			defer close(m.dispatchDone)
 			ticker := time.NewTicker(time.Duration(max(m.webhookPollMs, 1)) * time.Millisecond)
 			defer ticker.Stop()
+			_ = m.DispatchWebhooksOnce(ctx)
 			for {
 				select {
 				case <-ctx.Done():
@@ -419,6 +420,11 @@ func (m *Manager) startWebhookDispatcher() {
 			}
 		}()
 	})
+}
+
+// StartWebhookDispatcher resumes webhook delivery for persisted subscriptions.
+func (m *Manager) StartWebhookDispatcher() {
+	m.startWebhookDispatcher()
 }
 
 // Close stops background webhook delivery and waits for the active pass to finish.

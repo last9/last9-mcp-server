@@ -18,6 +18,7 @@ func registerEvents(
 	server *last9mcp.Last9MCPServer, cfg models.Config, served toolsets.Set, reg *sessionRegistry,
 ) (*events.Manager, error) {
 	manager := events.NewManager(http.DefaultClient, cfg, served)
+	manager.StartWebhookDispatcher()
 	if err := registerEventsMethods(server.Server, manager, reg); err != nil {
 		return nil, err
 	}

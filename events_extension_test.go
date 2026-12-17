@@ -76,6 +76,10 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	var alertCalls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/mcp_event_subscriptions" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []any{}})
+			return
+		}
 		state := "normal"
 		if alertCalls.Add(1) >= 2 {
 			state = "firing"

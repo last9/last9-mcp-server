@@ -680,6 +680,7 @@ func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
 	cfg := testConfig(upstream.URL)
 	cfg.RefreshToken = refreshToken
 	mgr := NewManager(upstream.Client(), cfg, nil)
+	mgr.StartWebhookDispatcher()
 	defer mgr.Close()
 	select {
 	case token := <-delivered:

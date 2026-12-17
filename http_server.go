@@ -477,6 +477,7 @@ func (h *HTTPServer) eventsManager(allowed toolsets.Set) *events.Manager {
 		return mgr
 	}
 	mgr := events.NewManager(http.DefaultClient, h.config, allowed)
+	mgr.StartWebhookDispatcher()
 	h.eventsManagers[key] = mgr
 	return mgr
 }
