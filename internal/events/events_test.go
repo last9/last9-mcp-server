@@ -279,7 +279,7 @@ func TestPollCursorValidationAndErrors(t *testing.T) {
 		Version: cursorVersion,
 		Event:   EventAlertStateChanged,
 		SinceMs: time.Now().Add(-48 * time.Hour).UnixMilli(),
-	})
+	}, mgr.cursorKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,6 +290,35 @@ func TestPollCursorValidationAndErrors(t *testing.T) {
 		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeCursorExpired {
 			t.Fatalf("code = %v, want %d", err, CodeCursorExpired)
 		}
+	}
+}
+
+func TestCursorRejectsTamperedState(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	cursor, err := encodeCursor(cursorState{
+		Event: EventAlertStateChanged, SinceMs: time.Now().UnixMilli(),
+		State: map[string]string{"rule": "normal"},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(cursor, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state cursorState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	state.State["rule"] = "firing"
+	raw, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := base64.RawURLEncoding.EncodeToString(raw) + "." + parts[1]
+	if _, err := decodeCursor(tampered, EventAlertStateChanged, time.Now(), mgr.cursorKey); err == nil {
+		t.Fatal("tampered cursor was accepted")
 	}
 }
 

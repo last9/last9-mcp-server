@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -50,6 +51,7 @@ type Manager struct {
 	served     toolsets.Set
 	now        func() time.Time
 	store      SubscriptionStore
+	cursorKey  []byte
 
 	defaultPollMs      int64
 	defaultHeartbeatMs int64
@@ -78,12 +80,17 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 	} else {
 		store = NewMemorySubscriptionStore()
 	}
+	cursorKey := make([]byte, sha256.Size)
+	if _, err := rand.Read(cursorKey); err != nil {
+		panic(fmt.Sprintf("generate event cursor key: %v", err))
+	}
 	return &Manager{
 		httpClient:         httpClient,
 		cfg:                cfg,
 		served:             served,
 		now:                func() time.Time { return utils.Now().UTC() },
 		store:              store,
+		cursorKey:          cursorKey,
 		defaultPollMs:      defaultNextPollMs,
 		defaultHeartbeatMs: defaultHeartbeatMs,
 		inflight:           map[string]*inflightPoll{},
@@ -157,7 +164,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 			State:   map[string]string{},
 		}
 	} else {
-		prev, err = decodeCursor(rawCursor, params.Name, now)
+		prev, err = decodeCursor(rawCursor, params.Name, now, m.cursorKey)
 		if err != nil {
 			return nil, err
 		}
@@ -180,7 +187,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		call.err = err
 		return nil, err
 	}
-	nextCursorStr, err := encodeCursor(nextState)
+	nextCursorStr, err := encodeCursor(nextState, m.cursorKey)
 	if err != nil {
 		call.err = err
 		return nil, err

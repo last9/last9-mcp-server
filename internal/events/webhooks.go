@@ -346,7 +346,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		if polled.Cursor != nil {
 			initialCursor = *polled.Cursor
 		}
-	} else if _, err := decodeCursor(initialCursor, params.Name, m.now()); err != nil {
+	} else if _, err := decodeCursor(initialCursor, params.Name, m.now(), m.cursorKey); err != nil {
 		return nil, err
 	}
 

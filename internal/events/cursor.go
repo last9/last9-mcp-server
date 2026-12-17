@@ -1,10 +1,13 @@
 package events
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -23,7 +26,7 @@ type cursorState struct {
 	State   map[string]string `json:"st,omitempty"`
 }
 
-func encodeCursor(state cursorState) (string, error) {
+func encodeCursor(state cursorState, key []byte) (string, error) {
 	state.Version = cursorVersion
 	if len(state.Seen) > maxSeenIDs {
 		state.Seen = append([]string(nil), state.Seen[len(state.Seen)-maxSeenIDs:]...)
@@ -35,11 +38,27 @@ func encodeCursor(state cursorState) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return base64.RawURLEncoding.EncodeToString(raw), nil
+	payload := base64.RawURLEncoding.EncodeToString(raw)
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(payload))
+	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
-func decodeCursor(raw string, expectedEvent string, now time.Time) (cursorState, error) {
-	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+func decodeCursor(raw string, expectedEvent string, now time.Time, key []byte) (cursorState, error) {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 2 {
+		return cursorState{}, NewEventsError(CodeCursorExpired, "invalid event cursor")
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return cursorState{}, NewEventsError(CodeCursorExpired, "invalid event cursor")
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(parts[0]))
+	if !hmac.Equal(signature, mac.Sum(nil)) {
+		return cursorState{}, NewEventsError(CodeCursorExpired, "invalid event cursor")
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
 		return cursorState{}, NewEventsError(CodeCursorExpired, "invalid event cursor")
 	}
