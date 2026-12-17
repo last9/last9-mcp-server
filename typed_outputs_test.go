@@ -29,7 +29,6 @@ var typedOutputTools = []string{
 	"get_exceptions",
 	"get_service_operations_summary",
 	"get_service_summary",
-	"get_trace_waterfall",
 	"get_workspace_overview",
 	"list_datasources",
 	"prometheus_instant_query",
@@ -431,6 +430,10 @@ func testTypedWorkspaceContract(t *testing.T, populated bool) {
 }
 
 func TestTypedTraceWaterfallContract(t *testing.T) {
+	tools, _ := servedSurface(t)
+	if wfTool := toolByName(t, tools, "get_trace_waterfall"); wfTool.OutputSchema != nil {
+		t.Fatalf("get_trace_waterfall OutputSchema = %#v, want nil to stay within tools/list token budget", wfTool.OutputSchema)
+	}
 	fixture, err := os.ReadFile("contracts/fixtures/evidence-trace-waterfall.json")
 	if err != nil {
 		t.Fatal(err)
@@ -441,8 +444,8 @@ func TestTypedTraceWaterfallContract(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := typedOutputConfig(server.URL)
-	handler := withStructuredJSON[traces.GetTraceWaterfallArgs, traces.TraceWaterfallResult](traces.NewGetTraceWaterfallHandler(server.Client(), cfg))
-	assertRegisteredOutputContract(t, registeredOutputContract[traces.GetTraceWaterfallArgs, traces.TraceWaterfallResult]{
+	handler := withStructuredContent[traces.GetTraceWaterfallArgs, traces.TraceWaterfallResult](traces.NewGetTraceWaterfallHandler(server.Client(), cfg))
+	assertRegisteredOutputContract(t, registeredOutputContract[traces.GetTraceWaterfallArgs, any]{
 		name:    "get_trace_waterfall",
 		handler: handler,
 		args:    traces.GetTraceWaterfallArgs{TraceID: "0123456789abcdef0123456789abcdef"},
