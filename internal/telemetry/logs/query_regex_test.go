@@ -99,12 +99,25 @@ func TestPrepareLogJSONQueryKeepsPositionalRegexpLabels(t *testing.T) {
 	}
 }
 
+func TestPrepareLogJSONQueryReportsFirstInvalidRegexpLabelInKeyOrder(t *testing.T) {
+	labels := map[string]interface{}{"$c": "c", "$a": "a", "$b": "b", "$1": "one"}
+	for i := 0; i < 20; i++ {
+		_, err := prepareLogJSONQuery(regexpParseStage(labels), "logjson_query")
+		if err == nil || !strings.Contains(err.Error(), `"$a"`) {
+			t.Fatalf("error = %v, want the first invalid key in sorted order ($a)", err)
+		}
+	}
+}
+
 func TestPrepareLogJSONQueryRejectsUnusableRegexpLabels(t *testing.T) {
 	cases := map[string]map[string]interface{}{
 		"unknown capture": {"tenant": "tenant"},
 		"rename":          {"cid": "customer_id"},
 		"mixed":           {"cid": "cid", "$2": "user"},
 		"bad positional":  {"$c id": "cid"},
+		"zero group":      {"$0": "cid"},
+		"named key":       {"$cid": "cid"},
+		"leading zero":    {"$01": "cid"},
 	}
 	for name, labels := range cases {
 		t.Run(name, func(t *testing.T) {

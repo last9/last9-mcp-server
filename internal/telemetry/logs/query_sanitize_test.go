@@ -1732,7 +1732,7 @@ func TestQuotedJSONParseSourceKeys(t *testing.T) {
 		{"json", "`-flag`", "flag", "invalid"},
 		{"json", "`/root`", "root", "invalid"},
 		{"logfmt", "`@timestamp`", "parsed_timestamp", "invalid"},
-		{"regexp", "`@timestamp`", "parsed_timestamp", "must start with $"},
+		{"regexp", "`@timestamp`", "parsed_timestamp", "capture group number"},
 	} {
 		t.Run(tc.parser+"/"+tc.key, func(t *testing.T) {
 			stage := map[string]interface{}{

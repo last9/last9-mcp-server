@@ -16,7 +16,7 @@ var namedCapturePattern = regexp.MustCompile(`\(\?P<([^>]+)>`)
 // validNamedCaptureName is the Go regexp named-group alphabet (no `$`, hyphens, etc.).
 var validNamedCaptureName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-var positionalRegexpLabel = regexp.MustCompile(`^\$[A-Za-z0-9_]+$`)
+var positionalRegexpLabel = regexp.MustCompile(`^\$[1-9][0-9]*$`)
 
 var quotedJSONParseKey = regexp.MustCompile("^`[A-Za-z0-9_@][A-Za-z0-9_.@/-]*`$")
 
@@ -463,19 +463,25 @@ func validateParseStage(stage map[string]interface{}, stagePath string) error {
 	return nil
 }
 
-// The regexp parser only accepts $-prefixed label keys. Bare keys that merely
-// repeat a named capture are allowed because the sanitizer drops them.
+// The regexp parser only accepts 1-based capture group numbers ("$1") as label
+// keys. Bare keys that merely repeat a named capture are allowed because the
+// sanitizer drops them.
 func validateRegexpParseLabels(labels map[string]interface{}, pattern, path string) error {
 	if isRedundantRegexpLabels(labels, pattern) {
 		return nil
 	}
+	keys := make([]string, 0, len(labels))
 	for key := range labels {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
 		if !positionalRegexpLabel.MatchString(key) {
 			return newLogValidationError(
 				LogValidationInvalidField,
 				path+"."+key,
 				fmt.Sprintf(
-					"regexp parse labels key %q at %s must start with $ (e.g. \"$1\") — or omit labels: each (?P<name>…) capture is already available as attributes['name']; rename the capture group instead of aliasing it",
+					"regexp parse labels key %q at %s must be a capture group number starting at $1 (e.g. \"$1\") — or omit labels: each (?P<name>…) capture is already available as attributes['name']; rename the capture group instead of aliasing it",
 					key, path,
 				),
 			)
