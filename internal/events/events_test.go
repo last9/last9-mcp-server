@@ -266,13 +266,29 @@ func TestPollRemainingFourEventSources(t *testing.T) {
 }
 
 func TestPollCursorValidationAndErrors(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"timestamp":1765965600,"window":900,"alert_rules":[]}`)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
 	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: "last9.unknown"}); err == nil {
 		t.Fatal("expected unknown event error")
 	} else {
 		var rpcErr *jsonrpc.Error
-		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeEventNotFound {
-			t.Fatalf("code = %v, want %d", err, CodeEventNotFound)
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeNotFound {
+			t.Fatalf("code = %v, want %d", err, CodeNotFound)
+		}
+	}
+
+	badCursor := "not-a-signed-cursor"
+	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &badCursor}); err == nil {
+		t.Fatal("expected invalid cursor error")
+	} else {
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeInvalidParams {
+			t.Fatalf("code = %v, want %d", err, CodeInvalidParams)
 		}
 	}
 
@@ -284,13 +300,12 @@ func TestPollCursorValidationAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &oldCursor}); err == nil {
-		t.Fatal("expected expired cursor error")
-	} else {
-		var rpcErr *jsonrpc.Error
-		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeCursorExpired {
-			t.Fatalf("code = %v, want %d", err, CodeCursorExpired)
-		}
+	res, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &oldCursor})
+	if err != nil {
+		t.Fatalf("expired signed cursor returned unexpected error: %v", err)
+	}
+	if !res.Truncated {
+		t.Fatalf("expected truncated=true for expired cursor, got %+v", res)
 	}
 }
 
@@ -318,7 +333,7 @@ func TestCursorRejectsTamperedState(t *testing.T) {
 		t.Fatal(err)
 	}
 	tampered := base64.RawURLEncoding.EncodeToString(raw) + "." + parts[1]
-	if _, err := decodeCursor(tampered, EventAlertStateChanged, time.Now(), mgr.cursorKey); err == nil {
+	if _, _, err := decodeCursor(tampered, EventAlertStateChanged, time.Now(), mgr.cursorKey); err == nil {
 		t.Fatal("tampered cursor was accepted")
 	}
 }
@@ -331,7 +346,7 @@ func TestCursorKeyIsStableAcrossManagers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decodeCursor(cursor, EventAlertStateChanged, time.Now(), second.cursorKey); err != nil {
+	if _, _, err := decodeCursor(cursor, EventAlertStateChanged, time.Now(), second.cursorKey); err != nil {
 		t.Fatalf("second manager rejected cursor: %v", err)
 	}
 }

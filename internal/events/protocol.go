@@ -22,21 +22,29 @@ const (
 	// DeliveryModeWebhook POSTs signed payloads via events/subscribe.
 	DeliveryModeWebhook = "webhook"
 
-	// CodeHeaderMismatch indicates the Mcp-Name header did not match params.name.
-	CodeHeaderMismatch int64 = -32020
-	// CodeEventNotFound indicates the requested event type is unknown or disabled.
-	CodeEventNotFound int64 = -32021
-	// CodeCursorExpired indicates a cursor is malformed, wrong-event, or older than retention.
-	CodeCursorExpired int64 = -32022
-	// CodeDeliveryModeNotSupported indicates a requested delivery mode is unsupported.
-	CodeDeliveryModeNotSupported int64 = -32023
-	// CodeSubscriptionNotFound indicates an unknown or expired subscription id.
-	CodeSubscriptionNotFound int64 = -32024
+	// CodeInvalidParams indicates malformed inputs, cursors, URLs, secrets, or headers.
+	CodeInvalidParams int64 = -32602
+	// CodeNotFound indicates an unknown event type or missing subscription.
+	CodeNotFound int64 = -32023
+	// CodeForbidden indicates the principal is not authorized for the event or arguments.
+	CodeForbidden int64 = -32024
+	// CodeResourceExhausted indicates a server subscription or rate limit was reached.
+	CodeResourceExhausted int64 = -32025
+	// CodeUnsupported indicates a valid request asks for an unsupported option or delivery mode.
+	CodeUnsupported int64 = -32026
+	// CodeCallbackEndpointError indicates webhook endpoint verification failed or was unreachable.
+	CodeCallbackEndpointError int64 = -32027
 )
 
-// NewEventsError builds a JSON-RPC error with an extension-specific code.
-func NewEventsError(code int64, message string) *jsonrpc.Error {
-	return &jsonrpc.Error{Code: code, Message: message}
+// NewEventsError builds a JSON-RPC error with an extension-specific code and optional data.
+func NewEventsError(code int64, message string, data ...any) *jsonrpc.Error {
+	rpcErr := &jsonrpc.Error{Code: code, Message: message}
+	if len(data) > 0 && data[0] != nil {
+		if encoded, err := json.Marshal(data[0]); err == nil {
+			rpcErr.Data = encoded
+		}
+	}
+	return rpcErr
 }
 
 // EventDescriptor describes one server-advertised event type.

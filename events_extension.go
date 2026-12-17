@@ -103,7 +103,7 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 					}
 				}
 				if target != "" && header != strings.TrimSpace(target) {
-					return nil, events.NewEventsError(events.CodeHeaderMismatch, "Mcp-Name header does not match params.name")
+					return nil, events.NewEventsError(events.CodeInvalidParams, "Mcp-Name header does not match params.name")
 				}
 			}
 		}
@@ -126,7 +126,7 @@ func eventsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		if capabilities != nil {
 			capabilities.AddExtension(events.ExtensionID, map[string]any{
-				"delivery": []string{events.DeliveryModePoll, events.DeliveryModePush, events.DeliveryModeWebhook},
+				"listChanged": false,
 			})
 		}
 		return result, nil

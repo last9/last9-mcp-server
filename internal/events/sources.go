@@ -159,10 +159,10 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 	descriptor, ok := LookupDescriptor(m.served, params.Name)
 	if !ok {
-		return nil, NewEventsError(CodeEventNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name))
+		return nil, NewEventsError(CodeNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name), map[string]string{"kind": "event"})
 	}
 	if !SupportsDelivery(descriptor, DeliveryModePoll) {
-		return nil, NewEventsError(CodeDeliveryModeNotSupported, fmt.Sprintf("event %q does not support poll delivery", params.Name))
+		return nil, NewEventsError(CodeUnsupported, fmt.Sprintf("event %q does not support poll delivery", params.Name), map[string]string{"feature": "deliveryMode", "value": DeliveryModePoll})
 	}
 	argsMap, err := ValidateEventArguments(descriptor, params.Arguments)
 	if err != nil {
@@ -176,6 +176,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	now := m.now().UTC()
 	var prev cursorState
 	isBootstrap := rawCursor == ""
+	truncated := false
 	if isBootstrap {
 		prev = cursorState{
 			Version: cursorVersion,
@@ -184,9 +185,20 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 			State:   map[string]string{},
 		}
 	} else {
-		prev, err = decodeCursor(rawCursor, params.Name, now, m.cursorKey)
+		var expired bool
+		prev, expired, err = decodeCursor(rawCursor, params.Name, now, m.cursorKey)
 		if err != nil {
 			return nil, err
+		}
+		if expired {
+			isBootstrap = true
+			truncated = true
+			prev = cursorState{
+				Version: cursorVersion,
+				Event:   params.Name,
+				SinceMs: now.UnixMilli(),
+				State:   map[string]string{},
+			}
 		}
 	}
 
@@ -220,6 +232,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		ResultType: "complete",
 		Events:     occurrences,
 		Cursor:     &nextCursorStr,
+		Truncated:  truncated,
 		NextPollMs: m.defaultPollMs,
 	}
 	call.result = res
@@ -264,7 +277,7 @@ func (m *Manager) pollSource(ctx context.Context, in pollSourceInput) ([]EventOc
 	case EventLoopRunCompleted:
 		return m.pollLoopRuns(ctx, in)
 	default:
-		return nil, in.previous, NewEventsError(CodeEventNotFound, fmt.Sprintf("unknown event %q", in.name))
+		return nil, in.previous, NewEventsError(CodeNotFound, fmt.Sprintf("unknown event %q", in.name), map[string]string{"kind": "event"})
 	}
 }
 

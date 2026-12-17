@@ -44,39 +44,39 @@ func encodeCursor(state cursorState, key []byte) (string, error) {
 	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
-func decodeCursor(raw string, expectedEvent string, now time.Time, key []byte) (cursorState, error) {
+func decodeCursor(raw string, expectedEvent string, now time.Time, key []byte) (cursorState, bool, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 2 {
-		return cursorState{}, NewEventsError(CodeCursorExpired, "invalid event cursor")
+		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
 	}
 	signature, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return cursorState{}, NewEventsError(CodeCursorExpired, "invalid event cursor")
+		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
 	}
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(parts[0]))
 	if !hmac.Equal(signature, mac.Sum(nil)) {
-		return cursorState{}, NewEventsError(CodeCursorExpired, "invalid event cursor")
+		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return cursorState{}, NewEventsError(CodeCursorExpired, "invalid event cursor")
+		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
 	}
 	var state cursorState
 	if err := json.Unmarshal(decoded, &state); err != nil {
-		return cursorState{}, NewEventsError(CodeCursorExpired, "invalid event cursor")
+		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
 	}
 	if state.Version != cursorVersion || state.Event != expectedEvent || state.SinceMs <= 0 {
-		return cursorState{}, NewEventsError(CodeCursorExpired, fmt.Sprintf("cursor does not match event %q", expectedEvent))
+		return cursorState{}, false, NewEventsError(CodeInvalidParams, fmt.Sprintf("cursor does not match event %q", expectedEvent))
 	}
 	issuedAt := time.UnixMilli(state.SinceMs)
 	if now.Sub(issuedAt) > cursorRetention {
-		return cursorState{}, NewEventsError(CodeCursorExpired, "event cursor expired")
+		return cursorState{}, true, nil
 	}
 	if state.State == nil {
 		state.State = map[string]string{}
 	}
-	return state, nil
+	return state, false, nil
 }
 
 func hasSeenID(seen []string, id string) bool {

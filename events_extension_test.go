@@ -53,6 +53,14 @@ func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
 		t.Fatalf("missing events extension capability: %#v", caps.Extensions)
 	}
 
+	disc, err := cs.Discover(context.Background(), &mcp.DiscoverParams{})
+	if err != nil {
+		t.Fatalf("server/discover failed: %v", err)
+	}
+	if disc.Capabilities == nil || disc.Capabilities.Extensions[events.ExtensionID] == nil {
+		t.Fatalf("missing events capability on server/discover: %#v", disc.Capabilities)
+	}
+
 	listed, err := mcp.CallCustomMethod[*events.ListEventsParams, *events.ListEventsResult](
 		context.Background(), cs, "events/list", &events.ListEventsParams{},
 	)
@@ -115,7 +123,7 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	ts := httptest.NewServer(httpSrv.Handler())
 	defer ts.Close()
 
-	// Mcp-Name mismatch on events/poll returns -32020.
+	// Mcp-Name mismatch on events/poll returns InvalidParams (-32602).
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"last9.alert.state_changed"}}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -127,8 +135,8 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	var errBody bytes.Buffer
 	_, _ = errBody.ReadFrom(resp.Body)
 	resp.Body.Close()
-	if !strings.Contains(errBody.String(), `"code":-32020`) {
-		t.Fatalf("expected header mismatch -32020, got %s", errBody.String())
+	if !strings.Contains(errBody.String(), `"code":-32602`) {
+		t.Fatalf("expected header mismatch -32602, got %s", errBody.String())
 	}
 
 	// SSE events/stream streams active + event frames over HTTP and stops on client cancel.

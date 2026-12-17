@@ -35,10 +35,10 @@ func RunStream(
 	}
 	descriptor, ok := LookupDescriptor(manager.served, params.Name)
 	if !ok {
-		return nil, NewEventsError(CodeEventNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name))
+		return nil, NewEventsError(CodeNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name), map[string]string{"kind": "event"})
 	}
 	if !SupportsDelivery(descriptor, DeliveryModePush) {
-		return nil, NewEventsError(CodeDeliveryModeNotSupported, fmt.Sprintf("event %q does not support push delivery", params.Name))
+		return nil, NewEventsError(CodeUnsupported, fmt.Sprintf("event %q does not support push delivery", params.Name), map[string]string{"feature": "deliveryMode", "value": DeliveryModePush})
 	}
 	if _, err := ValidateEventArguments(descriptor, params.Arguments); err != nil {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}

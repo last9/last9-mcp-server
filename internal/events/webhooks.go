@@ -86,7 +86,7 @@ func (s *APISubscriptionStore) CreateOrRefresh(ctx context.Context, record Subsc
 	if err != nil {
 		var upstreamErr *utils.UpstreamHTTPError
 		if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
-			return SubscriptionRecord{}, NewEventsError(CodeSubscriptionNotFound, "subscription not found")
+			return SubscriptionRecord{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 		}
 		return SubscriptionRecord{}, err
 	}
@@ -107,7 +107,7 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 	err := apievents.DeleteSubscription(ctx, s.client(), id)
 	var upstreamErr *utils.UpstreamHTTPError
 	if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
-		return NewEventsError(CodeSubscriptionNotFound, "subscription not found")
+		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 	}
 	return err
 }
@@ -183,7 +183,7 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 		existing, ok := s.items[record.ID]
 		s.mu.Unlock()
 		if !ok {
-			return SubscriptionRecord{}, NewEventsError(CodeSubscriptionNotFound, "subscription not found")
+			return SubscriptionRecord{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 		}
 		if record.Secret == "" {
 			record.Secret = existing.Secret
@@ -193,7 +193,7 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 		return SubscriptionRecord{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "webhook secret is required"}
 	}
 	if err := s.verifyChallenge(ctx, record); err != nil {
-		return SubscriptionRecord{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
+		return SubscriptionRecord{}, NewEventsError(CodeCallbackEndpointError, err.Error(), map[string]string{"reason": "challenge_failed"})
 	}
 	if record.ExpiresAt.IsZero() {
 		record.ExpiresAt = s.now().Add(time.Hour)
@@ -211,7 +211,7 @@ func (s *MemorySubscriptionStore) Delete(_ context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.items[id]; !ok {
-		return NewEventsError(CodeSubscriptionNotFound, "subscription not found")
+		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 	}
 	delete(s.items, id)
 	return nil
@@ -322,10 +322,10 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	}
 	descriptor, ok := LookupDescriptor(m.served, params.Name)
 	if !ok {
-		return nil, NewEventsError(CodeEventNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name))
+		return nil, NewEventsError(CodeNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name), map[string]string{"kind": "event"})
 	}
 	if params.Delivery.Mode != DeliveryModeWebhook || !SupportsDelivery(descriptor, params.Delivery.Mode) {
-		return nil, NewEventsError(CodeDeliveryModeNotSupported, fmt.Sprintf("delivery mode %q is not supported", params.Delivery.Mode))
+		return nil, NewEventsError(CodeUnsupported, fmt.Sprintf("delivery mode %q is not supported", params.Delivery.Mode), map[string]string{"feature": "deliveryMode", "value": params.Delivery.Mode})
 	}
 	if err := validateHTTPSCallbackURL(params.Delivery.URL); err != nil {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
@@ -335,6 +335,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	}
 
 	initialCursor := ""
+	truncated := false
 	if params.Cursor != nil {
 		initialCursor = strings.TrimSpace(*params.Cursor)
 	}
@@ -346,8 +347,21 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		if polled.Cursor != nil {
 			initialCursor = *polled.Cursor
 		}
-	} else if _, err := decodeCursor(initialCursor, params.Name, m.now(), m.cursorKey); err != nil {
-		return nil, err
+	} else {
+		_, expired, err := decodeCursor(initialCursor, params.Name, m.now(), m.cursorKey)
+		if err != nil {
+			return nil, err
+		}
+		if expired {
+			truncated = true
+			polled, pollErr := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
+			if pollErr != nil {
+				return nil, pollErr
+			}
+			if polled.Cursor != nil {
+				initialCursor = *polled.Cursor
+			}
+		}
 	}
 
 	ttlMs := params.TTLMs
@@ -373,6 +387,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		ID:             saved.ID,
 		RefreshBefore:  saved.RefreshBefore,
 		Cursor:         &cursorCopy,
+		Truncated:      truncated,
 		DeliveryStatus: saved.DeliveryStatus,
 	}, nil
 }

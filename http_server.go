@@ -532,7 +532,7 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	}
 
 	if header := strings.TrimSpace(r.Header.Get(events.EventNameHeader)); header != "" && header != strings.TrimSpace(params.Name) {
-		writeJSONRPCError(w, envelope.ID, events.NewEventsError(events.CodeHeaderMismatch, "Mcp-Name header does not match params.name"))
+		writeJSONRPCError(w, envelope.ID, events.NewEventsError(events.CodeInvalidParams, "Mcp-Name header does not match params.name"))
 		return true
 	}
 
