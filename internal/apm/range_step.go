@@ -3,6 +3,7 @@ package apm
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -44,16 +45,21 @@ func parseRangeStep(raw string) (int64, error) {
 	if seconds, err := strconv.ParseInt(raw, 10, 64); err == nil {
 		return seconds, nil
 	}
+	invalid := fmt.Errorf("step must be whole seconds or a duration like \"60s\", \"15m\", \"1h\" or \"1d\"; got %q", raw)
 	if m := promDayWeekDuration.FindStringSubmatch(raw); m != nil {
-		n, _ := strconv.ParseInt(m[1], 10, 64)
+		unit := int64(86400)
 		if m[2] == "w" {
-			return n * 7 * 86400, nil
+			unit = 7 * 86400
 		}
-		return n * 86400, nil
+		n, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil || n > math.MaxInt64/unit {
+			return 0, invalid
+		}
+		return n * unit, nil
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil || d%time.Second != 0 {
-		return 0, fmt.Errorf("step must be whole seconds or a duration like \"60s\", \"15m\", \"1h\" or \"1d\"; got %q", raw)
+		return 0, invalid
 	}
 	return int64(d / time.Second), nil
 }
