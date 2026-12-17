@@ -14,7 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs` and `get_traces` rewrite single-argument `$countDistinct`/`$count_distinct` aggregates to `$uniq`; they used to reach the backend and fail with `unknown function` (#924).
 - `get_logs` drops regexp parse `labels` that only repeat `(?P<name>…)` captures, and rejects any other key that is not a capture group number (`$1`, `$2`, …) locally with guidance to omit `labels`; these used to fail upstream with a 400 (#924).
 - `get_logs`, `get_service_logs` and `get_log_patterns` accept `message_field: "Body"` as the default instead of rejecting it as an invalid selector (#924).
+- Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
+
+### Changed
+- For stable comparisons against the automatic previous period, `get_apm_service_deviations` now warns that both windows may include the incident, so stability alone cannot confirm recovery (#919).
+- Tool descriptions route p99 and comparisons between halves of a window to service performance details. They guide agents to stop after a stable recovery comparison and identify a deployment by time when the service is unknown. Code Mode explains that a relative baseline comparison takes one window’s length and suggests combining related reads when all required tools are sandbox-only (#919).
 
 ## [0.26.1] - 2026-12-16
 
