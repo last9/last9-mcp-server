@@ -1,5 +1,5 @@
-Set `state` to `firing`/`normal`; omit for all, never null/`"all"`.
-- time_iso: Preferred RFC3339 at/before now with up to 5 seconds of clock skew. For time_iso and timestamp, omit both only for a current-time snapshot.
+`state`: `firing`/`normal`; omit for all, never null/`"all"`.
+- time_iso: Preferred RFC3339 at/before now with up to 5 seconds of clock skew. Omit both times only for a current snapshot.
 - timestamp: Deprecated Unix seconds alias.
 - window: Seconds; overrides lookback_minutes.
 

@@ -1,7 +1,7 @@
 Orient.
 
 ## When to use
-No target: call first. Target: use its tool.
+Recommended first call when a request names no service or tool. If it names a service, signal or tool: call its tool directly.
 
 ## When not to use
 - `get_current_time`
@@ -13,7 +13,7 @@ No target: call first. Target: use its tool.
 - `get_alerts`
 
 ## Output shape
-- `telemetry`: 60 minutes, default scope; still query the requested time range, index or datasource.
+- `telemetry`: 60m default scope; query the requested time range, index or datasource.
 
 ## Known traps
-Failures: `null`/unknown with `errors`. False: unseen in the default scope/window.
+Failed probes return `null`, which means unknown. Check `errors`. False means unseen in the default scope/window.
