@@ -18,7 +18,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/events"
 	"last9-mcp/internal/models"
@@ -477,7 +476,6 @@ func (h *HTTPServer) eventsManager(allowed toolsets.Set) *events.Manager {
 		return mgr
 	}
 	mgr := events.NewManager(http.DefaultClient, h.config, allowed)
-	mgr.StartWebhookDispatcher()
 	h.eventsManagers[key] = mgr
 	return mgr
 }
@@ -523,12 +521,15 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 		token, result := evaluateUserToken(ctx, params.Meta, r.Header, expectedTokenHost(h.config), h.config.UserTokenFallback, h.verifier)
 		if h.config.UserTokenFallback {
 			log.Printf("user_token_shadow result=%s method=events/stream", result)
+			if result == "ok" {
+				ctx = callerContext(ctx, token, false)
+			}
 		} else if result != "ok" {
 			log.Printf("user_token_rejected result=%s method=events/stream", result)
 			writeJSONRPCError(w, envelope.ID, &jsonrpc.Error{Code: jsonrpcCodeUnauthorized, Message: userTokenErrorMessage(result)})
 			return true
 		} else {
-			ctx = auth.WithRequestToken(ctx, token)
+			ctx = callerContext(ctx, token, true)
 		}
 	}
 

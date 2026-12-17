@@ -21,13 +21,15 @@ type sessionRegistry struct {
 	eventManagers []*events.Manager
 }
 
-func (r *sessionRegistry) addEventManager(manager *events.Manager) {
+func (r *sessionRegistry) addEventManager(manager *events.Manager) bool {
 	if r == nil || manager == nil {
-		return
+		return false
 	}
 	r.mu.Lock()
+	owner := len(r.eventManagers) == 0
 	r.eventManagers = append(r.eventManagers, manager)
 	r.mu.Unlock()
+	return owner
 }
 
 func (r *sessionRegistry) closeEventManagers() {

@@ -69,7 +69,7 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 					log.Printf("user_token_shadow result=%s method=%s", result, method)
 				}
 				if result == "ok" {
-					ctx = auth.WithCallerIdentity(ctx, token)
+					ctx = callerContext(ctx, token, false)
 				}
 				return next(ctx, method, req)
 			}
@@ -81,10 +81,17 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 				log.Printf("user_token_rejected result=%s method=%s", result, method)
 				return nil, &jsonrpc.Error{Code: jsonrpcCodeUnauthorized, Message: userTokenErrorMessage(result)}
 			}
-			ctx = auth.WithCallerIdentity(ctx, token)
-			return next(auth.WithRequestToken(ctx, token), method, req)
+			return next(callerContext(ctx, token, true), method, req)
 		}
 	}
+}
+
+func callerContext(ctx context.Context, token string, authenticated bool) context.Context {
+	ctx = auth.WithCallerIdentity(ctx, token)
+	if authenticated {
+		ctx = auth.WithRequestToken(ctx, token)
+	}
+	return ctx
 }
 
 func evaluateUserToken(

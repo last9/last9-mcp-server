@@ -72,6 +72,28 @@ func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
 	}
 }
 
+func TestCallerContextSetsTokenAndIdentity(t *testing.T) {
+	ctx := callerContext(context.Background(), "caller-token", true)
+	if token, ok := auth.RequestTokenFromContext(ctx); !ok || token != "caller-token" {
+		t.Fatalf("request token = %q, %v", token, ok)
+	}
+	if identity, ok := auth.CallerIdentityFromContext(ctx); !ok || identity == (auth.CallerIdentity{}) {
+		t.Fatalf("caller identity = %x, %v", identity, ok)
+	}
+}
+
+func TestSessionRegistryChoosesOneWebhookDispatcherOwner(t *testing.T) {
+	registry := newSessionRegistry()
+	first := events.NewManager(http.DefaultClient, models.Config{}, nil)
+	second := events.NewManager(http.DefaultClient, models.Config{}, nil)
+	if !registry.addEventManager(first) {
+		t.Fatal("first manager did not become dispatcher owner")
+	}
+	if registry.addEventManager(second) {
+		t.Fatal("second manager also became dispatcher owner")
+	}
+}
+
 func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	var alertCalls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
