@@ -308,8 +308,6 @@ process.exit(0);
 	runTraceWaterfallApp(t, assertion)
 }
 
-// Selecting a span must work from the keyboard: every clickable row contains
-// exactly one native button, which reports whether its detail drawer is open.
 func TestTraceWaterfallAppSpanRowsWorkFromKeyboard(t *testing.T) {
 	view, err := traces.NewTraceWaterfallView(traceWaterfallFixture(t), "", "UTC")
 	if err != nil {
