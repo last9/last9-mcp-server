@@ -204,7 +204,7 @@ Regexps (`$regex` family and the `regexp` parser) use RE2 syntax: no lookahead/l
   "type": "parse",
   "parser": "json|regexp|logfmt",
   "pattern": "regex_pattern",  // For regexp parser. Must include named capture groups using the (?P<field>...) syntax for field mapping.
-  "labels": {"field": "alias"}  // Field mappings for json parsing. regexp keys must start with $ ("$1"); omit labels to use (?P<name>...) captures directly
+  "labels": {"field": "alias"}  // Field mappings for json parsing. regexp keys must be 1-based capture group numbers ("$1", "$2", …; not "$0" or "$name"); omit labels to use (?P<name>...) captures directly
 }
 ```
 
