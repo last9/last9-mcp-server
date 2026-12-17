@@ -97,9 +97,9 @@ func RunChunksParallel[T any](
 			value, err := fn(runCtx, i, chunk)
 			switch {
 			case err == nil:
-			case options.stopOn != nil && options.stopOn(err):
+			case options.stopOn != nil && options.stopOn(err) && stopped.CompareAndSwap(false, true):
 				// Cancel before the deferred release, so no queued chunk takes this slot.
-				stopped.Store(true)
+				// Only the first stopping error stays reportable; later ones fall through.
 				stop()
 			case stopped.Load() && ctx.Err() == nil:
 				err = ErrSiblingChunkFailed
