@@ -1,21 +1,19 @@
-Orient an open-ended investigation with one call.
+Orient.
 
 ## When to use
-Recommended first call when a request names no service or tool. If it names a service, signal or tool: call its tool directly.
+No target: call first. Target: use its tool.
 
 ## When not to use
-- Resolve ranges with `get_current_time`
-- Per-service rates: `get_service_summary`
-- Firing instances: `get_alerts`
+- `get_current_time`
+- `get_service_summary`
+- `get_alerts`
 
 ## Pairs well with
 - `get_service_summary`
 - `get_alerts`
 
 ## Output shape
-Current time, environments, distinct services across environments, alert groups and firing instances over 15 minutes.
-
-- `telemetry` reflects the last 60 minutes in the default scope. Still query the requested time range, index or datasource.
+- `telemetry`: 60 minutes, default scope; still query the requested time range, index or datasource.
 
 ## Known traps
-Failed probes return `null`, which means unknown. Check `errors` before interpreting `telemetry`. False means unseen in the default scope and window. Counts reflect token access across toolsets.
+Failures: `null`/unknown with `errors`. False: unseen in the default scope/window.

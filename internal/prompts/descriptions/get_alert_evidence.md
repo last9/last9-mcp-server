@@ -1,1 +1,1 @@
-Rank firing-alert dimensions; return scoped searches. Inputs: `get_alerts`.
+Rank dimensions; return scoped searches from `get_alerts`.
