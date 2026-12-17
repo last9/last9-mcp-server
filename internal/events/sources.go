@@ -204,7 +204,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 
 	identity, _ := auth.CallerIdentityFromContext(ctx)
-	flightKey := pollFlightKey(params.Name, argsMap, rawCursor, identity)
+	flightKey := pollFlightKey(pollFlightInput{name: params.Name, args: argsMap, cursor: rawCursor, identity: identity})
 	call, leader := m.acquireFlight(flightKey)
 	if !leader {
 		select {
@@ -221,6 +221,13 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	if err != nil {
 		call.err = err
 		return nil, err
+	}
+	if len(nextState.State) > maxStateEntries {
+		nextState.Overflow = true
+	}
+	if prev.Overflow || nextState.Overflow {
+		occurrences = nil
+		truncated = true
 	}
 	nextCursorStr, err := encodeCursor(nextState, m.cursorKey)
 	if err != nil {
@@ -259,9 +266,16 @@ func (m *Manager) releaseFlight(key string, call *inflightPoll) {
 	close(call.done)
 }
 
-func pollFlightKey(name string, args map[string]any, cursor string, identity auth.CallerIdentity) string {
-	encoded, _ := json.Marshal(args)
-	return name + "|" + string(encoded) + "|" + cursor + "|" + hex.EncodeToString(identity[:])
+type pollFlightInput struct {
+	name     string
+	args     map[string]any
+	cursor   string
+	identity auth.CallerIdentity
+}
+
+func pollFlightKey(in pollFlightInput) string {
+	encoded, _ := json.Marshal(in.args)
+	return in.name + "|" + string(encoded) + "|" + in.cursor + "|" + hex.EncodeToString(in.identity[:])
 }
 
 func (m *Manager) pollSource(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {

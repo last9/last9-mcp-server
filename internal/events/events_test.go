@@ -363,6 +363,38 @@ func TestPollDoesNotCoalesceDifferentCallers(t *testing.T) {
 	}
 }
 
+func TestPollRebaselinesOverflowedAlertState(t *testing.T) {
+	for _, count := range []int{maxStateEntries, maxStateEntries + 1} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			rules := make([]map[string]any, count)
+			for i := range rules {
+				id := strconv.Itoa(i)
+				rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": "firing", "alerts": []any{}}
+			}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": rules})
+			}))
+			defer upstream.Close()
+
+			mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+			initial, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged})
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: initial.Cursor})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(next.Events) != 0 {
+				t.Fatalf("unchanged rules emitted %d events", len(next.Events))
+			}
+			if next.Truncated != (count > maxStateEntries) {
+				t.Fatalf("truncated = %v, want %v", next.Truncated, count > maxStateEntries)
+			}
+		})
+	}
+}
+
 func TestCursorRejectsTamperedState(t *testing.T) {
 	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
 	cursor, err := encodeCursor(cursorState{

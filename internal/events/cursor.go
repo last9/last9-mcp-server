@@ -19,11 +19,12 @@ const (
 )
 
 type cursorState struct {
-	Version int               `json:"v"`
-	Event   string            `json:"e"`
-	SinceMs int64             `json:"s"`
-	Seen    []string          `json:"seen,omitempty"`
-	State   map[string]string `json:"st,omitempty"`
+	Version  int               `json:"v"`
+	Event    string            `json:"e"`
+	SinceMs  int64             `json:"s"`
+	Seen     []string          `json:"seen,omitempty"`
+	State    map[string]string `json:"st,omitempty"`
+	Overflow bool              `json:"overflow,omitempty"`
 }
 
 func encodeCursor(state cursorState, key []byte) (string, error) {
@@ -32,6 +33,7 @@ func encodeCursor(state cursorState, key []byte) (string, error) {
 		state.Seen = append([]string(nil), state.Seen[len(state.Seen)-maxSeenIDs:]...)
 	}
 	if len(state.State) > maxStateEntries {
+		state.Overflow = true
 		state.State = trimStateMap(state.State, maxStateEntries)
 	}
 	raw, err := json.Marshal(state)
