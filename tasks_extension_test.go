@@ -50,6 +50,29 @@ func postMCPHandler(t *testing.T, handler http.Handler, sessionID, body string) 
 	return rec.Code, rec.Header().Get("Mcp-Session-Id"), rec.Body.String()
 }
 
+func postTasksMCPHandler(t *testing.T, handler http.Handler, sessionID, body string) (int, string, string) {
+	t.Helper()
+	var request struct {
+		JSONRPC string         `json:"jsonrpc"`
+		ID      any            `json:"id"`
+		Method  string         `json:"method"`
+		Params  map[string]any `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(body), &request); err != nil {
+		t.Fatal(err)
+	}
+	request.Params["_meta"] = map[string]any{
+		mcp.MetaKeyClientCapabilities: map[string]any{
+			"extensions": map[string]any{tasksExtension: map[string]any{}},
+		},
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return postMCPHandler(t, handler, sessionID, string(encoded))
+}
+
 func decodeSSEOrJSONRPC(t *testing.T, raw string) map[string]any {
 	t.Helper()
 	payload := strings.TrimSpace(raw)
@@ -221,21 +244,21 @@ func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 	}
 
 	// Fast read returns inline without creating a task.
-	_, _, raw := postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fast_read","arguments":{}}}`)
+	_, _, raw := postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fast_read","arguments":{}}}`)
 	fastRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if fastRes["resultType"] == "task" {
 		t.Fatalf("fast_read unexpectedly promoted to task: %s", raw)
 	}
 
 	// Write tools are never auto-promoted even when slower than threshold.
-	_, _, raw = postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write_tool","arguments":{}}}`)
+	_, _, raw = postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write_tool","arguments":{}}}`)
 	writeRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if writeRes["resultType"] == "task" {
 		t.Fatalf("write_tool unexpectedly promoted to task: %s", raw)
 	}
 
 	// Heavy tool returns a task handle immediately and survives POST end.
-	_, _, raw = postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
+	_, _, raw = postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
 	heavyRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if heavyRes["resultType"] != "task" || heavyRes["status"] != "working" {
 		t.Fatalf("get_logs did not return CreateTaskResult: %s", raw)
@@ -245,7 +268,7 @@ func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 
 	var final map[string]any
 	for range 30 {
-		_, _, pollRaw := postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+		_, _, pollRaw := postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 		final = decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
 		if final["status"] == "completed" {
 			break
@@ -257,14 +280,14 @@ func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 	}
 
 	// Slow non-heavy read promotes adaptively to a task and completes.
-	_, _, raw = postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"slow_read","arguments":{}}}`)
+	_, _, raw = postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"slow_read","arguments":{}}}`)
 	slowRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if slowRes["resultType"] != "task" {
 		t.Fatalf("slow_read did not promote to task: %s", raw)
 	}
 	slowID := slowRes["taskId"].(string)
 	for range 30 {
-		_, _, pollRaw := postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+slowID+`"}}`)
+		_, _, pollRaw := postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+slowID+`"}}`)
 		final = decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
 		if final["status"] == "completed" {
 			break
@@ -308,17 +331,17 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 	_, sessionB, _ := postMCPHandler(t, handler, "", initB)
 
 	// Start blocking task so the 1-slot store is occupied with a working task.
-	_, _, raw := postMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"blocking","arguments":{}}}`)
+	_, _, raw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"blocking","arguments":{}}}`)
 	taskID := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)["taskId"].(string)
 
 	// Owner isolation: clientB cannot read clientA's task.
-	_, _, rawB := postMCPHandler(t, handler, sessionB, `{"jsonrpc":"2.0","id":4,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+	_, _, rawB := postTasksMCPHandler(t, handler, sessionB, `{"jsonrpc":"2.0","id":4,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 	if decodeSSEOrJSONRPC(t, rawB)["error"] == nil {
 		t.Fatalf("expected owner isolation error for clientB, got %s", rawB)
 	}
 
 	// Store full (capacity=1, active working task): second task falls back to inline completion.
-	_, _, inlineRaw := postMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fallback_heavy","arguments":{}}}`)
+	_, _, inlineRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fallback_heavy","arguments":{}}}`)
 	inlineMsg := decodeSSEOrJSONRPC(t, inlineRaw)
 	inlineRes, ok := inlineMsg["result"].(map[string]any)
 	if !ok || inlineRes["resultType"] == "task" {
@@ -327,7 +350,7 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 
 	close(releaseBlocking)
 	for range 30 {
-		_, _, pollRaw := postMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+		_, _, pollRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 		res := decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
 		if res["status"] == "completed" {
 			break
@@ -337,15 +360,15 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 
 	// TTL expires the completed task.
 	now = now.Add(2 * time.Minute)
-	_, _, expiredRaw := postMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":8,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+	_, _, expiredRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":8,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 	if decodeSSEOrJSONRPC(t, expiredRaw)["error"] == nil {
 		t.Fatalf("expected expired task error, got %s", expiredRaw)
 	}
 
 	// Cooperative cancellation cancels handler ctx and is idempotent.
-	_, _, cancelCallRaw := postMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}`)
+	_, _, cancelCallRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}`)
 	cancelID := decodeSSEOrJSONRPC(t, cancelCallRaw)["result"].(map[string]any)["taskId"].(string)
-	_, _, cancelRaw := postMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":10,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
+	_, _, cancelRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":10,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
 	if errObj := decodeSSEOrJSONRPC(t, cancelRaw)["error"]; errObj != nil {
 		t.Fatalf("tasks/cancel failed: %v", errObj)
 	}
@@ -354,11 +377,11 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("cancellable handler ctx was not cancelled")
 	}
-	_, _, cancelAgain := postMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":11,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
+	_, _, cancelAgain := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":11,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
 	if errObj := decodeSSEOrJSONRPC(t, cancelAgain)["error"]; errObj != nil {
 		t.Fatalf("idempotent tasks/cancel failed: %v", errObj)
 	}
-	_, _, getCancelled := postMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":12,"method":"tasks/get","params":{"taskId":"`+cancelID+`"}}`)
+	_, _, getCancelled := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":12,"method":"tasks/get","params":{"taskId":"`+cancelID+`"}}`)
 	if status := decodeSSEOrJSONRPC(t, getCancelled)["result"].(map[string]any)["status"]; status != "cancelled" {
 		t.Fatalf("status after cancel = %v, want cancelled", status)
 	}

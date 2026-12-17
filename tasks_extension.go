@@ -12,7 +12,6 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
-	"last9-mcp/internal/utils"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -209,6 +208,12 @@ func tasksMiddleware(opts tasksOptions) mcp.Middleware {
 		dispatcher := taskDispatcher{opts: opts, next: next}
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if isTaskMethod(method) {
+				if !requestSupportsTasks(req) {
+					return nil, &jsonrpc.Error{
+						Code:    mcp.CodeMissingRequiredClientCapabilities,
+						Message: fmt.Sprintf("missing required client capability %q", tasksExtension),
+					}
+				}
 				return next(withTaskExtra(ctx, req.GetExtra()), method, req)
 			}
 			if method == "tools/call" {
@@ -239,7 +244,7 @@ func advertiseTasksCapability(res mcp.Result) {
 
 func (d taskDispatcher) handleToolCall(ctx context.Context, req mcp.Request) (mcp.Result, error) {
 	call, ok := req.(*mcp.CallToolRequest)
-	if !ok || call == nil || call.Params == nil || !clientSupportsTasks(ctx, call) || !d.opts.isEligibleTool(call.Params.Name) {
+	if !ok || call == nil || call.Params == nil || !requestSupportsTasks(call) || !d.opts.isEligibleTool(call.Params.Name) {
 		return d.next(ctx, "tools/call", req)
 	}
 	if d.opts.isHeavyTool(call.Params.Name) {
@@ -425,35 +430,34 @@ func toTaskRPCError(err error) *jsonrpc.Error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
 }
 
-func clientSupportsTasks(ctx context.Context, req mcp.Request) bool {
-	if utils.RequestSupportsTasks(ctx) {
-		return true
-	}
-	if call, ok := req.(*mcp.CallToolRequest); ok && call != nil {
-		return hasTasksCapability(call.ClientCapabilities())
-	}
-	if initReq, ok := req.(*mcp.InitializeRequest); ok && initReq != nil && initReq.Params != nil {
-		return hasTasksCapability(initReq.Params.Capabilities)
-	}
-	if req == nil {
+func requestSupportsTasks(req mcp.Request) bool {
+	if req == nil || req.GetParams() == nil {
 		return false
 	}
-	session, ok := req.GetSession().(*mcp.ServerSession)
-	if !ok || session == nil {
+	raw, ok := req.GetParams().GetMeta()[mcp.MetaKeyClientCapabilities]
+	if !ok {
 		return false
 	}
-	params := session.InitializeParams()
-	if params == nil {
+	if capabilities, ok := raw.(*mcp.ClientCapabilities); ok {
+		return hasTasksCapability(capabilities)
+	}
+	capabilities, ok := raw.(map[string]any)
+	if !ok {
 		return false
 	}
-	return hasTasksCapability(params.Capabilities)
+	extensions, ok := capabilities["extensions"].(map[string]any)
+	return ok && hasTasksExtension(extensions)
 }
 
 func hasTasksCapability(capabilities *mcp.ClientCapabilities) bool {
 	if capabilities == nil || capabilities.Extensions == nil {
 		return false
 	}
-	value, ok := capabilities.Extensions[tasksExtension]
+	return hasTasksExtension(capabilities.Extensions)
+}
+
+func hasTasksExtension(extensions map[string]any) bool {
+	value, ok := extensions[tasksExtension]
 	if !ok {
 		return false
 	}

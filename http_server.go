@@ -244,8 +244,8 @@ func withClientSessions(next http.Handler) http.Handler {
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
-			if info, apps, tasks := initializeClientSession(body); info != nil {
-				w.Header().Set(sessionIDHeader, utils.NewClientSessionIDWithCapabilities(*info, apps, tasks))
+			if info, apps := initializeClientSession(body); info != nil {
+				w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info, apps))
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -294,7 +294,7 @@ func cancelHTTPRequestsOn(shutdown context.Context, next http.Handler) http.Hand
 }
 
 // initializeClientSession returns metadata from a single initialize request, else nil.
-func initializeClientSession(body []byte) (*mcp.Implementation, bool, bool) {
+func initializeClientSession(body []byte) (*mcp.Implementation, bool) {
 	var msg struct {
 		Method string `json:"method"`
 		Params struct {
@@ -303,9 +303,9 @@ func initializeClientSession(body []byte) (*mcp.Implementation, bool, bool) {
 		} `json:"params"`
 	}
 	if json.Unmarshal(body, &msg) != nil || msg.Method != "initialize" || msg.Params.ClientInfo == nil || msg.Params.ClientInfo.Name == "" {
-		return nil, false, false
+		return nil, false
 	}
-	return msg.Params.ClientInfo, hasAppsCapability(msg.Params.Capabilities), hasTasksCapability(msg.Params.Capabilities)
+	return msg.Params.ClientInfo, hasAppsCapability(msg.Params.Capabilities)
 }
 
 // streamableOptions ties a tool call to its POST, so a client that cancels or
