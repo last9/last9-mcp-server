@@ -78,7 +78,7 @@ Never guess service, environment, attribute, metric or label names, or dashboard
 - Resource links: {{.}}.
 {{- end}}
 {{- end}}
-{{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles}}
+{{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles (has "get_session_replay")}}
 
 ## Prefer dedicated tools
 They return computed answers with the right scoping; reach for them before writing a query.
@@ -99,6 +99,9 @@ They return computed answers with the right scoping; reach for them before writi
 {{- end}}
 {{- with $scoped}}
 - One service's logs, traces and errors: {{.}}.
+{{- end}}
+{{- if has "get_session_replay"}}
+- Replay: `get_session_replay`.
 {{- end}}
 {{- with $databases}}
 - Databases: {{.}}.

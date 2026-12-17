@@ -133,7 +133,7 @@ func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 		filter toolsets.Filter
 	}
 	var variants []variant
-	for _, spec := range []string{"", "logs", "traces", "metrics", "alerts", "dashboards", "profiles", "grafana", "investigate", "logs,alerts"} {
+	for _, spec := range []string{"", "logs", "traces", "replay", "metrics", "alerts", "dashboards", "profiles", "grafana", "investigate", "logs,alerts"} {
 		variants = append(variants, variant{"toolsets=" + spec, toolFilter(t, spec, false, "")})
 	}
 	variants = append(variants,

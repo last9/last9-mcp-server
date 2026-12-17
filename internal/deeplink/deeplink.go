@@ -33,6 +33,7 @@ const (
 	RouteProfiles             = "profiles"
 	RouteGrafana              = "grafana"
 	RouteOverview             = "overview"
+	RouteRUM                  = "rum"
 )
 
 // grafanaProxyPrefix starts the Grafana page's url param.
@@ -380,6 +381,32 @@ func (b *Builder) BuildAlertGroupLink(groupName string) string {
 // BuildWorkspaceOverviewLink creates a deep link to the workspace overview page.
 func (b *Builder) BuildWorkspaceOverviewLink() string {
 	return b.orgURL(RouteOverview)
+}
+
+// SessionReplay identifies one browser recording and the offset to open it at.
+type SessionReplay struct {
+	SessionID, Application, Environment, StreamID string
+	From, To                                      int64 // Unix seconds
+	OffsetMS                                      int64
+}
+
+// BuildSessionReplayLink creates a deep link to a web RUM session's recording at an offset.
+func (b *Builder) BuildSessionReplayLink(r SessionReplay) string {
+	params := url.Values{
+		"rumTab":       {"sessions"},
+		"platform":     {"web"},
+		"application":  {r.Application},
+		"environment":  {r.Environment},
+		"sessionId":    {r.SessionID},
+		"replayStream": {r.StreamID},
+		"replayOffset": {fmt.Sprintf("%d", r.OffsetMS)},
+		"from":         {fmt.Sprintf("%d", r.From)},
+		"to":           {fmt.Sprintf("%d", r.To)},
+	}
+	if b.clusterID != "" {
+		params.Set("cluster", b.clusterID)
+	}
+	return b.orgURL(RouteRUM) + "?" + params.Encode()
 }
 
 type AlertRuleReference struct {
