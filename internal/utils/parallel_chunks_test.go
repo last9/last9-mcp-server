@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -222,6 +223,35 @@ func TestRunChunksParallelStopOnClientErrorCancelsSiblings(t *testing.T) {
 		if clientErrs != 1 {
 			t.Fatalf("HTTP %d: %d chunks report the client error, want 1", status, clientErrs)
 		}
+	}
+}
+
+func TestRunChunksParallelStopOnClientErrorReportsOnlyFirstSimultaneousFailure(t *testing.T) {
+	const admitted = 3
+	chunks := make([]TimeChunk, 12)
+	clientErr := &UpstreamHTTPError{StatusCode: http.StatusBadRequest, message: "logs query failed"}
+	var barrier sync.WaitGroup
+	barrier.Add(admitted)
+
+	results := RunChunksParallel(context.Background(), chunks, admitted,
+		func(context.Context, int, TimeChunk) (int, error) {
+			// Every admitted chunk returns the 400 only once all of them are in flight.
+			barrier.Done()
+			barrier.Wait()
+			return 0, clientErr
+		}, StopOnClientError())
+
+	clientErrs := 0
+	for _, r := range results {
+		switch {
+		case errors.Is(r.Err, clientErr):
+			clientErrs++
+		case !errors.Is(r.Err, ErrSiblingChunkFailed):
+			t.Fatalf("chunk %d err = %v, want ErrSiblingChunkFailed", r.Index, r.Err)
+		}
+	}
+	if clientErrs != 1 {
+		t.Fatalf("%d chunks report the simultaneous client error, want exactly 1", clientErrs)
 	}
 }
 
