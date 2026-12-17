@@ -387,6 +387,7 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 	// budget still unfilled when it starts, and none starts once it is filled.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	clientErr := make(chan utils.ChunkResult[map[string]interface{}], 1)
 	inFlight := make([]chan utils.ChunkResult[map[string]interface{}], 0, adaptiveCfg.MaxParallelChunks)
 	next := 0
 	startNextChunk := func() {
@@ -396,14 +397,24 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 			chunkCtx, cancelChunk := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
 			defer cancelChunk()
 			value, err := executeTraceJSONQuery(chunkCtx, client, cfg, tracejsonQuery, chunk.StartMs, chunk.EndMs, limit)
-			done <- utils.ChunkResult[map[string]interface{}]{Index: idx, Chunk: chunk, Value: value, Err: err}
+			result := utils.ChunkResult[map[string]interface{}]{Index: idx, Chunk: chunk, Value: value, Err: err}
+			// Every chunk sends the same query, so a 400/422 answers them all. Cancel
+			// here: waiting for the in-order merge would refill a slot per success.
+			if isTraceClientRequestError(err) {
+				select {
+				case clientErr <- result:
+					cancel()
+				default:
+				}
+			}
+			done <- result
 		}()
 		inFlight = append(inFlight, done)
 		next++
 	}
 
 	for remaining > 0 {
-		for next < len(chunks) && len(inFlight) < adaptiveCfg.MaxParallelChunks {
+		for next < len(chunks) && len(inFlight) < adaptiveCfg.MaxParallelChunks && ctx.Err() == nil {
 			startNextChunk()
 		}
 		if len(inFlight) == 0 {
@@ -411,6 +422,14 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 		}
 		r := <-inFlight[0]
 		inFlight = inFlight[1:]
+
+		if r.Err != nil {
+			// Report the client error, not the cancellation it caused here.
+			select {
+			case r = <-clientErr:
+			default:
+			}
+		}
 		chunkNum := r.Index + 1
 
 		if r.Err != nil {
@@ -424,6 +443,9 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 			)
 			if partialErr == nil {
 				partialErr = fmt.Errorf("chunk %d/%d failed: %w", chunkNum, len(chunks), r.Err)
+			}
+			if isTraceClientRequestError(r.Err) {
+				break
 			}
 			continue
 		}
