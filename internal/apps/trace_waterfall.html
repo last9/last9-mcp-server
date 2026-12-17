@@ -46,7 +46,7 @@ renderDrawer();focusTarget?.focus()}
 function renderDrawer(){
 const drawer=$('drawer');drawer.hidden=!selected;if(!selected){drawer.replaceChildren();return}
 const title=el('h2',null,selected.operation||selected.span_id),close=el('button',null,'Close'),list=el('dl');
-close.onclick=()=>{selected=undefined;render()};title.append(close);
+close.onclick=()=>{const spanID=selected.span_id;selected=undefined;render(spanID)};title.append(close);
 for(const field of fields)list.append(el('dt',null,field),el('dd',null,field.endsWith('_ms')?ms(selected[field]):(selected[field]||'–')));
 const detail=isSelectedSpan(selected)?{...view.selected_span,...selected}:selected;
 const extra=Object.keys(detail).filter(key=>!fields.includes(key)&&key!=='depth').map(key=>{const block=el('div');block.append(el('dt',null,key),el('pre',null,JSON.stringify(detail[key],null,2)));return block});
