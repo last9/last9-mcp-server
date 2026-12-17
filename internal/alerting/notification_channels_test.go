@@ -378,7 +378,7 @@ func TestGetNotificationChannelsHandler_DeepLink(t *testing.T) {
 	if !ok || refURL == "" {
 		t.Fatalf("expected reference_url in meta, got: %v", result.Meta)
 	}
-	if !strings.Contains(refURL, "settings/notification-channels") {
+	if !strings.Contains(refURL, "alerting/notification-channels") {
 		t.Fatalf("deep link %q does not point to notification channels page", refURL)
 	}
 }

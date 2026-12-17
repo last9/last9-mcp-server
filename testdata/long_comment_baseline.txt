@@ -237,7 +237,6 @@ internal/utils/log_search_api.go	5	// UnmarshalJSON reads the [timestamp, count]
 internal/utils/log_search_api.go	8	// DecodeLogSearchResponse flattens the endpoint's envelope into the shape
 internal/utils/log_search_api.go	4	// One malformed series (e.g. a bucket pair with the wrong
 internal/utils/log_search_api.go	4	// summarizeLogVolume folds the per-label-set histogram into a fixed-size
-internal/utils/parallel_chunks.go	9	// RunChunksParallel executes fn for every chunk with a fixed-size semaphore
 internal/utils/pipeline_inspect.go	19	// Port of the body-parse / JSON-parse detection helpers from the frontend
 internal/utils/pipeline_inspect.go	6	// PipelineHasAggregateStage reports whether any stage in the pipeline is an
 internal/utils/pipeline_inspect.go	4	// bodyTouchFilterOperators are the filter operators over Body that

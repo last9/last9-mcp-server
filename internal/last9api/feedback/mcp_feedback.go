@@ -13,13 +13,21 @@ import (
 const pathMCPFeedback = "/mcp_feedback"
 
 type SendMCPFeedbackInput struct {
-	Category      string `json:"category"`
-	Summary       string `json:"summary"`
-	Details       string `json:"details,omitempty"`
-	ToolName      string `json:"tool_name,omitempty"`
-	ClientName    string `json:"client_name,omitempty"`
-	ClientVersion string `json:"client_version,omitempty"`
-	ServerVersion string `json:"server_version,omitempty"`
+	Category      string   `json:"category"`
+	Summary       string   `json:"summary"`
+	Details       string   `json:"details,omitempty"`
+	ToolName      string   `json:"tool_name,omitempty"`
+	ClientName    string   `json:"client_name,omitempty"`
+	ClientVersion string   `json:"client_version,omitempty"`
+	ServerVersion string   `json:"server_version,omitempty"`
+	Receipt       *Receipt `json:"receipt,omitempty"`
+}
+
+type Receipt struct {
+	ToolName   string `json:"tool_name"`
+	TraceID    string `json:"trace_id"`
+	ErrorClass string `json:"error_class"`
+	DurationMS int64  `json:"duration_ms"`
 }
 
 type SendMCPFeedbackResponse struct {

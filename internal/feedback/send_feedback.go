@@ -1,11 +1,14 @@
 package feedback
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -29,9 +32,9 @@ var categories = []string{"bug", "wrong_result", "missing_capability", "confusin
 
 type SendFeedbackArgs struct {
 	Category string `json:"category" jsonschema:"(Required) One of: bug, wrong_result, missing_capability, confusing_description, slow, praise, other"`
-	Summary  string `json:"summary" jsonschema:"(Required) One sentence, at most 300 characters, naming what happened and what you expected"`
-	Details  string `json:"details,omitempty" jsonschema:"Optional detail, at most 4000 characters: the arguments you sent, the error or output you got, what you tried next. No secrets, tokens or customer data"`
-	ToolName string `json:"tool_name,omitempty" jsonschema:"Optional name of the Last9 tool the feedback is about, e.g. get_logs"`
+	Summary  string `json:"summary" jsonschema:"(Required) Observed vs expected in one sentence (max 300 characters)"`
+	Details  string `json:"details,omitempty" jsonschema:"Up to 4000 characters on inputs, symptoms and workarounds. No secrets or customer data."`
+	ToolName string `json:"tool_name,omitempty" jsonschema:"Affected tool (max 100 characters)"`
 }
 
 type sendFeedbackResult struct {
@@ -39,9 +42,18 @@ type sendFeedbackResult struct {
 	Message    string `json:"message"`
 }
 
+type ReceiptProvider func(context.Context, string) *apifeedback.Receipt
+
 func NewSendFeedbackHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
+	return newSendFeedbackHandler(client, cfg, nil)
+}
+
+func newSendFeedbackHandler(client *http.Client, cfg models.Config, receipt ReceiptProvider) func(context.Context, *mcp.CallToolRequest, SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
 		in := feedbackInput(ctx, args, req, cfg.ServerVersion)
+		if receipt != nil {
+			in.Receipt = receipt(ctx, in.ToolName)
+		}
 		if msg := invalidFeedbackReason(in); msg != "" {
 			return utils.ToolErrorResult(msg), nil, nil
 		}
@@ -68,8 +80,8 @@ func NewSendFeedbackHandler(client *http.Client, cfg models.Config) func(context
 func feedbackInput(ctx context.Context, args SendFeedbackArgs, req *mcp.CallToolRequest, serverVersion string) apifeedback.SendMCPFeedbackInput {
 	in := apifeedback.SendMCPFeedbackInput{
 		Category:      strings.ToLower(strings.TrimSpace(args.Category)),
-		Summary:       strings.TrimSpace(args.Summary),
-		Details:       strings.TrimSpace(args.Details),
+		Summary:       scrubFeedbackText(strings.TrimSpace(args.Summary)),
+		Details:       scrubFeedbackText(strings.TrimSpace(args.Details)),
 		ToolName:      strings.TrimSpace(args.ToolName),
 		ServerVersion: serverVersion,
 	}
@@ -116,6 +128,34 @@ func invalidFeedbackReason(in apifeedback.SendMCPFeedbackInput) string {
 		return fmt.Sprintf("tool_name exceeds %d characters", maxToolNameRunes)
 	}
 	return ""
+}
+
+var (
+	emailPattern = regexp.MustCompile(`[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}`)
+	// The signature may be empty, as in an unsigned (alg "none") token.
+	jwtPattern = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
+	// Basic credentials the shared helper misses: short ones, and ones with no digit or padding.
+	basicPattern = regexp.MustCompile(`(?i)\b(basic\s+)([A-Za-z0-9+/]{4,}={0,2})`)
+)
+
+// scrubFeedbackText redacts credentials, tokens, and email addresses the agent pasted into a
+// report despite the description, before the report leaves the caller's context.
+func scrubFeedbackText(s string) string {
+	s = utils.RedactCredentialText(s, "[REDACTED]")
+	s = jwtPattern.ReplaceAllString(s, "[REDACTED]")
+	s = basicPattern.ReplaceAllStringFunc(s, func(match string) string {
+		value := basicPattern.FindStringSubmatch(match)
+		// A Basic credential decodes to user:password; prose such as "basic auth" does not.
+		decoded, err := base64.StdEncoding.DecodeString(value[2])
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(value[2])
+		}
+		if err != nil || !bytes.ContainsRune(decoded, ':') {
+			return match
+		}
+		return value[1] + "[REDACTED]"
+	})
+	return emailPattern.ReplaceAllString(s, "[REDACTED_EMAIL]")
 }
 
 func truncateRunes(s string, n int) string {

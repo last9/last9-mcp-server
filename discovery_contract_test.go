@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -211,7 +212,7 @@ func requestableToolsets(t *testing.T) map[string]toolsets.Set {
 	return sets
 }
 
-func toolOfferOrder(t *testing.T) []string {
+func toolOfferOrder(t testing.TB) []string {
 	t.Helper()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "tools.go", nil, 0)
@@ -267,5 +268,52 @@ func assertRegistrationOrder(t *testing.T, got, offered []string) {
 			t.Fatalf("tools/list does not follow registration order at %q: %v", name, got)
 		}
 		last = pos
+	}
+}
+
+func TestDiscoveryOrderPreservesPage(t *testing.T) {
+	a, b, c := &mcp.Tool{Name: "a"}, &mcp.Tool{Name: "b"}, &mcp.Tool{Name: "c"}
+	otherB, unknown := &mcp.Tool{Name: "b"}, &mcp.Tool{Name: "other"}
+	order := discoveryOrderMiddleware([]string{"a", "b", "c"})
+	for _, tc := range []struct {
+		name        string
+		input, want []*mcp.Tool
+	}{
+		{"complete", []*mcp.Tool{c, a, b}, []*mcp.Tool{a, b, c}},
+		{"partial", []*mcp.Tool{c, b}, []*mcp.Tool{b, c}},
+		{"duplicate", []*mcp.Tool{c, b, otherB}, []*mcp.Tool{b, otherB, c}},
+		{"unknown", []*mcp.Tool{c, unknown, a}, []*mcp.Tool{unknown, a, c}},
+		{"empty", []*mcp.Tool{}, []*mcp.Tool{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := &mcp.ListToolsResult{Tools: slices.Clone(tc.input), NextCursor: "next"}
+			handler := order(func(context.Context, string, mcp.Request) (mcp.Result, error) { return page, nil })
+			result, err := handler(t.Context(), "tools/list", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := result.(*mcp.ListToolsResult)
+			if got.NextCursor != "next" || !slices.Equal(got.Tools, tc.want) {
+				t.Fatalf("result = %+v, want tools %v and original cursor", got, tc.want)
+			}
+			if !slices.Equal(page.Tools, tc.input) {
+				t.Fatal("reordered the original page")
+			}
+		})
+	}
+}
+
+func BenchmarkDiscoveryOrder(b *testing.B) {
+	names := toolOfferOrder(b)
+	page := &mcp.ListToolsResult{}
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		page.Tools = append(page.Tools, &mcp.Tool{Name: name})
+	}
+	handler := discoveryOrderMiddleware(names)(func(context.Context, string, mcp.Request) (mcp.Result, error) { return page, nil })
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := handler(b.Context(), "tools/list", nil); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

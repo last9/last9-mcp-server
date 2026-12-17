@@ -56,6 +56,9 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 			}
 			if cfg.UserTokenFallback {
 				log.Printf("user_token_shadow result=%s method=%s tool=%s", result, method, target)
+				if result == "ok" {
+					ctx = auth.WithCallerIdentity(ctx, token)
+				}
 				return next(ctx, method, req)
 			}
 			// Claims are unsigned: only the API can prove the token is genuine.
@@ -69,6 +72,7 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 				}
 				return userTokenRejection(result), nil
 			}
+			ctx = auth.WithCallerIdentity(ctx, token)
 			return next(auth.WithRequestToken(ctx, token), method, req)
 		}
 	}
@@ -128,6 +132,10 @@ func requestUserTokenFromRequest(req mcp.Request) (string, bool, bool) {
 		return "", true, true
 	}
 	return token, true, false
+}
+
+func requestUserToken(req *mcp.CallToolRequest) (string, bool, bool) {
+	return requestUserTokenFromRequest(req)
 }
 
 // validateUserToken checks the token's claims (shape, exp, aud host) and
