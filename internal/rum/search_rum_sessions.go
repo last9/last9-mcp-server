@@ -143,9 +143,9 @@ func (q querier) searchSessions(ctx context.Context, args SearchRUMSessionsArgs,
 	inSessions := cond{"$or": ids}
 
 	var (
-		detail, who, errs             []map[string]any
-		detailErr, whoErr, errsErr    error
-		wg                            sync.WaitGroup
+		detail, who, errs          []map[string]any
+		detailErr, whoErr, errsErr error
+		wg                         sync.WaitGroup
 	)
 	wg.Go(func() {
 		r, qErr := q.run(ctx, w, filterStage(scope(args.App, args.Env, inSessions)),
