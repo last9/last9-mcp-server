@@ -8,24 +8,29 @@ import (
 
 func TestSanitizeTraceJSONQueryRewritesDistinctCountAliasesToUniq(t *testing.T) {
 	for _, alias := range []string{"$countDistinct", "$count_distinct"} {
-		t.Run(alias, func(t *testing.T) {
-			stages := []map[string]interface{}{
-				{"type": "aggregate", "aggregates": []interface{}{
-					map[string]interface{}{"function": map[string]interface{}{alias: []interface{}{"TraceId"}}, "as": "traces"},
-				}},
-				{"type": "window_aggregate", "function": map[string]interface{}{alias: []interface{}{"SpanName"}}, "as": "spans", "window": []interface{}{"5", "minutes"}},
-			}
-			if err := SanitizeTraceJSONQuery(stages); err != nil {
-				t.Fatalf("SanitizeTraceJSONQuery error = %v", err)
-			}
-			aggregate := stages[0]["aggregates"].([]interface{})[0].(map[string]interface{})["function"]
-			if want := map[string]interface{}{"$uniq": []interface{}{"TraceId"}}; !reflect.DeepEqual(aggregate, want) {
-				t.Errorf("aggregate function = %v, want %v", aggregate, want)
-			}
-			if want := map[string]interface{}{"$uniq": []interface{}{"SpanName"}}; !reflect.DeepEqual(stages[1]["function"], want) {
-				t.Errorf("window_aggregate function = %v, want %v", stages[1]["function"], want)
-			}
-		})
+		for _, stageType := range []string{"aggregate", "window_aggregate"} {
+			t.Run(alias+"/"+stageType, func(t *testing.T) {
+				stage := map[string]interface{}{
+					"type": stageType, "function": map[string]interface{}{alias: []interface{}{"service.name"}},
+					"as": "services", "window": []interface{}{"5", "minutes"},
+				}
+				if stageType == "aggregate" {
+					stage = map[string]interface{}{"type": stageType, "aggregates": []interface{}{
+						map[string]interface{}{"function": map[string]interface{}{alias: []interface{}{"service.name"}}, "as": "services"},
+					}}
+				}
+				if err := SanitizeTraceJSONQuery([]map[string]interface{}{stage}); err != nil {
+					t.Fatalf("SanitizeTraceJSONQuery error = %v", err)
+				}
+				function := stage["function"]
+				if stageType == "aggregate" {
+					function = stage["aggregates"].([]interface{})[0].(map[string]interface{})["function"]
+				}
+				if want := map[string]interface{}{"$uniq": []interface{}{"ServiceName"}}; !reflect.DeepEqual(function, want) {
+					t.Errorf("function = %v, want %v", function, want)
+				}
+			})
+		}
 	}
 }
 
