@@ -24,6 +24,7 @@ import (
 	"last9-mcp/internal/telemetry/logs"
 	"last9-mcp/internal/telemetry/traces"
 	"last9-mcp/internal/toolsets"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 )
@@ -81,7 +82,7 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 		httpClient:         httpClient,
 		cfg:                cfg,
 		served:             served,
-		now:                func() time.Time { return time.Now().UTC() },
+		now:                func() time.Time { return utils.Now().UTC() },
 		store:              store,
 		defaultPollMs:      defaultNextPollMs,
 		defaultHeartbeatMs: defaultHeartbeatMs,

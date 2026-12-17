@@ -163,7 +163,7 @@ func NewMemorySubscriptionStore() *MemorySubscriptionStore {
 	return &MemorySubscriptionStore{
 		items:      map[string]SubscriptionRecord{},
 		httpClient: newLocalWebhookClient(),
-		now:        func() time.Time { return time.Now().UTC() },
+		now:        func() time.Time { return utils.Now().UTC() },
 	}
 }
 
