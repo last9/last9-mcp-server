@@ -13,6 +13,7 @@ import (
 	"last9-mcp/internal/models"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -134,6 +135,44 @@ func TestTasksNonCapableClientNeverGetsTaskHandle(t *testing.T) {
 		if res["resultType"] == "task" {
 			t.Fatalf("%s returned task handle to non-tasks client: %s", toolName, raw)
 		}
+	}
+}
+
+func TestTasksRequireCapabilityOnEachRequest(t *testing.T) {
+	store := newMemoryTaskStore(16, time.Now)
+	handler := newTasksTestHandler(t, tasksOptions{
+		Store:         store,
+		HeavyTools:    map[string]struct{}{"get_logs": {}},
+		ReadOnlyTools: map[string]bool{"get_logs": true},
+	}, func(s *mcp.Server) {
+		mcp.AddTool(s, &mcp.Tool{Name: "get_logs", Annotations: readOnlyTool("Get Logs")}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "logs-ok"}}}, nil, nil
+		})
+	})
+
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"task-client","version":"1"}}}`
+	_, sessionID, _ := postMCPHandler(t, handler, "", initBody)
+	_, _, raw := postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
+	if result := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); result["resultType"] == "task" {
+		t.Fatalf("initialize-time capability promoted request without capability metadata: %s", raw)
+	}
+
+	for _, method := range []string{"tasks/get", "tasks/update", "tasks/cancel"} {
+		_, _, raw = postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":3,"method":"`+method+`","params":{}}`)
+		errResult := decodeSSEOrJSONRPC(t, raw)["error"].(map[string]any)
+		if code := int(errResult["code"].(float64)); code != mcp.CodeMissingRequiredClientCapabilities {
+			t.Errorf("%s error code = %d, want %d: %s", method, code, mcp.CodeMissingRequiredClientCapabilities, raw)
+		}
+	}
+
+	requestMeta := `"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}`
+	_, _, raw = postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_logs","arguments":{},`+requestMeta+`}}`)
+	if result := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); result["resultType"] != "task" {
+		t.Fatalf("per-request capability did not enable task response: %s", raw)
+	}
+	_, _, raw = postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{`+requestMeta+`}}`)
+	if code := int(decodeSSEOrJSONRPC(t, raw)["error"].(map[string]any)["code"].(float64)); code != int(jsonrpc.CodeInvalidParams) {
+		t.Fatalf("capable tasks/get error code = %d, want %d: %s", code, jsonrpc.CodeInvalidParams, raw)
 	}
 }
 
