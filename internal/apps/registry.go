@@ -217,7 +217,7 @@ var catalog = []AppSpec{
 		Description:   "Interactive service topology and RED edge inspector",
 		ToolNames:     []string{"get_service_dependency_graph"},
 		ActionTools:   []string{"get_service_performance_details", "get_service_operations_summary"},
-		MaxHTMLBytes:  32 * 1024,
+		MaxHTMLBytes:  36 * 1024,
 		PrefersBorder: true,
 		HTML:          dependencyMapHTML,
 	},

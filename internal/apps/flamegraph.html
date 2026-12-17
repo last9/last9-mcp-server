@@ -2,8 +2,11 @@
 /*__MCP_APPS_TOKENS__*/
 .fg-layers{display:flex;flex-direction:column;gap:3px;padding:8px;border:1px solid var(--l9-border);border-radius:6px;background:var(--l9-bg-secondary);overflow-x:auto}
 .fg-row{position:relative;height:22px;min-width:100%}
-.fg-frame{position:absolute;top:0;height:20px;border:1px solid rgba(0,0,0,.22);border-radius:3px;padding:0 5px;font:11px/18px var(--l9-font-mono);color:#111;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.fg-frame{position:absolute;top:0;height:20px;border:1px solid rgba(0,0,0,.22);border-radius:3px;padding:0 5px;font:11px/18px var(--l9-font-mono);color:#111;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;transition:filter 100ms ease}
+.fg-frame:hover{filter:brightness(1.08)}
+.fg-frame.selected{box-shadow:inset 0 0 0 2px #111;font-weight:700}
 .fg-frame:focus-visible{outline:2px solid var(--l9-blue);outline-offset:1px}
+.fg-tip{font:11px/1.35 var(--l9-font-mono);color:var(--l9-fg-secondary);min-height:16px}
 .fg-sub{font-size:11px;color:var(--l9-fg-secondary)}
 .fg-fn-list{display:flex;flex-direction:column;gap:3px;font:11px var(--l9-font-mono);background:var(--l9-bg-secondary);padding:8px;border-radius:4px;border:1px solid var(--l9-border)}
 </style></head><body>
@@ -29,7 +32,11 @@
     <input id="search" class="l9-input" type="search" placeholder="Search functions…" aria-label="Search functions">
   </div>
   <div id="triage" class="l9-triage"></div>
-  <div id="layers" class="fg-layers" hidden></div>
+  <div id="fg-viz" class="l9-viz" hidden>
+    <div class="l9-viz-head"><span class="l9-viz-title">Call Stack Flamegraph</span><span id="fg-crumb" class="l9-mono"></span></div>
+    <div id="layers" class="fg-layers"></div>
+    <div id="fg-tip" class="fg-tip" aria-live="polite"></div>
+  </div>
   <div id="drawer-host"></div>
   <div id="empty" class="l9-empty" hidden>No profile samples returned.</div>
   <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
@@ -191,15 +198,61 @@ function render(result) {
   const zr = el('#zoom-reset'); zr.hidden = !zoomNode || zoomNode === root;
   zr.onclick = () => { zoomNode = root; render(); };
 
-  const q = query.trim().toLowerCase();
+const q = query.trim().toLowerCase();
   const filtered = frames.filter((f) => !q || f.name.toLowerCase().includes(q));
   el('#controls').hidden = !expanded && frames.length <= 3;
   el('#empty').hidden = frames.length > 0;
   el('#triage').hidden = expanded || filtered.length === 0;
-  el('#layers').hidden = !expanded || !root;
+  el('#fg-viz').hidden = !root;
+  el('#layers').hidden = !root;
+  const maxSelf = Math.max(1, ...frames.map((f) => f.self));
+  function heatColor(node) {
+    const ratio = Number(node?.self || 0) / maxSelf;
+    if (ratio >= 0.65) return '#f87171';
+    if (ratio >= 0.35) return '#fb923c';
+    if (ratio >= 0.15) return '#fbbf24';
+    if (ratio >= 0.05) return '#fcd34d';
+    return node?.name === 'root' ? '#93c5fd' : '#fde68a';
+  }
+
+  const activeRoot = zoomNode || root;
+  if (el('#fg-crumb')) {
+    el('#fg-crumb').textContent = activeRoot && activeRoot !== root
+      ? `Zoom: ${activeRoot.name} (${total > 0 ? ((Number(activeRoot.value || 0) / total) * 100).toFixed(1) : '0.0'}%)`
+      : 'Full trace · click bar to inspect, double-click to zoom';
+  }
+  if (activeRoot) {
+    const { levels } = collectBars(activeRoot);
+    const layerNodes = levels.map((bars) => {
+      const row = document.createElement('div'); row.className = 'fg-row';
+      for (const bar of bars) {
+        const match = !q || bar.node.name.toLowerCase().includes(q);
+        const pct = total > 0 ? ((Number(bar.node.value || 0) / total) * 100).toFixed(1) : '0.0';
+        const fb = document.createElement('button'); fb.type = 'button';
+        fb.className = `fg-frame${selectedFrame?.node === bar.node ? ' selected' : ''}`;
+        fb.style.left = `${bar.leftPct}%`;
+        fb.style.width = `${Math.max(1.2, bar.widthPct)}%`;
+        fb.style.background = heatColor(bar.node);
+        fb.style.opacity = match ? '1' : '0.28';
+        fb.textContent = bar.widthPct > 12 ? `${bar.node.name} (${pct}%)` : bar.node.name;
+        fb.title = `${bar.node.name} — self ${bar.node.self || 0}, total ${bar.node.value || 0} (${pct}%)`;
+        const showTip = () => {
+          const t = el('#fg-tip');
+          if (t) t.textContent = `${bar.node.name} · Self ${bar.node.self || 0} · Total ${bar.node.value || 0} (${pct}%)`;
+        };
+        fb.onmouseenter = showTip;
+        fb.onfocus = showTip;
+        fb.onclick = () => { selectedFrame = { node: bar.node, name: bar.node.name, self: Number(bar.node.self || 0), value: Number(bar.node.value || 0) }; showTip(); render(); };
+        fb.ondblclick = () => { if (bar.node !== activeRoot) { zoomNode = bar.node; render(); } };
+        row.append(fb);
+      }
+      return row;
+    });
+    el('#layers').replaceChildren(...layerNodes);
+  }
 
   if (!expanded) {
-    el('#drawer-host').replaceChildren();
+    el('#drawer-host').replaceChildren(...(selectedFrame && !filtered.slice(0, 3).some((f) => f.name === selectedFrame.name) ? [renderDrawer(selectedFrame, total)] : []));
     el('#triage').replaceChildren(...filtered.slice(0, 3).map((frame) => {
       const card = document.createElement('div'); card.className = 'l9-card';
       const head = document.createElement('div'); head.className = 'l9-card-head';
@@ -217,25 +270,6 @@ function render(result) {
       return card;
     }));
   } else {
-    const activeRoot = zoomNode || root;
-    const { levels } = collectBars(activeRoot);
-    const layerNodes = levels.map((bars, depth) => {
-      const row = document.createElement('div'); row.className = 'fg-row';
-      for (const bar of bars) {
-        const match = !q || bar.node.name.toLowerCase().includes(q);
-        const fb = document.createElement('button'); fb.type = 'button'; fb.className = 'fg-frame';
-        fb.style.left = `${bar.leftPct}%`;
-        fb.style.width = `${Math.max(1.2, bar.widthPct)}%`;
-        fb.style.background = PALETTE[(depth + bar.node.name.length) % PALETTE.length];
-        fb.style.opacity = match ? '1' : '0.3';
-        fb.textContent = bar.node.name;
-        fb.title = `${bar.node.name} (${bar.node.value})`;
-        fb.onclick = () => { selectedFrame = { node: bar.node, name: bar.node.name, self: Number(bar.node.self || 0), value: Number(bar.node.value || 0) }; render(); };
-        row.append(fb);
-      }
-      return row;
-    });
-    el('#layers').replaceChildren(...layerNodes);
     el('#drawer-host').replaceChildren(...(selectedFrame ? [renderDrawer(selectedFrame, total)] : []));
   }
 

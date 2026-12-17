@@ -2,7 +2,9 @@
 /*__MCP_APPS_TOKENS__*/
 .dp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px}
 .dp-panel{padding:9px;border:1px solid var(--l9-border);border-radius:6px;background:var(--l9-bg-secondary);display:flex;flex-direction:column;gap:6px;text-align:left;cursor:pointer;color:inherit;font:inherit;width:100%}
+.dp-panel:hover{border-color:var(--l9-blue)}
 .dp-panel.err{border-color:var(--l9-breach-bd)}
+.dp-spark{display:block;width:100%;height:26px}
 .dp-pre{font:11px/1.35 var(--l9-font-mono);white-space:pre-wrap;background:var(--l9-bg-secondary);padding:8px;border:1px solid var(--l9-border);border-radius:4px;max-height:160px;overflow:auto}
 </style></head><body>
 <div class="l9-shell">
@@ -50,6 +52,29 @@ function btn(label, cls, onClick) {
   b.textContent = label;
   b.onclick = onClick;
   return b;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs = {}) {
+  const n = typeof document.createElementNS === 'function' ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute?.(k, String(v));
+  return n;
+}
+function panelGlyph(panel) {
+  const svg = svgEl('svg', { class: 'dp-spark', viewBox: '0 0 180 26', 'aria-hidden': 'true' });
+  const col = panel.status === 'error' ? '#ef4444' : panel.status === 'empty' ? '#94a3b8' : '#26d7a0';
+  const kind = String(panel.type || '').toLowerCase();
+  if (kind.includes('bar')) {
+    [14, 22, 10, 18, 24, 16, 20, 12].forEach((bh, i) => {
+      svg.append(svgEl('rect', { x: 4 + i * 22, y: 25 - bh, width: 14, height: bh, rx: 2, fill: col, 'fill-opacity': 0.75 }));
+    });
+  } else if (kind.includes('stat')) {
+    svg.append(svgEl('rect', { x: 4, y: 4, width: 172, height: 18, rx: 4, fill: col, 'fill-opacity': 0.14 }));
+    svg.append(svgEl('rect', { x: 10, y: 11, width: 64, height: 5, rx: 2, fill: col }));
+  } else {
+    svg.append(svgEl('polyline', { fill: 'none', stroke: col, 'stroke-width': 2, points: '2,20 26,15 50,18 76,8 102,13 128,5 154,10 178,4' }));
+  }
+  return svg;
 }
 
 function statusMeta(st) {
@@ -165,7 +190,7 @@ function render(result) {
       const pill = document.createElement('span'); pill.className = `l9-pill ${cls}`; pill.textContent = lbl;
       row.append(title, pill);
       const sub = document.createElement('div'); sub.className = 'l9-meta l9-mono'; sub.textContent = `${(panel.targets || []).length} target(s)`;
-      pBtn.append(row, sub);
+      pBtn.append(row, panelGlyph(panel), sub);
       return pBtn;
     }));
     const sel = panels.find((p) => p.index === selectedIdx);

@@ -22,6 +22,11 @@
   <div id="controls" class="l9-controls" hidden>
     <input id="search" class="l9-input" type="search" placeholder="Filter patterns…" aria-label="Filter patterns">
   </div>
+  <div id="fp-viz" class="l9-viz" hidden>
+    <div class="l9-viz-head"><span class="l9-viz-title">Estimated Log Footprint</span><span id="fp-meta" class="l9-mono"></span></div>
+    <div id="fp-bar" class="l9-seg-bar"></div>
+    <div id="fp-leg" class="l9-actions"></div>
+  </div>
   <div id="list" class="l9-triage"></div>
   <div id="empty" class="l9-empty" hidden>No recurring log patterns found.</div>
   <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
@@ -141,6 +146,25 @@ function render(result) {
   ref.onclick = (e) => { e.preventDefault(); app.openLink({ url: refURL }); };
 
   const q = query.trim().toLowerCase();
+  const fpViz = el('#fp-viz'), fpBar = el('#fp-bar'), fpLeg = el('#fp-leg'), fpMeta = el('#fp-meta');
+  const FP_COLORS = ['#3a86ff', '#f97316', '#a855f7', '#06b6d4', '#10b981'];
+  if (fpViz && fpBar) {
+    fpViz.hidden = patterns.length === 0;
+    const top = patterns.slice(0, 5);
+    const covered = top.reduce((s, p) => s + Number(p.share_percent ?? p.share ?? 0), 0);
+    const rem = Math.max(0, 100 - covered);
+    if (fpMeta) fpMeta.textContent = `${covered.toFixed(1)}% covered by top ${top.length}`;
+    const segs = top.map((p, i) => ({ lbl: `${p.template.length > 22 ? p.template.slice(0, 21) + '…' : p.template} (${sharePct(p)}%)`, pct: Number(p.share_percent ?? p.share ?? 0), col: FP_COLORS[i % FP_COLORS.length] })).filter((s) => s.pct > 0);
+    if (rem > 0.5) segs.push({ lbl: `Other logs (${rem.toFixed(1)}%)`, pct: rem, col: '#94a3b8' });
+    fpBar.replaceChildren(...segs.map((s) => {
+      const seg = document.createElement('div'); seg.style.width = `${Math.max(1, s.pct)}%`; seg.style.background = s.col; seg.title = s.lbl; return seg;
+    }));
+    if (fpLeg) fpLeg.replaceChildren(...segs.map((s) => {
+      const chip = document.createElement('span'); chip.className = 'l9-meta';
+      const dot = document.createElement('i'); dot.className = 'l9-dot-leg'; dot.style.background = s.col;
+      chip.append(dot, s.lbl); return chip;
+    }));
+  }
   const filtered = patterns.filter((p) => !q || `${p.template} ${p.sample || ''}`.toLowerCase().includes(q));
   el('#controls').hidden = !expanded && patterns.length <= 3;
   el('#empty').hidden = filtered.length > 0;

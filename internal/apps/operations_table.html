@@ -2,6 +2,10 @@
 /*__MCP_APPS_TOKENS__*/
 .op-num{font-family:var(--l9-font-mono);text-align:right;white-space:nowrap}
 .op-sub{font-size:11px;color:var(--l9-fg-secondary)}
+.op-lat-bar{position:relative;height:6px;border-radius:9999px;background:var(--l9-bg-tertiary);min-width:74px;overflow:visible}
+.op-lat-range{position:absolute;top:0;height:6px;border-radius:9999px;background:#3a86ff;opacity:.7}
+.op-lat-range.hot{background:#ef4444}
+.op-lat-p95{position:absolute;top:-2px;width:2px;height:10px;background:var(--l9-fg-primary);border-radius:1px}
 </style></head><body>
 <div class="l9-shell">
   <header class="l9-strip">
@@ -31,7 +35,7 @@
   <div id="triage" class="l9-triage"></div>
   <div id="table-wrap" class="l9-table-wrap" hidden>
     <table class="l9-table">
-      <thead><tr><th>Operation</th><th class="op-num">RPM</th><th class="op-num">P95 (ms)</th><th class="op-num">P50 (ms)</th><th class="op-num">Error %</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Operation</th><th class="op-num">RPM</th><th class="op-num">P95 (ms)</th><th class="op-num">P50 (ms)</th><th>Latency Range (p50→p99)</th><th class="op-num">Error %</th><th id="th-actions">Actions</th></tr></thead>
       <tbody id="tbody"></tbody>
     </table>
   </div>
@@ -62,7 +66,21 @@ function btn(label, cls, onClick) {
 }
 
 function p95Of(op) { return Number(op?.response_time?.p95 ?? op?.response_time?.P95 ?? 0); }
+function p99Of(op) { return Number(op?.response_time?.p99 ?? op?.response_time?.P99 ?? p95Of(op)); }
 function p50Of(op) { return Number(op?.response_time?.p50 ?? op?.response_time?.P50 ?? 0); }
+function latRangeBar(op, maxLat) {
+  const track = document.createElement('div'); track.className = 'op-lat-bar';
+  const p50 = p50Of(op), p95 = p95Of(op), p99 = Math.max(p95, p99Of(op));
+  const scale = Math.max(1, maxLat);
+  const left = Math.min(96, (p50 / scale) * 100), right = Math.min(100, (p99 / scale) * 100);
+  const range = document.createElement('i'); range.className = `op-lat-range${Number(op.error_percent || 0) > 0 ? ' hot' : ''}`;
+  range.style.left = `${left}%`; range.style.width = `${Math.max(4, right - left)}%`;
+  const tick = document.createElement('i'); tick.className = 'op-lat-p95';
+  tick.style.left = `${Math.min(98, (p95 / scale) * 100)}%`;
+  track.title = `p50=${fmtNum(p50)}ms · p95=${fmtNum(p95)}ms · p99=${fmtNum(p99)}ms`;
+  track.append(range, tick);
+  return track;
+}
 
 function renderDrawer(op) {
   const caps = app.getHostCapabilities() || {};
@@ -108,6 +126,7 @@ function render(result) {
   const errOps = ops.filter((o) => Number(o.error_percent || 0) > 0).length;
   const totalRpm = ops.reduce((s, o) => s + Number(o.throughput || 0), 0);
   const peakP95 = ops.reduce((m, o) => Math.max(m, p95Of(o)), 0);
+  const maxLat = ops.reduce((m, o) => Math.max(m, p99Of(o), p95Of(o)), 0);
   const maxErrPct = ops.reduce((m, o) => Math.max(m, Number(o.error_percent || 0)), 0);
 
   el('#err-pill').hidden = errOps === 0;
@@ -166,6 +185,9 @@ function render(result) {
       return card;
     }));
   } else {
+    const canCtx = Boolean(caps.updateModelContext);
+    const thAct = el('#th-actions');
+    if (thAct) thAct.hidden = !canCtx;
     const out = [];
     for (const op of filtered) {
       const tr = document.createElement('tr');
@@ -178,12 +200,17 @@ function render(result) {
       const tdRpm = document.createElement('td'); tdRpm.className = 'op-num'; tdRpm.textContent = fmtNum(op.throughput);
       const tdP95 = document.createElement('td'); tdP95.className = 'op-num'; tdP95.textContent = fmtNum(p95Of(op));
       const tdP50 = document.createElement('td'); tdP50.className = 'op-num'; tdP50.textContent = fmtNum(p50Of(op));
+      const tdBar = document.createElement('td'); tdBar.append(latRangeBar(op, maxLat));
       const tdErr = document.createElement('td'); tdErr.className = 'op-num'; tdErr.textContent = `${fmtNum(op.error_percent, 2)}%`;
-      const tdAct = document.createElement('td');
-      if (caps.updateModelContext) tdAct.append(btn('Pin', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned operation ${op.name}` }] })));
-      tr.append(tdName, tdRpm, tdP95, tdP50, tdErr, tdAct); out.push(tr);
+      const cells = [tdName, tdRpm, tdP95, tdP50, tdBar, tdErr];
+      if (canCtx) {
+        const tdAct = document.createElement('td');
+        tdAct.append(btn('Pin', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned operation ${op.name}` }] })));
+        cells.push(tdAct);
+      }
+      tr.append(...cells); out.push(tr);
       if (selectedName === op.name) {
-        const dtr = document.createElement('tr'); const dtd = document.createElement('td'); dtd.colSpan = 6;
+        const dtr = document.createElement('tr'); const dtd = document.createElement('td'); dtd.colSpan = canCtx ? 7 : 6;
         dtd.append(renderDrawer(op)); dtr.append(dtd); out.push(dtr);
       }
     }

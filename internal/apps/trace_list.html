@@ -2,6 +2,8 @@
 /*__MCP_APPS_TOKENS__*/
 .tl-sub{font-size:11px;color:var(--l9-fg-secondary)}
 .tl-num{font-family:var(--l9-font-mono);text-align:right;white-space:nowrap}
+.tl-svg{display:block;width:100%;height:112px;font-family:var(--l9-font-mono)}
+.tl-pt{cursor:pointer}
 .tl-wf{display:flex;flex-direction:column;gap:4px;background:var(--l9-bg-secondary);padding:8px;border:1px solid var(--l9-border);border-radius:4px}
 .tl-wf-row{display:flex;justify-content:space-between;gap:8px;font:11px var(--l9-font-mono)}
 </style></head><body>
@@ -29,6 +31,10 @@
       <option value="errors">Sort: Errors first</option>
       <option value="recent">Sort: Most recent</option>
     </select>
+  </div>
+  <div id="scatter-viz" class="l9-viz" hidden>
+    <div class="l9-viz-head"><span class="l9-viz-title">Latency Scatter</span><span id="scatter-meta" class="l9-mono">Click any trace point to inspect</span></div>
+    <svg id="scatter" class="tl-svg" viewBox="0 0 640 112" role="img" aria-label="Trace latency scatter plot"></svg>
   </div>
   <div id="triage" class="l9-triage"></div>
   <div id="table-wrap" class="l9-table-wrap" hidden>
@@ -150,6 +156,49 @@ function renderDrawer(row) {
   return d;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs = {}) {
+  const n = typeof document.createElementNS === 'function' ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute?.(k, String(v));
+  return n;
+}
+function renderScatter(rows) {
+  const box = el('#scatter-viz'), svg = el('#scatter'), meta = el('#scatter-meta');
+  if (!box || !svg) return;
+  if (!rows.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const durs = [...rows.map((r) => r.durationMs)].sort((a, b) => a - b);
+  const p95 = durs[Math.min(durs.length - 1, Math.floor(durs.length * 0.95))] || 0;
+  const maxD = Math.max(1, ...durs);
+  if (meta) meta.textContent = `p95 ${p95}ms · max ${maxD}ms · click dot to inspect`;
+  const pad = { l: 50, r: 14, t: 10, b: 18 }, w = 640, h = 112;
+  const nodes = [];
+  for (const frac of [0, 0.5, 1]) {
+    const y = pad.t + (h - pad.t - pad.b) * frac;
+    nodes.push(svgEl('line', { x1: pad.l, y1: y.toFixed(1), x2: w - pad.r, y2: y.toFixed(1), stroke: '#94a3b8', 'stroke-opacity': 0.25, 'stroke-dasharray': '2 3' }));
+    const lbl = svgEl('text', { x: 4, y: (y + 3.5).toFixed(1), fill: '#94a3b8', 'font-size': 11 });
+    lbl.textContent = `${Math.round(maxD * (1 - frac))}ms`;
+    nodes.push(lbl);
+  }
+  const p95y = pad.t + (1 - p95 / maxD) * (h - pad.t - pad.b);
+  nodes.push(svgEl('line', { x1: pad.l, y1: p95y.toFixed(1), x2: w - pad.r, y2: p95y.toFixed(1), stroke: '#f97316', 'stroke-dasharray': '4 3', 'stroke-width': 1.2 }));
+  rows.forEach((row, idx) => {
+    const px = pad.l + ((rows.length === 1 ? 0.5 : idx / (rows.length - 1)) * (w - pad.l - pad.r));
+    const py = pad.t + (1 - row.durationMs / maxD) * (h - pad.t - pad.b);
+    const sel = selectedID === row.key;
+    const pt = svgEl('circle', {
+      cx: px.toFixed(1), cy: py.toFixed(1), r: sel ? 6 : (row.isError ? 4.5 : 3.5),
+      fill: row.isError ? '#ef4444' : '#3a86ff', stroke: sel ? '#ffffff' : 'none', 'stroke-width': 1.5, class: 'tl-pt',
+    });
+    const ttl = svgEl('title'); ttl.textContent = `${row.service}: ${row.operation} (${row.durationMs}ms, ${row.status})`;
+    pt.append(ttl);
+    pt.onclick = () => { selectedID = row.key; if (capsCheck() && row.traceID) loadWaterfall(row); else render(); };
+    nodes.push(pt);
+  });
+  svg.replaceChildren(...nodes);
+}
+function capsCheck() { return Boolean((app.getHostCapabilities() || {}).serverTools); }
+
 function render(result) {
   const parsed = parseResult(result);
   if (parsed) {
@@ -160,6 +209,7 @@ function render(result) {
   }
   if (!latest) return;
   const rows = normalizeRows(latest);
+  renderScatter(rows);
   const errs = rows.filter((r) => r.isError).length;
   const maxMs = rows.reduce((m, r) => Math.max(m, r.durationMs), 0);
   const avgMs = rows.length ? Math.round((rows.reduce((s, r) => s + r.durationMs, 0) / rows.length) * 10) / 10 : 0;

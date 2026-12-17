@@ -1,16 +1,24 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
 /*__MCP_APPS_TOKENS__*/
+.wf-ruler{display:grid;grid-template-columns:minmax(150px,1.2fr) minmax(120px,1.5fr) 74px;gap:8px;padding:5px 8px;border-bottom:1px solid var(--l9-border);background:var(--l9-bg-tertiary);font:600 10px var(--l9-font-mono);color:var(--l9-fg-secondary)}
+.wf-ruler-scale{display:flex;justify-content:space-between;align-items:center}
 .wf-row{display:grid;grid-template-columns:minmax(150px,1.2fr) minmax(120px,1.5fr) 74px;gap:8px;align-items:center;padding:5px 8px;border-bottom:1px solid var(--l9-border-subtle)}
+.wf-row:hover{background:var(--l9-bg-tertiary)}
 .wf-row:last-child{border-bottom:0}
 .wf-btn{display:flex;align-items:center;gap:6px;background:none;border:0;padding:2px 0;color:inherit;font:inherit;text-align:left;cursor:pointer;min-width:0;width:100%}
 .wf-btn:focus-visible{outline:2px solid var(--l9-blue);outline-offset:2px}
 .wf-dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto}
-.wf-track{position:relative;height:14px;border-radius:3px;background:var(--l9-bg-tertiary);overflow:hidden}
-.wf-bar{position:absolute;top:2px;height:10px;border-radius:2px;min-width:3px}
-.wf-dur{font:11px var(--l9-font-mono);text-align:right;white-space:nowrap}
+.wf-track{position:relative;height:16px;border-radius:3px;background:var(--l9-bg-tertiary);overflow:hidden}
+.wf-qtick{position:absolute;top:0;bottom:0;width:1px;background:var(--l9-border);opacity:.55;pointer-events:none}
+.wf-bar{position:absolute;top:2px;height:12px;border-radius:2px;min-width:3px;overflow:hidden;opacity:.88}
+.wf-bar.err{box-shadow:inset 0 0 0 1px #ef4444}
+.wf-self{position:absolute;top:0;left:0;bottom:0;background:rgba(255,255,255,.32);border-right:1px solid rgba(0,0,0,.2)}
+.wf-dur{font:11px var(--l9-font-mono);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.wf-legend{display:flex;flex-wrap:wrap;gap:5px}
 .wf-warn{font-size:11px;color:var(--l9-threat-fg);background:var(--l9-threat-bg);border:1px solid var(--l9-threat-bd);padding:5px 8px;border-radius:4px}
 .wf-logs{display:flex;flex-direction:column;gap:4px;font:11px/1.35 var(--l9-font-mono);background:var(--l9-bg-secondary);padding:8px;border-radius:4px;border:1px solid var(--l9-border);max-height:180px;overflow:auto}
 @media (max-width: 480px) {
+  .wf-ruler{display:none}
   .wf-row{grid-template-columns:1fr 64px}
   .wf-track{grid-column:1 / -1}
 }
@@ -37,6 +45,7 @@
     <select id="svc-filter" class="l9-select" aria-label="Filter by service"><option value="">All services</option></select>
     <input id="search" class="l9-input" type="search" placeholder="Filter spans…" aria-label="Filter spans">
   </div>
+  <div id="svc-legend" class="wf-legend" hidden></div>
   <div id="timeline" class="l9-card"></div>
   <div id="empty" class="l9-empty" hidden>No spans returned for this trace.</div>
   <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
@@ -231,7 +240,38 @@ function render(result) {
   const timeline = el('#timeline');
   timeline.hidden = visible.length === 0;
   const colorMap = new Map();
+  const svcCounts = new Map();
+  for (const s of spans) {
+    svcColor(s.service, colorMap);
+    svcCounts.set(s.service, (svcCounts.get(s.service) || 0) + 1);
+  }
+  const leg = el('#svc-legend');
+  leg.hidden = services.length <= 1;
+  leg.replaceChildren(...services.map((svc) => {
+    const chip = document.createElement('button');
+    chip.type = 'button'; chip.className = 'l9-legend-chip';
+    chip.setAttribute('aria-pressed', String(svcFilter === svc));
+    const dot = document.createElement('i'); dot.className = 'l9-dot-leg'; dot.style.background = svcColor(svc, colorMap);
+    const lbl = document.createElement('span'); lbl.textContent = `${svc} (${svcCounts.get(svc) || 0})`;
+    chip.append(dot, lbl);
+    chip.onclick = () => { svcFilter = svcFilter === svc ? '' : svc; render(); };
+    return chip;
+  }));
+
   const nodes = [];
+  if (visible.length > 0) {
+    const ruler = document.createElement('div'); ruler.className = 'wf-ruler';
+    const rl = document.createElement('span'); rl.textContent = 'SERVICE / OPERATION';
+    const rs = document.createElement('div'); rs.className = 'wf-ruler-scale';
+    for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+      const tk = document.createElement('span');
+      tk.textContent = frac === 0 ? '0ms' : `${Math.round(totalMs * frac)}ms`;
+      rs.append(tk);
+    }
+    const rd = document.createElement('span'); rd.style.textAlign = 'right'; rd.textContent = 'DUR';
+    ruler.append(rl, rs, rd);
+    nodes.push(ruler);
+  }
   for (const span of visible) {
     const err = isErrorSpan(span);
     const color = err ? '#ef4444' : svcColor(span.service, colorMap);
@@ -246,10 +286,21 @@ function render(result) {
     b.append(dot, lbl);
 
     const track = document.createElement('div'); track.className = 'wf-track';
-    const bar = document.createElement('div'); bar.className = 'wf-bar';
+    for (const qPct of [25, 50, 75]) {
+      const tick = document.createElement('i'); tick.className = 'wf-qtick'; tick.style.left = `${qPct}%`;
+      track.append(tick);
+    }
+    const bar = document.createElement('div'); bar.className = `wf-bar${err ? ' err' : ''}`;
+    const spanDur = Math.max(0.1, Number(span.duration_ms || 0));
     const leftPct = Math.max(0, Math.min(98, (Number(span.start_offset_ms || 0) / totalMs) * 100));
-    const widthPct = Math.max(1.5, Math.min(100 - leftPct, (Number(span.duration_ms || 0) / totalMs) * 100));
+    const widthPct = Math.max(1.5, Math.min(100 - leftPct, (spanDur / totalMs) * 100));
     bar.style.left = `${leftPct}%`; bar.style.width = `${widthPct}%`; bar.style.background = color;
+    bar.title = `${span.service}: ${span.operation} — ${span.duration_ms}ms (self ${span.self_time_ms ?? span.duration_ms}ms)`;
+    if (Number.isFinite(Number(span.self_time_ms)) && span.self_time_ms < spanDur) {
+      const selfSeg = document.createElement('i'); selfSeg.className = 'wf-self';
+      selfSeg.style.width = `${Math.max(4, Math.min(100, (Number(span.self_time_ms) / spanDur) * 100))}%`;
+      bar.append(selfSeg);
+    }
     track.append(bar);
 
     const dur = document.createElement('div'); dur.className = 'wf-dur';

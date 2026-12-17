@@ -33,6 +33,10 @@
     </div>
     <input id="search" class="l9-input" type="search" placeholder="Filter alerts…" aria-label="Filter alerts">
   </div>
+  <div id="sev-viz" class="l9-viz" hidden>
+    <div class="l9-viz-head"><span class="l9-viz-title">Alert Severity Distribution</span><span id="sev-meta" class="l9-mono"></span></div>
+    <div id="sev-bar" class="l9-seg-bar"></div>
+  </div>
   <div id="list" class="l9-triage"></div>
   <div id="empty" class="l9-empty" hidden>No alerts in this window.</div>
   <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
@@ -190,6 +194,16 @@ function render(result) {
   const firing = all.filter((r) => r.isFiring);
   const breaches = firing.filter((r) => r.sev === 'breach').length;
   const threats = firing.filter((r) => r.sev === 'threat').length;
+  const normalCount = Math.max(0, all.length - breaches - threats);
+  const sv = el('#sev-viz'), sb = el('#sev-bar'), sm = el('#sev-meta');
+  if (sv && sb) {
+    sv.hidden = all.length === 0;
+    if (sm) sm.textContent = `${breaches} breach · ${threats} threat · ${normalCount} normal`;
+    const segs = [[breaches, '#ef4444', 'Breach'], [threats, '#f97316', 'Threat'], [normalCount, '#10b981', 'Normal']].filter(([c]) => c > 0);
+    sb.replaceChildren(...segs.map(([c, col, lbl]) => {
+      const d = document.createElement('div'); d.style.width = `${(c / Math.max(1, all.length)) * 100}%`; d.style.background = col; d.title = `${lbl}: ${c}`; return d;
+    }));
+  }
   el('#breach-pill').hidden = breaches === 0;
   el('#breach-pill').textContent = `▲ ${breachCount(breaches)}`;
   el('#threat-pill').hidden = threats === 0;

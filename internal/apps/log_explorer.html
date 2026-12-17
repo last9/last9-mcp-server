@@ -2,6 +2,7 @@
 /*__MCP_APPS_TOKENS__*/
 .lg-msg{font-family:var(--l9-font-mono);font-size:11px;white-space:pre-wrap;word-break:break-word;background:var(--l9-bg-secondary);padding:8px;border:1px solid var(--l9-border);border-radius:4px;max-height:180px;overflow:auto}
 .lg-sub{font-size:11px;color:var(--l9-fg-secondary)}
+.lg-svg{display:block;width:100%;height:78px;font-family:var(--l9-font-mono)}
 </style></head><body>
 <div class="l9-shell">
   <header class="l9-strip">
@@ -30,6 +31,10 @@
       <button class="l9-btn" type="button" data-sev="info" aria-pressed="false">Info</button>
     </div>
     <input id="search" class="l9-input" type="search" placeholder="Filter logs…" aria-label="Filter logs">
+  </div>
+  <div id="hist-viz" class="l9-viz" hidden>
+    <div class="l9-viz-head"><span class="l9-viz-title">Log Volume by Severity</span><span id="hist-leg" class="l9-actions"></span></div>
+    <svg id="hist" class="lg-svg" viewBox="0 0 640 78" preserveAspectRatio="none" role="img" aria-label="Log volume histogram by severity"></svg>
   </div>
   <div id="triage" class="l9-triage"></div>
   <div id="table-wrap" class="l9-table-wrap" hidden>
@@ -128,6 +133,59 @@ function renderDrawer(row) {
   return d;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs = {}) {
+  const n = typeof document.createElementNS === 'function' ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute?.(k, String(v));
+  return n;
+}
+function renderHistogram(all) {
+  const box = el('#hist-viz'), svg = el('#hist'), leg = el('#hist-leg');
+  if (!box || !svg) return;
+  if (!all.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const buckets = Array.from({ length: 16 }, () => ({ error: 0, warn: 0, info: 0 }));
+  const times = all.map((r) => Date.parse(r.timestamp)).filter((t) => Number.isFinite(t));
+  const useTime = times.length === all.length && Math.max(...times) > Math.min(...times);
+  const minT = useTime ? Math.min(...times) : 0, spanT = useTime ? (Math.max(...times) - minT) : Math.max(1, all.length - 1);
+  all.forEach((r, idx) => {
+    const pos = useTime ? (Date.parse(r.timestamp) - minT) / spanT : idx / Math.max(1, all.length - 1);
+    const bi = Math.min(15, Math.max(0, Math.floor(pos * 15.99)));
+    buckets[bi][r.kind] += 1;
+  });
+  const maxC = Math.max(1, ...buckets.map((b) => b.error + b.warn + b.info));
+  const nodes = [];
+  for (let i = 0; i < 16; i++) {
+    const b = buckets[i], x = i * 40 + 4, bw = 32;
+    let yBot = 70;
+    for (const [k, col] of [['info', '#3a86ff'], ['warn', '#f97316'], ['error', '#ef4444']]) {
+      const h = (b[k] / maxC) * 60;
+      if (h > 0) {
+        yBot -= h;
+        const rect = svgEl('rect', { x, y: yBot.toFixed(1), width: bw, height: Math.max(2, h).toFixed(1), rx: 2, fill: col });
+        const ttl = svgEl('title'); ttl.textContent = `Bucket ${i + 1}: ${b.error} err, ${b.warn} warn, ${b.info} info`;
+        rect.append(ttl);
+        nodes.push(rect);
+      }
+    }
+  }
+  svg.replaceChildren(...nodes);
+  if (leg) {
+    leg.replaceChildren(...[['error', '#ef4444', 'Error'], ['warn', '#f97316', 'Warn'], ['info', '#3a86ff', 'Info']].map(([k, col, name]) => {
+      const chip = document.createElement('button'); chip.type = 'button'; chip.className = 'l9-legend-chip';
+      chip.setAttribute('aria-pressed', String(sevFilter === k));
+      const dot = document.createElement('i'); dot.className = 'l9-dot-leg'; dot.style.background = col;
+      chip.append(dot, name);
+      chip.onclick = () => {
+        sevFilter = sevFilter === k ? 'all' : k;
+        el('#controls').querySelectorAll('button[data-sev]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.sev === sevFilter)));
+        render();
+      };
+      return chip;
+    }));
+  }
+}
+
 function render(result) {
   const parsed = parseResult(result);
   if (parsed) {
@@ -138,6 +196,7 @@ function render(result) {
   }
   if (!latest) return;
   const all = normalizeRows(latest);
+  renderHistogram(all);
   const errors = all.filter((r) => r.kind === 'error').length;
   const warns = all.filter((r) => r.kind === 'warn').length;
   el('#err-pill').hidden = errors === 0;

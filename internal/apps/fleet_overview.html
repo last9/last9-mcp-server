@@ -32,6 +32,10 @@
       <option value="grpc_error_count">Sort: gRPC errors</option>
     </select>
   </div>
+  <div id="health-viz" class="l9-viz" hidden>
+    <div class="l9-viz-head"><span class="l9-viz-title">Fleet Health Breakdown</span><span id="health-meta" class="l9-mono"></span></div>
+    <div id="health-bar" class="l9-seg-bar"></div>
+  </div>
   <div id="triage" class="l9-triage"></div>
   <div id="table-wrap" class="l9-table-wrap" hidden>
     <table class="l9-table">
@@ -167,6 +171,22 @@ function render(result) {
   const total4xx = sum('http_4xx_count');
   const totalReq = sum('request_count');
   const errSvcs = rows.filter((r) => (r.http_5xx_count || 0) + (r.grpc_error_count || 0) > 0).length;
+  const warnSvcs = rows.filter((r) => (r.http_5xx_count || 0) + (r.grpc_error_count || 0) === 0 && (r.http_4xx_count || 0) > 0).length;
+  const healthySvcs = Math.max(0, rows.length - errSvcs - warnSvcs);
+  const hv = el('#health-viz'), hb = el('#health-bar'), hm = el('#health-meta');
+  if (hv && hb) {
+    hv.hidden = rows.length === 0;
+    if (hm) hm.textContent = `${healthySvcs} healthy · ${warnSvcs} 4xx only · ${errSvcs} 5xx/gRPC`;
+    const segs = [[errSvcs, '#ef4444', '5xx/gRPC'], [warnSvcs, '#f97316', '4xx'], [healthySvcs, '#10b981', 'Healthy']].filter(([c]) => c > 0);
+    hb.replaceChildren(...segs.map(([c, col, lbl]) => {
+      const s = document.createElement('div');
+      s.style.width = `${(c / Math.max(1, rows.length)) * 100}%`;
+      s.style.background = col;
+      s.title = `${lbl}: ${c} service${c === 1 ? '' : 's'}`;
+      return s;
+    }));
+  }
+  const maxReq = Math.max(1, ...rows.map((r) => Number(r.request_count || 0)));
 
   el('#err-pill').hidden = errSvcs === 0;
   el('#err-pill').textContent = `▲ ${errSvcs} with 5xx/gRPC errors`;
@@ -230,7 +250,15 @@ function render(result) {
       sb.onclick = () => { selectedKey = selectedKey === key ? null : key; render(); };
       tdSvc.append(sb);
       const tdEnv = document.createElement('td'); tdEnv.textContent = row.env || '—';
-      const tdReq = document.createElement('td'); tdReq.className = 'fo-num'; tdReq.textContent = fmtNum(row.request_count);
+      const tdReq = document.createElement('td'); tdReq.className = 'fo-num';
+      const reqWrap = document.createElement('div'); reqWrap.className = 'l9-bar-wrap';
+      const reqTr = document.createElement('div'); reqTr.className = 'l9-bar-track';
+      const reqFill = document.createElement('div'); reqFill.className = 'l9-bar-fill';
+      reqFill.style.width = `${Math.max(4, Math.min(100, (Number(row.request_count || 0) / maxReq) * 100))}%`;
+      reqFill.style.background = (row.http_5xx_count || 0) + (row.grpc_error_count || 0) > 0 ? '#ef4444' : '#3a86ff';
+      reqTr.append(reqFill);
+      const reqTxt = document.createElement('span'); reqTxt.textContent = fmtNum(row.request_count);
+      reqWrap.append(reqTr, reqTxt); tdReq.append(reqWrap);
       const tdRpm = document.createElement('td'); tdRpm.className = 'fo-num'; tdRpm.textContent = fmtNum(row.throughput_rpm);
       const td4 = document.createElement('td'); td4.className = 'fo-num'; td4.textContent = fmtNum(row.http_4xx_count);
       const td5 = document.createElement('td'); td5.className = 'fo-num'; td5.textContent = fmtNum(row.http_5xx_count);
