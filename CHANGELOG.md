@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `prometheus_range_query` accepts `step` as a Prometheus duration (`"15m"`, `"1h"`, `"1d"`) as well as integer seconds; durations used to fail schema validation. Sub-second or malformed durations get a local error naming `step`.
+- `get_log_attributes_for_pipeline` names `pipeline` (not `logjson_query`) in its schema, so callers copying `get_logs` arguments self-correct instead of hitting a bare additional-property rejection.
+- `get_traces` checks `select.labels` keys that can only refer to raw columns: dot-notation keys become `attributes['…']`/`resources['…']`, and unknown bare names such as `EventsAttributes` fail locally with the valid columns instead of an opaque upstream `invalid JSON pipeline` 400. Selects after an aggregate, transform, parse or select still accept earlier aliases.
+- `get_logs` and `get_traces` rewrite single-argument `$countDistinct`/`$count_distinct` aggregates to `$uniq`; they used to reach the backend and fail with `unknown function`.
+- `get_logs` drops regexp parse `labels` that only repeat `(?P<name>…)` captures, and rejects other unprefixed keys locally with guidance to omit `labels` or use `$1`; both used to fail upstream with `must start with $`.
+- `get_logs`, `get_service_logs` and `get_log_patterns` accept `message_field: "Body"` as the default instead of rejecting it as an invalid selector.
 - `get_traces` opens `_meta.reference_url` in trace mode only when the filter pins one `TraceId`; a broad filter that matched one trace, or `TraceId = X OR ...`, now links to its query instead. `trace_links` is capped at 10 instead of 25, and `execute_code` keeps at most 25 deep links per inner call and in its `_meta.links`, which previously grew with every call. `get_resource_link` tells callers to window older traces around their timestamp, since links default to the last 60 minutes (#898).
 
 ### Changed
