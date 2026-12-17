@@ -25,6 +25,9 @@ func serverInstructions(served toolsets.Set) (string, error) {
 func transportInstructions(available, direct toolsets.Set) (string, error) {
 	funcs := template.FuncMap{
 		"has": available.Allows,
+		"hidden": func(name string) bool {
+			return available.Allows(name) && !direct.Allows(name)
+		},
 		"tools": func(names ...string) string {
 			var directNames, indirectNames []string
 			for _, name := range names {
