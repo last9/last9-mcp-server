@@ -88,8 +88,8 @@ func RunChunksParallel[T any](
 				return
 			}
 			defer func() { <-sem }()
-			// select picks at random when a slot frees up after the cancel.
-			if runCtx.Err() != nil {
+			// Guard both runCtx and stopped so a queued chunk cannot slip past a racing sibling release.
+			if runCtx.Err() != nil || stopped.Load() {
 				results[i] = ChunkResult[T]{Index: i, Chunk: chunk, Err: skippedErr()}
 				return
 			}
@@ -97,10 +97,13 @@ func RunChunksParallel[T any](
 			value, err := fn(runCtx, i, chunk)
 			switch {
 			case err == nil:
-			case options.stopOn != nil && options.stopOn(err) && stopped.CompareAndSwap(false, true):
-				// Cancel before the deferred release, so no queued chunk takes this slot.
-				// Only the first stopping error stays reportable; later ones fall through.
+			case options.stopOn != nil && options.stopOn(err):
+				// Always cancel runCtx before releasing <-sem so losing racers cannot unblock queued chunks.
+				first := stopped.CompareAndSwap(false, true)
 				stop()
+				if !first && ctx.Err() == nil {
+					err = ErrSiblingChunkFailed
+				}
 			case stopped.Load() && ctx.Err() == nil:
 				err = ErrSiblingChunkFailed
 			}
