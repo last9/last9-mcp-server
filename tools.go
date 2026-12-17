@@ -912,7 +912,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.DescribeAlertChartDescription,
 	}, alerting.NewDescribeAlertChartHandler(client, cfg)))
 
-	// Register get alert evidence tool (read-only episode attribution via POST /alert_intelligence)
+	// Register get alert evidence tool (read-only episode attribution)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_alert_evidence",
 		Annotations: readOnlyTool("Get Alert Evidence"),
