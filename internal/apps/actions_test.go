@@ -6,7 +6,13 @@ import (
 	"testing"
 )
 
-func runAppActionTest(t *testing.T, slug, setup, assertion string) {
+type appActionTest struct {
+	slug      string
+	setup     string
+	assertion string
+}
+
+func runAppActionTest(t *testing.T, tc appActionTest) {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -14,7 +20,7 @@ func runAppActionTest(t *testing.T, slug, setup, assertion string) {
 	}
 	var spec AppSpec
 	for _, candidate := range All() {
-		if candidate.Slug == slug {
+		if candidate.Slug == tc.slug {
 			spec = candidate
 			break
 		}
@@ -23,7 +29,7 @@ func runAppActionTest(t *testing.T, slug, setup, assertion string) {
 	start := strings.Index(rendered, `<script type="module">`)
 	end := strings.LastIndex(rendered, `</script>`)
 	if start < 0 || end <= start {
-		t.Fatalf("%s: script module missing", slug)
+		t.Fatalf("%s: script module missing", tc.slug)
 	}
 	module := rendered[start+len(`<script type="module">`) : end]
 	prelude := `
@@ -43,9 +49,9 @@ globalThis.requestAnimationFrame = (cb) => cb();
 globalThis.getComputedStyle = () => ({ getPropertyValue(){ return ''; } });
 `
 	cmd := exec.Command(node, "--input-type=module")
-	cmd.Stdin = strings.NewReader(prelude + setup + module + assertion)
+	cmd.Stdin = strings.NewReader(prelude + tc.setup + module + tc.assertion)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%s interaction failed: %v\n%s", slug, err, out)
+		t.Fatalf("%s interaction failed: %v\n%s", tc.slug, err, out)
 	}
 }
 
@@ -77,7 +83,7 @@ const rule = create?.arguments?.alert_rule;
 if (rule?.primary_indicator !== 'latency' || rule?.expression_args?.latency?.id !== 'kpi-1' || rule?.expression !== 'latency') throw new Error('invalid alert_rule: ' + JSON.stringify(rule));
 if (rule?.condition !== 'expr > 500' || rule?.alert_condition !== 'count_true(result) >= 3' || rule?.eval_window !== 5) throw new Error('static fields missing: ' + JSON.stringify(rule));
 `
-	runAppActionTest(t, "alert-builder", setup, assertion)
+	runAppActionTest(t, appActionTest{slug: "alert-builder", setup: setup, assertion: assertion})
 }
 
 func TestDropRuleBuilderDoesNotExposeUnscopedCreate(t *testing.T) {
@@ -90,7 +96,7 @@ const labels = [...elements.values()].flatMap(descendants).map(e => e.textConten
 if (labels.includes('Create drop rule')) throw new Error('unsafe create action is still exposed');
 if (calls.some(c => c.name === 'add_drop_rule')) throw new Error('add_drop_rule was called');
 `
-	runAppActionTest(t, "drop-rule-builder", setup, assertion)
+	runAppActionTest(t, appActionTest{slug: "drop-rule-builder", setup: setup, assertion: assertion})
 }
 
 func TestTraceWaterfallRelatedLogsUseTraceWindow(t *testing.T) {
@@ -112,5 +118,5 @@ const call = calls.find(c => c.name === 'get_service_logs');
 if (call?.arguments?.start_time_iso !== '2026-12-15T08:00:00Z' || call?.arguments?.end_time_iso !== '2026-12-15T08:05:00Z') throw new Error('trace window missing: ' + JSON.stringify(call));
 if ('lookback_minutes' in call.arguments) throw new Error('lookback must not accompany absolute bounds');
 `
-	runAppActionTest(t, "trace-waterfall", setup, assertion)
+	runAppActionTest(t, appActionTest{slug: "trace-waterfall", setup: setup, assertion: assertion})
 }
