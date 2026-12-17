@@ -1,1 +1,1 @@
-Metadata only.
+Returns: metadata only.
