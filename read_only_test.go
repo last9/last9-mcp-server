@@ -295,15 +295,17 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestUserScopesNarrowToReadOnly(t *testing.T) {
 	const scopeNote = "## Read-only access"
+	const writeToolsNote = "Write/mutation tools remain direct MCP tools"
 	tests := []struct {
-		name       string
-		filter     toolsets.Filter
-		headers    map[string]string
-		query      string
-		wantWrite  bool
-		wantNote   bool
-		wantCode   bool
-		wantAbsent string
+		name          string
+		filter        toolsets.Filter
+		headers       map[string]string
+		query         string
+		wantWrite     bool
+		wantNote      bool
+		wantCode      bool
+		wantWriteNote bool
+		wantAbsent    string
 	}{
 		{name: "no header keeps writes", wantWrite: true},
 		{name: "blank header keeps writes", headers: map[string]string{userScopesHeader: " "}, wantWrite: true},
@@ -312,6 +314,7 @@ func TestUserScopesNarrowToReadOnly(t *testing.T) {
 		{name: "comma and case are accepted", headers: map[string]string{userScopesHeader: "READ,Delete"}, wantNote: true},
 		{name: "intersects with toolsets", headers: map[string]string{userScopesHeader: "read", toolsetsHeader: "alerts"}, wantNote: true, wantAbsent: "get_logs"},
 		{name: "read scope in code mode", headers: map[string]string{userScopesHeader: "read"}, query: "?mode=code", wantNote: true, wantCode: true},
+		{name: "write scope in code mode", headers: map[string]string{userScopesHeader: "read write"}, query: "?mode=code", wantWrite: true, wantCode: true, wantWriteNote: true},
 		{name: "write scope never widens a read-only startup", filter: toolsets.Filter{ReadOnly: true}, headers: map[string]string{userScopesHeader: "write"}, wantNote: true},
 		{name: "read scope on a read-only startup keeps it", filter: toolsets.Filter{ReadOnly: true}, headers: map[string]string{userScopesHeader: "read"}, wantNote: true},
 		{name: "read-only startup without header notes it", filter: toolsets.Filter{ReadOnly: true}, wantNote: true},
@@ -365,6 +368,9 @@ func TestUserScopesNarrowToReadOnly(t *testing.T) {
 			instructions := session.InitializeResult().Instructions
 			if got := strings.Contains(instructions, scopeNote); got != tt.wantNote {
 				t.Errorf("instructions mention read-only access = %v, want %v", got, tt.wantNote)
+			}
+			if got := strings.Contains(instructions, writeToolsNote); got != tt.wantWriteNote {
+				t.Errorf("instructions say write tools remain direct = %v, want %v", got, tt.wantWriteNote)
 			}
 		})
 	}
