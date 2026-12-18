@@ -184,7 +184,7 @@ function expressionsForMode(expression) {
   const adaptive = expression.match(/^adaptive_std_cmp\(\s*(.+?)\s*,\s*[^,]+\s*,\s*[^,)]+\s*\)$/);
   const isStatic = el('#f-rtype').value === 'static';
   if (isStatic === Boolean(adaptive)) return null;
-  return { create: expression, validate: isStatic ? expression : adaptive[1] };
+  return { create: expression, validate: isStatic ? expression : adaptive[1], singleIndicator: !isStatic };
 }
 
 function escapeRegExp(value) {
@@ -214,6 +214,7 @@ function alertDraft() {
   if (!expressions) return { modeError: true };
   const used = expressionBindings(expressions.validate);
   if (!used?.length || !used.some((kpi) => kpi.id === primary.id)) return { bindingError: true };
+  if (expressions.singleIndicator && (used.length !== 1 || expressions.validate !== used[0].name)) return { adaptiveBindingError: true };
   const indicators = Object.fromEntries(used.map((kpi) => [kpi.name, kpi.id]));
   const expressionArgs = Object.fromEntries(used.map((kpi) => [kpi.name, { id: kpi.id }]));
   const signature = JSON.stringify({ entityID: bindings.entityID, expressions, indicators, primary: primary.name });
@@ -241,6 +242,7 @@ el('#validate-btn').onclick = async () => {
   if (!draft) { showBanner('Load alert bindings and enter an expression first.', 'error'); return; }
   if (draft.modeError) { showExpressionModeError(); return; }
   if (draft.bindingError) { showBanner('Every KPI in the expression must use a loaded binding, including the primary KPI.', 'error'); return; }
+  if (draft.adaptiveBindingError) { showBanner('Anomaly alerts require exactly one loaded KPI as the adaptive_std_cmp primary indicator.', 'error'); return; }
   showBanner('Validating expression…', '');
   try {
     const res = await app.callServerTool({ name: 'validate_alert_expression', arguments: { entity_id: bindings.entityID, expression: draft.expressions.validate, indicators_used: draft.indicators } });
@@ -258,6 +260,7 @@ el('#create-btn').onclick = async () => {
   const isStatic = el('#f-rtype').value === 'static';
   if (draft.modeError) { showExpressionModeError(); return; }
   if (draft.bindingError) { showBanner('Every KPI in the expression must use a loaded binding, including the primary KPI.', 'error'); return; }
+  if (draft.adaptiveBindingError) { showBanner('Anomaly alerts require exactly one loaded KPI as the adaptive_std_cmp primary indicator.', 'error'); return; }
   if (validatedDraftSignature !== draft.signature) { showBanner('Validate the current expression before creating the alert.', 'error'); return; }
   const condition = el('#f-condition').value.trim(), alertCondition = el('#f-alert-condition').value.trim();
   const evalWindow = Number(el('#f-eval-window').value);
