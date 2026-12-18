@@ -114,18 +114,31 @@ func TestExecuteCodeKeepsCallLinksOutOfText(t *testing.T) {
 		successURL = "https://app.last9.io/traces/query?service=checkout&window=60"
 		failureURL = "https://app.last9.io/logs/query?service=checkout&window=60"
 	)
-	reg := NewRegistry([]ToolEntry{{
-		Name: "get_traces",
-		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
-			return &mcp.CallToolResult{
-				Meta:    mcp.Meta{"reference_url": successURL, "links": []map[string]string{{"label": "Open traces", "url": successURL}}},
-				Content: []mcp.Content{&mcp.TextContent{Text: `{"ok":true}`}},
-			}, nil
+	reg := NewRegistry([]ToolEntry{
+		{
+			Name: "get_traces",
+			Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{
+					Meta:    mcp.Meta{"reference_url": successURL, "links": []map[string]string{{"label": "Open traces", "url": successURL}}},
+					Content: []mcp.Content{&mcp.TextContent{Text: `{"ok":true}`}},
+				}, nil
+			},
 		},
-	}})
+		{
+			Name: "get_logs",
+			Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{
+					Meta:    mcp.Meta{"reference_url": failureURL, "links": []map[string]string{{"label": "Open logs", "url": failureURL}}},
+					IsError: true,
+					Content: []mcp.Content{&mcp.TextContent{Text: `{"error":"query rejected"}`}},
+				}, nil
+			},
+		},
+	})
 	result, _, err := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))(
 		context.Background(), nil, ExecuteCodeArgs{Code: `
 			last9.get_traces({service: "checkout"});
+			try { last9.get_logs({service: "checkout"}); } catch (_) {}
 			return "done";
 		`})
 	if err != nil {
@@ -144,8 +157,8 @@ func TestExecuteCodeKeepsCallLinksOutOfText(t *testing.T) {
 	if err := json.Unmarshal(structuredJSON, &structured); err != nil {
 		t.Fatalf("decode structured content: %v", err)
 	}
-	if len(text.Calls) != 1 || len(structured.Calls) != 1 {
-		t.Fatalf("call counts: text=%d structured=%d, want 1 each", len(text.Calls), len(structured.Calls))
+	if len(text.Calls) != 2 || len(structured.Calls) != 2 {
+		t.Fatalf("call counts: text=%d structured=%d, want 2 each", len(text.Calls), len(structured.Calls))
 	}
 	for _, call := range text.Calls {
 		if call.ReferenceURL != "" || len(call.Links) != 0 {
@@ -155,16 +168,11 @@ func TestExecuteCodeKeepsCallLinksOutOfText(t *testing.T) {
 	if structured.Calls[0].ReferenceURL != successURL || len(structured.Calls[0].Links) != 1 {
 		t.Errorf("structured call links = reference_url=%q links=%v", structured.Calls[0].ReferenceURL, structured.Calls[0].Links)
 	}
-	if links, _ := result.Meta["links"].([]map[string]string); len(links) != 1 {
-		t.Errorf("_meta.links = %v, want the deduplicated call link", result.Meta["links"])
+	if structured.Calls[1].ReferenceURL != failureURL || len(structured.Calls[1].Links) != 1 {
+		t.Errorf("failed structured call links = reference_url=%q links=%v", structured.Calls[1].ReferenceURL, structured.Calls[1].Links)
 	}
-
-	failed := withoutSuccessfulCallEvidence(ExecuteCodeEvidence{Calls: []CallRecord{{
-		Tool: "get_logs", IsError: true, ReferenceURL: failureURL,
-		Links: []map[string]string{{"label": "Open logs", "url": failureURL}},
-	}}})
-	if call := failed.Calls[0]; call.ReferenceURL != "" || len(call.Links) != 0 {
-		t.Errorf("failed text call carries links: reference_url=%q links=%v", call.ReferenceURL, call.Links)
+	if links, _ := result.Meta["links"].([]map[string]string); len(links) != 2 {
+		t.Errorf("_meta.links = %v, want both deduplicated call links", result.Meta["links"])
 	}
 }
 
@@ -949,7 +957,7 @@ func TestExecuteCodePreservesInnerToolMetaLinks(t *testing.T) {
 			Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
 				return &mcp.CallToolResult{
 					IsError: true,
-					Meta:    mcp.Meta{"reference_url": "https://app.last9.io/v2/organizations/acme/should-not-leak"},
+					Meta:    mcp.Meta{"reference_url": "https://app.last9.io/v2/organizations/acme/failed-query"},
 					Content: []mcp.Content{&mcp.TextContent{Text: "failed"}},
 				}, nil
 			},
@@ -961,16 +969,17 @@ func TestExecuteCodePreservesInnerToolMetaLinks(t *testing.T) {
 		t.Fatalf("execute code: %v", err)
 	}
 	wantURL := "https://app.last9.io/v2/organizations/acme/traces?trace=abc"
+	wantErrorURL := "https://app.last9.io/v2/organizations/acme/failed-query"
 	meta := buildExecuteCodeMeta(nil, run)
 	if gotURL, _ := meta["reference_url"].(string); gotURL != wantURL {
 		t.Fatalf("meta[reference_url] = %#v, want %q", meta["reference_url"], wantURL)
 	}
 	links, ok := meta["links"].([]map[string]string)
-	if !ok || len(links) != 1 || links[0]["url"] != wantURL {
-		t.Fatalf("meta[links] = %#v, want 1 link %q", meta["links"], wantURL)
+	if !ok || len(links) != 2 || links[0]["url"] != wantURL || links[1]["url"] != wantErrorURL {
+		t.Fatalf("meta[links] = %#v, want links %q and %q", meta["links"], wantURL, wantErrorURL)
 	}
 	evidence := executeCodeEvidence(run, "", false)
-	if len(evidence.Calls) != 2 || evidence.Calls[0].ReferenceURL != wantURL || evidence.Calls[1].ReferenceURL != "" {
+	if len(evidence.Calls) != 2 || evidence.Calls[0].ReferenceURL != wantURL || evidence.Calls[1].ReferenceURL != wantErrorURL {
 		t.Fatalf("unexpected call records: %+v", evidence.Calls)
 	}
 }

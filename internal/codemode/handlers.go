@@ -305,9 +305,6 @@ func buildExecuteCodeMeta(execErr error, res *RunResult) mcp.Meta {
 	var allLinks []map[string]string
 	var primaryURL string
 	for _, call := range res.Calls {
-		if call.IsError {
-			continue
-		}
 		if primaryURL == "" && call.ReferenceURL != "" {
 			primaryURL = call.ReferenceURL
 		}
