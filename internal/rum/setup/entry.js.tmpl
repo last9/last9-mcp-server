@@ -1,0 +1,11 @@
+// Run before rendering the app. L9RUM comes from the script tag in index.html.
+L9RUM.init({
+  baseUrl: "{{.BaseURL}}",
+  headers: { clientToken: "<client-web-browser-token>" },
+  resourceAttributes: {
+    serviceName: "{{.App}}",
+    deploymentEnvironment: "{{.Env}}",
+    appVersion: {{.VersionExpr}},
+  },
+  sampleRate: 100, // while verifying; lower it for production traffic
+});

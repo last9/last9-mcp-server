@@ -147,6 +147,14 @@ var promptDescriptionFiles = map[string]string{
 	"update_dashboard.md":                  prompts.UpdateDashboardDescription,
 	"validate_alert_expression.md":         prompts.ValidateAlertExpressionDescription,
 	"validate_dashboard.md":                prompts.ValidateDashboardDescription,
+	"list_rum_applications.md":             prompts.ListRUMApplicationsDescription,
+	"get_rum_summary.md":                   prompts.GetRUMSummaryDescription,
+	"get_rum_errors.md":                    prompts.GetRUMErrorsDescription,
+	"get_rum_setup.md":                     prompts.GetRUMSetupDescription,
+	"get_rum_vitals_breakdown.md":          prompts.GetRUMVitalsBreakdownDescription,
+	"search_rum_sessions.md":               prompts.SearchRUMSessionsDescription,
+	"get_rum_session.md":                   prompts.GetRUMSessionDescription,
+	"get_rum_network.md":                   prompts.GetRUMNetworkDescription,
 }
 
 var simplePromptDescriptionFiles = map[string]bool{
@@ -601,6 +609,21 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 		description string
 		phrases     []string
 	}{
+		{
+			name:        "deployment identity",
+			description: prompts.AnalyzeChangeImpactDescription,
+			phrases:     []string{"call `get_change_events` first", "match the deployment by time", "Never combine forms"},
+		},
+		{
+			name:        "latency spike evidence",
+			description: prompts.GetServicePerformanceDetails,
+			phrases:     []string{"For a latency spike", "requested percentile in `response_times`", "full requested window", "p99", "halves", "Call `get_service_profile` first"},
+		},
+		{
+			name:        "recovery versus a spike within one window",
+			description: prompts.GetAPMServiceDeviationsDescription,
+			phrases:     []string{"Latency spike within one window: `get_service_performance_details`", "returned windows and limitations, then stop", "p99 or halves of one window: `get_service_performance_details`"},
+		},
 		{
 			name:        "get_service_logs last-N raw mode",
 			description: prompts.GetServiceLogsDescription,

@@ -1,6 +1,6 @@
-Summarize one service. For operations use `get_service_operations_summary`.
+Summarize one service, including p99 and latency changes between halves of one window. Call `get_service_profile` first. For a latency spike, check the requested percentile in `response_times` over the full requested window before investigating causes. For operations use `get_service_operations_summary`.
 
-Call `get_service_profile` first. Follow signal_shape and telemetry (`last9://reference/investigation`). Rediscover on conflict (15 min TTL).
+Follow signal_shape and telemetry (`last9://reference/investigation`). Rediscover on conflict (15 min TTL).
 
 Verify names with `did_you_mean` or `get_service_environments`. Use `get_service_summary` for regex. One RFC3339 bound anchors lookback_minutes, both define an exact interval.
 
