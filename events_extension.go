@@ -16,6 +16,10 @@ import (
 
 const eventsProtocolVersion = "2026-07-28"
 
+func supportsEventsProtocol(protocolVersion string) bool {
+	return protocolVersion >= eventsProtocolVersion
+}
+
 func registerEvents(
 	server *last9mcp.Last9MCPServer, cfg models.Config, served toolsets.Set, reg *sessionRegistry,
 ) (*events.Manager, error) {
@@ -121,7 +125,7 @@ func eventsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if versioned, ok := req.(interface{ ProtocolVersion() string }); ok {
 			protocolVersion = versioned.ProtocolVersion()
 		}
-		if strings.HasPrefix(method, "events/") && protocolVersion < eventsProtocolVersion {
+		if strings.HasPrefix(method, "events/") && !supportsEventsProtocol(protocolVersion) {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "method not found"}
 		}
 		result, err := next(ctx, method, req)
@@ -129,7 +133,7 @@ func eventsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 			return result, err
 		}
 		var capabilities *mcp.ServerCapabilities
-		if r, ok := result.(*mcp.DiscoverResult); ok && protocolVersion >= eventsProtocolVersion {
+		if r, ok := result.(*mcp.DiscoverResult); ok && supportsEventsProtocol(protocolVersion) {
 			capabilities = r.Capabilities
 		}
 		if capabilities != nil {
