@@ -996,7 +996,6 @@ func TestHTTPAppsCapabilityComesFromInitializeSession(t *testing.T) {
 	if !strings.Contains(raw, `"resourceUri":"ui://last9/metric-chart"`) {
 		t.Fatalf("tools/list did not retain Apps capability: %s", raw)
 	}
-	// Multi-app registration also attaches UI metadata across tools when registered.
 	if strings.Contains(raw, `"anthropic/alwaysLoad"`) && !strings.Contains(raw, `"visibility"`) {
 		t.Fatalf("tools/list missing visibility: %s", raw)
 	}
