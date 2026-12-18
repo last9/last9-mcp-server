@@ -136,6 +136,8 @@ func withoutSuccessfulCallEvidence(evidence ExecuteCodeEvidence) ExecuteCodeEvid
 			call.Evidence = nil
 			call.EvidenceTruncated = false
 		}
+		call.ReferenceURL = ""
+		call.Links = nil
 		calls[i] = call
 	}
 	evidence.Calls = calls
