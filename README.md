@@ -550,7 +550,7 @@ curl -s -X POST http://localhost:8080/mcp \
 
 A gateway that has verified the caller's token can send its scopes in `X-Last9-User-Scopes` (space or comma separated, for example `read` or `read write`). When they lack `write`, the request gets the `--read-only` surface for its toolsets and mode, including any `--allow-write-tools` removed, and the instructions, as on any `--read-only` server, tell the agent how to get write access. A missing or blank header, or one that includes `write`, leaves the request unchanged, and the header never re-enables tools hidden by `--read-only`. It hides tools only; the gateway must still enforce scope on every call.
 
-Each distinct effective set is served by its own server, built on its first request (tens of milliseconds) and kept until shutdown; a request restating the startup set reuses the startup server. There is no eviction: only named toolsets are accepted, so the cache holds at most one server per combination of them, per mode and per read-only variant (135 combinations today, about 75 MB of live heap together; a full cache settled near 230 MB resident in testing).
+Each distinct effective set is served by its own server, built on its first request (tens of milliseconds); a request restating the startup set reuses the startup server. Each per-mode and read-only-variant cache retains at most eight inactive servers. A server handling an active request stays pinned until that request completes. When the cache exceeds the limit, it removes the least-recently-used inactive server and shuts it down immediately; requesting that set again rebuilds it.
 
 ### Build from Source
 
