@@ -179,10 +179,12 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	defer ts.Close()
 
 	// Mcp-Name mismatch on events/poll returns InvalidParams (-32602).
-	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"last9.alert.state_changed"}}`))
+	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"last9.alert.state_changed","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set(events.EventNameHeader, "last9.wrong.event")
+	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "events/poll")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -197,9 +199,11 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	// SSE events/stream streams active + event frames over HTTP and stops on client cancel.
 	ctx, cancel := context.WithTimeout(context.Background(), 220*time.Millisecond)
 	defer cancel()
-	streamReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"events/stream","params":{"name":"last9.alert.state_changed","heartbeatMs":15}}`))
+	streamReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"events/stream","params":{"name":"last9.alert.state_changed","heartbeatMs":15,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`))
 	streamReq.Header.Set("Content-Type", "application/json")
 	streamReq.Header.Set("Accept", "application/json, text/event-stream")
+	streamReq.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	streamReq.Header.Set("Mcp-Method", "events/stream")
 	streamResp, err := http.DefaultClient.Do(streamReq)
 	if err != nil {
 		t.Fatal(err)
