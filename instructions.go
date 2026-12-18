@@ -59,8 +59,9 @@ func transportInstructions(available, direct toolsets.Set) (string, error) {
 
 const codeModeInstructionsNote = "\n\n## Code mode\n" +
 	"Read-only Last9 tools are available through `search_tools` and `execute_code`. " +
-	"Use `search_tools` to discover tool names and typed signatures, then run sandboxed JavaScript in `execute_code` calling `last9.<tool_name>(args)` or `last9.parallel(...)` to filter and aggregate before returning. " +
-	"Write/mutation tools remain direct MCP tools so approval prompts apply."
+	"Use `search_tools` to discover tool names and typed signatures, then run sandboxed JavaScript in `execute_code` calling `last9.<tool_name>(args)` or `last9.parallel(...)` to filter and aggregate before returning."
+
+const codeModeWriteInstructionsNote = " Write/mutation tools remain direct MCP tools so approval prompts apply."
 
 const readOnlyInstructionsNote = "\n\n## Read-only access\n" +
 	"This connection is read-only: tools that create, change or delete alerts, dashboards and other resources are not served, except any named above. " +
@@ -101,6 +102,9 @@ func registerServerInstructions(server *last9mcp.Last9MCPServer, surface registe
 	}
 	if mode.enabled {
 		instructions += codeModeInstructionsNote
+		if !readOnly {
+			instructions += codeModeWriteInstructionsNote
+		}
 		for name := range mode.directTools {
 			if surface.available.Allows(name) {
 				instructions += codeModeDirectInstructionsNote
