@@ -1103,6 +1103,37 @@ func TestCancelHTTPRequestsOnShutdown(t *testing.T) {
 	<-done
 }
 
+type shutdownCache struct {
+	called bool
+	err    error
+}
+
+func (*shutdownCache) handler(toolsets.Set) (http.Handler, error) { return nil, nil }
+
+func (c *shutdownCache) shutdown(context.Context) error {
+	c.called = true
+	return c.err
+}
+
+func TestHTTPServerShutdownIncludesReadOnlyCaches(t *testing.T) {
+	startup := newRegisterTestServer(t)
+	standardErr := errors.New("standard read-only shutdown")
+	codeErr := errors.New("code read-only shutdown")
+	standard := &shutdownCache{err: standardErr}
+	code := &shutdownCache{err: codeErr}
+	h := NewHTTPServer(startup, models.Config{}, nil)
+	h.readServers = standard
+	h.readCodeServers = code
+
+	err := h.shutdownMCPServers(context.Background())
+	if !standard.called || !code.called {
+		t.Fatalf("read-only cache shutdowns: standard=%v code=%v", standard.called, code.called)
+	}
+	if !errors.Is(err, standardErr) || !errors.Is(err, codeErr) {
+		t.Fatalf("shutdown error = %v, want both read-only cache errors", err)
+	}
+}
+
 // postMCP posts one JSON-RPC body, sending sessionID as Mcp-Session-Id when set, and returns
 // the status, the response's Mcp-Session-Id and its body.
 func postMCP(t *testing.T, url, sessionID, body string) (int, string, string) {
