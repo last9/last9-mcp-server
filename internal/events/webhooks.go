@@ -1,0 +1,633 @@
+package events
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/last9api"
+	apievents "last9-mcp/internal/last9api/mcpevents"
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+)
+
+const (
+	defaultSubscriptionTTLMs = int64(3600000)
+	webhookHTTPTimeout       = 10 * time.Second
+)
+
+// SubscriptionRecord holds a webhook subscription managed by SubscriptionStore.
+type SubscriptionRecord struct {
+	ID                   string
+	EventName            string
+	Arguments            json.RawMessage
+	CallbackURL          string
+	Secret               string
+	Cursor               string
+	RefreshBefore        string
+	ExpiresAt            time.Time
+	DeliveryStatus       string
+	AuthorizationContext string
+}
+
+// SubscriptionStore persists and delivers webhook subscriptions.
+type SubscriptionStore interface {
+	CreateOrRefresh(ctx context.Context, record SubscriptionRecord) (SubscriptionRecord, error)
+	Delete(ctx context.Context, id string) error
+	ListActive(ctx context.Context) ([]SubscriptionRecord, error)
+	Deliver(ctx context.Context, record SubscriptionRecord, occurrence EventOccurrence, nextCursor string) error
+	CommitCursor(ctx context.Context, record SubscriptionRecord, nextCursor string) error
+}
+
+// APISubscriptionStore delegates webhook persistence and signed delivery to the Last9 API.
+type APISubscriptionStore struct {
+	httpClient *http.Client
+	cfg        models.Config
+}
+
+// NewAPISubscriptionStore creates an API-backed webhook subscription store.
+func NewAPISubscriptionStore(httpClient *http.Client, cfg models.Config) *APISubscriptionStore {
+	return &APISubscriptionStore{httpClient: httpClient, cfg: cfg}
+}
+
+func (s *APISubscriptionStore) client() *last9api.Client {
+	return last9api.NewClient(s.httpClient, s.cfg)
+}
+
+func (s *APISubscriptionStore) CreateOrRefresh(ctx context.Context, record SubscriptionRecord) (SubscriptionRecord, error) {
+	ttlMs := defaultSubscriptionTTLMs
+	if !record.ExpiresAt.IsZero() {
+		ttlMs = max(time.Until(record.ExpiresAt).Milliseconds(), 60000)
+	}
+	sub, err := apievents.CreateSubscription(ctx, s.client(), apievents.CreateSubscriptionInput{
+		ID:                   record.ID,
+		EventName:            record.EventName,
+		Arguments:            record.Arguments,
+		CallbackURL:          record.CallbackURL,
+		Secret:               record.Secret,
+		Cursor:               record.Cursor,
+		TTLMs:                ttlMs,
+		AuthorizationContext: record.AuthorizationContext,
+	})
+	if err != nil {
+		var upstreamErr *utils.UpstreamHTTPError
+		if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
+			return SubscriptionRecord{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+		}
+		return SubscriptionRecord{}, err
+	}
+	expiresAt, _ := time.Parse(time.RFC3339, sub.ExpiresAt)
+	return SubscriptionRecord{
+		ID:                   sub.ID,
+		EventName:            sub.EventName,
+		Arguments:            sub.Arguments,
+		CallbackURL:          sub.CallbackURL,
+		Cursor:               sub.Cursor,
+		RefreshBefore:        sub.RefreshBefore,
+		ExpiresAt:            expiresAt,
+		DeliveryStatus:       sub.DeliveryStatus,
+		AuthorizationContext: sub.AuthorizationContext,
+	}, nil
+}
+
+func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
+	err := apievents.DeleteSubscription(ctx, s.client(), id)
+	var upstreamErr *utils.UpstreamHTTPError
+	if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
+		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+	}
+	return err
+}
+
+func (s *APISubscriptionStore) ListActive(ctx context.Context) ([]SubscriptionRecord, error) {
+	items, err := apievents.ListSubscriptions(ctx, s.client())
+	if err != nil {
+		return nil, err
+	}
+	records := make([]SubscriptionRecord, 0, len(items))
+	for _, item := range items {
+		expiresAt, _ := time.Parse(time.RFC3339, item.ExpiresAt)
+		records = append(records, SubscriptionRecord{
+			ID:                   item.ID,
+			EventName:            item.EventName,
+			Arguments:            item.Arguments,
+			CallbackURL:          item.CallbackURL,
+			Cursor:               item.Cursor,
+			RefreshBefore:        item.RefreshBefore,
+			ExpiresAt:            expiresAt,
+			DeliveryStatus:       item.DeliveryStatus,
+			AuthorizationContext: item.AuthorizationContext,
+		})
+	}
+	return records, nil
+}
+
+func (s *APISubscriptionStore) Deliver(ctx context.Context, record SubscriptionRecord, occurrence EventOccurrence, nextCursor string) error {
+	occurrence.Cursor = &nextCursor
+	payload, err := json.Marshal(occurrence)
+	if err != nil {
+		return err
+	}
+	_, err = apievents.DeliverEvent(ctx, s.client(), apievents.DeliverEventInput{
+		SubscriptionID: record.ID,
+		EventID:        occurrence.EventID,
+		Payload:        payload,
+		Cursor:         nextCursor,
+	})
+	return err
+}
+
+func (s *APISubscriptionStore) CommitCursor(ctx context.Context, record SubscriptionRecord, nextCursor string) error {
+	record.Cursor = nextCursor
+	_, err := s.CreateOrRefresh(ctx, record)
+	return err
+}
+
+// MemorySubscriptionStore stores webhook subscriptions in memory and delivers signed webhooks directly.
+type MemorySubscriptionStore struct {
+	mu         sync.Mutex
+	items      map[string]SubscriptionRecord
+	seq        int64
+	httpClient *http.Client
+	now        func() time.Time
+}
+
+// NewMemorySubscriptionStore builds an in-memory webhook store with SSRF-safe delivery.
+func NewMemorySubscriptionStore() *MemorySubscriptionStore {
+	return &MemorySubscriptionStore{
+		items:      map[string]SubscriptionRecord{},
+		httpClient: newLocalWebhookClient(),
+		now:        func() time.Time { return utils.Now().UTC() },
+	}
+}
+
+// SetHTTPClientForTests overrides the HTTP client used for challenge and webhook delivery.
+func (s *MemorySubscriptionStore) SetHTTPClientForTests(client *http.Client) {
+	s.httpClient = client
+}
+
+func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record SubscriptionRecord) (SubscriptionRecord, error) {
+	if record.ID == "" {
+		s.mu.Lock()
+		s.seq++
+		record.ID = fmt.Sprintf("sub-%d", s.seq)
+		s.mu.Unlock()
+	} else {
+		s.mu.Lock()
+		existing, ok := s.items[record.ID]
+		s.mu.Unlock()
+		if !ok {
+			return SubscriptionRecord{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+		}
+		if record.Secret == "" {
+			record.Secret = existing.Secret
+		}
+	}
+	if record.Secret == "" {
+		return SubscriptionRecord{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "webhook secret is required"}
+	}
+	if err := s.verifyChallenge(ctx, record); err != nil {
+		return SubscriptionRecord{}, NewEventsError(CodeCallbackEndpointError, err.Error(), map[string]string{"reason": "challenge_failed"})
+	}
+	if record.ExpiresAt.IsZero() {
+		record.ExpiresAt = s.now().Add(time.Hour)
+	}
+	record.RefreshBefore = record.ExpiresAt.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
+	record.DeliveryStatus = "healthy"
+
+	s.mu.Lock()
+	s.items[record.ID] = record
+	s.mu.Unlock()
+	return record, nil
+}
+
+func (s *MemorySubscriptionStore) Delete(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.items[id]; !ok {
+		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+	}
+	delete(s.items, id)
+	return nil
+}
+
+func (s *MemorySubscriptionStore) ListActive(_ context.Context) ([]SubscriptionRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	records := make([]SubscriptionRecord, 0, len(s.items))
+	for id, item := range s.items {
+		if item.ExpiresAt.Before(now) {
+			delete(s.items, id)
+			continue
+		}
+		records = append(records, item)
+	}
+	return records, nil
+}
+
+func (s *MemorySubscriptionStore) Deliver(ctx context.Context, record SubscriptionRecord, occurrence EventOccurrence, nextCursor string) error {
+	occurrence.Cursor = &nextCursor
+	body, err := json.Marshal(occurrence)
+	if err != nil {
+		return err
+	}
+	if _, err := s.postSigned(ctx, record, occurrence.EventID, body); err != nil {
+		s.mu.Lock()
+		if item, ok := s.items[record.ID]; ok {
+			item.DeliveryStatus = "failing"
+			s.items[record.ID] = item
+		}
+		s.mu.Unlock()
+		return err
+	}
+	s.mu.Lock()
+	if item, ok := s.items[record.ID]; ok {
+		item.DeliveryStatus = "healthy"
+		s.items[record.ID] = item
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *MemorySubscriptionStore) CommitCursor(_ context.Context, record SubscriptionRecord, nextCursor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, ok := s.items[record.ID]
+	if !ok {
+		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+	}
+	item.Cursor = nextCursor
+	s.items[record.ID] = item
+	return nil
+}
+
+func (s *MemorySubscriptionStore) verifyChallenge(ctx context.Context, record SubscriptionRecord) error {
+	tokenBytes := make([]byte, 12)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return err
+	}
+	challenge := hex.EncodeToString(tokenBytes)
+	body, err := json.Marshal(map[string]string{
+		"type":           "challenge",
+		"challenge":      challenge,
+		"subscriptionId": record.ID,
+	})
+	if err != nil {
+		return err
+	}
+	respBody, err := s.postSigned(ctx, record, "challenge-"+record.ID, body)
+	if err != nil {
+		return fmt.Errorf("webhook challenge failed: %w", err)
+	}
+	var ack struct {
+		Challenge string `json:"challenge"`
+	}
+	if err := json.Unmarshal(respBody, &ack); err != nil || ack.Challenge != challenge {
+		return fmt.Errorf("webhook challenge response mismatch")
+	}
+	return nil
+}
+
+func (s *MemorySubscriptionStore) postSigned(ctx context.Context, record SubscriptionRecord, messageID string, body []byte) ([]byte, error) {
+	ts := strconv.FormatInt(s.now().Unix(), 10)
+	sig, err := SignStandardWebhook(record.Secret, messageID, ts, body)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, record.CallbackURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("webhook-id", messageID)
+	req.Header.Set("webhook-timestamp", ts)
+	req.Header.Set("webhook-signature", sig)
+	req.Header.Set("X-MCP-Subscription-Id", record.ID)
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("webhook returned status %d", resp.StatusCode)
+	}
+	return respBody, nil
+}
+
+// Subscribe creates or refreshes a webhook subscription after validating mode, URL, and arguments.
+func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) (*SubscribeEventsResult, error) {
+	if params == nil || strings.TrimSpace(params.Name) == "" {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing event name"}
+	}
+	descriptor, ok := LookupDescriptor(m.served, params.Name)
+	if !ok {
+		return nil, NewEventsError(CodeNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name), map[string]string{"kind": "event"})
+	}
+	if params.Delivery.Mode != DeliveryModeWebhook || !SupportsDelivery(descriptor, params.Delivery.Mode) {
+		return nil, NewEventsError(CodeUnsupported, fmt.Sprintf("delivery mode %q is not supported", params.Delivery.Mode), map[string]string{"feature": "deliveryMode", "value": params.Delivery.Mode})
+	}
+	if err := validateHTTPSCallbackURL(params.Delivery.URL); err != nil {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
+	}
+	if _, err := ValidateEventArguments(descriptor, params.Arguments); err != nil {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
+	}
+
+	initialCursor := ""
+	truncated := false
+	if params.Cursor != nil {
+		initialCursor = strings.TrimSpace(*params.Cursor)
+	}
+	if initialCursor == "" {
+		polled, err := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
+		if err != nil {
+			return nil, err
+		}
+		if polled.Cursor != nil {
+			initialCursor = *polled.Cursor
+		}
+	} else {
+		_, expired, err := decodeCursor(initialCursor, params.Name, m.now(), m.cursorKey)
+		if err != nil {
+			return nil, err
+		}
+		if expired {
+			truncated = true
+			polled, pollErr := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
+			if pollErr != nil {
+				return nil, pollErr
+			}
+			if polled.Cursor != nil {
+				initialCursor = *polled.Cursor
+			}
+		}
+	}
+
+	ttlMs := params.TTLMs
+	if ttlMs <= 0 {
+		ttlMs = defaultSubscriptionTTLMs
+	}
+	saved, err := m.store.CreateOrRefresh(ctx, SubscriptionRecord{
+		ID:                   strings.TrimSpace(params.ID),
+		EventName:            params.Name,
+		Arguments:            params.Arguments,
+		CallbackURL:          strings.TrimSpace(params.Delivery.URL),
+		Secret:               strings.TrimSpace(params.Delivery.Secret),
+		Cursor:               initialCursor,
+		ExpiresAt:            m.now().Add(time.Duration(ttlMs) * time.Millisecond),
+		AuthorizationContext: m.authorizationContext(ctx),
+	})
+	if err != nil {
+		return nil, err
+	}
+	m.startWebhookDispatcher()
+	cursorCopy := saved.Cursor
+	return &SubscribeEventsResult{
+		ResultType:     "complete",
+		ID:             saved.ID,
+		RefreshBefore:  saved.RefreshBefore,
+		Cursor:         &cursorCopy,
+		Truncated:      truncated,
+		DeliveryStatus: saved.DeliveryStatus,
+	}, nil
+}
+
+func (m *Manager) startWebhookDispatcher() {
+	m.dispatchOnce.Do(func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		m.dispatchCancel = cancel
+		m.dispatchDone = make(chan struct{})
+		go func() {
+			defer close(m.dispatchDone)
+			ticker := time.NewTicker(time.Duration(max(m.webhookPollMs, 1)) * time.Millisecond)
+			defer ticker.Stop()
+			_ = m.DispatchWebhooksOnce(ctx)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					_ = m.DispatchWebhooksOnce(ctx)
+				}
+			}
+		}()
+	})
+}
+
+// StartWebhookDispatcher resumes webhook delivery for persisted subscriptions.
+func (m *Manager) StartWebhookDispatcher() {
+	m.startWebhookDispatcher()
+}
+
+// Close stops background webhook delivery and waits for the active pass to finish.
+func (m *Manager) Close() {
+	if m.dispatchCancel == nil {
+		return
+	}
+	m.dispatchCancel()
+	<-m.dispatchDone
+}
+
+// Unsubscribe removes an active webhook subscription.
+func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsParams) (*UnsubscribeEventsResult, error) {
+	if params == nil || strings.TrimSpace(params.ID) == "" {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id"}
+	}
+	if err := m.store.Delete(ctx, strings.TrimSpace(params.ID)); err != nil {
+		return nil, err
+	}
+	return &UnsubscribeEventsResult{ResultType: "complete"}, nil
+}
+
+// DispatchWebhooksOnce polls active webhook subscriptions and delivers pending occurrences.
+func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
+	subs, err := m.store.ListActive(ctx)
+	if err != nil {
+		return err
+	}
+	var dispatchErr error
+	for _, sub := range subs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		dispatchCtx, err := m.subscriptionContext(ctx, sub.AuthorizationContext)
+		if err != nil {
+			dispatchErr = errors.Join(dispatchErr, err)
+			continue
+		}
+		cursor := sub.Cursor
+		polled, err := m.Poll(dispatchCtx, &PollEventsParams{
+			Name:      sub.EventName,
+			Arguments: sub.Arguments,
+			Cursor:    &cursor,
+		})
+		if err != nil {
+			dispatchErr = errors.Join(dispatchErr, err)
+			continue
+		}
+		nextCursor := cursor
+		if polled.Cursor != nil {
+			nextCursor = *polled.Cursor
+		}
+		delivered := true
+		for _, occurrence := range polled.Events {
+			if err := m.store.Deliver(dispatchCtx, sub, occurrence, cursor); err != nil {
+				dispatchErr = errors.Join(dispatchErr, err)
+				delivered = false
+				break
+			}
+		}
+		if delivered {
+			if err := m.store.CommitCursor(dispatchCtx, sub, nextCursor); err != nil {
+				dispatchErr = errors.Join(dispatchErr, err)
+			}
+		}
+	}
+	return dispatchErr
+}
+
+func (m *Manager) authorizationContext(ctx context.Context) string {
+	token, ok := auth.RequestTokenFromContext(ctx)
+	if !ok {
+		return ""
+	}
+	block, err := aes.NewCipher(m.cursorKey)
+	if err != nil {
+		return ""
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return ""
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return ""
+	}
+	sealed := gcm.Seal(nonce, nonce, []byte(token), nil)
+	return base64.RawURLEncoding.EncodeToString(sealed)
+}
+
+func (m *Manager) subscriptionContext(ctx context.Context, encoded string) (context.Context, error) {
+	if encoded == "" {
+		return ctx, nil
+	}
+	sealed, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("invalid subscription authorization context")
+	}
+	block, err := aes.NewCipher(m.cursorKey)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < gcm.NonceSize() {
+		return nil, fmt.Errorf("invalid subscription authorization context")
+	}
+	token, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], nil)
+	if err != nil {
+		return nil, fmt.Errorf("invalid subscription authorization context")
+	}
+	withIdentity := auth.WithCallerIdentity(ctx, string(token))
+	return auth.WithRequestToken(withIdentity, string(token)), nil
+}
+
+// SignStandardWebhook returns the Standard Webhooks v1 HMAC-SHA256 signature header.
+func SignStandardWebhook(secret, messageID, timestamp string, body []byte) (string, error) {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		return "", fmt.Errorf("webhook secret is required")
+	}
+	key := []byte(trimmed)
+	if strings.HasPrefix(trimmed, "whsec_") {
+		encoded := strings.TrimPrefix(trimmed, "whsec_")
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(encoded)
+			if err != nil {
+				return "", fmt.Errorf("invalid base64 standard webhook secret")
+			}
+		}
+		key = decoded
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(messageID))
+	mac.Write([]byte("."))
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte("."))
+	mac.Write(body)
+	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
+func validateHTTPSCallbackURL(raw string) error {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid delivery url: %w", err)
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return fmt.Errorf("delivery.url must be a valid https URL without credentials")
+	}
+	return nil
+}
+
+func newLocalWebhookClient() *http.Client {
+	baseTransport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		baseTransport = &http.Transport{}
+	}
+	transport := baseTransport.Clone()
+	transport.Proxy = nil
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+		if err != nil || len(ips) == 0 {
+			return nil, fmt.Errorf("failed to resolve webhook host")
+		}
+		for _, ip := range ips {
+			v4 := ip.To4()
+			isCGNAT := v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 0x40
+			if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || isCGNAT {
+				return nil, fmt.Errorf("webhook destination resolved to non-public address")
+			}
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   webhookHTTPTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}

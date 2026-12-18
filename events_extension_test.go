@@ -1,0 +1,390 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/events"
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/toolsets"
+	"last9-mcp/internal/utils"
+
+	last9mcp "github.com/last9/mcp-go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
+	server, err := buildServer(models.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.ListEventsParams, *events.ListEventsResult](client, "events/list"); err != nil {
+		t.Fatal(err)
+	}
+
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	caps := cs.InitializeResult().Capabilities
+	if caps.Resources == nil || !caps.Resources.ListChanged || caps.Extensions[skillsExtension] == nil {
+		t.Fatalf("skills capabilities clobbered: %#v", caps)
+	}
+	disc, err := cs.Discover(context.Background(), &mcp.DiscoverParams{})
+	if err != nil {
+		t.Fatalf("server/discover failed: %v", err)
+	}
+	if disc.Capabilities == nil || disc.Capabilities.Extensions[events.ExtensionID] == nil {
+		t.Fatalf("missing events capability on server/discover: %#v", disc.Capabilities)
+	}
+
+	listed, err := mcp.CallCustomMethod[*events.ListEventsParams, *events.ListEventsResult](
+		context.Background(), cs, "events/list", &events.ListEventsParams{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Events) != 6 {
+		t.Fatalf("events/list count = %d, want 6", len(listed.Events))
+	}
+}
+
+func TestEventsRequireDiscoveryProtocolRevision(t *testing.T) {
+	server, err := buildServer(models.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "legacy", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.ListEventsParams, *events.ListEventsResult](client, "events/list"); err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: "2025-06-18"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if cs.InitializeResult().Capabilities.Extensions[events.ExtensionID] != nil {
+		t.Fatal("legacy initialize advertised Events")
+	}
+	_, err = mcp.CallCustomMethod[*events.ListEventsParams, *events.ListEventsResult](
+		context.Background(), cs, "events/list", &events.ListEventsParams{},
+	)
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeMethodNotFound {
+		t.Fatalf("events/list error = %v, want Method not found", err)
+	}
+}
+
+func TestCallerContextSetsTokenAndIdentity(t *testing.T) {
+	ctx := callerContext(context.Background(), "caller-token", true)
+	if token, ok := auth.RequestTokenFromContext(ctx); !ok || token != "caller-token" {
+		t.Fatalf("request token = %q, %v", token, ok)
+	}
+	if identity, ok := auth.CallerIdentityFromContext(ctx); !ok || identity == (auth.CallerIdentity{}) {
+		t.Fatalf("caller identity = %x, %v", identity, ok)
+	}
+}
+
+func TestSessionRegistryChoosesOneWebhookDispatcherOwner(t *testing.T) {
+	alerts := toolsets.Set{"alerts": {}}
+	logs := toolsets.Set{"logs": {}}
+	registry := newSessionRegistryForEvents(alerts)
+	first := events.NewManager(http.DefaultClient, models.Config{}, nil)
+	second := events.NewManager(http.DefaultClient, models.Config{}, nil)
+	if registry.addEventManager(first, logs) {
+		t.Fatal("first narrowed manager became dispatcher owner")
+	}
+	if !registry.addEventManager(second, alerts) {
+		t.Fatal("configured startup manager did not become dispatcher owner")
+	}
+	if registry.addEventManager(events.NewManager(http.DefaultClient, models.Config{}, nil), alerts) {
+		t.Fatal("second startup manager also became dispatcher owner")
+	}
+}
+
+func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
+	var alertCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/mcp_event_subscriptions" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []any{}})
+			return
+		}
+		state := "normal"
+		if alertCalls.Add(1) >= 2 {
+			state = "firing"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600,
+			"window":    900,
+			"alert_rules": []map[string]any{{
+				"alert_group_id": "ag-1",
+				"rule_id":        "rule-1",
+				"rule_name":      "High Latency",
+				"state":          state,
+				"alerts":         []any{},
+			}},
+		})
+	}))
+	defer upstream.Close()
+
+	cfg := models.Config{
+		APIBaseURL: upstream.URL,
+		TokenManager: &auth.TokenManager{
+			AccessToken: "api-tok",
+			ExpiresAt:   time.Now().Add(time.Hour),
+		},
+	}
+	srv, err := buildServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown(context.Background())
+
+	mgr := events.NewManager(upstream.Client(), cfg, nil)
+	mgr.SetStreamTimingForTests(20, 15)
+	var tick atomic.Int64
+	base := time.Unix(1765965600, 0).UTC()
+	mgr.SetClockForTests(func() time.Time {
+		return base.Add(time.Duration(tick.Add(1)) * time.Second)
+	})
+
+	httpSrv := NewHTTPServer(srv, cfg, func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+		c := cfg
+		c.ToolFilter.Tools = allowed
+		return buildServer(c)
+	}).WithEventsManagerForTests(mgr)
+	ts := httptest.NewServer(httpSrv.Handler())
+	defer ts.Close()
+
+	// Mcp-Name mismatch on events/poll returns InvalidParams (-32602).
+	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"last9.alert.state_changed","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set(events.EventNameHeader, "last9.wrong.event")
+	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "events/poll")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errBody bytes.Buffer
+	_, _ = errBody.ReadFrom(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(errBody.String(), `"code":-32602`) {
+		t.Fatalf("expected header mismatch -32602, got %s", errBody.String())
+	}
+
+	// Raw SSE follows the same discovery revision gate as standard Events methods.
+	legacyCtx, legacyCancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer legacyCancel()
+	legacyReq, _ := http.NewRequestWithContext(legacyCtx, http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`))
+	legacyReq.Header.Set("Content-Type", "application/json")
+	legacyReq.Header.Set("Accept", "text/event-stream")
+	legacyReq.Header.Set("Mcp-Protocol-Version", "2025-06-18")
+	legacyResp, err := http.DefaultClient.Do(legacyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyBody bytes.Buffer
+	_, _ = legacyBody.ReadFrom(legacyResp.Body)
+	legacyResp.Body.Close()
+	if !strings.Contains(legacyBody.String(), `"code":-32601`) {
+		t.Fatalf("legacy events/stream response = %s, want Method not found", legacyBody.String())
+	}
+
+	// SSE events/stream streams active + event frames over HTTP and stops on client cancel.
+	ctx, cancel := context.WithTimeout(context.Background(), 220*time.Millisecond)
+	defer cancel()
+	streamReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"events/stream","params":{"name":"last9.alert.state_changed","heartbeatMs":15,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`))
+	streamReq.Header.Set("Content-Type", "application/json")
+	streamReq.Header.Set("Accept", "application/json, text/event-stream")
+	streamReq.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	streamReq.Header.Set("Mcp-Method", "events/stream")
+	streamResp, err := http.DefaultClient.Do(streamReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer streamResp.Body.Close()
+	if ct := streamResp.Header.Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Fatalf("Content-Type = %q, want text/event-stream", ct)
+	}
+
+	var frames []string
+	scanner := bufio.NewScanner(streamResp.Body)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "data: ") {
+			frames = append(frames, strings.TrimPrefix(line, "data: "))
+		}
+	}
+	joined := strings.Join(frames, "\n")
+	if !strings.Contains(joined, events.NotifyActive) || !strings.Contains(joined, events.NotifyEvent) {
+		t.Fatalf("expected active and event SSE frames, got: %s", joined)
+	}
+	for _, field := range []string{`"cursor":`, `"truncated":false`, `"heartbeatMs":15`} {
+		if !strings.Contains(joined, field) {
+			t.Fatalf("active SSE frame missing %s: %s", field, joined)
+		}
+	}
+}
+
+func TestUserTokenMiddlewareEnforcesEventsMethods(t *testing.T) {
+	verifier := newUserTokenVerifier(func(_ context.Context, token string) error {
+		claims, err := auth.ExtractClaimsFromToken(token)
+		if err == nil && claims["forged"] == true {
+			return &utils.UpstreamHTTPError{StatusCode: http.StatusUnauthorized}
+		}
+		return nil
+	})
+	mw := userTokenMiddleware(models.Config{
+		APIBaseURL:        "https://api.example.test",
+		UserTokenFallback: false,
+	}, verifier)
+
+	valid := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": "https://api.example.test"})
+	forged := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": "https://api.example.test", "forged": true})
+
+	called := false
+	handler := mw(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+		called = true
+		if got, ok := auth.RequestTokenFromContext(ctx); !ok || got != valid {
+			t.Errorf("request token = %q, %v", got, ok)
+		}
+		return &events.ListEventsResult{ResultType: "complete"}, nil
+	})
+
+	reqMissing := &mcp.ServerRequest[*events.ListEventsParams]{
+		Params: &events.ListEventsParams{},
+	}
+	if _, err := handler(context.Background(), "events/list", reqMissing); err == nil {
+		t.Fatal("expected missing token error on events/list")
+	} else {
+		var rpcErr *jsonrpc.Error
+		if err != nil && (!strings.Contains(err.Error(), "user token required") || called) {
+			t.Fatalf("err = %v called=%v", err, called)
+		}
+		_ = rpcErr
+	}
+
+	reqForged := &mcp.ServerRequest[*events.ListEventsParams]{
+		Params: &events.ListEventsParams{
+			ParamsBase: mcp.ParamsBase{Meta: mcp.Meta{"last9_user_token": forged}},
+		},
+	}
+	if _, err := handler(context.Background(), "events/list", reqForged); err == nil || called {
+		t.Fatalf("expected forged token rejection on events/list, err=%v called=%v", err, called)
+	}
+
+	reqValid := &mcp.ServerRequest[*events.ListEventsParams]{
+		Params: &events.ListEventsParams{
+			ParamsBase: mcp.ParamsBase{Meta: mcp.Meta{"last9_user_token": valid}},
+		},
+	}
+	if _, err := handler(context.Background(), "events/list", reqValid); err != nil || !called {
+		t.Fatalf("valid token failed: err=%v called=%v", err, called)
+	}
+}
+
+func TestHTTPEventsStreamEnforcesUserTokenInHTTPMode(t *testing.T) {
+	cfg := models.Config{
+		HTTPMode:          true,
+		APIBaseURL:        "https://api.example.test",
+		UserTokenFallback: false,
+	}
+	srv, err := buildServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown(context.Background())
+
+	httpSrv := NewHTTPServer(srv, cfg, func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+		c := cfg
+		c.ToolFilter.Tools = allowed
+		return buildServer(c)
+	})
+	ts := httptest.NewServer(httpSrv.Handler())
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body bytes.Buffer
+	_, _ = body.ReadFrom(resp.Body)
+	if !strings.Contains(body.String(), `"code":-32001`) {
+		t.Fatalf("expected -32001 user token error on HTTP events/stream, got %s", body.String())
+	}
+}
+
+func TestNotifyTransportDeliversNotifications(t *testing.T) {
+	reg := newSessionRegistry()
+	st, ct := mcp.NewInMemoryTransports()
+	wrapped := wrapNotifyTransport(st, reg)
+
+	srv, err := buildServerWithRegistry(models.Config{}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss, err := srv.Server.Connect(context.Background(), wrapped, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	cs, err := client.Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	sender := sessionNotificationSender{reg: reg, sessionID: ss.ID()}
+	cursor := "cursor-1"
+	active := events.ActiveNotificationParams{
+		Cursor: &cursor, Truncated: true, HeartbeatMs: 1200,
+		Meta: map[string]any{events.SubscriptionIDMetaKey: "sub-test"},
+	}
+	raw, err := json.Marshal(active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"cursor":"cursor-1","truncated":true,"heartbeatMs":1200,"_meta":{"io.modelcontextprotocol/subscriptionId":"sub-test"}}`
+	if string(raw) != want {
+		t.Fatalf("active notification = %s, want %s", raw, want)
+	}
+	if err := sender.SendNotification(context.Background(), events.NotifyActive, active); err != nil {
+		t.Fatalf("SendNotification failed: %v", err)
+	}
+}

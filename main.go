@@ -190,8 +190,14 @@ func parseDumpArgs(args []string) (toolsets.Filter, bool, toolsets.Set, error) {
 // narrowing toolsets cannot bypass token enforcement. The builder changes
 // only the configured toolsets.
 func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+	build, _ := toolsetServerBuilderWithRegistry(cfg)
+	return build
+}
+
+func toolsetServerBuilderWithRegistry(cfg models.Config) (func(toolsets.Set) (*last9mcp.Last9MCPServer, error), *sessionRegistry) {
 	var middleware []mcp.Middleware
 	var signalTracker *sessionsignals.Tracker
+	eventRegistry := newSessionRegistryForEvents(cfg.ToolFilter.Tools)
 	if cfg.HTTPMode {
 		middleware = append(middleware, userTokenMiddleware(cfg, newUserTokenVerifier(apiUserTokenCheck(cfg))))
 		if cfg.ReportToolSignals {
@@ -202,21 +208,30 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 			})
 		}
 	}
-	return func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+	build := func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 		c := cfg
 		c.ToolFilter.Tools = allowed
-		return buildServerWithSignalTracker(c, signalTracker, middleware...)
+		return buildServerWithState(c, signalTracker, eventRegistry, middleware...)
 	}
+	return build, eventRegistry
 }
 
 // buildServer creates the served MCP server for cfg.ToolFilter: resources,
 // prompts, tools and the instructions that name them, behind middleware.
 // middleware is added last so it runs before the per-tool argument middleware.
 func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
-	return buildServerWithSignalTracker(cfg, nil, middleware...)
+	return buildServerWithRegistry(cfg, newSessionRegistry(), middleware...)
+}
+
+func buildServerWithRegistry(cfg models.Config, reg *sessionRegistry, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
+	return buildServerWithState(cfg, nil, reg, middleware...)
 }
 
 func buildServerWithSignalTracker(cfg models.Config, tracker *sessionsignals.Tracker, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
+	return buildServerWithState(cfg, tracker, newSessionRegistry(), middleware...)
+}
+
+func buildServerWithState(cfg models.Config, tracker *sessionsignals.Tracker, reg *sessionRegistry, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
 	if cfg.CodeMode {
 		if err := codemode.ValidatePlatform(); err != nil {
 			return nil, err
@@ -238,6 +253,9 @@ func buildServerWithSignalTracker(cfg models.Config, tracker *sessionsignals.Tra
 	registry := skillCatalogContext{served: served, known: known}
 	if err := registerSkills(server, cfg.ToolFilter, registry); err != nil {
 		return nil, fmt.Errorf("failed to register skills: %w", err)
+	}
+	if _, err := registerEvents(eventRegistration{server: server, cfg: cfg, served: served, registry: reg}); err != nil {
+		return nil, fmt.Errorf("failed to register events: %w", err)
 	}
 	if tracker != nil {
 		middleware = append(middleware, tracker.MiddlewareFor(served.Allows))
@@ -384,7 +402,28 @@ func run() int {
 	)
 
 	// From here on, return instead of log.Fatal: os.Exit would skip the deferred telemetry flush.
-	build := toolsetServerBuilder(cfg)
+	if !cfg.HTTPMode {
+		reg := newSessionRegistry()
+		defer reg.closeEventManagers()
+		server, err := buildServerWithRegistry(cfg, reg)
+		if err != nil {
+			slog.Error("failed to build server", "error", err)
+			return 1
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		// Restore default signal handling once shutdown starts, so a second signal
+		// still kills a process stuck in shutdown.
+		context.AfterFunc(ctx, stop)
+		if err := serveStdio(ctx, server, wrapNotifyTransport(&mcp.StdioTransport{}, reg)); err != nil {
+			slog.Error("stdio server error", "error", err)
+			return 1
+		}
+		return 0
+	}
+
+	build, eventRegistry := toolsetServerBuilderWithRegistry(cfg)
+	defer eventRegistry.closeEventManagers()
 	server, err := build(cfg.ToolFilter.Tools)
 	if err != nil {
 		slog.Error("failed to build server", "error", err)
@@ -417,22 +456,14 @@ func run() int {
 	if cfg.HTTPMode {
 		altCfg := cfg
 		altCfg.CodeMode = !cfg.CodeMode
-		httpServer := NewHTTPServer(server, cfg, build).WithAlternateModeBuilder(toolsetServerBuilder(altCfg))
+		altBuild, altEventRegistry := toolsetServerBuilderWithRegistry(altCfg)
+		defer altEventRegistry.closeEventManagers()
+		httpServer := NewHTTPServer(server, cfg, build).WithAlternateModeBuilder(altBuild)
 		if err := httpServer.Start(); err != nil {
 			slog.Error("HTTP server error", "error", err)
 			return 1
 		}
 		return 0
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	// Restore default signal handling once shutdown starts, so a second signal
-	// still kills a process stuck in shutdown.
-	context.AfterFunc(ctx, stop)
-	if err := serveStdio(ctx, server, &mcp.StdioTransport{}); err != nil {
-		slog.Error("stdio server error", "error", err)
-		return 1
 	}
 	return 0
 }

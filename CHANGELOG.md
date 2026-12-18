@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added the `io.modelcontextprotocol/events` (SEP-3415) MCP extension supporting `events/list`, `events/poll`, `events/stream` (live stdio/SSE notifications), and `events/subscribe` / `events/unsubscribe` (Standard Webhooks HMAC-SHA256) across alerts, change events, exceptions, APM service deviations, emerging log patterns, and Loop runs, gated by active toolsets and user-token middleware (#929).
+
 ### Fixed
 - Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
