@@ -546,8 +546,8 @@ func TestRunStreamPublishesResumeStateAndPerEventCursors(t *testing.T) {
 	sender.mu.Lock()
 	defer sender.mu.Unlock()
 	active := sender.params[0].(ActiveNotificationParams)
-	if active.Cursor == nil || active.Truncated || active.HeartbeatMs != 1234 {
-		t.Fatalf("active = %+v, want cursor, truncated=false, heartbeatMs=1234", active)
+	if active.Cursor == nil || *active.Cursor != cursor || active.Truncated || active.HeartbeatMs != 1234 {
+		t.Fatalf("active = %+v, want starting cursor %q, truncated=false, heartbeatMs=1234", active, cursor)
 	}
 	first := sender.params[1].(EventOccurrence)
 	second := sender.params[2].(EventOccurrence)
