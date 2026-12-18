@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_session_replay` lists authorized browser recording bounds and counts and links to a selected recording offset without returning page content; it is served under its own `replay` toolset, not `traces` or `investigate` (#911).
 
 ### Fixed
-- `get_session_replay` accepts bounded opaque base64url continuation cursors (up to 4096 bytes) for deterministic total-order session discovery while continuing to reject malformed, whitespace/control-char, dot-spliced, and self-looping cursors.
+- `get_session_replay` accepts bounded opaque base64url continuation cursors (up to 4096 bytes) for deterministic total-order session discovery while continuing to reject malformed, whitespace/control-char, dot-spliced, and self-looping cursors (#934).
 - Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
