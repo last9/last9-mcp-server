@@ -1,0 +1,340 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.dm-topo{display:flex;flex-direction:column;gap:8px}
+.dm-svg-wrap{border:1px solid var(--l9-border);border-radius:6px;background:var(--l9-bg-primary);padding:6px;overflow:hidden}
+.dm-svg{display:block;width:100%;height:auto;font-family:var(--l9-font-sans)}
+.dm-svg g[data-edge]{cursor:pointer}
+.dm-node-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:6px}
+.dm-node{padding:6px 9px;border:1px solid var(--l9-border);border-radius:6px;background:var(--l9-bg-secondary);text-align:left;cursor:pointer;color:inherit;font:inherit;width:100%}
+.dm-node.err{border-color:var(--l9-breach-bd)}
+.dm-node.sel{border-color:var(--l9-blue);background:var(--l9-bg-tertiary)}
+.dm-sub{font:11px var(--l9-font-mono);color:var(--l9-fg-secondary);margin-top:2px}
+@media (max-width: 480px) { .dm-svg-wrap{display:none} .dm-node-list{grid-template-columns:1fr} }
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Discover Services · Dependency Map</h1>
+        <span id="err-pill" class="l9-pill breach" hidden></span>
+        <span id="ok-pill" class="l9-pill ok" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <a id="reference" class="l9-link" target="_blank" rel="noopener" hidden>Open in Topology</a>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading dependency map" hidden></div>
+  <div id="banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div id="triage" class="l9-triage"></div>
+  <div id="topo" class="dm-topo" hidden></div>
+  <div id="drawer-host"></div>
+  <div id="empty" class="l9-empty" hidden>No dependency edges returned.</div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 dependency map', version: '1.1.0' }, {});
+let latest = null, refURL = '', expanded = false, selectedEdge = null;
+const perfCache = new Map();
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const el = (s) => document.querySelector(s);
+const fmtNum = (n, d = 1) => Number.isFinite(Number(n)) ? Number(n).toFixed(d) : '0';
+const shortText = (s, max = 21) => String(s || '').length > max ? String(s).slice(0, max - 1) + '…' : String(s || '');
+
+function svgEl(tag, attrs = {}) {
+  const node = typeof document.createElementNS === 'function'
+    ? document.createElementNS(SVG_NS, tag)
+    : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    node.setAttribute?.(k, String(v));
+  }
+  return node;
+}
+
+function parseResult(result) {
+  if (result?.structuredContent && typeof result.structuredContent === 'object') return result.structuredContent;
+  const txt = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+  if (!txt) return null;
+  try { return JSON.parse(txt); } catch { return null; }
+}
+
+function btn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `l9-btn${cls ? ' ' + cls : ''}`;
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+function collectEdges(data) {
+  const edges = [];
+  const pushMap = (map, kind, dir) => {
+    for (const [peer, m] of Object.entries(map || {})) {
+      edges.push({ key: `${kind}:${peer}`, kind, dir, peer, metrics: m || {} });
+    }
+  };
+  pushMap(data?.incoming, 'Caller', 'in');
+  pushMap(data?.outgoing, 'Service', 'out');
+  pushMap(data?.databases, 'Database', 'out');
+  pushMap(data?.messaging_systems, 'Messaging', 'out');
+  edges.sort((a, b) => (Number(b.metrics.error_percent || 0) - Number(a.metrics.error_percent || 0)) || (Number(b.metrics.throughput || 0) - Number(a.metrics.throughput || 0)));
+  return edges;
+}
+
+async function inspectPeerPerf(peer) {
+  perfCache.set(peer, { loading: true });
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'get_service_performance_details',
+      arguments: { service_name: peer, env: latest?.env || undefined, lookback_minutes: 60 },
+    });
+    const parsed = parseResult(res);
+    if (res?.isError) perfCache.set(peer, { error: res?.content?.[0]?.text || 'Performance lookup failed' });
+    else perfCache.set(peer, { data: parsed });
+  } catch (err) {
+    perfCache.set(peer, { error: err?.message || 'Performance unavailable' });
+  }
+  render();
+}
+
+function renderDrawer(edge) {
+  const caps = app.getHostCapabilities() || {};
+  const m = edge.metrics || {};
+  const d = document.createElement('div'); d.className = 'l9-drawer';
+  const grid = document.createElement('div'); grid.className = 'l9-kv-grid';
+  for (const [k, v] of [
+    ['Peer', `${edge.peer} (${edge.kind})`],
+    ['Direction', edge.dir === 'in' ? `${edge.peer} → ${latest?.service_name}` : `${latest?.service_name} → ${edge.peer}`],
+    ['Throughput', `${fmtNum(m.throughput)} rpm`],
+    ['Error %', `${fmtNum(m.error_percent, 2)}%`],
+    ['P95 / P50', `${fmtNum(m.response_time_p95)}ms / ${fmtNum(m.response_time_p50)}ms`],
+    ['Avg / Max', `${fmtNum(m.response_time_avg)}ms / ${fmtNum(m.response_time_max)}ms`],
+  ]) {
+    const box = document.createElement('div');
+    const kl = document.createElement('div'); kl.className = 'l9-kv-label'; kl.textContent = k;
+    const kv = document.createElement('div'); kv.className = 'l9-kv-value l9-mono'; kv.textContent = v;
+    box.append(kl, kv); grid.append(box);
+  }
+  d.append(grid);
+  const acts = document.createElement('div'); acts.className = 'l9-actions';
+  if (caps.serverTools && (edge.kind === 'Caller' || edge.kind === 'Service')) {
+    acts.append(btn('Inspect performance', 'primary', () => inspectPeerPerf(edge.peer)));
+  }
+  if (caps.updateModelContext) {
+    acts.append(btn('Pin edge', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned dependency edge ${latest?.service_name} <-> ${edge.peer} (${edge.kind}): err=${fmtNum(m.error_percent, 2)}%, p95=${fmtNum(m.response_time_p95)}ms` }] })));
+  }
+  d.append(acts);
+  const p = perfCache.get(edge.peer);
+  if (p) {
+    const msg = document.createElement('div'); msg.className = 'l9-meta l9-mono';
+    if (p.loading) msg.textContent = `Loading ${edge.peer} performance…`;
+    else if (p.error) msg.textContent = p.error;
+    else msg.textContent = `${edge.peer}: Apdex ${p.data?.apdex_score_latest ?? '—'} · Availability ${p.data?.availability_latest ?? '—'}% · Error ${p.data?.error_percentage_latest ?? '—'}%`;
+    d.append(msg);
+  }
+  return d;
+}
+
+function buildTopologySVG(edges, focalName) {
+  const incoming = edges.filter((e) => e.dir === 'in');
+  const outgoing = edges.filter((e) => e.dir !== 'in');
+  const boxW = 186, boxH = 48, gapY = 12, padTop = 32;
+  const rows = Math.max(1, incoming.length, outgoing.length);
+  const totalH = Math.max(160, padTop + rows * boxH + (rows - 1) * gapY + 18);
+  const colX = { in: 8, mid: 247, out: 486 };
+
+  const wrap = document.createElement('div'); wrap.className = 'dm-svg-wrap';
+  const svg = svgEl('svg', { class: 'dm-svg', viewBox: `0 0 680 ${totalH}`, role: 'img', 'aria-label': 'Service dependency topology' });
+
+  const defs = svgEl('defs');
+  const mkArrow = (id, fill) => {
+    const m = svgEl('marker', { id, viewBox: '0 0 10 10', refX: '8', refY: '5', markerWidth: '6', markerHeight: '6', orient: 'auto-start-reverse' });
+    m.append(svgEl('path', { d: 'M 0 1.5 L 9 5 L 0 8.5 z', fill }));
+    return m;
+  };
+  defs.append(mkArrow('dm-arr-ok', '#71717a'), mkArrow('dm-arr-err', '#ef4444'));
+  svg.append(defs);
+
+  const hdr = (x, label) => {
+    const t = svgEl('text', { x, y: 18, fill: 'var(--l9-fg-secondary)', 'font-size': '10', 'font-weight': '700', 'text-anchor': 'middle' });
+    t.textContent = label;
+    return t;
+  };
+  svg.append(hdr(colX.in + boxW / 2, 'CALLERS'), hdr(colX.mid + boxW / 2, 'FOCAL SERVICE'), hdr(colX.out + boxW / 2, 'DOWNSTREAM & DATA'));
+
+  const slotY = (idx, count) => {
+    const span = count * boxH + (count - 1) * gapY;
+    const start = padTop + ((rows * boxH + (rows - 1) * gapY) - span) / 2;
+    return start + idx * (boxH + gapY);
+  };
+  const midY = padTop + ((rows * boxH + (rows - 1) * gapY) - boxH) / 2;
+  const focalCy = midY + boxH / 2;
+
+  const drawLink = (x1, y1, x2, y2, edge) => {
+    const errPct = Number(edge.metrics.error_percent || 0);
+    const isErr = errPct > 0;
+    const cx = (x1 + x2) / 2;
+    const path = svgEl('path', {
+      d: `M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`,
+      fill: 'none',
+      stroke: isErr ? '#ef4444' : 'var(--l9-border)',
+      'stroke-width': isErr ? '2.2' : '1.4',
+      'marker-end': isErr ? 'url(#dm-arr-err)' : 'url(#dm-arr-ok)',
+    });
+    svg.append(path);
+    if (isErr) {
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 2;
+      const lbl = `▲ ${fmtNum(errPct, 1)}%`;
+      const pillW = Math.max(46, lbl.length * 6.2 + 10);
+      const pill = svgEl('g');
+      pill.append(
+        svgEl('rect', { x: mx - pillW / 2, y: my - 9, width: pillW, height: 18, rx: 9, fill: 'var(--l9-bg-primary)' }),
+        svgEl('rect', { x: mx - pillW / 2, y: my - 9, width: pillW, height: 18, rx: 9, fill: 'var(--l9-breach-bg)', stroke: '#ef4444', 'stroke-width': '1' }),
+      );
+      const txt = svgEl('text', { x: mx, y: my + 3.5, fill: 'var(--l9-breach-fg)', 'font-size': '10', 'font-weight': '700', 'text-anchor': 'middle' });
+      txt.textContent = lbl;
+      pill.append(txt);
+      svg.append(pill);
+    }
+  };
+
+  incoming.forEach((edge, i) => drawLink(colX.in + boxW, slotY(i, incoming.length) + boxH / 2, colX.mid - 2, focalCy, edge));
+  outgoing.forEach((edge, i) => drawLink(colX.mid + boxW, focalCy, colX.out - 2, slotY(i, outgoing.length) + boxH / 2, edge));
+
+  const focalGroup = svgEl('g');
+  focalGroup.append(svgEl('rect', { x: colX.mid, y: midY, width: boxW, height: boxH, rx: 7, fill: 'var(--l9-info-bg)', stroke: 'var(--l9-blue)', 'stroke-width': '1.8' }));
+  const fName = svgEl('text', { x: colX.mid + boxW / 2, y: midY + 21, fill: 'var(--l9-fg-primary)', 'font-size': '12', 'font-weight': '700', 'text-anchor': 'middle' });
+  fName.textContent = shortText(focalName || 'Service', 20);
+  const fSub = svgEl('text', { x: colX.mid + boxW / 2, y: midY + 37, fill: 'var(--l9-info-fg)', 'font-size': '10', 'text-anchor': 'middle' });
+  fSub.textContent = `Env ${latest?.env || 'all'}`;
+  focalGroup.append(fName, fSub);
+  svg.append(focalGroup);
+
+  const drawNode = (edge, x, y) => {
+    const errPct = Number(edge.metrics.error_percent || 0);
+    const isErr = errPct > 0;
+    const isSel = selectedEdge?.key === edge.key;
+    const g = svgEl('g', { 'data-edge': edge.key });
+    g.onclick = () => { selectedEdge = selectedEdge?.key === edge.key ? null : edge; render(); };
+    g.append(svgEl('rect', {
+      x, y, width: boxW, height: boxH, rx: 7,
+      fill: isSel ? 'var(--l9-bg-tertiary)' : isErr ? 'var(--l9-breach-bg)' : 'var(--l9-bg-secondary)',
+      stroke: isSel ? 'var(--l9-blue)' : isErr ? '#ef4444' : 'var(--l9-border)',
+      'stroke-width': isSel || isErr ? '1.8' : '1',
+    }));
+    const t = svgEl('text', { x: x + 9, y: y + 19, fill: 'var(--l9-fg-primary)', 'font-size': '11.5', 'font-weight': '600' });
+    t.textContent = shortText(edge.peer, 23);
+    const sub = svgEl('text', { x: x + 9, y: y + 36, fill: isErr ? 'var(--l9-breach-fg)' : 'var(--l9-fg-secondary)', 'font-size': '9.5' });
+    sub.textContent = `${edge.kind} · ${fmtNum(edge.metrics.throughput, 0)} rpm · p95 ${fmtNum(edge.metrics.response_time_p95, 0)}ms`;
+    g.append(t, sub);
+    svg.append(g);
+  };
+
+  incoming.forEach((edge, i) => drawNode(edge, colX.in, slotY(i, incoming.length)));
+  outgoing.forEach((edge, i) => drawNode(edge, colX.out, slotY(i, outgoing.length)));
+
+  wrap.append(svg);
+  return wrap;
+}
+
+function render(result) {
+  const parsed = parseResult(result);
+  if (parsed) {
+    latest = parsed;
+    if (result?._meta?.reference_url) refURL = result._meta.reference_url;
+    el('#loading').hidden = true;
+    el('#banner').hidden = true;
+  }
+  if (!latest) return;
+  const edges = collectEdges(latest);
+  const errEdges = edges.filter((e) => Number(e.metrics.error_percent || 0) > 0).length;
+
+  el('#err-pill').hidden = errEdges === 0;
+  el('#err-pill').textContent = `▲ ${errEdges} degraded edge${errEdges === 1 ? '' : 's'}`;
+  el('#ok-pill').hidden = errEdges > 0 || edges.length === 0;
+  el('#ok-pill').textContent = '✓ Healthy edges';
+  el('#meta').textContent = `${latest.service_name || 'Service'} · Env ${latest.env || 'all'}`;
+
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[
+    ['Incoming', String(Object.keys(latest.incoming || {}).length)],
+    ['Outgoing', String(Object.keys(latest.outgoing || {}).length)],
+    ['Databases', String(Object.keys(latest.databases || {}).length)],
+    ['Messaging', String(Object.keys(latest.messaging_systems || {}).length)],
+  ].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+
+  const ref = el('#reference'); ref.hidden = !refURL;
+  ref.onclick = (e) => { e.preventDefault(); app.openLink({ url: refURL }); };
+
+  el('#empty').hidden = edges.length > 0;
+  el('#triage').hidden = expanded || edges.length === 0;
+  el('#topo').hidden = !expanded || edges.length === 0;
+
+  if (!expanded) {
+    el('#drawer-host').replaceChildren();
+    el('#triage').replaceChildren(...edges.slice(0, 3).map((edge) => {
+      const card = document.createElement('div'); card.className = 'l9-card';
+      const head = document.createElement('div'); head.className = 'l9-card-head';
+      const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'l9-row-btn';
+      rb.setAttribute('aria-expanded', String(selectedEdge?.key === edge.key));
+      rb.onclick = () => { selectedEdge = selectedEdge?.key === edge.key ? null : edge; render(); };
+      const errPct = Number(edge.metrics.error_percent || 0);
+      const pill = document.createElement('span'); pill.className = `l9-pill ${errPct > 0 ? 'breach' : 'ok'}`;
+      pill.textContent = errPct > 0 ? `▲ ${fmtNum(errPct, 1)}%` : '✓ 0%';
+      const lbl = document.createElement('strong'); lbl.className = 'l9-truncate';
+      lbl.textContent = edge.dir === 'in' ? `${edge.peer} → ${latest.service_name}` : `${latest.service_name} → ${edge.peer}`;
+      const sub = document.createElement('span'); sub.className = 'dm-sub';
+      sub.textContent = `${edge.kind} · ${fmtNum(edge.metrics.throughput)} rpm · p95 ${fmtNum(edge.metrics.response_time_p95)}ms`;
+      rb.append(pill, lbl, sub);
+      head.append(rb); card.append(head);
+      if (selectedEdge?.key === edge.key) card.append(renderDrawer(edge));
+      return card;
+    }));
+  } else {
+    const svgWrap = buildTopologySVG(edges, latest.service_name);
+    const list = document.createElement('div'); list.className = 'dm-node-list';
+    for (const edge of edges) {
+      const isErr = Number(edge.metrics.error_percent || 0) > 0;
+      const nb = document.createElement('button'); nb.type = 'button';
+      nb.className = `dm-node${isErr ? ' err' : ''}${selectedEdge?.key === edge.key ? ' sel' : ''}`;
+      nb.onclick = () => { selectedEdge = selectedEdge?.key === edge.key ? null : edge; render(); };
+      const title = document.createElement('div'); title.textContent = `${edge.peer} (${edge.kind})`;
+      const sub = document.createElement('div'); sub.className = 'dm-sub';
+      sub.textContent = `${fmtNum(edge.metrics.throughput)} rpm · err ${fmtNum(edge.metrics.error_percent, 1)}% · p95 ${fmtNum(edge.metrics.response_time_p95)}ms`;
+      nb.append(title, sub);
+      list.append(nb);
+    }
+    el('#topo').replaceChildren(svgWrap, list);
+    el('#drawer-host').replaceChildren(...(selectedEdge ? [renderDrawer(selectedEdge)] : []));
+  }
+
+  const expWrap = el('#expand-wrap'), expBtn = el('#expand-btn');
+  expWrap.hidden = edges.length === 0;
+  expBtn.setAttribute('aria-expanded', String(expanded));
+  expBtn.textContent = expanded ? 'Show top 3 edges' : `Show topology map (${edges.length} edges)`;
+  expBtn.onclick = () => { expanded = !expanded; render(); };
+}
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  if (context?.displayMode) document.documentElement.dataset.displayMode = context.displayMode;
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = () => { el('#loading').hidden = false; el('#banner').hidden = true; };
+app.ontoolcancelled = () => { el('#loading').hidden = true; el('#banner').hidden = false; el('#banner').className = 'l9-banner error'; el('#banner').textContent = 'Dependency query cancelled.'; };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

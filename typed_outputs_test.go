@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -426,4 +428,61 @@ func testTypedWorkspaceContract(t *testing.T, populated bool) {
 	assertRegisteredOutputContract(t, registeredOutputContract[workspace.GetWorkspaceOverviewArgs, any]{
 		name: "get_workspace_overview", handler: workspace.NewGetWorkspaceOverviewHandler(server.Client(), cfg), args: workspace.GetWorkspaceOverviewArgs{},
 	})
+}
+
+func TestTypedTraceWaterfallContract(t *testing.T) {
+	tools, _ := servedSurface(t)
+	if wfTool := toolByName(t, tools, "get_trace_waterfall"); wfTool.OutputSchema != nil {
+		t.Fatalf("get_trace_waterfall OutputSchema = %#v, want nil to stay within tools/list token budget", wfTool.OutputSchema)
+	}
+	fixture, err := os.ReadFile("contracts/fixtures/evidence-trace-waterfall.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(fixture)
+	}))
+	defer server.Close()
+	cfg := typedOutputConfig(server.URL)
+	handler := withStructuredContent[traces.GetTraceWaterfallArgs, traces.TraceWaterfallResult](traces.NewGetTraceWaterfallHandler(server.Client(), cfg))
+	assertRegisteredOutputContract(t, registeredOutputContract[traces.GetTraceWaterfallArgs, any]{
+		name:    "get_trace_waterfall",
+		handler: handler,
+		args:    traces.GetTraceWaterfallArgs{TraceID: "0123456789abcdef0123456789abcdef"},
+	})
+}
+
+func TestTypedTraceWaterfallPreservesFractionalMilliseconds(t *testing.T) {
+	fixture, err := os.ReadFile("contracts/fixtures/evidence-trace-waterfall.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture = bytes.Replace(fixture, []byte(`"duration_ms": 1450`), []byte(`"duration_ms": 1450.25`), 1)
+	fixture = bytes.Replace(fixture, []byte(`"start_offset_ms": 120`), []byte(`"start_offset_ms": 120.5`), 1)
+	fixture = bytes.Replace(fixture, []byte(`"self_time_ms": 820`), []byte(`"self_time_ms": 819.75`), 1)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(fixture)
+	}))
+	defer server.Close()
+
+	handler := withStructuredContent[traces.GetTraceWaterfallArgs, traces.TraceWaterfallResult](traces.NewGetTraceWaterfallHandler(server.Client(), typedOutputConfig(server.URL)))
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, traces.GetTraceWaterfallArgs{TraceID: "0123456789abcdef0123456789abcdef"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("result is error: %#v", result.Content)
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range [][]byte{[]byte(`"duration_ms":1450.25`), []byte(`"start_offset_ms":120.5`), []byte(`"self_time_ms":819.75`)} {
+		if !bytes.Contains(raw, want) {
+			t.Fatalf("structured content = %s, want %s", raw, want)
+		}
+	}
 }

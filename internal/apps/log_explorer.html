@@ -1,0 +1,312 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.lg-msg{font-family:var(--l9-font-mono);font-size:11px;white-space:pre-wrap;word-break:break-word;background:var(--l9-bg-secondary);padding:8px;border:1px solid var(--l9-border);border-radius:4px;max-height:180px;overflow:auto}
+.lg-sub{font-size:11px;color:var(--l9-fg-secondary)}
+.lg-svg{display:block;width:100%;height:78px;font-family:var(--l9-font-mono)}
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Logs</h1>
+        <span id="err-pill" class="l9-pill breach" hidden></span>
+        <span id="warn-pill" class="l9-pill threat" hidden></span>
+        <span id="ok-pill" class="l9-pill ok" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <button id="refresh" class="l9-btn" type="button" hidden>Refresh</button>
+      <a id="reference" class="l9-link" target="_blank" rel="noopener" hidden>Open in Logs</a>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading logs" hidden></div>
+  <div id="banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div id="controls" class="l9-controls" hidden>
+    <div class="l9-actions" role="group" aria-label="Filter log severity">
+      <button class="l9-btn" type="button" data-sev="all" aria-pressed="true">All</button>
+      <button class="l9-btn" type="button" data-sev="error" aria-pressed="false">Error</button>
+      <button class="l9-btn" type="button" data-sev="warn" aria-pressed="false">Warn</button>
+      <button class="l9-btn" type="button" data-sev="info" aria-pressed="false">Info</button>
+    </div>
+    <input id="search" class="l9-input" type="search" placeholder="Filter logs…" aria-label="Filter logs">
+  </div>
+  <div id="hist-viz" class="l9-viz" hidden>
+    <div class="l9-viz-head"><span class="l9-viz-title">Log Volume by Severity</span><span id="hist-leg" class="l9-actions"></span></div>
+    <svg id="hist" class="lg-svg" viewBox="0 0 640 78" preserveAspectRatio="none" role="img" aria-label="Log volume histogram by severity"></svg>
+  </div>
+  <div id="triage" class="l9-triage"></div>
+  <div id="table-wrap" class="l9-table-wrap" hidden>
+    <table class="l9-table">
+      <thead><tr><th>Severity</th><th>Time</th><th>Service</th><th>Message</th><th>Actions</th></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+  <div id="empty" class="l9-empty" hidden>No log entries in this window.</div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 log explorer', version: '1.0.0' }, {});
+let latest = null, refURL = '', expanded = false, sevFilter = 'all', query = '', selectedIdx = null, lastArgs = {};
+const el = (s) => document.querySelector(s);
+
+function parseResult(result) {
+  if (result?.structuredContent && typeof result.structuredContent === 'object') return result.structuredContent;
+  const txt = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+  if (!txt) return null;
+  try { const parsed = JSON.parse(txt); return Array.isArray(parsed) ? { logs: parsed } : parsed; }
+  catch { return { logs: txt.split('\n').filter(Boolean).map((line) => ({ message: line, severity: 'INFO' })) }; }
+}
+
+function normSev(sev) {
+  const s = String(sev || '').toUpperCase();
+  if (s.includes('FATAL') || s.includes('ERR') || s.includes('CRIT')) return 'error';
+  if (s.includes('WARN')) return 'warn';
+  return 'info';
+}
+
+function sevBadge(kind) {
+  if (kind === 'error') return ['breach', '▲ Error'];
+  if (kind === 'warn') return ['threat', '● Warn'];
+  return ['info', '○ Info'];
+}
+
+function findTraceID(row) {
+  const attrs = row.attributes || {};
+  for (const k of ['trace_id', 'TraceId', 'traceId']) if (/^[0-9a-f]{32}$/i.test(String(attrs[k] || ''))) return String(attrs[k]);
+  const m = String(row.message || '').match(/\b[0-9a-f]{32}\b/i);
+  return m ? m[0] : '';
+}
+
+function btn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `l9-btn${cls ? ' ' + cls : ''}`;
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+function normalizeRows(data) {
+  const raw = data?.logs || data?.items || data?.result || data?.entries || [];
+  const rows = (Array.isArray(raw) ? raw : []).map((r, i) => ({
+    idx: i,
+    timestamp: r.timestamp || r.Timestamp || r.time || '',
+    severity: r.severity || r.SeverityText || r.level || 'INFO',
+    kind: normSev(r.severity || r.SeverityText || r.level),
+    service: r.service_name || r.ServiceName || data?.service || '—',
+    message: r.message || r.Body || r.body || r.log || '',
+    attributes: r.attributes || r.LogAttributes || {},
+  }));
+  const rank = { error: 0, warn: 1, info: 2 };
+  rows.sort((a, b) => (rank[a.kind] - rank[b.kind]) || String(b.timestamp).localeCompare(String(a.timestamp)));
+  return rows;
+}
+
+function renderDrawer(row) {
+  const caps = app.getHostCapabilities() || {};
+  const d = document.createElement('div'); d.className = 'l9-drawer';
+  const msg = document.createElement('pre'); msg.className = 'lg-msg'; msg.textContent = row.message || '(empty)';
+  d.append(msg);
+  const attrs = Object.entries(row.attributes || {});
+  if (attrs.length) {
+    const grid = document.createElement('div'); grid.className = 'l9-kv-grid';
+    for (const [k, v] of attrs.slice(0, 12)) {
+      const box = document.createElement('div');
+      const kl = document.createElement('div'); kl.className = 'l9-kv-label'; kl.textContent = k;
+      const kv = document.createElement('div'); kv.className = 'l9-kv-value l9-mono'; kv.textContent = typeof v === 'string' ? v : JSON.stringify(v);
+      box.append(kl, kv); grid.append(box);
+    }
+    d.append(grid);
+  }
+  const traceID = findTraceID(row);
+  const acts = document.createElement('div'); acts.className = 'l9-actions';
+  if (traceID && caps.message) {
+    acts.append(btn('Inspect trace', 'primary', () => app.sendMessage({ role: 'user', content: [{ type: 'text', text: `Show trace waterfall for trace_id ${traceID}.` }] })));
+  }
+  if (caps.updateModelContext) {
+    acts.append(btn('Pin log', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned log (${row.severity} · ${row.service} · ${row.timestamp}): ${row.message.slice(0, 240)}` }] })));
+  }
+  if (acts.children.length) d.append(acts);
+  return d;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs = {}) {
+  const n = typeof document.createElementNS === 'function' ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute?.(k, String(v));
+  return n;
+}
+function renderHistogram(all) {
+  const box = el('#hist-viz'), svg = el('#hist'), leg = el('#hist-leg');
+  if (!box || !svg) return;
+  if (!all.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const buckets = Array.from({ length: 16 }, () => ({ error: 0, warn: 0, info: 0 }));
+  const times = all.map((r) => Date.parse(r.timestamp)).filter((t) => Number.isFinite(t));
+  const useTime = times.length === all.length && Math.max(...times) > Math.min(...times);
+  const minT = useTime ? Math.min(...times) : 0, spanT = useTime ? (Math.max(...times) - minT) : Math.max(1, all.length - 1);
+  all.forEach((r, idx) => {
+    const pos = useTime ? (Date.parse(r.timestamp) - minT) / spanT : idx / Math.max(1, all.length - 1);
+    const bi = Math.min(15, Math.max(0, Math.floor(pos * 15.99)));
+    buckets[bi][r.kind] += 1;
+  });
+  const maxC = Math.max(1, ...buckets.map((b) => b.error + b.warn + b.info));
+  const nodes = [];
+  for (let i = 0; i < 16; i++) {
+    const b = buckets[i], x = i * 40 + 4, bw = 32;
+    let yBot = 70;
+    for (const [k, col] of [['info', '#3a86ff'], ['warn', '#f97316'], ['error', '#ef4444']]) {
+      const h = (b[k] / maxC) * 60;
+      if (h > 0) {
+        yBot -= h;
+        const rect = svgEl('rect', { x, y: yBot.toFixed(1), width: bw, height: Math.max(2, h).toFixed(1), rx: 2, fill: col });
+        const ttl = svgEl('title'); ttl.textContent = `Bucket ${i + 1}: ${b.error} err, ${b.warn} warn, ${b.info} info`;
+        rect.append(ttl);
+        nodes.push(rect);
+      }
+    }
+  }
+  svg.replaceChildren(...nodes);
+  if (leg) {
+    leg.replaceChildren(...[['error', '#ef4444', 'Error'], ['warn', '#f97316', 'Warn'], ['info', '#3a86ff', 'Info']].map(([k, col, name]) => {
+      const chip = document.createElement('button'); chip.type = 'button'; chip.className = 'l9-legend-chip';
+      chip.setAttribute('aria-pressed', String(sevFilter === k));
+      const dot = document.createElement('i'); dot.className = 'l9-dot-leg'; dot.style.background = col;
+      chip.append(dot, name);
+      chip.onclick = () => {
+        sevFilter = sevFilter === k ? 'all' : k;
+        el('#controls').querySelectorAll('button[data-sev]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.sev === sevFilter)));
+        render();
+      };
+      return chip;
+    }));
+  }
+}
+
+function render(result) {
+  const parsed = parseResult(result);
+  if (parsed) {
+    latest = parsed;
+    if (result?._meta?.reference_url) refURL = result._meta.reference_url;
+    el('#loading').hidden = true;
+    el('#banner').hidden = true;
+  }
+  if (!latest) return;
+  const all = normalizeRows(latest);
+  renderHistogram(all);
+  const errors = all.filter((r) => r.kind === 'error').length;
+  const warns = all.filter((r) => r.kind === 'warn').length;
+  el('#err-pill').hidden = errors === 0;
+  el('#err-pill').textContent = `▲ ${errors} Error`;
+  el('#warn-pill').hidden = warns === 0;
+  el('#warn-pill').textContent = `● ${warns} Warn`;
+  el('#ok-pill').hidden = errors > 0 || warns > 0 || all.length === 0;
+  el('#ok-pill').textContent = '✓ 0 Errors';
+  el('#meta').textContent = `${latest.service ? latest.service + ' · ' : ''}${latest.start_time || ''} ${latest.end_time ? '– ' + latest.end_time : ''}`.trim();
+
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[
+    ['Shown', String(all.length)],
+    ['Matched', String(latest.total_matching_lines ?? latest.count ?? all.length)],
+    ['Service', String(latest.service || all[0]?.service || 'All')],
+  ].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+
+  const ref = el('#reference'); ref.hidden = !refURL;
+  ref.onclick = (e) => { e.preventDefault(); app.openLink({ url: refURL }); };
+  const caps = app.getHostCapabilities() || {};
+  const refBtn = el('#refresh'); refBtn.hidden = !caps.serverTools || !lastArgs?.service_name;
+  refBtn.onclick = async () => {
+    const refreshed = await app.callServerTool({ name: 'get_service_logs', arguments: lastArgs });
+    if (refreshed && !refreshed.isError) render(refreshed);
+  };
+
+  const q = query.trim().toLowerCase();
+  const filtered = all.filter((r) => (sevFilter === 'all' || r.kind === sevFilter) && (!q || `${r.service} ${r.message} ${JSON.stringify(r.attributes)}`.toLowerCase().includes(q)));
+
+  el('#controls').hidden = !expanded && all.length <= 3;
+  el('#empty').hidden = filtered.length > 0;
+  el('#triage').hidden = expanded || filtered.length === 0;
+  el('#table-wrap').hidden = !expanded || filtered.length === 0;
+
+  if (!expanded) {
+    el('#triage').replaceChildren(...filtered.slice(0, 3).map((row) => {
+      const card = document.createElement('div'); card.className = 'l9-card';
+      const head = document.createElement('div'); head.className = 'l9-card-head';
+      const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'l9-row-btn';
+      rb.setAttribute('aria-expanded', String(selectedIdx === row.idx));
+      rb.onclick = () => { selectedIdx = selectedIdx === row.idx ? null : row.idx; render(); };
+      const [cls, lbl] = sevBadge(row.kind);
+      const pill = document.createElement('span'); pill.className = `l9-pill ${cls}`; pill.textContent = lbl;
+      const msg = document.createElement('strong'); msg.className = 'l9-truncate l9-mono'; msg.textContent = row.message || '(empty)';
+      const sub = document.createElement('span'); sub.className = 'lg-sub'; sub.textContent = `${row.service} · ${row.timestamp || '—'}`;
+      rb.append(pill, msg, sub);
+      const acts = document.createElement('div'); acts.className = 'l9-actions';
+      if (caps.updateModelContext) acts.append(btn('Pin', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned log (${row.severity} · ${row.service}): ${row.message.slice(0, 200)}` }] })));
+      head.append(rb, acts); card.append(head);
+      if (selectedIdx === row.idx) card.append(renderDrawer(row));
+      return card;
+    }));
+  } else {
+    const out = [];
+    for (const row of filtered) {
+      const tr = document.createElement('tr');
+      if (selectedIdx === row.idx) tr.className = 'selected';
+      const [cls, lbl] = sevBadge(row.kind);
+      const tdSev = document.createElement('td');
+      const pill = document.createElement('span'); pill.className = `l9-pill ${cls}`; pill.textContent = lbl;
+      tdSev.append(pill);
+      const tdTime = document.createElement('td'); tdTime.className = 'l9-mono'; tdTime.textContent = row.timestamp || '—';
+      const tdSvc = document.createElement('td'); tdSvc.textContent = row.service;
+      const tdMsg = document.createElement('td');
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'l9-row-btn l9-mono'; b.textContent = row.message.slice(0, 120) || '(empty)';
+      b.setAttribute('aria-expanded', String(selectedIdx === row.idx));
+      b.onclick = () => { selectedIdx = selectedIdx === row.idx ? null : row.idx; render(); };
+      tdMsg.append(b);
+      const tdAct = document.createElement('td');
+      if (caps.updateModelContext) tdAct.append(btn('Pin', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned log (${row.severity} · ${row.service}): ${row.message.slice(0, 200)}` }] })));
+      tr.append(tdSev, tdTime, tdSvc, tdMsg, tdAct);
+      out.push(tr);
+      if (selectedIdx === row.idx) {
+        const dtr = document.createElement('tr'); const dtd = document.createElement('td'); dtd.colSpan = 5;
+        dtd.append(renderDrawer(row)); dtr.append(dtd); out.push(dtr);
+      }
+    }
+    el('#tbody').replaceChildren(...out);
+  }
+
+  const expWrap = el('#expand-wrap'), expBtn = el('#expand-btn');
+  expWrap.hidden = filtered.length <= 3 && !expanded;
+  expBtn.setAttribute('aria-expanded', String(expanded));
+  expBtn.textContent = expanded ? 'Show top 3 triage logs' : `Show all ${filtered.length} logs`;
+  expBtn.onclick = () => { expanded = !expanded; render(); };
+}
+
+el('#controls').querySelectorAll('button[data-sev]').forEach((b) => {
+  b.onclick = () => {
+    sevFilter = b.dataset.sev;
+    el('#controls').querySelectorAll('button[data-sev]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    render();
+  };
+});
+el('#search').oninput = (e) => { query = e.target.value; render(); };
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = ({ arguments: args }) => { lastArgs = args || {}; el('#loading').hidden = false; el('#banner').hidden = true; };
+app.ontoolcancelled = () => { el('#loading').hidden = true; el('#banner').hidden = false; el('#banner').className = 'l9-banner error'; el('#banner').textContent = 'Log query cancelled.'; };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

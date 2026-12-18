@@ -246,27 +246,44 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 
 func withStructuredJSON[In, Out any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
-		result, rawOut, err := handler(ctx, req, in)
-		var out Out
-		if err != nil || result == nil || result.IsError {
-			return result, out, err
-		}
-		var raw []byte
-		if rawOut != nil {
-			raw, err = json.Marshal(rawOut)
-		} else if len(result.Content) > 0 {
-			if text, ok := result.Content[0].(*mcp.TextContent); ok {
-				raw = []byte(text.Text)
-			}
-		}
-		if err != nil || len(raw) == 0 {
-			return nil, out, fmt.Errorf("encode structured tool output: %w", err)
-		}
-		if err := json.Unmarshal(raw, &out); err != nil {
-			return nil, out, fmt.Errorf("decode structured tool output: %w", err)
-		}
-		return result, out, nil
+		result, out, err := decodeStructuredToolOutput[In, Out](ctx, req, in, handler)
+		return result, out, err
 	}
+}
+
+// withStructuredContent populates StructuredContent without declaring an OutputSchema in tools/list.
+func withStructuredContent[In, Out any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandlerFor[In, any] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		result, out, err := decodeStructuredToolOutput[In, Out](ctx, req, in, handler)
+		if err != nil || result == nil || result.IsError {
+			return result, nil, err
+		}
+		result.StructuredContent = out
+		return result, nil, nil
+	}
+}
+
+func decodeStructuredToolOutput[In, Out any](ctx context.Context, req *mcp.CallToolRequest, in In, handler mcp.ToolHandlerFor[In, any]) (*mcp.CallToolResult, Out, error) {
+	result, rawOut, err := handler(ctx, req, in)
+	var out Out
+	if err != nil || result == nil || result.IsError {
+		return result, out, err
+	}
+	var raw []byte
+	if rawOut != nil {
+		raw, err = json.Marshal(rawOut)
+	} else if len(result.Content) > 0 {
+		if text, ok := result.Content[0].(*mcp.TextContent); ok {
+			raw = []byte(text.Text)
+		}
+	}
+	if err != nil || len(raw) == 0 {
+		return nil, out, fmt.Errorf("encode structured tool output: %w", err)
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, out, fmt.Errorf("decode structured tool output: %w", err)
+	}
+	return result, out, nil
 }
 
 type structuredSeries[Item any] struct {
@@ -985,7 +1002,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Get Trace Waterfall"),
 		Description: prompts.GetTraceWaterfallDescription,
 		InputSchema: traces.GetTraceWaterfallInputSchema(),
-	}, traces.NewGetTraceWaterfallHandler(client, cfg)))
+	}, withStructuredContent[traces.GetTraceWaterfallArgs, traces.TraceWaterfallResult](traces.NewGetTraceWaterfallHandler(client, cfg))))
 
 	// Register change events tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{

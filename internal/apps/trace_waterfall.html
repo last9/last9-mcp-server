@@ -1,0 +1,337 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.wf-ruler{display:grid;grid-template-columns:minmax(150px,1.2fr) minmax(120px,1.5fr) 74px;gap:8px;padding:5px 8px;border-bottom:1px solid var(--l9-border);background:var(--l9-bg-tertiary);font:600 10px var(--l9-font-mono);color:var(--l9-fg-secondary)}
+.wf-ruler-scale{display:flex;justify-content:space-between;align-items:center}
+.wf-row{display:grid;grid-template-columns:minmax(150px,1.2fr) minmax(120px,1.5fr) 74px;gap:8px;align-items:center;padding:5px 8px;border-bottom:1px solid var(--l9-border-subtle)}
+.wf-row:hover{background:var(--l9-bg-tertiary)}
+.wf-row:last-child{border-bottom:0}
+.wf-btn{display:flex;align-items:center;gap:6px;background:none;border:0;padding:2px 0;color:inherit;font:inherit;text-align:left;cursor:pointer;min-width:0;width:100%}
+.wf-btn:focus-visible{outline:2px solid var(--l9-blue);outline-offset:2px}
+.wf-dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto}
+.wf-track{position:relative;height:16px;border-radius:3px;background:var(--l9-bg-tertiary);overflow:hidden}
+.wf-qtick{position:absolute;top:0;bottom:0;width:1px;background:var(--l9-border);opacity:.55;pointer-events:none}
+.wf-bar{position:absolute;top:2px;height:12px;border-radius:2px;min-width:3px;overflow:hidden;opacity:.88}
+.wf-bar.err{box-shadow:inset 0 0 0 1px #ef4444}
+.wf-self{position:absolute;top:0;left:0;bottom:0;background:rgba(255,255,255,.32);border-right:1px solid rgba(0,0,0,.2)}
+.wf-dur{font:11px var(--l9-font-mono);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.wf-legend{display:flex;flex-wrap:wrap;gap:5px}
+.wf-warn{font-size:11px;color:var(--l9-threat-fg);background:var(--l9-threat-bg);border:1px solid var(--l9-threat-bd);padding:5px 8px;border-radius:4px}
+.wf-logs{display:flex;flex-direction:column;gap:4px;font:11px/1.35 var(--l9-font-mono);background:var(--l9-bg-secondary);padding:8px;border-radius:4px;border:1px solid var(--l9-border);max-height:180px;overflow:auto}
+@media (max-width: 480px) {
+  .wf-ruler{display:none}
+  .wf-row{grid-template-columns:1fr 64px}
+  .wf-track{grid-column:1 / -1}
+}
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Trace Waterfall</h1>
+        <span id="err-pill" class="l9-pill breach" hidden></span>
+        <span id="ok-pill" class="l9-pill ok" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <button id="pin-trace" class="l9-btn" type="button" hidden>Pin trace</button>
+      <a id="reference" class="l9-link" target="_blank" rel="noopener" hidden>Open in Traces</a>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading trace waterfall" hidden></div>
+  <div id="warnings" class="wf-warn" hidden></div>
+  <div id="controls" class="l9-controls" hidden>
+    <select id="svc-filter" class="l9-select" aria-label="Filter by service"><option value="">All services</option></select>
+    <input id="search" class="l9-input" type="search" placeholder="Filter spans…" aria-label="Filter spans">
+  </div>
+  <div id="svc-legend" class="wf-legend" hidden></div>
+  <div id="timeline" class="l9-card"></div>
+  <div id="empty" class="l9-empty" hidden>No spans returned for this trace.</div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 trace waterfall', version: '1.0.0' }, {});
+const COLORS = ['#3a86ff', '#26d7a0', '#f97316', '#a855f7', '#06b6d4', '#eab308', '#ec4899'];
+let latest = null, refURL = '', expanded = false, svcFilter = '', query = '', selectedSpanID = null;
+const detailCache = new Map();
+const logsCache = new Map();
+const el = (s) => document.querySelector(s);
+const isErrorSpan = (s) => String(s?.status || '').toUpperCase().includes('ERROR');
+
+function btn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `l9-btn${cls ? ' ' + cls : ''}`;
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+function svcColor(name, map) {
+  if (!map.has(name)) map.set(name, COLORS[map.size % COLORS.length]);
+  return map.get(name);
+}
+
+async function fetchSpanDetails(span) {
+  const traceID = latest?.request?.trace_id || latest?.request?.scope?.trace_id;
+  if (!traceID) return;
+  detailCache.set(span.span_id, { loading: true });
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'get_trace_waterfall',
+      arguments: { trace_id: traceID, selected_span_id: span.span_id, environment: latest?.request?.scope?.environment || undefined },
+    });
+    const detail = res?.structuredContent?.data?.selected_span;
+    detailCache.set(span.span_id, detail ? { data: detail } : { error: 'No additional span attributes returned.' });
+  } catch (err) {
+    detailCache.set(span.span_id, { error: err?.message || 'Span details unavailable' });
+  }
+  render();
+}
+
+async function pullLogs(span) {
+  logsCache.set(span.span_id, { loading: true });
+  render();
+  try {
+    const window = latest?.request?.effective_window || latest?.data?.summary;
+    const res = await app.callServerTool({
+      name: 'get_service_logs',
+      arguments: {
+        service_name: span.service,
+        env: latest?.request?.scope?.environment || undefined,
+        start_time_iso: window?.start,
+        end_time_iso: window?.end,
+        limit: 20,
+        response_mode: 'raw',
+      },
+    });
+    if (res?.isError) {
+      logsCache.set(span.span_id, { error: res?.content?.[0]?.text || 'Failed to pull logs' });
+    } else {
+      const txt = (res?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+      logsCache.set(span.span_id, { text: txt.slice(0, 2400) || 'No logs returned.' });
+    }
+  } catch (err) {
+    logsCache.set(span.span_id, { error: err?.message || 'Log lookup failed' });
+  }
+  render();
+}
+
+function renderDrawer(span) {
+  const caps = app.getHostCapabilities() || {};
+  const d = document.createElement('div'); d.className = 'l9-drawer';
+  const grid = document.createElement('div'); grid.className = 'l9-kv-grid';
+  for (const [k, v] of [
+    ['Span ID', span.span_id],
+    ['Parent Span', span.parent_span_id || 'root'],
+    ['Service', span.service],
+    ['Operation', span.operation],
+    ['Kind', span.kind || '—'],
+    ['Status', isErrorSpan(span) ? '▲ ERROR' : (span.status || 'OK')],
+    ['Duration / Self', `${span.duration_ms}ms / ${span.self_time_ms}ms`],
+    ['Start Offset', `+${span.start_offset_ms}ms`],
+  ]) {
+    const box = document.createElement('div');
+    const kl = document.createElement('div'); kl.className = 'l9-kv-label'; kl.textContent = k;
+    const kv = document.createElement('div'); kv.className = 'l9-kv-value l9-mono'; kv.textContent = v;
+    box.append(kl, kv); grid.append(box);
+  }
+  d.append(grid);
+  const acts = document.createElement('div'); acts.className = 'l9-actions';
+  if (caps.serverTools) {
+    acts.append(btn('Span attributes', '', () => fetchSpanDetails(span)));
+    acts.append(btn('Pull related logs', 'primary', () => pullLogs(span)));
+  }
+  if (caps.updateModelContext) {
+    acts.append(btn('Pin span', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned span ${span.span_id}: ${span.service} ${span.operation} (${span.duration_ms}ms, self=${span.self_time_ms}ms, status=${span.status || 'OK'})` }] })));
+  }
+  d.append(acts);
+
+  const selected = (latest?.data?.selected_span?.span_id === span.span_id) ? latest.data.selected_span : detailCache.get(span.span_id)?.data;
+  const dState = detailCache.get(span.span_id);
+  if (dState?.loading) {
+    const m = document.createElement('div'); m.className = 'l9-meta'; m.textContent = 'Loading span attributes…'; d.append(m);
+  } else if (dState?.error) {
+    const b = document.createElement('div'); b.className = 'l9-banner error'; b.textContent = dState.error; d.append(b);
+  } else if (selected?.attributes && Object.keys(selected.attributes).length) {
+    const pre = document.createElement('pre'); pre.className = 'wf-logs';
+    pre.textContent = JSON.stringify(selected.attributes, null, 2);
+    d.append(pre);
+  }
+
+  const lState = logsCache.get(span.span_id);
+  if (lState) {
+    if (lState.loading) { const m = document.createElement('div'); m.className = 'l9-meta'; m.textContent = `Loading logs for ${span.service}…`; d.append(m); }
+    else if (lState.error) { const b = document.createElement('div'); b.className = 'l9-banner error'; b.textContent = lState.error; d.append(b); }
+    else { const pre = document.createElement('pre'); pre.className = 'wf-logs'; pre.textContent = lState.text; d.append(pre); }
+  }
+  return d;
+}
+
+function pickTriageSpans(spans, data) {
+  if (spans.length <= 4) return spans;
+  const byID = new Map(spans.map((s) => [s.span_id, s]));
+  const picked = [];
+  const add = (s) => { if (s && !picked.some((p) => p.span_id === s.span_id)) picked.push(s); };
+  for (const rid of (data?.summary?.root_span_ids || [])) add(byID.get(rid));
+  for (const s of spans) if (isErrorSpan(s) && picked.length < 4) add(s);
+  for (const s of (data?.largest_self_time_contributors || data?.slowest_spans || spans)) {
+    if (picked.length >= 4) break;
+    add(s);
+  }
+  return picked;
+}
+
+function render(result) {
+  if (result?.structuredContent) {
+    latest = result.structuredContent;
+    if (result._meta?.reference_url) refURL = result._meta.reference_url;
+    el('#loading').hidden = true;
+  }
+  if (!latest) return;
+  const data = latest.data || {};
+  const summary = data.summary || {};
+  const spans = data.spans || [];
+  const totalMs = Math.max(1, Number(summary.duration_ms || 1));
+  const traceID = latest.request?.trace_id || latest.request?.scope?.trace_id || '';
+  const errCount = Number(summary.error_count || 0);
+
+  el('#err-pill').hidden = errCount === 0;
+  el('#err-pill').textContent = `▲ ${errCount} error span${errCount === 1 ? '' : 's'}`;
+  el('#ok-pill').hidden = errCount > 0 || spans.length === 0;
+  el('#ok-pill').textContent = '✓ OK';
+  el('#meta').textContent = `Trace ${traceID} · ${latest.request?.scope?.environment || 'all envs'}`;
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[['Duration', `${summary.duration_ms ?? 0}ms`], ['Spans', String(summary.span_count ?? spans.length)], ['Services', String(summary.service_count ?? 0)]].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+
+  const caps = app.getHostCapabilities() || {};
+  const pinTrace = el('#pin-trace');
+  pinTrace.hidden = !caps.updateModelContext || !traceID;
+  pinTrace.onclick = () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned trace ${traceID} (${summary.duration_ms}ms, ${summary.span_count} spans, ${errCount} errors)` }] });
+  const ref = el('#reference'); ref.hidden = !refURL;
+  ref.onclick = (e) => { e.preventDefault(); app.openLink({ url: refURL }); };
+
+  const warns = latest.evidence?.warnings || [];
+  const warnBox = el('#warnings');
+  warnBox.hidden = warns.length === 0;
+  warnBox.textContent = warns.join(' · ');
+
+  const services = [...new Set(spans.map((s) => s.service).filter(Boolean))];
+  const svcSelect = el('#svc-filter');
+  const prevSvc = svcFilter;
+  svcSelect.replaceChildren(...['', ...services].map((svc) => {
+    const opt = document.createElement('option'); opt.value = svc; opt.textContent = svc || 'All services';
+    return opt;
+  }));
+  svcSelect.value = services.includes(prevSvc) ? prevSvc : '';
+
+  const q = query.trim().toLowerCase();
+  const filtered = spans.filter((s) => (!svcFilter || s.service === svcFilter) && (!q || `${s.service} ${s.operation} ${s.span_id}`.toLowerCase().includes(q)));
+  const visible = expanded ? filtered : pickTriageSpans(filtered, data);
+
+  el('#controls').hidden = !expanded && spans.length <= 4;
+  el('#empty').hidden = visible.length > 0;
+  const timeline = el('#timeline');
+  timeline.hidden = visible.length === 0;
+  const colorMap = new Map();
+  const svcCounts = new Map();
+  for (const s of spans) {
+    svcColor(s.service, colorMap);
+    svcCounts.set(s.service, (svcCounts.get(s.service) || 0) + 1);
+  }
+  const leg = el('#svc-legend');
+  leg.hidden = services.length <= 1;
+  leg.replaceChildren(...services.map((svc) => {
+    const chip = document.createElement('button');
+    chip.type = 'button'; chip.className = 'l9-legend-chip';
+    chip.setAttribute('aria-pressed', String(svcFilter === svc));
+    const dot = document.createElement('i'); dot.className = 'l9-dot-leg'; dot.style.background = svcColor(svc, colorMap);
+    const lbl = document.createElement('span'); lbl.textContent = `${svc} (${svcCounts.get(svc) || 0})`;
+    chip.append(dot, lbl);
+    chip.onclick = () => { svcFilter = svcFilter === svc ? '' : svc; render(); };
+    return chip;
+  }));
+
+  const nodes = [];
+  if (visible.length > 0) {
+    const ruler = document.createElement('div'); ruler.className = 'wf-ruler';
+    const rl = document.createElement('span'); rl.textContent = 'SERVICE / OPERATION';
+    const rs = document.createElement('div'); rs.className = 'wf-ruler-scale';
+    for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+      const tk = document.createElement('span');
+      tk.textContent = frac === 0 ? '0ms' : `${Math.round(totalMs * frac)}ms`;
+      rs.append(tk);
+    }
+    const rd = document.createElement('span'); rd.style.textAlign = 'right'; rd.textContent = 'DUR';
+    ruler.append(rl, rs, rd);
+    nodes.push(ruler);
+  }
+  for (const span of visible) {
+    const err = isErrorSpan(span);
+    const color = err ? '#ef4444' : svcColor(span.service, colorMap);
+    const row = document.createElement('div'); row.className = 'wf-row';
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'wf-btn';
+    b.setAttribute('aria-expanded', String(selectedSpanID === span.span_id));
+    b.onclick = () => { selectedSpanID = selectedSpanID === span.span_id ? null : span.span_id; render(); };
+    if (expanded && span.depth) b.style.paddingLeft = `${Math.min(6, span.depth) * 12}px`;
+    const dot = document.createElement('i'); dot.className = 'wf-dot'; dot.style.background = color;
+    const lbl = document.createElement('span'); lbl.className = 'l9-truncate';
+    lbl.textContent = `${err ? '▲ ' : ''}${span.service}: ${span.operation}`;
+    b.append(dot, lbl);
+
+    const track = document.createElement('div'); track.className = 'wf-track';
+    for (const qPct of [25, 50, 75]) {
+      const tick = document.createElement('i'); tick.className = 'wf-qtick'; tick.style.left = `${qPct}%`;
+      track.append(tick);
+    }
+    const bar = document.createElement('div'); bar.className = `wf-bar${err ? ' err' : ''}`;
+    const spanDur = Math.max(0.1, Number(span.duration_ms || 0));
+    const leftPct = Math.max(0, Math.min(98, (Number(span.start_offset_ms || 0) / totalMs) * 100));
+    const widthPct = Math.max(1.5, Math.min(100 - leftPct, (spanDur / totalMs) * 100));
+    bar.style.left = `${leftPct}%`; bar.style.width = `${widthPct}%`; bar.style.background = color;
+    bar.title = `${span.service}: ${span.operation} — ${span.duration_ms}ms (self ${span.self_time_ms ?? span.duration_ms}ms)`;
+    if (Number.isFinite(Number(span.self_time_ms)) && span.self_time_ms < spanDur) {
+      const selfSeg = document.createElement('i'); selfSeg.className = 'wf-self';
+      selfSeg.style.width = `${Math.max(4, Math.min(100, (Number(span.self_time_ms) / spanDur) * 100))}%`;
+      bar.append(selfSeg);
+    }
+    track.append(bar);
+
+    const dur = document.createElement('div'); dur.className = 'wf-dur';
+    dur.textContent = `${span.duration_ms}ms`;
+    row.append(b, track, dur);
+    nodes.push(row);
+    if (selectedSpanID === span.span_id) nodes.push(renderDrawer(span));
+  }
+  timeline.replaceChildren(...nodes);
+
+  const expWrap = el('#expand-wrap'), expBtn = el('#expand-btn');
+  expWrap.hidden = filtered.length <= 4 && !expanded;
+  expBtn.setAttribute('aria-expanded', String(expanded));
+  expBtn.textContent = expanded ? 'Show triage spans' : `Show full waterfall (${filtered.length} spans)`;
+  expBtn.onclick = () => { expanded = !expanded; render(); };
+}
+
+el('#svc-filter').onchange = (e) => { svcFilter = e.target.value; render(); };
+el('#search').oninput = (e) => { query = e.target.value; render(); };
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = () => { el('#loading').hidden = false; };
+app.ontoolcancelled = () => { el('#loading').hidden = true; el('#warnings').hidden = false; el('#warnings').textContent = 'Trace waterfall cancelled.'; };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

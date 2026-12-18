@@ -8,11 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added 14 interactive SEP-1865 MCP Apps (`ui://last9/*`) for `prometheus_range_query` (with deploy/change-event overlays and thresholds), `get_alerts`, `get_exceptions` (with collapsible in-app stack-trace frames), `get_service_summary`, `get_trace_waterfall`, `get_service_logs`/`get_logs`, `get_service_traces`/`get_traces`, `get_service_operations_summary`, `get_workspace_overview`, `get_flamegraph`, `get_service_dependency_graph` (with directed SVG topology and error callouts), `recommend_alert_config`, `preview_dashboard`, and `get_log_patterns`, gated behind `io.modelcontextprotocol/ui` with `_meta.ui` and `_meta["ui/resourceUri"]` metadata and `hostContext.displayMode` support (#925).
 - `rum` toolset (`--toolsets=rum`): `list_rum_applications`, `get_rum_summary`, `get_rum_vitals_breakdown`, `get_rum_errors`, `search_rum_sessions`, `get_rum_session`, `get_rum_network`, and `get_rum_setup` (plus `get_trace_waterfall` for browser-to-backend trace drilldown) (#913).
 - `rum-setup` and `frontend-performance-investigation` skills and MCP workflow prompts (#913).
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `get_trace_waterfall` typed output now preserves fractional millisecond timings instead of failing to decode real traces whose durations or offsets are not whole milliseconds (#925).
+- MCP App alert actions now discover alert-group KPI bindings and send registered payloads, trace waterfall log actions query the trace's absolute window, and the log-pattern app no longer offers unsupported message-pattern drop rules (#925).
 - Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 

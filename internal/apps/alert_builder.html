@@ -1,0 +1,306 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.ab-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px;border:1px solid var(--l9-border);border-radius:6px;background:var(--l9-bg-secondary)}
+.ab-field{display:flex;flex-direction:column;gap:3px}
+.ab-field.full{grid-column:1 / -1}
+.ab-field label{font-size:10px;font-weight:700;text-transform:uppercase;color:var(--l9-fg-secondary)}
+.ab-field input, .ab-field select{width:100%;max-width:none;flex:0 0 auto;min-height:28px}
+.ab-actions{grid-column:1 / -1;justify-content:flex-start}
+.ab-prose{font:11px/1.45 var(--l9-font-mono);white-space:pre-wrap;background:var(--l9-bg-secondary);padding:8px;border:1px solid var(--l9-border);border-radius:4px;max-height:200px;overflow:auto}
+@media (max-width: 480px) { .ab-form{grid-template-columns:1fr} }
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Alert Builder</h1>
+        <span id="sev-pill" class="l9-pill breach" hidden></span>
+        <span id="type-pill" class="l9-pill info" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <button id="pin" class="l9-btn" type="button" hidden>Pin draft</button>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading alert draft" hidden></div>
+  <div id="banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div class="ab-form">
+    <div class="ab-field"><label for="f-name">Rule Name</label><input id="f-name" class="l9-input" type="text" placeholder="Checkout 5xx Breach"></div>
+    <div class="ab-field"><label for="f-group">Alert Group ID</label><input id="f-group" class="l9-input" type="text" placeholder="entity_id"></div>
+    <div class="ab-field"><label for="f-kpi">Primary KPI</label><select id="f-kpi" class="l9-select" disabled><option value="">Load alert bindings first</option></select></div>
+    <div class="ab-field"><label for="f-sev">Severity</label><select id="f-sev" class="l9-select"><option value="breach">Breach</option><option value="threat">Threat</option></select></div>
+    <div class="ab-field"><label for="f-rtype">Algorithm Type</label><select id="f-rtype" class="l9-select"><option value="static">Static</option><option value="anomaly">Anomaly</option></select></div>
+    <div class="ab-field full"><label for="f-expr">Expression</label><input id="f-expr" class="l9-input l9-mono" type="text" placeholder="latency"></div>
+    <div id="static-fields" class="ab-field full">
+      <label for="f-condition">Static Condition</label><input id="f-condition" class="l9-input l9-mono" type="text" placeholder="expr > 500">
+    </div>
+    <div id="static-alert-condition" class="ab-field"><label for="f-alert-condition">Firing Condition</label><input id="f-alert-condition" class="l9-input l9-mono" type="text" value="count_true(result) >= 3"></div>
+    <div id="static-eval-window" class="ab-field"><label for="f-eval-window">Evaluation Window (minutes)</label><input id="f-eval-window" class="l9-input" type="number" min="0" max="60" value="5"></div>
+    <div class="l9-actions ab-actions">
+      <button id="load-bindings-btn" class="l9-btn" type="button">Load alert bindings</button>
+      <button id="validate-btn" class="l9-btn" type="button" disabled>Validate expression</button>
+      <button id="create-btn" class="l9-btn primary" type="button" disabled>Create disabled alert</button>
+    </div>
+  </div>
+  <div id="lifecycle-wrap" hidden><pre id="lifecycle" class="ab-prose"></pre></div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 alert builder', version: '1.0.0' }, {});
+let latest = null, expanded = false, bindings = null, validatedDraftSignature = '';
+const el = (s) => document.querySelector(s);
+
+function parseProse(rawText) {
+  const get = (k) => {
+    const m = rawText.match(new RegExp(`^${k}:\\s*(.+)$`, 'mi'));
+    return m ? m[1].trim() : '';
+  };
+  const header = (rawText.split('\n')[0] || '').toLowerCase();
+  return {
+    signal: get('Signal'),
+    objective: get('Objective'),
+    environment: get('Environment'),
+    severity: get('Severity').toLowerCase() === 'threat' ? 'threat' : 'breach',
+    rule_type: header.includes('anomaly') ? 'anomaly' : 'static',
+    raw_text: rawText,
+  };
+}
+
+function parseResult(result) {
+  if (result?.structuredContent && typeof result.structuredContent === 'object') {
+    const sc = result.structuredContent;
+    if (typeof sc.raw_text === 'string' && !sc.signal) return parseProse(sc.raw_text);
+    return sc;
+  }
+  const txt = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+  if (!txt) return null;
+  try { return JSON.parse(txt); } catch { return parseProse(txt); }
+}
+
+function showBanner(msg, kind) {
+  const b = el('#banner');
+  b.hidden = !msg;
+  b.className = `l9-banner${kind ? ' ' + kind : ''}`;
+  b.textContent = msg || '';
+}
+
+function render(result) {
+  const parsed = parseResult(result);
+  if (parsed) {
+    latest = parsed;
+    el('#loading').hidden = true;
+    showBanner('', '');
+    el('#f-sev').value = parsed.severity === 'threat' ? 'threat' : 'breach';
+    el('#f-rtype').value = parsed.rule_type === 'anomaly' ? 'anomaly' : 'static';
+    if (!el('#f-name').value && parsed.signal) el('#f-name').value = `${parsed.signal} Alert`;
+    if (parsed.expression) el('#f-expr').value = parsed.expression;
+  }
+  if (!latest) return;
+  const sev = el('#f-sev').value;
+  el('#sev-pill').hidden = false;
+  el('#sev-pill').className = `l9-pill ${sev === 'threat' ? 'threat' : 'breach'}`;
+  el('#sev-pill').textContent = sev === 'threat' ? '● Threat' : '▲ Breach';
+  el('#type-pill').hidden = false;
+  const isStatic = el('#f-rtype').value === 'static';
+  el('#type-pill').textContent = isStatic ? 'Static' : 'Anomaly';
+  el('#static-fields').hidden = !isStatic;
+  el('#static-alert-condition').hidden = !isStatic;
+  el('#static-eval-window').hidden = !isStatic;
+  el('#meta').textContent = latest.objective || latest.signal || 'Configure alert draft';
+
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[
+    ['Signal', latest.signal || '—'],
+    ['Severity', sev === 'threat' ? 'Threat' : 'Breach'],
+    ['Environment', latest.environment || '—'],
+  ].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+
+  const caps = app.getHostCapabilities() || {};
+  el('#pin').hidden = !caps.updateModelContext;
+  el('#pin').onclick = () => app.updateModelContext({ content: [{ type: 'text', text: `Alert draft: name=${el('#f-name').value}, severity=${el('#f-sev').value}, expr=${el('#f-expr').value}` }] });
+
+  const hasTools = Boolean(caps.serverTools);
+  el('#load-bindings-btn').disabled = !hasTools;
+  el('#validate-btn').disabled = !hasTools || !bindings;
+  el('#create-btn').disabled = !hasTools || !bindings;
+
+  const hasRaw = Boolean(latest.raw_text);
+  el('#lifecycle').textContent = latest.raw_text || '';
+  el('#lifecycle-wrap').hidden = !expanded || !hasRaw;
+  el('#expand-wrap').hidden = !hasRaw;
+  el('#expand-btn').setAttribute('aria-expanded', String(expanded));
+  el('#expand-btn').textContent = expanded ? 'Hide lifecycle checklist' : 'Show lifecycle checklist';
+  el('#expand-btn').onclick = () => { expanded = !expanded; render(); };
+}
+
+function textJSON(result) {
+  const text = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+el('#load-bindings-btn').onclick = async () => {
+  const requestedID = el('#f-group').value.trim();
+  showBanner('Loading alert groups and KPIs…', '');
+  bindings = null;
+  try {
+    const groupsResult = await app.callServerTool({ name: 'get_alert_groups', arguments: {} });
+    const groups = textJSON(groupsResult)?.groups || [];
+    const group = groups.find((item) => item.id === requestedID) || (groups.length === 1 ? groups[0] : null);
+    if (!group) { showBanner(requestedID ? 'Alert Group ID was not found.' : 'Enter an Alert Group ID.', 'error'); render(); return; }
+    const kpisResult = await app.callServerTool({ name: 'get_entity_kpis', arguments: { entity_id: group.id } });
+    const kpis = textJSON(kpisResult)?.kpis || [];
+    if (!kpis.length) { showBanner('This alert group has no KPIs.', 'error'); render(); return; }
+    bindings = { entityID: group.id, kpis };
+    el('#f-group').value = group.id;
+    const select = el('#f-kpi');
+    select.disabled = false;
+    select.replaceChildren(...kpis.map((kpi) => {
+      const option = document.createElement('option'); option.value = kpi.id; option.textContent = kpi.name; option.dataset.name = kpi.name; return option;
+    }));
+    const preferred = kpis.find((kpi) => kpi.name.toLowerCase() === String(latest?.signal || '').toLowerCase()) || kpis[0];
+    select.value = preferred.id;
+    showBanner(`Loaded ${kpis.length} KPI binding${kpis.length === 1 ? '' : 's'}.`, 'ok');
+    render();
+  } catch (err) {
+    showBanner(err?.message || 'Could not load alert bindings.', 'error');
+    render();
+  }
+};
+
+function selectedBinding() {
+  if (!bindings || el('#f-group').value.trim() !== bindings.entityID) return null;
+  return bindings.kpis.find((kpi) => kpi.id === el('#f-kpi').value) || null;
+}
+
+function expressionsForMode(expression) {
+  const adaptive = expression.match(/^adaptive_std_cmp\(\s*(.+?)\s*,\s*[^,]+\s*,\s*[^,)]+\s*\)$/);
+  const isStatic = el('#f-rtype').value === 'static';
+  if (isStatic === Boolean(adaptive)) return null;
+  return { create: expression, validate: isStatic ? expression : adaptive[1], singleIndicator: !isStatic };
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function expressionBindings(expression) {
+  const matched = new Map();
+  let unmatched = expression;
+  const sorted = [...bindings.kpis].sort((a, b) => b.name.length - a.name.length);
+  for (const kpi of sorted) {
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_.])${escapeRegExp(kpi.name)}(?![\\p{L}\\p{N}_.])`, 'gu');
+    if (pattern.test(unmatched)) {
+      matched.set(kpi.name, kpi);
+      unmatched = unmatched.replace(pattern, ' ');
+    }
+  }
+  const unknown = unmatched.match(/[\p{L}_][\p{L}\p{N}_.]*/gu) || [];
+  return unknown.length ? null : [...matched.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function alertDraft() {
+  const expression = el('#f-expr').value.trim();
+  const primary = selectedBinding();
+  if (!expression || !primary) return null;
+  const expressions = expressionsForMode(expression);
+  if (!expressions) return { modeError: true };
+  const used = expressionBindings(expressions.validate);
+  if (!used?.length || !used.some((kpi) => kpi.id === primary.id)) return { bindingError: true };
+  if (expressions.singleIndicator && (used.length !== 1 || expressions.validate !== used[0].name)) return { adaptiveBindingError: true };
+  const indicators = Object.fromEntries(used.map((kpi) => [kpi.name, kpi.id]));
+  const expressionArgs = Object.fromEntries(used.map((kpi) => [kpi.name, { id: kpi.id }]));
+  const signature = JSON.stringify({ entityID: bindings.entityID, expressions, indicators, primary: primary.name });
+  return { expressions, expressionArgs, indicators, primary, signature };
+}
+
+function showExpressionModeError() {
+  const isStatic = el('#f-rtype').value === 'static';
+  showBanner(isStatic ? 'Static alerts require an expression without adaptive_std_cmp.' : 'Anomaly alerts require an adaptive_std_cmp expression.', 'error');
+}
+
+el('#f-group').oninput = () => {
+  if (bindings && el('#f-group').value.trim() !== bindings.entityID) {
+    bindings = null;
+    el('#f-kpi').disabled = true;
+    el('#f-kpi').replaceChildren();
+    render();
+  }
+};
+el('#f-rtype').oninput = () => render();
+
+el('#validate-btn').onclick = async () => {
+  validatedDraftSignature = '';
+  const draft = alertDraft();
+  if (!draft) { showBanner('Load alert bindings and enter an expression first.', 'error'); return; }
+  if (draft.modeError) { showExpressionModeError(); return; }
+  if (draft.bindingError) { showBanner('Every KPI in the expression must use a loaded binding, including the primary KPI.', 'error'); return; }
+  if (draft.adaptiveBindingError) { showBanner('Anomaly alerts require exactly one loaded KPI as the adaptive_std_cmp primary indicator.', 'error'); return; }
+  showBanner('Validating expression…', '');
+  try {
+    const res = await app.callServerTool({ name: 'validate_alert_expression', arguments: { entity_id: bindings.entityID, expression: draft.expressions.validate, indicators_used: draft.indicators } });
+    const validation = textJSON(res);
+    if (res?.isError || validation?.valid !== true) showBanner(validation?.reason || res?.content?.[0]?.text || 'Validation failed', 'error');
+    else { validatedDraftSignature = draft.signature; showBanner('Expression valid.', 'ok'); }
+  } catch (err) {
+    showBanner(err?.message || 'Validation failed', 'error');
+  }
+};
+
+el('#create-btn').onclick = async () => {
+  const name = el('#f-name').value.trim(), draft = alertDraft();
+  if (!name || !draft) { showBanner('Rule Name, Expression, and loaded KPI binding are required.', 'error'); return; }
+  const isStatic = el('#f-rtype').value === 'static';
+  if (draft.modeError) { showExpressionModeError(); return; }
+  if (draft.bindingError) { showBanner('Every KPI in the expression must use a loaded binding, including the primary KPI.', 'error'); return; }
+  if (draft.adaptiveBindingError) { showBanner('Anomaly alerts require exactly one loaded KPI as the adaptive_std_cmp primary indicator.', 'error'); return; }
+  if (validatedDraftSignature !== draft.signature) { showBanner('Validate the current expression before creating the alert.', 'error'); return; }
+  const condition = el('#f-condition').value.trim(), alertCondition = el('#f-alert-condition').value.trim();
+  const evalWindow = Number(el('#f-eval-window').value);
+  if (isStatic && (!condition || !alertCondition || !Number.isInteger(evalWindow) || evalWindow < 0 || evalWindow > 60)) {
+    showBanner('Static Condition, Firing Condition, and an Evaluation Window from 0 to 60 minutes are required.', 'error');
+    return;
+  }
+  showBanner('Submitting disabled alert rule…', '');
+  try {
+    const res = await app.callServerTool({
+      name: 'create_alert',
+      arguments: {
+        entity_id: bindings.entityID,
+        alert_rule: {
+          primary_indicator: draft.primary.name,
+          expression_args: draft.expressionArgs,
+          expression: draft.expressions.create,
+          rule_name: name,
+          severity: el('#f-sev').value,
+          is_disabled: true,
+          ...(isStatic ? { condition, alert_condition: alertCondition, eval_window: evalWindow } : {}),
+        },
+      },
+    });
+    if (res?.isError) showBanner(res?.content?.[0]?.text || 'Create alert failed', 'error');
+    else showBanner(`Created disabled alert "${name}".`, 'ok');
+  } catch (err) {
+    showBanner(err?.message || 'Create alert cancelled or failed', 'error');
+  }
+};
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = () => { el('#loading').hidden = false; showBanner('', ''); };
+app.ontoolcancelled = () => { el('#loading').hidden = true; showBanner('Alert recommendation cancelled.', 'error'); };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

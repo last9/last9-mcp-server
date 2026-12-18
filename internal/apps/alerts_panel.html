@@ -1,0 +1,296 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.ap-row-meta{font-size:11px;color:var(--l9-fg-secondary);display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ap-lbls{display:flex;flex-wrap:wrap;gap:4px}
+.ap-chip{font:10px var(--l9-font-mono);padding:1px 6px;border-radius:4px;background:var(--l9-bg-tertiary);border:1px solid var(--l9-border)}
+.ap-mute-group{display:inline-flex;flex-wrap:wrap;gap:4px}
+.ap-reassign{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Alerts</h1>
+        <span id="breach-pill" class="l9-pill breach" hidden></span>
+        <span id="threat-pill" class="l9-pill threat" hidden></span>
+        <span id="ok-pill" class="l9-pill ok" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <button id="refresh" class="l9-btn" type="button" hidden>Refresh</button>
+      <a id="reference" class="l9-link" target="_blank" rel="noopener" hidden>Open in Last9</a>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading alerts" hidden></div>
+  <div id="status-banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div id="controls" class="l9-controls" hidden>
+    <div class="l9-actions" role="group" aria-label="Filter alert state">
+      <button class="l9-btn" type="button" data-state="all" aria-pressed="true">All</button>
+      <button class="l9-btn" type="button" data-state="firing" aria-pressed="false">Firing</button>
+      <button class="l9-btn" type="button" data-state="normal" aria-pressed="false">Normal</button>
+    </div>
+    <input id="search" class="l9-input" type="search" placeholder="Filter alerts…" aria-label="Filter alerts">
+  </div>
+  <div id="sev-viz" class="l9-viz" hidden>
+    <div class="l9-viz-head"><span class="l9-viz-title">Alert Severity Distribution</span><span id="sev-meta" class="l9-mono"></span></div>
+    <div id="sev-bar" class="l9-seg-bar"></div>
+  </div>
+  <div id="list" class="l9-triage"></div>
+  <div id="empty" class="l9-empty" hidden>No alerts in this window.</div>
+  <div id="expand-wrap" hidden><button id="expand-btn" class="l9-btn" type="button" aria-expanded="false"></button></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 alerts panel', version: '1.0.0' }, {});
+let latest = null, refURL = '', expanded = false, stateFilter = 'all', query = '', selectedKey = null, lastArgs = {};
+const el = (s) => document.querySelector(s);
+const fmtTime = (sec) => sec ? new Date(sec * 1000).toLocaleString() : '—';
+const fmtDur = (sec) => { if (!sec) return '—'; const d = Math.max(0, Math.floor(Date.now() / 1000 - sec)); if (d < 60) return `${d}s`; if (d < 3600) return `${Math.floor(d / 60)}m`; return `${Math.floor(d / 3600)}h ${Math.floor((d % 3600) / 60)}m`; };
+
+function normSeverity(sev) {
+  const s = String(sev || '').toLowerCase();
+  if (s === 'breach' || s === 'critical' || s === 'high' || s === 'p1') return 'breach';
+  if (s === 'threat' || s === 'warning' || s === 'warn' || s === 'medium' || s === 'p2') return 'threat';
+  return 'info';
+}
+
+function severityLabel(sev) {
+  const k = normSeverity(sev);
+  if (k === 'breach') return '▲ Breach';
+  if (k === 'threat') return '● Threat';
+  return '○ Info';
+}
+
+function flattenAlerts(data) {
+  const rows = [];
+  for (const rule of (data?.alert_rules || [])) {
+    const instances = (rule.alerts && rule.alerts.length) ? rule.alerts : [{ state: rule.state, label_hash: 'rule', group_labels: {}, annotations: {}, metric_degradation: 0, current_value: 0, since: rule.since, last_fired_at: rule.last_fired_at }];
+    instances.forEach((inst, idx) => {
+      rows.push({
+        key: `${rule.rule_id}:${inst.label_hash || idx}`,
+        rule, inst,
+        isFiring: String(inst.state || rule.state || '').toLowerCase() === 'firing',
+        sev: normSeverity(rule.severity),
+      });
+    });
+  }
+  const rank = { breach: 0, threat: 1, info: 2 };
+  rows.sort((a, b) => (Number(b.isFiring) - Number(a.isFiring)) || (rank[a.sev] - rank[b.sev]) || (b.inst.metric_degradation - a.inst.metric_degradation));
+  return rows;
+}
+
+function showBanner(msg, kind) {
+  const b = el('#status-banner');
+  b.hidden = !msg;
+  b.className = `l9-banner${kind ? ' ' + kind : ''}`;
+  b.textContent = msg || '';
+}
+
+async function runTool(name, args, okText) {
+  showBanner(`Running ${name}…`, '');
+  try {
+    const res = await app.callServerTool({ name, arguments: args });
+    if (res?.isError) { showBanner(res?.content?.[0]?.text || `${name} failed`, 'error'); return; }
+    showBanner(okText, 'ok');
+    if (app.getHostCapabilities()?.serverTools) {
+      const refreshed = await app.callServerTool({ name: 'get_alerts', arguments: lastArgs || {} });
+      if (refreshed && !refreshed.isError) render(refreshed);
+    }
+  } catch (err) {
+    showBanner(err?.message || `${name} failed`, 'error');
+  }
+}
+
+function pill(cls, text) {
+  const s = document.createElement('span');
+  s.className = `l9-pill ${cls}`;
+  s.textContent = text;
+  return s;
+}
+
+function btn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `l9-btn${cls ? ' ' + cls : ''}`;
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+function renderDrawer(item) {
+  const { rule, inst } = item;
+  const d = document.createElement('div');
+  d.className = 'l9-drawer';
+  const grid = document.createElement('div');
+  grid.className = 'l9-kv-grid';
+  const pairs = [
+    ['Alert Group', rule.alert_group_name || rule.alert_group_id],
+    ['Rule Type', rule.rule_type || '—'],
+    ['Current Value', Number.isFinite(inst.current_value) ? String(inst.current_value) : '—'],
+    ['Degradation', Number.isFinite(inst.metric_degradation) ? String(inst.metric_degradation) : '—'],
+    ['Since', fmtTime(inst.since || rule.since)],
+    ['Owner', rule.claim?.owner_name || rule.claim?.owner_email || rule.claim?.owner_user_id || 'Unassigned'],
+  ];
+  for (const [k, v] of pairs) {
+    const box = document.createElement('div');
+    const kl = document.createElement('div'); kl.className = 'l9-kv-label'; kl.textContent = k;
+    const kv = document.createElement('div'); kv.className = 'l9-kv-value l9-mono'; kv.textContent = v;
+    box.append(kl, kv);
+    grid.append(box);
+  }
+  d.append(grid);
+  const lbls = Object.entries(inst.group_labels || {});
+  if (lbls.length) {
+    const wrap = document.createElement('div'); wrap.className = 'ap-lbls';
+    for (const [k, v] of lbls) {
+      const chip = document.createElement('span'); chip.className = 'ap-chip'; chip.textContent = `${k}=${v}`;
+      wrap.append(chip);
+    }
+    d.append(wrap);
+  }
+  const anns = Object.entries(inst.annotations || {});
+  if (anns.length) {
+    const wrap = document.createElement('div'); wrap.className = 'l9-meta';
+    wrap.textContent = anns.map(([k, v]) => `${k}: ${v}`).join(' · ');
+    d.append(wrap);
+  }
+  const caps = app.getHostCapabilities() || {};
+  if (caps.serverTools) {
+    const actions = document.createElement('div'); actions.className = 'l9-actions';
+    const isAcked = Boolean(rule.claim?.owner_user_id);
+    actions.append(btn(isAcked ? 'Unacknowledge' : 'Acknowledge', 'primary', () =>
+      runTool('acknowledge_alert', { alert_group_id: rule.alert_group_id, rule_id: rule.rule_id, rule_type: rule.rule_type, action: isAcked ? 'unack' : 'ack' }, isAcked ? 'Alert unacknowledged.' : 'Alert acknowledged.')
+    ));
+    const muteGroup = document.createElement('div'); muteGroup.className = 'ap-mute-group';
+    for (const [label, secs] of [['Mute 30m', 1800], ['Mute 1h', 3600], ['Mute 4h', 14400]]) {
+      muteGroup.append(btn(label, '', () => runTool('mute_alert_group', { entity_id: rule.alert_group_id, until: Math.floor(Date.now() / 1000) + secs }, `Muted ${rule.alert_group_name} for ${label.replace('Mute ', '')}.`)));
+    }
+    actions.append(muteGroup);
+    const reassign = document.createElement('form'); reassign.className = 'ap-reassign';
+    const input = document.createElement('input'); input.className = 'l9-input'; input.type = 'email'; input.placeholder = 'owner@company.com'; input.setAttribute('aria-label', 'New owner email');
+    const submit = btn('Reassign', '', null); submit.type = 'submit';
+    reassign.onsubmit = (e) => {
+      e.preventDefault();
+      if (!input.value.trim()) return;
+      runTool('reassign_alert', { alert_group_id: rule.alert_group_id, rule_id: rule.rule_id, rule_type: rule.rule_type, owner_email: input.value.trim() }, `Reassigned to ${input.value.trim()}.`);
+    };
+    reassign.append(input, submit);
+    actions.append(reassign);
+    d.append(actions);
+  }
+  return d;
+}
+
+function render(result) {
+  if (result?.structuredContent) {
+    latest = result.structuredContent;
+    if (result._meta?.reference_url) refURL = result._meta.reference_url;
+    el('#loading').hidden = true;
+  }
+  if (!latest) return;
+  const all = flattenAlerts(latest);
+  const firing = all.filter((r) => r.isFiring);
+  const breaches = firing.filter((r) => r.sev === 'breach').length;
+  const threats = firing.filter((r) => r.sev === 'threat').length;
+  const normalCount = Math.max(0, all.length - breaches - threats);
+  const sv = el('#sev-viz'), sb = el('#sev-bar'), sm = el('#sev-meta');
+  if (sv && sb) {
+    sv.hidden = all.length === 0;
+    if (sm) sm.textContent = `${breaches} breach · ${threats} threat · ${normalCount} normal`;
+    const segs = [[breaches, '#ef4444', 'Breach'], [threats, '#f97316', 'Threat'], [normalCount, '#10b981', 'Normal']].filter(([c]) => c > 0);
+    sb.replaceChildren(...segs.map(([c, col, lbl]) => {
+      const d = document.createElement('div'); d.style.width = `${(c / Math.max(1, all.length)) * 100}%`; d.style.background = col; d.title = `${lbl}: ${c}`; return d;
+    }));
+  }
+  el('#breach-pill').hidden = breaches === 0;
+  el('#breach-pill').textContent = `▲ ${breachCount(breaches)}`;
+  el('#threat-pill').hidden = threats === 0;
+  el('#threat-pill').textContent = `● ${threats} Threat`;
+  el('#ok-pill').hidden = firing.length > 0;
+  el('#ok-pill').textContent = '✓ All Normal';
+  el('#meta').textContent = `Snapshot ${fmtTime(latest.timestamp)} · Window ${Math.round((latest.window || 900) / 60)}m`;
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[['Firing', String(firing.length)], ['Rules', String((latest.alert_rules || []).length)], ['Instances', String(all.length)]].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+  const link = el('#reference'); link.hidden = !refURL;
+  link.onclick = (e) => { e.preventDefault(); app.openLink({ url: refURL }); };
+  const caps = app.getHostCapabilities() || {};
+  const refBtn = el('#refresh'); refBtn.hidden = !caps.serverTools;
+  refBtn.onclick = () => runTool('get_alerts', lastArgs || {}, 'Alerts refreshed.');
+
+  const q = query.trim().toLowerCase();
+  const filtered = all.filter((r) => {
+    if (stateFilter === 'firing' && !r.isFiring) return false;
+    if (stateFilter === 'normal' && r.isFiring) return false;
+    if (!q) return true;
+    const hay = `${r.rule.rule_name} ${r.rule.alert_group_name} ${JSON.stringify(r.inst.group_labels || {})}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  el('#controls').hidden = !expanded && all.length <= 3;
+  const visible = expanded ? filtered : filtered.slice(0, 3);
+  el('#empty').hidden = visible.length > 0;
+  const list = el('#list');
+  list.replaceChildren(...visible.map((item) => {
+    const { rule, inst } = item;
+    const card = document.createElement('div'); card.className = 'l9-card';
+    const head = document.createElement('div'); head.className = 'l9-card-head';
+    const rowBtn = document.createElement('button'); rowBtn.type = 'button'; rowBtn.className = 'l9-row-btn';
+    rowBtn.setAttribute('aria-expanded', String(selectedKey === item.key));
+    rowBtn.onclick = () => { selectedKey = selectedKey === item.key ? null : item.key; render(); };
+    rowBtn.append(pill(item.isFiring ? item.sev : 'ok', item.isFiring ? severityLabel(rule.severity) : '✓ Normal'));
+    const title = document.createElement('strong'); title.className = 'l9-truncate'; title.textContent = rule.rule_name || rule.rule_id;
+    const sub = document.createElement('span'); sub.className = 'ap-row-meta';
+    sub.textContent = `${rule.alert_group_name || ''} · ${fmtDur(inst.since || rule.since)} · val ${Number(inst.current_value || 0).toFixed(2)}`;
+    rowBtn.append(title, sub);
+    const acts = document.createElement('div'); acts.className = 'l9-actions';
+    if (caps.serverTools && item.isFiring) {
+      acts.append(btn(rule.claim?.owner_user_id ? 'Unack' : 'Ack', '', () =>
+        runTool('acknowledge_alert', { alert_group_id: rule.alert_group_id, rule_id: rule.rule_id, rule_type: rule.rule_type, action: rule.claim?.owner_user_id ? 'unack' : 'ack' }, 'Updated acknowledgement.')
+      ));
+    }
+    if (caps.updateModelContext) {
+      acts.append(btn('Pin', '', () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned alert: ${rule.rule_name} (${rule.alert_group_name}), state=${inst.state}, value=${inst.current_value}` }] })));
+    }
+    head.append(rowBtn, acts);
+    card.append(head);
+    if (selectedKey === item.key) card.append(renderDrawer(item));
+    return card;
+  }));
+
+  const expWrap = el('#expand-wrap'), expBtn = el('#expand-btn');
+  expWrap.hidden = filtered.length <= 3 && !expanded;
+  expBtn.setAttribute('aria-expanded', String(expanded));
+  expBtn.textContent = expanded ? 'Show top 3 triage alerts' : `Show all ${filtered.length} alerts`;
+  expBtn.onclick = () => { expanded = !expanded; render(); };
+}
+
+function breachCount(n) { return `${n} Breach`; }
+
+el('#controls').querySelectorAll('button[data-state]').forEach((b) => {
+  b.onclick = () => {
+    stateFilter = b.dataset.state;
+    el('#controls').querySelectorAll('button[data-state]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    render();
+  };
+});
+el('#search').oninput = (e) => { query = e.target.value; render(); };
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = ({ arguments: args }) => { lastArgs = args || {}; el('#loading').hidden = false; showBanner('', ''); };
+app.ontoolcancelled = () => { el('#loading').hidden = true; showBanner('Alert query cancelled.', 'error'); };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

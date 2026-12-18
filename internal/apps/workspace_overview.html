@@ -1,0 +1,147 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+/*__MCP_APPS_TOKENS__*/
+.wo-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.wo-sig{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border:1px solid var(--l9-border);border-radius:6px;background:var(--l9-bg-secondary)}
+.wo-envs{display:flex;flex-wrap:wrap;gap:5px}
+.wo-chip{font:11px var(--l9-font-mono);padding:2px 7px;border-radius:4px;background:var(--l9-bg-tertiary);border:1px solid var(--l9-border)}
+@media (max-width: 480px) { .wo-grid{grid-template-columns:1fr} }
+</style></head><body>
+<div class="l9-shell">
+  <header class="l9-strip">
+    <div class="l9-strip-main">
+      <div class="l9-title-row">
+        <h1 class="l9-title">Workspace Overview</h1>
+        <span id="fire-pill" class="l9-pill breach" hidden></span>
+        <span id="ok-pill" class="l9-pill ok" hidden></span>
+      </div>
+      <div id="meta" class="l9-meta"></div>
+      <div id="kpis" class="l9-kpis" hidden></div>
+    </div>
+    <div class="l9-strip-actions">
+      <button id="pin" class="l9-btn" type="button" hidden>Pin overview</button>
+    </div>
+  </header>
+  <div id="loading" class="l9-shimmer" aria-label="Loading workspace overview" hidden></div>
+  <div id="banner" class="l9-banner" hidden aria-live="polite"></div>
+  <div id="signals" class="wo-grid"></div>
+  <div id="envs" class="wo-envs"></div>
+  <div id="actions" class="l9-actions"></div>
+  <div id="alerts-drawer" class="l9-drawer" hidden></div>
+  <div id="err-wrap" class="l9-drawer" hidden></div>
+</div>
+<script type="module">
+/*__MCP_APPS_BRIDGE__*/
+const app = new qB({ name: 'Last9 workspace overview', version: '1.0.0' }, {});
+let latest = null, liveAlerts = null;
+const el = (s) => document.querySelector(s);
+
+function parseResult(result) {
+  if (result?.structuredContent && typeof result.structuredContent === 'object') return result.structuredContent;
+  const txt = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+  if (!txt) return null;
+  try { return JSON.parse(txt); } catch { return null; }
+}
+
+function btn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `l9-btn${cls ? ' ' + cls : ''}`;
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
+function signalCard(name, val) {
+  const card = document.createElement('div'); card.className = 'wo-sig';
+  const lbl = document.createElement('strong'); lbl.textContent = name;
+  const pill = document.createElement('span');
+  if (val === true) { pill.className = 'l9-pill ok'; pill.textContent = '✓ Active'; }
+  else if (val === false) { pill.className = 'l9-pill info'; pill.textContent = '○ Empty'; }
+  else { pill.className = 'l9-pill threat'; pill.textContent = '● Unavailable'; }
+  card.append(lbl, pill);
+  return card;
+}
+
+function render(result) {
+  const parsed = parseResult(result);
+  if (parsed) { latest = parsed; el('#loading').hidden = true; el('#banner').hidden = true; }
+  if (!latest) return;
+  const firing = latest.firing_alert_count;
+  el('#fire-pill').hidden = !(typeof firing === 'number' && firing > 0);
+  el('#fire-pill').textContent = `▲ ${firing ?? 0} Firing`;
+  el('#ok-pill').hidden = typeof firing === 'number' && firing > 0;
+  el('#ok-pill').textContent = firing === 0 ? '✓ 0 Firing' : '● Partial';
+  el('#meta').textContent = `Lookback ${latest.lookback_minutes ?? 60}m · ${latest.current_time?.iso || latest.current_time?.utc || ''}`;
+
+  const kpis = el('#kpis'); kpis.hidden = false;
+  kpis.replaceChildren(...[
+    ['Services', latest.service_count != null ? String(latest.service_count) : '—'],
+    ['Alert Groups', latest.alert_group_count != null ? String(latest.alert_group_count) : '—'],
+    ['Firing', firing != null ? String(firing) : '—'],
+    ['Envs', String((latest.environments || []).length)],
+  ].map(([k, v]) => {
+    const s = document.createElement('span'); s.className = 'l9-kpi';
+    const kl = document.createElement('span'); kl.className = 'l9-kpi-lbl'; kl.textContent = k;
+    const kv = document.createElement('span'); kv.className = 'l9-kpi-val'; kv.textContent = v;
+    s.append(kl, kv); return s;
+  }));
+
+  const tel = latest.telemetry || {};
+  el('#signals').replaceChildren(signalCard('Logs', tel.logs), signalCard('Traces', tel.traces), signalCard('Metrics', tel.metrics));
+  el('#envs').replaceChildren(...(latest.environments || []).map((env) => {
+    const c = document.createElement('span'); c.className = 'wo-chip'; c.textContent = env; return c;
+  }));
+
+  const caps = app.getHostCapabilities() || {};
+  const pin = el('#pin'); pin.hidden = !caps.updateModelContext;
+  pin.onclick = () => app.updateModelContext({ content: [{ type: 'text', text: `Pinned workspace overview: services=${latest.service_count}, firing_alerts=${firing}, envs=${(latest.environments || []).join(',')}` }] });
+
+  const acts = [];
+  if (caps.serverTools) {
+    acts.push(btn('Load firing alerts', 'primary', async () => {
+      const res = await app.callServerTool({ name: 'get_alerts', arguments: {} });
+      liveAlerts = parseResult(res);
+      render();
+    }));
+  }
+  if (caps.message) {
+    acts.push(btn('Open Discover Services', '', () => app.sendMessage({ role: 'user', content: [{ type: 'text', text: 'Show service summary in Discover Services.' }] })));
+    acts.push(btn('Inspect exceptions', '', () => app.sendMessage({ role: 'user', content: [{ type: 'text', text: 'Show recent exceptions across services.' }] })));
+  }
+  el('#actions').replaceChildren(...acts);
+
+  const aDrawer = el('#alerts-drawer');
+  if (liveAlerts) {
+    const rules = (liveAlerts.alert_rules || []).filter((r) => String(r.state || '').toLowerCase() === 'firing').slice(0, 4);
+    aDrawer.hidden = false;
+    aDrawer.replaceChildren(...(rules.length ? rules.map((r) => {
+      const row = document.createElement('div'); row.className = 'l9-meta';
+      row.textContent = `▲ ${r.rule_name} (${r.alert_group_name || r.alert_group_id})`;
+      return row;
+    }) : [Object.assign(document.createElement('div'), { className: 'l9-meta', textContent: 'No firing alerts right now.' })]));
+  }
+
+  const errs = latest.errors || [];
+  const eWrap = el('#err-wrap');
+  eWrap.hidden = errs.length === 0;
+  if (errs.length) {
+    eWrap.replaceChildren(...errs.map((e) => {
+      const b = document.createElement('div'); b.className = 'l9-banner error';
+      b.textContent = `${e.field}: ${e.error}`;
+      return b;
+    }));
+  }
+}
+
+function applyHostContext(context) {
+  if (context?.theme) { document.documentElement.dataset.theme = context.theme; document.documentElement.style.colorScheme = context.theme; }
+  for (const [name, value] of Object.entries(context?.styles?.variables || {})) document.documentElement.style.setProperty(name, value);
+}
+
+app.ontoolinput = () => { el('#loading').hidden = false; el('#banner').hidden = true; };
+app.ontoolcancelled = () => { el('#loading').hidden = true; el('#banner').hidden = false; el('#banner').className = 'l9-banner error'; el('#banner').textContent = 'Workspace overview cancelled.'; };
+app.ontoolresult = render;
+app.onhostcontextchanged = (ctx) => { applyHostContext(ctx); render(); };
+app.connect().then(() => applyHostContext(app.getHostContext()));
+</script>
+</body></html>

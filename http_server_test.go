@@ -996,6 +996,9 @@ func TestHTTPAppsCapabilityComesFromInitializeSession(t *testing.T) {
 	if !strings.Contains(raw, `"resourceUri":"ui://last9/metric-chart"`) {
 		t.Fatalf("tools/list did not retain Apps capability: %s", raw)
 	}
+	if strings.Contains(raw, `"anthropic/alwaysLoad"`) && !strings.Contains(raw, `"visibility"`) {
+		t.Fatalf("tools/list missing visibility: %s", raw)
+	}
 
 	status, _, raw = postMCP(t, ts.URL+"/mcp", "", list)
 	if status != http.StatusOK {
@@ -1013,6 +1016,51 @@ func TestHTTPAppsCapabilityComesFromInitializeSession(t *testing.T) {
 	status, _, raw = postMCP(t, ts.URL+"/mcp", "", call)
 	if status != http.StatusOK || strings.Contains(raw, `"query":"up"`) || !strings.Contains(raw, `[1700000000,"4"]`) {
 		t.Fatalf("non-Apps tools/call: status %d, body %s", status, raw)
+	}
+}
+
+func TestHTTPMultiAppsSessionAdvertisesAll14Apps(t *testing.T) {
+	server := newRegisterTestServer(t)
+	registerReferenceResources(server)
+	if _, err := registerAllTools(server, testToolRegistrationConfig()); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(NewHTTPServer(server, models.Config{}, nil).Handler())
+	t.Cleanup(ts.Close)
+
+	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}},"clientInfo":{"name":"apps-http-test","version":"1"}}}`
+	status, sessionID, raw := postMCP(t, ts.URL+"/mcp", "", initialize)
+	if status != http.StatusOK || sessionID == "" {
+		t.Fatalf("initialize: status %d, Mcp-Session-Id %q, body %s", status, sessionID, raw)
+	}
+
+	status, _, raw = postMCP(t, ts.URL+"/mcp", sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+	if status != http.StatusOK {
+		t.Fatalf("tools/list: status %d, body %s", status, raw)
+	}
+	for _, uri := range []string{
+		"ui://last9/metric-chart",
+		"ui://last9/alerts-panel",
+		"ui://last9/exceptions-board",
+		"ui://last9/fleet-overview",
+		"ui://last9/trace-waterfall",
+		"ui://last9/log-explorer",
+		"ui://last9/trace-list",
+		"ui://last9/operations-table",
+		"ui://last9/workspace-overview",
+		"ui://last9/flamegraph",
+		"ui://last9/dependency-map",
+		"ui://last9/alert-builder",
+		"ui://last9/dashboard-preview",
+		"ui://last9/drop-rule-builder",
+	} {
+		if !strings.Contains(raw, `"resourceUri":"`+uri+`"`) {
+			t.Fatalf("HTTP session tools/list missing %s", uri)
+		}
+	}
+	status, _, plainRaw := postMCP(t, ts.URL+"/mcp", "", `{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}`)
+	if status != http.StatusOK || strings.Contains(plainRaw, `"ui://last9/`) {
+		t.Fatalf("plain HTTP tools/list leaked ui:// resource: status %d", status)
 	}
 }
 
