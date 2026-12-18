@@ -10,23 +10,28 @@ import (
 
 var renderValues = map[string]string{
 	"alert_group":  "<alert_group>",
+	"app":          "<app>",
 	"dashboard_id": "<dashboard_id>",
 	"db_system":    "<db_system>",
 	"env":          "<env>",
+	"framework":    "<framework>",
 	"goal":         "<goal>",
 	"host":         "<host>",
 	"panel":        "<panel>",
 	"service":      "<service>",
 	"symptom":      "<symptom>",
 	"time":         "<time>",
+	"vital":        "<vital>",
 }
 
 var optionalRenderValues = map[string][]string{
-	"analyze-slow-queries":      {"db_system", "host"},
-	"author-alert":              {"alert_group", "dashboard_id", "panel"},
-	"diagnose-error-rate":       {"env"},
-	"investigate-latency-spike": {"env"},
-	"on-call-runbook":           {"env", "service"},
+	"analyze-slow-queries":               {"db_system", "host"},
+	"author-alert":                       {"alert_group", "dashboard_id", "panel"},
+	"diagnose-error-rate":                {"env"},
+	"frontend-performance-investigation": {"env", "vital"},
+	"investigate-latency-spike":          {"env"},
+	"on-call-runbook":                    {"env", "service"},
+	"rum-setup":                          {"app", "env", "framework"},
 }
 
 type renderer struct {

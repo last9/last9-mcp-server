@@ -9,9 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Support for the `io.modelcontextprotocol/tasks` MCP extension (`tasks/get`, `tasks/update`, `tasks/cancel`): task-capable clients receive a `CreateTaskResult` handle (`resultType: "task"`) for heavy read tools and any read tool exceeding the adaptive threshold, with bounded TTL storage, caller-identity isolation, cooperative cancellation, and detached HTTP request lifetimes (#927).
+- `rum` toolset (`--toolsets=rum`): `list_rum_applications`, `get_rum_summary`, `get_rum_vitals_breakdown`, `get_rum_errors`, `search_rum_sessions`, `get_rum_session`, `get_rum_network`, and `get_rum_setup` (plus `get_trace_waterfall` for browser-to-backend trace drilldown) (#913).
+- `rum-setup` and `frontend-performance-investigation` skills and MCP workflow prompts (#913).
+- `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
+
+### Changed
+- For stable comparisons against the automatic previous period, `get_apm_service_deviations` now warns that both windows may include the incident, so stability alone cannot confirm recovery (#919).
+- Tool descriptions route p99 and comparisons between halves of a window to service performance details. They guide agents to stop after a stable recovery comparison and identify a deployment by time when the service is unknown. Code Mode explains that a relative baseline comparison takes one window’s length and suggests combining related reads when all required tools are sandbox-only (#919).
 
 ## [0.26.1] - 2026-12-16
 
