@@ -34,6 +34,56 @@ func TestToolsetServersBoundCachedSets(t *testing.T) {
 	}
 }
 
+func TestToolsetServersPinActiveEntryAndShutdownEviction(t *testing.T) {
+	c, b := newBlockingCache(t)
+	b.gate = ""
+	activeSet := toolsets.Set{"active": {}}
+	idleSet := toolsets.Set{"idle": {}}
+	handlerWithin(t, c, activeSet)
+	handlerWithin(t, c, idleSet)
+
+	requestStarted := make(chan struct{})
+	releaseRequest := make(chan struct{})
+	var idleShutdowns atomic.Int32
+	c.mu.Lock()
+	c.cached[toolSetKey(activeSet)].handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(requestStarted)
+		<-releaseRequest
+	})
+	c.cached[toolSetKey(idleSet)].shutdown = func(context.Context) error {
+		idleShutdowns.Add(1)
+		return nil
+	}
+	c.mu.Unlock()
+
+	activeDone := make(chan error, 1)
+	go func() {
+		activeDone <- c.serveHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), activeSet)
+	}()
+	<-requestStarted
+	for i := 0; i < maxCachedToolsetServers-1; i++ {
+		handlerWithin(t, c, toolsets.Set{fmt.Sprintf("fill_%d", i): {}})
+	}
+
+	c.mu.Lock()
+	_, activeCached := c.cached[toolSetKey(activeSet)]
+	_, idleCached := c.cached[toolSetKey(idleSet)]
+	c.mu.Unlock()
+	if !activeCached {
+		t.Fatal("active least-recently-used server was evicted")
+	}
+	if idleCached {
+		t.Fatal("oldest idle server remains cached")
+	}
+	close(releaseRequest)
+	if err := <-activeDone; err != nil {
+		t.Fatal(err)
+	}
+	if got := idleShutdowns.Load(); got != 1 {
+		t.Fatalf("idle server shut down %d times, want 1", got)
+	}
+}
+
 // blockingBuilds builds a bare server per set; a build for gate's tool waits
 // until release is closed, after signalling started.
 type blockingBuilds struct {

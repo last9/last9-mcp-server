@@ -32,12 +32,12 @@ type toolsetServers struct {
 // toolsetServer is one cache entry; ready closes once handler or err is set,
 // so concurrent misses for a set share its build.
 type toolsetServer struct {
-	ready   chan struct{}
-	handler http.Handler
-	server  *last9mcp.Last9MCPServer
-	err     error
-	active  int
-	used    uint64
+	ready    chan struct{}
+	handler  http.Handler
+	shutdown func(context.Context) error
+	err      error
+	active   int
+	used     uint64
 }
 
 func (c *toolsetServers) serveHTTP(w http.ResponseWriter, r *http.Request, allowed toolsets.Set) error {
@@ -75,13 +75,13 @@ func (c *toolsetServers) acquire(allowed toolsets.Set) (*toolsetServer, error) {
 
 	server, err := c.build(allowed)
 	c.mu.Lock()
-	var evicted *last9mcp.Last9MCPServer
+	var evicted *toolsetServer
 	if err != nil {
 		delete(c.cached, key)
 		entry.err = err
 	} else {
-		entry.server = server
 		entry.handler = server.NewStreamableHTTPHandler(streamableOptions())
+		entry.shutdown = server.Shutdown
 		entry.active = 1
 		c.touch(entry)
 		evicted = c.evict()
@@ -108,7 +108,7 @@ func (c *toolsetServers) touch(entry *toolsetServer) {
 	entry.used = c.tick
 }
 
-func (c *toolsetServers) evict() *last9mcp.Last9MCPServer {
+func (c *toolsetServers) evict() *toolsetServer {
 	if len(c.cached) <= maxCachedToolsetServers {
 		return nil
 	}
@@ -124,30 +124,30 @@ func (c *toolsetServers) evict() *last9mcp.Last9MCPServer {
 		return nil
 	}
 	delete(c.cached, oldestKey)
-	return oldest.server
+	return oldest
 }
 
-func shutdownEvicted(server *last9mcp.Last9MCPServer) {
-	if server == nil {
+func shutdownEvicted(entry *toolsetServer) {
+	if entry == nil {
 		return
 	}
-	if err := server.Shutdown(context.Background()); err != nil {
+	if err := entry.shutdown(context.Background()); err != nil {
 		log.Printf("failed to shut down evicted toolset server: %v", err)
 	}
 }
 
 func (c *toolsetServers) shutdown(ctx context.Context) error {
 	c.mu.Lock()
-	servers := make([]*last9mcp.Last9MCPServer, 0, len(c.cached))
+	shutdowns := make([]func(context.Context) error, 0, len(c.cached))
 	for _, entry := range c.cached {
-		if entry.server != nil {
-			servers = append(servers, entry.server)
+		if entry.shutdown != nil {
+			shutdowns = append(shutdowns, entry.shutdown)
 		}
 	}
 	c.mu.Unlock()
 	var errs []error
-	for _, server := range servers {
-		errs = append(errs, server.Shutdown(ctx))
+	for _, shutdown := range shutdowns {
+		errs = append(errs, shutdown(ctx))
 	}
 	return errors.Join(errs...)
 }
