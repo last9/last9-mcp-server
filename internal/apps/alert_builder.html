@@ -50,7 +50,7 @@
 <script type="module">
 /*__MCP_APPS_BRIDGE__*/
 const app = new qB({ name: 'Last9 alert builder', version: '1.0.0' }, {});
-let latest = null, expanded = false, bindings = null;
+let latest = null, expanded = false, bindings = null, validatedDraftSignature = '';
 const el = (s) => document.querySelector(s);
 
 function parseProse(rawText) {
@@ -187,6 +187,39 @@ function expressionsForMode(expression) {
   return { create: expression, validate: isStatic ? expression : adaptive[1] };
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function expressionBindings(expression) {
+  const matched = new Map();
+  let unmatched = expression;
+  const sorted = [...bindings.kpis].sort((a, b) => b.name.length - a.name.length);
+  for (const kpi of sorted) {
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_.])${escapeRegExp(kpi.name)}(?![\\p{L}\\p{N}_.])`, 'gu');
+    if (pattern.test(unmatched)) {
+      matched.set(kpi.name, kpi);
+      unmatched = unmatched.replace(pattern, ' ');
+    }
+  }
+  const unknown = unmatched.match(/[\p{L}_][\p{L}\p{N}_.]*/gu) || [];
+  return unknown.length ? null : [...matched.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function alertDraft() {
+  const expression = el('#f-expr').value.trim();
+  const primary = selectedBinding();
+  if (!expression || !primary) return null;
+  const expressions = expressionsForMode(expression);
+  if (!expressions) return { modeError: true };
+  const used = expressionBindings(expressions.validate);
+  if (!used?.length || !used.some((kpi) => kpi.id === primary.id)) return { bindingError: true };
+  const indicators = Object.fromEntries(used.map((kpi) => [kpi.name, kpi.id]));
+  const expressionArgs = Object.fromEntries(used.map((kpi) => [kpi.name, { id: kpi.id }]));
+  const signature = JSON.stringify({ entityID: bindings.entityID, expressions, indicators, primary: primary.name });
+  return { expressions, expressionArgs, indicators, primary, signature };
+}
+
 function showExpressionModeError() {
   const isStatic = el('#f-rtype').value === 'static';
   showBanner(isStatic ? 'Static alerts require an expression without adaptive_std_cmp.' : 'Anomaly alerts require an adaptive_std_cmp expression.', 'error');
@@ -203,27 +236,29 @@ el('#f-group').oninput = () => {
 el('#f-rtype').oninput = () => render();
 
 el('#validate-btn').onclick = async () => {
-  const expr = el('#f-expr').value.trim();
-  const kpi = selectedBinding();
-  if (!expr || !kpi) { showBanner('Load alert bindings and enter an expression first.', 'error'); return; }
-  const expressions = expressionsForMode(expr);
-  if (!expressions) { showExpressionModeError(); return; }
+  validatedDraftSignature = '';
+  const draft = alertDraft();
+  if (!draft) { showBanner('Load alert bindings and enter an expression first.', 'error'); return; }
+  if (draft.modeError) { showExpressionModeError(); return; }
+  if (draft.bindingError) { showBanner('Every KPI in the expression must use a loaded binding, including the primary KPI.', 'error'); return; }
   showBanner('Validating expression…', '');
   try {
-    const res = await app.callServerTool({ name: 'validate_alert_expression', arguments: { entity_id: bindings.entityID, expression: expressions.validate, indicators_used: { [kpi.name]: kpi.id } } });
-    if (res?.isError) showBanner(res?.content?.[0]?.text || 'Validation failed', 'error');
-    else showBanner(res?.content?.[0]?.text || 'Expression valid.', 'ok');
+    const res = await app.callServerTool({ name: 'validate_alert_expression', arguments: { entity_id: bindings.entityID, expression: draft.expressions.validate, indicators_used: draft.indicators } });
+    const validation = textJSON(res);
+    if (res?.isError || validation?.valid !== true) showBanner(validation?.reason || res?.content?.[0]?.text || 'Validation failed', 'error');
+    else { validatedDraftSignature = draft.signature; showBanner('Expression valid.', 'ok'); }
   } catch (err) {
     showBanner(err?.message || 'Validation failed', 'error');
   }
 };
 
 el('#create-btn').onclick = async () => {
-  const name = el('#f-name').value.trim(), expr = el('#f-expr').value.trim(), kpi = selectedBinding();
-  if (!name || !expr || !kpi) { showBanner('Rule Name, Expression, and loaded KPI binding are required.', 'error'); return; }
+  const name = el('#f-name').value.trim(), draft = alertDraft();
+  if (!name || !draft) { showBanner('Rule Name, Expression, and loaded KPI binding are required.', 'error'); return; }
   const isStatic = el('#f-rtype').value === 'static';
-  const expressions = expressionsForMode(expr);
-  if (!expressions) { showExpressionModeError(); return; }
+  if (draft.modeError) { showExpressionModeError(); return; }
+  if (draft.bindingError) { showBanner('Every KPI in the expression must use a loaded binding, including the primary KPI.', 'error'); return; }
+  if (validatedDraftSignature !== draft.signature) { showBanner('Validate the current expression before creating the alert.', 'error'); return; }
   const condition = el('#f-condition').value.trim(), alertCondition = el('#f-alert-condition').value.trim();
   const evalWindow = Number(el('#f-eval-window').value);
   if (isStatic && (!condition || !alertCondition || !Number.isInteger(evalWindow) || evalWindow < 0 || evalWindow > 60)) {
@@ -237,9 +272,9 @@ el('#create-btn').onclick = async () => {
       arguments: {
         entity_id: bindings.entityID,
         alert_rule: {
-          primary_indicator: kpi.name,
-          expression_args: { [kpi.name]: { id: kpi.id } },
-          expression: expressions.create,
+          primary_indicator: draft.primary.name,
+          expression_args: draft.expressionArgs,
+          expression: draft.expressions.create,
           rule_name: name,
           severity: el('#f-sev').value,
           is_disabled: true,

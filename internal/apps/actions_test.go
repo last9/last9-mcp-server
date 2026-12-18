@@ -60,6 +60,7 @@ func TestAlertBuilderStaticCreateIncludesRequiredFields(t *testing.T) {
 function toolResult(call) {
   if (call.name === 'get_alert_groups') return { content: [{ type: 'text', text: '{"groups":[{"id":"group-1","name":"Checkout"}]}' }] };
   if (call.name === 'get_entity_kpis') return { content: [{ type: 'text', text: '{"kpis":[{"id":"kpi-1","name":"latency"}]}' }] };
+  if (call.name === 'validate_alert_expression') return { content: [{ type: 'text', text: '{"valid":true}' }] };
   return { content: [{ type: 'text', text: 'ok' }] };
 }
 `
@@ -91,6 +92,7 @@ func TestAlertBuilderRejectsModeExpressionMismatch(t *testing.T) {
 function toolResult(call) {
   if (call.name === 'get_alert_groups') return { content: [{ type: 'text', text: '{"groups":[{"id":"group-1","name":"Checkout"}]}' }] };
   if (call.name === 'get_entity_kpis') return { content: [{ type: 'text', text: '{"kpis":[{"id":"kpi-1","name":"latency"}]}' }] };
+  if (call.name === 'validate_alert_expression') return { content: [{ type: 'text', text: '{"valid":true}' }] };
   return { content: [{ type: 'text', text: 'ok' }] };
 }
 `
@@ -126,6 +128,7 @@ func TestAlertBuilderAnomalyValidatesInnerExpressionAndCreatesWrapper(t *testing
 function toolResult(call) {
   if (call.name === 'get_alert_groups') return { content: [{ type: 'text', text: '{"groups":[{"id":"group-1","name":"Checkout"}]}' }] };
   if (call.name === 'get_entity_kpis') return { content: [{ type: 'text', text: '{"kpis":[{"id":"kpi-1","name":"latency"}]}' }] };
+  if (call.name === 'validate_alert_expression') return { content: [{ type: 'text', text: '{"valid":true}' }] };
   return { content: [{ type: 'text', text: 'ok' }] };
 }
 `
