@@ -56,21 +56,24 @@ func RunStream(
 		return nil, err
 	}
 
-	if err := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{Meta: meta}); err != nil {
+	heartbeatInterval := streamHeartbeatInterval(params.HeartbeatMs, manager.defaultHeartbeatMs)
+	if err := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{
+		Cursor: initialPoll.Cursor, Truncated: initialPoll.Truncated,
+		HeartbeatMs: heartbeatInterval.Milliseconds(), Meta: meta,
+	}); err != nil {
 		return nil, err
 	}
 
 	cursor := initialPoll.Cursor
 	for _, occurrence := range initialPoll.Events {
-		occurrence.Cursor = cursor
 		occurrence.Meta = meta
 		if err := sender.SendNotification(ctx, NotifyEvent, occurrence); err != nil {
 			return nil, err
 		}
+		cursor = occurrence.Cursor
 	}
 
 	pollInterval := streamPollInterval(initialPoll.NextPollMs, manager.defaultPollMs)
-	heartbeatInterval := streamHeartbeatInterval(params.HeartbeatMs, manager.defaultHeartbeatMs)
 	lastSignal := manager.now()
 
 	pollTimer := time.NewTimer(pollInterval)
@@ -102,17 +105,17 @@ func RunStream(
 				continue
 			}
 
-			cursor = polled.Cursor
 			if len(polled.Events) > 0 {
 				for _, occurrence := range polled.Events {
-					occurrence.Cursor = cursor
 					occurrence.Meta = meta
 					if sendErr := sender.SendNotification(ctx, NotifyEvent, occurrence); sendErr != nil {
 						return nil, sendErr
 					}
+					cursor = occurrence.Cursor
 				}
 				lastSignal = manager.now()
 			} else if manager.now().Sub(lastSignal) >= heartbeatInterval {
+				cursor = polled.Cursor
 				if sendErr := sender.SendNotification(ctx, NotifyHeartbeat, HeartbeatNotificationParams{
 					Cursor: cursor,
 					Meta:   meta,

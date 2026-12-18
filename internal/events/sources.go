@@ -236,6 +236,10 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	if occurrences == nil {
 		occurrences = []EventOccurrence{}
 	}
+	if err := m.assignOccurrenceCursors(occurrences, prev, nextCursorStr); err != nil {
+		call.err = err
+		return nil, err
+	}
 	res := &PollEventsResult{
 		ResultType: "complete",
 		Events:     occurrences,
@@ -245,6 +249,24 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 	call.result = res
 	return res, nil
+}
+
+func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState, terminal string) error {
+	progress := previous
+	for i := range occurrences {
+		if i == len(occurrences)-1 {
+			cursor := terminal
+			occurrences[i].Cursor = &cursor
+			continue
+		}
+		progress.Seen = appendSeenID(progress.Seen, occurrences[i].EventID)
+		cursor, err := encodeCursor(progress, m.cursorKey)
+		if err != nil {
+			return err
+		}
+		occurrences[i].Cursor = &cursor
+	}
+	return nil
 }
 
 func (m *Manager) acquireFlight(key string) (*inflightPoll, bool) {

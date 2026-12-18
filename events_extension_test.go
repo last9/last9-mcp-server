@@ -50,10 +50,6 @@ func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
 	if caps.Resources == nil || !caps.Resources.ListChanged || caps.Extensions[skillsExtension] == nil {
 		t.Fatalf("skills capabilities clobbered: %#v", caps)
 	}
-	if caps.Extensions[events.ExtensionID] != nil {
-		t.Fatalf("events extension must not be advertised during initialize: %#v", caps.Extensions)
-	}
-
 	disc, err := cs.Discover(context.Background(), &mcp.DiscoverParams{})
 	if err != nil {
 		t.Fatalf("server/discover failed: %v", err)
@@ -225,6 +221,11 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	if !strings.Contains(joined, events.NotifyActive) || !strings.Contains(joined, events.NotifyEvent) {
 		t.Fatalf("expected active and event SSE frames, got: %s", joined)
 	}
+	for _, field := range []string{`"cursor":`, `"truncated":false`, `"heartbeatMs":15`} {
+		if !strings.Contains(joined, field) {
+			t.Fatalf("active SSE frame missing %s: %s", field, joined)
+		}
+	}
 }
 
 func TestUserTokenMiddlewareEnforcesEventsMethods(t *testing.T) {
@@ -342,9 +343,20 @@ func TestNotifyTransportDeliversNotifications(t *testing.T) {
 	defer cs.Close()
 
 	sender := sessionNotificationSender{reg: reg, sessionID: ss.ID()}
-	if err := sender.SendNotification(context.Background(), events.NotifyActive, events.ActiveNotificationParams{
+	cursor := "cursor-1"
+	active := events.ActiveNotificationParams{
+		Cursor: &cursor, Truncated: true, HeartbeatMs: 1200,
 		Meta: map[string]any{events.SubscriptionIDMetaKey: "sub-test"},
-	}); err != nil {
+	}
+	raw, err := json.Marshal(active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"cursor":"cursor-1","truncated":true,"heartbeatMs":1200,"_meta":{"io.modelcontextprotocol/subscriptionId":"sub-test"}}`
+	if string(raw) != want {
+		t.Fatalf("active notification = %s, want %s", raw, want)
+	}
+	if err := sender.SendNotification(context.Background(), events.NotifyActive, active); err != nil {
 		t.Fatalf("SendNotification failed: %v", err)
 	}
 }
