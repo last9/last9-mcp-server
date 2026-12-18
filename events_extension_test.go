@@ -196,6 +196,24 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 		t.Fatalf("expected header mismatch -32602, got %s", errBody.String())
 	}
 
+	// Raw SSE follows the same discovery revision gate as standard Events methods.
+	legacyCtx, legacyCancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer legacyCancel()
+	legacyReq, _ := http.NewRequestWithContext(legacyCtx, http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`))
+	legacyReq.Header.Set("Content-Type", "application/json")
+	legacyReq.Header.Set("Accept", "text/event-stream")
+	legacyReq.Header.Set("Mcp-Protocol-Version", "2025-06-18")
+	legacyResp, err := http.DefaultClient.Do(legacyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyBody bytes.Buffer
+	_, _ = legacyBody.ReadFrom(legacyResp.Body)
+	legacyResp.Body.Close()
+	if !strings.Contains(legacyBody.String(), `"code":-32601`) {
+		t.Fatalf("legacy events/stream response = %s, want Method not found", legacyBody.String())
+	}
+
 	// SSE events/stream streams active + event frames over HTTP and stops on client cancel.
 	ctx, cancel := context.WithTimeout(context.Background(), 220*time.Millisecond)
 	defer cancel()
