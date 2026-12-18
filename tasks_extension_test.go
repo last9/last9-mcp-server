@@ -37,7 +37,11 @@ func newTasksTestHandler(t *testing.T, opts tasksOptions, setup func(*mcp.Server
 	return NewHTTPServer(srv, models.Config{}, nil).Handler()
 }
 
-func postMCPHandler(t *testing.T, handler http.Handler, sessionID, body string) (int, string, string) {
+type tasksHTTPClient struct {
+	handler http.Handler
+}
+
+func (c tasksHTTPClient) post(t *testing.T, sessionID, body string) (int, string, string) {
 	t.Helper()
 	reqCtx, cancel := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body)).WithContext(reqCtx)
@@ -47,12 +51,12 @@ func postMCPHandler(t *testing.T, handler http.Handler, sessionID, body string) 
 		req.Header.Set("Mcp-Session-Id", sessionID)
 	}
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+	c.handler.ServeHTTP(rec, req)
 	cancel()
 	return rec.Code, rec.Header().Get("Mcp-Session-Id"), rec.Body.String()
 }
 
-func postTasksMCPHandler(t *testing.T, handler http.Handler, sessionID, body string) (int, string, string) {
+func (c tasksHTTPClient) postWithTasks(t *testing.T, sessionID, body string) (int, string, string) {
 	t.Helper()
 	var request struct {
 		JSONRPC string         `json:"jsonrpc"`
@@ -72,7 +76,7 @@ func postTasksMCPHandler(t *testing.T, handler http.Handler, sessionID, body str
 	if err != nil {
 		t.Fatal(err)
 	}
-	return postMCPHandler(t, handler, sessionID, string(encoded))
+	return c.post(t, sessionID, string(encoded))
 }
 
 func decodeSSEOrJSONRPC(t *testing.T, raw string) map[string]any {
@@ -101,7 +105,7 @@ func TestTasksCapabilityAdvertisedOnInitializeAndDiscover(t *testing.T) {
 	handler := NewHTTPServer(srv, models.Config{}, nil).Handler()
 
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
-	status, _, raw := postMCPHandler(t, handler, "", initBody)
+	status, _, raw := (tasksHTTPClient{handler}).post(t, "", initBody)
 	if status != http.StatusOK {
 		t.Fatalf("initialize status %d: %s", status, raw)
 	}
@@ -149,10 +153,10 @@ func TestTasksNonCapableClientNeverGetsTaskHandle(t *testing.T) {
 	})
 
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"plain","version":"1"}}}`
-	_, sessionID, _ := postMCPHandler(t, handler, "", initBody)
+	_, sessionID, _ := (tasksHTTPClient{handler}).post(t, "", initBody)
 	for _, toolName := range []string{"get_logs", "slow_read"} {
 		call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"` + toolName + `","arguments":{}}}`
-		status, _, raw := postMCPHandler(t, handler, sessionID, call)
+		status, _, raw := (tasksHTTPClient{handler}).post(t, sessionID, call)
 		if status != http.StatusOK {
 			t.Fatalf("%s status %d: %s", toolName, status, raw)
 		}
@@ -240,14 +244,14 @@ func TestTasksRequireCapabilityOnEachRequest(t *testing.T) {
 	})
 
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"task-client","version":"1"}}}`
-	_, sessionID, _ := postMCPHandler(t, handler, "", initBody)
-	_, _, raw := postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
+	_, sessionID, _ := (tasksHTTPClient{handler}).post(t, "", initBody)
+	_, _, raw := (tasksHTTPClient{handler}).post(t, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
 	if result := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); result["resultType"] == "task" {
 		t.Fatalf("initialize-time capability promoted request without capability metadata: %s", raw)
 	}
 
 	for _, method := range []string{"tasks/get", "tasks/update", "tasks/cancel"} {
-		_, _, raw = postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":3,"method":"`+method+`","params":{}}`)
+		_, _, raw = (tasksHTTPClient{handler}).post(t, sessionID, `{"jsonrpc":"2.0","id":3,"method":"`+method+`","params":{}}`)
 		errResult := decodeSSEOrJSONRPC(t, raw)["error"].(map[string]any)
 		if code := int(errResult["code"].(float64)); code != mcp.CodeMissingRequiredClientCapabilities {
 			t.Errorf("%s error code = %d, want %d: %s", method, code, mcp.CodeMissingRequiredClientCapabilities, raw)
@@ -255,11 +259,11 @@ func TestTasksRequireCapabilityOnEachRequest(t *testing.T) {
 	}
 
 	requestMeta := `"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}`
-	_, _, raw = postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_logs","arguments":{},`+requestMeta+`}}`)
+	_, _, raw = (tasksHTTPClient{handler}).post(t, sessionID, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_logs","arguments":{},`+requestMeta+`}}`)
 	if result := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); result["resultType"] != "task" {
 		t.Fatalf("per-request capability did not enable task response: %s", raw)
 	}
-	_, _, raw = postMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{`+requestMeta+`}}`)
+	_, _, raw = (tasksHTTPClient{handler}).post(t, sessionID, `{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{`+requestMeta+`}}`)
 	if code := int(decodeSSEOrJSONRPC(t, raw)["error"].(map[string]any)["code"].(float64)); code != int(jsonrpc.CodeInvalidParams) {
 		t.Fatalf("capable tasks/get error code = %d, want %d: %s", code, jsonrpc.CodeInvalidParams, raw)
 	}
@@ -276,14 +280,14 @@ func TestTasksDoNotPromoteToolsOutsideActiveToolset(t *testing.T) {
 	handler := NewHTTPServer(server, cfg, nil).Handler()
 
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"task-client","version":"1"}}}`
-	_, sessionID, _ := postMCPHandler(t, handler, "", initBody)
+	_, sessionID, _ := (tasksHTTPClient{handler}).post(t, "", initBody)
 
-	_, _, raw := postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
+	_, _, raw := (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
 	if result := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); result["resultType"] != "task" {
 		t.Fatalf("served heavy tool did not return a task: %s", raw)
 	}
 
-	_, _, raw = postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"prometheus_range_query","arguments":{}}}`)
+	_, _, raw = (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"prometheus_range_query","arguments":{}}}`)
 	if result, ok := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); ok && result["resultType"] == "task" {
 		t.Fatalf("tool outside active toolset returned a task: %s", raw)
 	}
@@ -328,24 +332,24 @@ func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 	})
 
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"task-client","version":"1"}}}`
-	status, sessionID, _ := postMCPHandler(t, handler, "", initBody)
+	status, sessionID, _ := (tasksHTTPClient{handler}).post(t, "", initBody)
 	if status != http.StatusOK || sessionID == "" {
 		t.Fatalf("initialize failed: %d session=%q", status, sessionID)
 	}
 
-	_, _, raw := postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fast_read","arguments":{}}}`)
+	_, _, raw := (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fast_read","arguments":{}}}`)
 	fastRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if fastRes["resultType"] == "task" {
 		t.Fatalf("fast_read unexpectedly promoted to task: %s", raw)
 	}
 
-	_, _, raw = postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write_tool","arguments":{}}}`)
+	_, _, raw = (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write_tool","arguments":{}}}`)
 	writeRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if writeRes["resultType"] == "task" {
 		t.Fatalf("write_tool unexpectedly promoted to task: %s", raw)
 	}
 
-	_, _, raw = postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
+	_, _, raw = (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
 	heavyRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if heavyRes["resultType"] != "task" || heavyRes["status"] != "working" {
 		t.Fatalf("get_logs did not return CreateTaskResult: %s", raw)
@@ -355,7 +359,7 @@ func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 
 	var final map[string]any
 	for range 30 {
-		_, _, pollRaw := postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+		_, _, pollRaw := (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 		final = decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
 		if final["status"] == "completed" {
 			break
@@ -366,14 +370,14 @@ func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 		t.Fatalf("heavy task did not complete with detached lifetime: final=%v detached=%v", final, detachedAlive.Load())
 	}
 
-	_, _, raw = postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"slow_read","arguments":{}}}`)
+	_, _, raw = (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"slow_read","arguments":{}}}`)
 	slowRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 	if slowRes["resultType"] != "task" {
 		t.Fatalf("slow_read did not promote to task: %s", raw)
 	}
 	slowID := slowRes["taskId"].(string)
 	for range 30 {
-		_, _, pollRaw := postTasksMCPHandler(t, handler, sessionID, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+slowID+`"}}`)
+		_, _, pollRaw := (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+slowID+`"}}`)
 		final = decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
 		if final["status"] == "completed" {
 			break
@@ -413,18 +417,19 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 
 	initA := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"clientA","version":"1"}}}`
 	initB := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"clientB","version":"1"}}}`
-	_, sessionA, _ := postMCPHandler(t, handler, "", initA)
-	_, sessionB, _ := postMCPHandler(t, handler, "", initB)
+	client := tasksHTTPClient{handler}
+	_, sessionA, _ := client.post(t, "", initA)
+	_, sessionB, _ := client.post(t, "", initB)
 
-	_, _, raw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"blocking","arguments":{}}}`)
+	_, _, raw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"blocking","arguments":{}}}`)
 	taskID := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)["taskId"].(string)
 
-	_, _, rawB := postTasksMCPHandler(t, handler, sessionB, `{"jsonrpc":"2.0","id":4,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+	_, _, rawB := client.postWithTasks(t, sessionB, `{"jsonrpc":"2.0","id":4,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 	if decodeSSEOrJSONRPC(t, rawB)["error"] == nil {
 		t.Fatalf("expected owner isolation error for clientB, got %s", rawB)
 	}
 
-	_, _, inlineRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fallback_heavy","arguments":{}}}`)
+	_, _, inlineRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fallback_heavy","arguments":{}}}`)
 	inlineMsg := decodeSSEOrJSONRPC(t, inlineRaw)
 	inlineRes, ok := inlineMsg["result"].(map[string]any)
 	if !ok || inlineRes["resultType"] == "task" {
@@ -433,7 +438,7 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 
 	close(releaseBlocking)
 	for range 30 {
-		_, _, pollRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+		_, _, pollRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 		res := decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
 		if res["status"] == "completed" {
 			break
@@ -442,14 +447,14 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 	}
 
 	now = now.Add(2 * time.Minute)
-	_, _, expiredRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":8,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+	_, _, expiredRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":8,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 	if decodeSSEOrJSONRPC(t, expiredRaw)["error"] == nil {
 		t.Fatalf("expected expired task error, got %s", expiredRaw)
 	}
 
-	_, _, cancelCallRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}`)
+	_, _, cancelCallRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}`)
 	cancelID := decodeSSEOrJSONRPC(t, cancelCallRaw)["result"].(map[string]any)["taskId"].(string)
-	_, _, cancelRaw := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":10,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
+	_, _, cancelRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":10,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
 	if errObj := decodeSSEOrJSONRPC(t, cancelRaw)["error"]; errObj != nil {
 		t.Fatalf("tasks/cancel failed: %v", errObj)
 	}
@@ -458,11 +463,11 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("cancellable handler ctx was not cancelled")
 	}
-	_, _, cancelAgain := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":11,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
+	_, _, cancelAgain := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":11,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
 	if errObj := decodeSSEOrJSONRPC(t, cancelAgain)["error"]; errObj != nil {
 		t.Fatalf("idempotent tasks/cancel failed: %v", errObj)
 	}
-	_, _, getCancelled := postTasksMCPHandler(t, handler, sessionA, `{"jsonrpc":"2.0","id":12,"method":"tasks/get","params":{"taskId":"`+cancelID+`"}}`)
+	_, _, getCancelled := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":12,"method":"tasks/get","params":{"taskId":"`+cancelID+`"}}`)
 	if status := decodeSSEOrJSONRPC(t, getCancelled)["result"].(map[string]any)["status"]; status != "cancelled" {
 		t.Fatalf("status after cancel = %v, want cancelled", status)
 	}
