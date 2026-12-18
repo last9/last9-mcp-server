@@ -38,21 +38,31 @@ func TestToolsetServersPinActiveEntryAndShutdownEviction(t *testing.T) {
 	c, b := newBlockingCache(t)
 	b.gate = ""
 	activeSet := toolsets.Set{"active": {}}
-	idleSet := toolsets.Set{"idle": {}}
+	idleSets := make([]toolsets.Set, maxCachedToolsetServers-1)
 	handlerWithin(t, c, activeSet)
-	handlerWithin(t, c, idleSet)
+	for i := range idleSets {
+		idleSets[i] = toolsets.Set{fmt.Sprintf("idle_%d", i): {}}
+		handlerWithin(t, c, idleSets[i])
+	}
 
 	requestStarted := make(chan struct{})
 	releaseRequest := make(chan struct{})
+	var activeShutdowns atomic.Int32
 	var idleShutdowns atomic.Int32
 	c.mu.Lock()
 	c.cached[toolSetKey(activeSet)].handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		close(requestStarted)
 		<-releaseRequest
 	})
-	c.cached[toolSetKey(idleSet)].shutdown = func(context.Context) error {
-		idleShutdowns.Add(1)
+	c.cached[toolSetKey(activeSet)].shutdown = func(context.Context) error {
+		activeShutdowns.Add(1)
 		return nil
+	}
+	for _, idleSet := range idleSets {
+		c.cached[toolSetKey(idleSet)].shutdown = func(context.Context) error {
+			idleShutdowns.Add(1)
+			return nil
+		}
 	}
 	c.mu.Unlock()
 
@@ -61,19 +71,19 @@ func TestToolsetServersPinActiveEntryAndShutdownEviction(t *testing.T) {
 		activeDone <- c.serveHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), activeSet)
 	}()
 	<-requestStarted
-	for i := 0; i < maxCachedToolsetServers-1; i++ {
-		handlerWithin(t, c, toolsets.Set{fmt.Sprintf("fill_%d", i): {}})
+	for _, idleSet := range idleSets {
+		handlerWithin(t, c, idleSet)
 	}
+	handlerWithin(t, c, toolsets.Set{"ninth": {}})
 
 	c.mu.Lock()
 	_, activeCached := c.cached[toolSetKey(activeSet)]
-	_, idleCached := c.cached[toolSetKey(idleSet)]
 	c.mu.Unlock()
 	if !activeCached {
 		t.Fatal("active least-recently-used server was evicted")
 	}
-	if idleCached {
-		t.Fatal("oldest idle server remains cached")
+	if got := activeShutdowns.Load(); got != 0 {
+		t.Fatalf("active server shut down %d times before request completed", got)
 	}
 	close(releaseRequest)
 	if err := <-activeDone; err != nil {
