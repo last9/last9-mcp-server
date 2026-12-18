@@ -14,6 +14,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+const eventsProtocolVersion = "2026-07-28"
+
 func registerEvents(
 	server *last9mcp.Last9MCPServer, cfg models.Config, served toolsets.Set, reg *sessionRegistry,
 ) (*events.Manager, error) {
@@ -115,15 +117,19 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 
 func eventsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		protocolVersion := ""
+		if versioned, ok := req.(interface{ ProtocolVersion() string }); ok {
+			protocolVersion = versioned.ProtocolVersion()
+		}
+		if strings.HasPrefix(method, "events/") && protocolVersion < eventsProtocolVersion {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "method not found"}
+		}
 		result, err := next(ctx, method, req)
 		if err != nil {
 			return result, err
 		}
 		var capabilities *mcp.ServerCapabilities
-		switch r := result.(type) {
-		case *mcp.InitializeResult:
-			capabilities = r.Capabilities
-		case *mcp.DiscoverResult:
+		if r, ok := result.(*mcp.DiscoverResult); ok && protocolVersion >= eventsProtocolVersion {
 			capabilities = r.Capabilities
 		}
 		if capabilities != nil {
