@@ -109,6 +109,65 @@ func TestExecuteCodeLinkMetadataMatchesOutputSchema(t *testing.T) {
 	}
 }
 
+func TestExecuteCodeKeepsCallLinksOutOfText(t *testing.T) {
+	const (
+		successURL = "https://app.last9.io/traces/query?service=checkout&window=60"
+		failureURL = "https://app.last9.io/logs/query?service=checkout&window=60"
+	)
+	reg := NewRegistry([]ToolEntry{{
+		Name: "get_traces",
+		Call: func(_ context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Meta:    mcp.Meta{"reference_url": successURL, "links": []map[string]string{{"label": "Open traces", "url": successURL}}},
+				Content: []mcp.Content{&mcp.TextContent{Text: `{"ok":true}`}},
+			}, nil
+		},
+	}})
+	result, _, err := NewExecuteCodeHandler(NewExecutor(reg, Limits{}))(
+		context.Background(), nil, ExecuteCodeArgs{Code: `
+			last9.get_traces({service: "checkout"});
+			return "done";
+		`})
+	if err != nil {
+		t.Fatalf("execute code: %v", err)
+	}
+
+	var text ExecuteCodeEvidence
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &text); err != nil {
+		t.Fatalf("decode text content: %v", err)
+	}
+	structuredJSON, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	var structured ExecuteCodeEvidence
+	if err := json.Unmarshal(structuredJSON, &structured); err != nil {
+		t.Fatalf("decode structured content: %v", err)
+	}
+	if len(text.Calls) != 1 || len(structured.Calls) != 1 {
+		t.Fatalf("call counts: text=%d structured=%d, want 1 each", len(text.Calls), len(structured.Calls))
+	}
+	for _, call := range text.Calls {
+		if call.ReferenceURL != "" || len(call.Links) != 0 {
+			t.Errorf("text call %s carries links: reference_url=%q links=%v", call.Tool, call.ReferenceURL, call.Links)
+		}
+	}
+	if structured.Calls[0].ReferenceURL != successURL || len(structured.Calls[0].Links) != 1 {
+		t.Errorf("structured call links = reference_url=%q links=%v", structured.Calls[0].ReferenceURL, structured.Calls[0].Links)
+	}
+	if links, _ := result.Meta["links"].([]map[string]string); len(links) != 1 {
+		t.Errorf("_meta.links = %v, want the deduplicated call link", result.Meta["links"])
+	}
+
+	failed := withoutSuccessfulCallEvidence(ExecuteCodeEvidence{Calls: []CallRecord{{
+		Tool: "get_logs", IsError: true, ReferenceURL: failureURL,
+		Links: []map[string]string{{"label": "Open logs", "url": failureURL}},
+	}}})
+	if call := failed.Calls[0]; call.ReferenceURL != "" || len(call.Links) != 0 {
+		t.Errorf("failed text call carries links: reference_url=%q links=%v", call.ReferenceURL, call.Links)
+	}
+}
+
 func TestExecuteCodeKeepsUnencodableArgumentsAsObject(t *testing.T) {
 	reg := NewRegistry([]ToolEntry{{
 		Name: "get_test_data",
