@@ -86,6 +86,44 @@ if (rule?.condition !== 'expr > 500' || rule?.alert_condition !== 'count_true(re
 	runAppActionTest(t, appActionTest{slug: "alert-builder", setup: setup, assertion: assertion})
 }
 
+func TestAlertBuilderRejectsModeExpressionMismatch(t *testing.T) {
+	setup := `
+function toolResult(call) {
+  if (call.name === 'get_alert_groups') return { content: [{ type: 'text', text: '{"groups":[{"id":"group-1","name":"Checkout"}]}' }] };
+  if (call.name === 'get_entity_kpis') return { content: [{ type: 'text', text: '{"kpis":[{"id":"kpi-1","name":"latency"}]}' }] };
+  return { content: [{ type: 'text', text: 'ok' }] };
+}
+`
+	assertion := `
+await new Promise(r => setTimeout(r, 0));
+listener({ source: parent, data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { signal: 'latency', expression: 'latency', severity: 'breach' } } } });
+getEl('#f-group').value = 'group-1';
+await getEl('#load-bindings-btn').onclick();
+getEl('#f-name').value = 'Latency';
+getEl('#f-condition').value = 'expr > 500';
+getEl('#f-alert-condition').value = 'count_true(result) >= 3';
+getEl('#f-eval-window').value = '5';
+
+getEl('#f-rtype').value = 'anomaly';
+getEl('#f-expr').value = 'latency';
+await getEl('#create-btn').onclick();
+if (calls.some(c => c.name === 'create_alert')) throw new Error('anomaly mode accepted a static expression');
+
+getEl('#f-rtype').value = 'static';
+getEl('#f-expr').value = 'adaptive_std_cmp(latency, 3, 2h)';
+await getEl('#create-btn').onclick();
+if (calls.some(c => c.name === 'create_alert')) throw new Error('static mode accepted an adaptive expression');
+
+getEl('#f-rtype').value = 'anomaly';
+await getEl('#create-btn').onclick();
+const create = calls.find(c => c.name === 'create_alert');
+const rule = create?.arguments?.alert_rule;
+if (rule?.expression !== 'adaptive_std_cmp(latency, 3, 2h)') throw new Error('adaptive expression missing: ' + JSON.stringify(rule));
+if ('condition' in rule || 'alert_condition' in rule || 'eval_window' in rule) throw new Error('adaptive rule included static fields: ' + JSON.stringify(rule));
+`
+	runAppActionTest(t, appActionTest{slug: "alert-builder", setup: setup, assertion: assertion})
+}
+
 func TestDropRuleBuilderDoesNotExposeUnscopedCreate(t *testing.T) {
 	setup := `function toolResult() { return { content: [] }; }`
 	assertion := `
