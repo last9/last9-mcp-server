@@ -1,0 +1,29 @@
+// app/layout.tsx
+// beforeInteractive scripts run in order before hydration, so the SDK is
+// initialized before the first render and captures early errors and long tasks.
+import Script from "next/script";
+
+const rumConfig = {
+  baseUrl: "{{.BaseURL}}",
+  headers: { clientToken: process.env.NEXT_PUBLIC_LAST9_RUM_TOKEN },
+  resourceAttributes: {
+    serviceName: "{{.App}}",
+    deploymentEnvironment: "{{.Env}}",
+    appVersion: process.env.NEXT_PUBLIC_APP_VERSION,
+  },
+  sampleRate: 100, // while verifying; lower it for production traffic
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <head>
+        <Script src="https://cdn.last9.io/rum-sdk/builds/stable/v2/l9.umd.js" strategy="beforeInteractive" />
+        <Script id="last9-rum-init" strategy="beforeInteractive">
+          {`window.L9RUM && window.L9RUM.init(${JSON.stringify(rumConfig)});`}
+        </Script>
+      </head>
+      <body>{children}</body>
+    </html>
+  );
+}

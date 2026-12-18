@@ -1,0 +1,21 @@
+import android.app.Application
+import io.last9.rum.L9Rum
+import io.last9.rum.L9RumConfig
+
+class MyApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        L9Rum.initialize(
+            this,
+            L9RumConfig(
+                baseUrl = "{{.BaseURL}}",
+                origin = "android://<package-name>",
+                clientToken = "<android-client-token>",
+                serviceName = "{{.App}}",
+                serviceVersion = BuildConfig.VERSION_NAME,
+                deploymentEnvironment = "{{.Env}}",
+            )
+        )
+    }
+}
+// Register it in AndroidManifest.xml: <application android:name=".MyApplication" ...>

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - In `--http` mode, an `X-Last9-User-Scopes` header without `write` (for example `read`) serves that request the `--read-only` surface, in standard or Code Mode, intersected with its toolsets, and its instructions explain how to get write access. `--read-only` servers now carry the same instructions note. The header is meant for a gateway that verified the token. Without the header, or with `write` in it, requests are served exactly as before, and it never re-enables tools hidden by `--read-only` (#890).
+- `rum` toolset (`--toolsets=rum`): `list_rum_applications`, `get_rum_summary`, `get_rum_vitals_breakdown`, `get_rum_errors`, `search_rum_sessions`, `get_rum_session`, `get_rum_network`, and `get_rum_setup` (plus `get_trace_waterfall` for browser-to-backend trace drilldown) (#913).
+- `rum-setup` and `frontend-performance-investigation` skills and MCP workflow prompts (#913).
+- `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
 - Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
