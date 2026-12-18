@@ -855,3 +855,30 @@ func TestDispatchWebhooksDoesNotCommitPartialBatch(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchPersistsCursorAfterEmptySuccessfulPoll(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []map[string]any{
+			{"rule_id": "rule", "rule_name": "Rule", "state": "normal", "alerts": []any{}},
+		}})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	initial, err := encodeCursor(cursorState{
+		Event:   EventAlertStateChanged,
+		SinceMs: time.Now().Add(-time.Minute).UnixMilli(),
+		State:   map[string]string{"rule": "normal"},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{ID: "sub", EventName: EventAlertStateChanged, Cursor: initial}}
+	mgr.SetSubscriptionStoreForTests(store)
+	if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if store.record.Cursor == initial {
+		t.Fatal("cursor was not advanced after an empty successful poll")
+	}
+}
