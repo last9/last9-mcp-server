@@ -112,14 +112,19 @@ func TestCallerContextSetsTokenAndIdentity(t *testing.T) {
 }
 
 func TestSessionRegistryChoosesOneWebhookDispatcherOwner(t *testing.T) {
-	registry := newSessionRegistry()
+	alerts := toolsets.Set{"alerts": {}}
+	logs := toolsets.Set{"logs": {}}
+	registry := newSessionRegistryForEvents(alerts)
 	first := events.NewManager(http.DefaultClient, models.Config{}, nil)
 	second := events.NewManager(http.DefaultClient, models.Config{}, nil)
-	if !registry.addEventManager(first) {
-		t.Fatal("first manager did not become dispatcher owner")
+	if registry.addEventManager(first, logs) {
+		t.Fatal("first narrowed manager became dispatcher owner")
 	}
-	if registry.addEventManager(second) {
-		t.Fatal("second manager also became dispatcher owner")
+	if !registry.addEventManager(second, alerts) {
+		t.Fatal("configured startup manager did not become dispatcher owner")
+	}
+	if registry.addEventManager(events.NewManager(http.DefaultClient, models.Config{}, nil), alerts) {
+		t.Fatal("second startup manager also became dispatcher owner")
 	}
 }
 

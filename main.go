@@ -197,7 +197,7 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 func toolsetServerBuilderWithRegistry(cfg models.Config) (func(toolsets.Set) (*last9mcp.Last9MCPServer, error), *sessionRegistry) {
 	var middleware []mcp.Middleware
 	var signalTracker *sessionsignals.Tracker
-	eventRegistry := newSessionRegistry()
+	eventRegistry := newSessionRegistryForEvents(cfg.ToolFilter.Tools)
 	if cfg.HTTPMode {
 		middleware = append(middleware, userTokenMiddleware(cfg, newUserTokenVerifier(apiUserTokenCheck(cfg))))
 		if cfg.ReportToolSignals {

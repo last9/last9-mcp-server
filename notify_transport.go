@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"last9-mcp/internal/events"
+	"last9-mcp/internal/toolsets"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -19,14 +20,17 @@ type sessionRegistry struct {
 	conns         map[string]mcp.Connection
 	fallback      mcp.Connection
 	eventManagers []*events.Manager
+	recoverySet   string
+	recoveryOwned bool
 }
 
-func (r *sessionRegistry) addEventManager(manager *events.Manager) bool {
+func (r *sessionRegistry) addEventManager(manager *events.Manager, served toolsets.Set) bool {
 	if r == nil || manager == nil {
 		return false
 	}
 	r.mu.Lock()
-	owner := len(r.eventManagers) == 0
+	owner := !r.recoveryOwned && toolSetKey(served) == r.recoverySet
+	r.recoveryOwned = r.recoveryOwned || owner
 	r.eventManagers = append(r.eventManagers, manager)
 	r.mu.Unlock()
 	return owner
@@ -46,7 +50,11 @@ func (r *sessionRegistry) closeEventManagers() {
 }
 
 func newSessionRegistry() *sessionRegistry {
-	return &sessionRegistry{conns: map[string]mcp.Connection{}}
+	return newSessionRegistryForEvents(nil)
+}
+
+func newSessionRegistryForEvents(served toolsets.Set) *sessionRegistry {
+	return &sessionRegistry{conns: map[string]mcp.Connection{}, recoverySet: toolSetKey(served)}
 }
 
 func (r *sessionRegistry) register(conn mcp.Connection) {
