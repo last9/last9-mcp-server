@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- MCP Apps clients get an interactive Log Explorer (`ui://last9/log-table`) for `get_logs` and `get_service_logs`: rows with severity and text filters and an expandable inspector, summary histograms and patterns, sortable aggregate tables, and an "Open in Last9" link. The text result is unchanged, and other clients see neither the resource nor structured content (#917).
 - `rum` toolset (`--toolsets=rum`): `list_rum_applications`, `get_rum_summary`, `get_rum_vitals_breakdown`, `get_rum_errors`, `search_rum_sessions`, `get_rum_session`, `get_rum_network`, and `get_rum_setup` (plus `get_trace_waterfall` for browser-to-backend trace drilldown) (#913).
 - `rum-setup` and `frontend-performance-investigation` skills and MCP workflow prompts (#913).
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).

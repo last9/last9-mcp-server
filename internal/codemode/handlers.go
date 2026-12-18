@@ -105,9 +105,11 @@ func NewSearchToolsHandler(reg *Registry) mcp.ToolHandlerFor[SearchToolsArgs, an
 // NewExecuteCodeHandler builds the MCP handler for execute_code.
 func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, any] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args ExecuteCodeArgs) (*mcp.CallToolResult, any, error) {
+		var meta mcp.Meta
 		if req != nil && req.Params != nil {
-			ctx = withRequestMeta(ctx, req.Params.Meta)
+			meta = req.Params.Meta
 		}
+		ctx = withRequestMeta(ctx, meta)
 		res, err := exec.Run(ctx, args.Code)
 		fallback := formatExecuteCodeResponse(res, err, exec.limits.MaxOutputBytes)
 		evidence := executeCodeEvidence(res, fallback, err != nil)
@@ -272,6 +274,12 @@ func RequestMeta(ctx context.Context) mcp.Meta {
 		copyMeta[key] = value
 	}
 	return copyMeta
+}
+
+// InExecuteCode reports whether ctx belongs to a tool call made by an execute_code script.
+func InExecuteCode(ctx context.Context) bool {
+	_, ok := ctx.Value(requestMetaKey{}).(mcp.Meta)
+	return ok
 }
 
 func formatCallSummary(calls []CallRecord) string {

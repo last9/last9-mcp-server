@@ -346,6 +346,25 @@ func withStructuredRangeSeries(handler mcp.ToolHandlerFor[apm.PromqlRangeQueryAr
 	}
 }
 
+// withLogExplorer gives Apps clients the ui://last9/log-table envelope as structured
+// content, leaving text unchanged. Code Mode reads structured content over text, so
+// execute_code scripts skip this partial view and keep the full result.
+func withLogExplorer[In any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandlerFor[In, any] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		if !clientSupportsApps(ctx, req) || codemode.InExecuteCode(ctx) {
+			return handler(ctx, req, in)
+		}
+		ctx = logs.WithLogExplorerWindow(ctx)
+		result, out, err := handler(ctx, req, in)
+		if err == nil {
+			if envelope := logs.LogExplorerContent(ctx, result); envelope != nil {
+				result.StructuredContent = envelope
+			}
+		}
+		return result, out, err
+	}
+}
+
 // withCallDeadline bounds one tool call as a whole: per-chunk timeouts alone let a chunk loop
 // run for hours. Read handlers can fold canceled requests into a result, so a read result at
 // this deadline is replaced unless it carries timeout guidance; a write's may name its verify call.
@@ -704,7 +723,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Get Logs"),
 		Description: prompts.GetLogsDescription,
 		InputSchema: logs.GetLogsInputSchema(),
-	}, logs.NewGetLogsHandler(client, cfg)))
+	}, withLogExplorer(logs.NewGetLogsHandler(client, cfg))))
 
 	// Register service logs tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -713,7 +732,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Get Service Logs"),
 		Description: prompts.GetServiceLogsDescription,
 		InputSchema: logs.GetServiceLogsInputSchema(),
-	}, logs.NewGetServiceLogsHandler(client, cfg)))
+	}, withLogExplorer(logs.NewGetServiceLogsHandler(client, cfg))))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_related_logs",
