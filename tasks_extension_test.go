@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -157,6 +159,70 @@ func TestTasksNonCapableClientNeverGetsTaskHandle(t *testing.T) {
 		res := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
 		if res["resultType"] == "task" {
 			t.Fatalf("%s returned task handle to non-tasks client: %s", toolName, raw)
+		}
+	}
+}
+
+func TestTaskStoreSaturationIsRecordedForSynchronousFallbacks(t *testing.T) {
+	var logs bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
+	store := newMemoryTaskStore(1, time.Now)
+	if err := store.Create(TaskRecord{ID: "occupied", Status: taskStatusWorking}); err != nil {
+		t.Fatal(err)
+	}
+	next := func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return &mcp.CallToolResult{}, nil
+	}
+	dispatcher := taskDispatcher{
+		opts: tasksOptions{
+			Store:              store,
+			AdaptiveThreshold:  time.Nanosecond,
+			TaskTimeout:        time.Second,
+			PollInterval:       time.Second,
+			TTL:                time.Minute,
+			SaturationReporter: newTaskSaturationReporter(time.Minute, time.Now),
+		},
+		next: next,
+	}
+
+	heavy := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs"}}
+	if _, err := dispatcher.runHeavy(context.Background(), heavy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatcher.runHeavy(context.Background(), heavy); err != nil {
+		t.Fatal(err)
+	}
+	slowNext := make(chan struct{})
+	dispatcher.next = func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		<-slowNext
+		return &mcp.CallToolResult{}, nil
+	}
+	adaptive := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "slow_read"}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = dispatcher.runAdaptive(context.Background(), adaptive)
+	}()
+	time.Sleep(time.Millisecond)
+	close(slowNext)
+	<-done
+
+	output := logs.String()
+	if count := strings.Count(output, `"msg":"MCP task store saturated; falling back to synchronous tool call"`); count != 2 {
+		t.Fatalf("saturation log count = %d, want one per fallback path: %s", count, output)
+	}
+	for _, want := range []string{
+		`"msg":"MCP task store saturated; falling back to synchronous tool call"`,
+		`"tool":"get_logs"`,
+		`"fallback":"heavy"`,
+		`"tool":"slow_read"`,
+		`"fallback":"adaptive"`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("logs missing %s: %s", want, output)
 		}
 	}
 }

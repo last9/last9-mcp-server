@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -36,13 +37,14 @@ var defaultHeavyTaskTools = map[string]struct{}{
 }
 
 type tasksOptions struct {
-	Store             TaskStore
-	AdaptiveThreshold time.Duration
-	TaskTimeout       time.Duration
-	PollInterval      time.Duration
-	TTL               time.Duration
-	HeavyTools        map[string]struct{}
-	ReadOnlyTools     map[string]bool
+	Store              TaskStore
+	AdaptiveThreshold  time.Duration
+	TaskTimeout        time.Duration
+	PollInterval       time.Duration
+	TTL                time.Duration
+	HeavyTools         map[string]struct{}
+	ReadOnlyTools      map[string]bool
+	SaturationReporter *taskSaturationReporter
 }
 
 func (o tasksOptions) withDefaults() tasksOptions {
@@ -64,7 +66,36 @@ func (o tasksOptions) withDefaults() tasksOptions {
 	if o.HeavyTools == nil {
 		o.HeavyTools = defaultHeavyTaskTools
 	}
+	if o.SaturationReporter == nil {
+		o.SaturationReporter = processTaskSaturationReporter
+	}
 	return o
+}
+
+type taskSaturationReporter struct {
+	mu       sync.Mutex
+	last     map[string]time.Time
+	interval time.Duration
+	now      func() time.Time
+}
+
+var processTaskSaturationReporter = newTaskSaturationReporter(time.Minute, time.Now)
+
+func newTaskSaturationReporter(interval time.Duration, now func() time.Time) *taskSaturationReporter {
+	return &taskSaturationReporter{last: make(map[string]time.Time), interval: interval, now: now}
+}
+
+func (r *taskSaturationReporter) report(ctx context.Context, tool, fallback string) {
+	key := tool + "\x00" + fallback
+	now := r.now()
+	r.mu.Lock()
+	if last := r.last[key]; !last.IsZero() && now.Sub(last) < r.interval {
+		r.mu.Unlock()
+		return
+	}
+	r.last[key] = now
+	r.mu.Unlock()
+	slog.WarnContext(ctx, "MCP task store saturated; falling back to synchronous tool call", "tool", tool, "fallback", fallback)
 }
 
 func (o tasksOptions) isEligibleTool(name string) bool {
@@ -258,6 +289,9 @@ func (d taskDispatcher) runHeavy(ctx context.Context, call *mcp.CallToolRequest)
 	rec := newTaskRecord(ctx, call, d.opts, cancel)
 	if err := d.opts.Store.Create(rec); err != nil {
 		cancel()
+		if errors.Is(err, errTaskStoreFull) {
+			d.opts.SaturationReporter.report(ctx, call.Params.Name, "heavy")
+		}
 		return d.next(ctx, "tools/call", call)
 	}
 	go func() {
@@ -312,6 +346,9 @@ func (d taskDispatcher) runAdaptive(ctx context.Context, call *mcp.CallToolReque
 			return out.res, out.err
 		}
 		if err := d.opts.Store.Create(rec); err != nil {
+			if errors.Is(err, errTaskStoreFull) {
+				d.opts.SaturationReporter.report(ctx, call.Params.Name, "adaptive")
+			}
 			mu.Unlock()
 			select {
 			case <-done:
