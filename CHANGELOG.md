@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `get_trace_waterfall` typed output now preserves fractional millisecond timings instead of failing to decode real traces whose durations or offsets are not whole milliseconds (#925).
 - MCP App alert actions now discover alert-group KPI bindings and send registered payloads, trace waterfall log actions query the trace's absolute window, and the log-pattern app no longer offers unsupported message-pattern drop rules (#925).
 - Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).

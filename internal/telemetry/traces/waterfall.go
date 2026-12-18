@@ -111,7 +111,7 @@ type WaterfallInterpretation struct {
 type WaterfallSummary struct {
 	Start        string   `json:"start"`
 	End          string   `json:"end"`
-	DurationMs   int64    `json:"duration_ms"`
+	DurationMs   float64  `json:"duration_ms"`
 	SpanCount    int      `json:"span_count"`
 	ServiceCount int      `json:"service_count"`
 	ErrorCount   int      `json:"error_count"`
@@ -120,16 +120,16 @@ type WaterfallSummary struct {
 }
 
 type WaterfallSpan struct {
-	SpanID        string `json:"span_id"`
-	ParentSpanID  string `json:"parent_span_id,omitempty"`
-	Service       string `json:"service"`
-	Operation     string `json:"operation"`
-	Kind          string `json:"kind"`
-	Status        string `json:"status"`
-	StartOffsetMs int64  `json:"start_offset_ms"`
-	DurationMs    int64  `json:"duration_ms"`
-	SelfTimeMs    int64  `json:"self_time_ms"`
-	Depth         int    `json:"depth"`
+	SpanID        string  `json:"span_id"`
+	ParentSpanID  string  `json:"parent_span_id,omitempty"`
+	Service       string  `json:"service"`
+	Operation     string  `json:"operation"`
+	Kind          string  `json:"kind"`
+	Status        string  `json:"status"`
+	StartOffsetMs float64 `json:"start_offset_ms"`
+	DurationMs    float64 `json:"duration_ms"`
+	SelfTimeMs    float64 `json:"self_time_ms"`
+	Depth         int     `json:"depth"`
 }
 
 type WaterfallSelectedSpan struct {
@@ -139,9 +139,9 @@ type WaterfallSelectedSpan struct {
 	Operation          string           `json:"operation"`
 	Kind               string           `json:"kind"`
 	Status             string           `json:"status"`
-	StartOffsetMs      int64            `json:"start_offset_ms"`
-	DurationMs         int64            `json:"duration_ms"`
-	SelfTimeMs         int64            `json:"self_time_ms"`
+	StartOffsetMs      float64          `json:"start_offset_ms"`
+	DurationMs         float64          `json:"duration_ms"`
+	SelfTimeMs         float64          `json:"self_time_ms"`
 	Depth              int              `json:"depth"`
 	Attributes         map[string]any   `json:"attributes,omitempty"`
 	ResourceAttributes map[string]any   `json:"resource_attributes,omitempty"`

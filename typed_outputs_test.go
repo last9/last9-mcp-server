@@ -469,18 +469,14 @@ func TestTypedTraceWaterfallPreservesFractionalMilliseconds(t *testing.T) {
 	defer server.Close()
 
 	handler := withStructuredContent[traces.GetTraceWaterfallArgs, traces.TraceWaterfallResult](traces.NewGetTraceWaterfallHandler(server.Client(), typedOutputConfig(server.URL)))
-	result, structuredValue, err := handler(context.Background(), &mcp.CallToolRequest{}, traces.GetTraceWaterfallArgs{TraceID: "0123456789abcdef0123456789abcdef"})
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, traces.GetTraceWaterfallArgs{TraceID: "0123456789abcdef0123456789abcdef"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.IsError {
 		t.Fatalf("result is error: %#v", result.Content)
 	}
-	structured, ok := structuredValue.(traces.TraceWaterfallResult)
-	if !ok {
-		t.Fatalf("structured content type = %T, want traces.TraceWaterfallResult", structuredValue)
-	}
-	raw, err := json.Marshal(structured)
+	raw, err := json.Marshal(result.StructuredContent)
 	if err != nil {
 		t.Fatal(err)
 	}
