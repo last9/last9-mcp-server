@@ -335,6 +335,7 @@ func TestHTTPEventsStreamEnforcesUserTokenInHTTPMode(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
