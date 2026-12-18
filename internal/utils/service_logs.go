@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
@@ -67,6 +69,7 @@ func MakeLogsJSONQueryAPI(ctx context.Context, client *http.Client, cfg models.C
 
 	// Headers
 	setServiceLogsHeaders(req, cfg.TokenManager.GetAccessToken(ctx))
+	setDeadlineHeader(req)
 
 	// Execute
 	resp, err := client.Do(req)
@@ -75,6 +78,18 @@ func MakeLogsJSONQueryAPI(ctx context.Context, client *http.Client, cfg models.C
 	}
 
 	return resp, nil
+}
+
+func setDeadlineHeader(req *http.Request) {
+	deadline, ok := req.Context().Deadline()
+	if !ok {
+		return
+	}
+	remaining := time.Until(deadline).Milliseconds()
+	if remaining < 0 {
+		remaining = 0
+	}
+	req.Header.Set(constants.HeaderXLast9Deadline, strconv.FormatInt(remaining, 10))
 }
 
 // setServiceLogsHeaders sets the required HTTP headers

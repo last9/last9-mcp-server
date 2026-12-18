@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- Log tools now derive their chunk, search, and call deadlines from one 55-second budget and tell log APIs the remaining milliseconds, so downstream work stops before its caller times out (#935).
 - Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 

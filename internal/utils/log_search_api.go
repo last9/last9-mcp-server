@@ -105,6 +105,7 @@ func MakeLogSearchAPI(
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 	setServiceLogsHeaders(httpReq, cfg.TokenManager.GetAccessToken(ctx))
+	setDeadlineHeader(httpReq)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {

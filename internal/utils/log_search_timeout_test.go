@@ -134,9 +134,9 @@ func TestLogSearchBudget(t *testing.T) {
 	if got := logSearchBudget(cfg); got != constants.LogSearchTimeout {
 		t.Errorf("unset budget = %s, want constants.LogSearchTimeout (%s)", got, constants.LogSearchTimeout)
 	}
-	if constants.LogSearchTimeout >= constants.DefaultHTTPTimeout {
-		t.Errorf("LogSearchTimeout %s must stay under the shared client timeout %s",
-			constants.LogSearchTimeout, constants.DefaultHTTPTimeout)
+	if constants.PerChunkHTTPTimeout >= constants.LogSearchTimeout || constants.LogSearchTimeout >= constants.ToolCallTimeout {
+		t.Errorf("timeouts must leave increasing margins: chunk=%s search=%s tool=%s",
+			constants.PerChunkHTTPTimeout, constants.LogSearchTimeout, constants.ToolCallTimeout)
 	}
 	cfg.LogSearchTimeout = 7 * time.Second
 	if got := logSearchBudget(cfg); got != 7*time.Second {
