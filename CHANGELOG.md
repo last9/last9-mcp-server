@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `rum` toolset (`--toolsets=rum`): `list_rum_applications`, `get_rum_summary`, `get_rum_vitals_breakdown`, `get_rum_errors`, `search_rum_sessions`, `get_rum_session`, `get_rum_network`, and `get_rum_setup` (plus `get_trace_waterfall` for browser-to-backend trace drilldown) (#913).
+- `rum-setup` and `frontend-performance-investigation` skills and MCP workflow prompts (#913).
+- `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
+
 ### Fixed
 - `prometheus_range_query` accepts `step` as a Prometheus duration (`"15m"`, `"1h"`, `"1d"`) as well as integer seconds; durations used to fail schema validation. Sub-second or malformed durations get a local error naming `step` (#924).
 - `get_log_attributes_for_pipeline` names `pipeline` (not `logjson_query`) in its schema, so callers copying `get_logs` arguments self-correct instead of hitting a bare additional-property rejection (#924).
