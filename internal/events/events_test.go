@@ -539,6 +539,9 @@ func TestOverflowTransitionReachesPushAndWebhookDelivery(t *testing.T) {
 		if store.deliveries != 1 {
 			t.Fatalf("deliveries = %d, want 1", store.deliveries)
 		}
+		if store.commits != 1 || store.record.Cursor == cursor {
+			t.Fatalf("cursor commits = %d, cursor advanced = %v, want one advanced commit", store.commits, store.record.Cursor != cursor)
+		}
 	})
 }
 
@@ -696,6 +699,7 @@ type failingDeliveryStore struct {
 	failAt         int
 	deliveries     int
 	deliverCursors []string
+	commits        int
 }
 
 type authorizationRecordingStore struct {
@@ -717,6 +721,9 @@ func (s *authorizationRecordingStore) ListActive(context.Context) ([]Subscriptio
 func (s *authorizationRecordingStore) Deliver(ctx context.Context, _ SubscriptionRecord, _ EventOccurrence, _ string) error {
 	token, _ := auth.RequestTokenFromContext(ctx)
 	s.delivered <- token
+	return nil
+}
+func (s *authorizationRecordingStore) CommitCursor(context.Context, SubscriptionRecord, string) error {
 	return nil
 }
 
@@ -825,6 +832,10 @@ func (s *failingDeliveryStore) Deliver(_ context.Context, _ SubscriptionRecord, 
 	if s.deliveries == s.failAt {
 		return errors.New("delivery failed")
 	}
+	return nil
+}
+func (s *failingDeliveryStore) CommitCursor(_ context.Context, _ SubscriptionRecord, cursor string) error {
+	s.commits++
 	s.record.Cursor = cursor
 	return nil
 }
@@ -851,6 +862,9 @@ func TestDispatchWebhooksDoesNotCommitPartialBatch(t *testing.T) {
 			}
 			if store.record.Cursor != initial {
 				t.Fatalf("cursor = %q, want initial cursor after partial failure", store.record.Cursor)
+			}
+			if store.commits != 0 {
+				t.Fatalf("cursor commits = %d, want 0 after partial failure", store.commits)
 			}
 		})
 	}
@@ -880,5 +894,8 @@ func TestDispatchPersistsCursorAfterEmptySuccessfulPoll(t *testing.T) {
 	}
 	if store.record.Cursor == initial {
 		t.Fatal("cursor was not advanced after an empty successful poll")
+	}
+	if store.commits != 1 {
+		t.Fatalf("cursor commits = %d, want 1", store.commits)
 	}
 }

@@ -56,6 +56,7 @@ type SubscriptionStore interface {
 	Delete(ctx context.Context, id string) error
 	ListActive(ctx context.Context) ([]SubscriptionRecord, error)
 	Deliver(ctx context.Context, record SubscriptionRecord, occurrence EventOccurrence, nextCursor string) error
+	CommitCursor(ctx context.Context, record SubscriptionRecord, nextCursor string) error
 }
 
 // APISubscriptionStore delegates webhook persistence and signed delivery to the Last9 API.
@@ -153,6 +154,12 @@ func (s *APISubscriptionStore) Deliver(ctx context.Context, record SubscriptionR
 		Payload:        payload,
 		Cursor:         nextCursor,
 	})
+	return err
+}
+
+func (s *APISubscriptionStore) CommitCursor(ctx context.Context, record SubscriptionRecord, nextCursor string) error {
+	record.Cursor = nextCursor
+	_, err := s.CreateOrRefresh(ctx, record)
 	return err
 }
 
@@ -256,11 +263,22 @@ func (s *MemorySubscriptionStore) Deliver(ctx context.Context, record Subscripti
 	}
 	s.mu.Lock()
 	if item, ok := s.items[record.ID]; ok {
-		item.Cursor = nextCursor
 		item.DeliveryStatus = "healthy"
 		s.items[record.ID] = item
 	}
 	s.mu.Unlock()
+	return nil
+}
+
+func (s *MemorySubscriptionStore) CommitCursor(_ context.Context, record SubscriptionRecord, nextCursor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, ok := s.items[record.ID]
+	if !ok {
+		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+	}
+	item.Cursor = nextCursor
+	s.items[record.ID] = item
 	return nil
 }
 
@@ -477,14 +495,17 @@ func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
 		if polled.Cursor != nil {
 			nextCursor = *polled.Cursor
 		}
-		for i, occurrence := range polled.Events {
-			deliveryCursor := cursor
-			if i == len(polled.Events)-1 {
-				deliveryCursor = nextCursor
-			}
-			if err := m.store.Deliver(dispatchCtx, sub, occurrence, deliveryCursor); err != nil {
+		delivered := true
+		for _, occurrence := range polled.Events {
+			if err := m.store.Deliver(dispatchCtx, sub, occurrence, cursor); err != nil {
 				dispatchErr = errors.Join(dispatchErr, err)
+				delivered = false
 				break
+			}
+		}
+		if delivered {
+			if err := m.store.CommitCursor(dispatchCtx, sub, nextCursor); err != nil {
+				dispatchErr = errors.Join(dispatchErr, err)
 			}
 		}
 	}
