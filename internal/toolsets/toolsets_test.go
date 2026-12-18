@@ -284,6 +284,25 @@ func TestParseDashboardsIncludesValidate(t *testing.T) {
 	}
 }
 
+func TestParseRUM(t *testing.T) {
+	set, err := Parse("rum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{
+		"list_rum_applications", "get_rum_summary", "get_rum_errors", "get_rum_setup",
+		"get_rum_vitals_breakdown", "search_rum_sessions", "get_rum_session", "get_rum_network",
+		"get_trace_waterfall",
+	} {
+		if !set.Allows(tool) {
+			t.Errorf("rum toolset missing %s", tool)
+		}
+	}
+	if set.Allows("get_logs") {
+		t.Error("rum toolset must not include get_logs")
+	}
+}
+
 func TestParseLoops(t *testing.T) {
 	set, err := Parse("loops")
 	if err != nil {

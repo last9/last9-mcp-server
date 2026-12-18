@@ -133,7 +133,7 @@ func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 		filter toolsets.Filter
 	}
 	var variants []variant
-	for _, spec := range []string{"", "logs", "traces", "metrics", "alerts", "dashboards", "profiles", "grafana", "investigate", "logs,alerts"} {
+	for _, spec := range []string{"", "logs", "traces", "metrics", "alerts", "dashboards", "profiles", "rum", "grafana", "investigate", "logs,alerts"} {
 		variants = append(variants, variant{"toolsets=" + spec, toolFilter(t, spec, false, "")})
 	}
 	variants = append(variants,
@@ -269,6 +269,11 @@ func TestServerInstructionsAdaptToToolsets(t *testing.T) {
 			spec:      "grafana",
 			mentions:  []string{"## Discover before you query", "`grafana_search_dashboards`", "`grafana_get_dashboard`", "`grafana_list_datasources`"},
 			omissions: []string{"## Write tools", "last9://reference/"},
+		},
+		{
+			spec:      "rum",
+			mentions:  []string{"## Prefer dedicated tools", "`list_rum_applications`", "`get_rum_summary`", "`get_trace_waterfall`"},
+			omissions: []string{"## Write tools"},
 		},
 	}
 	for _, tt := range tests {

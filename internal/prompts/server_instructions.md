@@ -19,6 +19,7 @@
 {{- $scoped := tools "get_service_logs" "get_related_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" -}}
 {{- $databases := tools "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" -}}
 {{- $profiles := tools "get_profile_summary" "get_top_functions" "get_flamegraph" -}}
+{{- $rum := tools "list_rum_applications" "get_rum_summary" "get_rum_vitals_breakdown" "get_rum_errors" "search_rum_sessions" "get_rum_session" "get_rum_network" "get_rum_setup" -}}
 {{- $raw := tools "get_logs" "get_traces" -}}
 {{- $logInventory := "" -}}
 {{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{else}}{{$logInventory = tools "prometheus_instant_query"}}{{end -}}
@@ -78,7 +79,7 @@ Never guess service, environment, attribute, metric or label names, or dashboard
 - Resource links: {{.}}.
 {{- end}}
 {{- end}}
-{{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles}}
+{{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles $rum}}
 
 ## Prefer dedicated tools
 They return computed answers with the right scoping; reach for them before writing a query.
@@ -105,6 +106,9 @@ They return computed answers with the right scoping; reach for them before writi
 {{- end}}
 {{- with $profiles}}
 - Profiles: {{.}}.
+{{- end}}
+{{- with $rum}}
+- Frontend apps (RUM): web vitals, page routes, browser errors, sessions, requests and SDK setup: {{.}}. RUM apps are not APM services; list them first.
 {{- end}}
 {{- with $coverage}}
 - Alert coverage gaps: {{.}}.

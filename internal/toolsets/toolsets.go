@@ -121,6 +121,17 @@ var named = map[string][]string{
 		"get_top_functions",
 		"get_profile_summary",
 	},
+	"rum": {
+		"list_rum_applications",
+		"get_rum_summary",
+		"get_rum_errors",
+		"get_rum_setup",
+		"get_rum_vitals_breakdown",
+		"search_rum_sessions",
+		"get_rum_session",
+		"get_rum_network",
+		"get_trace_waterfall",
+	},
 	"grafana": {
 		"grafana_search_dashboards",
 		"grafana_get_dashboard",
