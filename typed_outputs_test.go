@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -450,4 +451,42 @@ func TestTypedTraceWaterfallContract(t *testing.T) {
 		handler: handler,
 		args:    traces.GetTraceWaterfallArgs{TraceID: "0123456789abcdef0123456789abcdef"},
 	})
+}
+
+func TestTypedTraceWaterfallPreservesFractionalMilliseconds(t *testing.T) {
+	fixture, err := os.ReadFile("contracts/fixtures/evidence-trace-waterfall.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture = bytes.Replace(fixture, []byte(`"duration_ms": 1450`), []byte(`"duration_ms": 1450.25`), 1)
+	fixture = bytes.Replace(fixture, []byte(`"start_offset_ms": 120`), []byte(`"start_offset_ms": 120.5`), 1)
+	fixture = bytes.Replace(fixture, []byte(`"self_time_ms": 820`), []byte(`"self_time_ms": 819.75`), 1)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(fixture)
+	}))
+	defer server.Close()
+
+	handler := withStructuredContent[traces.GetTraceWaterfallArgs, traces.TraceWaterfallResult](traces.NewGetTraceWaterfallHandler(server.Client(), typedOutputConfig(server.URL)))
+	result, structuredValue, err := handler(context.Background(), &mcp.CallToolRequest{}, traces.GetTraceWaterfallArgs{TraceID: "0123456789abcdef0123456789abcdef"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("result is error: %#v", result.Content)
+	}
+	structured, ok := structuredValue.(traces.TraceWaterfallResult)
+	if !ok {
+		t.Fatalf("structured content type = %T, want traces.TraceWaterfallResult", structuredValue)
+	}
+	raw, err := json.Marshal(structured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range [][]byte{[]byte(`"duration_ms":1450.25`), []byte(`"start_offset_ms":120.5`), []byte(`"self_time_ms":819.75`)} {
+		if !bytes.Contains(raw, want) {
+			t.Fatalf("structured content = %s, want %s", raw, want)
+		}
+	}
 }
