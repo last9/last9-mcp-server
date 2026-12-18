@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,42 +15,21 @@ import (
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 )
 
-// A client rotating toolset combinations must not force a build per request:
-// every set it can name is built once, then served from the cache.
-func TestToolsetServersBuildEveryRequestableSetOnce(t *testing.T) {
+func TestToolsetServersBoundCachedSets(t *testing.T) {
+	const maxCached = 16
 	c, b := newBlockingCache(t)
 	b.gate = ""
-	var names []string
-	for _, name := range toolsets.ValidNames() {
-		if name != "all" {
-			names = append(names, name)
-		}
+	sets := make([]toolsets.Set, maxCached+1)
+	for i := range sets {
+		sets[i] = toolsets.Set{fmt.Sprintf("tool_%d", i): {}}
+		handlerWithin(t, c, sets[i])
 	}
-	sets := map[string]toolsets.Set{}
-	for range 2 {
-		for mask := 1; mask < 1<<len(names); mask++ {
-			var spec []string
-			for i, name := range names {
-				if mask&(1<<i) != 0 {
-					spec = append(spec, name)
-				}
-			}
-			allowed, err := toolsets.Parse(strings.Join(spec, ","))
-			if err != nil {
-				t.Fatal(err)
-			}
-			sets[toolSetKey(allowed)] = allowed
-			handlerWithin(t, c, allowed)
-		}
+	if len(c.cached) != maxCached {
+		t.Fatalf("cache holds %d servers, want at most %d", len(c.cached), maxCached)
 	}
-	for key, allowed := range sets {
-		if n := b.count(allowed); n != 1 {
-			t.Errorf("built %q %d times, want 1", key, n)
-		}
-	}
-	// The cache's bound: one entry per set a request can name, never more.
-	if len(c.cached) != len(sets) {
-		t.Fatalf("cache holds %d servers for %d requestable sets", len(c.cached), len(sets))
+	handlerWithin(t, c, sets[0])
+	if n := b.count(sets[0]); n != 2 {
+		t.Fatalf("built evicted set %d times, want 2", n)
 	}
 }
 
