@@ -147,6 +147,88 @@ if ('condition' in rule || 'alert_condition' in rule || 'eval_window' in rule) t
 	runAppActionTest(t, appActionTest{slug: "alert-builder", setup: setup, assertion: assertion})
 }
 
+func TestAlertBuilderMultiKPIExpressionBindsEveryIndicator(t *testing.T) {
+	setup := `
+function toolResult(call) {
+  if (call.name === 'get_alert_groups') return { content: [{ type: 'text', text: '{"groups":[{"id":"group-1","name":"Checkout"}]}' }] };
+  if (call.name === 'get_entity_kpis') return { content: [{ type: 'text', text: '{"kpis":[{"id":"kpi-errors","name":"error_rate"},{"id":"kpi-latency","name":"latency"}]}' }] };
+  if (call.name === 'validate_alert_expression') return { content: [{ type: 'text', text: '{"valid":true}' }] };
+  return { content: [{ type: 'text', text: 'ok' }] };
+}
+`
+	assertion := `
+await new Promise(r => setTimeout(r, 0));
+listener({ source: parent, data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { signal: 'latency', expression: 'latency + error_rate', severity: 'breach' } } } });
+getEl('#f-group').value = 'group-1';
+await getEl('#load-bindings-btn').onclick();
+getEl('#f-name').value = 'Checkout health';
+getEl('#f-expr').value = 'latency + error_rate';
+getEl('#f-condition').value = 'expr > 500';
+getEl('#f-alert-condition').value = 'count_true(result) >= 3';
+getEl('#f-eval-window').value = '5';
+await getEl('#validate-btn').onclick();
+await getEl('#create-btn').onclick();
+const validate = calls.find(c => c.name === 'validate_alert_expression');
+const expectedIndicators = { error_rate: 'kpi-errors', latency: 'kpi-latency' };
+if (JSON.stringify(validate?.arguments?.indicators_used) !== JSON.stringify(expectedIndicators)) throw new Error('incomplete validation bindings: ' + JSON.stringify(validate));
+const rule = calls.find(c => c.name === 'create_alert')?.arguments?.alert_rule;
+if (JSON.stringify(rule?.expression_args) !== JSON.stringify({ error_rate: { id: 'kpi-errors' }, latency: { id: 'kpi-latency' } })) throw new Error('incomplete create bindings: ' + JSON.stringify(rule));
+
+calls.length = 0;
+getEl('#f-rtype').value = 'anomaly';
+getEl('#f-expr').value = 'adaptive_std_cmp(latency + error_rate, 3, 2h)';
+await getEl('#validate-btn').onclick();
+await getEl('#create-btn').onclick();
+const anomalyValidate = calls.find(c => c.name === 'validate_alert_expression');
+if (anomalyValidate?.arguments?.expression !== 'latency + error_rate' || JSON.stringify(anomalyValidate.arguments.indicators_used) !== JSON.stringify(expectedIndicators)) throw new Error('incomplete anomaly validation: ' + JSON.stringify(anomalyValidate));
+const anomalyRule = calls.find(c => c.name === 'create_alert')?.arguments?.alert_rule;
+if (JSON.stringify(anomalyRule?.expression_args) !== JSON.stringify({ error_rate: { id: 'kpi-errors' }, latency: { id: 'kpi-latency' } })) throw new Error('incomplete anomaly create bindings: ' + JSON.stringify(anomalyRule));
+`
+	runAppActionTest(t, appActionTest{slug: "alert-builder", setup: setup, assertion: assertion})
+}
+
+func TestAlertBuilderRequiresCurrentSuccessfulValidation(t *testing.T) {
+	setup := `
+let validationValid = false;
+function toolResult(call) {
+  if (call.name === 'get_alert_groups') return { content: [{ type: 'text', text: '{"groups":[{"id":"group-1","name":"Checkout"}]}' }] };
+  if (call.name === 'get_entity_kpis') return { content: [{ type: 'text', text: '{"kpis":[{"id":"kpi-latency","name":"latency"}]}' }] };
+  if (call.name === 'validate_alert_expression') return { content: [{ type: 'text', text: JSON.stringify({ valid: validationValid, reason: 'not valid' }) }] };
+  return { content: [{ type: 'text', text: 'ok' }] };
+}
+`
+	assertion := `
+await new Promise(r => setTimeout(r, 0));
+listener({ source: parent, data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { signal: 'latency', expression: 'latency', severity: 'breach' } } } });
+getEl('#f-group').value = 'group-1';
+await getEl('#load-bindings-btn').onclick();
+getEl('#f-name').value = 'Latency';
+getEl('#f-condition').value = 'expr > 500';
+getEl('#f-alert-condition').value = 'count_true(result) >= 3';
+getEl('#f-eval-window').value = '5';
+
+getEl('#f-expr').value = 'unknown_kpi';
+await getEl('#validate-btn').onclick();
+if (calls.some(c => c.name === 'validate_alert_expression')) throw new Error('validated an expression with a missing binding');
+
+getEl('#f-expr').value = 'latency';
+await getEl('#validate-btn').onclick();
+await getEl('#create-btn').onclick();
+if (calls.some(c => c.name === 'create_alert')) throw new Error('created after valid:false');
+
+validationValid = true;
+await getEl('#validate-btn').onclick();
+getEl('#f-expr').value = 'latency + 1';
+await getEl('#create-btn').onclick();
+if (calls.some(c => c.name === 'create_alert')) throw new Error('created after the validated expression changed');
+
+await getEl('#validate-btn').onclick();
+await getEl('#create-btn').onclick();
+if (!calls.some(c => c.name === 'create_alert')) throw new Error('current valid draft was not created');
+`
+	runAppActionTest(t, appActionTest{slug: "alert-builder", setup: setup, assertion: assertion})
+}
+
 func TestDropRuleBuilderDoesNotExposeUnscopedCreate(t *testing.T) {
 	setup := `function toolResult() { return { content: [] }; }`
 	assertion := `
