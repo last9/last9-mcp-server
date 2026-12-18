@@ -310,6 +310,10 @@ if(!detail||!detail.textContent.includes('"user": "u1"')||!detail.textContent.in
 elements['#reference'].onclick();
 await new Promise(resolve=>setTimeout(resolve,0));
 if(!messages.some(message=>message.method==='ui/open-link'&&message.params.url==='https://app.last9.io/logs'))throw new Error('open-link missing');
+const openLinks=messages.filter(message=>message.method==='ui/open-link').length;
+send({mode:'rows',service:'api',reference_url:'javascript:alert(1)',rows:[]});
+if(!elements['#reference'].hidden||elements['#reference'].onclick!==null)throw new Error('unsafe open link remains actionable');
+if(messages.filter(message=>message.method==='ui/open-link').length!==openLinks)throw new Error('unsafe open-link request sent');
 `)
 }
 
