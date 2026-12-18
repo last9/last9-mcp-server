@@ -13,6 +13,11 @@ import (
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 )
 
+type serverCache interface {
+	handler(toolsets.Set) (http.Handler, error)
+	shutdown(context.Context) error
+}
+
 // toolsetServers caches one MCP server per distinct effective tool set, keyed
 // by its sorted tool names; like the startup server, each is shared by every
 // stateless request for that set. Parse accepts only named toolsets, so the

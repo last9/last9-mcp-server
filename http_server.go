@@ -47,12 +47,12 @@ type HTTPServer struct {
 	config         models.Config
 	serverCard     []byte
 	serverCardETag string
-	servers        *toolsetServers
-	codeServers    *toolsetServers
+	servers        serverCache
+	codeServers    serverCache
 	// readServers and readCodeServers serve requests whose scopes lack write,
 	// in standard and Code Mode.
-	readServers     *toolsetServers
-	readCodeServers *toolsetServers
+	readServers     serverCache
+	readCodeServers serverCache
 }
 
 // NewHTTPServer creates a new HTTP-based MCP server. server serves the startup
@@ -472,17 +472,23 @@ func (h *HTTPServer) Start() error {
 	}
 	log.Printf("✅ HTTP server shutdown complete")
 
-	var altErr error
-	if h.codeServers != nil {
-		altErr = h.codeServers.shutdown(shutdownCtx)
-	}
-	if err := errors.Join(h.server.Shutdown(shutdownCtx), h.servers.shutdown(shutdownCtx), altErr); err != nil {
+	if err := h.shutdownMCPServers(shutdownCtx); err != nil {
 		log.Printf("❌ MCP server shutdown error: %v", err)
 		return err
 	}
 
 	log.Printf("✅ MCP server shutdown complete")
 	return nil
+}
+
+func (h *HTTPServer) shutdownMCPServers(ctx context.Context) error {
+	errs := []error{h.server.Shutdown(ctx), h.servers.shutdown(ctx)}
+	for _, cache := range []serverCache{h.codeServers, h.readServers, h.readCodeServers} {
+		if cache != nil {
+			errs = append(errs, cache.shutdown(ctx))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (h *HTTPServer) handleHealth(w http.ResponseWriter, r *http.Request) {

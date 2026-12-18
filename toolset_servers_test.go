@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
@@ -92,7 +91,7 @@ func (b *blockingBuilds) count(allowed toolsets.Set) int32 {
 func newBlockingCache(t *testing.T) (*toolsetServers, *blockingBuilds) {
 	t.Helper()
 	b := &blockingBuilds{gate: "get_logs", started: make(chan struct{}, 8), release: make(chan struct{})}
-	c := NewHTTPServer(nil, models.Config{}, b.build).servers
+	c := &toolsetServers{build: b.build, cached: map[string]*toolsetServer{}}
 	t.Cleanup(func() {
 		b.open()
 		_ = c.shutdown(context.Background())
