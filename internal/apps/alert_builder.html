@@ -180,8 +180,16 @@ function selectedBinding() {
   return bindings.kpis.find((kpi) => kpi.id === el('#f-kpi').value) || null;
 }
 
-function isAdaptiveExpression(expression) {
-  return expression.includes('adaptive_std_cmp');
+function expressionsForMode(expression) {
+  const adaptive = expression.match(/^adaptive_std_cmp\(\s*(.+?)\s*,\s*[^,]+\s*,\s*[^,)]+\s*\)$/);
+  const isStatic = el('#f-rtype').value === 'static';
+  if (isStatic === Boolean(adaptive)) return null;
+  return { create: expression, validate: isStatic ? expression : adaptive[1] };
+}
+
+function showExpressionModeError() {
+  const isStatic = el('#f-rtype').value === 'static';
+  showBanner(isStatic ? 'Static alerts require an expression without adaptive_std_cmp.' : 'Anomaly alerts require an adaptive_std_cmp expression.', 'error');
 }
 
 el('#f-group').oninput = () => {
@@ -198,9 +206,11 @@ el('#validate-btn').onclick = async () => {
   const expr = el('#f-expr').value.trim();
   const kpi = selectedBinding();
   if (!expr || !kpi) { showBanner('Load alert bindings and enter an expression first.', 'error'); return; }
+  const expressions = expressionsForMode(expr);
+  if (!expressions) { showExpressionModeError(); return; }
   showBanner('Validating expression…', '');
   try {
-    const res = await app.callServerTool({ name: 'validate_alert_expression', arguments: { entity_id: bindings.entityID, expression: expr, indicators_used: { [kpi.name]: kpi.id } } });
+    const res = await app.callServerTool({ name: 'validate_alert_expression', arguments: { entity_id: bindings.entityID, expression: expressions.validate, indicators_used: { [kpi.name]: kpi.id } } });
     if (res?.isError) showBanner(res?.content?.[0]?.text || 'Validation failed', 'error');
     else showBanner(res?.content?.[0]?.text || 'Expression valid.', 'ok');
   } catch (err) {
@@ -212,10 +222,8 @@ el('#create-btn').onclick = async () => {
   const name = el('#f-name').value.trim(), expr = el('#f-expr').value.trim(), kpi = selectedBinding();
   if (!name || !expr || !kpi) { showBanner('Rule Name, Expression, and loaded KPI binding are required.', 'error'); return; }
   const isStatic = el('#f-rtype').value === 'static';
-  if (isStatic === isAdaptiveExpression(expr)) {
-    showBanner(isStatic ? 'Static alerts require an expression without adaptive_std_cmp.' : 'Anomaly alerts require an adaptive_std_cmp expression.', 'error');
-    return;
-  }
+  const expressions = expressionsForMode(expr);
+  if (!expressions) { showExpressionModeError(); return; }
   const condition = el('#f-condition').value.trim(), alertCondition = el('#f-alert-condition').value.trim();
   const evalWindow = Number(el('#f-eval-window').value);
   if (isStatic && (!condition || !alertCondition || !Number.isInteger(evalWindow) || evalWindow < 0 || evalWindow > 60)) {
@@ -231,7 +239,7 @@ el('#create-btn').onclick = async () => {
         alert_rule: {
           primary_indicator: kpi.name,
           expression_args: { [kpi.name]: { id: kpi.id } },
-          expression: expr,
+          expression: expressions.create,
           rule_name: name,
           severity: el('#f-sev').value,
           is_disabled: true,
