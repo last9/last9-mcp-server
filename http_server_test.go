@@ -1108,7 +1108,7 @@ type shutdownCache struct {
 	err    error
 }
 
-func (*shutdownCache) handler(toolsets.Set) (http.Handler, error) { return nil, nil }
+func (*shutdownCache) serveHTTP(http.ResponseWriter, *http.Request, toolsets.Set) error { return nil }
 
 func (c *shutdownCache) shutdown(context.Context) error {
 	c.called = true

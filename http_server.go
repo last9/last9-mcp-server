@@ -110,13 +110,10 @@ func (h *HTTPServer) Handler() http.Handler {
 				reject(w, r, "per-request read-only scopes are not configured", http.StatusBadRequest)
 				return
 			}
-			handler, err := readServers.handler(allowed)
-			if err != nil {
+			if err := readServers.serveHTTP(w, r, allowed); err != nil {
 				log.Printf("❌ build read-only server for mode=%v: %v", wantCodeMode, err)
 				reject(w, r, "failed to build the read-only server", http.StatusInternalServerError)
-				return
 			}
-			handler.ServeHTTP(w, r)
 			return
 		}
 		if wantCodeMode != h.config.CodeMode {
@@ -124,26 +121,20 @@ func (h *HTTPServer) Handler() http.Handler {
 				reject(w, r, "per-request mode switching is not configured", http.StatusBadRequest)
 				return
 			}
-			handler, err := h.codeServers.handler(allowed)
-			if err != nil {
+			if err := h.codeServers.serveHTTP(w, r, allowed); err != nil {
 				log.Printf("❌ build server for mode=%v: %v", wantCodeMode, err)
 				reject(w, r, "failed to build server for the requested mode", http.StatusInternalServerError)
-				return
 			}
-			handler.ServeHTTP(w, r)
 			return
 		}
 		if !narrowed {
 			startup.ServeHTTP(w, r)
 			return
 		}
-		handler, err := h.servers.handler(allowed)
-		if err != nil {
+		if err := h.servers.serveHTTP(w, r, allowed); err != nil {
 			log.Printf("❌ build server for toolsets: %v", err)
 			reject(w, r, "failed to build server for the requested toolsets", http.StatusInternalServerError)
-			return
 		}
-		handler.ServeHTTP(w, r)
 	})
 
 	// Register handlers on both root and /mcp paths for maximum client flexibility

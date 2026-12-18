@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,7 +17,7 @@ import (
 )
 
 func TestToolsetServersBoundCachedSets(t *testing.T) {
-	const maxCached = 16
+	const maxCached = maxCachedToolsetServers
 	c, b := newBlockingCache(t)
 	b.gate = ""
 	sets := make([]toolsets.Set, maxCached+1)
@@ -78,26 +79,19 @@ func newBlockingCache(t *testing.T) (*toolsetServers, *blockingBuilds) {
 	return c, b
 }
 
-func handlerWithin(t *testing.T, c *toolsetServers, allowed toolsets.Set) http.Handler {
+func handlerWithin(t *testing.T, c *toolsetServers, allowed toolsets.Set) {
 	t.Helper()
-	type result struct {
-		h   http.Handler
-		err error
-	}
-	done := make(chan result, 1)
+	done := make(chan error, 1)
 	go func() {
-		h, err := c.handler(allowed)
-		done <- result{h, err}
+		done <- c.serveHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), allowed)
 	}()
 	select {
-	case r := <-done:
-		if r.err != nil {
-			t.Fatal(r.err)
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
 		}
-		return r.h
 	case <-time.After(5 * time.Second):
 		t.Fatalf("handler(%v) blocked behind another set's build", allowed)
-		return nil
 	}
 }
 
@@ -110,8 +104,7 @@ func TestToolsetServersBuildOutsideTheLock(t *testing.T) {
 
 	slow := make(chan error, 1)
 	go func() {
-		_, err := c.handler(logs)
-		slow <- err
+		slow <- c.serveHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), logs)
 	}()
 	<-b.started
 
@@ -126,22 +119,19 @@ func TestToolsetServersBuildOutsideTheLock(t *testing.T) {
 func TestToolsetServersBuildEachSetOnce(t *testing.T) {
 	c, b := newBlockingCache(t)
 	logs := toolsets.Set{"get_logs": {}}
-	handlers := make(chan http.Handler, 2)
+	done := make(chan error, 2)
 	for range 2 {
 		go func() {
-			h, err := c.handler(logs)
-			if err != nil {
-				t.Error(err)
-			}
-			handlers <- h
+			done <- c.serveHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), logs)
 		}()
 	}
 	<-b.started
 	time.Sleep(50 * time.Millisecond)
 	b.open()
-	first, second := <-handlers, <-handlers
-	if first == nil || first != second {
-		t.Fatalf("concurrent misses got handlers %p and %p, want one shared handler", first, second)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
 	}
 	if n := b.count(logs); n != 1 {
 		t.Fatalf("built logs %d times, want 1", n)
@@ -152,7 +142,7 @@ func TestToolsetServersRetryAFailedBuild(t *testing.T) {
 	c, b := newBlockingCache(t)
 	traces := toolsets.Set{"get_traces": {}}
 	b.failNext.Store(true)
-	if _, err := c.handler(traces); err == nil {
+	if err := c.serveHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), traces); err == nil {
 		t.Fatal("want the build error")
 	}
 	handlerWithin(t, c, traces)
