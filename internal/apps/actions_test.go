@@ -182,10 +182,14 @@ getEl('#f-rtype').value = 'anomaly';
 getEl('#f-expr').value = 'adaptive_std_cmp(latency + error_rate, 3, 2h)';
 await getEl('#validate-btn').onclick();
 await getEl('#create-btn').onclick();
-const anomalyValidate = calls.find(c => c.name === 'validate_alert_expression');
-if (anomalyValidate?.arguments?.expression !== 'latency + error_rate' || JSON.stringify(anomalyValidate.arguments.indicators_used) !== JSON.stringify(expectedIndicators)) throw new Error('incomplete anomaly validation: ' + JSON.stringify(anomalyValidate));
-const anomalyRule = calls.find(c => c.name === 'create_alert')?.arguments?.alert_rule;
-if (JSON.stringify(anomalyRule?.expression_args) !== JSON.stringify({ error_rate: { id: 'kpi-errors' }, latency: { id: 'kpi-latency' } })) throw new Error('incomplete anomaly create bindings: ' + JSON.stringify(anomalyRule));
+	if (calls.some(c => c.name === 'validate_alert_expression')) throw new Error('validated adaptive arithmetic');
+	if (calls.some(c => c.name === 'create_alert')) throw new Error('created adaptive arithmetic');
+
+	getEl('#f-expr').value = 'adaptive_std_cmp(latency, 3)';
+	await getEl('#validate-btn').onclick();
+	await getEl('#create-btn').onclick();
+	if (calls.some(c => c.name === 'validate_alert_expression')) throw new Error('validated malformed adaptive wrapper');
+	if (calls.some(c => c.name === 'create_alert')) throw new Error('created malformed adaptive wrapper');
 `
 	runAppActionTest(t, appActionTest{slug: "alert-builder", setup: setup, assertion: assertion})
 }
