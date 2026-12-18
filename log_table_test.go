@@ -311,6 +311,24 @@ if(!messages.some(message=>message.method==='ui/open-link'&&message.params.url==
 `)
 }
 
+func TestLogTableValidatesHostActionInputs(t *testing.T) {
+	runLogTable(t, `
+const send=structuredContent=>listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-result',params:{structuredContent}}});
+send({mode:'rows',reference_url:'javascript:alert(1)',rows:[{severity:'ERROR injected',message:'boom'}]});
+if(!elements['#reference'].hidden)throw new Error('unsafe reference URL is visible');
+elements['#reference'].onclick();
+await new Promise(resolve=>setTimeout(resolve,0));
+if(messages.some(message=>message.method==='ui/open-link'))throw new Error('unsafe reference URL reached openLink');
+const severityBadge=find(elements['#view'],node=>node.className?.startsWith('sev '))[0];
+if(severityBadge.className!=='sev sev-ERROR_INJECTED')throw new Error('severity class: '+severityBadge.className);
+if(severityBadge.textContent!=='ERROR INJECTED')throw new Error('severity text: '+severityBadge.textContent);
+send({mode:'rows',reference_url:'https://app.last9.io/logs',rows:[]});
+elements['#reference'].onclick();
+await new Promise(resolve=>setTimeout(resolve,0));
+if(!messages.some(message=>message.method==='ui/open-link'&&message.params.url==='https://app.last9.io/logs'))throw new Error('safe reference URL did not reach openLink');
+`)
+}
+
 func TestLogTableSummaryView(t *testing.T) {
 	runLogTable(t, `
 const view=elements['#view'];
