@@ -15,7 +15,7 @@ import (
 )
 
 type DeleteNotificationChannelArgs struct {
-	ChannelID int `json:"channel_id" jsonschema:"(Required) Channel id: the id column of get_notification_channels with scope=channels. Not an attachment id"`
+	ChannelID int `json:"channel_id" jsonschema:"(Required) Channel ID from get_notification_channels scope=channels"`
 }
 
 func findNotificationSetting(rows []notifications.NotificationSetting, id int) *notifications.NotificationSetting {

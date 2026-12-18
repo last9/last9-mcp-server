@@ -32,9 +32,9 @@ var categories = []string{"bug", "wrong_result", "missing_capability", "confusin
 
 type SendFeedbackArgs struct {
 	Category string `json:"category" jsonschema:"(Required) One of: bug, wrong_result, missing_capability, confusing_description, slow, praise, other"`
-	Summary  string `json:"summary" jsonschema:"(Required) One sentence, at most 300 characters, naming what happened and what you expected"`
-	Details  string `json:"details,omitempty" jsonschema:"Optional detail, at most 4000 characters: the arguments you sent, the error or output you got, what you tried next. No secrets, tokens or customer data"`
-	ToolName string `json:"tool_name,omitempty" jsonschema:"Optional name of the Last9 tool the feedback is about, e.g. get_logs"`
+	Summary  string `json:"summary" jsonschema:"(Required) Observed vs expected in one sentence (max 300 characters)"`
+	Details  string `json:"details,omitempty" jsonschema:"Up to 4000 characters on inputs, symptoms and workarounds. No secrets or customer data."`
+	ToolName string `json:"tool_name,omitempty" jsonschema:"Affected tool (max 100 characters)"`
 }
 
 type sendFeedbackResult struct {
@@ -42,9 +42,18 @@ type sendFeedbackResult struct {
 	Message    string `json:"message"`
 }
 
+type ReceiptProvider func(context.Context, string) *apifeedback.Receipt
+
 func NewSendFeedbackHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
+	return newSendFeedbackHandler(client, cfg, nil)
+}
+
+func newSendFeedbackHandler(client *http.Client, cfg models.Config, receipt ReceiptProvider) func(context.Context, *mcp.CallToolRequest, SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args SendFeedbackArgs) (*mcp.CallToolResult, any, error) {
 		in := feedbackInput(ctx, args, req, cfg.ServerVersion)
+		if receipt != nil {
+			in.Receipt = receipt(ctx, in.ToolName)
+		}
 		if msg := invalidFeedbackReason(in); msg != "" {
 			return utils.ToolErrorResult(msg), nil, nil
 		}

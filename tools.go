@@ -20,6 +20,7 @@ import (
 	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/dashboards"
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/docs"
 	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/grafana"
@@ -28,6 +29,7 @@ import (
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/remapping"
+	"last9-mcp/internal/sessionsignals"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/telemetry/logs"
 	"last9-mcp/internal/telemetry/profiles"
@@ -46,7 +48,7 @@ import (
 // without asking, and always confirms a destructive one. Tools built by these helpers
 // act only on the caller's own Last9 organization, so none is open-world.
 func readOnlyTool(title string) *mcp.ToolAnnotations {
-	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: boolPtr(false)}
+	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)}
 }
 
 // writeTool annotates a tool that changes Last9 state. destructive marks tools
@@ -364,7 +366,12 @@ func withCallDeadline[In, Out any](timeout time.Duration, readOnly bool, handler
 		if err != nil {
 			msg += fmt.Sprintf(" (%v)", err)
 		}
-		return last9mcp.SystemErrorResult(msg + ". Narrow the time range or add filters before retrying."), out, nil
+		result = last9mcp.SystemErrorResult(msg + ". Narrow the time range or add filters before retrying.")
+		if result.Meta == nil {
+			result.Meta = mcp.Meta{}
+		}
+		result.Meta[utils.GuidanceCauseMetaKey] = utils.GuidanceCauseTimeout
+		return result, out, nil
 	}
 }
 
@@ -430,6 +437,7 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 // the SDK would wrap the error in an untagged result that telemetry counts as user_error.
 func tagSystemErrors[In, Out any](toolName string, handler mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		sessionsignals.MarkHandled(ctx)
 		result, out, err := handler(ctx, req, in)
 		if message, ok := utils.ExpectedEmptyStateMessage(err); ok && alertToolSupportsDisabledState(toolName) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: message}}}, out, nil
@@ -542,6 +550,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Search Last9 Documentation"),
 		Description: prompts.SearchDocsDescription,
 	}, docs.NewSearchDocsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_resource_link",
+		Annotations: readOnlyTool("Get Resource Link"),
+		Description: prompts.GetResourceLinkDescription,
+	}, deeplink.NewGetResourceLinkHandler(cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "search_ai_knowledge",

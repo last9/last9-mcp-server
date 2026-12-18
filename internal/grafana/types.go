@@ -7,13 +7,14 @@ import (
 
 // SearchHit is one dashboard row from GET /api/search.
 type SearchHit struct {
-	ID    int      `json:"id"`
-	UID   string   `json:"uid"`
-	Title string   `json:"title"`
-	URI   string   `json:"uri,omitempty"`
-	URL   string   `json:"url,omitempty"`
-	Type  string   `json:"type"`
-	Tags  []string `json:"tags,omitempty"`
+	ID       int      `json:"id"`
+	UID      string   `json:"uid"`
+	Title    string   `json:"title"`
+	URI      string   `json:"uri,omitempty"`
+	URL      string   `json:"url,omitempty"`
+	Last9URL string   `json:"last9_url,omitempty"`
+	Type     string   `json:"type"`
+	Tags     []string `json:"tags,omitempty"`
 }
 
 // SearchResults is the paginated response shared by grafana_search_dashboards

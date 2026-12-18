@@ -19,8 +19,8 @@ import (
 )
 
 type CreateAlertGroupArgs struct {
-	Name         string `json:"name" jsonschema:"(Required) Alert group name; trimmed and checked case-insensitively against existing alert groups"`
-	DataSourceID string `json:"data_source_id,omitempty" jsonschema:"Data source UUID for the alert group (optional; defaults to the organization's default data source when omitted)"`
+	Name         string `json:"name" jsonschema:"(Required) Unique group name, trimmed and case-insensitive"`
+	DataSourceID string `json:"data_source_id,omitempty" jsonschema:"Datasource UUID, default organization datasource"`
 }
 
 type createAlertGroupResult struct {
@@ -61,7 +61,7 @@ func NewCreateAlertGroupHandler(client *http.Client, cfg models.Config) func(con
 			return nil, nil, fmt.Errorf("failed to encode alert group: %w", err)
 		}
 		text := string(body) + "\n\nKeep this id and pass it as entity_id to create_kpi, create_alert and attach_notification_channel; do not call create_alert_group again for the same group."
-		link := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAlertingGroupsLink() + "?" + url.Values{"alertGroupNames": {name}}.Encode()
+		link := deeplink.NewBuilderForConfig(cfg).BuildAlertingGroupsLink() + "?" + url.Values{"alertGroupNames": {name}}.Encode()
 		return &mcp.CallToolResult{
 			Meta:    deeplink.ToMetaWithLink(link, "Open alert group"),
 			Content: []mcp.Content{&mcp.TextContent{Text: text}},

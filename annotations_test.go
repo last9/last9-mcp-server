@@ -83,6 +83,10 @@ func TestDumpToolsServesAnnotations(t *testing.T) {
 			if !a.ReadOnlyHint {
 				t.Errorf("%s: read tool must be served with readOnlyHint: true", tool.Name)
 			}
+			// Directories check every hint as an explicit boolean; unset destructiveHint means true.
+			if a.DestructiveHint == nil || *a.DestructiveHint {
+				t.Errorf("%s: read tool must be served with destructiveHint: false", tool.Name)
+			}
 			continue
 		}
 		if a.ReadOnlyHint {

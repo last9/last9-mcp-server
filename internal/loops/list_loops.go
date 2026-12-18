@@ -25,6 +25,23 @@ func NewListLoopsHandler(client *http.Client, cfg models.Config) func(context.Co
 			}
 			return nil, nil, err
 		}
-		return jsonResult(map[string]any{"loops": items, "count": len(items)}, loopsIndexLink(cfg)), nil, nil
+		return jsonResult(map[string]any{"loops": withLoopLinks(cfg, items), "count": len(items)}, loopsIndexLink(cfg)), nil, nil
 	}
+}
+
+type loopListItem struct {
+	apiloops.Summary
+	URL string `json:"url,omitempty"`
+}
+
+func withLoopLinks(cfg models.Config, items []apiloops.Summary) []loopListItem {
+	out := make([]loopListItem, 0, len(items))
+	for _, item := range items {
+		entry := loopListItem{Summary: item}
+		if item.ID != "" {
+			entry.URL = loopsDetailLink(cfg, item.ID)
+		}
+		out = append(out, entry)
+	}
+	return out
 }
