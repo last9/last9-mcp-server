@@ -254,7 +254,7 @@ func buildServerWithState(cfg models.Config, tracker *sessionsignals.Tracker, re
 	if err := registerSkills(server, cfg.ToolFilter, registry); err != nil {
 		return nil, fmt.Errorf("failed to register skills: %w", err)
 	}
-	if _, err := registerEvents(server, cfg, served, reg); err != nil {
+	if _, err := registerEvents(eventRegistration{server: server, cfg: cfg, served: served, registry: reg}); err != nil {
 		return nil, fmt.Errorf("failed to register events: %w", err)
 	}
 	if tracker != nil {

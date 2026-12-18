@@ -522,7 +522,10 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	}
 
 	if h.config.HTTPMode {
-		token, result := evaluateUserToken(ctx, params.Meta, r.Header, expectedTokenHost(h.config), h.config.UserTokenFallback, h.verifier)
+		token, result := evaluateUserToken(ctx, userTokenInput{
+			meta: params.Meta, header: r.Header, expectedHost: expectedTokenHost(h.config),
+			fallback: h.config.UserTokenFallback, verifier: h.verifier,
+		})
 		if h.config.UserTokenFallback {
 			log.Printf("user_token_shadow result=%s method=events/stream", result)
 			if result == "ok" {

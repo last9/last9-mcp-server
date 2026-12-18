@@ -61,7 +61,10 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 				}
 			}
 
-			token, result := evaluateUserToken(ctx, meta, header, expectedHost, cfg.UserTokenFallback, verifier)
+			token, result := evaluateUserToken(ctx, userTokenInput{
+				meta: meta, header: header, expectedHost: expectedHost,
+				fallback: cfg.UserTokenFallback, verifier: verifier,
+			})
 			if cfg.UserTokenFallback {
 				if isToolCall {
 					log.Printf("user_token_shadow result=%s method=tools/call tool=%s", result, tool)
@@ -94,24 +97,30 @@ func callerContext(ctx context.Context, token string, authenticated bool) contex
 	return ctx
 }
 
-func evaluateUserToken(
-	ctx context.Context, meta map[string]any, header http.Header, expectedHost string, fallback bool, verifier *userTokenVerifier,
-) (string, string) {
-	token, present, malformed := extractUserToken(meta, header)
+type userTokenInput struct {
+	meta         map[string]any
+	header       http.Header
+	expectedHost string
+	fallback     bool
+	verifier     *userTokenVerifier
+}
+
+func evaluateUserToken(ctx context.Context, in userTokenInput) (string, string) {
+	token, present, malformed := extractUserToken(in.meta, in.header)
 	result := "missing"
 	var exp time.Time
 	switch {
 	case malformed:
 		result = "malformed"
 	case present:
-		result, exp = validateUserToken(token, expectedHost)
+		result, exp = validateUserToken(token, in.expectedHost)
 	}
-	if fallback {
+	if in.fallback {
 		return token, result
 	}
 	// Claims are unsigned: only the API can prove the token is genuine.
-	if result == "ok" && verifier != nil {
-		result = verifier.verify(ctx, token, exp)
+	if result == "ok" && in.verifier != nil {
+		result = in.verifier.verify(ctx, token, exp)
 	}
 	return token, result
 }

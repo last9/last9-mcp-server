@@ -20,18 +20,23 @@ func supportsEventsProtocol(protocolVersion string) bool {
 	return protocolVersion >= eventsProtocolVersion
 }
 
-func registerEvents(
-	server *last9mcp.Last9MCPServer, cfg models.Config, served toolsets.Set, reg *sessionRegistry,
-) (*events.Manager, error) {
-	manager := events.NewManager(http.DefaultClient, cfg, served)
-	if err := registerEventsMethods(server.Server, manager, reg); err != nil {
+type eventRegistration struct {
+	server   *last9mcp.Last9MCPServer
+	cfg      models.Config
+	served   toolsets.Set
+	registry *sessionRegistry
+}
+
+func registerEvents(in eventRegistration) (*events.Manager, error) {
+	manager := events.NewManager(http.DefaultClient, in.cfg, in.served)
+	if err := registerEventsMethods(in.server.Server, manager, in.registry); err != nil {
 		return nil, err
 	}
-	if reg.addEventManager(manager) {
+	if in.registry.addEventManager(manager, in.served) {
 		manager.StartWebhookDispatcher()
 	}
-	server.Server.AddReceivingMiddleware(eventsHeaderMiddleware)
-	server.Server.AddReceivingMiddleware(eventsCapabilitiesMiddleware)
+	in.server.Server.AddReceivingMiddleware(eventsHeaderMiddleware)
+	in.server.Server.AddReceivingMiddleware(eventsCapabilitiesMiddleware)
 	return manager, nil
 }
 
