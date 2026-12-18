@@ -72,6 +72,7 @@ const codeModeDirectInstructionsNote = " Configured direct tools also remain on 
 type codeModeOptions struct {
 	enabled     bool
 	directTools toolsets.Set
+	readOnly    bool
 }
 
 // registerToolsAndInstructions registers every tool cfg serves, then the
@@ -81,8 +82,12 @@ func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Co
 	if err != nil {
 		return nil, nil, fmt.Errorf("register tools: %w", err)
 	}
-	mode := codeModeOptions{enabled: cfg.CodeMode, directTools: cfg.CodeModeDirectTools}
-	if err := registerServerInstructions(server, surface, mode, cfg.ToolFilter.ReadOnly); err != nil {
+	mode := codeModeOptions{
+		enabled:     cfg.CodeMode,
+		directTools: cfg.CodeModeDirectTools,
+		readOnly:    cfg.ToolFilter.ReadOnly,
+	}
+	if err := registerServerInstructions(server, surface, mode); err != nil {
 		return nil, nil, fmt.Errorf("register server instructions: %w", err)
 	}
 	server.Server.AddReceivingMiddleware(discoveryOrderMiddleware(surface.order))
@@ -92,17 +97,17 @@ func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Co
 // registerServerInstructions sends the policy in the initialize and discover
 // results. Instructions vary by the served tool surface, so they are set on
 // the way out after tool registration.
-func registerServerInstructions(server *last9mcp.Last9MCPServer, surface registeredToolSurface, mode codeModeOptions, readOnly bool) error {
+func registerServerInstructions(server *last9mcp.Last9MCPServer, surface registeredToolSurface, mode codeModeOptions) error {
 	instructions, err := transportInstructions(surface.available, surface.direct)
 	if err != nil {
 		return err
 	}
-	if readOnly {
+	if mode.readOnly {
 		instructions += readOnlyInstructionsNote
 	}
 	if mode.enabled {
 		instructions += codeModeInstructionsNote
-		if !readOnly {
+		if !mode.readOnly {
 			instructions += codeModeWriteInstructionsNote
 		}
 		for name := range mode.directTools {
