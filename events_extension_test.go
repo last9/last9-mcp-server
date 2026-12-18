@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,8 +50,8 @@ func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
 	if caps.Resources == nil || !caps.Resources.ListChanged || caps.Extensions[skillsExtension] == nil {
 		t.Fatalf("skills capabilities clobbered: %#v", caps)
 	}
-	if caps.Extensions[events.ExtensionID] == nil {
-		t.Fatalf("missing events extension capability: %#v", caps.Extensions)
+	if caps.Extensions[events.ExtensionID] != nil {
+		t.Fatalf("events extension must not be advertised during initialize: %#v", caps.Extensions)
 	}
 
 	disc, err := cs.Discover(context.Background(), &mcp.DiscoverParams{})
@@ -69,6 +70,38 @@ func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
 	}
 	if len(listed.Events) != 6 {
 		t.Fatalf("events/list count = %d, want 6", len(listed.Events))
+	}
+}
+
+func TestEventsRequireDiscoveryProtocolRevision(t *testing.T) {
+	server, err := buildServer(models.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "legacy", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.ListEventsParams, *events.ListEventsResult](client, "events/list"); err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: "2025-06-18"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if cs.InitializeResult().Capabilities.Extensions[events.ExtensionID] != nil {
+		t.Fatal("legacy initialize advertised Events")
+	}
+	_, err = mcp.CallCustomMethod[*events.ListEventsParams, *events.ListEventsResult](
+		context.Background(), cs, "events/list", &events.ListEventsParams{},
+	)
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeMethodNotFound {
+		t.Fatalf("events/list error = %v, want Method not found", err)
 	}
 }
 

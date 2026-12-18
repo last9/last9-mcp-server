@@ -160,7 +160,10 @@ type UnsubscribeEventsResult struct {
 
 // ActiveNotificationParams is sent as notifications/events/active when a stream starts.
 type ActiveNotificationParams struct {
-	Meta map[string]any `json:"_meta,omitempty"`
+	Cursor      *string        `json:"cursor"`
+	Truncated   bool           `json:"truncated"`
+	HeartbeatMs int64          `json:"heartbeatMs"`
+	Meta        map[string]any `json:"_meta,omitempty"`
 }
 
 // HeartbeatNotificationParams is sent as notifications/events/heartbeat during quiet intervals.

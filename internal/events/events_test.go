@@ -485,6 +485,7 @@ func TestCursorKeyIsStableAcrossManagers(t *testing.T) {
 type recordingSender struct {
 	mu     sync.Mutex
 	events []string
+	params []any
 }
 
 type cancelingSender struct {
@@ -500,10 +501,77 @@ func (s *cancelingSender) SendNotification(_ context.Context, method string, par
 	return nil
 }
 
-func (r *recordingSender) SendNotification(_ context.Context, method string, _ any) error {
+func (r *recordingSender) SendNotification(_ context.Context, method string, params any) error {
 	r.mu.Lock()
 	r.events = append(r.events, method)
+	r.params = append(r.params, params)
 	r.mu.Unlock()
+	return nil
+}
+
+func TestRunStreamPublishesResumeStateAndPerEventCursors(t *testing.T) {
+	var phase atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		state := "normal"
+		if phase.Load() > 0 {
+			state = "firing"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600, "window": 900,
+			"alert_rules": []map[string]any{
+				{"rule_id": "rule-1", "rule_name": "one", "state": state, "alerts": []any{}},
+				{"rule_id": "rule-2", "rule_name": "two", "state": state, "alerts": []any{}},
+			},
+		})
+	}))
+	defer srv.Close()
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetStreamTimingForTests(1, 1234)
+	bootstrap, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged})
+	if err != nil {
+		t.Fatal(err)
+	}
+	phase.Store(1)
+	cursor := *bootstrap.Cursor
+	ctx, cancel := context.WithCancel(context.Background())
+	sender := &recordingSender{}
+	senderCancel := &cancelAfterEventsSender{sender: sender, cancel: cancel, count: 2}
+
+	if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+		Name: EventAlertStateChanged, Cursor: &cursor, HeartbeatMs: 1234,
+	}, senderCancel); err != nil {
+		t.Fatal(err)
+	}
+
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	active := sender.params[0].(ActiveNotificationParams)
+	if active.Cursor == nil || active.Truncated || active.HeartbeatMs != 1234 {
+		t.Fatalf("active = %+v, want cursor, truncated=false, heartbeatMs=1234", active)
+	}
+	first := sender.params[1].(EventOccurrence)
+	second := sender.params[2].(EventOccurrence)
+	if first.Cursor == nil || second.Cursor == nil || *first.Cursor == *second.Cursor {
+		t.Fatalf("event cursors = %v, %v, want distinct per-event cursors", first.Cursor, second.Cursor)
+	}
+}
+
+type cancelAfterEventsSender struct {
+	sender *recordingSender
+	cancel context.CancelFunc
+	count  int
+}
+
+func (s *cancelAfterEventsSender) SendNotification(ctx context.Context, method string, params any) error {
+	if err := s.sender.SendNotification(ctx, method, params); err != nil {
+		return err
+	}
+	if method == NotifyEvent {
+		s.count--
+		if s.count == 0 {
+			s.cancel()
+		}
+	}
 	return nil
 }
 
