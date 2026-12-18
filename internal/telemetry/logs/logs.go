@@ -142,6 +142,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
 	}
+	recordLogExplorerWindow(ctx, startTime, endTime)
 	resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
 	if err != nil {
 		return nil, err
