@@ -283,7 +283,6 @@ func TestHTTPModeHonorsReadOnly(t *testing.T) {
 	}
 }
 
-// headerTransport adds fixed headers, as the hosted gateway does, to every request.
 type headerTransport map[string]string
 
 func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -294,9 +293,6 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// TestUserScopesNarrowToReadOnly drives the served HTTP handler: scopes without
-// write hide write tools and say why, while a missing header, write scope or a
-// read-only startup keep the startup tools; every read-only surface says why.
 func TestUserScopesNarrowToReadOnly(t *testing.T) {
 	const scopeNote = "## Read-only access"
 	tests := []struct {
@@ -304,9 +300,9 @@ func TestUserScopesNarrowToReadOnly(t *testing.T) {
 		filter     toolsets.Filter
 		headers    map[string]string
 		query      string
-		wantWrite  bool // create_alert served
+		wantWrite  bool
 		wantNote   bool
-		wantCode   bool // execute_code served
+		wantCode   bool
 		wantAbsent string
 	}{
 		{name: "no header keeps writes", wantWrite: true},

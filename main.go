@@ -209,8 +209,6 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 	}
 }
 
-// servingHTTPServer serves startup and builds, per request, the narrower
-// toolsets, the other mode and the read-only surface for tokens without write.
 func servingHTTPServer(cfg models.Config, startup *last9mcp.Last9MCPServer, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
 	altCfg := cfg
 	altCfg.CodeMode = !cfg.CodeMode

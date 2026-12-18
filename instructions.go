@@ -62,8 +62,6 @@ const codeModeInstructionsNote = "\n\n## Code mode\n" +
 	"Use `search_tools` to discover tool names and typed signatures, then run sandboxed JavaScript in `execute_code` calling `last9.<tool_name>(args)` or `last9.parallel(...)` to filter and aggregate before returning. " +
 	"Write/mutation tools remain direct MCP tools so approval prompts apply."
 
-// readOnlyInstructionsNote explains missing write tools on a read-only
-// surface, whether --read-only or the caller's token scope made it so.
 const readOnlyInstructionsNote = "\n\n## Read-only access\n" +
 	"This connection is read-only: tools that create, change or delete alerts, dashboards and other resources are not served, except any named above. " +
 	"If the user asks for a missing one, tell them it needs write access: a Last9 token with write scope, on a server not started with --read-only, then reconnect."

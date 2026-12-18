@@ -33,24 +33,20 @@ const (
 	toolsetsQueryParam = "toolsets"
 	modeHeader         = "X-Last9-Mode"
 	modeQueryParam     = "mode"
-	// userScopesHeader carries the caller's token scopes, set by a gateway that
-	// verified the token. Scopes without write narrow the request to read-only.
-	userScopesHeader = "X-Last9-User-Scopes"
-	sessionIDHeader  = "Mcp-Session-Id"
+	userScopesHeader   = "X-Last9-User-Scopes"
+	sessionIDHeader    = "Mcp-Session-Id"
 	// maxRequestBodyBytes bounds every POST body, both where we look for initialize and in the SDK.
 	maxRequestBodyBytes = mcp.DefaultMaxRequestBodyBytes
 )
 
 // HTTPServer wraps the MCP server for HTTP transport
 type HTTPServer struct {
-	server         *last9mcp.Last9MCPServer
-	config         models.Config
-	serverCard     []byte
-	serverCardETag string
-	servers        serverCache
-	codeServers    serverCache
-	// readServers and readCodeServers serve requests whose scopes lack write,
-	// in standard and Code Mode.
+	server          *last9mcp.Last9MCPServer
+	config          models.Config
+	serverCard      []byte
+	serverCardETag  string
+	servers         serverCache
+	codeServers     serverCache
 	readServers     serverCache
 	readCodeServers serverCache
 }
@@ -80,8 +76,6 @@ func (h *HTTPServer) WithAlternateModeBuilder(build func(toolsets.Set) (*last9mc
 	return h
 }
 
-// WithReadOnlyBuilders enables per-request X-Last9-User-Scopes narrowing:
-// standard and code build read-only servers for each mode.
 func (h *HTTPServer) WithReadOnlyBuilders(standard, code func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
 	h.readServers = &toolsetServers{build: standard, cached: map[string]*toolsetServer{}}
 	h.readCodeServers = &toolsetServers{build: code, cached: map[string]*toolsetServer{}}
@@ -387,9 +381,6 @@ func requestToolsetsSpec(r *http.Request) string {
 	return strings.Join(values, ",")
 }
 
-// requestReadOnly reports whether the request carries scopes (space or comma
-// separated, any case) that lack write. No header or a blank one keeps the
-// startup surface, so callers that never send it see no change.
 func requestReadOnly(r *http.Request) bool {
 	present := false
 	for _, value := range r.Header.Values(userScopesHeader) {
