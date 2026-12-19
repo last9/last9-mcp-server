@@ -14,10 +14,8 @@ var logJSONExample = regexp.MustCompile("Example: `?(\\[\\{[^`]*\\}\\])")
 // Agents copy the documented log_json example into get_logs to check a panel; unscoped,
 // it returned 177 KB against a 32 KB response bound (#493).
 func TestLogJSONExampleIsScopedAndAggregated(t *testing.T) {
-	queryProps := queriesArraySchema()["items"].(map[string]interface{})["properties"].(map[string]interface{})
 	for name, text := range map[string]string{
 		"create_dashboard description": prompts.CreateDashboardDescription,
-		"expr schema description":      queryProps["expr"].(map[string]interface{})["description"].(string),
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := logJSONExample.FindStringSubmatch(text)

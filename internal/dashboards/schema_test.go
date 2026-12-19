@@ -63,6 +63,65 @@ func TestUpdateDashboardInputSchema_DashboardIsObject(t *testing.T) {
 	assertDashboardObjectSchema(t, GetUpdateDashboardInputSchema(), []string{"id", "dashboard"})
 }
 
+func TestDashboardInputSchemasExposePersistedVariableFields(t *testing.T) {
+	for name, schema := range map[string]map[string]interface{}{
+		"create": GetCreateDashboardInputSchema(),
+		"update": GetUpdateDashboardInputSchema(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			properties := schema["properties"].(map[string]interface{})
+			dashboard := properties["dashboard"].(map[string]interface{})
+			dashboardProperties := dashboard["properties"].(map[string]interface{})
+			variables := dashboardProperties["variables"].(map[string]interface{})
+			items := variables["items"].(map[string]interface{})
+			variableProperties := items["properties"].(map[string]interface{})
+
+			for _, field := range []string{"target", "display_name", "type", "source", "multiple", "matches", "values", "telemetry"} {
+				if _, ok := variableProperties[field]; !ok {
+					t.Errorf("variable schema omits %q", field)
+				}
+			}
+		})
+	}
+}
+
+func TestDashboardInputSchemasRequireFieldsByVariableType(t *testing.T) {
+	tests := []struct {
+		name     string
+		variable map[string]any
+		wantErr  bool
+	}{
+		{name: "static missing values", variable: map[string]any{"target": "env", "type": "static"}, wantErr: true},
+		{name: "static valid", variable: map[string]any{"target": "env", "type": "static", "values": []any{"prod"}}},
+		{name: "label missing source", variable: map[string]any{"target": "env", "type": "label"}, wantErr: true},
+		{name: "label valid", variable: map[string]any{"target": "env", "type": "label", "source": "env"}},
+		{name: "adhoc missing telemetry", variable: map[string]any{"target": "scope", "type": "adhoc"}, wantErr: true},
+		{name: "adhoc valid", variable: map[string]any{"target": "scope", "type": "adhoc", "telemetry": "metrics"}},
+	}
+
+	for _, operation := range []string{"create", "update"} {
+		t.Run(operation, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					args := map[string]any{"dashboard": map[string]any{
+						"name": "Variables", "panels": []any{}, "variables": []any{tc.variable},
+					}}
+					schema := GetCreateDashboardInputSchema()
+					if operation == "update" {
+						args["id"] = "dashboard-id"
+						schema = GetUpdateDashboardInputSchema()
+					}
+
+					err := validateInputSchema(t, schema, args)
+					if (err != nil) != tc.wantErr {
+						t.Fatalf("validation error = %v, want error = %v", err, tc.wantErr)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestDashboardInputSchema_RejectsUnknownTopLevelArguments(t *testing.T) {
 	tests := []struct {
 		name   string

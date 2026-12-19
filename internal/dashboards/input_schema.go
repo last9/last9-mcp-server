@@ -7,6 +7,10 @@ func dashboardObjectSchema(description string) map[string]interface{} {
 		"required":    []string{"name", "panels"},
 		"properties": map[string]interface{}{
 			"name": map[string]interface{}{"type": "string"},
+			"variables": map[string]interface{}{
+				"type":  "array",
+				"items": dashboardVariableSchema(),
+			},
 			"panels": map[string]interface{}{
 				"type":  "array",
 				"items": panelObjectSchema(),
@@ -33,10 +37,9 @@ func panelObjectSchema() map[string]interface{} {
 			"visualization": map[string]interface{}{
 				"type": "object", "required": []string{"type"},
 				"properties": map[string]interface{}{
-					"type": map[string]interface{}{"type": "string", "description": "A logs visualization requires logs_config."},
+					"type": map[string]interface{}{"type": "string"},
 					"logs_config": map[string]interface{}{
 						"type": "object", "required": []string{"columns"},
-						"description": "Logs require columns from timestamp, reason, severity, kind, service, body.",
 						"properties": map[string]interface{}{
 							"columns":           map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string", "enum": []string{"timestamp", "reason", "severity", "kind", "service", "body"}}},
 							"row_limit":         map[string]interface{}{"type": "integer", "minimum": 1, "maximum": 1000},
@@ -95,7 +98,6 @@ func panelVisualizationTypeSchema(kind string) map[string]interface{} {
 func queryModeSchema() map[string]any {
 	return map[string]any{
 		"type": "string", "enum": []string{"range", "instant"},
-		"description": "Execution mode. Set telemetry to metrics, logs, or traces.",
 	}
 }
 
@@ -108,17 +110,13 @@ func queriesArraySchema() map[string]interface{} {
 			"properties": map[string]interface{}{
 				"name": map[string]interface{}{"type": "string"}, "type": queryModeSchema(),
 				"query_type": map[string]interface{}{
-					"type":        "string",
-					"enum":        []string{"promql", "log_json", "log_ql", "log_raw", "trace_json", "trace_ql"},
-					"description": "Query language; match it to telemetry.",
+					"type": "string",
+					"enum": []string{"promql", "log_json", "log_ql", "log_raw", "trace_json", "trace_ql"},
 				},
 				"telemetry":  map[string]interface{}{"type": "string"},
-				"index_type": map[string]any{"type": []string{"string", "null"}, "description": "Log index kind: physical or rehydration. Omit both index fields for the default."},
-				"index_name": map[string]any{"type": []string{"string", "null"}, "description": "Bare index or block name with index_type"},
-				"expr": map[string]interface{}{
-					"type":        "string",
-					"description": `Example: [{"type":"filter","query":{"$and":[{"$eq":["ServiceName","checkout"]},{"$eq":["resources['deployment.environment']","prod"]}]}},{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["1","minutes"]}].`,
-				},
+				"index_type": map[string]any{"type": []string{"string", "null"}, "description": "physical or rehydration. Omit both index fields for the default."},
+				"index_name": map[string]any{"type": []string{"string", "null"}, "description": "Bare index or block."},
+				"expr":       map[string]interface{}{"type": "string"},
 				"legend": map[string]interface{}{
 					"type": "object", "required": []string{"type", "value"},
 					"properties": map[string]interface{}{
@@ -146,7 +144,7 @@ func GetCreateDashboardInputSchema() map[string]interface{} {
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]interface{}{
-			"dashboard": dashboardObjectSchema("(Required) Dashboard definition with name and panels."),
+			"dashboard": dashboardObjectSchema("(Required) Dashboard."),
 			"metadata":  metadataObjectSchema(),
 		},
 		"required": []string{"dashboard"},
@@ -163,7 +161,7 @@ func GetUpdateDashboardInputSchema() map[string]interface{} {
 				"type":        "string",
 				"description": "(Required) Dashboard UUID to update.",
 			},
-			"dashboard": dashboardObjectSchema("(Required) Replacement with name and panels"),
+			"dashboard": dashboardObjectSchema("(Required) Replacement."),
 			"metadata":  metadataObjectSchema(),
 		},
 		"required": []string{"id", "dashboard"},

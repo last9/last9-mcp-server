@@ -471,7 +471,7 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Dashboard definition with name and panels.",
+        "description": "(Required) Dashboard.",
         "properties": {
           "name": {
             "type": "string"
@@ -611,18 +611,17 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Example: [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"checkout\"]},{\"$eq\":[\"resources['deployment.environment']\",\"prod\"]}]}},{\"type\":\"window_aggregate\",\"function\":{\"$count\":[]},\"as\":\"count\",\"window\":[\"1\",\"minutes\"]}].",
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare index or block name with index_type",
+                        "description": "Bare index or block.",
                         "type": [
                           "string",
                           "null"
                         ]
                       },
                       "index_type": {
-                        "description": "Log index kind: physical or rehydration. Omit both index fields for the default.",
+                        "description": "physical or rehydration. Omit both index fields for the default.",
                         "type": [
                           "string",
                           "null"
@@ -651,7 +650,6 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; match it to telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -666,7 +664,6 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Execution mode. Set telemetry to metrics, logs, or traces.",
                         "enum": [
                           "range",
                           "instant"
@@ -697,7 +694,6 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Logs require columns from timestamp, reason, severity, kind, service, body.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -746,7 +742,6 @@
                       "type": "object"
                     },
                     "type": {
-                      "description": "A logs visualization requires logs_config.",
                       "type": "string"
                     }
                   },
@@ -759,6 +754,83 @@
               "required": [
                 "name",
                 "visualization"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "variables": {
+            "items": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "type": {
+                      "const": "adhoc"
+                    }
+                  },
+                  "required": [
+                    "telemetry"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "label"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "static"
+                    }
+                  },
+                  "required": [
+                    "values"
+                  ]
+                }
+              ],
+              "properties": {
+                "display_name": {
+                  "type": "string"
+                },
+                "matches": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "multiple": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "telemetry": {
+                  "enum": [
+                    "metrics"
+                  ],
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "values": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "target",
+                "type"
               ],
               "type": "object"
             },
@@ -1438,7 +1510,7 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Replacement with name and panels",
+        "description": "(Required) Replacement.",
         "properties": {
           "name": {
             "type": "string"
@@ -1578,18 +1650,17 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Example: [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"checkout\"]},{\"$eq\":[\"resources['deployment.environment']\",\"prod\"]}]}},{\"type\":\"window_aggregate\",\"function\":{\"$count\":[]},\"as\":\"count\",\"window\":[\"1\",\"minutes\"]}].",
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare index or block name with index_type",
+                        "description": "Bare index or block.",
                         "type": [
                           "string",
                           "null"
                         ]
                       },
                       "index_type": {
-                        "description": "Log index kind: physical or rehydration. Omit both index fields for the default.",
+                        "description": "physical or rehydration. Omit both index fields for the default.",
                         "type": [
                           "string",
                           "null"
@@ -1618,7 +1689,6 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; match it to telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -1633,7 +1703,6 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Execution mode. Set telemetry to metrics, logs, or traces.",
                         "enum": [
                           "range",
                           "instant"
@@ -1664,7 +1733,6 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Logs require columns from timestamp, reason, severity, kind, service, body.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -1713,7 +1781,6 @@
                       "type": "object"
                     },
                     "type": {
-                      "description": "A logs visualization requires logs_config.",
                       "type": "string"
                     }
                   },
@@ -1726,6 +1793,83 @@
               "required": [
                 "name",
                 "visualization"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "variables": {
+            "items": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "type": {
+                      "const": "adhoc"
+                    }
+                  },
+                  "required": [
+                    "telemetry"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "label"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "static"
+                    }
+                  },
+                  "required": [
+                    "values"
+                  ]
+                }
+              ],
+              "properties": {
+                "display_name": {
+                  "type": "string"
+                },
+                "matches": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "multiple": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "telemetry": {
+                  "enum": [
+                    "metrics"
+                  ],
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "values": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "target",
+                "type"
               ],
               "type": "object"
             },
