@@ -11,11 +11,11 @@ import (
 
 var logJSONExample = regexp.MustCompile("Example: `?(\\[\\{[^`]*\\}\\])")
 
-// Agents copy the documented log_json example into get_logs to check a panel; unscoped,
+// Agents copy the referenced log_json example into get_logs to check a panel; unscoped,
 // it returned 177 KB against a 32 KB response bound (#493).
 func TestLogJSONExampleIsScopedAndAggregated(t *testing.T) {
 	for name, text := range map[string]string{
-		"create_dashboard description": prompts.CreateDashboardDescription,
+		"dashboard_examples reference": prompts.DashboardExamplesWorkflow,
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := logJSONExample.FindStringSubmatch(text)

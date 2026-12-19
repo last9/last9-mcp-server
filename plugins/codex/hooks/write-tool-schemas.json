@@ -610,6 +610,7 @@
                   "items": {
                     "properties": {
                       "expr": {
+                        "description": "Query expression in query_type's language.",
                         "type": "string"
                       },
                       "index_name": {
@@ -649,6 +650,7 @@
                         "type": "string"
                       },
                       "query_type": {
+                        "description": "Query language; must match telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -663,6 +665,7 @@
                         "type": "string"
                       },
                       "type": {
+                        "description": "Query mode: range or instant.",
                         "enum": [
                           "range",
                           "instant"
@@ -693,6 +696,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
+                      "description": "Required for a logs visualization; controls columns, row limit, sorting and severity colors.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -1647,6 +1651,7 @@
                   "items": {
                     "properties": {
                       "expr": {
+                        "description": "Query expression in query_type's language.",
                         "type": "string"
                       },
                       "index_name": {
@@ -1686,6 +1691,7 @@
                         "type": "string"
                       },
                       "query_type": {
+                        "description": "Query language; must match telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -1700,6 +1706,7 @@
                         "type": "string"
                       },
                       "type": {
+                        "description": "Query mode: range or instant.",
                         "enum": [
                           "range",
                           "instant"
@@ -1730,6 +1737,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
+                      "description": "Required for a logs visualization; controls columns, row limit, sorting and severity colors.",
                       "properties": {
                         "columns": {
                           "items": {

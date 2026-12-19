@@ -1,22 +1,20 @@
-Create net-new. When the user provides only a name, use `panels: []`. Use `layout: {x, y, w, h}` and `legend: {type, value}`. Do not use `gridPos` or a panel-level `type`. For `log_json` line, timeseries, or bar panels, a plain `aggregate` stage does not satisfy the API's timeslice requirement; grouping by service or environment does not replace the window.
+Create net-new. With only a name, use `panels: []`. Never use `gridPos` or panel-level `type`. For log panels: aggregate expr only, short lookback; charts require `window_aggregate`, not plain `aggregate`. Create once; keep dashboard.id.
 
-Example: [{"type":"filter","query":{"$and":[{"$eq":["ServiceName","x"]},{"$eq":["resources['deployment.environment']","y"]}]}},{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["1","minutes"]}]. For log panels: aggregate expr only, short lookback.
-
-If supplied, use it without calling `get_service_profile`, `get_service_environments`, or `did_you_mean`. Create once; keep dashboard.id; do not call create_dashboard again. Use `validate_dashboard`; run each panel's query before approval. Read `create_dashboard_guide`, `dashboard_examples`, `query_guide`; see `last9://reference/tool_recipes`.
+Before approval, use validate_dashboard and test each panel's query. Read prompts `create_dashboard_guide`, `dashboard_examples`, `query_guide`.
 
 ## When to use
-New
+No id.
 
 ## When not to use
 - Refine targeted panels: `patch_dashboard`
 - Full replacement: `update_dashboard`
 
 ## Pairs well with
-- `validate_dashboard`
-- `patch_dashboard` (edit panels by the returned id)
+- `validate_dashboard` (check before approval)
+- `patch_dashboard` (refine the returned id)
 
 ## Output shape
-ID.
+Dashboard and id.
 
 ## Known traps
-On a timeout or connection error the create may or may not have been applied; check by name with list_dashboards before retrying.
+After a connection failure, check by name with list_dashboards before retrying.

@@ -85,6 +85,32 @@ func TestDashboardInputSchemasExposePersistedVariableFields(t *testing.T) {
 	}
 }
 
+func TestDashboardInputSchemaDocumentsQueryContract(t *testing.T) {
+	panelProperties := panelObjectSchema()["properties"].(map[string]interface{})
+	visualizationProperties := panelProperties["visualization"].(map[string]interface{})["properties"].(map[string]interface{})
+	queryProperties := panelProperties["queries"].(map[string]interface{})["items"].(map[string]interface{})["properties"].(map[string]interface{})
+
+	tests := []struct {
+		name   string
+		field  map[string]interface{}
+		phrase string
+	}{
+		{name: "query mode", field: queryProperties["type"].(map[string]interface{}), phrase: "range or instant"},
+		{name: "query language", field: queryProperties["query_type"].(map[string]interface{}), phrase: "query language"},
+		{name: "expression", field: queryProperties["expr"].(map[string]interface{}), phrase: "query expression"},
+		{name: "logs configuration", field: visualizationProperties["logs_config"].(map[string]interface{}), phrase: "logs visualization"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			description, _ := tc.field["description"].(string)
+			if !strings.Contains(strings.ToLower(description), tc.phrase) {
+				t.Errorf("description %q does not document %s", description, tc.phrase)
+			}
+		})
+	}
+}
+
 func TestDashboardInputSchemasRequireFieldsByVariableType(t *testing.T) {
 	tests := []struct {
 		name     string
