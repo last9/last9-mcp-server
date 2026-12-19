@@ -463,7 +463,10 @@ func TestDiscoverSectionListsOnlyNameLookups(t *testing.T) {
 		t.Errorf("Discover before you query must list name lookups only, not get_current_time:\n%s", discover)
 	}
 	if !strings.Contains(start, "`get_current_time`") {
-		t.Errorf("Start here must point to get_current_time for dates and relative windows:\n%s", start)
+		t.Errorf("Start here must point to get_current_time for dates and dated bounds:\n%s", start)
+	}
+	if strings.Contains(start, "or a relative window") {
+		t.Errorf("Start here must not require get_current_time for relative windows accepted as lookback_minutes:\n%s", start)
 	}
 }
 
