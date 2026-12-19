@@ -855,6 +855,27 @@ func TestServerInstructionsAlertsLineKeepsItsWording(t *testing.T) {
 	}
 }
 
+func TestServerInstructionsRouteAlertEvidenceByPurpose(t *testing.T) {
+	t.Run("alert listing and rule state", func(t *testing.T) {
+		instructions := renderInstructions(t, "get_alerts", "get_alert_rule_state")
+		const want = "- Firing alerts and rule state: `get_alerts`, `get_alert_rule_state`."
+		if got := lineNaming(instructions, "get_alerts"); got != want {
+			t.Errorf("alerts line = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("investigate evidence attribution", func(t *testing.T) {
+		instructions, _ := initializeOver(t, "investigate")
+		const want = "- Alert evidence attribution: `get_alert_evidence`."
+		if got := lineNaming(instructions, "get_alert_evidence"); got != want {
+			t.Errorf("alert evidence line = %q, want %q", got, want)
+		}
+		if strings.Contains(instructions, "Firing alerts and rule state: `get_alert_evidence`") {
+			t.Errorf("alert evidence is routed as alert enumeration:\n%s", instructions)
+		}
+	})
+}
+
 // "; alerts are created as drafts" on this line repeated the created-disabled
 // write rule and was most of the instruction text #336 added when log_query
 // eval lq-mf-005 fell from 30/30 to 21/30 in snapshot mode, so the line keeps
