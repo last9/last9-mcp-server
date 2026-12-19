@@ -17,13 +17,13 @@ import (
 )
 
 type ReassignAlertArgs struct {
-	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) Group ID from get_alerts"`
-	RuleID       string `json:"rule_id" jsonschema:"(Required) Rule ID from get_alerts"`
-	RuleType     string `json:"rule_type" jsonschema:"(Required) Rule type from get_alerts"`
-	Severity     string `json:"severity,omitempty" jsonschema:"Optional: breach or threat"`
-	LabelHash    string `json:"label_hash,omitempty" jsonschema:"Optional instance label_hash"`
-	OwnerEmail   string `json:"owner_email,omitempty" jsonschema:"Preferred email, case-insensitive. Excludes owner_user_id."`
-	OwnerUserID  string `json:"owner_user_id,omitempty" jsonschema:"New owner ID, excludes owner_email"`
+	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) get_alerts group"`
+	RuleID       string `json:"rule_id" jsonschema:"(Required) get_alerts rule"`
+	RuleType     string `json:"rule_type" jsonschema:"(Required) get_alerts type"`
+	Severity     string `json:"severity,omitempty" jsonschema:"breach or threat"`
+	LabelHash    string `json:"label_hash,omitempty" jsonschema:"Instance label hash"`
+	OwnerEmail   string `json:"owner_email,omitempty" jsonschema:"Preferred email; excludes owner_user_id"`
+	OwnerUserID  string `json:"owner_user_id,omitempty" jsonschema:"ID; excludes owner_email"`
 }
 
 func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ReassignAlertArgs) (*mcp.CallToolResult, any, error) {

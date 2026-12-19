@@ -7,35 +7,35 @@
         "type": "string"
       },
       "alert_group_id": {
-        "description": "(Required) Group ID from get_alerts",
+        "description": "(Required) get_alerts group",
         "type": "string"
       },
       "label_hash": {
-        "description": "Optional instance label_hash",
+        "description": "Instance label hash",
         "type": "string"
       },
       "mute_duration_minutes": {
-        "description": "Mute rule for N min on ack",
+        "description": "ack: mute minutes; default 0 (none)",
         "type": "integer"
       },
       "mute_until": {
-        "description": "ack only. Existing mute deadline in Unix seconds, 0 or omitted for none. Does not mute.",
+        "description": "ack: existing Unix-second mute; default 0 (none)",
         "type": "integer"
       },
       "note": {
-        "description": "Triage note (max 500 chars)",
+        "description": "ack: triage note, max 500 characters",
         "type": "string"
       },
       "rule_id": {
-        "description": "(Required) Rule ID from get_alerts",
+        "description": "(Required) get_alerts rule",
         "type": "string"
       },
       "rule_type": {
-        "description": "(Required) Rule type from get_alerts",
+        "description": "(Required) get_alerts type",
         "type": "string"
       },
       "severity": {
-        "description": "Optional: breach or threat",
+        "description": "breach or threat",
         "type": "string"
       }
     },
@@ -1188,31 +1188,31 @@
     "additionalProperties": false,
     "properties": {
       "alert_group_id": {
-        "description": "(Required) Group ID from get_alerts",
+        "description": "(Required) get_alerts group",
         "type": "string"
       },
       "label_hash": {
-        "description": "Optional instance label_hash",
+        "description": "Instance label hash",
         "type": "string"
       },
       "owner_email": {
-        "description": "Preferred email, case-insensitive. Excludes owner_user_id.",
+        "description": "Preferred email; excludes owner_user_id",
         "type": "string"
       },
       "owner_user_id": {
-        "description": "New owner ID, excludes owner_email",
+        "description": "ID; excludes owner_email",
         "type": "string"
       },
       "rule_id": {
-        "description": "(Required) Rule ID from get_alerts",
+        "description": "(Required) get_alerts rule",
         "type": "string"
       },
       "rule_type": {
-        "description": "(Required) Rule type from get_alerts",
+        "description": "(Required) get_alerts type",
         "type": "string"
       },
       "severity": {
-        "description": "Optional: breach or threat",
+        "description": "breach or threat",
         "type": "string"
       }
     },

@@ -1,3 +1,3 @@
-Set action to ack to claim a firing alert as token owner or unack to release it. Copy alert_group_id, rule_id and rule_type from `get_alerts`; optionally scope one instance with severity and label_hash. Ack supports a triage note (max 500 characters), or mute_duration_minutes to mute the rule and expire the claim together. Plain acks do not expire. Unack also removes an active ack-applied mute.
+Claim/release a firing alert (action ack default/unack). Copy IDs from `get_alerts`; severity+label_hash scopes an instance. Ack supports note, existing mute_until, or mute_duration_minutes; plain acks do not expire. Unack removes an ack mute.
 
-Requires write scope and editor/admin or enabled viewer acknowledgement. Existing self-claims are safe to retry. Only owner/admin may release or reassign. Returns claim or released and _meta.reference_url.
+Requires write scope. Self-ack is safe; owner/admin releases. Returns claim/released.

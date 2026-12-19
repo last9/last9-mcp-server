@@ -18,7 +18,7 @@ Alerts now or in any past interval up to 1 hour: always one call (default window
 - `get_current_time` for evaluation time
 
 ## Output shape
-Matches grouped by rule with group, state, severity and displayed/total counts. A claim_summary reports fully, partly or unacknowledged instance totals; rule and instance claims include owner, note and optional expiry or mute times in UTC.
+Rules with instances and displayed/total counts. claim_summary reports claim coverage; claims include owner, note and optional UTC expiry/mute times.
 
 ## Known traps
 Set time_iso to the interval end and window to its length in seconds. For example, between 09:00 and 09:45 UTC → `{"time_iso":"2026-01-05T09:45:00Z","window":2700}`.

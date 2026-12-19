@@ -17,15 +17,15 @@ import (
 )
 
 type AcknowledgeAlertArgs struct {
-	AlertGroupID        string `json:"alert_group_id" jsonschema:"(Required) Group ID from get_alerts"`
-	RuleID              string `json:"rule_id" jsonschema:"(Required) Rule ID from get_alerts"`
-	RuleType            string `json:"rule_type" jsonschema:"(Required) Rule type from get_alerts"`
-	Severity            string `json:"severity,omitempty" jsonschema:"Optional: breach or threat"`
-	LabelHash           string `json:"label_hash,omitempty" jsonschema:"Optional instance label_hash"`
+	AlertGroupID        string `json:"alert_group_id" jsonschema:"(Required) get_alerts group"`
+	RuleID              string `json:"rule_id" jsonschema:"(Required) get_alerts rule"`
+	RuleType            string `json:"rule_type" jsonschema:"(Required) get_alerts type"`
+	Severity            string `json:"severity,omitempty" jsonschema:"breach or threat"`
+	LabelHash           string `json:"label_hash,omitempty" jsonschema:"Instance label hash"`
 	Action              string `json:"action,omitempty" jsonschema:"ack (default) or unack"`
-	MuteUntil           int64  `json:"mute_until,omitempty" jsonschema:"ack only. Existing mute deadline in Unix seconds, 0 or omitted for none. Does not mute."`
-	MuteDurationMinutes int64  `json:"mute_duration_minutes,omitempty" jsonschema:"Mute rule for N min on ack"`
-	Note                string `json:"note,omitempty" jsonschema:"Triage note (max 500 chars)"`
+	MuteUntil           int64  `json:"mute_until,omitempty" jsonschema:"ack: existing Unix-second mute; default 0 (none)"`
+	MuteDurationMinutes int64  `json:"mute_duration_minutes,omitempty" jsonschema:"ack: mute minutes; default 0 (none)"`
+	Note                string `json:"note,omitempty" jsonschema:"ack: triage note, max 500 characters"`
 }
 
 func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, AcknowledgeAlertArgs) (*mcp.CallToolResult, any, error) {
