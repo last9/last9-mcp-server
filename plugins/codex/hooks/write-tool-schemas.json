@@ -471,7 +471,6 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Dashboard.",
         "properties": {
           "name": {
             "type": "string"
@@ -611,11 +610,11 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Query expression in query_type's language.",
+                        "description": "Query expression.",
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare index or block.",
+                        "description": "Index or block.",
                         "type": [
                           "string",
                           "null"
@@ -651,7 +650,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; must match telemetry.",
+                        "description": "Query language.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -666,7 +665,7 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Query mode: range or instant.",
+                        "description": "Range or instant.",
                         "enum": [
                           "range",
                           "instant"
@@ -697,7 +696,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for a logs visualization.",
+                      "description": "Logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -848,7 +847,6 @@
         "type": "object"
       },
       "metadata": {
-        "description": "Metadata.",
         "properties": {},
         "type": "object"
       }
@@ -1514,7 +1512,6 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Dashboard.",
         "properties": {
           "name": {
             "type": "string"
@@ -1654,11 +1651,11 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Query expression in query_type's language.",
+                        "description": "Query expression.",
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare index or block.",
+                        "description": "Index or block.",
                         "type": [
                           "string",
                           "null"
@@ -1694,7 +1691,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; must match telemetry.",
+                        "description": "Query language.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -1709,7 +1706,7 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Query mode: range or instant.",
+                        "description": "Range or instant.",
                         "enum": [
                           "range",
                           "instant"
@@ -1740,7 +1737,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for a logs visualization.",
+                      "description": "Logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -1891,11 +1888,9 @@
         "type": "object"
       },
       "id": {
-        "description": "(Required) Dashboard id.",
         "type": "string"
       },
       "metadata": {
-        "description": "Metadata.",
         "properties": {},
         "type": "object"
       }
