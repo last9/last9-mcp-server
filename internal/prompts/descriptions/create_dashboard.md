@@ -2,7 +2,7 @@ Create net-new. When the user provides only a name, use `panels: []`. Use `layou
 
 Example: [{"type":"filter","query":{"$and":[{"$eq":["ServiceName","x"]},{"$eq":["resources['deployment.environment']","y"]}]}},{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["1","minutes"]}]. For log panels: aggregate expr only, short lookback.
 
-If supplied, use it without calling `get_service_profile`, `get_service_environments`, or `did_you_mean`. Create once; keep dashboard.id; do not call create_dashboard again. `last9://reference/tool_recipes`.
+If supplied, use it without calling `get_service_profile`, `get_service_environments`, or `did_you_mean`. Create once; keep dashboard.id; do not call create_dashboard again. Use `validate_dashboard`; run each panel's query before approval. Read `create_dashboard_guide`, `dashboard_examples`, `query_guide`; see `last9://reference/tool_recipes`.
 
 ## When to use
 New
@@ -12,6 +12,7 @@ New
 - Full replacement: `update_dashboard`
 
 ## Pairs well with
+- `validate_dashboard`
 - `patch_dashboard` (edit panels by the returned id)
 
 ## Output shape
