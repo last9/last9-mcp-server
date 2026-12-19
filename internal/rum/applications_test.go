@@ -2,11 +2,14 @@ package rum
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"testing"
 	"time"
 )
+
+const hourApplicationsQuery = `sum by (service_name, env, telemetry_sdk_language)(sum_over_time(domain_attributes_count{domain="rum"}[3600s]))`
 
 func TestListApplicationsSortAndPlatform(t *testing.T) {
 	client, cfg := rumTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
@@ -14,6 +17,12 @@ func TestListApplicationsSortAndPlatform(t *testing.T) {
 			t.Errorf("unexpected path %s", r.URL.Path)
 			http.Error(w, "not found", http.StatusNotFound)
 			return
+		}
+		var body struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Query != hourApplicationsQuery {
+			t.Errorf("query = %q (decode error %v), want %q", body.Query, err, hourApplicationsQuery)
 		}
 		_, _ = io.WriteString(w, `[
 			{"metric":{"service_name":"web-app","env":"staging","telemetry_sdk_language":"webjs"},"value":[1700000000,"10"]},
@@ -35,6 +44,16 @@ func TestListApplicationsSortAndPlatform(t *testing.T) {
 		apps[1] != (Application{Name: "mobile-app", Env: "prod", Platform: "ios"}) ||
 		apps[2] != (Application{Name: "web-app", Env: "staging", Platform: "web"}) {
 		t.Fatalf("unexpected apps order/mapping: %+v", apps)
+	}
+}
+
+func TestApplicationsQueryCoversAtLeastAMinute(t *testing.T) {
+	if got := ApplicationsQuery(time.Hour); got != hourApplicationsQuery {
+		t.Errorf("ApplicationsQuery(1h) = %q, want %q", got, hourApplicationsQuery)
+	}
+	want := `sum by (service_name, env, telemetry_sdk_language)(sum_over_time(domain_attributes_count{domain="rum"}[60s]))`
+	if got := ApplicationsQuery(10 * time.Second); got != want {
+		t.Errorf("ApplicationsQuery(10s) = %q, want %q", got, want)
 	}
 }
 

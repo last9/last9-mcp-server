@@ -40,19 +40,27 @@ func platformFor(sdkLanguage string) string {
 // ListApplications reads RUM apps from the span metrics the SDKs' spans produce
 // over the window w.
 func ListApplications(ctx context.Context, client *http.Client, cfg models.Config, w window) ([]Application, error) {
-	seconds := int64(w.end.Sub(w.start) / time.Second)
-	if seconds < 60 {
-		seconds = 60
-	}
-	query := fmt.Sprintf(`sum by (service_name, env, telemetry_sdk_language)(sum_over_time(domain_attributes_count{domain="rum"}[%ds]))`, seconds)
 	series, err := prom.QueryInstant(ctx, last9api.NewClient(client, cfg), prom.QueryInstantInput{
 		Datasource: prom.Datasource{ReadURL: cfg.PrometheusReadURL, Username: cfg.PrometheusUsername, Password: cfg.PrometheusPassword},
-		Query:      query,
+		Query:      ApplicationsQuery(w.end.Sub(w.start)),
 		Timestamp:  w.end.Unix(),
 	})
 	if err != nil {
 		return nil, err
 	}
+	return ApplicationsFromSeries(series), nil
+}
+
+// ApplicationsQuery sums the RUM span metrics per app, env and SDK language
+// over the lookback, at least a minute, ending at the query timestamp.
+func ApplicationsQuery(lookback time.Duration) string {
+	seconds := max(int64(lookback/time.Second), 60)
+	return fmt.Sprintf(`sum by (service_name, env, telemetry_sdk_language)(sum_over_time(domain_attributes_count{domain="rum"}[%ds]))`, seconds)
+}
+
+// ApplicationsFromSeries returns the distinct apps in an ApplicationsQuery
+// result, sorted by name, env and platform.
+func ApplicationsFromSeries(series []prom.InstantSeries) []Application {
 	seen := map[Application]bool{}
 	apps := []Application{}
 	for _, s := range series {
@@ -72,5 +80,5 @@ func ListApplications(ctx context.Context, client *http.Client, cfg models.Confi
 		}
 		return apps[i].Platform < apps[j].Platform
 	})
-	return apps, nil
+	return apps
 }
