@@ -4,16 +4,19 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"last9-mcp/internal/last9api"
 )
 
 const recordingsPath = "/rum/sessions/replay/search"
 
-// Rows tied on last_activity_ms have no stable order across requests, so a
-// page is never sliced: one over pageSize fails rather than skip or repeat
-// sessions.
-const pageSize = 50
+// Upstream orders by (last_activity_ms DESC, session_id DESC) with a bounded
+// keyset cursor; pages over pageSize still fail closed rather than slicing.
+const (
+	pageSize       = 50
+	maxCursorBytes = 4096
+)
 
 type ListRecordingsResponse struct {
 	Sessions []struct {
@@ -32,7 +35,7 @@ func ListRecordings(ctx context.Context, client *last9api.Client, scope Scope, c
 	if err != nil {
 		return ListRecordingsResponse{}, err
 	}
-	if cursor != "" && !sessionID.MatchString(cursor) {
+	if cursor != "" && !validContinuationCursor(cursor) {
 		return ListRecordingsResponse{}, errors.New("invalid recording cursor")
 	}
 	body["platform"], body["cursor"], body["limit"] = "web", cursor, pageSize
@@ -41,7 +44,7 @@ func ListRecordings(ctx context.Context, client *last9api.Client, scope Scope, c
 	if err != nil || page.Sessions == nil || page.Next == nil || page.Truncated == nil || len(page.Sessions) > pageSize {
 		return ListRecordingsResponse{}, errors.New("recording search unavailable; check viewer access and time range")
 	}
-	if *page.Next != "" && (*page.Next == cursor || !sessionID.MatchString(*page.Next)) {
+	if *page.Next != "" && (*page.Next == cursor || !validContinuationCursor(*page.Next)) {
 		return ListRecordingsResponse{}, errors.New("invalid recording continuation")
 	}
 	for _, row := range page.Sessions {
@@ -50,4 +53,21 @@ func ListRecordings(ctx context.Context, client *last9api.Client, scope Scope, c
 		}
 	}
 	return page, nil
+}
+
+func validContinuationCursor(cursor string) bool {
+	if len(cursor) == 0 || len(cursor) > maxCursorBytes {
+		return false
+	}
+	trimmed := strings.TrimRight(cursor, "=")
+	if len(cursor)-len(trimmed) > 2 || len(trimmed) == 0 {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
