@@ -141,7 +141,7 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		"last9-dashboards/SKILL.md":                             "b51ac641f46a4ebcb0c4c7d38ba399fee46978176d37bd8a74b407d62fae6bde",
 		"last9-dashboards/references/dashboard_examples.md":     "954417ea9f92519a9ae1081998321ccdd7d07132288cfa97a85ab425539a3c4a",
 		"last9-query-languages/SKILL.md":                        "9ff863b3d2c12a626eb6cdc576b2cd030e61babb9d4e217cbfd367dc322bc704",
-		"last9-query-languages/references/logjson.md":           "7dd248d44fc50d0ae225a6841fc397bee5900f12a17bd8f00a2934546d19849f",
+		"last9-query-languages/references/logjson.md":           "010e073fac83e5042441639f3c18ad1b9e72027d34043ed3f0bbedccea9cac18",
 		"last9-query-languages/references/metrics.md":           "d07e4f4c260d7e5c769a17edf08532cd9869a54e140ef8196b0a237d30d3fd75",
 		"last9-query-languages/references/service_logs.md":      "39f1fcc4a1f087ea5863eb6c8942fc987c3a45a8a43e57275258c452abb2f776",
 		"last9-query-languages/references/tracejson.md":         "a93bc99204a922871776314ee433271503305dee71229f541e765cc931f1f233",
@@ -178,6 +178,19 @@ func TestTraceJSONExceptionCountingGuidance(t *testing.T) {
 		if !strings.Contains(body, required) {
 			t.Errorf("tracejson exception guidance missing %q", required)
 		}
+	}
+}
+
+// The served manual must state the same regexp label-key grammar that
+// validateRegexpParseLabels enforces, or models keep generating rejected keys.
+func TestLogJSONRegexpLabelKeyGuidance(t *testing.T) {
+	body, err := agentskills.Body("last9-query-languages/references/logjson.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const required = `regexp keys must be 1-based capture group numbers ("$1", "$2", …; not "$0" or "$name")`
+	if !strings.Contains(body, required) {
+		t.Errorf("logjson regexp labels guidance missing %q", required)
 	}
 }
 
