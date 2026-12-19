@@ -8,18 +8,14 @@ func dashboardObjectSchema(description string) map[string]interface{} {
 		"properties": map[string]interface{}{
 			"name": map[string]interface{}{"type": "string"},
 			"variables": map[string]interface{}{
-				"type":        "array",
-				"description": "Dashboard variables. Supported types are static, label and adhoc. Label variables use target, source, optional display_name and multiple, plus matches to restrict metric discovery; query expressions are unsupported.",
+				"type": "array",
 				"items": map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
-						"id":           map[string]interface{}{"type": "string"},
-						"display_name": map[string]interface{}{"type": "string"},
-						"target":       map[string]interface{}{"type": "string"},
-						"type":         map[string]interface{}{"type": "string", "enum": []string{"static", "label", "adhoc"}},
-						"source":       map[string]interface{}{"type": "string"},
-						"multiple":     map[string]interface{}{"type": "boolean"},
-						"matches":      map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+						"target":  map[string]interface{}{"type": "string"},
+						"type":    map[string]interface{}{"type": "string", "enum": []string{"static", "label", "adhoc"}},
+						"source":  map[string]interface{}{"type": "string"},
+						"matches": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
 					},
 				},
 			},
