@@ -800,36 +800,45 @@
               ],
               "properties": {
                 "display_name": {
+                  "description": "Label; default target.",
                   "type": "string"
                 },
                 "id": {
+                  "description": "Stored ID.",
                   "type": "string"
                 },
                 "matches": {
+                  "description": "Metric selectors; default all.",
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
                 },
                 "multiple": {
+                  "description": "Multi-select; default false.",
                   "type": "boolean"
                 },
                 "source": {
+                  "description": "Metric label name.",
                   "type": "string"
                 },
                 "target": {
+                  "description": "Required query $target.",
                   "type": "string"
                 },
                 "telemetry": {
+                  "description": "Adhoc source: metrics.",
                   "enum": [
                     "metrics"
                   ],
                   "type": "string"
                 },
                 "type": {
+                  "description": "static, label, or adhoc.",
                   "type": "string"
                 },
                 "values": {
+                  "description": "Static choices.",
                   "items": {
                     "type": "string"
                   },
@@ -1847,36 +1856,45 @@
               ],
               "properties": {
                 "display_name": {
+                  "description": "Label; default target.",
                   "type": "string"
                 },
                 "id": {
+                  "description": "Stored ID.",
                   "type": "string"
                 },
                 "matches": {
+                  "description": "Metric selectors; default all.",
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
                 },
                 "multiple": {
+                  "description": "Multi-select; default false.",
                   "type": "boolean"
                 },
                 "source": {
+                  "description": "Metric label name.",
                   "type": "string"
                 },
                 "target": {
+                  "description": "Required query $target.",
                   "type": "string"
                 },
                 "telemetry": {
+                  "description": "Adhoc source: metrics.",
                   "enum": [
                     "metrics"
                   ],
                   "type": "string"
                 },
                 "type": {
+                  "description": "static, label, or adhoc.",
                   "type": "string"
                 },
                 "values": {
+                  "description": "Static choices.",
                   "items": {
                     "type": "string"
                   },

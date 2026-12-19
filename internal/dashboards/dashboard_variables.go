@@ -17,14 +17,14 @@ type dashboardVariableField struct {
 }
 
 var dashboardVariableFields = map[string]dashboardVariableField{
-	"id":           {schema: map[string]any{"type": "string"}, validate: dashboardVariableString},
-	"target":       {schema: map[string]any{"type": "string"}, validate: dashboardVariableString},
-	"display_name": {schema: map[string]any{"type": "string"}, validate: dashboardVariableString},
-	"source":       {schema: map[string]any{"type": "string"}, validate: dashboardVariableString},
-	"multiple":     {schema: map[string]any{"type": "boolean"}, validate: dashboardVariableBoolean},
-	"matches":      {schema: dashboardVariableStringArraySchema(), validate: dashboardVariableStringArray},
-	"values":       {schema: dashboardVariableStringArraySchema(), validate: dashboardVariableStringArray},
-	"telemetry":    {schema: map[string]any{"type": "string", "enum": []string{"metrics"}}, validate: dashboardVariableString},
+	"id":           {schema: map[string]any{"type": "string", "description": "Stored ID."}, validate: dashboardVariableString},
+	"target":       {schema: map[string]any{"type": "string", "description": "Required query $target."}, validate: dashboardVariableString},
+	"display_name": {schema: map[string]any{"type": "string", "description": "Label; default target."}, validate: dashboardVariableString},
+	"source":       {schema: map[string]any{"type": "string", "description": "Metric label name."}, validate: dashboardVariableString},
+	"multiple":     {schema: map[string]any{"type": "boolean", "description": "Multi-select; default false."}, validate: dashboardVariableBoolean},
+	"matches":      {schema: dashboardVariableStringArraySchema("Metric selectors; default all."), validate: dashboardVariableStringArray},
+	"values":       {schema: dashboardVariableStringArraySchema("Static choices."), validate: dashboardVariableStringArray},
+	"telemetry":    {schema: map[string]any{"type": "string", "enum": []string{"metrics"}, "description": "Adhoc source: metrics."}, validate: dashboardVariableString},
 }
 
 var dashboardVariableTypes = map[string]dashboardVariableType{
@@ -55,7 +55,7 @@ func dashboardVariableSchema() map[string]any {
 	for field, contract := range dashboardVariableFields {
 		properties[field] = contract.schema
 	}
-	properties["type"] = map[string]any{"type": "string"}
+	properties["type"] = map[string]any{"type": "string", "description": "static, label, or adhoc."}
 	return map[string]any{
 		"type": "object", "required": []string{"target", "type"}, "properties": properties, "oneOf": variants, "additionalProperties": false,
 	}
@@ -181,6 +181,6 @@ func dashboardVariableStringArray(value any) error {
 	return nil
 }
 
-func dashboardVariableStringArraySchema() map[string]any {
-	return map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+func dashboardVariableStringArraySchema(description string) map[string]any {
+	return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": description}
 }
