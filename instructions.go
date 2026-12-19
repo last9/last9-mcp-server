@@ -72,16 +72,24 @@ type codeModeOptions struct {
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
 func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) (toolsets.Set, toolsets.Set, error) {
+	surface, err := registerToolsSurfaceAndInstructions(server, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return surface.available, surface.known, nil
+}
+
+func registerToolsSurfaceAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) (registeredToolSurface, error) {
 	surface, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
 	if err != nil {
-		return nil, nil, fmt.Errorf("register tools: %w", err)
+		return registeredToolSurface{}, fmt.Errorf("register tools: %w", err)
 	}
 	mode := codeModeOptions{enabled: cfg.CodeMode, directTools: cfg.CodeModeDirectTools}
 	if err := registerServerInstructions(server, surface, mode); err != nil {
-		return nil, nil, fmt.Errorf("register server instructions: %w", err)
+		return registeredToolSurface{}, fmt.Errorf("register server instructions: %w", err)
 	}
 	server.Server.AddReceivingMiddleware(discoveryOrderMiddleware(surface.order))
-	return surface.available, surface.known, nil
+	return surface, nil
 }
 
 // registerServerInstructions sends the policy in the initialize and discover

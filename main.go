@@ -231,16 +231,19 @@ func buildServerWithSignalTracker(cfg models.Config, tracker *sessionsignals.Tra
 	server.Server.AddReceivingMiddleware(ensureInitializedParams)
 	registerReferenceResources(server)
 	workflows.Register(server)
-	served, known, err := registerToolsAndInstructions(server, cfg)
+	surface, err := registerToolsSurfaceAndInstructions(server, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the served surface: %w", err)
 	}
-	registry := skillCatalogContext{served: served, known: known}
+	registry := skillCatalogContext{served: surface.available, known: surface.known}
 	if err := registerSkills(server, cfg.ToolFilter, registry); err != nil {
 		return nil, fmt.Errorf("failed to register skills: %w", err)
 	}
+	if err := registerTasks(server, tasksOptions{ReadOnlyTools: surface.readOnly}); err != nil {
+		return nil, fmt.Errorf("failed to register tasks: %w", err)
+	}
 	if tracker != nil {
-		middleware = append(middleware, tracker.MiddlewareFor(served.Allows))
+		middleware = append(middleware, tracker.MiddlewareFor(surface.available.Allows))
 	}
 	server.Server.AddReceivingMiddleware(middleware...)
 	return server, nil
