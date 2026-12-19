@@ -25,7 +25,8 @@ func TestReplayDiscovery(t *testing.T) {
 		body   string
 		ok     bool
 	}{
-		{"recorded", 200, `{"sessions":[{"session_id":"short","last_activity_ms":101000,"duration_ms":0,"text":"PRIVATE"}],"next_cursor":"earlier","truncated":false}`, true},
+		{"recorded", 200, `{"sessions":[{"session_id":"short","last_activity_ms":101000,"duration_ms":0,"text":"PRIVATE"}],"next_cursor":"earlier","truncated":true}`, true},
+		{"empty final page", 200, `{"sessions":[],"next_cursor":"","truncated":false}`, true},
 		{"last included millisecond", 200, `{"sessions":[{"session_id":"short","last_activity_ms":110999,"duration_ms":0}],"next_cursor":"","truncated":false}`, true},
 		{"duration equals window", 200, `{"sessions":[{"session_id":"short","last_activity_ms":110000,"duration_ms":11000}],"next_cursor":"","truncated":false}`, true},
 		{"session begins before window", 200, `{"sessions":[{"session_id":"short","last_activity_ms":110000,"duration_ms":12000}],"next_cursor":"","truncated":false}`, true},
@@ -73,7 +74,7 @@ func TestReplayDiscoveryRequiresBoundedPage(t *testing.T) {
 			}
 			sessions = append(sessions, fmt.Sprintf(`{"session_id":"s%05d","last_activity_ms":%d,"duration_ms":0}`, i, last))
 		}
-		return `{"sessions":[` + strings.Join(sessions, ",") + `],"next_cursor":"earlier","truncated":false}`
+		return `{"sessions":[` + strings.Join(sessions, ",") + `],"next_cursor":"earlier","truncated":true}`
 	}
 	for _, tc := range []struct {
 		name          string

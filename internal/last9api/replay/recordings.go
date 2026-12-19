@@ -41,11 +41,8 @@ func ListRecordings(ctx context.Context, client *last9api.Client, scope Scope, c
 	body["platform"], body["cursor"], body["limit"] = "web", cursor, pageSize
 	var page ListRecordingsResponse
 	err = client.Do(ctx, "list recordings", last9api.Request{Method: http.MethodPost, Path: recordingsPath, Body: body}, &page, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(128<<10))
-	if err != nil || page.Sessions == nil || page.Next == nil || page.Truncated == nil || len(page.Sessions) > pageSize {
+	if err != nil || !validRecordingPage(page, cursor) {
 		return ListRecordingsResponse{}, errors.New("recording search unavailable; check viewer access and time range")
-	}
-	if *page.Next != "" && (*page.Next == cursor || !validContinuationCursor(*page.Next)) {
-		return ListRecordingsResponse{}, errors.New("invalid recording continuation")
 	}
 	for _, row := range page.Sessions {
 		if !sessionID.MatchString(row.ID) || row.Last < scope.From*1000 || row.Last >= scope.To*1000 || row.Duration == nil || *row.Duration < 0 {
@@ -53,6 +50,17 @@ func ListRecordings(ctx context.Context, client *last9api.Client, scope Scope, c
 		}
 	}
 	return page, nil
+}
+
+func validRecordingPage(page ListRecordingsResponse, cursor string) bool {
+	if page.Sessions == nil || page.Next == nil || page.Truncated == nil || len(page.Sessions) > pageSize {
+		return false
+	}
+	hasNext := *page.Next != ""
+	if *page.Truncated != hasNext {
+		return false
+	}
+	return !hasNext || (*page.Next != cursor && validContinuationCursor(*page.Next))
 }
 
 func validContinuationCursor(cursor string) bool {
