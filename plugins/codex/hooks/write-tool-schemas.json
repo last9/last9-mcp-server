@@ -766,6 +766,47 @@
           },
           "variables": {
             "items": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "telemetry": {
+                      "const": "metrics"
+                    },
+                    "type": {
+                      "const": "adhoc"
+                    }
+                  },
+                  "required": [
+                    "target",
+                    "telemetry",
+                    "type"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "label"
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "target",
+                    "type"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "static"
+                    }
+                  },
+                  "required": [
+                    "target",
+                    "type",
+                    "values"
+                  ]
+                }
+              ],
               "properties": {
                 "display_name": {
                   "type": "string"
@@ -785,6 +826,12 @@
                 "target": {
                   "type": "string"
                 },
+                "telemetry": {
+                  "enum": [
+                    "metrics"
+                  ],
+                  "type": "string"
+                },
                 "type": {
                   "enum": [
                     "static",
@@ -792,6 +839,12 @@
                     "adhoc"
                   ],
                   "type": "string"
+                },
+                "values": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 }
               },
               "type": "object"
@@ -1767,6 +1820,47 @@
           },
           "variables": {
             "items": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "telemetry": {
+                      "const": "metrics"
+                    },
+                    "type": {
+                      "const": "adhoc"
+                    }
+                  },
+                  "required": [
+                    "target",
+                    "telemetry",
+                    "type"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "label"
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "target",
+                    "type"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "static"
+                    }
+                  },
+                  "required": [
+                    "target",
+                    "type",
+                    "values"
+                  ]
+                }
+              ],
               "properties": {
                 "display_name": {
                   "type": "string"
@@ -1786,6 +1880,12 @@
                 "target": {
                   "type": "string"
                 },
+                "telemetry": {
+                  "enum": [
+                    "metrics"
+                  ],
+                  "type": "string"
+                },
                 "type": {
                   "enum": [
                     "static",
@@ -1793,6 +1893,12 @@
                     "adhoc"
                   ],
                   "type": "string"
+                },
+                "values": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 }
               },
               "type": "object"

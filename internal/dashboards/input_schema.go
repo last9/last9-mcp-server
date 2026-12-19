@@ -8,18 +8,8 @@ func dashboardObjectSchema(description string) map[string]interface{} {
 		"properties": map[string]interface{}{
 			"name": map[string]interface{}{"type": "string"},
 			"variables": map[string]interface{}{
-				"type": "array",
-				"items": map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"target":       map[string]interface{}{"type": "string"},
-						"display_name": map[string]interface{}{"type": "string"},
-						"type":         map[string]interface{}{"type": "string", "enum": []string{"static", "label", "adhoc"}},
-						"source":       map[string]interface{}{"type": "string"},
-						"multiple":     map[string]interface{}{"type": "boolean"},
-						"matches":      map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
-					},
-				},
+				"type":  "array",
+				"items": dashboardVariableSchema(),
 			},
 			"panels": map[string]interface{}{
 				"type":  "array",
