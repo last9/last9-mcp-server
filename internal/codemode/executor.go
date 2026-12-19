@@ -380,19 +380,19 @@ func (s *runState) invokeToolAt(name string, args map[string]any, sequence int) 
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	value, raw := toolResultValue(res)
-	totalBytes := s.rawBytes.Add(int64(len(raw)))
-	if totalBytes > s.executor.limits.MaxRawBytes {
-		finish(callOutcome{executed: true, isError: true, durationMs: dur, evidence: value})
-		return nil, fmt.Errorf("exceeded maximum cumulative tool payload (%d bytes); narrow your query or limit", s.executor.limits.MaxRawBytes)
-	}
-	if res != nil && res.IsError {
-		finish(callOutcome{executed: true, isError: true, durationMs: dur, evidence: value})
-		return nil, fmt.Errorf("%s returned error: %s\nExpected signature: %s", name, raw, FormatSignature(entry))
-	}
 	var refURL string
 	var links []map[string]string
 	if res != nil {
 		refURL, links = extractMetaLinks(res.Meta)
+	}
+	totalBytes := s.rawBytes.Add(int64(len(raw)))
+	if totalBytes > s.executor.limits.MaxRawBytes {
+		finish(callOutcome{executed: true, isError: true, durationMs: dur, evidence: value, referenceURL: refURL, links: links})
+		return nil, fmt.Errorf("exceeded maximum cumulative tool payload (%d bytes); narrow your query or limit", s.executor.limits.MaxRawBytes)
+	}
+	if res != nil && res.IsError {
+		finish(callOutcome{executed: true, isError: true, durationMs: dur, evidence: value, referenceURL: refURL, links: links})
+		return nil, fmt.Errorf("%s returned error: %s\nExpected signature: %s", name, raw, FormatSignature(entry))
 	}
 	finish(callOutcome{executed: true, durationMs: dur, evidence: value, referenceURL: refURL, links: links})
 	return value, nil

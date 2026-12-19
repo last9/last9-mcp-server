@@ -136,6 +136,8 @@ func withoutSuccessfulCallEvidence(evidence ExecuteCodeEvidence) ExecuteCodeEvid
 			call.Evidence = nil
 			call.EvidenceTruncated = false
 		}
+		call.ReferenceURL = ""
+		call.Links = nil
 		calls[i] = call
 	}
 	evidence.Calls = calls
@@ -303,9 +305,6 @@ func buildExecuteCodeMeta(execErr error, res *RunResult) mcp.Meta {
 	var allLinks []map[string]string
 	var primaryURL string
 	for _, call := range res.Calls {
-		if call.IsError {
-			continue
-		}
 		if primaryURL == "" && call.ReferenceURL != "" {
 			primaryURL = call.ReferenceURL
 		}
