@@ -12,7 +12,7 @@
 {{- $loops := tools "get_loops_status" "list_loop_templates" "list_loops" "get_loop" -}}
 {{- $serviceProfile := tools "get_service_profile" -}}
 {{- $health := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" -}}
-{{- $alerts := tools "get_alerts" "get_alert_rule_state" -}}
+{{- $alerts := tools "get_alerts" "get_alert_rule_state" "get_alert_evidence" -}}
 {{- $coverage := tools "get_alert_coverage" -}}
 {{- $changes := tools "get_change_events" "analyze_change_impact" -}}
 {{- $deviations := tools "get_apm_service_deviations" "get_trace_attribute_deviations" -}}
@@ -42,7 +42,7 @@ Last9 observability for the caller's organization. Discover names first, answer 
 When a request names no service or tool, call {{.}} first: it returns environments, signals seen in the last hour, service and alert-group counts, firing alerts and the current time. Otherwise go straight to the most specific tool. A signal it reports absent was only not observed in that hour: still query it for the user's requested time range, index or datasource.
 {{- end}}
 {{- with $time}}
-For today's date or a relative window ("since 9am IST"), call {{.}}.
+For today's date or dated bounds ("since 9am IST"), call {{.}}.
 {{- end}}
 {{- end}}
 {{- if or $docs $resourceLinks $services $attributes $metricNames $metricLookups $logInventory $alertRules $dashboards $dashboardReads $loops}}
