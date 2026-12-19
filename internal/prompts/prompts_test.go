@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "70c4a3b20462e134f803f309f34b17251f8c9988610f0dab796cf4a8cdfce176"
+	const want = "d5db85f623fab8cdf904832dabbe646aadfbdcfbce6f1aa937ff8f4bfd6457da"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -112,6 +112,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_trace_attributes_for_pipeline.md": prompts.GetTraceAttributesForPipelineDescription,
 	"get_trace_waterfall.md":               prompts.GetTraceWaterfallDescription,
 	"get_workspace_overview.md":            prompts.GetWorkspaceOverviewDescription,
+	"get_resource_link.md":                 prompts.GetResourceLinkDescription,
 	"get_traces_base.md":                   prompts.GetTracesDescription,
 	"grafana_get_dashboard.md":             prompts.GrafanaGetDashboardDescription,
 	"grafana_list_datasources.md":          prompts.GrafanaListDatasourcesDescription,
@@ -146,6 +147,14 @@ var promptDescriptionFiles = map[string]string{
 	"update_dashboard.md":                  prompts.UpdateDashboardDescription,
 	"validate_alert_expression.md":         prompts.ValidateAlertExpressionDescription,
 	"validate_dashboard.md":                prompts.ValidateDashboardDescription,
+	"list_rum_applications.md":             prompts.ListRUMApplicationsDescription,
+	"get_rum_summary.md":                   prompts.GetRUMSummaryDescription,
+	"get_rum_errors.md":                    prompts.GetRUMErrorsDescription,
+	"get_rum_setup.md":                     prompts.GetRUMSetupDescription,
+	"get_rum_vitals_breakdown.md":          prompts.GetRUMVitalsBreakdownDescription,
+	"search_rum_sessions.md":               prompts.SearchRUMSessionsDescription,
+	"get_rum_session.md":                   prompts.GetRUMSessionDescription,
+	"get_rum_network.md":                   prompts.GetRUMNetworkDescription,
 }
 
 var simplePromptDescriptionFiles = map[string]bool{
@@ -601,6 +610,21 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 		phrases     []string
 	}{
 		{
+			name:        "deployment identity",
+			description: prompts.AnalyzeChangeImpactDescription,
+			phrases:     []string{"call `get_change_events` first", "match the deployment by time", "Never combine forms"},
+		},
+		{
+			name:        "latency spike evidence",
+			description: prompts.GetServicePerformanceDetails,
+			phrases:     []string{"For a latency spike", "requested percentile in `response_times`", "full requested window", "p99", "halves", "Call `get_service_profile` first"},
+		},
+		{
+			name:        "recovery versus a spike within one window",
+			description: prompts.GetAPMServiceDeviationsDescription,
+			phrases:     []string{"Latency spike within one window: `get_service_performance_details`", "returned windows and limitations, then stop", "p99 or halves of one window: `get_service_performance_details`"},
+		},
+		{
 			name:        "get_service_logs last-N raw mode",
 			description: prompts.GetServiceLogsDescription,
 			phrases:     []string{"last/first N lines", "`response_mode: \"raw\"` with `limit: N`"},
@@ -853,6 +877,13 @@ func TestDiscoverChartAlertsStayOnCatalogPath(t *testing.T) {
 	}
 	if !strings.Contains(prompts.RecommendAlertConfigDescription, "For a Discover chart, skip this tool") {
 		t.Error("recommend_alert_config must skip Discover-chart authoring")
+	}
+}
+
+func TestDeleteAlertStopsForConfirmation(t *testing.T) {
+	const stop = "Without explicit deletion confirmation, call get_alert_config only, explain the impact and STOP."
+	if !strings.Contains(prompts.DeleteAlertDescription, stop) {
+		t.Error("delete_alert must stop after inspection until the user confirms deletion")
 	}
 }
 

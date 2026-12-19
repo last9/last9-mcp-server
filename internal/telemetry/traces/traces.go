@@ -29,11 +29,11 @@ var getTracesSlots = make(chan struct{}, maxConcurrentGetTraces)
 // GetTracesArgs represents the input arguments for the traces query tool
 type GetTracesArgs struct {
 	TracejsonQuery  []map[string]interface{} `json:"tracejson_query,omitempty" jsonschema:"(Required) JSON pipeline query for traces"`
-	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
-	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from current time (default: 60, minimum: 1)"`
+	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
+	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
 	Limit           int                      `json:"limit,omitempty" jsonschema:"Maximum number of traces to return (optional, default: 5000)"`
-	Region          string                   `json:"region,omitempty" jsonschema:"Optional region override; defaults to the configured datasource region"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
 }
 
 // NewGetTracesHandler creates a handler for getting traces using tracejson_query parameter
@@ -162,9 +162,12 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 	addDefaultTraceWindowMetadata(result, args)
 	projectTraceTimes(input.req, result)
 
-	// Build deep link URL
-	dlBuilder := deeplink.NewBuilder(input.cfg.OrgSlug, input.cfg.ClusterID)
-	dashboardURL := dlBuilder.BuildTracesLink(startTime, endTime, input.query, "", "")
+	linker := traceResultLinker{builder: deeplink.NewBuilderForConfig(input.cfg), startMs: startTime, endMs: endTime}
+	traceLinks, singleTraceID := linker.resultLinks(input.query, result)
+	if len(traceLinks) > 0 {
+		result["trace_links"] = traceLinks
+	}
+	dashboardURL := linker.builder.BuildTracesLink(startTime, endTime, input.query, singleTraceID, "")
 
 	// Return the result in MCP format with deep link
 	return &mcp.CallToolResult{
@@ -175,6 +178,115 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 			},
 		},
 	}, nil
+}
+
+const maxTraceLinksPerResponse = 10
+
+type traceResultLinker struct {
+	builder        *deeplink.Builder
+	startMs, endMs int64
+}
+
+func (l traceResultLinker) resultLinks(query any, result map[string]interface{}) (map[string]string, string) {
+	ids := extractUniqueTraceIDs(result, maxTraceLinksPerResponse)
+	links := make(map[string]string, len(ids))
+	for _, id := range ids {
+		links[id] = l.builder.BuildTracesLink(l.startMs, l.endMs, nil, id, "")
+	}
+	// Only a filter that pins one TraceId opens in trace mode: a broad filter
+	// that matched one trace in this window should still link to the query.
+	singleID := ""
+	if pipeline, ok := query.([]map[string]interface{}); ok && len(pipeline) == 1 && pipeline[0]["type"] == "filter" {
+		if condition, ok := pipeline[0]["query"].(map[string]interface{}); ok {
+			singleID, _ = pinnedTraceID(condition)
+		}
+	}
+	return links, singleID
+}
+
+// pinnedTraceID returns the TraceId a condition restricts results to. Unlike
+// findExactTraceIDInCondition, which is a fetch fast path, it rejects an $or
+// unless every branch pins the same TraceId.
+func pinnedTraceID(condition map[string]interface{}) (string, bool) {
+	if traceID, ok := exactTraceIDEquality(condition["$eq"]); ok {
+		return traceID, true
+	}
+	if conditions, ok := condition["$and"].([]interface{}); ok {
+		for _, raw := range conditions {
+			if nested, ok := raw.(map[string]interface{}); ok {
+				if traceID, ok := pinnedTraceID(nested); ok {
+					return traceID, true
+				}
+			}
+		}
+	}
+	conditions, ok := condition["$or"].([]interface{})
+	if !ok || len(conditions) == 0 {
+		return "", false
+	}
+	pinned := ""
+	for _, raw := range conditions {
+		nested, ok := raw.(map[string]interface{})
+		if !ok {
+			return "", false
+		}
+		traceID, ok := pinnedTraceID(nested)
+		if !ok || (pinned != "" && traceID != pinned) {
+			return "", false
+		}
+		pinned = traceID
+	}
+	return pinned, true
+}
+
+func extractUniqueTraceIDs(result map[string]interface{}, limit int) []string {
+	data, ok := result["data"].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var ids []string
+	addID := func(raw any) {
+		id, _ := raw.(string)
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, exists := seen[id]; exists {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	inspectItem := func(row map[string]any) {
+		if v, ok := row["TraceId"]; ok {
+			addID(v)
+		} else if v, ok := row["trace_id"]; ok {
+			addID(v)
+		}
+	}
+	switch items := data["result"].(type) {
+	case []json.RawMessage:
+		for _, raw := range items {
+			if len(ids) >= limit {
+				break
+			}
+			var row map[string]any
+			if json.Unmarshal(raw, &row) == nil {
+				inspectItem(row)
+			}
+		}
+	case []any:
+		for _, item := range items {
+			if len(ids) >= limit {
+				break
+			}
+			if row, ok := item.(map[string]any); ok {
+				inspectItem(row)
+			}
+		}
+	}
+	return ids
 }
 
 func addDefaultTraceWindowMetadata(result map[string]interface{}, args GetTracesArgs) {
@@ -275,6 +387,7 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 	// budget still unfilled when it starts, and none starts once it is filled.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	clientErr := make(chan utils.ChunkResult[map[string]interface{}], 1)
 	inFlight := make([]chan utils.ChunkResult[map[string]interface{}], 0, adaptiveCfg.MaxParallelChunks)
 	next := 0
 	startNextChunk := func() {
@@ -284,14 +397,24 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 			chunkCtx, cancelChunk := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
 			defer cancelChunk()
 			value, err := executeTraceJSONQuery(chunkCtx, client, cfg, tracejsonQuery, chunk.StartMs, chunk.EndMs, limit)
-			done <- utils.ChunkResult[map[string]interface{}]{Index: idx, Chunk: chunk, Value: value, Err: err}
+			result := utils.ChunkResult[map[string]interface{}]{Index: idx, Chunk: chunk, Value: value, Err: err}
+			// Every chunk sends the same query, so a 400/422 answers them all. Cancel
+			// here: waiting for the in-order merge would refill a slot per success.
+			if isTraceClientRequestError(err) {
+				select {
+				case clientErr <- result:
+					cancel()
+				default:
+				}
+			}
+			done <- result
 		}()
 		inFlight = append(inFlight, done)
 		next++
 	}
 
 	for remaining > 0 {
-		for next < len(chunks) && len(inFlight) < adaptiveCfg.MaxParallelChunks {
+		for next < len(chunks) && len(inFlight) < adaptiveCfg.MaxParallelChunks && ctx.Err() == nil {
 			startNextChunk()
 		}
 		if len(inFlight) == 0 {
@@ -299,6 +422,14 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 		}
 		r := <-inFlight[0]
 		inFlight = inFlight[1:]
+
+		if r.Err != nil {
+			// Report the client error, not the cancellation it caused here.
+			select {
+			case r = <-clientErr:
+			default:
+			}
+		}
 		chunkNum := r.Index + 1
 
 		if r.Err != nil {
@@ -312,6 +443,9 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 			)
 			if partialErr == nil {
 				partialErr = fmt.Errorf("chunk %d/%d failed: %w", chunkNum, len(chunks), r.Err)
+			}
+			if isTraceClientRequestError(r.Err) {
+				break
 			}
 			continue
 		}

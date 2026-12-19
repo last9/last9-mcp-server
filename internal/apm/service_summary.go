@@ -50,6 +50,7 @@ type ServiceSummaryRow struct {
 	HTTP4xxCount   float64 `json:"http_4xx_count" jsonschema:"HTTP 4xx responses in the query window"`
 	HTTP5xxCount   float64 `json:"http_5xx_count" jsonschema:"HTTP 5xx responses in the query window"`
 	GRPCErrorCount float64 `json:"grpc_error_count" jsonschema:"gRPC error responses in the query window"`
+	URL            string  `json:"url,omitempty" jsonschema:"Deep link to this service in the Last9 APM catalog"`
 }
 
 type ServiceSummaryResult struct {
@@ -70,12 +71,12 @@ type ServiceSummaryResult struct {
 }
 
 type ServiceSummaryArgs struct {
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start of the interval in RFC3339/ISO8601 (e.g. 2024-06-01T12:00:00Z). When both start and end are set they beat lookback."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End of the interval in RFC3339/ISO8601 (e.g. 2024-06-01T13:00:00Z). When both start and end are set they beat lookback. A single bound fills the other with lookback_minutes."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start. Both bounds override lookback."`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end. A single bound uses lookback for the other."`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Relative minutes (min 1, default 60)"`
 	Env             string  `json:"env,omitempty" jsonschema:"Environment PromQL regex (default: .*). Exact one-env match needs anchors (e.g. ^prod$). Invalid regex is rejected before querying."`
 	SortBy          string  `json:"sort_by,omitempty" jsonschema:"Sort key. Allowed: request_count (default), throughput_rpm, http_4xx_count, http_5xx_count, grpc_error_count. throughput_rpm ranks identically to request_count. Unknown values including errors, error_rate, and 5xx are rejected."`
-	Limit           int     `json:"limit,omitempty" jsonschema:"Max ranked rows. Omit or 0 means 10. Other values below 1 are an error. Values above 100 clamp to 100."`
+	Limit           int     `json:"limit,omitempty" jsonschema:"Max rows (default 10 for omitted or 0, negative invalid, clamps to 100)"`
 }
 
 type serviceSummaryClass struct {
@@ -155,8 +156,12 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 		if truncated {
 			rows = rows[:limit]
 		}
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		for i := range rows {
 			rows[i].Rank = i + 1
+			rows[i].URL = dlBuilder.BuildAPMServiceLink(
+				queriedStart*1000, endTimeParam*1000, rows[i].Service, deeplink.APMCatalogEnvExact(rows[i].Env), "",
+			)
 		}
 
 		result := ServiceSummaryResult{
@@ -195,7 +200,6 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
 
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
 		// Regex env → literal only for ^name$; BuildAPMServiceLink treats env as exact.
 		dashboardURL := dlBuilder.BuildAPMServiceLink(queriedStart*1000, endTimeParam*1000, "", deeplink.APMCatalogEnvFromRegex(envScope), "")
 

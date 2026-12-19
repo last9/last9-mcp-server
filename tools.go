@@ -20,6 +20,7 @@ import (
 	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/dashboards"
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/docs"
 	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/grafana"
@@ -28,6 +29,7 @@ import (
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/remapping"
+	"last9-mcp/internal/rum"
 	"last9-mcp/internal/sessionsignals"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/telemetry/logs"
@@ -47,7 +49,7 @@ import (
 // without asking, and always confirms a destructive one. Tools built by these helpers
 // act only on the caller's own Last9 organization, so none is open-world.
 func readOnlyTool(title string) *mcp.ToolAnnotations {
-	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: boolPtr(false)}
+	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)}
 }
 
 // writeTool annotates a tool that changes Last9 state. destructive marks tools
@@ -549,6 +551,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Search Last9 Documentation"),
 		Description: prompts.SearchDocsDescription,
 	}, docs.NewSearchDocsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_resource_link",
+		Annotations: readOnlyTool("Get Resource Link"),
+		Description: prompts.GetResourceLinkDescription,
+	}, deeplink.NewGetResourceLinkHandler(cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "search_ai_knowledge",
@@ -1058,6 +1066,55 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Get Profile Summary"),
 		Description: prompts.GetProfileSummaryDescription,
 	}, profiles.NewGetProfileSummaryHandler(client, cfg)))
+
+	// Real User Monitoring tools
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "list_rum_applications",
+		Annotations: readOnlyTool("List RUM Applications"),
+		Description: prompts.ListRUMApplicationsDescription,
+	}, rum.NewListRUMApplicationsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_summary",
+		Annotations: readOnlyTool("Get RUM Summary"),
+		Description: prompts.GetRUMSummaryDescription,
+	}, rum.NewGetRUMSummaryHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_errors",
+		Annotations: readOnlyTool("Get RUM Errors"),
+		Description: prompts.GetRUMErrorsDescription,
+	}, rum.NewGetRUMErrorsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_setup",
+		Annotations: readOnlyTool("Get RUM Setup"),
+		Description: prompts.GetRUMSetupDescription,
+	}, rum.NewGetRUMSetupHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_vitals_breakdown",
+		Annotations: readOnlyTool("Get RUM Vitals Breakdown"),
+		Description: prompts.GetRUMVitalsBreakdownDescription,
+	}, rum.NewGetRUMVitalsBreakdownHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "search_rum_sessions",
+		Annotations: readOnlyTool("Search RUM Sessions"),
+		Description: prompts.SearchRUMSessionsDescription,
+	}, rum.NewSearchRUMSessionsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_session",
+		Annotations: readOnlyTool("Get RUM Session"),
+		Description: prompts.GetRUMSessionDescription,
+	}, rum.NewGetRUMSessionHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_network",
+		Annotations: readOnlyTool("Get RUM Network"),
+		Description: prompts.GetRUMNetworkDescription,
+	}, rum.NewGetRUMNetworkHandler(client, cfg)))
 
 	// Register dashboard tools
 	reg(registerIfAllowed(server, gate, &mcp.Tool{

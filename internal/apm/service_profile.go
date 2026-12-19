@@ -37,7 +37,7 @@ type serviceProfileCacheEntry struct {
 // GetServiceProfileArgs are the input parameters for the get_service_profile tool.
 type GetServiceProfileArgs struct {
 	ServiceName string `json:"service_name" jsonschema:"(Required) Service to derive a telemetry profile for"`
-	Datasource  string `json:"datasource,omitempty" jsonschema:"Datasource name; omitted uses the default, a near miss its closest match (named in an additional content block)."`
+	Datasource  string `json:"datasource,omitempty" jsonschema:"Omit for default. Near misses use the closest match, reported separately."`
 }
 
 // NewGetServiceProfileHandler returns the handler for the get_service_profile MCP tool.
@@ -143,7 +143,7 @@ func NewGetServiceProfileHandler(client *http.Client, cfg models.Config) func(co
 		// The profile has no window or environment argument, so the link opens
 		// the service over the last hour.
 		linkEnd := utils.Now()
-		serviceURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAPMServiceLink(linkEnd.Add(-time.Hour).UnixMilli(), linkEnd.UnixMilli(), service, "", "")
+		serviceURL := deeplink.NewBuilderForConfig(cfg).BuildAPMServiceLink(linkEnd.Add(-time.Hour).UnixMilli(), linkEnd.UnixMilli(), service, "", "")
 		return withDatasourceNote(&mcp.CallToolResult{
 			Meta: deeplink.ToMeta(serviceURL),
 			Content: []mcp.Content{

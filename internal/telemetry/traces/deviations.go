@@ -42,8 +42,8 @@ type GetTraceAttributeDeviationsArgs struct {
 	ServiceName         string                   `json:"service_name" jsonschema:"(Required) Exact service name to analyze"`
 	Environment         string                   `json:"environment" jsonschema:"(Required) Exact deployment.environment value"`
 	Operation           string                   `json:"operation,omitempty" jsonschema:"Optional exact span/operation name"`
-	Filters             []map[string]interface{} `json:"filters,omitempty" jsonschema:"Optional additional trace filter conditions in trace JSON operator form"`
-	CandidateAttributes []string                 `json:"candidate_attributes,omitempty" jsonschema:"Candidate attributes from get_trace_attributes_for_pipeline; maximum 8. Omit for bounded safe discovery."`
+	Filters             []map[string]interface{} `json:"filters,omitempty" jsonschema:"Additional trace JSON conditions"`
+	CandidateAttributes []string                 `json:"candidate_attributes,omitempty" jsonschema:"Up to 8 discovered fields, omit for safe discovery"`
 	LatencyThresholdMs  float64                  `json:"latency_threshold_ms,omitempty" jsonschema:"Latency split in milliseconds; required for latency mode"`
 	StartTimeISO        string                   `json:"start_time_iso,omitempty" jsonschema:"Current/analysis window start in RFC3339"`
 	EndTimeISO          string                   `json:"end_time_iso,omitempty" jsonschema:"Current/analysis window end in RFC3339"`
@@ -147,7 +147,7 @@ func deviationTracesLink(cfg models.Config, request deviationAPIRequest) string 
 		{"type": "filter", "query": map[string]interface{}{"$and": conditions}},
 	}
 	target := request.Comparison.Target
-	return deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildTracesLink(target.Start.UnixMilli(), target.End.UnixMilli(), pipeline, "", "")
+	return deeplink.NewBuilderForConfig(cfg).BuildTracesLink(target.Start.UnixMilli(), target.End.UnixMilli(), pipeline, "", "")
 }
 
 // QueryTraceAttributeDeviations runs the get_trace_attribute_deviations analysis

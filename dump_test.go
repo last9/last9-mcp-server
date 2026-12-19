@@ -580,6 +580,49 @@ func TestDumpToolsTracesToolsetIncludesExceptions(t *testing.T) {
 	t.Fatal("traces toolset does not serve get_exceptions")
 }
 
+func TestDumpToolsRUMToolset(t *testing.T) {
+	want := map[string]string{
+		"list_rum_applications":    prompts.ListRUMApplicationsDescription,
+		"get_rum_summary":          prompts.GetRUMSummaryDescription,
+		"get_rum_errors":           prompts.GetRUMErrorsDescription,
+		"get_rum_setup":            prompts.GetRUMSetupDescription,
+		"get_rum_vitals_breakdown": prompts.GetRUMVitalsBreakdownDescription,
+		"search_rum_sessions":      prompts.SearchRUMSessionsDescription,
+		"get_rum_session":          prompts.GetRUMSessionDescription,
+		"get_rum_network":          prompts.GetRUMNetworkDescription,
+	}
+	for _, spec := range []string{"rum", "logs"} {
+		t.Run(spec, func(t *testing.T) {
+			allowed, err := toolsets.Parse(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tools := dumpServedTools(t, toolsets.Filter{Tools: allowed})
+			found := make(map[string]bool, len(want))
+			for _, tool := range tools {
+				description, isRUMTool := want[tool.Name]
+				if !isRUMTool {
+					continue
+				}
+				if spec == "logs" {
+					t.Errorf("logs dump includes %s", tool.Name)
+					continue
+				}
+				found[tool.Name] = true
+				if tool.Description != description {
+					t.Errorf("%s description differs from its embedded description", tool.Name)
+				}
+				if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+					t.Errorf("%s must be read-only", tool.Name)
+				}
+			}
+			if spec == "rum" && len(found) != len(want) {
+				t.Errorf("rum dump found %d/%d RUM tools", len(found), len(want))
+			}
+		})
+	}
+}
+
 func TestDumpToolsLoopsToolset(t *testing.T) {
 	want := map[string]string{
 		"get_loop":            prompts.GetLoopDescription,
@@ -990,7 +1033,7 @@ func TestDumpToolsInvestigate(t *testing.T) {
 	for _, tool := range out.Tools {
 		byName[tool.Name] = true
 	}
-	for _, want := range []string{"get_logs", "get_traces", "prometheus_instant_query", "get_metric_status", "did_you_mean", "search_docs", "get_service_profile", "list_datasources", "get_entity_kpis"} {
+	for _, want := range []string{"get_logs", "get_traces", "prometheus_instant_query", "get_metric_status", "did_you_mean", "search_docs", "get_resource_link", "get_service_profile", "list_datasources", "get_entity_kpis"} {
 		if !byName[want] {
 			t.Errorf("investigate dump missing %q", want)
 		}

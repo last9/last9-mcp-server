@@ -1,0 +1,17 @@
+import 'dart:io' show Platform;
+import 'package:flutter/widgets.dart';
+import 'package:last9_rum_flutter/last9_rum_flutter.dart';
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final isIos = Platform.isIOS;
+  await L9Rum.initialize(L9RumConfig(
+    baseUrl: '{{.BaseURL}}',
+    origin: isIos ? 'ios://<bundle-id>' : 'android://<package-name>',
+    clientToken: isIos ? '<ios-client-token>' : '<android-client-token>',
+    serviceName: '{{.App}}',
+    serviceVersion: const String.fromEnvironment('APP_VERSION'),
+    deploymentEnvironment: '{{.Env}}',
+  ));
+  runApp(const MyApp());
+}
