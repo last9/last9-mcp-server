@@ -101,7 +101,7 @@ func (s *memoryTaskStore) Create(record TaskRecord) error {
 	defer s.mu.Unlock()
 	now := s.now()
 	s.pruneLocked(now)
-	if len(s.tasks) >= s.maxTasks && !s.evictTerminalLocked() {
+	if len(s.tasks) >= s.maxTasks {
 		return errTaskStoreFull
 	}
 	copyRec := record
@@ -254,21 +254,6 @@ func (s *memoryTaskStore) pruneLocked(now time.Time) {
 		kept = append(kept, id)
 	}
 	s.order = kept
-}
-
-func (s *memoryTaskStore) evictTerminalLocked() bool {
-	for idx, id := range s.order {
-		rec, ok := s.tasks[id]
-		if !ok {
-			continue
-		}
-		if isTerminalTaskStatus(rec.Status) {
-			delete(s.tasks, id)
-			s.order = append(s.order[:idx], s.order[idx+1:]...)
-			return true
-		}
-	}
-	return false
 }
 
 func cloneTaskRecord(rec *TaskRecord) TaskRecord {
