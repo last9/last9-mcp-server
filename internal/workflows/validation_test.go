@@ -34,6 +34,7 @@ func TestRequiredArgumentsRejectedBeforeWorkflowHandler(t *testing.T) {
 		{"analyze-slow-queries", "time"},
 		{"on-call-runbook", "symptom"},
 		{"author-alert", "goal"},
+		{"frontend-performance-investigation", "app"},
 	} {
 		t.Run(tc.prompt, func(t *testing.T) {
 			_, err := session.GetPrompt(context.Background(), &mcp.GetPromptParams{Name: tc.prompt})

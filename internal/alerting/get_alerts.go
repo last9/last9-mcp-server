@@ -227,12 +227,27 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 		}
 
 		// Build deep link URL
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-		dashboardURL := dlBuilder.BuildAlertingLink((timestamp-window)*1000, timestamp*1000, "", "")
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
+		fromMs := (timestamp - window) * 1000
+		toMs := timestamp * 1000
+		singleRuleID := ""
+		singleSeverity := ""
+		if len(rules) == 1 {
+			singleRuleID = rules[0].RuleID
+			singleSeverity = rules[0].Severity
+		}
+		dashboardURL := dlBuilder.BuildAlertingLink(fromMs, toMs, singleSeverity, singleRuleID)
+		meta := deeplink.ToMeta(dashboardURL)
+		if len(rules) > 0 {
+			ruleLinks := buildGetAlertsRuleLinks(dlBuilder, alertTimeWindow{fromMs: fromMs, toMs: toMs}, rules)
+			if len(ruleLinks) > 0 && meta != nil {
+				meta["links"] = ruleLinks
+			}
+		}
 		alertsResp.AlertRules = rules
 
 		return &mcp.CallToolResult{
-			Meta: deeplink.ToMeta(dashboardURL),
+			Meta: meta,
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: formattedResponse,
@@ -312,4 +327,40 @@ func formatInstanceClaim(c *AlertClaim) string {
 		out += fmt.Sprintf(" — %s", c.Note)
 	}
 	return out + "\n"
+}
+
+type alertTimeWindow struct {
+	fromMs int64
+	toMs   int64
+}
+
+func buildGetAlertsRuleLinks(dlBuilder *deeplink.Builder, win alertTimeWindow, rules []AlertRuleData) []map[string]string {
+	const maxLinks = 10
+	seen := make(map[string]struct{}, len(rules))
+	links := make([]map[string]string, 0, min(len(rules), maxLinks))
+	for _, rule := range rules {
+		if rule.RuleID == "" {
+			continue
+		}
+		if _, ok := seen[rule.RuleID]; ok {
+			continue
+		}
+		seen[rule.RuleID] = struct{}{}
+		u := dlBuilder.BuildAlertingLink(win.fromMs, win.toMs, rule.Severity, rule.RuleID)
+		if u == "" {
+			continue
+		}
+		label := rule.RuleName
+		if label == "" {
+			label = rule.RuleID
+		}
+		links = append(links, map[string]string{
+			"label": label,
+			"url":   u,
+		})
+		if len(links) >= maxLinks {
+			break
+		}
+	}
+	return links
 }

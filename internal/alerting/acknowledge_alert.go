@@ -17,13 +17,13 @@ import (
 )
 
 type AcknowledgeAlertArgs struct {
-	AlertGroupID        string `json:"alert_group_id" jsonschema:"(Required) Alert group id from get_alerts"`
-	RuleID              string `json:"rule_id" jsonschema:"(Required) Alert rule id from get_alerts"`
-	RuleType            string `json:"rule_type" jsonschema:"(Required) Alert rule type from get_alerts"`
+	AlertGroupID        string `json:"alert_group_id" jsonschema:"(Required) Group ID from get_alerts"`
+	RuleID              string `json:"rule_id" jsonschema:"(Required) Rule ID from get_alerts"`
+	RuleType            string `json:"rule_type" jsonschema:"(Required) Rule type from get_alerts"`
 	Severity            string `json:"severity,omitempty" jsonschema:"Optional: breach or threat"`
 	LabelHash           string `json:"label_hash,omitempty" jsonschema:"Optional instance label_hash"`
 	Action              string `json:"action,omitempty" jsonschema:"ack (default) or unack"`
-	MuteUntil           int64  `json:"mute_until,omitempty" jsonschema:"Already-applied mute deadline (Unix s)"`
+	MuteUntil           int64  `json:"mute_until,omitempty" jsonschema:"ack only. Existing mute deadline in Unix seconds, 0 or omitted for none. Does not mute."`
 	MuteDurationMinutes int64  `json:"mute_duration_minutes,omitempty" jsonschema:"Mute rule for N min on ack"`
 	Note                string `json:"note,omitempty" jsonschema:"Triage note (max 500 chars)"`
 }

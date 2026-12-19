@@ -16,6 +16,7 @@ var named = map[string][]string{
 		"get_service_profile",
 		"get_logs",
 		"get_service_logs",
+		"get_related_logs",
 		"get_log_patterns",
 		"get_emerging_log_patterns",
 		"get_log_attributes",
@@ -34,6 +35,7 @@ var named = map[string][]string{
 		"get_trace_attribute_values",
 		"get_trace_attribute_deviations",
 		"get_trace_waterfall",
+		"get_exceptions",
 	},
 	"metrics": {
 		"did_you_mean",
@@ -118,6 +120,17 @@ var named = map[string][]string{
 		"get_top_functions",
 		"get_profile_summary",
 	},
+	"rum": {
+		"list_rum_applications",
+		"get_rum_summary",
+		"get_rum_errors",
+		"get_rum_setup",
+		"get_rum_vitals_breakdown",
+		"search_rum_sessions",
+		"get_rum_session",
+		"get_rum_network",
+		"get_trace_waterfall",
+	},
 	"grafana": {
 		"grafana_search_dashboards",
 		"grafana_get_dashboard",
@@ -133,12 +146,18 @@ var core = []string{
 	"get_current_time",
 	"get_workspace_overview",
 	"search_docs",
+	"get_resource_link",
 }
 
 // feedback tools join every named toolset so any agent can report a problem. The
 // investigate composite leaves them out: its surface and instructions are eval-budgeted.
 var feedback = []string{
 	"send_feedback",
+}
+
+// AI knowledge search joins named toolsets but not the eval-budgeted investigate composite.
+var knowledge = []string{
+	"search_ai_knowledge",
 }
 
 // discovery tools included in the investigate composite (R9a).
@@ -267,6 +286,9 @@ func Parse(spec string) (Set, error) {
 				out[tool] = struct{}{}
 			}
 			for _, tool := range feedback {
+				out[tool] = struct{}{}
+			}
+			for _, tool := range knowledge {
 				out[tool] = struct{}{}
 			}
 		}
