@@ -12,14 +12,13 @@ type dashboardVariableType struct {
 }
 
 var dashboardVariableFields = map[string]any{
-	"target":       map[string]any{"type": "string"},
+	"target":       map[string]any{"type": "string", "description": "Persisted variable id."},
 	"display_name": map[string]any{"type": "string"},
-	"type":         map[string]any{"type": "string", "enum": []string{"static", "label", "adhoc"}},
-	"source":       map[string]any{"type": "string"},
+	"source":       map[string]any{"type": "string", "description": "Required for label: metric label name."},
 	"multiple":     map[string]any{"type": "boolean"},
 	"matches":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-	"values":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-	"telemetry":    map[string]any{"type": "string", "enum": []string{"metrics"}},
+	"values":       map[string]any{"type": "array", "description": "Required for static.", "items": map[string]any{"type": "string"}},
+	"telemetry":    map[string]any{"type": "string", "description": "Required for adhoc.", "enum": []string{"metrics"}},
 }
 
 var dashboardVariableTypes = map[string]dashboardVariableType{
@@ -29,27 +28,18 @@ var dashboardVariableTypes = map[string]dashboardVariableType{
 }
 
 func dashboardVariableSchema() map[string]any {
-	types := make([]string, 0, len(dashboardVariableTypes))
+	variableTypes := make([]string, 0, len(dashboardVariableTypes))
 	for variableType := range dashboardVariableTypes {
-		types = append(types, variableType)
+		variableTypes = append(variableTypes, variableType)
 	}
-	slices.Sort(types)
-	oneOf := make([]any, 0, len(types))
-	for _, variableType := range types {
-		contract := dashboardVariableTypes[variableType]
-		required := []string{"target", "type"}
-		for field := range contract.required {
-			required = append(required, field)
-		}
-		slices.Sort(required)
-		properties := map[string]any{"type": map[string]any{"const": variableType}}
-		for field, value := range contract.fixed {
-			properties[field] = map[string]any{"const": value}
-		}
-		oneOf = append(oneOf, map[string]any{"required": required, "properties": properties})
+	slices.Sort(variableTypes)
+	properties := make(map[string]any, len(dashboardVariableFields)+1)
+	for field, schema := range dashboardVariableFields {
+		properties[field] = schema
 	}
+	properties["type"] = map[string]any{"type": "string", "enum": variableTypes}
 	return map[string]any{
-		"type": "object", "properties": dashboardVariableFields, "oneOf": oneOf,
+		"type": "object", "required": []string{"target", "type"}, "properties": properties,
 	}
 }
 

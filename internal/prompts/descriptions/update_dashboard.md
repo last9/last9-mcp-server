@@ -5,7 +5,4 @@ Use only to restructure most of a dashboard: full replacement: existing dashboar
 ## When not to use
 - Add, edit, remove or move individual panels: `patch_dashboard`
 
-## Output shape
-Dashboard.
-
 Readonly system dashboards return an error. `dashboard is locked`: `created_by`/admin: `set_dashboard_lock` or `create_dashboard`.
