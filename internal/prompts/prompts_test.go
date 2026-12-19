@@ -202,11 +202,12 @@ func TestGetSessionReplayDescriptionDocumentsBothModes(t *testing.T) {
 		"omit `session_id`",
 		"50",
 		"next_cursor",
-		"`to` is exclusive",
-		"availability and stream bounds",
+		"as `cursor`",
+		"`to` exclusive",
+		"availability + stream bounds",
 		"returned `stream_id`",
-		"timestamped link",
-		"`offset_ms` is milliseconds from stream start (default 0)",
+		"Link:",
+		"`offset_ms` = ms from stream start (default 0)",
 	} {
 		if !strings.Contains(prompts.GetSessionReplayDescription, want) {
 			t.Errorf("GetSessionReplayDescription missing %q", want)
