@@ -112,11 +112,13 @@ func handleUnackAlert(ctx context.Context, api *last9api.Client, cfg models.Conf
 	}
 	if existingMuteUntil > utils.Now().Unix() {
 		zero := int64(0)
-		_ = entities.PatchAlertRule(ctx, api, entities.AlertRuleInput{
+		if err := entities.PatchAlertRule(ctx, api, entities.AlertRuleInput{
 			EntityID: args.AlertGroupID,
 			RuleID:   args.RuleID,
 			Body:     alertPatchBody{MuteUntil: &zero},
-		})
+		}); err != nil {
+			return utils.ToolErrorResult("the acknowledgement was released, but the rule is still muted; use mute_alert_group with until 0 to unmute it"), nil, nil
+		}
 	}
 	return alertMutationResult(cfg, nil, `{"released":true}`), nil, nil
 }
