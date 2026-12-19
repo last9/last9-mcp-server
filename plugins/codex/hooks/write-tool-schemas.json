@@ -765,6 +765,7 @@
           },
           "variables": {
             "items": {
+              "additionalProperties": false,
               "oneOf": [
                 {
                   "properties": {
@@ -799,6 +800,9 @@
               ],
               "properties": {
                 "display_name": {
+                  "type": "string"
+                },
+                "id": {
                   "type": "string"
                 },
                 "matches": {
@@ -1808,6 +1812,7 @@
           },
           "variables": {
             "items": {
+              "additionalProperties": false,
               "oneOf": [
                 {
                   "properties": {
@@ -1842,6 +1847,9 @@
               ],
               "properties": {
                 "display_name": {
+                  "type": "string"
+                },
+                "id": {
                   "type": "string"
                 },
                 "matches": {

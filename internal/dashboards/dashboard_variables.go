@@ -17,6 +17,7 @@ type dashboardVariableField struct {
 }
 
 var dashboardVariableFields = map[string]dashboardVariableField{
+	"id":           {schema: map[string]any{"type": "string"}, validate: dashboardVariableString},
 	"target":       {schema: map[string]any{"type": "string"}, validate: dashboardVariableString},
 	"display_name": {schema: map[string]any{"type": "string"}, validate: dashboardVariableString},
 	"source":       {schema: map[string]any{"type": "string"}, validate: dashboardVariableString},
@@ -56,7 +57,7 @@ func dashboardVariableSchema() map[string]any {
 	}
 	properties["type"] = map[string]any{"type": "string"}
 	return map[string]any{
-		"type": "object", "required": []string{"target", "type"}, "properties": properties, "oneOf": variants,
+		"type": "object", "required": []string{"target", "type"}, "properties": properties, "oneOf": variants, "additionalProperties": false,
 	}
 }
 
@@ -118,6 +119,26 @@ func validateDashboardVariable(variable map[string]any, path string) error {
 	}
 	if _, ok := variable["query_type"]; ok {
 		return fmt.Errorf("%s.query_type is unsupported; variables do not store query expressions", path)
+	}
+	fields := make([]string, 0, len(variable))
+	for field := range variable {
+		if field == "type" {
+			continue
+		}
+		if _, supported := dashboardVariableFields[field]; supported {
+			continue
+		}
+		fields = append(fields, field)
+	}
+	slices.Sort(fields)
+	if len(fields) > 0 {
+		supportedFields := make([]string, 0, len(dashboardVariableFields)+1)
+		for field := range dashboardVariableFields {
+			supportedFields = append(supportedFields, field)
+		}
+		supportedFields = append(supportedFields, "type")
+		slices.Sort(supportedFields)
+		return fmt.Errorf("%s.%s is unsupported; supported fields are %s", path, fields[0], strings.Join(supportedFields, ", "))
 	}
 	for field, diagnostic := range contract.required {
 		value, ok := variable[field]

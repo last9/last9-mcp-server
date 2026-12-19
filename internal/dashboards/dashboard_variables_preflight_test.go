@@ -31,6 +31,9 @@ func TestDashboardWritesRejectInvalidVariablesBeforeIO(t *testing.T) {
 		{"label matches non-string", map[string]any{"target": "env", "type": "label", "source": "env", "matches": []any{1}}, "matches[0]: got"},
 		{"adhoc telemetry boolean", map[string]any{"target": "scope", "type": "adhoc", "telemetry": true}, "telemetry: got bool, want a string"},
 		{"query field", map[string]any{"type": "label", "target": "env", "source": "env", "query": "label_values(env)"}, "query is unsupported"},
+		{"static unknown field", map[string]any{"target": "env", "type": "static", "values": []any{"prod"}, "options": []any{}}, "options is unsupported"},
+		{"label unknown field", map[string]any{"target": "env", "type": "label", "source": "env", "regex": "prod.*"}, "regex is unsupported"},
+		{"adhoc unknown field", map[string]any{"target": "scope", "type": "adhoc", "telemetry": "metrics", "hide": 1}, "hide is unsupported"},
 		{"empty variable", map[string]any{}, "type is required"},
 	}
 	for _, tc := range tests {

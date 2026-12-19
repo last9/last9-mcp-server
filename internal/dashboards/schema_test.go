@@ -76,7 +76,7 @@ func TestDashboardInputSchemasExposePersistedVariableFields(t *testing.T) {
 			items := variables["items"].(map[string]interface{})
 			variableProperties := items["properties"].(map[string]interface{})
 
-			for _, field := range []string{"target", "display_name", "type", "source", "multiple", "matches", "values", "telemetry"} {
+			for _, field := range []string{"id", "target", "display_name", "type", "source", "multiple", "matches", "values", "telemetry"} {
 				if _, ok := variableProperties[field]; !ok {
 					t.Errorf("variable schema omits %q", field)
 				}
@@ -123,6 +123,7 @@ func TestDashboardInputSchemasRequireFieldsByVariableType(t *testing.T) {
 		{name: "label valid", variable: map[string]any{"target": "env", "type": "label", "source": "env"}},
 		{name: "adhoc missing telemetry", variable: map[string]any{"target": "scope", "type": "adhoc"}, wantErr: true},
 		{name: "adhoc valid", variable: map[string]any{"target": "scope", "type": "adhoc", "telemetry": "metrics"}},
+		{name: "unknown field", variable: map[string]any{"target": "env", "type": "label", "source": "env", "regex": "prod.*"}, wantErr: true},
 	}
 
 	for _, operation := range []string{"create", "update"} {
