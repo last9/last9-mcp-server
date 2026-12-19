@@ -63,12 +63,12 @@ const (
 
 	// ToolCallTimeout is the overall deadline of one tool call, across every
 	// upstream request it makes (chunks, probes, follow-ups).
-	ToolCallTimeout = LogToolTimeoutBudget
+	ToolCallTimeout = DefaultHTTPTimeout
 
 	// LogSearchTimeout bounds one server-side log search. Well under
-	// ToolCallTimeout so a slow body search fails fast with narrowing advice
+	// LogToolTimeoutBudget so a slow body search fails fast with narrowing advice
 	// instead of holding the agent for the full client timeout.
-	LogSearchTimeout = ToolCallTimeout - 5*time.Second
+	LogSearchTimeout = LogToolTimeoutBudget - 5*time.Second
 )
 
 // HTTP Headers
