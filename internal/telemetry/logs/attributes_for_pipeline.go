@@ -24,7 +24,7 @@ import (
 // GetLogAttributesForPipelineArgs represents the input arguments for the
 // get_log_attributes_for_pipeline tool.
 type GetLogAttributesForPipelineArgs struct {
-	Pipeline        []map[string]interface{} `json:"pipeline,omitempty" jsonschema:"(Required) Filter stages. Discover HTTP status fields before counting, e.g. [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"<service>\"]}]}}]"`
+	Pipeline        []map[string]interface{} `json:"pipeline,omitempty" jsonschema:"(Required) Filter stages (pipeline, not logjson_query). Discover HTTP status fields before counting, e.g. [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"<service>\"]}]}}]"`
 	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 15)"`
 	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
 	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
