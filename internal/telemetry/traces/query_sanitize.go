@@ -3,6 +3,8 @@ package traces
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -10,6 +12,20 @@ import (
 	"last9-mcp/internal/telemetry"
 	"last9-mcp/internal/utils"
 )
+
+var traceAggregateFieldRef = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*(?:(?:\.[A-Za-z_][A-Za-z0-9_]*)|(?:\[[0-9]+\]))*|[0-9]+[A-Za-z_][A-Za-z0-9_]*)$`)
+
+var traceStringFields = map[string]struct{}{
+	"ParentSpanId":  {},
+	"ServiceName":   {},
+	"SpanId":        {},
+	"SpanKind":      {},
+	"SpanName":      {},
+	"StatusCode":    {},
+	"StatusMessage": {},
+	"TraceId":       {},
+	"TraceState":    {},
+}
 
 var traceFilterFieldOperators = map[string]struct{}{
 	"$contains":          {},
@@ -42,17 +58,55 @@ var traceFilterLogicalOperators = map[string]struct{}{
 	"$not": {},
 }
 
+type traceValidationContext struct {
+	availableOutputs map[string]struct{}
+	shadowedOutputs  map[string]struct{}
+	// groupedOutputs and selectedOutputs type each groupby alias and select
+	// label by its source, so an output is never classified by its spelling.
+	groupedOutputs  map[string]traceColumnKind
+	selectedOutputs map[string]traceColumnKind
+}
+
+type traceColumnKind uint8
+
+const (
+	traceColumnUnknown traceColumnKind = iota
+	traceColumnNumeric
+	traceColumnString
+)
+
 // SanitizeTraceJSONQuery validates a tracejson_query pipeline before forwarding
 // to the API. It catches common LLM mistakes and returns descriptive errors so
 // the model can self-correct without waiting for a 400 from the upstream API.
 // Normalizations are applied in place — callers forward the slice they passed in.
 func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
+	hasResult := false
+	var groupedOutputs, selectedOutputs map[string]traceColumnKind
 	for i, stage := range stages {
 		stageType, _ := stage["type"].(string)
 		path := fmt.Sprintf("tracejson_query[%d]", i)
+		validation := traceValidationContext{
+			availableOutputs: telemetry.CollectAggregateOutputAliases(stages, i),
+			shadowedOutputs:  telemetry.CollectShadowedStageAliases(stages, i),
+			groupedOutputs:   groupedOutputs,
+			selectedOutputs:  selectedOutputs,
+		}
+		applyImplicitQuantileExactDefault(stage, hasResult)
 
 		if err := validateStageKeys(stage, stageType, path); err != nil {
 			return err
+		}
+		var stageGroupedOutputs map[string]traceColumnKind
+		if stageType == "window_aggregate" {
+			// Compute groupby output kinds after validateWindowAggregateStage normalizes keys.
+			stageGroupedOutputs = traceGroupedOutputKinds(stage, validation)
+			validation.groupedOutputs = map[string]traceColumnKind{}
+			maps.Copy(validation.groupedOutputs, groupedOutputs)
+			maps.Copy(validation.groupedOutputs, stageGroupedOutputs)
+			function, _ := stage["function"].(map[string]interface{})
+			if err := validateTraceAggregateReferences(function, path+".function", validation); err != nil {
+				return err
+			}
 		}
 
 		if stageType == "filter" || stageType == "where" {
@@ -69,7 +123,7 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 				if err := validateTraceFilterCondition(query, path+".query"); err != nil {
 					return err
 				}
-				if err := validateFilterFields(query, path+".query"); err != nil {
+				if err := validateFilterFields(query, path+".query", validation); err != nil {
 					return err
 				}
 				// tracejson requires the top-level filter query to be wrapped in a
@@ -82,7 +136,14 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 		}
 
 		if stageType == "aggregate" {
-			if err := validateAggregateStage(stage, path); err != nil {
+			if err := sanitizeTraceGroupBy(stage, path); err != nil {
+				return err
+			}
+			stageGroupedOutputs = traceGroupedOutputKinds(stage, validation)
+			validation.groupedOutputs = map[string]traceColumnKind{}
+			maps.Copy(validation.groupedOutputs, groupedOutputs)
+			maps.Copy(validation.groupedOutputs, stageGroupedOutputs)
+			if err := validateAggregateStage(stage, path, validation); err != nil {
 				return err
 			}
 		}
@@ -91,6 +152,9 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 			if err := normalizeTransformStage(stage, path); err != nil {
 				return err
 			}
+		}
+		if err := validateTraceStageReferences(stage, path, validation); err != nil {
+			return err
 		}
 
 		if stageType == "select" && i == len(stages)-1 {
@@ -106,8 +170,76 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 				}
 			}
 		}
+
+		switch stageType {
+		case "aggregate", "window_aggregate":
+			hasResult = traceStageHasResult(stage, stageType)
+			groupedOutputs = stageGroupedOutputs
+			selectedOutputs = nil
+		case "select":
+			selectedOutputs, hasResult = traceSelectOutputs(stage, validation, hasResult)
+		}
 	}
 	return nil
+}
+
+func applyImplicitQuantileExactDefault(stage map[string]interface{}, hasResult bool) {
+	if !hasResult {
+		return
+	}
+	apply := func(function map[string]interface{}) {
+		for name, rawArgs := range function {
+			if name != "$quantile_exact" {
+				continue
+			}
+			if args, ok := rawArgs.([]interface{}); ok {
+				function[name] = telemetry.DefaultQuantileExactField(args, true)
+			}
+			break
+		}
+	}
+	switch stage["type"] {
+	case "window_aggregate":
+		if function, ok := stage["function"].(map[string]interface{}); ok {
+			apply(function)
+		}
+	case "aggregate":
+		aggregates, _ := stage["aggregates"].([]interface{})
+		for _, raw := range aggregates {
+			entry, _ := raw.(map[string]interface{})
+			function, _ := entry["function"].(map[string]interface{})
+			apply(function)
+		}
+	}
+}
+
+func traceStageHasResult(stage map[string]interface{}, stageType string) bool {
+	if stageType == "window_aggregate" {
+		if alias, _ := stage["as"].(string); alias == "" || alias == "__result__" {
+			return true
+		}
+		groupBy, _ := stage["groupby"].(map[string]interface{})
+		for _, alias := range groupBy {
+			if alias == "__result__" {
+				return true
+			}
+		}
+		return false
+	}
+	aggregates, _ := stage["aggregates"].([]interface{})
+	for _, raw := range aggregates {
+		entry, _ := raw.(map[string]interface{})
+		if entry["as"] == "__result__" {
+			return true
+		}
+	}
+	groupBy, _ := stage["groupby"].(map[string]interface{})
+	for _, alias := range groupBy {
+		if alias == "__result__" {
+			return true
+		}
+	}
+	return false
 }
 
 // SanitizeTraceFilterConditions is SanitizeTraceJSONQuery without the top-level
@@ -134,7 +266,7 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 			if err := validateTraceFilterCondition(cond, path); err != nil {
 				return nil, err
 			}
-			if err := validateFilterFields(cond, path); err != nil {
+			if err := validateFilterFields(cond, path, traceValidationContext{}); err != nil {
 				return nil, err
 			}
 			sanitized = append(sanitized, cond)
@@ -373,18 +505,18 @@ func validateTraceFilterCondition(value interface{}, path string) error {
 // validateFilterFields walks the query tree and checks every string field operand
 // for common LLM mistakes: flat resource_ prefix, double-quoted attribute syntax,
 // and dot-notation field names.
-func validateFilterFields(value interface{}, path string) error {
+func validateFilterFields(value interface{}, path string, validation traceValidationContext) error {
 	switch typed := value.(type) {
 	case []interface{}:
 		for i, item := range typed {
-			if err := validateFilterFields(item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+			if err := validateFilterFields(item, fmt.Sprintf("%s[%d]", path, i), validation); err != nil {
 				return err
 			}
 		}
 	case map[string]interface{}:
 		for key, item := range typed {
 			if _, isLogical := traceFilterLogicalOperators[key]; isLogical {
-				if err := validateFilterFields(item, path+"."+key); err != nil {
+				if err := validateFilterFields(item, path+"."+key, validation); err != nil {
 					return err
 				}
 				continue
@@ -396,8 +528,23 @@ func validateFilterFields(value interface{}, path string) error {
 						return err
 					}
 				}
+				if len(args) == 2 {
+					field, _ := args[0].(string)
+					if e := telemetry.CheckNumericComparison(telemetry.Comparison{Operator: key, Field: field, Value: args[1], Path: fmt.Sprintf("%s.%s[1]", path, key)}); e != nil {
+						return &tracePipelineError{category: traceCategoryInvalidField, path: e.Path, msg: e.Message}
+					}
+				}
 				if fieldStr, ok := args[0].(string); ok {
-					if err := validateFieldSyntax(fieldStr, fmt.Sprintf("%s.%s[0]", path, key)); err != nil {
+					fieldPath := fmt.Sprintf("%s.%s[0]", path, key)
+					if key == "$neq" && len(args) == 2 && args[1] == "" {
+						if _, isOutput := validation.availableOutputs[fieldStr]; isOutput {
+							return &tracePipelineError{category: traceCategoryInvalidField, path: fieldPath, msg: fmt.Sprintf("aggregate output %q is never null at %s; remove the redundant $notnull filter", fieldStr, fieldPath)}
+						}
+					}
+					if _, err := validateTraceReference(fieldStr, fieldPath, validation); err != nil {
+						return err
+					}
+					if err := validateFieldSyntax(fieldStr, fieldPath); err != nil {
 						return err
 					}
 					if _, isEquality := traceIDEqualityOperators[key]; isEquality && len(args) == 2 {
@@ -699,20 +846,17 @@ func validateWindowAggregateStage(stage map[string]interface{}, path string) err
 		return err
 	}
 	if function, ok := stage["function"].(map[string]interface{}); ok {
-		if err := validateTraceQuantileFunction(function, path+".function"); err != nil {
-			return err
-		}
 		if err := sanitizeTraceAggregateFunctionFields(function, path+".function"); err != nil {
 			return err
 		}
+		if err := validateTraceAggregateFunction(function, path+".function"); err != nil {
+			return err
+		}
 	}
-	return nil
+	return validateTraceAlias(stage["as"], path+".as")
 }
 
-func validateAggregateStage(stage map[string]interface{}, path string) error {
-	if err := sanitizeTraceGroupBy(stage, path); err != nil {
-		return err
-	}
+func validateAggregateStage(stage map[string]interface{}, path string, validation traceValidationContext) error {
 
 	rawAggregates, ok := stage["aggregates"]
 	if !ok {
@@ -749,11 +893,187 @@ func validateAggregateStage(stage map[string]interface{}, path string) error {
 				)
 			}
 			if function, ok := fn.(map[string]interface{}); ok {
-				fnPath := fmt.Sprintf("%s.aggregates[%d].function", path, j)
-				if err := validateTraceQuantileFunction(function, fnPath); err != nil {
+				functionPath := fmt.Sprintf("%s.aggregates[%d].function", path, j)
+				if err := sanitizeTraceAggregateFunctionFields(function, functionPath); err != nil {
 					return err
 				}
-				if err := sanitizeTraceAggregateFunctionFields(function, fnPath); err != nil {
+				if err := validateTraceAggregateFunction(function, functionPath); err != nil {
+					return err
+				}
+				if err := validateTraceAggregateReferences(function, functionPath, validation); err != nil {
+					return err
+				}
+			}
+		}
+		if err := validateTraceAlias(entry["as"], fmt.Sprintf("%s.aggregates[%d].as", path, j)); err != nil {
+			return err
+		}
+	}
+	groupBy, _ := stage["groupby"].(map[string]interface{})
+	for field := range groupBy {
+		if _, err := validateTraceReference(field, path+".groupby."+field, validation); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateTraceAggregateReferences(function map[string]interface{}, path string, validation traceValidationContext) error {
+	for name, raw := range function {
+		args, _ := raw.([]interface{})
+		field, i, ok := telemetry.AggregateFieldArg(name, args)
+		if !ok {
+			continue
+		}
+		fieldPath := fmt.Sprintf("%s.%s[%d]", path, name, i)
+		kind, err := validateTraceReference(field, fieldPath, validation)
+		if err != nil {
+			return err
+		}
+		base := strings.TrimSuffix(name, "_over_time")
+		if base == "$count" || base == "$rate" || base == "$uniq" {
+			continue
+		}
+		if kind != traceColumnString {
+			continue
+		}
+		if _, builtIn := traceStringFields[field]; builtIn {
+			return &tracePipelineError{
+				category: traceCategoryInvalidField,
+				path:     fieldPath,
+				msg:      fmt.Sprintf("%s field %q at %s must be numeric; use Duration or a numeric attribute/resource field", name, field, fieldPath),
+			}
+		}
+		return &tracePipelineError{
+			category: traceCategoryInvalidField,
+			path:     fieldPath,
+			msg:      fmt.Sprintf("%s field %q at %s is a string-backed output and cannot be used by a numeric aggregate", name, field, fieldPath),
+		}
+	}
+	return nil
+}
+
+// traceGroupedOutputKinds types each groupby alias by its source column.
+func traceGroupedOutputKinds(stage map[string]interface{}, validation traceValidationContext) map[string]traceColumnKind {
+	grouped := map[string]traceColumnKind{}
+	groupBy, _ := stage["groupby"].(map[string]interface{})
+	for field, rawAlias := range groupBy {
+		alias, _ := rawAlias.(string)
+		if alias == "" {
+			continue
+		}
+		grouped[alias], _ = validateTraceReference(field, "", validation)
+	}
+	return grouped
+}
+
+// traceSelectOutputs types each select label by its source column.
+// An empty label retains the field's name and type. Earlier labels stay
+// visible unless the select projects without a wildcard.
+func traceSelectOutputs(stage map[string]interface{}, validation traceValidationContext, hadResult bool) (map[string]traceColumnKind, bool) {
+	labels, _ := stage["labels"].(map[string]interface{})
+	selected := map[string]traceColumnKind{}
+	_, wildcard := labels["*"]
+	hasResult := hadResult && (wildcard || len(labels) == 0)
+	if wildcard || len(labels) == 0 {
+		for label, kind := range validation.selectedOutputs {
+			selected[label] = kind
+		}
+	}
+	for field, rawLabel := range labels {
+		if field == "*" {
+			continue
+		}
+		label, _ := rawLabel.(string)
+		if label == "" {
+			label = field
+		}
+		kind, _ := validateTraceReference(field, "", validation)
+		selected[label] = kind
+		if label == "__result__" {
+			hasResult = true
+		}
+	}
+	return selected, hasResult
+}
+
+func validateTraceReference(field, path string, validation traceValidationContext) (traceColumnKind, error) {
+	if kind, selected := validation.selectedOutputs[field]; selected {
+		return kind, nil
+	}
+	if kind, grouped := validation.groupedOutputs[field]; grouped {
+		return kind, nil
+	}
+	if _, available := validation.availableOutputs[field]; available {
+		return traceColumnNumeric, nil
+	}
+	name := wrappedTraceFieldName(field)
+	if name == "" {
+		name = field
+	}
+	if _, available := validation.availableOutputs[name]; available {
+		return traceColumnUnknown, &tracePipelineError{category: traceCategoryInvalidField, path: path, msg: fmt.Sprintf("aggregate output %q must be referenced as %q, not %q", name, name, field)}
+	}
+	if _, shadowed := validation.shadowedOutputs[name]; shadowed {
+		return traceColumnUnknown, &tracePipelineError{category: traceCategoryInvalidField, path: path, msg: fmt.Sprintf("aggregate output %q is not available at %s; use an output from the closest aggregate stage", name, path)}
+	}
+	if err := validateFieldSyntax(field, path); err != nil {
+		return traceColumnUnknown, err
+	}
+	if _, stringBacked := traceStringFields[field]; stringBacked {
+		return traceColumnString, nil
+	}
+	return traceColumnUnknown, nil
+}
+
+func validateTraceStageReferences(stage map[string]interface{}, path string, validation traceValidationContext) error {
+	check := func(field, fieldPath string) error {
+		if field == "" || field == "*" {
+			return nil
+		}
+		_, err := validateTraceReference(field, fieldPath, validation)
+		return err
+	}
+	switch stage["type"] {
+	case "window_aggregate":
+		groupBy, _ := stage["groupby"].(map[string]interface{})
+		for field := range groupBy {
+			if err := check(field, path+".groupby."+field); err != nil {
+				return err
+			}
+		}
+	case "parse":
+		field, _ := stage["field"].(string)
+		return check(field, path+".field")
+	case "transform":
+		transforms, _ := stage["transforms"].([]interface{})
+		for i, raw := range transforms {
+			entry, _ := raw.(map[string]interface{})
+			function, _ := entry["function"].(map[string]interface{})
+			for name, rawArgs := range function {
+				args, _ := rawArgs.([]interface{})
+				for _, argIndex := range traceTransformFieldArgs(name, len(args)) {
+					field, _ := args[argIndex].(string)
+					if err := check(field, fmt.Sprintf("%s.transforms[%d].function.%s[%d]", path, i, name, argIndex)); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	case "select":
+		labels, _ := stage["labels"].(map[string]interface{})
+		for field := range labels {
+			if err := check(field, path+".labels."+field); err != nil {
+				return err
+			}
+		}
+		switch order := stage["order"].(type) {
+		case string:
+			return check(order, path+".order")
+		case []interface{}:
+			for i, raw := range order {
+				field, _ := raw.(string)
+				if err := check(field, fmt.Sprintf("%s.order[%d]", path, i)); err != nil {
 					return err
 				}
 			}
@@ -762,20 +1082,26 @@ func validateAggregateStage(stage map[string]interface{}, path string) error {
 	return nil
 }
 
-var traceAggregateFieldArgIndexes = map[string][]int{
-	"$apdex_score":    {1},
-	"$avg":            {0},
-	"$max":            {0},
-	"$median":         {0},
-	"$min":            {0},
-	"$quantile":       {1},
-	"$quantile_exact": {1},
-	"$stddev":         {0},
-	"$stddev_pop":     {0},
-	"$sum":            {0},
-	"$uniq":           {0},
-	"$variance":       {0},
-	"$variance_pop":   {0},
+func traceTransformFieldArgs(name string, argCount int) []int {
+	switch name {
+	case "$concat":
+		indexes := make([]int, argCount)
+		for i := range indexes {
+			indexes[i] = i
+		}
+		return indexes
+	case "$join":
+		indexes := make([]int, 0, max(0, argCount-1))
+		for i := 1; i < argCount; i++ {
+			indexes = append(indexes, i)
+		}
+		return indexes
+	case "$split", "$split_into", "$replace_regex", "$length", "$arrayElement":
+		if argCount > 0 {
+			return []int{0}
+		}
+	}
+	return nil
 }
 
 func sanitizeTraceGroupBy(stage map[string]interface{}, path string) error {
@@ -831,40 +1157,59 @@ func sanitizeTraceAggregateFunctionFields(function map[string]interface{}, path 
 	sort.Strings(ops)
 
 	for _, op := range ops {
-		indexes, ok := traceAggregateFieldArgIndexes[op]
-		if !ok {
-			continue
-		}
 		args, ok := function[op].([]interface{})
 		if !ok {
 			continue
 		}
-		for _, idx := range indexes {
-			if idx >= len(args) {
-				continue
-			}
-			fieldRef, ok := args[idx].(string)
-			if !ok {
-				continue
-			}
-			normalized := normalizeTraceFilterField(fieldRef)
-			if err := validateFieldSyntax(normalized, fmt.Sprintf("%s.%s[%d]", path, op, idx)); err != nil {
-				return err
-			}
-			args[idx] = normalized
+		fieldRef, idx, ok := telemetry.AggregateFieldArg(op, args)
+		if !ok {
+			continue
 		}
+		normalized := normalizeTraceFilterField(fieldRef)
+		p := fmt.Sprintf("%s.%s[%d]", path, op, idx)
+		if err := validateFieldSyntax(normalized, p); err != nil {
+			return &tracePipelineError{category: traceCategoryInvalidField, path: p, msg: err.Error()}
+		}
+		args[idx] = normalized
 	}
 	return nil
 }
 
-func validateTraceQuantileFunction(function map[string]interface{}, path string) error {
-	err := telemetry.ValidateQuantileFunction(function, path)
-	if err == nil {
-		return nil
+func wrappedTraceFieldName(field string) string {
+	for _, prefix := range []string{"attributes['", "resources['"} {
+		if strings.HasPrefix(field, prefix) && strings.HasSuffix(field, "']") {
+			return strings.TrimSuffix(strings.TrimPrefix(field, prefix), "']")
+		}
 	}
-	return &tracePipelineError{
-		category: traceCategoryInvalidField,
-		path:     err.Path,
-		msg:      err.Error(),
+	return ""
+}
+
+func validateTraceAggregateFunction(function map[string]interface{}, path string) error {
+	if e := telemetry.ValidateAggregateFunction(function, path); e != nil {
+		return &tracePipelineError{category: traceCategoryInvalidField, path: e.Path, msg: e.Message}
 	}
+	for name, raw := range function {
+		args, _ := raw.([]interface{})
+		field, i, ok := telemetry.AggregateFieldArg(name, args)
+		if !ok || traceAggregateFieldRef.MatchString(field) || telemetry.IsMapFieldRef(field) {
+			continue
+		}
+		p := fmt.Sprintf("%s.%s[%d]", path, name, i)
+		msg := fmt.Sprintf("invalid aggregate field %q at %s: use a column such as Duration, attributes['key'], resources['key'], or a name set by an earlier stage", field, p)
+		if err := validateFieldSyntax(field, p); err != nil {
+			msg = err.Error()
+		}
+		return &tracePipelineError{category: traceCategoryInvalidField, path: p, msg: msg}
+	}
+	return nil
+}
+
+func validateTraceAlias(as interface{}, path string) error {
+	if as == "" {
+		return &tracePipelineError{category: traceCategoryInvalidField, path: path, msg: fmt.Sprintf("%s must be a non-empty output name", path)}
+	}
+	if e := telemetry.ValidateAggregateAlias(as, path); e != nil {
+		return &tracePipelineError{category: traceCategoryInvalidField, path: e.Path, msg: e.Message}
+	}
+	return nil
 }
