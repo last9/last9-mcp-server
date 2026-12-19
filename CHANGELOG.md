@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - In `--http` mode, an `X-Last9-User-Scopes` header without `write` (for example `read`) serves that request the `--read-only` surface, in standard or Code Mode, intersected with its toolsets, and its instructions explain how to get write access. `--read-only` servers now carry the same instructions note. The header is meant for a gateway that verified the token. Without the header, or with `write` in it, requests are served exactly as before, and it never re-enables tools hidden by `--read-only` (#890).
+- `--http` mode accepts install attribution via `?ref=<surface>`, path aliases `/mcp/r/<ref>` and `/r/<ref>`, or `X-Last9-Ref`; persists `ref` in the `Mcp-Session-Id` across follow-up calls and records `mcp.install.ref` on tools/call spans (this wrapper adds no prompt, argument, or result data). Hosted `app.last9.io/api/mcp` attribution still waits on the gateway deploy plus this server (#852).
 - `rum` toolset (`--toolsets=rum`): `list_rum_applications`, `get_rum_summary`, `get_rum_vitals_breakdown`, `get_rum_errors`, `search_rum_sessions`, `get_rum_session`, `get_rum_network`, and `get_rum_setup` (plus `get_trace_waterfall` for browser-to-backend trace drilldown) (#913).
 - `rum-setup` and `frontend-performance-investigation` skills and MCP workflow prompts (#913).
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
