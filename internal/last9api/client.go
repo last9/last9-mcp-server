@@ -10,8 +10,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
+	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 )
@@ -37,6 +40,7 @@ type Request struct {
 
 type options struct {
 	query            url.Values
+	deadlineHeader   bool
 	regionHeader     bool
 	regionQuery      bool
 	requiredBody     bool
@@ -49,6 +53,8 @@ type Option func(*options)
 func WithSuccessStatus(status int) Option { return func(o *options) { o.successStatus = status } }
 
 func WithQuery(q url.Values) Option { return func(o *options) { o.query = q } }
+
+func WithDeadlineHeader() Option { return func(o *options) { o.deadlineHeader = true } }
 
 func WithRegionHeader() Option { return func(o *options) { o.regionHeader = true } }
 
@@ -82,27 +88,41 @@ func (e *ResponseReadError) Unwrap() error { return e.Err }
 
 func (c *Client) Do(ctx context.Context, op string, r Request, out any, opts ...Option) error {
 	o := applyOptions(opts)
-
-	token, err := c.resolveToken(ctx, o)
+	resp, req, err := c.do(ctx, op, r, o)
 	if err != nil {
-		return fmt.Errorf("%s: %w", op, err)
-	}
-
-	req, err := c.newRequest(ctx, r, o, token)
-	if err != nil {
-		return fmt.Errorf("%s: %w", op, err)
-	}
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return utils.MarkUnknownWriteOutcome(req, nil, fmt.Errorf("%s: %w", op, err))
+		return utils.MarkUnknownWriteOutcome(req, nil, err)
 	}
 	defer resp.Body.Close()
 
 	if !isSuccess(resp.StatusCode) || (o.successStatus != 0 && resp.StatusCode != o.successStatus) {
-		return utils.MarkUnknownWriteOutcome(req, resp, utils.NewUpstreamHTTPError(resp, op))
+		return utils.MarkUnknownWriteOutcome(resp.Request, resp, utils.NewUpstreamHTTPError(resp, op))
 	}
-	return utils.MarkUnknownWriteOutcome(req, resp, decodeResponse(resp, op, out, o.requiredBody, o.maxResponseBytes))
+	return utils.MarkUnknownWriteOutcome(resp.Request, resp, decodeResponse(resp, op, out, o.requiredBody, o.maxResponseBytes))
+}
+
+// DoResponse sends a request and leaves the response body open for endpoint-specific decoding.
+func (c *Client) DoResponse(ctx context.Context, op string, r Request, opts ...Option) (*http.Response, error) {
+	resp, _, err := c.do(ctx, op, r, applyOptions(opts))
+	return resp, err
+}
+
+func (c *Client) do(ctx context.Context, op string, r Request, o options) (*http.Response, *http.Request, error) {
+
+	token, err := c.resolveToken(ctx, o)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", op, err)
+	}
+
+	req, err := c.newRequest(ctx, r, o, token)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", op, err)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, req, fmt.Errorf("%s: %w", op, err)
+	}
+	return resp, req, nil
 }
 
 func applyOptions(opts []Option) options {
@@ -155,6 +175,12 @@ func (c *Client) newRequest(
 		return nil, fmt.Errorf("build request: %w", err)
 	}
 	setHeaders(req, token, r.Body != nil)
+	if o.deadlineHeader {
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := max(time.Until(deadline).Milliseconds(), 0)
+			req.Header.Set(constants.HeaderXLast9Deadline, strconv.FormatInt(remaining, 10))
+		}
+	}
 	if o.regionHeader {
 		req.Header.Set(headerRegion, c.cfg.Region)
 	}

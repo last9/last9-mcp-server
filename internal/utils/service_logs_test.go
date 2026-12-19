@@ -1,13 +1,16 @@
-package utils
+package utils_test
 
 import (
 	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"last9-mcp/internal/last9api"
+	apilogs "last9-mcp/internal/last9api/logs"
 )
 
-func TestMakeLogsJSONQueryAPI_400ReturnsResponse(t *testing.T) {
+func TestQueryRange_400ReturnsResponse(t *testing.T) {
 	const bodyText = `{"error":"invalid pipeline: unknown stage type","url":"https://internal.example/query"}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
@@ -15,10 +18,14 @@ func TestMakeLogsJSONQueryAPI_400ReturnsResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := sanityTestCfg(t, srv.URL)
+	cfg := logSearchTestCfg(t, srv.URL)
 	pipeline := []map[string]interface{}{{"type": "filter"}}
 
-	resp, err := MakeLogsJSONQueryAPI(context.Background(), srv.Client(), cfg, pipeline, 0, 60000, 100, "")
+	resp, err := apilogs.QueryRange(context.Background(), last9api.NewClient(srv.Client(), cfg), apilogs.QueryRangeInput{
+		Pipeline: pipeline,
+		EndMs:    60000,
+		Limit:    100,
+	})
 	if err != nil {
 		t.Fatalf("400 must return the response so the caller can sanitize: %v", err)
 	}
@@ -31,7 +38,7 @@ func TestMakeLogsJSONQueryAPI_400ReturnsResponse(t *testing.T) {
 	}
 }
 
-func TestMakeLogsJSONQueryAPI_500NoHint(t *testing.T) {
+func TestQueryRange_500NoHint(t *testing.T) {
 	const bodyText = `{"error":"internal server error"}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -39,12 +46,16 @@ func TestMakeLogsJSONQueryAPI_500NoHint(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := sanityTestCfg(t, srv.URL)
+	cfg := logSearchTestCfg(t, srv.URL)
 	pipeline := []map[string]interface{}{{"type": "filter"}}
 
-	resp, err := MakeLogsJSONQueryAPI(context.Background(), srv.Client(), cfg, pipeline, 0, 60000, 100, "")
+	resp, err := apilogs.QueryRange(context.Background(), last9api.NewClient(srv.Client(), cfg), apilogs.QueryRangeInput{
+		Pipeline: pipeline,
+		EndMs:    60000,
+		Limit:    100,
+	})
 	if err != nil {
-		t.Fatalf("expected no error from MakeLogsJSONQueryAPI for a 500 (caller handles non-400 statuses), got: %v", err)
+		t.Fatalf("expected no error from apilogs.QueryRange for a 500 (caller handles non-400 statuses), got: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusInternalServerError {
@@ -52,17 +63,21 @@ func TestMakeLogsJSONQueryAPI_500NoHint(t *testing.T) {
 	}
 }
 
-func TestMakeLogsJSONQueryAPI_200NoError(t *testing.T) {
+func TestQueryRange_200NoError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"data":{"resultType":"streams","result":[]}}`))
 	}))
 	defer srv.Close()
 
-	cfg := sanityTestCfg(t, srv.URL)
+	cfg := logSearchTestCfg(t, srv.URL)
 	pipeline := []map[string]interface{}{{"type": "filter"}}
 
-	resp, err := MakeLogsJSONQueryAPI(context.Background(), srv.Client(), cfg, pipeline, 0, 60000, 100, "")
+	resp, err := apilogs.QueryRange(context.Background(), last9api.NewClient(srv.Client(), cfg), apilogs.QueryRangeInput{
+		Pipeline: pipeline,
+		EndMs:    60000,
+		Limit:    100,
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

@@ -14,6 +14,8 @@ import (
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/last9api"
+	apilogs "last9-mcp/internal/last9api/logs"
 	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
@@ -655,7 +657,8 @@ func shouldChunkGetLogsQuery(logjsonQuery interface{}) bool {
 }
 
 func executeLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, logjsonQuery interface{}, startTime, endTime int64, limit int, index string) (map[string]interface{}, error) {
-	resp, err := utils.MakeLogsJSONQueryAPI(ctx, client, cfg, logjsonQuery, startTime, endTime, limit, index)
+	in := apilogs.QueryRangeInput{Pipeline: logjsonQuery, StartMs: startTime, EndMs: endTime, Limit: limit, Index: index}
+	resp, err := apilogs.QueryRange(ctx, last9api.NewClient(client, cfg), in)
 	if err != nil {
 		return nil, fmt.Errorf("failed to call log JSON query API: %w", err)
 	}
