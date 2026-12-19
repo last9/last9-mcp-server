@@ -24,6 +24,12 @@ func TestDashboardWritesRejectInvalidVariablesBeforeIO(t *testing.T) {
 		{"label without source", map[string]any{"target": "env", "type": "label"}, "source is required for type \"label\""},
 		{"adhoc without telemetry", map[string]any{"target": "scope", "type": "adhoc"}, "telemetry must be \"metrics\" for type \"adhoc\""},
 		{"adhoc with logs telemetry", map[string]any{"target": "scope", "type": "adhoc", "telemetry": "logs"}, "telemetry must be \"metrics\" for type \"adhoc\""},
+		{"static values scalar", map[string]any{"target": "env", "type": "static", "values": "prod"}, "values: got string, want an array of strings"},
+		{"static values non-string", map[string]any{"target": "env", "type": "static", "values": []any{1}}, "values[0]: got"},
+		{"label source boolean", map[string]any{"target": "env", "type": "label", "source": true}, "source: got bool, want a string"},
+		{"label matches scalar", map[string]any{"target": "env", "type": "label", "source": "env", "matches": "up"}, "matches: got string, want an array of strings"},
+		{"label matches non-string", map[string]any{"target": "env", "type": "label", "source": "env", "matches": []any{1}}, "matches[0]: got"},
+		{"adhoc telemetry boolean", map[string]any{"target": "scope", "type": "adhoc", "telemetry": true}, "telemetry: got bool, want a string"},
 		{"query field", map[string]any{"type": "label", "target": "env", "source": "env", "query": "label_values(env)"}, "query is unsupported"},
 		{"empty variable", map[string]any{}, "type is required"},
 	}

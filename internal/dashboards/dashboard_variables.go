@@ -11,14 +11,19 @@ type dashboardVariableType struct {
 	fixed    map[string]string
 }
 
-var dashboardVariableFields = map[string]any{
-	"target":       map[string]any{"type": "string", "description": "Persisted variable id."},
-	"display_name": map[string]any{"type": "string"},
-	"source":       map[string]any{"type": "string", "description": "Required for label: metric label name."},
-	"multiple":     map[string]any{"type": "boolean"},
-	"matches":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-	"values":       map[string]any{"type": "array", "description": "Required for static.", "items": map[string]any{"type": "string"}},
-	"telemetry":    map[string]any{"type": "string", "description": "Required for adhoc.", "enum": []string{"metrics"}},
+type dashboardVariableField struct {
+	schema   map[string]any
+	validate func(any) error
+}
+
+var dashboardVariableFields = map[string]dashboardVariableField{
+	"target":       {schema: map[string]any{"type": "string"}, validate: dashboardVariableString},
+	"display_name": {schema: map[string]any{"type": "string"}, validate: dashboardVariableString},
+	"source":       {schema: map[string]any{"type": "string"}, validate: dashboardVariableString},
+	"multiple":     {schema: map[string]any{"type": "boolean"}, validate: dashboardVariableBoolean},
+	"matches":      {schema: dashboardVariableStringArraySchema(), validate: dashboardVariableStringArray},
+	"values":       {schema: dashboardVariableStringArraySchema(), validate: dashboardVariableStringArray},
+	"telemetry":    {schema: map[string]any{"type": "string", "enum": []string{"metrics"}}, validate: dashboardVariableString},
 }
 
 var dashboardVariableTypes = map[string]dashboardVariableType{
@@ -34,8 +39,8 @@ func dashboardVariableSchema() map[string]any {
 	}
 	slices.Sort(variableTypes)
 	properties := make(map[string]any, len(dashboardVariableFields)+1)
-	for field, schema := range dashboardVariableFields {
-		properties[field] = schema
+	for field, contract := range dashboardVariableFields {
+		properties[field] = contract.schema
 	}
 	properties["type"] = map[string]any{"type": "string", "enum": variableTypes}
 	return map[string]any{
@@ -65,6 +70,18 @@ func validateDashboardVariables(doc map[string]any) error {
 }
 
 func validateDashboardVariable(variable map[string]any, path string) error {
+	for field, contract := range dashboardVariableFields {
+		value, ok := variable[field]
+		if !ok {
+			continue
+		}
+		if err := contract.validate(value); err != nil {
+			if strings.HasPrefix(err.Error(), "[") {
+				return fmt.Errorf("%s.%s%w", path, field, err)
+			}
+			return fmt.Errorf("%s.%s: %w", path, field, err)
+		}
+	}
 	target, _ := variable["target"].(string)
 	variableType, _ := variable["type"].(string)
 	if variableType == "" {
@@ -102,4 +119,35 @@ func validateDashboardVariable(variable map[string]any, path string) error {
 		}
 	}
 	return nil
+}
+
+func dashboardVariableString(value any) error {
+	if _, ok := value.(string); !ok {
+		return fmt.Errorf("got %T, want a string", value)
+	}
+	return nil
+}
+
+func dashboardVariableBoolean(value any) error {
+	if _, ok := value.(bool); !ok {
+		return fmt.Errorf("got %T, want a boolean", value)
+	}
+	return nil
+}
+
+func dashboardVariableStringArray(value any) error {
+	values, ok := value.([]any)
+	if !ok {
+		return fmt.Errorf("got %T, want an array of strings", value)
+	}
+	for i, item := range values {
+		if _, ok := item.(string); !ok {
+			return fmt.Errorf("[%d]: got %T, want a string", i, item)
+		}
+	}
+	return nil
+}
+
+func dashboardVariableStringArraySchema() map[string]any {
+	return map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
 }
