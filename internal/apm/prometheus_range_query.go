@@ -16,9 +16,9 @@ import (
 
 type PromqlRangeQueryArgs struct {
 	Query           string  `json:"query" jsonschema:"(Required) PromQL query to execute"`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start or use lookback_minutes"`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default now"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Relative minutes (min 1, default 60)"`
 	Step            int64   `json:"step,omitempty" jsonschema:"Seconds between returned samples; omitted or 0 uses the default resolution."`
 	Datasource      string  `json:"datasource,omitempty" jsonschema:"Datasource name; omitted uses the default, a near miss its closest match (named in a second content block)."`
 }

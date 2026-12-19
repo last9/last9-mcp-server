@@ -52,7 +52,7 @@ func TestGetDashboardHandler_SendsRegionQuery(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected reference_url in meta, got %v", result.Meta)
 	}
-	if refURL != "/v2/organizations/test-org/dashboards/uuid-1" {
+	if refURL != "https://app.last9.io/v2/organizations/test-org/dashboards/uuid-1" {
 		t.Fatalf("reference_url %q", refURL)
 	}
 }

@@ -27,12 +27,12 @@ func TestParse(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "empty means all", spec: "", wantNil: true},
-		{name: "whitespace trims and lowercases", spec: " Alerts ", wantSet: toSet(named["alerts"], core, feedback)},
+		{name: "whitespace trims and lowercases", spec: " Alerts ", wantSet: toSet(named["alerts"], core, feedback, knowledge)},
 		{name: "unknown token errors", spec: "bogus", wantErr: true},
 		{name: "all supersedes others", spec: "all", wantNil: true},
 		{name: "all supersedes later tokens", spec: "all,logs", wantNil: true},
 		{name: "investigate composite excludes alerts domain", spec: "investigate", wantSet: investigate},
-		{name: "uppercase valid token", spec: "METRICS", wantSet: toSet(named["metrics"], core, feedback)},
+		{name: "uppercase valid token", spec: "METRICS", wantSet: toSet(named["metrics"], core, feedback, knowledge)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,6 +102,21 @@ func TestFeedbackJoinsNamedToolsetsButNotInvestigate(t *testing.T) {
 		}
 		if got, want := set.Allows("send_feedback"), spec != "investigate"; got != want {
 			t.Errorf("Parse(%q).Allows(send_feedback) = %v, want %v", spec, got, want)
+		}
+	}
+}
+
+func TestKnowledgeSearchJoinsNamedToolsetsButNotInvestigate(t *testing.T) {
+	for _, spec := range ValidNames() {
+		if spec == "all" {
+			continue
+		}
+		set, err := Parse(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := set.Allows("search_ai_knowledge"), spec != "investigate"; got != want {
+			t.Errorf("%s allows search_ai_knowledge = %v, want %v", spec, got, want)
 		}
 	}
 }
@@ -190,6 +205,16 @@ func TestParseLogsIncludesInstantQuery(t *testing.T) {
 	}
 }
 
+func TestParseTracesIncludesExceptions(t *testing.T) {
+	set, err := Parse("traces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set.Allows("get_exceptions") {
+		t.Fatal("traces toolset must include get_exceptions (recommended for event exception grouping)")
+	}
+}
+
 func TestParseDomainToolsetsIncludeServiceProfile(t *testing.T) {
 	for _, spec := range []string{"logs", "traces", "metrics"} {
 		set, err := Parse(spec)
@@ -256,6 +281,25 @@ func TestParseDashboardsIncludesValidate(t *testing.T) {
 	}
 	if set.Allows("get_logs") {
 		t.Fatal("dashboards should not include get_logs")
+	}
+}
+
+func TestParseRUM(t *testing.T) {
+	set, err := Parse("rum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{
+		"list_rum_applications", "get_rum_summary", "get_rum_errors", "get_rum_setup",
+		"get_rum_vitals_breakdown", "search_rum_sessions", "get_rum_session", "get_rum_network",
+		"get_trace_waterfall",
+	} {
+		if !set.Allows(tool) {
+			t.Errorf("rum toolset missing %s", tool)
+		}
+	}
+	if set.Allows("get_logs") {
+		t.Error("rum toolset must not include get_logs")
 	}
 }
 

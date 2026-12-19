@@ -55,6 +55,7 @@ func NewListDatasourcesHandler(client *http.Client, cfg models.Config) func(cont
 			return nil, nil, err
 		}
 		return &mcp.CallToolResult{
+			Meta:    grafanaLinkMeta(cfg, "/connections/datasources"),
 			Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}},
 		}, nil, nil
 	}
