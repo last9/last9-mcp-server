@@ -471,7 +471,7 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Dashboard definition with name and panels.",
+        "description": "(Required) Dashboard.",
         "properties": {
           "name": {
             "type": "string"
@@ -615,14 +615,14 @@
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare index or block name with index_type",
+                        "description": "Bare index or block.",
                         "type": [
                           "string",
                           "null"
                         ]
                       },
                       "index_type": {
-                        "description": "Log index kind: physical or rehydration. Omit both index fields for the default.",
+                        "description": "physical or rehydration. Omit both index fields for the default.",
                         "type": [
                           "string",
                           "null"
@@ -651,7 +651,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; match it to telemetry.",
+                        "description": "Query language; match telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -666,7 +666,7 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Execution mode. Set telemetry to metrics, logs, or traces.",
+                        "description": "Execution mode; match telemetry.",
                         "enum": [
                           "range",
                           "instant"
@@ -697,7 +697,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Logs require columns from timestamp, reason, severity, kind, service, body.",
+                      "description": "Log columns.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -767,11 +767,17 @@
           "variables": {
             "items": {
               "properties": {
+                "display_name": {
+                  "type": "string"
+                },
                 "matches": {
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "multiple": {
+                  "type": "boolean"
                 },
                 "source": {
                   "type": "string"
@@ -1466,7 +1472,7 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Replacement with name and panels",
+        "description": "(Required) Replacement.",
         "properties": {
           "name": {
             "type": "string"
@@ -1610,14 +1616,14 @@
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare index or block name with index_type",
+                        "description": "Bare index or block.",
                         "type": [
                           "string",
                           "null"
                         ]
                       },
                       "index_type": {
-                        "description": "Log index kind: physical or rehydration. Omit both index fields for the default.",
+                        "description": "physical or rehydration. Omit both index fields for the default.",
                         "type": [
                           "string",
                           "null"
@@ -1646,7 +1652,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; match it to telemetry.",
+                        "description": "Query language; match telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -1661,7 +1667,7 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Execution mode. Set telemetry to metrics, logs, or traces.",
+                        "description": "Execution mode; match telemetry.",
                         "enum": [
                           "range",
                           "instant"
@@ -1692,7 +1698,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Logs require columns from timestamp, reason, severity, kind, service, body.",
+                      "description": "Log columns.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -1762,11 +1768,17 @@
           "variables": {
             "items": {
               "properties": {
+                "display_name": {
+                  "type": "string"
+                },
                 "matches": {
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "multiple": {
+                  "type": "boolean"
                 },
                 "source": {
                   "type": "string"
