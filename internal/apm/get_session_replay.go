@@ -14,14 +14,14 @@ import (
 )
 
 type GetSessionReplayArgs struct {
-	SessionID   string `json:"session_id,omitempty" jsonschema:"Omit: list"`
-	Cursor      string `json:"cursor,omitempty" jsonschema:"next_cursor"`
+	SessionID   string `json:"session_id,omitempty" jsonschema:"ID"`
+	Cursor      string `json:"cursor,omitempty" jsonschema:"Cursor"`
 	Application string `json:"application" jsonschema:"(Required) App"`
-	Environment string `json:"environment" jsonschema:"(Required) Environment"`
-	From        int64  `json:"from" jsonschema:"(Required) Start Unix seconds"`
-	To          int64  `json:"to" jsonschema:"(Required) End Unix seconds; exclusive"`
-	StreamID    string `json:"stream_id,omitempty" jsonschema:"For link"`
-	OffsetMS    int64  `json:"offset_ms,omitempty" jsonschema:"ms offset; default 0"`
+	Environment string `json:"environment" jsonschema:"(Required) Env"`
+	From        int64  `json:"from" jsonschema:"(Required) Unix s"`
+	To          int64  `json:"to" jsonschema:"(Required) Unix s"`
+	StreamID    string `json:"stream_id,omitempty" jsonschema:"ID"`
+	OffsetMS    int64  `json:"offset_ms,omitempty" jsonschema:"ms; default=0"`
 }
 
 func NewGetSessionReplayHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetSessionReplayArgs) (*mcp.CallToolResult, any, error) {

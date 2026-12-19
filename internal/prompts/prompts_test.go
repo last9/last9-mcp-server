@@ -153,6 +153,7 @@ var promptDescriptionFiles = map[string]string{
 var simplePromptDescriptionFiles = map[string]bool{
 	"create_alert.md":              true,
 	"delete_alert.md":              true,
+	"get_session_replay.md":        true,
 	"patch_alert.md":               true,
 	"patch_dashboard.md":           true,
 	"recommend_alert_config.md":    true,
