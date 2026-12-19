@@ -21,6 +21,7 @@ import (
 	"last9-mcp/internal/last9api/prom"
 	apitraces "last9-mcp/internal/last9api/traces"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/rum"
 	"last9-mcp/internal/utils"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -42,8 +43,6 @@ const apmServerSpans = "domain_attributes_count{span_kind='SPAN_KIND_SERVER'}"
 // which also lists services whose last sample is outside the window.
 const serviceCountQuery = `sum by (service_name)(sum_over_time(` + apm.ServiceSummarySeries + `[60m]))`
 
-const rumAppCountQuery = `sum by (service_name)(sum_over_time(domain_attributes_count{domain="rum"}[60m]))`
-
 type GetWorkspaceOverviewArgs struct{}
 
 // Telemetry reports which signals were seen in the lookback; nil means the
@@ -62,15 +61,16 @@ type OverviewError struct {
 // WorkspaceOverview leaves a field null when its sub-call failed and names
 // the failure in Errors.
 type WorkspaceOverview struct {
-	CurrentTime         CurrentTime     `json:"current_time"`
-	LookbackMinutes     int             `json:"lookback_minutes" jsonschema:"Telemetry lookback duration in minutes"`
-	Environments        []string        `json:"environments"`
-	Telemetry           Telemetry       `json:"telemetry"`
-	ServiceCount        *int            `json:"service_count"`
-	RUMApplicationCount *int            `json:"rum_application_count"`
-	AlertGroupCount     *int            `json:"alert_group_count"`
-	FiringAlertCount    *int            `json:"firing_alert_count"`
-	Errors              []OverviewError `json:"errors"`
+	CurrentTime         CurrentTime       `json:"current_time"`
+	LookbackMinutes     int               `json:"lookback_minutes" jsonschema:"Telemetry lookback duration in minutes"`
+	Environments        []string          `json:"environments"`
+	Telemetry           Telemetry         `json:"telemetry"`
+	ServiceCount        *int              `json:"service_count"`
+	RUMApplicationCount *int              `json:"rum_application_count"`
+	RUMApplications     []rum.Application `json:"rum_applications"`
+	AlertGroupCount     *int              `json:"alert_group_count"`
+	FiringAlertCount    *int              `json:"firing_alert_count"`
+	Errors              []OverviewError   `json:"errors"`
 }
 
 func WorkspaceOverviewOutputSchema() *jsonschema.Schema {
@@ -134,10 +134,11 @@ type result[T any] struct {
 
 func (p overviewProbe) run(ctx context.Context, current CurrentTime) WorkspaceOverview {
 	var (
-		envs                              result[[]string]
-		logs, traces, metrics             result[bool]
-		services, rumApps, groups, firing result[int]
-		wg                                sync.WaitGroup
+		envs                     result[[]string]
+		rumApps                  result[[]rum.Application]
+		logs, traces, metrics    result[bool]
+		services, groups, firing result[int]
+		wg                       sync.WaitGroup
 	)
 	countGroups := func(ctx context.Context) (int, error) { return alerting.CountAlertGroups(ctx, p.http, p.cfg) }
 	wg.Go(func() { envs = withTimeout(ctx, p.timeout, p.apmLabelValues("env")) })
@@ -169,7 +170,10 @@ func (p overviewProbe) run(ctx context.Context, current CurrentTime) WorkspaceOv
 		out.ServiceCount = ptr(services.value)
 	}
 	if note("rum_application_count", rumApps.err) {
-		out.RUMApplicationCount = ptr(rumApps.value)
+		out.RUMApplicationCount = ptr(distinctApplicationNames(rumApps.value))
+	}
+	if note("rum_applications", rumApps.err) {
+		out.RUMApplications = rumApps.value
 	}
 	if note("telemetry.logs", logs.err) {
 		out.Telemetry.Logs = ptr(logs.value)
@@ -213,25 +217,41 @@ func (p overviewProbe) apmLabelValues(label string) func(context.Context) ([]str
 }
 
 func (p overviewProbe) activeServices(ctx context.Context) (int, error) {
-	return p.countDistinctServices(ctx, serviceCountQuery)
-}
-
-func (p overviewProbe) activeRUMApplications(ctx context.Context) (int, error) {
-	return p.countDistinctServices(ctx, rumAppCountQuery)
-}
-
-func (p overviewProbe) countDistinctServices(ctx context.Context, query string) (int, error) {
-	series, err := prom.QueryInstant(ctx, p.api, prom.QueryInstantInput{Datasource: p.datasource(), Query: query, Timestamp: p.now.Unix()})
+	series, err := p.finiteSeries(ctx, serviceCountQuery)
 	if err != nil {
 		return 0, err
 	}
 	names := map[string]bool{}
 	for _, s := range series {
-		if name := s.Metric["service_name"]; name != "" && finiteSample(s.Value) {
+		if name := s.Metric["service_name"]; name != "" {
 			names[name] = true
 		}
 	}
 	return len(names), nil
+}
+
+func (p overviewProbe) activeRUMApplications(ctx context.Context) ([]rum.Application, error) {
+	series, err := p.finiteSeries(ctx, rum.ApplicationsQuery(overviewLookback))
+	if err != nil {
+		return nil, err
+	}
+	return rum.ApplicationsFromSeries(series), nil
+}
+
+func (p overviewProbe) finiteSeries(ctx context.Context, query string) ([]prom.InstantSeries, error) {
+	series, err := prom.QueryInstant(ctx, p.api, prom.QueryInstantInput{Datasource: p.datasource(), Query: query, Timestamp: p.now.Unix()})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(series, func(s prom.InstantSeries) bool { return !finiteSample(s.Value) }), nil
+}
+
+func distinctApplicationNames(apps []rum.Application) int {
+	names := map[string]bool{}
+	for _, app := range apps {
+		names[app.Name] = true
+	}
+	return len(names)
 }
 
 func finiteSample(value []any) bool {
