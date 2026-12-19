@@ -133,7 +133,7 @@ func (g *toolGate) admit(tool *mcp.Tool) bool {
 }
 
 func (g *toolGate) callTimeoutFor(name string) time.Duration {
-	if boundedLogTools.Allows(name) {
+	if boundedLogTools.Allows(name) && g.callTimeout > constants.LogToolTimeoutBudget {
 		return constants.LogToolTimeoutBudget
 	}
 	return g.callTimeout

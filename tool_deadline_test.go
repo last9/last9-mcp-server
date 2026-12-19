@@ -95,6 +95,11 @@ func TestNonLogToolsRetainDefaultCallTimeout(t *testing.T) {
 	if got := gate.callTimeoutFor("get_logs"); got != constants.LogToolTimeoutBudget {
 		t.Fatalf("log tool timeout = %s, want %s", got, constants.LogToolTimeoutBudget)
 	}
+
+	gate.callTimeout = 300 * time.Millisecond
+	if got := gate.callTimeoutFor("get_logs"); got != gate.callTimeout {
+		t.Fatalf("log tool timeout with a tighter configured deadline = %s, want %s", got, gate.callTimeout)
+	}
 }
 
 // A seven-day pattern sample runs 168 hourly chunks and can reach the deadline;
