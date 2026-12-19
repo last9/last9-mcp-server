@@ -85,6 +85,30 @@ func TestDashboardInputSchemasExposePersistedVariableFields(t *testing.T) {
 	}
 }
 
+func TestDashboardInputSchemasDocumentEveryVariableField(t *testing.T) {
+	for name, schema := range map[string]map[string]interface{}{
+		"create": GetCreateDashboardInputSchema(),
+		"update": GetUpdateDashboardInputSchema(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			properties := schema["properties"].(map[string]interface{})
+			dashboard := properties["dashboard"].(map[string]interface{})
+			dashboardProperties := dashboard["properties"].(map[string]interface{})
+			variables := dashboardProperties["variables"].(map[string]interface{})
+			items := variables["items"].(map[string]interface{})
+			variableProperties := items["properties"].(map[string]interface{})
+
+			for field, rawSchema := range variableProperties {
+				fieldSchema := rawSchema.(map[string]interface{})
+				description, _ := fieldSchema["description"].(string)
+				if strings.TrimSpace(description) == "" {
+					t.Errorf("variable field %q has no description", field)
+				}
+			}
+		})
+	}
+}
+
 func TestDashboardInputSchemaDocumentsQueryContract(t *testing.T) {
 	panelProperties := panelObjectSchema()["properties"].(map[string]interface{})
 	visualizationProperties := panelProperties["visualization"].(map[string]interface{})["properties"].(map[string]interface{})
