@@ -10,11 +10,7 @@
 	
 	Uses the configured (or default) datasource.
 	
-	An acknowledged or owned rule also carries a claim block (omitted when unclaimed):
-	- owner_user_id / owner_name / owner_email: the responder who owns the rule
-	- claimed_by_user_id: the user who recorded the claim
-	- claimed_at: when the claim was made (Unix seconds, shown as UTC)
-	- muted_until: mute deadline chosen while acknowledging (Unix seconds, shown as UTC); omitted without a mute
+	An acknowledged rule carries a claim_summary rollup (and claim when fully acknowledged); firing instances may also carry their own claim (owner, claimed_at, expires_at when set, muted_until when muted, note when present).
 
 	## When to use
 	Alerts now or in any past interval up to 1 hour: always one call (default window 15 minutes).

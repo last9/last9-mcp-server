@@ -17,11 +17,13 @@ import (
 )
 
 type ReassignAlertArgs struct {
-	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) Alert group id; copy from the alert in get_alerts"`
-	RuleID       string `json:"rule_id" jsonschema:"(Required) Alert rule id; copy from the alert in get_alerts"`
-	RuleType     string `json:"rule_type" jsonschema:"(Required) Alert rule type; copy from the alert in get_alerts"`
-	OwnerEmail   string `json:"owner_email,omitempty" jsonschema:"Email of the new owner (preferred); matched case-insensitively. Provide exactly one of owner_email or owner_user_id"`
-	OwnerUserID  string `json:"owner_user_id,omitempty" jsonschema:"User id of the new owner. Provide exactly one of owner_email or owner_user_id"`
+	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) Alert group id from get_alerts"`
+	RuleID       string `json:"rule_id" jsonschema:"(Required) Alert rule id from get_alerts"`
+	RuleType     string `json:"rule_type" jsonschema:"(Required) Alert rule type from get_alerts"`
+	Severity     string `json:"severity,omitempty" jsonschema:"Optional: breach or threat"`
+	LabelHash    string `json:"label_hash,omitempty" jsonschema:"Optional instance label_hash"`
+	OwnerEmail   string `json:"owner_email,omitempty" jsonschema:"New owner email (preferred)"`
+	OwnerUserID  string `json:"owner_user_id,omitempty" jsonschema:"New owner user id"`
 }
 
 func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ReassignAlertArgs) (*mcp.CallToolResult, any, error) {
@@ -54,7 +56,12 @@ func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(contex
 			}
 		}
 		claim, err := alerts.ReassignAlertEpisode(ctx, api, alerts.ReassignAlertEpisodeInput{
-			AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType, OwnerUserID: ownerID,
+			AlertGroupID: args.AlertGroupID,
+			RuleID:       args.RuleID,
+			RuleType:     args.RuleType,
+			Severity:     strings.TrimSpace(args.Severity),
+			LabelHash:    strings.TrimSpace(args.LabelHash),
+			OwnerUserID:  ownerID,
 		})
 		if err != nil {
 			return reassignErrorResult(ctx, api, err, alertEpisode{AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType})

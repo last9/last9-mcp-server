@@ -54,7 +54,17 @@ type AlertRuleData struct {
 	Since          int64                  `json:"since"`
 	Alerts         []AlertInstance        `json:"alerts"`
 	Claim          *AlertClaim            `json:"claim,omitempty"`
+	ClaimSummary   *AlertClaimRollup      `json:"claim_summary,omitempty"`
 	RuleProperties map[string]interface{} `json:"rule_properties"`
+}
+
+type AlertClaimRollup struct {
+	Status               string       `json:"status"`
+	FiringCount          int          `json:"firing_count"`
+	AcknowledgedCount    int          `json:"acknowledged_count"`
+	UnacknowledgedCount  int          `json:"unacknowledged_count"`
+	NewSinceLastAckCount int          `json:"new_since_last_ack_count"`
+	Owners               []AlertClaim `json:"owners,omitempty"`
 }
 
 type AlertClaim struct {
@@ -64,6 +74,8 @@ type AlertClaim struct {
 	ClaimedByUserID string `json:"claimed_by_user_id"`
 	ClaimedAt       int64  `json:"claimed_at"`
 	MutedUntil      int64  `json:"muted_until"`
+	ExpiresAt       int64  `json:"expires_at,omitempty"`
+	Note            string `json:"note,omitempty"`
 }
 
 type AlertInstance struct {
@@ -75,6 +87,7 @@ type AlertInstance struct {
 	CurrentValue      float64                `json:"current_value"`
 	LastFiredAt       int64                  `json:"last_fired_at"`
 	Since             int64                  `json:"since"`
+	Claim             *AlertClaim            `json:"claim,omitempty"`
 }
 
 func (in GetMonitorInput) query() url.Values {

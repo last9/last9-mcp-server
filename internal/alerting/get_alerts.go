@@ -171,6 +171,15 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 					}
 				}
 
+				if rule.ClaimSummary != nil {
+					cs := rule.ClaimSummary
+					formattedResponse += fmt.Sprintf("  Acknowledgement: %d/%d firing acknowledged, %d unacknowledged", cs.AcknowledgedCount, cs.FiringCount, cs.UnacknowledgedCount)
+					if cs.NewSinceLastAckCount > 0 {
+						formattedResponse += fmt.Sprintf(" (%d new since last ack)", cs.NewSinceLastAckCount)
+					}
+					formattedResponse += "\n"
+				}
+
 				if rule.Claim != nil {
 					formattedResponse += formatAlertClaim(req, rule.Claim)
 				}
@@ -192,6 +201,10 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 						}
 						formattedResponse += fmt.Sprintf("      Current Value: %.4f\n", alert.CurrentValue)
 						formattedResponse += fmt.Sprintf("      Metric Degradation: %.4f\n", alert.MetricDegradation)
+
+						if alert.Claim != nil {
+							formattedResponse += formatInstanceClaim(alert.Claim)
+						}
 
 						if len(alert.GroupLabels) > 0 {
 							formattedResponse += "      Group Labels:\n"
@@ -269,5 +282,34 @@ func formatAlertClaim(req *mcp.CallToolRequest, c *AlertClaim) string {
 			out += fmt.Sprintf("    Muted Until Local: %s\n", local)
 		}
 	}
+	if c.ExpiresAt > 0 {
+		out += fmt.Sprintf("    Expires At: %s\n", time.Unix(c.ExpiresAt, 0).UTC().Format(layout))
+	}
+	if c.Note != "" {
+		out += fmt.Sprintf("    Note: %s\n", c.Note)
+	}
 	return out
+}
+
+func formatInstanceClaim(c *AlertClaim) string {
+	const layout = "2006-01-02 15:04:05 UTC"
+	owner := c.OwnerName
+	if owner == "" {
+		owner = c.OwnerEmail
+	}
+	if owner == "" {
+		owner = c.OwnerUserID
+	}
+	out := fmt.Sprintf("      Claim: %s", owner)
+	if c.ClaimedAt > 0 {
+		out += fmt.Sprintf(" (claimed %s", time.Unix(c.ClaimedAt, 0).UTC().Format(layout))
+		if c.ExpiresAt > 0 {
+			out += fmt.Sprintf(", expires %s", time.Unix(c.ExpiresAt, 0).UTC().Format(layout))
+		}
+		out += ")"
+	}
+	if c.Note != "" {
+		out += fmt.Sprintf(" — %s", c.Note)
+	}
+	return out + "\n"
 }

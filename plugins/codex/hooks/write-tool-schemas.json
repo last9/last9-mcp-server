@@ -3,23 +3,39 @@
     "additionalProperties": false,
     "properties": {
       "action": {
-        "description": "ack (default) takes ownership; unack releases it. Only ack accepts mute_until",
+        "description": "ack (default) or unack",
         "type": "string"
       },
       "alert_group_id": {
-        "description": "(Required) Alert group id; copy from the alert in get_alerts",
+        "description": "(Required) Alert group id from get_alerts",
         "type": "string"
       },
-      "mute_until": {
-        "description": "Unix epoch seconds of a mute already applied to this alert; recorded on the claim, does not mute. Omit or 0 for none. Only with action ack",
+      "label_hash": {
+        "description": "Optional instance label_hash",
+        "type": "string"
+      },
+      "mute_duration_minutes": {
+        "description": "Mute rule for N min on ack",
         "type": "integer"
       },
+      "mute_until": {
+        "description": "Already-applied mute deadline (Unix s)",
+        "type": "integer"
+      },
+      "note": {
+        "description": "Triage note (max 500 chars)",
+        "type": "string"
+      },
       "rule_id": {
-        "description": "(Required) Alert rule id; copy from the alert in get_alerts",
+        "description": "(Required) Alert rule id from get_alerts",
         "type": "string"
       },
       "rule_type": {
-        "description": "(Required) Alert rule type; copy from the alert in get_alerts",
+        "description": "(Required) Alert rule type from get_alerts",
+        "type": "string"
+      },
+      "severity": {
+        "description": "Optional: breach or threat",
         "type": "string"
       }
     },
@@ -1172,23 +1188,31 @@
     "additionalProperties": false,
     "properties": {
       "alert_group_id": {
-        "description": "(Required) Alert group id; copy from the alert in get_alerts",
+        "description": "(Required) Alert group id from get_alerts",
+        "type": "string"
+      },
+      "label_hash": {
+        "description": "Optional instance label_hash",
         "type": "string"
       },
       "owner_email": {
-        "description": "Email of the new owner (preferred); matched case-insensitively. Provide exactly one of owner_email or owner_user_id",
+        "description": "New owner email (preferred)",
         "type": "string"
       },
       "owner_user_id": {
-        "description": "User id of the new owner. Provide exactly one of owner_email or owner_user_id",
+        "description": "New owner user id",
         "type": "string"
       },
       "rule_id": {
-        "description": "(Required) Alert rule id; copy from the alert in get_alerts",
+        "description": "(Required) Alert rule id from get_alerts",
         "type": "string"
       },
       "rule_type": {
-        "description": "(Required) Alert rule type; copy from the alert in get_alerts",
+        "description": "(Required) Alert rule type from get_alerts",
+        "type": "string"
+      },
+      "severity": {
+        "description": "Optional: breach or threat",
         "type": "string"
       }
     },
