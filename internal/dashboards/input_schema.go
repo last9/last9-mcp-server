@@ -42,7 +42,7 @@ func panelObjectSchema() map[string]interface{} {
 				"properties": map[string]interface{}{
 					"type": map[string]interface{}{"type": "string"},
 					"logs_config": map[string]interface{}{
-						"type": "object", "required": []string{"columns"}, "description": "Required for a logs visualization; controls columns, row limit, sorting and severity colors.",
+						"type": "object", "required": []string{"columns"}, "description": "Required for a logs visualization.",
 						"properties": map[string]interface{}{
 							"columns":           map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string", "enum": []string{"timestamp", "reason", "severity", "kind", "service", "body"}}},
 							"row_limit":         map[string]interface{}{"type": "integer", "minimum": 1, "maximum": 1000},
@@ -133,7 +133,7 @@ func queriesArraySchema() map[string]interface{} {
 }
 
 func metadataObjectSchema() map[string]interface{} {
-	return map[string]interface{}{"type": "object"}
+	return map[string]interface{}{"type": "object", "description": "Metadata."}
 }
 
 // GetCreateDashboardInputSchema returns the MCP-facing schema for create_dashboard.
@@ -144,7 +144,7 @@ func GetCreateDashboardInputSchema() map[string]interface{} {
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]interface{}{
-			"dashboard": dashboardObjectSchema(""),
+			"dashboard": dashboardObjectSchema("(Required) Dashboard."),
 			"metadata":  metadataObjectSchema(),
 		},
 		"required": []string{"dashboard"},
@@ -158,9 +158,10 @@ func GetUpdateDashboardInputSchema() map[string]interface{} {
 		"additionalProperties": false,
 		"properties": map[string]interface{}{
 			"id": map[string]interface{}{
-				"type": "string",
+				"type":        "string",
+				"description": "(Required) Dashboard id.",
 			},
-			"dashboard": dashboardObjectSchema(""),
+			"dashboard": dashboardObjectSchema("(Required) Dashboard."),
 			"metadata":  metadataObjectSchema(),
 		},
 		"required": []string{"id", "dashboard"},

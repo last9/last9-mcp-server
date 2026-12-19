@@ -471,6 +471,7 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
+        "description": "(Required) Dashboard.",
         "properties": {
           "name": {
             "type": "string"
@@ -696,7 +697,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for a logs visualization; controls columns, row limit, sorting and severity colors.",
+                      "description": "Required for a logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -847,6 +848,7 @@
         "type": "object"
       },
       "metadata": {
+        "description": "Metadata.",
         "properties": {},
         "type": "object"
       }
@@ -1512,6 +1514,7 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
+        "description": "(Required) Dashboard.",
         "properties": {
           "name": {
             "type": "string"
@@ -1737,7 +1740,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for a logs visualization; controls columns, row limit, sorting and severity colors.",
+                      "description": "Required for a logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -1888,9 +1891,11 @@
         "type": "object"
       },
       "id": {
+        "description": "(Required) Dashboard id.",
         "type": "string"
       },
       "metadata": {
+        "description": "Metadata.",
         "properties": {},
         "type": "object"
       }
