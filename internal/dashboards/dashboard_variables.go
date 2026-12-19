@@ -38,13 +38,25 @@ func dashboardVariableSchema() map[string]any {
 		variableTypes = append(variableTypes, variableType)
 	}
 	slices.Sort(variableTypes)
+	variants := make([]any, 0, len(variableTypes))
+	for _, variableType := range variableTypes {
+		required := make([]string, 0, len(dashboardVariableTypes[variableType].required))
+		for field := range dashboardVariableTypes[variableType].required {
+			required = append(required, field)
+		}
+		slices.Sort(required)
+		variants = append(variants, map[string]any{
+			"properties": map[string]any{"type": map[string]any{"const": variableType}},
+			"required":   required,
+		})
+	}
 	properties := make(map[string]any, len(dashboardVariableFields)+1)
 	for field, contract := range dashboardVariableFields {
 		properties[field] = contract.schema
 	}
-	properties["type"] = map[string]any{"type": "string", "enum": variableTypes}
+	properties["type"] = map[string]any{"type": "string"}
 	return map[string]any{
-		"type": "object", "required": []string{"target", "type"}, "properties": properties,
+		"type": "object", "required": []string{"target", "type"}, "properties": properties, "oneOf": variants,
 	}
 }
 
