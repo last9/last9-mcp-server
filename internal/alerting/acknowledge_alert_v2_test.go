@@ -31,6 +31,35 @@ func TestAcknowledgeAlertV2RefusesResolvedAlert(t *testing.T) {
 	}
 }
 
+func TestAcknowledgeAlertV2RefusesResolvedInstanceInFiringRule(t *testing.T) {
+	var claimed, patched bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/alerts/monitor":
+			_, _ = w.Write([]byte(`{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","severity":"breach","state":"firing","alerts":[{"label_hash":"pod-a","state":"normal"},{"label_hash":"pod-b","state":"firing"}]}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/claim":
+			claimed = true
+			_, _ = w.Write([]byte(ackClaimJSON))
+		case r.Method == http.MethodPatch:
+			patched = true
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	res, _, err := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, AcknowledgeAlertArgs{
+		AlertGroupID: "g", RuleID: "r", RuleType: "static", Severity: "breach", LabelHash: "pod-a", MuteDurationMinutes: 30,
+	})
+	if err != nil || !res.IsError || !strings.Contains(resultText(res), "resolved") {
+		t.Fatalf("expected resolved-instance refusal, got res=%v err=%v", res, err)
+	}
+	if claimed || patched {
+		t.Fatalf("resolved instance must not be claimed or muted: claimed=%v patched=%v", claimed, patched)
+	}
+}
+
 func TestAcknowledgeAlertV2MuteDurationAndNote(t *testing.T) {
 	before := utils.Now().Unix()
 
