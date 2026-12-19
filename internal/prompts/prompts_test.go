@@ -197,8 +197,17 @@ func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
 	}
 }
 
-func TestGetSessionReplayDescriptionDocumentsListMode(t *testing.T) {
-	for _, want := range []string{"session_id", "next_cursor", "50", "exclusive"} {
+func TestGetSessionReplayDescriptionDocumentsBothModes(t *testing.T) {
+	for _, want := range []string{
+		"omit `session_id`",
+		"50",
+		"next_cursor",
+		"`to` is exclusive",
+		"availability and stream bounds",
+		"returned `stream_id`",
+		"timestamped link",
+		"`offset_ms` is milliseconds from stream start (default 0)",
+	} {
 		if !strings.Contains(prompts.GetSessionReplayDescription, want) {
 			t.Errorf("GetSessionReplayDescription missing %q", want)
 		}
