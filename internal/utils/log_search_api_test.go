@@ -26,11 +26,6 @@ func MakeLogSearchAPI(ctx context.Context, client *http.Client, cfg models.Confi
 	return apilogs.Search(ctx, last9api.NewClient(client, cfg), req.Op, in)
 }
 
-func MakeLogsJSONQueryAPI(ctx context.Context, client *http.Client, cfg models.Config, pipeline any, startMs, endMs int64, limit int, index string) (*http.Response, error) {
-	in := apilogs.QueryRangeInput{Pipeline: pipeline, StartMs: startMs, EndMs: endMs, Limit: limit, Index: index}
-	return apilogs.QueryRange(ctx, last9api.NewClient(client, cfg), in)
-}
-
 func TestLogRequestsSendShrinkingDeadlineBudget(t *testing.T) {
 	deadlines := make(chan int64, 2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +49,12 @@ func TestLogRequestsSendShrinkingDeadlineBudget(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 	time.Sleep(20 * time.Millisecond)
-	resp, err = MakeLogsJSONQueryAPI(ctx, srv.Client(), cfg, req.Pipeline, req.StartMs, req.EndMs, 1, "")
+	resp, err = apilogs.QueryRange(ctx, last9api.NewClient(srv.Client(), cfg), apilogs.QueryRangeInput{
+		Pipeline: req.Pipeline,
+		StartMs:  req.StartMs,
+		EndMs:    req.EndMs,
+		Limit:    1,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
