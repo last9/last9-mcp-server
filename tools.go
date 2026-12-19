@@ -948,11 +948,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 
 	// Register alerts tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_alerts",
-		Meta:        anthropicToolMeta(0, true, nil),
-		Annotations: readOnlyTool("Get Alerts"),
-		Description: prompts.GetAlertsDescription,
-		InputSchema: alerting.GetAlertsInputSchema(),
+		Name:         "get_alerts",
+		Meta:         anthropicToolMeta(0, true, nil),
+		Annotations:  readOnlyTool("Get Alerts"),
+		Description:  prompts.GetAlertsDescription,
+		InputSchema:  alerting.GetAlertsInputSchema(),
+		OutputSchema: alerting.GetAlertsOutputSchema(),
 	}, withStructuredJSON[alerting.GetAlertsArgs, alerting.AlertsResponse](alerting.NewGetAlertsHandler(client, cfg))))
 
 	// Register get alert rule state tool

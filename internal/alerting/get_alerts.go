@@ -39,12 +39,12 @@ const DefaultAlertsWindow = 15 * time.Minute
 const alertSnapshotClockSkew = 5 * time.Second
 
 type GetAlertsArgs struct {
-	Limit           *int    `json:"limit,omitempty" jsonschema:"Positive cross-rule cap after filtering, default unlimited"`
-	State           string  `json:"state,omitempty" jsonschema:"firing or normal. Omit for both, never null or all."`
+	Limit           *int    `json:"limit,omitempty" jsonschema:"Positive maximum number of alert instances to show across all rules after state filtering. Omit for all matches."`
+	State           string  `json:"state,omitempty" jsonschema:"Filter alert instances by firing or normal. For both states omit the state key entirely. Never send null or all."`
 	TimeISO         string  `json:"time_iso,omitempty" jsonschema:"RFC3339 snapshot time, at or before now; up to 5 seconds of clock skew allowed. Preferred over timestamp; omit both only for a current-time snapshot."`
 	Timestamp       float64 `json:"timestamp,omitempty" jsonschema:"Unix seconds snapshot time, at or before now; up to 5 seconds of clock skew allowed. Deprecated alias; omit both only for a current-time snapshot."`
 	Window          float64 `json:"window,omitempty" jsonschema:"Seconds to look back from the snapshot time (default: 900, range: 1-3600). For an interval, time_iso is its end and window its length."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (1–60, default 15) without window"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Time window in minutes (default: 15, range: 1-60). Used only when window is omitted."`
 }
 
 func GetAlertsInputSchema() *jsonschema.Schema {
@@ -56,6 +56,23 @@ func GetAlertsInputSchema() *jsonschema.Schema {
 	schema.Properties["limit"].Type = "integer"
 	schema.Properties["limit"].Types = nil
 	schema.Properties["limit"].Minimum = jsonschema.Ptr(1.0)
+	return schema
+}
+
+func GetAlertsOutputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[AlertsResponse](nil)
+	if err != nil {
+		panic(fmt.Sprintf("get_alerts output schema: %v", err))
+	}
+	rule := schema.Properties["alert_rules"].Items
+	// Claim payloads evolve independently; keep them opaque so each tools/list
+	// does not inline the same backend metadata at every claim location.
+	claimObject := func() *jsonschema.Schema {
+		return &jsonschema.Schema{Types: []string{"object", "null"}}
+	}
+	rule.Properties["claim"] = claimObject()
+	rule.Properties["alerts"].Items.Properties["claim"] = claimObject()
+	rule.Properties["claim_summary"] = claimObject()
 	return schema
 }
 
@@ -171,6 +188,15 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 					}
 				}
 
+				if rule.ClaimSummary != nil {
+					cs := rule.ClaimSummary
+					formattedResponse += fmt.Sprintf("  Acknowledgement: %d/%d firing acknowledged, %d unacknowledged", cs.AcknowledgedCount, cs.FiringCount, cs.UnacknowledgedCount)
+					if cs.NewSinceLastAckCount > 0 {
+						formattedResponse += fmt.Sprintf(" (%d new since last ack)", cs.NewSinceLastAckCount)
+					}
+					formattedResponse += "\n"
+				}
+
 				if rule.Claim != nil {
 					formattedResponse += formatAlertClaim(req, rule.Claim)
 				}
@@ -192,6 +218,10 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 						}
 						formattedResponse += fmt.Sprintf("      Current Value: %.4f\n", alert.CurrentValue)
 						formattedResponse += fmt.Sprintf("      Metric Degradation: %.4f\n", alert.MetricDegradation)
+
+						if alert.Claim != nil {
+							formattedResponse += formatInstanceClaim(alert.Claim)
+						}
 
 						if len(alert.GroupLabels) > 0 {
 							formattedResponse += "      Group Labels:\n"
@@ -284,7 +314,36 @@ func formatAlertClaim(req *mcp.CallToolRequest, c *AlertClaim) string {
 			out += fmt.Sprintf("    Muted Until Local: %s\n", local)
 		}
 	}
+	if c.ExpiresAt > 0 {
+		out += fmt.Sprintf("    Expires At: %s\n", time.Unix(c.ExpiresAt, 0).UTC().Format(layout))
+	}
+	if c.Note != "" {
+		out += fmt.Sprintf("    Note: %s\n", c.Note)
+	}
 	return out
+}
+
+func formatInstanceClaim(c *AlertClaim) string {
+	const layout = "2006-01-02 15:04:05 UTC"
+	owner := c.OwnerName
+	if owner == "" {
+		owner = c.OwnerEmail
+	}
+	if owner == "" {
+		owner = c.OwnerUserID
+	}
+	out := fmt.Sprintf("      Claim: %s", owner)
+	if c.ClaimedAt > 0 {
+		out += fmt.Sprintf(" (claimed %s", time.Unix(c.ClaimedAt, 0).UTC().Format(layout))
+		if c.ExpiresAt > 0 {
+			out += fmt.Sprintf(", expires %s", time.Unix(c.ExpiresAt, 0).UTC().Format(layout))
+		}
+		out += ")"
+	}
+	if c.Note != "" {
+		out += fmt.Sprintf(" — %s", c.Note)
+	}
+	return out + "\n"
 }
 
 type alertTimeWindow struct {

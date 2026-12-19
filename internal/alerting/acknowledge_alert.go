@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 
-	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/alerts"
+	"last9-mcp/internal/last9api/entities"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -17,11 +17,15 @@ import (
 )
 
 type AcknowledgeAlertArgs struct {
-	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) Group ID from get_alerts"`
-	RuleID       string `json:"rule_id" jsonschema:"(Required) Rule ID from get_alerts"`
-	RuleType     string `json:"rule_type" jsonschema:"(Required) Rule type from get_alerts"`
-	Action       string `json:"action,omitempty" jsonschema:"ack (default) or unack"`
-	MuteUntil    int64  `json:"mute_until,omitempty" jsonschema:"ack only. Existing mute deadline in Unix seconds, 0 or omitted for none. Does not mute."`
+	AlertGroupID        string `json:"alert_group_id" jsonschema:"(Required) get_alerts group"`
+	RuleID              string `json:"rule_id" jsonschema:"(Required) get_alerts rule"`
+	RuleType            string `json:"rule_type" jsonschema:"(Required) get_alerts type"`
+	Severity            string `json:"severity,omitempty" jsonschema:"breach or threat"`
+	LabelHash           string `json:"label_hash,omitempty" jsonschema:"Instance label hash"`
+	Action              string `json:"action,omitempty" jsonschema:"ack (default) or unack"`
+	MuteUntil           int64  `json:"mute_until,omitempty" jsonschema:"ack: existing Unix-second mute; default 0 (none)"`
+	MuteDurationMinutes int64  `json:"mute_duration_minutes,omitempty" jsonschema:"ack: mute minutes; default 0 (none)"`
+	Note                string `json:"note,omitempty" jsonschema:"ack: triage note, max 500 characters"`
 }
 
 func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, AcknowledgeAlertArgs) (*mcp.CallToolResult, any, error) {
@@ -39,38 +43,90 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 		if args.MuteUntil < 0 {
 			return utils.ToolErrorResult("mute_until must be a Unix epoch in seconds, or 0/omitted for none"), nil, nil
 		}
-		if action == "unack" && args.MuteUntil != 0 {
-			return utils.ToolErrorResult("mute_until applies only to action ack"), nil, nil
+		if args.MuteDurationMinutes < 0 {
+			return utils.ToolErrorResult("mute_duration_minutes must be non-negative"), nil, nil
+		}
+		if action == "unack" && (args.MuteUntil != 0 || args.MuteDurationMinutes != 0 || strings.TrimSpace(args.Note) != "") {
+			return utils.ToolErrorResult("mute_until, mute_duration_minutes and note apply only to action ack"), nil, nil
 		}
 		api := last9api.NewClient(client, cfg)
 		if action == "unack" {
-			err := alerts.UnackAlertEpisode(ctx, api, alerts.UnackAlertEpisodeInput{
-				AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType,
-			})
-			if err != nil {
-				return acknowledgeErrorResult(err, action)
-			}
-			return alertRuleTargetMutationResult(cfg, []byte(`{"released":true}`), deeplink.AlertRuleReference{
-				RuleID: args.RuleID, GroupID: args.AlertGroupID,
-			}), nil, nil
+			return handleUnackAlert(ctx, api, cfg, args)
 		}
-		if refusal, err := requireRecentAlert(ctx, api, alertEpisode{AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType}); refusal != nil || err != nil {
+		if refusal, err := requireFiringAlert(ctx, api, alertEpisode{
+			AlertGroupID: args.AlertGroupID,
+			RuleID:       args.RuleID,
+			RuleType:     args.RuleType,
+			Severity:     args.Severity,
+			LabelHash:    args.LabelHash,
+		}); refusal != nil || err != nil {
 			return refusal, nil, err
 		}
+		muteUntil := args.MuteUntil
+		if args.MuteDurationMinutes > 0 {
+			muteUntil = utils.Now().Unix() + args.MuteDurationMinutes*60
+		}
 		claim, err := alerts.ClaimAlertEpisode(ctx, api, alerts.ClaimAlertEpisodeInput{
-			AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType, MuteUntil: args.MuteUntil,
+			AlertGroupID: args.AlertGroupID,
+			RuleID:       args.RuleID,
+			RuleType:     args.RuleType,
+			Severity:     strings.TrimSpace(args.Severity),
+			LabelHash:    strings.TrimSpace(args.LabelHash),
+			MuteUntil:    muteUntil,
+			Note:         strings.TrimSpace(args.Note),
 		})
 		if err != nil {
 			return acknowledgeErrorResult(err, action)
+		}
+		if args.MuteDurationMinutes > 0 {
+			if err := entities.PatchAlertRule(ctx, api, entities.AlertRuleInput{
+				EntityID: args.AlertGroupID,
+				RuleID:   args.RuleID,
+				Body:     alertPatchBody{MuteUntil: &muteUntil},
+			}); err != nil {
+				return utils.ToolErrorResult("the acknowledgement was recorded, but the rule could not be muted; run get_alerts to verify the claim and mute_alert_group if suppression is still needed"), nil, nil
+			}
 		}
 		raw, err := json.Marshal(claim)
 		if err != nil {
 			return nil, nil, err
 		}
-		return alertRuleTargetMutationResult(cfg, raw, deeplink.AlertRuleReference{
-			RuleID: args.RuleID, GroupID: args.AlertGroupID,
-		}), nil, nil
+		return alertMutationResult(cfg, raw, ""), nil, nil
 	}
+}
+
+func handleUnackAlert(ctx context.Context, api *last9api.Client, cfg models.Config, args AcknowledgeAlertArgs) (*mcp.CallToolResult, any, error) {
+	existing, err := alerts.LookupAlertEpisode(ctx, api, alerts.LookupAlertEpisodeInput{
+		AlertGroupID: args.AlertGroupID,
+		RuleID:       args.RuleID,
+		RuleType:     args.RuleType,
+		Severity:     strings.TrimSpace(args.Severity),
+		LabelHash:    strings.TrimSpace(args.LabelHash),
+	})
+	if err != nil {
+		return acknowledgeErrorResult(err, "unack")
+	}
+	err = alerts.UnackAlertEpisode(ctx, api, alerts.UnackAlertEpisodeInput{
+		AlertGroupID: args.AlertGroupID,
+		RuleID:       args.RuleID,
+		RuleType:     args.RuleType,
+		Severity:     strings.TrimSpace(args.Severity),
+		LabelHash:    strings.TrimSpace(args.LabelHash),
+	})
+	if err != nil {
+		return acknowledgeErrorResult(err, "unack")
+	}
+	if existing != nil && existing.MutedUntil > utils.Now().Unix() {
+		zero := int64(0)
+		if err := entities.PatchAlertRule(ctx, api, entities.AlertRuleInput{
+			EntityID: args.AlertGroupID,
+			RuleID:   args.RuleID,
+			Body:     alertPatchBody{MuteUntil: &zero},
+		}); err != nil {
+			return utils.ToolErrorResult("the acknowledgement was released, but the rule is still muted; use mute_alert_group with until 0 to unmute it"), nil, nil
+		}
+	}
+	return alertMutationResult(cfg, nil, `{"released":true}`), nil, nil
 }
 
 func acknowledgeErrorResult(err error, action string) (*mcp.CallToolResult, any, error) {
