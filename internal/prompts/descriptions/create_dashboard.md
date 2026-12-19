@@ -12,7 +12,7 @@ No id.
 - Full replacement: `update_dashboard`
 
 ## Pairs well with
-- `patch_dashboard` (edit panels by the returned id)
+- `validate_dashboard`
 
 ## Output shape
 Dashboard id.

@@ -5,4 +5,4 @@ Use `window_aggregate` for log charts; a plain `aggregate` stage does not satisf
 ## When not to use
 - Add, edit, remove or move individual panels: `patch_dashboard`
 
-Readonly system dashboards return an error. For `dashboard is locked`, ask `created_by` to use `set_dashboard_lock`.
+Readonly system dashboards return an error. If locked, ask its creator to use `set_dashboard_lock`.
