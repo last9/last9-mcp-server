@@ -58,6 +58,7 @@ var logAggregateFieldArgIndexes = map[string][]int{
 	"$min":      {0},
 	"$quantile": {1},
 	"$sum":      {0},
+	"$uniq":     {0},
 }
 
 func sanitizeLogJSONQuery(stages []map[string]interface{}) ([]map[string]interface{}, error) {
@@ -104,6 +105,13 @@ func sanitizeLogJSONQueryPrefixed(stages []map[string]interface{}, pathPrefix st
 		if stageType, _ := sanitizedStage["type"].(string); stageType == "parse" {
 			if field, _ := sanitizedStage["field"].(string); strings.TrimSpace(field) == "" {
 				sanitizedStage["field"] = "Body"
+			}
+			if parser, _ := sanitizedStage["parser"].(string); parser == "regexp" {
+				labels, _ := sanitizedStage["labels"].(map[string]interface{})
+				pattern, _ := sanitizedStage["pattern"].(string)
+				if isRedundantRegexpLabels(labels, pattern) {
+					delete(sanitizedStage, "labels")
+				}
 			}
 		}
 
@@ -351,6 +359,9 @@ func sanitizeLogFunction(value interface{}, path string) (interface{}, error) {
 	if !ok {
 		return value, nil
 	}
+	if err := telemetry.ValidateAggregateAliases(functionMap); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 
 	sanitized := make(map[string]interface{}, len(functionMap))
 	for operator, rawArgs := range functionMap {
@@ -360,6 +371,7 @@ func sanitizeLogFunction(value interface{}, path string) (interface{}, error) {
 			continue
 		}
 
+		operator = telemetry.CanonicalAggregateOperator(operator, args)
 		sanitizedArgs := append([]interface{}(nil), args...)
 		for _, fieldArgIndex := range logAggregateFieldArgIndexes[operator] {
 			if fieldArgIndex >= len(sanitizedArgs) {

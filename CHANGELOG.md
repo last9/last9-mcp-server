@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - In `--http` mode, an `X-Last9-User-Scopes` header without `write` (for example `read`) serves that request the `--read-only` surface, in standard or Code Mode, intersected with its toolsets, and its instructions explain how to get write access. `--read-only` servers now carry the same instructions note. The header is meant for a gateway that verified the token. Without the header, or with `write` in it, requests are served exactly as before, and it never re-enables tools hidden by `--read-only` (#890).
+- Added root `gemini-extension.json` so Gemini CLI can crawl Last9 as an extension after the next tagged release; it points at the hosted Streamable HTTP MCP URL with `?toolsets=investigate&ref=gemini-ext` and uses `url` + `type: "http"` (not deprecated `httpUrl`) (#851).
 - `--http` mode accepts install attribution via `?ref=<surface>`, path aliases `/mcp/r/<ref>` and `/r/<ref>`, or `X-Last9-Ref`; persists `ref` in the `Mcp-Session-Id` across follow-up calls and records `mcp.install.ref` on tools/call spans (this wrapper adds no prompt, argument, or result data). Hosted `app.last9.io/api/mcp` attribution still waits on the gateway deploy plus this server (#852).
 - `rum` toolset (`--toolsets=rum`): `list_rum_applications`, `get_rum_summary`, `get_rum_vitals_breakdown`, `get_rum_errors`, `search_rum_sessions`, `get_rum_session`, `get_rum_network`, and `get_rum_setup` (plus `get_trace_waterfall` for browser-to-backend trace drilldown) (#913).
 - `rum-setup` and `frontend-performance-investigation` skills and MCP workflow prompts (#913).
@@ -16,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Per-request toolset server caches now retain at most eight inactive entries and shut down least-recently-used servers, instead of growing with every requested toolset combination (#890).
+- `prometheus_range_query` accepts `step` as a Prometheus duration (`"15m"`, `"1h"`, `"1d"`) as well as integer seconds; durations used to fail schema validation. Sub-second or malformed durations get a local error naming `step` (#924).
+- `get_log_attributes_for_pipeline` names `pipeline` (not `logjson_query`) in its schema, so callers copying `get_logs` arguments self-correct instead of hitting a bare additional-property rejection (#924).
+- `get_traces` checks `select.labels` keys that can only refer to raw columns: dot-notation keys become `attributes['…']`/`resources['…']`, and unknown bare names such as `EventsAttributes` fail locally with the valid columns instead of an opaque upstream `invalid JSON pipeline` 400. Selects after an aggregate, transform, parse or select still accept earlier aliases (#924).
+- `get_logs` and `get_traces` rewrite single-argument `$countDistinct`/`$count_distinct` aggregates to `$uniq`, and reject aliases that collide with another distinct-count operator; these queries previously failed upstream or selected a map-order-dependent field (#924).
+- `get_logs` drops regexp parse `labels` that only repeat `(?P<name>…)` captures, and rejects any other key that is not a capture group number (`$1`, `$2`, …) locally with guidance to omit `labels`; these used to fail upstream with a 400 (#924).
+- `get_logs`, `get_service_logs` and `get_log_patterns` accept `message_field: "Body"` as the default instead of rejecting it as an invalid selector (#924).
 - Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
