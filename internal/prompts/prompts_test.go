@@ -196,6 +196,14 @@ func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
 	}
 }
 
+func TestGetSessionReplayDescriptionDocumentsListMode(t *testing.T) {
+	for _, want := range []string{"session_id", "next_cursor", "50", "exclusive"} {
+		if !strings.Contains(prompts.GetSessionReplayDescription, want) {
+			t.Errorf("GetSessionReplayDescription missing %q", want)
+		}
+	}
+}
+
 func TestPatchAlertDescriptionPreservesEOF(t *testing.T) {
 	if strings.HasSuffix(prompts.PatchAlertDescription, "\n") {
 		t.Fatal("patch_alert description gained a trailing newline")
