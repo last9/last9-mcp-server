@@ -42,7 +42,7 @@ func panelObjectSchema() map[string]interface{} {
 				"properties": map[string]interface{}{
 					"type": map[string]interface{}{"type": "string"},
 					"logs_config": map[string]interface{}{
-						"type": "object", "required": []string{"columns"}, "description": "Logs visualization.",
+						"type": "object", "required": []string{"columns"}, "description": "Required for a logs visualization.",
 						"properties": map[string]interface{}{
 							"columns":           map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string", "enum": []string{"timestamp", "reason", "severity", "kind", "service", "body"}}},
 							"row_limit":         map[string]interface{}{"type": "integer", "minimum": 1, "maximum": 1000},
@@ -100,7 +100,7 @@ func panelVisualizationTypeSchema(kind string) map[string]interface{} {
 
 func queryModeSchema() map[string]any {
 	return map[string]any{
-		"type": "string", "enum": []string{"range", "instant"}, "description": "Range or instant.",
+		"type": "string", "enum": []string{"range", "instant"}, "description": "Query mode: range or instant.",
 	}
 }
 
@@ -114,12 +114,12 @@ func queriesArraySchema() map[string]interface{} {
 				"name": map[string]interface{}{"type": "string"}, "type": queryModeSchema(),
 				"query_type": map[string]interface{}{
 					"type": "string", "enum": []string{"promql", "log_json", "log_ql", "log_raw", "trace_json", "trace_ql"},
-					"description": "Query language.",
+					"description": "Query language; must match telemetry.",
 				},
 				"telemetry":  map[string]interface{}{"type": "string"},
 				"index_type": map[string]any{"type": []string{"string", "null"}, "description": "physical or rehydration. Omit both index fields for the default."},
-				"index_name": map[string]any{"type": []string{"string", "null"}, "description": "Index or block."},
-				"expr":       map[string]interface{}{"type": "string", "description": "Query expression."},
+				"index_name": map[string]any{"type": []string{"string", "null"}, "description": "Bare index or block."},
+				"expr":       map[string]interface{}{"type": "string", "description": "Query expression in query_type's language."},
 				"legend": map[string]interface{}{
 					"type": "object", "required": []string{"type", "value"},
 					"properties": map[string]interface{}{
@@ -133,7 +133,7 @@ func queriesArraySchema() map[string]interface{} {
 }
 
 func metadataObjectSchema() map[string]interface{} {
-	return map[string]interface{}{"type": "object"}
+	return map[string]interface{}{"type": "object", "description": "Metadata."}
 }
 
 // GetCreateDashboardInputSchema returns the MCP-facing schema for create_dashboard.
@@ -144,7 +144,7 @@ func GetCreateDashboardInputSchema() map[string]interface{} {
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]interface{}{
-			"dashboard": dashboardObjectSchema(""),
+			"dashboard": dashboardObjectSchema("(Required) Dashboard."),
 			"metadata":  metadataObjectSchema(),
 		},
 		"required": []string{"dashboard"},
@@ -157,8 +157,11 @@ func GetUpdateDashboardInputSchema() map[string]interface{} {
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]interface{}{
-			"id":        map[string]interface{}{"type": "string"},
-			"dashboard": dashboardObjectSchema(""),
+			"id": map[string]interface{}{
+				"type":        "string",
+				"description": "(Required) Dashboard id.",
+			},
+			"dashboard": dashboardObjectSchema("(Required) Dashboard."),
 			"metadata":  metadataObjectSchema(),
 		},
 		"required": []string{"id", "dashboard"},
