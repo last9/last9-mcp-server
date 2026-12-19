@@ -33,6 +33,8 @@ func TestReplayDiscovery(t *testing.T) {
 		{"denied", 403, `PRIVATE`, false},
 		{"missing duration", 200, `{"sessions":[{"session_id":"short","last_activity_ms":101000}],"next_cursor":"","truncated":false}`, false},
 		{"missing page state", 200, `{"sessions":[]}`, false},
+		{"truncated without continuation", 200, `{"sessions":[{"session_id":"short","last_activity_ms":101000,"duration_ms":0}],"next_cursor":"","truncated":true}`, false},
+		{"continuation without truncation", 200, `{"sessions":[{"session_id":"short","last_activity_ms":101000,"duration_ms":0}],"next_cursor":"earlier","truncated":false}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
