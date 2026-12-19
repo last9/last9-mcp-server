@@ -76,7 +76,7 @@ func TestDashboardInputSchemasExposePersistedVariableFields(t *testing.T) {
 			items := variables["items"].(map[string]interface{})
 			variableProperties := items["properties"].(map[string]interface{})
 
-			for _, field := range []string{"display_name", "multiple"} {
+			for _, field := range []string{"target", "display_name", "type", "source", "multiple", "matches", "values", "telemetry"} {
 				if _, ok := variableProperties[field]; !ok {
 					t.Errorf("variable schema omits %q", field)
 				}
