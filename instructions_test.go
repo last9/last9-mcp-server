@@ -857,8 +857,8 @@ func TestServerInstructionsAlertsLineKeepsItsWording(t *testing.T) {
 
 func TestServerInstructionsRouteAlertEvidenceByPurpose(t *testing.T) {
 	t.Run("alert listing and rule state", func(t *testing.T) {
-		instructions := renderInstructions(t, "get_alerts", "get_alert_rule_state")
-		const want = "- Firing alerts and rule state: `get_alerts`, `get_alert_rule_state`."
+		instructions := renderInstructions(t, "get_alerts", "get_alert_rule_state", "get_alert_evidence")
+		const want = "- Firing alerts and rule state: `get_alerts`, `get_alert_rule_state`. Alert evidence attribution: `get_alert_evidence`."
 		if got := lineNaming(instructions, "get_alerts"); got != want {
 			t.Errorf("alerts line = %q, want %q", got, want)
 		}

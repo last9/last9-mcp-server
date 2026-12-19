@@ -91,10 +91,10 @@ They return computed answers with the right scoping; reach for them before writi
 - Service health and performance: {{.}}.
 {{- end}}
 {{- with $alerts}}
-- Firing alerts and rule state: {{.}}.
+- Firing alerts and rule state: {{.}}{{with $alertEvidence}}. Alert evidence attribution: {{.}}{{end}}.
 {{- end}}
-{{- with $alertEvidence}}
-- Alert evidence attribution: {{.}}.
+{{- if and (not $alerts) $alertEvidence}}
+- Alert evidence attribution: {{$alertEvidence}}.
 {{- end}}
 {{- with $changes}}
 - Deploys and other changes: {{.}}.
