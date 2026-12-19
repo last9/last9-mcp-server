@@ -39,7 +39,7 @@ func TestUserTokenMiddlewareIsolatesSessionSignalState(t *testing.T) {
 			handler := userTokenMiddleware(cfg, newUserTokenVerifier(func(context.Context, string) error { return nil }))(next)
 			tokenA := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": "api.example.test", "sub": "a"})
 			tokenB := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": "api.example.test", "sub": "b"})
-			session := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false))
+			session := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false, ""))
 			call := func(token string, traceID trace.TraceID) {
 				t.Helper()
 				ctx := trace.ContextWithSpanContext(session, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: trace.SpanID{1}}))
