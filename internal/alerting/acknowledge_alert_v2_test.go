@@ -137,6 +137,33 @@ func TestAcknowledgeAlertV2UnackUnmutesActiveAckMute(t *testing.T) {
 	}
 }
 
+func TestAcknowledgeAlertV2LookupFailureDoesNotRelease(t *testing.T) {
+	var released bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/lookup":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"failed"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/unack":
+			released = true
+			_, _ = w.Write([]byte(`{"released":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	res, _, err := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, AcknowledgeAlertArgs{
+		AlertGroupID: "g", RuleID: "r", RuleType: "static", Action: "unack",
+	})
+	if err == nil || res != nil {
+		t.Fatalf("expected lookup error, got res=%v err=%v", res, err)
+	}
+	if released {
+		t.Fatal("lookup failure must not release the acknowledgement")
+	}
+}
+
 func TestAcknowledgeAlertV2ReportsFailedUnmuteAfterRelease(t *testing.T) {
 	futureMute := utils.Now().Unix() + 1800
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
