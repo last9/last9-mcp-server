@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `prometheus_range_query` accepts `step` as a Prometheus duration (`"15m"`, `"1h"`, `"1d"`) as well as integer seconds; durations used to fail schema validation. Sub-second or malformed durations get a local error naming `step` (#924).
+- `get_log_attributes_for_pipeline` names `pipeline` (not `logjson_query`) in its schema, so callers copying `get_logs` arguments self-correct instead of hitting a bare additional-property rejection (#924).
+- `get_traces` checks `select.labels` keys that can only refer to raw columns: dot-notation keys become `attributes['…']`/`resources['…']`, and unknown bare names such as `EventsAttributes` fail locally with the valid columns instead of an opaque upstream `invalid JSON pipeline` 400. Selects after an aggregate, transform, parse or select still accept earlier aliases (#924).
+- `get_logs` and `get_traces` rewrite single-argument `$countDistinct`/`$count_distinct` aggregates to `$uniq`, and reject aliases that collide with another distinct-count operator; these queries previously failed upstream or selected a map-order-dependent field (#924).
+- `get_logs` drops regexp parse `labels` that only repeat `(?P<name>…)` captures, and rejects any other key that is not a capture group number (`$1`, `$2`, …) locally with guidance to omit `labels`; these used to fail upstream with a 400 (#924).
+- `get_logs`, `get_service_logs` and `get_log_patterns` accept `message_field: "Body"` as the default instead of rejecting it as an invalid selector (#924).
 - Sanitized outer-quoted and raw map column keys (`SpanAttributes`, `LogAttributes`, `ResourceAttributes`) in `get_traces` and `get_logs` aggregate/window_aggregate `groupby` and function field references (#920).
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
