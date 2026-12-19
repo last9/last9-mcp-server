@@ -40,7 +40,8 @@ type Request struct {
 
 type options struct {
 	query            url.Values
-	deadlineHeader   bool
+	deadlineHeader   time.Duration
+	transportPrefix  string
 	regionHeader     bool
 	regionQuery      bool
 	requiredBody     bool
@@ -54,7 +55,13 @@ func WithSuccessStatus(status int) Option { return func(o *options) { o.successS
 
 func WithQuery(q url.Values) Option { return func(o *options) { o.query = q } }
 
-func WithDeadlineHeader() Option { return func(o *options) { o.deadlineHeader = true } }
+func WithDeadlineHeader(maximum time.Duration) Option {
+	return func(o *options) { o.deadlineHeader = maximum }
+}
+
+func WithTransportErrorPrefix(prefix string) Option {
+	return func(o *options) { o.transportPrefix = prefix }
+}
 
 func WithRegionHeader() Option { return func(o *options) { o.regionHeader = true } }
 
@@ -120,6 +127,9 @@ func (c *Client) do(ctx context.Context, op string, r Request, o options) (*http
 
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if o.transportPrefix != "" {
+			return nil, req, fmt.Errorf("%s: %w", o.transportPrefix, err)
+		}
 		return nil, req, fmt.Errorf("%s: %w", op, err)
 	}
 	return resp, req, nil
@@ -175,9 +185,9 @@ func (c *Client) newRequest(
 		return nil, fmt.Errorf("build request: %w", err)
 	}
 	setHeaders(req, token, r.Body != nil)
-	if o.deadlineHeader {
+	if o.deadlineHeader > 0 {
 		if deadline, ok := ctx.Deadline(); ok {
-			remaining := max(time.Until(deadline).Milliseconds(), 0)
+			remaining := min(max(time.Until(deadline), 0), o.deadlineHeader).Milliseconds()
 			req.Header.Set(constants.HeaderXLast9Deadline, strconv.FormatInt(remaining, 10))
 		}
 	}

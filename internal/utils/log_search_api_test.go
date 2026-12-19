@@ -50,11 +50,8 @@ func TestLogRequestsSendShrinkingDeadlineBudget(t *testing.T) {
 	_ = resp.Body.Close()
 	time.Sleep(20 * time.Millisecond)
 	resp, err = apilogs.QueryRange(ctx, last9api.NewClient(srv.Client(), cfg), apilogs.QueryRangeInput{
-		Pipeline: req.Pipeline,
-		StartMs:  req.StartMs,
-		EndMs:    req.EndMs,
-		Limit:    1,
-	})
+		Pipeline: req.Pipeline, StartMs: req.StartMs, EndMs: req.EndMs, Limit: 1,
+	}, apilogs.WithDeadlinePropagation())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"last9-mcp/internal/constants"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/utils"
 )
@@ -39,5 +40,7 @@ func Search(ctx context.Context, c *last9api.Client, op string, in SearchInput) 
 	if in.Limit > 0 {
 		body["limit"] = min(in.Limit, MaxSearchSampleSize)
 	}
-	return c.DoResponse(ctx, op, last9api.Request{Method: http.MethodPost, Path: pathSearch, Body: body}, last9api.WithDeadlineHeader())
+	return c.DoResponse(ctx, op, last9api.Request{Method: http.MethodPost, Path: pathSearch, Body: body},
+		last9api.WithDeadlineHeader(constants.LogToolTimeoutBudget),
+		last9api.WithTransportErrorPrefix("HTTP request failed"))
 }

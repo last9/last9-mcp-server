@@ -658,7 +658,7 @@ func shouldChunkGetLogsQuery(logjsonQuery interface{}) bool {
 
 func executeLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, logjsonQuery interface{}, startTime, endTime int64, limit int, index string) (map[string]interface{}, error) {
 	in := apilogs.QueryRangeInput{Pipeline: logjsonQuery, StartMs: startTime, EndMs: endTime, Limit: limit, Index: index}
-	resp, err := apilogs.QueryRange(ctx, last9api.NewClient(client, cfg), in)
+	resp, err := apilogs.QueryRange(ctx, last9api.NewClient(client, cfg), in, apilogs.WithDeadlinePropagation())
 	if err != nil {
 		return nil, fmt.Errorf("failed to call log JSON query API: %w", err)
 	}
