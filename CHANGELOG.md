@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added root `gemini-extension.json` so Gemini CLI can crawl Last9 as an extension after the next tagged release; it points at the hosted Streamable HTTP MCP URL with `?toolsets=investigate&ref=gemini-ext` and uses `url` + `type: "http"` (not deprecated `httpUrl`) (#851).
 - `--http` mode accepts install attribution via `?ref=<surface>`, path aliases `/mcp/r/<ref>` and `/r/<ref>`, or `X-Last9-Ref`; persists `ref` in the `Mcp-Session-Id` across follow-up calls and records `mcp.install.ref` on tools/call spans (this wrapper adds no prompt, argument, or result data). Hosted `app.last9.io/api/mcp` attribution still waits on the gateway deploy plus this server (#852).
 - `rum` toolset (`--toolsets=rum`): `list_rum_applications`, `get_rum_summary`, `get_rum_vitals_breakdown`, `get_rum_errors`, `search_rum_sessions`, `get_rum_session`, `get_rum_network`, and `get_rum_setup` (plus `get_trace_waterfall` for browser-to-backend trace drilldown) (#913).
 - `rum-setup` and `frontend-performance-investigation` skills and MCP workflow prompts (#913).
