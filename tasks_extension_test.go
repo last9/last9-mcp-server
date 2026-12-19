@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -470,6 +471,45 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 	_, _, getCancelled := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":12,"method":"tasks/get","params":{"taskId":"`+cancelID+`"}}`)
 	if status := decodeSSEOrJSONRPC(t, getCancelled)["result"].(map[string]any)["status"]; status != "cancelled" {
 		t.Fatalf("status after cancel = %v, want cancelled", status)
+	}
+}
+
+func TestTaskStoreKeepsCompletedTaskUntilAdvertisedTTL(t *testing.T) {
+	now := time.Date(2026, 12, 19, 7, 0, 0, 0, time.UTC)
+	store := newMemoryTaskStore(1, func() time.Time { return now })
+	first := TaskRecord{
+		ID:       "first",
+		OwnerKey: "owner",
+		Status:   taskStatusWorking,
+		TTL:      5 * time.Minute,
+	}
+	if err := store.Create(first); err != nil {
+		t.Fatalf("Create(first) error = %v", err)
+	}
+	if !store.Complete(first.ID, &mcp.CallToolResult{}) {
+		t.Fatal("Complete(first) = false")
+	}
+
+	now = now.Add(time.Second)
+	second := TaskRecord{
+		ID:       "second",
+		OwnerKey: "owner",
+		Status:   taskStatusWorking,
+		TTL:      5 * time.Minute,
+	}
+	if err := store.Create(second); !errors.Is(err, errTaskStoreFull) {
+		t.Fatalf("Create(second) before first TTL error = %v, want %v", err, errTaskStoreFull)
+	}
+	if _, ok := store.Get(first.ID, first.OwnerKey); !ok {
+		t.Fatal("completed task was removed before its advertised TTL")
+	}
+
+	now = now.Add(5 * time.Minute)
+	if err := store.Create(second); err != nil {
+		t.Fatalf("Create(second) after first TTL error = %v", err)
+	}
+	if _, ok := store.Get(first.ID, first.OwnerKey); ok {
+		t.Fatal("completed task remained after its advertised TTL")
 	}
 }
 
