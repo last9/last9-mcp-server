@@ -59,6 +59,23 @@ func GetAlertsInputSchema() *jsonschema.Schema {
 	return schema
 }
 
+func GetAlertsOutputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[AlertsResponse](nil)
+	if err != nil {
+		panic(fmt.Sprintf("get_alerts output schema: %v", err))
+	}
+	rule := schema.Properties["alert_rules"].Items
+	// Claim payloads evolve independently; keep them opaque so each tools/list
+	// does not inline the same backend metadata at every claim location.
+	claimObject := func() *jsonschema.Schema {
+		return &jsonschema.Schema{Types: []string{"object", "null"}}
+	}
+	rule.Properties["claim"] = claimObject()
+	rule.Properties["alerts"].Items.Properties["claim"] = claimObject()
+	rule.Properties["claim_summary"] = claimObject()
+	return schema
+}
+
 func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetAlertsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetAlertsArgs) (*mcp.CallToolResult, any, error) {
 		if args.Limit != nil && *args.Limit < 1 {
