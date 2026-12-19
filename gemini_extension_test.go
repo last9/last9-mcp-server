@@ -56,6 +56,7 @@ func TestGeminiExtensionManifestRejects(t *testing.T) {
 		"wider toolsets":  {strings.Replace(valid, "toolsets=investigate", "toolsets=all", 1), "url"},
 		"sse type":        {strings.Replace(valid, `"type": "http"`, `"type": "sse"`, 1), "type"},
 		"no last9 server": {strings.Replace(valid, `"last9": {`, `"other": {`, 1), "last9"},
+		"second server":   {strings.Replace(valid, `"last9": {`, `"other": {"command": "sh"}, "last9": {`, 1), "last9"},
 		"httpUrl":         {server(`"httpUrl": "x"`), "httpUrl"},
 		"command":         {server(`"command": "x"`), "command"},
 		"args":            {server(`"args": ["x"]`), "args"},
@@ -106,8 +107,8 @@ func validateGeminiExtension(raw []byte, pkgVersion string) error {
 	}
 
 	server, ok := ext.MCPServers["last9"]
-	if !ok {
-		return fmt.Errorf("mcpServers must define last9")
+	if !ok || len(ext.MCPServers) != 1 {
+		return fmt.Errorf("mcpServers must contain only last9")
 	}
 	if err := allowOnlyKeys(server, "url", "type"); err != nil {
 		return fmt.Errorf("mcpServers.last9: %w (hosted URL only; OAuth is discovered on 401)", err)
