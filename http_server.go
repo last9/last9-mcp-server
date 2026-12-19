@@ -221,8 +221,6 @@ func withValidTelemetryHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// withInstallRef attaches ?ref= / X-Last9-Ref / session-restored install attribution
-// to the request context and echoes it as X-Last9-Ref for tools/call spans.
 func withInstallRef(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ref := requestInstallRef(r)
@@ -239,7 +237,6 @@ func withInstallRef(next http.Handler) http.Handler {
 	})
 }
 
-// rewriteInstallRefPath serves MCP at dest after capturing /r/{ref} into context.
 func rewriteInstallRefPath(dest string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ref := utils.NormalizeInstallRef(r.PathValue("ref"))
@@ -256,7 +253,6 @@ func rewriteInstallRefPath(dest string, next http.Handler) http.Handler {
 	})
 }
 
-// requestInstallRef prefers ?ref=, then X-Last9-Ref. Path aliases set context before this runs.
 func requestInstallRef(r *http.Request) string {
 	if ref := utils.NormalizeInstallRef(r.URL.Query().Get(utils.InstallRefQuery)); ref != "" {
 		return ref

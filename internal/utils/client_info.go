@@ -30,7 +30,6 @@ type clientSession struct {
 }
 
 // NewClientSessionID returns a unique session ID carrying bounded initialize metadata.
-// ref is an optional install surface (?ref=); empty values are omitted from the payload.
 func NewClientSessionID(info mcp.Implementation, apps bool, ref string) string {
 	payload, _ := json.Marshal(clientSession{
 		Implementation: mcp.Implementation{Name: truncateRunes(info.Name, maxClientInfoRunes), Version: truncateRunes(info.Version, maxClientInfoRunes)},
