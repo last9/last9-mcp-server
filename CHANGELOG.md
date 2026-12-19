@@ -78,6 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `prometheus_instant_query` accepts the Prometheus `time` argument as RFC3339 or positive Unix seconds and rejects non-positive or conflicting evaluation times (#625).
 
 ### Changed
+- `list_loop_templates` now decodes optional template parameters (`optional_params`), availability status (`available`, `reason`), and `category` fallback for `capability` when templates declare structured `inputs` (#936).
 - Deep links across all tools now emit absolute `https://<host>/v2/organizations/{org}/...` URLs derived from the configured `APIHost` / JWT `aud` host (defaulting to `https://app.last9.io`) so standalone MCP clients receive directly clickable links (#885).
 - `execute_code` no longer copies successful inner calls' raw `evidence` into its text content block, which clients such as Claude Code pass to the model; the text keeps the script output and each call's tool, arguments, timing and error state, failed calls keep their error evidence, and `structuredContent` still carries the full evidence for audit logs and evals (#891).
 - CI uses [tare-mcp](https://github.com/marketplace/actions/tare-mcp) to enforce separate token budgets for standard and Code Mode catalogs with and without writes. It reports the largest tool and schema changes on pull requests and checks the default catalog badge. Refresh the badge with `make tare-badge` (#884).
