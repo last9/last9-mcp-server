@@ -59,13 +59,6 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 		muteUntil := args.MuteUntil
 		if args.MuteDurationMinutes > 0 {
 			muteUntil = utils.Now().Unix() + args.MuteDurationMinutes*60
-			if err := entities.PatchAlertRule(ctx, api, entities.AlertRuleInput{
-				EntityID: args.AlertGroupID,
-				RuleID:   args.RuleID,
-				Body:     alertPatchBody{MuteUntil: &muteUntil},
-			}); err != nil {
-				return nil, nil, withUpstreamBody(err)
-			}
 		}
 		claim, err := alerts.ClaimAlertEpisode(ctx, api, alerts.ClaimAlertEpisodeInput{
 			AlertGroupID: args.AlertGroupID,
@@ -78,6 +71,15 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 		})
 		if err != nil {
 			return acknowledgeErrorResult(err, action)
+		}
+		if args.MuteDurationMinutes > 0 {
+			if err := entities.PatchAlertRule(ctx, api, entities.AlertRuleInput{
+				EntityID: args.AlertGroupID,
+				RuleID:   args.RuleID,
+				Body:     alertPatchBody{MuteUntil: &muteUntil},
+			}); err != nil {
+				return utils.ToolErrorResult("the acknowledgement was recorded, but the rule could not be muted; run get_alerts to verify the claim and mute_alert_group if suppression is still needed"), nil, nil
+			}
 		}
 		raw, err := json.Marshal(claim)
 		if err != nil {
