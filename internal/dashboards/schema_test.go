@@ -63,6 +63,28 @@ func TestUpdateDashboardInputSchema_DashboardIsObject(t *testing.T) {
 	assertDashboardObjectSchema(t, GetUpdateDashboardInputSchema(), []string{"id", "dashboard"})
 }
 
+func TestDashboardInputSchemasExposePersistedVariableFields(t *testing.T) {
+	for name, schema := range map[string]map[string]interface{}{
+		"create": GetCreateDashboardInputSchema(),
+		"update": GetUpdateDashboardInputSchema(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			properties := schema["properties"].(map[string]interface{})
+			dashboard := properties["dashboard"].(map[string]interface{})
+			dashboardProperties := dashboard["properties"].(map[string]interface{})
+			variables := dashboardProperties["variables"].(map[string]interface{})
+			items := variables["items"].(map[string]interface{})
+			variableProperties := items["properties"].(map[string]interface{})
+
+			for _, field := range []string{"display_name", "multiple"} {
+				if _, ok := variableProperties[field]; !ok {
+					t.Errorf("variable schema omits %q", field)
+				}
+			}
+		})
+	}
+}
+
 func TestDashboardInputSchema_RejectsUnknownTopLevelArguments(t *testing.T) {
 	tests := []struct {
 		name   string
