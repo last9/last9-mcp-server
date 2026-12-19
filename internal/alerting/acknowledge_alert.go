@@ -90,17 +90,7 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 }
 
 func handleUnackAlert(ctx context.Context, api *last9api.Client, cfg models.Config, args AcknowledgeAlertArgs) (*mcp.CallToolResult, any, error) {
-	var existingMuteUntil int64
-	if existing, lookupErr := alerts.LookupAlertEpisode(ctx, api, alerts.LookupAlertEpisodeInput{
-		AlertGroupID: args.AlertGroupID,
-		RuleID:       args.RuleID,
-		RuleType:     args.RuleType,
-		Severity:     strings.TrimSpace(args.Severity),
-		LabelHash:    strings.TrimSpace(args.LabelHash),
-	}); lookupErr == nil && existing != nil {
-		existingMuteUntil = existing.MutedUntil
-	}
-	err := alerts.UnackAlertEpisode(ctx, api, alerts.UnackAlertEpisodeInput{
+	existing, err := alerts.LookupAlertEpisode(ctx, api, alerts.LookupAlertEpisodeInput{
 		AlertGroupID: args.AlertGroupID,
 		RuleID:       args.RuleID,
 		RuleType:     args.RuleType,
@@ -110,7 +100,17 @@ func handleUnackAlert(ctx context.Context, api *last9api.Client, cfg models.Conf
 	if err != nil {
 		return acknowledgeErrorResult(err, "unack")
 	}
-	if existingMuteUntil > utils.Now().Unix() {
+	err = alerts.UnackAlertEpisode(ctx, api, alerts.UnackAlertEpisodeInput{
+		AlertGroupID: args.AlertGroupID,
+		RuleID:       args.RuleID,
+		RuleType:     args.RuleType,
+		Severity:     strings.TrimSpace(args.Severity),
+		LabelHash:    strings.TrimSpace(args.LabelHash),
+	})
+	if err != nil {
+		return acknowledgeErrorResult(err, "unack")
+	}
+	if existing != nil && existing.MutedUntil > utils.Now().Unix() {
 		zero := int64(0)
 		if err := entities.PatchAlertRule(ctx, api, entities.AlertRuleInput{
 			EntityID: args.AlertGroupID,
