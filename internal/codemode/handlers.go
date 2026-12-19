@@ -35,6 +35,15 @@ type ExecuteCodeEvidence struct {
 }
 
 func ExecuteCodeOutputSchema() map[string]any {
+	link := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"label": map[string]any{"type": "string"},
+			"url":   map[string]any{"type": "string"},
+		},
+		"required":             []string{"label", "url"},
+		"additionalProperties": false,
+	}
 	call := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -48,6 +57,8 @@ func ExecuteCodeOutputSchema() map[string]any {
 				"object", "array", "string", "number", "boolean", "null",
 			}},
 			"evidence_truncated": map[string]any{"type": "boolean"},
+			"reference_url":      map[string]any{"type": "string"},
+			"links":              map[string]any{"type": "array", "items": link},
 		},
 		"required":             []string{"sequence", "tool", "arguments", "executed", "duration_ms"},
 		"additionalProperties": false,
@@ -100,22 +111,35 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 		res, err := exec.Run(ctx, args.Code)
 		fallback := formatExecuteCodeResponse(res, err, exec.limits.MaxOutputBytes)
 		evidence := executeCodeEvidence(res, fallback, err != nil)
-		evidence, encoded, marshalErr := boundExecuteCodeEvidence(evidence, exec.limits.MaxOutputBytes)
+		structured, _, marshalErr := boundExecuteCodeEvidence(evidence, exec.limits.MaxOutputBytes)
+		if marshalErr != nil {
+			return nil, nil, fmt.Errorf("marshal execute_code result: %w", marshalErr)
+		}
+		_, text, marshalErr := boundExecuteCodeEvidence(withoutSuccessfulCallEvidence(evidence), exec.limits.MaxOutputBytes)
 		if marshalErr != nil {
 			return nil, nil, fmt.Errorf("marshal execute_code result: %w", marshalErr)
 		}
 		result := &mcp.CallToolResult{
+			Meta:              buildExecuteCodeMeta(err, res),
 			IsError:           err != nil,
-			Content:           []mcp.Content{&mcp.TextContent{Text: string(encoded)}},
-			StructuredContent: evidence,
-		}
-		if errors.Is(err, errExecutionTimeout) {
-			// Keeps the call trace: the tool-call deadline would otherwise
-			// replace this result with generic text.
-			result.Meta = mcp.Meta{utils.GuidanceCauseMetaKey: utils.GuidanceCauseTimeout}
+			Content:           []mcp.Content{&mcp.TextContent{Text: string(text)}},
+			StructuredContent: structured,
 		}
 		return result, nil, nil
 	}
+}
+
+func withoutSuccessfulCallEvidence(evidence ExecuteCodeEvidence) ExecuteCodeEvidence {
+	calls := make([]CallRecord, len(evidence.Calls))
+	for i, call := range evidence.Calls {
+		if !call.IsError && call.Executed {
+			call.Evidence = nil
+			call.EvidenceTruncated = false
+		}
+		calls[i] = call
+	}
+	evidence.Calls = calls
+	return evidence
 }
 
 func boundExecuteCodeEvidence(evidence ExecuteCodeEvidence, maxBytes int) (ExecuteCodeEvidence, []byte, error) {
@@ -260,4 +284,64 @@ func formatCallSummary(calls []CallRecord) string {
 		parts = append(parts, fmt.Sprintf("%s(%dms,%s)", c.Tool, c.DurationMs, status))
 	}
 	return fmt.Sprintf("[code_mode: %d tool call(s): %s]", len(calls), strings.Join(parts, ", "))
+}
+
+func buildExecuteCodeMeta(execErr error, res *RunResult) mcp.Meta {
+	meta := mcp.Meta{}
+	if errors.Is(execErr, errExecutionTimeout) {
+		// Keeps the call trace: the tool-call deadline would otherwise
+		// replace this result with generic text.
+		meta[utils.GuidanceCauseMetaKey] = utils.GuidanceCauseTimeout
+	}
+	if res == nil {
+		if len(meta) == 0 {
+			return nil
+		}
+		return meta
+	}
+	seen := make(map[string]struct{})
+	var allLinks []map[string]string
+	var primaryURL string
+	for _, call := range res.Calls {
+		if call.IsError {
+			continue
+		}
+		if primaryURL == "" && call.ReferenceURL != "" {
+			primaryURL = call.ReferenceURL
+		}
+		addedForRef := false
+		for _, item := range call.Links {
+			u := strings.TrimSpace(item["url"])
+			if u == "" {
+				continue
+			}
+			if u == call.ReferenceURL {
+				addedForRef = true
+			}
+			if _, ok := seen[u]; ok || len(allLinks) == maxExecuteCodeLinks {
+				continue
+			}
+			seen[u] = struct{}{}
+			allLinks = append(allLinks, map[string]string{"label": strings.TrimSpace(item["label"]), "url": u})
+		}
+		if call.ReferenceURL != "" && !addedForRef && len(allLinks) < maxExecuteCodeLinks {
+			if _, ok := seen[call.ReferenceURL]; !ok {
+				seen[call.ReferenceURL] = struct{}{}
+				allLinks = append(allLinks, map[string]string{"label": call.Tool, "url": call.ReferenceURL})
+			}
+		}
+	}
+	if primaryURL == "" && len(allLinks) > 0 {
+		primaryURL = allLinks[0]["url"]
+	}
+	if primaryURL != "" {
+		meta["reference_url"] = primaryURL
+	}
+	if len(allLinks) > 0 {
+		meta["links"] = allLinks
+	}
+	if len(meta) == 0 {
+		return nil
+	}
+	return meta
 }

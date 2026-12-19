@@ -351,7 +351,7 @@ func TestPatchDashboard_PreservesMetadataAndSendsRegion(t *testing.T) {
 	if len(ps.gets) != 2 || ps.gets[0] != "region=us-east-1" || ps.gets[1] != "region=us-east-1" {
 		t.Fatalf("GET queries %v", ps.gets)
 	}
-	if ref, _ := result.Meta["reference_url"].(string); ref != "/v2/organizations/test-org/dashboards/dash-1" {
+	if ref, _ := result.Meta["reference_url"].(string); ref != "https://app.last9.io/v2/organizations/test-org/dashboards/dash-1" {
 		t.Fatalf("reference_url %q", ref)
 	}
 }

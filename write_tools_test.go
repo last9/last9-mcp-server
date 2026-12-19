@@ -143,6 +143,11 @@ func servedWriteTools(t *testing.T) (writes []string, reads map[string]bool) {
 			t.Fatalf("list tools: %v", err)
 		}
 		readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+		// send_feedback changes no organization state and has no verify read; its
+		// unknown outcomes are covered in tool_deadline_test.go.
+		if tool.Name == "send_feedback" {
+			continue
+		}
 		if !readOnly || hasWriteVerb(tool.Name) {
 			writes = append(writes, tool.Name)
 		} else {

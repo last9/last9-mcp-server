@@ -125,7 +125,6 @@ internal/telemetry/logs/attributes_for_pipeline.go	6	// Cascade is result-level,
 internal/telemetry/logs/attributes_for_pipeline.go	11	// Plaintext fallback: no recognized structure at all — the Body is
 internal/telemetry/logs/attributes_for_pipeline.go	13	// logFieldFilterField maps a raw log field name to the exact filter_field string
 internal/telemetry/logs/attributes_for_pipeline.go	4	// fetchLogSeriesFieldNames POSTs the given pipeline to /logs/api/v2/series/json
-internal/telemetry/logs/attributes_for_pipeline.go	22	// Merge: drop a body-derived entry when (a) an indexed entry already
 internal/telemetry/logs/attributes_for_pipeline_test.go	4	// TestGetLogAttributesForPipeline_BodyDerivedFields verifies that top-level keys
 internal/telemetry/logs/attributes_for_pipeline_test.go	5	// TestGetLogAttributesForPipeline_SeverityFamilyDedup verifies that a
 internal/telemetry/logs/attributes_for_pipeline_test.go	5	// TestGetLogAttributesForPipeline_BodyNotJSON verifies a plain-text Body that
@@ -238,7 +237,6 @@ internal/utils/log_search_api.go	5	// UnmarshalJSON reads the [timestamp, count]
 internal/utils/log_search_api.go	8	// DecodeLogSearchResponse flattens the endpoint's envelope into the shape
 internal/utils/log_search_api.go	4	// One malformed series (e.g. a bucket pair with the wrong
 internal/utils/log_search_api.go	4	// summarizeLogVolume folds the per-label-set histogram into a fixed-size
-internal/utils/parallel_chunks.go	9	// RunChunksParallel executes fn for every chunk with a fixed-size semaphore
 internal/utils/pipeline_inspect.go	19	// Port of the body-parse / JSON-parse detection helpers from the frontend
 internal/utils/pipeline_inspect.go	6	// PipelineHasAggregateStage reports whether any stage in the pipeline is an
 internal/utils/pipeline_inspect.go	4	// bodyTouchFilterOperators are the filter operators over Body that

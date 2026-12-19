@@ -18,12 +18,12 @@ import (
 )
 
 type AnalyzeChangeImpactArgs struct {
-	ChangeEvent     *change_events.TimeSeries `json:"change_event,omitempty" jsonschema:"One element of change_events[] from get_change_events, passed unchanged. Uses metric.service_name (legacy: service), metric.deployment_environment and the earliest timestamp. Do not combine with service or timestamp."`
-	Service         string                    `json:"service,omitempty" jsonschema:"Service that changed. Required with timestamp when change_event is omitted."`
-	Timestamp       string                    `json:"timestamp,omitempty" jsonschema:"Change time: RFC3339 (2026-10-16T12:00:00Z) or unix seconds as a string. Required with service when change_event is omitted."`
-	Env             string                    `json:"env,omitempty" jsonschema:"Exact environment. Defaults to the change_event's deployment_environment, else all environments."`
-	BaselineMinutes int                       `json:"baseline_minutes,omitempty" jsonschema:"Minutes before the change to compare against (default 60, clamped to 30..120)."`
-	AfterMinutes    int                       `json:"after_minutes,omitempty" jsonschema:"Minutes after the change to examine (default baseline_minutes, clamped to 30..120, capped at now)."`
+	ChangeEvent     *change_events.TimeSeries `json:"change_event,omitempty" jsonschema:"Unchanged get_change_events row. Uses service_name (legacy service), deployment_environment and earliest timestamp. Excludes service and timestamp."`
+	Service         string                    `json:"service,omitempty" jsonschema:"Required with timestamp unless using change_event"`
+	Timestamp       string                    `json:"timestamp,omitempty" jsonschema:"Required with service unless using change_event. RFC3339 or Unix seconds string."`
+	Env             string                    `json:"env,omitempty" jsonschema:"Exact environment, default event environment or all"`
+	BaselineMinutes int                       `json:"baseline_minutes,omitempty" jsonschema:"Baseline minutes (default 60, clamped 30–120)"`
+	AfterMinutes    int                       `json:"after_minutes,omitempty" jsonschema:"Minutes after change (default baseline_minutes, clamped 30–120 and capped at now)"`
 }
 
 func NewAnalyzeChangeImpactHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, AnalyzeChangeImpactArgs) (*mcp.CallToolResult, any, error) {

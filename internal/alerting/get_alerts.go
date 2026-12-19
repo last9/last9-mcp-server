@@ -39,12 +39,12 @@ const DefaultAlertsWindow = 15 * time.Minute
 const alertSnapshotClockSkew = 5 * time.Second
 
 type GetAlertsArgs struct {
-	Limit           *int    `json:"limit,omitempty" jsonschema:"Positive maximum number of alert instances to show across all rules after state filtering. Omit for all matches."`
-	State           string  `json:"state,omitempty" jsonschema:"Filter alert instances by firing or normal. For both states omit the state key entirely. Never send null or all."`
+	Limit           *int    `json:"limit,omitempty" jsonschema:"Positive cross-rule cap after filtering, default unlimited"`
+	State           string  `json:"state,omitempty" jsonschema:"firing or normal. Omit for both, never null or all."`
 	TimeISO         string  `json:"time_iso,omitempty" jsonschema:"RFC3339 snapshot time, at or before now; up to 5 seconds of clock skew allowed. Preferred over timestamp; omit both only for a current-time snapshot."`
 	Timestamp       float64 `json:"timestamp,omitempty" jsonschema:"Unix seconds snapshot time, at or before now; up to 5 seconds of clock skew allowed. Deprecated alias; omit both only for a current-time snapshot."`
 	Window          float64 `json:"window,omitempty" jsonschema:"Seconds to look back from the snapshot time (default: 900, range: 1-3600). For an interval, time_iso is its end and window its length."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Time window in minutes (default: 15, range: 1-60). Used only when window is omitted."`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (1–60, default 15) without window"`
 }
 
 func GetAlertsInputSchema() *jsonschema.Schema {
@@ -214,12 +214,27 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 		}
 
 		// Build deep link URL
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-		dashboardURL := dlBuilder.BuildAlertingLink((timestamp-window)*1000, timestamp*1000, "", "")
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
+		fromMs := (timestamp - window) * 1000
+		toMs := timestamp * 1000
+		singleRuleID := ""
+		singleSeverity := ""
+		if len(rules) == 1 {
+			singleRuleID = rules[0].RuleID
+			singleSeverity = rules[0].Severity
+		}
+		dashboardURL := dlBuilder.BuildAlertingLink(fromMs, toMs, singleSeverity, singleRuleID)
+		meta := deeplink.ToMeta(dashboardURL)
+		if len(rules) > 0 {
+			ruleLinks := buildGetAlertsRuleLinks(dlBuilder, alertTimeWindow{fromMs: fromMs, toMs: toMs}, rules)
+			if len(ruleLinks) > 0 && meta != nil {
+				meta["links"] = ruleLinks
+			}
+		}
 		alertsResp.AlertRules = rules
 
 		return &mcp.CallToolResult{
-			Meta: deeplink.ToMeta(dashboardURL),
+			Meta: meta,
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: formattedResponse,
@@ -270,4 +285,40 @@ func formatAlertClaim(req *mcp.CallToolRequest, c *AlertClaim) string {
 		}
 	}
 	return out
+}
+
+type alertTimeWindow struct {
+	fromMs int64
+	toMs   int64
+}
+
+func buildGetAlertsRuleLinks(dlBuilder *deeplink.Builder, win alertTimeWindow, rules []AlertRuleData) []map[string]string {
+	const maxLinks = 10
+	seen := make(map[string]struct{}, len(rules))
+	links := make([]map[string]string, 0, min(len(rules), maxLinks))
+	for _, rule := range rules {
+		if rule.RuleID == "" {
+			continue
+		}
+		if _, ok := seen[rule.RuleID]; ok {
+			continue
+		}
+		seen[rule.RuleID] = struct{}{}
+		u := dlBuilder.BuildAlertingLink(win.fromMs, win.toMs, rule.Severity, rule.RuleID)
+		if u == "" {
+			continue
+		}
+		label := rule.RuleName
+		if label == "" {
+			label = rule.RuleID
+		}
+		links = append(links, map[string]string{
+			"label": label,
+			"url":   u,
+		})
+		if len(links) >= maxLinks {
+			break
+		}
+	}
+	return links
 }

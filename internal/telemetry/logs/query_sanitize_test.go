@@ -1732,12 +1732,16 @@ func TestQuotedJSONParseSourceKeys(t *testing.T) {
 		{"json", "`-flag`", "flag", "invalid"},
 		{"json", "`/root`", "root", "invalid"},
 		{"logfmt", "`@timestamp`", "parsed_timestamp", "invalid"},
-		{"regexp", "`@timestamp`", "parsed_timestamp", "invalid"},
+		{"regexp", "`@timestamp`", "parsed_timestamp", "capture group number"},
 	} {
 		t.Run(tc.parser+"/"+tc.key, func(t *testing.T) {
-			got, err := prepareLogJSONQuery([]map[string]interface{}{{
+			stage := map[string]interface{}{
 				"type": "parse", "parser": tc.parser, "labels": map[string]interface{}{tc.key: tc.alias},
-			}}, "logjson_query")
+			}
+			if tc.parser == "regexp" {
+				stage["pattern"] = `(?P<ts>\S+)`
+			}
+			got, err := prepareLogJSONQuery([]map[string]interface{}{stage}, "logjson_query")
 			if tc.wantError == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -2094,5 +2098,72 @@ func TestPrepareLogJSONQueryCatchAllTips(t *testing.T) {
 				t.Errorf("error must not contain 'anonymous schema' (opaque validator message leaking through): %q", msg)
 			}
 		})
+	}
+}
+
+func TestSanitizeLogJSONQueryUnwrapsOuterQuotedAndRawMapFields(t *testing.T) {
+	sanitized, err := sanitizeLogJSONQuery([]map[string]interface{}{
+		{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$eq": []interface{}{`"attributes['http.method']"`, "POST"},
+			},
+		},
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{
+				map[string]interface{}{
+					"function": map[string]interface{}{"$count": []interface{}{}},
+					"as":       "count",
+				},
+			},
+			"groupby": map[string]interface{}{
+				`"attributes['http.status_code']"`:          "status",
+				`'resources['deployment.environment']'`:     "env",
+				"LogAttributes['route']":                    "route",
+				"ResourceAttributes['k8s.deployment.name']": "dep",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("sanitizeLogJSONQuery returned error: %v", err)
+	}
+
+	filterEq := sanitized[0]["query"].(map[string]interface{})["$eq"].([]interface{})
+	if filterEq[0] != "attributes['http.method']" {
+		t.Fatalf("expected unwrapped filter field, got %#v", filterEq[0])
+	}
+
+	groupBy := sanitized[1]["groupby"].(map[string]interface{})
+	for _, wantKey := range []string{
+		"attributes['http.status_code']",
+		"resources['deployment.environment']",
+		"attributes['route']",
+		"resources['k8s.deployment.name']",
+	} {
+		if _, ok := groupBy[wantKey]; !ok {
+			t.Errorf("missing normalized groupby key %q in %#v", wantKey, groupBy)
+		}
+	}
+}
+
+func TestSanitizeLogJSONQueryRejectsCollisionAfterQuoteUnwrap(t *testing.T) {
+	_, err := sanitizeLogJSONQuery([]map[string]interface{}{
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{
+				map[string]interface{}{
+					"function": map[string]interface{}{"$count": []interface{}{}},
+					"as":       "count",
+				},
+			},
+			"groupby": map[string]interface{}{
+				"attributes['route']":   "r1",
+				`"attributes['route']"`: "r2",
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "groupby collision") {
+		t.Fatalf("expected groupby collision error, got %v", err)
 	}
 }

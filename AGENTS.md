@@ -236,7 +236,7 @@ one.
 ### Toolsets
 
 - CLI/env: `--toolsets` / `LAST9_TOOLSETS` (alias `LAST9_MCP_TOOLSETS`). Comma-separated:
-  `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `grafana`, `investigate`, `all`.
+  `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `rum`, `grafana`, `investigate`, `all`.
 - Empty / unset / `all` → full surface. Unknown names fail fast with the valid list.
 - `core` tools in `toolsets.go` (`get_current_time`, `get_workspace_overview`) join every parsed
   set; add a tool there only when other tools' arguments depend on it or the server
@@ -495,5 +495,6 @@ results is the same defect class as a wrong number. Dependency bumps get a singl
 
 Rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a fresh empty `[Unreleased]`
 above it, and bump `version` in `package.json` — that bump is what the release workflow
-detects. Minor when tools or resources are added, patch for fixes alone; mark any breaking
+detects. Bump `gemini-extension.json` to the same version; `TestGeminiExtensionManifest`
+fails until they match. Minor when tools or resources are added, patch for fixes alone; mark any breaking
 change with a leading `**Breaking:**`.

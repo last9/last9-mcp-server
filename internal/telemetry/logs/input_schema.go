@@ -25,15 +25,15 @@ func GetLogsInputSchema() map[string]interface{} {
 			},
 			"lookback_minutes": map[string]interface{}{
 				"type":        []string{"integer", "null"},
-				"description": "Number of minutes to look back from now (default: 5, minimum: 1). Use for relative windows.",
+				"description": "Relative minutes (min 1, default 5)",
 			},
 			"limit": map[string]interface{}{
 				"type":        []string{"integer", "null"},
-				"description": "Maximum number of rows to return (optional, default: 5000 for chunked raw queries).",
+				"description": "Row cap (chunked raw default 5000)",
 			},
 			"index": map[string]interface{}{
 				"type":        []string{"string", "null"},
-				"description": "Optional log index: physical_index:<name>, rehydration_index:<block>, physical:<id>, or rehydration:<id>. UUID-shaped names are IDs. Discover indexes with get_service_profile; omit for default or unknown.",
+				"description": "From get_service_profile: physical_index:<name>, rehydration_index:<block>, physical:<id> or rehydration:<id>. UUID-shaped names are IDs. Omit default/unknown.",
 			},
 			// No schema enum: a nullable enum fails as an opaque anyOf, so
 			// validateLogResponseMode rejects unknown values, quoting them.
@@ -45,7 +45,7 @@ func GetLogsInputSchema() map[string]interface{} {
 				"type":        []string{"string", "null"},
 				"description": "Region override; defaults to configured region.",
 			},
-			"message_field": map[string]interface{}{"type": []string{"string", "null"}, "description": "Attribute used as line text in summary mode, for example attributes['message']. Empty values fall back to Body. Ignored for aggregates and raw mode."},
+			"message_field": map[string]interface{}{"type": []string{"string", "null"}, "description": "Summary text attribute, e.g. attributes['message'], falling back to Body"},
 		},
 		"required":             []string{"logjson_query"},
 		"additionalProperties": false,
@@ -61,7 +61,7 @@ func GetLogsInputSchema() map[string]interface{} {
 func logjsonQuerySchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "array",
-		"description": "(Required) JSON pipeline query for logs. An ordered list of stages: filter → parse → aggregate/window_aggregate. NOT SQL, NOT a query string. Each stage is an object with a 'type' field.",
+		"description": "(Required) LogJSON stages, never SQL or a string. Before service counts, discover fields with get_log_attributes_for_pipeline scoped to ServiceName. Filter → parse Body → aggregate/window_aggregate.",
 		"items": map[string]interface{}{
 			"anyOf": []interface{}{
 				logFilterStageSchema(),
@@ -77,20 +77,15 @@ func logjsonQuerySchema() map[string]interface{} {
 func logFilterStageSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "object",
-		"description": "Filter stage: narrows the dataset by condition. Always wrap in $and.",
+		"description": "Combine conditions with $and",
 		// Only "type" is schema-required; validateLogJSONQuery owns "query" tips so
 		// {"type":"filter","conditions":{...}} mistakes reach the conditions tip.
 		"required": []string{"type"},
 		"properties": map[string]interface{}{
 			"type": logStringEnum("filter"),
 			"query": map[string]interface{}{
-				"type": "object",
-				"description": "Condition object. " +
-					"Logical: $and, $or, $not. " +
-					"Equality: $eq, $neq, $ieq (case-insensitive eq). " +
-					"Numeric: $gt, $lt, $gte, $lte. " +
-					"String: $contains, $containsWords, $notcontains, $icontains, $regex. " +
-					"Example: {\"$and\": [{\"$eq\": [\"SeverityText\", \"ERROR\"]}, {\"$eq\": [\"ServiceName\", \"api\"]}]}",
+				"type":        "object",
+				"description": "$and/$or/$not take conditions. For [field,value] use $eq/$neq/$ieq, $gt/$lt/$gte/$lte, $contains/$containsWords/$notcontains/$icontains or $regex.",
 			},
 		},
 	}
@@ -99,16 +94,16 @@ func logFilterStageSchema() map[string]interface{} {
 func logParseStageSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "object",
-		"description": "Parse stage: extracts fields from Body using json, logfmt, or regexp parsers. Never use 'format' — key is 'parser'.",
+		"description": "Parse Body before grouping on its fields. Use parser, never format.",
 		// Only "type" is schema-required; validateLogJSONQuery owns "parser" so a
 		// {"type":"parse","format":"json"} mistake reaches the format tip.
 		"required": []string{"type"},
 		"properties": map[string]interface{}{
 			"type":    logStringEnum("parse"),
 			"parser":  logStringEnum("json", "logfmt", "regexp"),
-			"field":   map[string]interface{}{"type": "string", "description": "Field to parse (typically Body). Defaults to Body when omitted."},
-			"pattern": map[string]interface{}{"type": "string", "description": "Regexp pattern with named capture groups (regexp parser only)."},
-			"labels":  map[string]interface{}{"type": "object", "description": "Field mappings for json/logfmt parsing."},
+			"field":   map[string]interface{}{"type": "string", "description": "Source field, default Body"},
+			"pattern": map[string]interface{}{"type": "string", "description": "Named regexp captures"},
+			"labels":  map[string]interface{}{"type": "object", "description": "JSON/logfmt: Body key to alias."},
 		},
 	}
 }
@@ -118,22 +113,22 @@ func logAggregateStageSchema() map[string]interface{} {
 	// tips so {"function":{...},"alias":"count"} mistakes reach the alias tip.
 	aggregateFuncSchema := map[string]interface{}{
 		"type":        "object",
-		"description": "Aggregate entry. Use 'aggregates' (plural) and 'as'. Function MUST be an object like {\"$count\": []} — never a string.",
+		"description": "Function and output name.",
 		"properties": map[string]interface{}{
 			"function": map[string]interface{}{
 				"type":        "object",
-				"description": "Aggregation function object. Examples: {\"$count\": []}, {\"$quantile\": [0.99, \"field\"]}.",
+				"description": "Examples: {\"$count\":[]}, {\"$quantile\":[0.99,\"field\"]}.",
 			},
 			"as": map[string]interface{}{
 				"type":        "string",
-				"description": "Output field name. Use 'as', NOT 'alias'.",
+				"description": "Output name, never alias.",
 			},
 		},
 	}
 
 	return map[string]interface{}{
 		"type":        "object",
-		"description": "Aggregate stage. Use 'aggregates' (NOT 'aggregations') and 'groupby' (NOT 'group_by').",
+		"description": "Use aggregates and groupby, never aggregations or group_by.",
 		// Only "type" is schema-required; validateLogJSONQuery owns "aggregates" tips
 		// so {"type":"aggregate","aggs":[...]} mistakes reach the aggs tip.
 		"required": []string{"type"},
@@ -145,7 +140,7 @@ func logAggregateStageSchema() map[string]interface{} {
 			},
 			"groupby": map[string]interface{}{
 				"type":        "object",
-				"description": "Group-by fields as {\"FieldName\": \"alias\"}.",
+				"description": "Field to alias. For Body keys parse first, then use {\"attributes['key']\":\"key\"}.",
 			},
 		},
 	}
@@ -154,7 +149,7 @@ func logAggregateStageSchema() map[string]interface{} {
 func logWindowAggregateStageSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type":        "object",
-		"description": "Window aggregate stage: time-bucketed counts, trends, or percentiles. CRITICAL: use 'function'+'as'+'window' — NOT 'aggregates', NOT 'window_minutes', NOT 'TimeBucket'.",
+		"description": "Bucketed percentiles and trends require function, as and window, never aggregates or window_minutes. Use $quantile with [fraction,field] and optional groupby.",
 		// Only "type" is schema-required; validateLogJSONQuery owns function/as/window
 		// so {"type":"window_aggregate","window_minutes":1,...} reaches the tip.
 		"required": []string{"type"},
@@ -162,7 +157,7 @@ func logWindowAggregateStageSchema() map[string]interface{} {
 			"type": logStringEnum("window_aggregate"),
 			"function": map[string]interface{}{
 				"type":        "object",
-				"description": "Aggregation function object. Examples: {\"$count\": []}, {\"$quantile\": [0.99, \"field\"]}",
+				"description": "Examples: {\"$count\":[]}, {\"$quantile\":[0.99,\"field\"]}.",
 			},
 			"as": map[string]interface{}{
 				"type":        "string",
@@ -170,11 +165,11 @@ func logWindowAggregateStageSchema() map[string]interface{} {
 			},
 			"window": map[string]interface{}{
 				"type":        "array",
-				"description": "Window duration as [\"duration\", \"unit\"]. Units: minutes, seconds, hours, days. Example: [\"1\", \"minutes\"]",
+				"description": "Duration e.g. [\"1\",\"minutes\"]. Units: seconds, minutes, hours, days.",
 			},
 			"groupby": map[string]interface{}{
 				"type":        "object",
-				"description": "Optional group-by fields as {\"FieldName\": \"alias\"}.",
+				"description": "Optional field to alias map.",
 			},
 		},
 	}

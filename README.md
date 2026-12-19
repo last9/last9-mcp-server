@@ -1,5 +1,7 @@
 # Last9 MCP Server
 
+[![Estimated Claude tokens for the default MCP tool catalog](.github/tare/budget.svg)](#tool-token-budget)
+
 ![last9 mcp demo](mcp-demo.gif)
 
 Your AI agent doesn't know what's broken in production. This fixes that.
@@ -239,8 +241,8 @@ The NPM route is easier on Windows — no path management.
 | `LAST9_REFRESH_TOKEN`        | *(required)*         | Refresh token from [API Access](https://app.last9.io/settings/api-access) |
 | `LAST9_DATASOURCE`           | org default          | Datasource/cluster name — useful when you have multiple Levitate clusters |
 | `LAST9_FAKE_NOW_ISO`         | *(unset)*            | **For evals/replays only; never set in production.** RFC3339 instant (e.g. `2026-01-02T15:04:05Z`) that replaces the current time when resolving relative windows such as `lookback_minutes`, so runs are reproducible. An invalid value is a startup error. Timeouts, caches and token expiry keep using real time |
-| `LAST9_API_HOST`             | `app.last9.io`       | Override the API host |
-| `LAST9_TOOLSETS`             | all tools            | Comma-separated toolsets to expose (`logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `grafana`, `investigate`, `all`). Alias: `LAST9_MCP_TOOLSETS` |
+| `LAST9_API_HOST`             | `app.last9.io`       | Override the API host, also used for dashboard deep links. A bare `host[:port]`; a scheme or path is a startup error |
+| `LAST9_TOOLSETS`             | all tools            | Comma-separated toolsets to expose (`logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `rum`, `grafana`, `investigate`, `all`). Alias: `LAST9_MCP_TOOLSETS` |
 | `LAST9_MCP_READ_ONLY`        | `false`              | Set `true` to serve only read-only tools; see [Read-only mode](#read-only-mode). A value that is not a boolean is a startup error. Alias: `LAST9_READ_ONLY` |
 | `LAST9_MCP_ALLOW_WRITE_TOOLS`| —                    | Comma-separated write tools still served in read-only mode. Alias: `LAST9_ALLOW_WRITE_TOOLS` |
 | `LAST9_DISABLE_ELICITATION`  | `false`              | Set `true` to disable server-side confirmation prompts for destructive `delete_*` tools. Clients without MCP elicitation support keep their existing behavior |
@@ -248,6 +250,7 @@ The NPM route is easier on Windows — no path management.
 | `LAST9_USE_LOG_SEARCH_API`   | `false`              | Set `true` to answer `get_logs` and `get_service_logs` with one server-side search call instead of client-side chunking. Each call gets 90 seconds, then returns advice to narrow the window; a 502 or 503 is retried once within it |
 | `LAST9_DEBUG_CHUNKING`       | `false`              | Set `true` to log chunk-planning details for `get_logs`, `get_service_logs`, `get_traces` |
 | `LAST9_DISABLE_TELEMETRY`    | `true`               | Set `false` to enable internal OTel tracing |
+| `LAST9_REPORT_TOOL_SIGNALS`  | `false`              | Reporting defaults to false. Self-run HTTP servers opt in explicitly. Hosted enablement is pending backend support and deployment configuration. In HTTP mode it reports content-free struggle patterns. The envelope sends only `schema_version`, `client_name`, `client_version`, and `server_version`; each signal sends only `signal`, `tool_name`, `outcome`, `error_class`, `count`, and `trace_ids`. Timing and argument-change flags remain local; arguments, outputs, prompts, error text, and organization data are never sent |
 | `OTEL_SDK_DISABLED`          | —                    | Standard OTel env var. Overrides `LAST9_DISABLE_TELEMETRY` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`| —                    | OTLP collector endpoint (only when telemetry is enabled) |
 | `OTEL_EXPORTER_OTLP_HEADERS` | —                    | OTLP auth headers (only when telemetry is enabled) |
@@ -259,6 +262,13 @@ With internal telemetry enabled, tool spans carry `last9.phase.<phase>.duration_
 returned an error). The same fields are emitted as `tool phase completed` debug
 logs, with `tool` and `phase`, when the configured logger accepts debug records.
 Inputs, query text, credentials and error bodies are not added by these timings.
+
+Tool-signal reporting is independent of OTel telemetry and remains opt-in for self-run
+servers. Reports are best-effort, rate-limited, capped per session, and are dropped on
+failure without delaying or changing tool results. Calls without an isolated HTTP MCP
+session ID and caller identity are not correlated or reported. The caller identity is a
+process-local fixed-size digest used only for isolation; it is never sent or logged and
+does not change authentication or upstream credential selection.
 
 | Tool | Phases |
 | --- | --- |
@@ -453,7 +463,7 @@ Read-only tools against the org's Grafana instance (via Last9's Grafana proxy). 
 
 **Deep links on every response.** Every tool returns a `deep_link` field — a direct URL into the Last9 dashboard for that exact query and time range. The agent can hand you the link; you click it; you're there.
 
-**Toolsets.** By default the server exposes every tool. Automation hosts that only need investigation (logs/traces/metrics/profiles) can set `LAST9_TOOLSETS=investigate` (or pass `--toolsets=investigate`) so `tools/list` stays small without client-side mass-disable. Named packs: `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `grafana`, `investigate`, `all`. Unknown names fail fast. `get_current_time` and `get_workspace_overview` are served under every toolset. In HTTP mode a request can narrow this further with the `X-Last9-Toolsets` header (see [Per-request toolsets](#per-request-toolsets)). The `alerts` pack also serves the read-only `prometheus_range_query` and `get_dashboard`, which the `author-alert` prompt calls. The `metrics` pack alone does **not** include `list_datasources` or `did_you_mean` — use `investigate` (or combine toolsets) when you need those discovery helpers.
+**Toolsets.** By default the server exposes every tool. Automation hosts that only need investigation (logs/traces/metrics/profiles) can set `LAST9_TOOLSETS=investigate` (or pass `--toolsets=investigate`) so `tools/list` stays small without client-side mass-disable. Named packs: `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `rum`, `grafana`, `investigate`, `all`. Unknown names fail fast. `get_current_time` and `get_workspace_overview` are served under every toolset. In HTTP mode a request can narrow this further with the `X-Last9-Toolsets` header (see [Per-request toolsets](#per-request-toolsets)). The `alerts` pack also serves the read-only `prometheus_range_query` and `get_dashboard`, which the `author-alert` prompt calls. The `metrics` pack alone does **not** include `list_datasources` or `did_you_mean` — use `investigate` (or combine toolsets) when you need those discovery helpers.
 
 **Code Mode direct tools.** Code Mode hides read tools behind `search_tools` and `execute_code` by default. Set `--code-mode-direct-tools=get_service_summary,get_alerts,list_datasources,get_current_time` (or `LAST9_MCP_CODE_MODE_DIRECT_TOOLS`) to keep selected admitted read tools on `tools/list` as well. The flag wins when both are set. Names are case-sensitive; blanks are ignored and duplicates are collapsed. A valid tool outside the active `--toolsets` is omitted, so this option never widens the admitted surface. Direct and sandbox calls share the same handler and guards. Write tools remain direct and cannot run inside the sandbox.
 
@@ -466,6 +476,21 @@ Read-only tools against the org's Grafana instance (via Last9's Grafana proxy). 
 ---
 
 ## Development
+
+### Tool token budget
+
+[tare-mcp](https://github.com/marketplace/actions/tare-mcp) estimates how much context the default tool list takes up in Claude with all toolsets and writes enabled. The badge excludes server instructions, tool results and conversation history.
+
+CI checks [four token budgets](.github/tare/tare.config.json) and verifies the default catalog badge.
+
+| Tool catalog | Writes enabled | Read-only |
+| --- | ---: | ---: |
+| Standard | 64,000 | 47,000 |
+| Code Mode | 25,000 | 3,000 |
+
+Each pull request gets an Actions summary comparing the proposed merge with its base. It shows the cost of each catalog, the remaining budget and the largest changes by tool or schema field. For same-repository PRs, CI updates one comment when costs change or a budget fails. Fork and Dependabot PRs get the summary only.
+
+After changing tool definitions, run `make tare-badge` with Go and Node.js 24.22.1, then commit any changes to `.github/tare/budget.svg`. The check runs locally without Last9 credentials.
 
 <details>
 <summary>HTTP mode, curl testing, building from source</summary>

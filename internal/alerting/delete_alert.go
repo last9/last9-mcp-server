@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/entities"
 	"last9-mcp/internal/models"
@@ -51,6 +52,11 @@ func NewDeleteAlertHandler(client *http.Client, cfg models.Config) func(context.
 			}
 			return nil, nil, withUpstreamBody(err)
 		}
-		return alertMutationResult(cfg, body, fmt.Sprintf(`{"deleted":true,"id":%q}`, args.ID)), nil, nil
+		if len(body) == 0 {
+			body = []byte(fmt.Sprintf(`{"deleted":true,"id":%q}`, args.ID))
+		}
+		return alertRuleTargetMutationResult(cfg, body, deeplink.AlertRuleReference{
+			GroupID: args.EntityID,
+		}), nil, nil
 	}
 }
