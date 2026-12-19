@@ -1,4 +1,4 @@
-package utils
+package utils_test
 
 import (
 	"context"
@@ -15,7 +15,7 @@ func TestMakeLogsJSONQueryAPI_400ReturnsResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := sanityTestCfg(t, srv.URL)
+	cfg := logSearchTestCfg(t, srv.URL)
 	pipeline := []map[string]interface{}{{"type": "filter"}}
 
 	resp, err := MakeLogsJSONQueryAPI(context.Background(), srv.Client(), cfg, pipeline, 0, 60000, 100, "")
@@ -39,7 +39,7 @@ func TestMakeLogsJSONQueryAPI_500NoHint(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := sanityTestCfg(t, srv.URL)
+	cfg := logSearchTestCfg(t, srv.URL)
 	pipeline := []map[string]interface{}{{"type": "filter"}}
 
 	resp, err := MakeLogsJSONQueryAPI(context.Background(), srv.Client(), cfg, pipeline, 0, 60000, 100, "")
@@ -59,7 +59,7 @@ func TestMakeLogsJSONQueryAPI_200NoError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := sanityTestCfg(t, srv.URL)
+	cfg := logSearchTestCfg(t, srv.URL)
 	pipeline := []map[string]interface{}{{"type": "filter"}}
 
 	resp, err := MakeLogsJSONQueryAPI(context.Background(), srv.Client(), cfg, pipeline, 0, 60000, 100, "")

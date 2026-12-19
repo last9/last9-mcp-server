@@ -1,4 +1,4 @@
-package utils
+package utils_test
 
 import (
 	"context"
@@ -11,8 +11,25 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/last9api"
+	apilogs "last9-mcp/internal/last9api/logs"
 	"last9-mcp/internal/models"
+	. "last9-mcp/internal/utils"
 )
+
+func MakeLogSearchAPI(ctx context.Context, client *http.Client, cfg models.Config, req LogSearchRequest) (*http.Response, error) {
+	in := apilogs.SearchInput{
+		Pipeline: req.Pipeline, StartMs: req.StartMs, EndMs: req.EndMs,
+		Limit: req.Limit, Index: req.Index, Direction: req.Direction,
+	}
+	return apilogs.Search(ctx, last9api.NewClient(client, cfg), req.Op, in)
+}
+
+func MakeLogsJSONQueryAPI(ctx context.Context, client *http.Client, cfg models.Config, pipeline any, startMs, endMs int64, limit int, index string) (*http.Response, error) {
+	in := apilogs.QueryRangeInput{Pipeline: pipeline, StartMs: startMs, EndMs: endMs, Limit: limit, Index: index}
+	return apilogs.QueryRange(ctx, last9api.NewClient(client, cfg), in)
+}
 
 func TestLogRequestsSendShrinkingDeadlineBudget(t *testing.T) {
 	deadlines := make(chan int64, 2)
@@ -71,9 +88,14 @@ func captureLogSearchBody(t *testing.T) (*httptest.Server, *map[string]any, *str
 
 func logSearchTestCfg(t *testing.T, apiBaseURL string) models.Config {
 	t.Helper()
-	cfg := sanityTestCfg(t, apiBaseURL)
-	cfg.Region = "us-east-1"
-	return cfg
+	return models.Config{
+		APIBaseURL: apiBaseURL,
+		Region:     "us-east-1",
+		TokenManager: &auth.TokenManager{
+			AccessToken: "test-token",
+			ExpiresAt:   time.Now().Add(time.Hour),
+		},
+	}
 }
 
 func TestMakeLogSearchAPI_RawPipelineBody(t *testing.T) {
