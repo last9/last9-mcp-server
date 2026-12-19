@@ -611,18 +611,18 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Query expression in query_type's language.",
+                        "description": "Query expression.",
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare index or block.",
+                        "description": "Omit both index fields for the default.",
                         "type": [
                           "string",
                           "null"
                         ]
                       },
                       "index_type": {
-                        "description": "physical or rehydration. Omit both index fields for the default.",
+                        "description": "physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -651,7 +651,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; must match telemetry.",
+                        "description": "Query language; match telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -666,7 +666,7 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Query mode: range or instant.",
+                        "description": "range or instant.",
                         "enum": [
                           "range",
                           "instant"
@@ -697,7 +697,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for a logs visualization.",
+                      "description": "Required for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -799,46 +799,53 @@
                 }
               ],
               "properties": {
+                "current_values": {
+                  "description": "Selected defaults.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "display_name": {
-                  "description": "Label; default target.",
+                  "description": "Label; defaults to target.",
                   "type": "string"
                 },
                 "id": {
-                  "description": "Stored ID.",
+                  "description": "ID.",
                   "type": "string"
                 },
                 "matches": {
-                  "description": "Metric selectors; default all.",
+                  "description": "Metric selectors; all by default.",
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
                 },
                 "multiple": {
-                  "description": "Multi-select; default false.",
+                  "description": "Multi-select; false by default.",
                   "type": "boolean"
                 },
                 "source": {
-                  "description": "Metric label name.",
+                  "description": "Metric label.",
                   "type": "string"
                 },
                 "target": {
-                  "description": "Required query $target.",
+                  "description": "$target; required.",
                   "type": "string"
                 },
                 "telemetry": {
-                  "description": "Adhoc source: metrics.",
+                  "description": "metrics.",
                   "enum": [
                     "metrics"
                   ],
                   "type": "string"
                 },
                 "type": {
-                  "description": "static, label, or adhoc.",
+                  "description": "static, label or adhoc.",
                   "type": "string"
                 },
                 "values": {
-                  "description": "Static choices.",
+                  "description": "Choices.",
                   "items": {
                     "type": "string"
                   },
@@ -1667,18 +1674,18 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Query expression in query_type's language.",
+                        "description": "Query expression.",
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare index or block.",
+                        "description": "Omit both index fields for the default.",
                         "type": [
                           "string",
                           "null"
                         ]
                       },
                       "index_type": {
-                        "description": "physical or rehydration. Omit both index fields for the default.",
+                        "description": "physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -1707,7 +1714,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; must match telemetry.",
+                        "description": "Query language; match telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -1722,7 +1729,7 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Query mode: range or instant.",
+                        "description": "range or instant.",
                         "enum": [
                           "range",
                           "instant"
@@ -1753,7 +1760,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for a logs visualization.",
+                      "description": "Required for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -1855,46 +1862,53 @@
                 }
               ],
               "properties": {
+                "current_values": {
+                  "description": "Selected defaults.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "display_name": {
-                  "description": "Label; default target.",
+                  "description": "Label; defaults to target.",
                   "type": "string"
                 },
                 "id": {
-                  "description": "Stored ID.",
+                  "description": "ID.",
                   "type": "string"
                 },
                 "matches": {
-                  "description": "Metric selectors; default all.",
+                  "description": "Metric selectors; all by default.",
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
                 },
                 "multiple": {
-                  "description": "Multi-select; default false.",
+                  "description": "Multi-select; false by default.",
                   "type": "boolean"
                 },
                 "source": {
-                  "description": "Metric label name.",
+                  "description": "Metric label.",
                   "type": "string"
                 },
                 "target": {
-                  "description": "Required query $target.",
+                  "description": "$target; required.",
                   "type": "string"
                 },
                 "telemetry": {
-                  "description": "Adhoc source: metrics.",
+                  "description": "metrics.",
                   "enum": [
                     "metrics"
                   ],
                   "type": "string"
                 },
                 "type": {
-                  "description": "static, label, or adhoc.",
+                  "description": "static, label or adhoc.",
                   "type": "string"
                 },
                 "values": {
-                  "description": "Static choices.",
+                  "description": "Choices.",
                   "items": {
                     "type": "string"
                   },

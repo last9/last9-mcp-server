@@ -29,6 +29,8 @@ func TestDashboardWritesRejectInvalidVariablesBeforeIO(t *testing.T) {
 		{"label source boolean", map[string]any{"target": "env", "type": "label", "source": true}, "source: got bool, want a string"},
 		{"label matches scalar", map[string]any{"target": "env", "type": "label", "source": "env", "matches": "up"}, "matches: got string, want an array of strings"},
 		{"label matches non-string", map[string]any{"target": "env", "type": "label", "source": "env", "matches": []any{1}}, "matches[0]: got"},
+		{"label current values scalar", map[string]any{"target": "env", "type": "label", "source": "env", "current_values": "prod"}, "current_values: got string, want an array of strings"},
+		{"label current values non-string", map[string]any{"target": "env", "type": "label", "source": "env", "current_values": []any{1}}, "current_values[0]: got"},
 		{"adhoc telemetry boolean", map[string]any{"target": "scope", "type": "adhoc", "telemetry": true}, "telemetry: got bool, want a string"},
 		{"query field", map[string]any{"type": "label", "target": "env", "source": "env", "query": "label_values(env)"}, "query is unsupported"},
 		{"static unknown field", map[string]any{"target": "env", "type": "static", "values": []any{"prod"}, "options": []any{}}, "options is unsupported"},
@@ -86,9 +88,9 @@ func TestDashboardWritesRejectInvalidVariablesBeforeIO(t *testing.T) {
 
 func TestDashboardVariableShapesAreAccepted(t *testing.T) {
 	for _, variable := range []map[string]any{
-		{"target": "env", "type": "static", "values": []any{"prod"}},
-		{"target": "env", "type": "label", "source": "env", "matches": []any{"up"}},
-		{"target": "scope", "type": "adhoc", "telemetry": "metrics"},
+		{"target": "env", "type": "static", "values": []any{"prod"}, "current_values": []any{"prod"}},
+		{"target": "env", "type": "label", "source": "env", "matches": []any{"up"}, "current_values": []any{"prod"}},
+		{"target": "scope", "type": "adhoc", "telemetry": "metrics", "current_values": []any{"service"}},
 	} {
 		if err := validateDashboardVariable(variable, "variable"); err != nil {
 			t.Errorf("validateDashboardVariable(%v) = %v", variable, err)
