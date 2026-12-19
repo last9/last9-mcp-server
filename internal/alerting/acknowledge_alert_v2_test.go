@@ -68,8 +68,8 @@ func TestAcknowledgeAlertV2MuteDurationAndNote(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("unexpected error: res=%v err=%v", res, err)
 	}
-	if len(calls) != 3 || !strings.HasPrefix(calls[1], "PATCH ") || calls[2] != "POST /alert-episode-claims/claim" {
-		t.Fatalf("expected monitor -> patch -> claim, got %v", calls)
+	if len(calls) != 3 || calls[1] != "POST /alert-episode-claims/claim" || !strings.HasPrefix(calls[2], "PATCH ") {
+		t.Fatalf("expected monitor -> claim -> patch, got %v", calls)
 	}
 	gotMute, ok := patchBody["mute_until"].(float64)
 	if !ok || int64(gotMute) < before+1800 || int64(gotMute) > after+1800 {
@@ -77,6 +77,35 @@ func TestAcknowledgeAlertV2MuteDurationAndNote(t *testing.T) {
 	}
 	if claimBody["severity"] != "breach" || claimBody["label_hash"] != "pod-a" || claimBody["note"] != "deploy rollback" || claimBody["mute_until"] != gotMute {
 		t.Fatalf("unexpected claim body: %v", claimBody)
+	}
+}
+
+func TestAcknowledgeAlertV2ClaimConflictDoesNotMute(t *testing.T) {
+	var patched bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/alerts/monitor":
+			_, _ = w.Write([]byte(`{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","state":"firing"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/claim":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"already claimed"}`))
+		case r.Method == http.MethodPatch:
+			patched = true
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	res, _, err := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, AcknowledgeAlertArgs{
+		AlertGroupID: "g", RuleID: "r", RuleType: "static", MuteDurationMinutes: 30,
+	})
+	if err != nil || !res.IsError || !strings.Contains(resultText(res), "already acknowledged") {
+		t.Fatalf("expected ownership conflict, got res=%v err=%v", res, err)
+	}
+	if patched {
+		t.Fatal("claim conflict must not mute the alert rule")
 	}
 }
 
@@ -105,5 +134,36 @@ func TestAcknowledgeAlertV2UnackUnmutesActiveAckMute(t *testing.T) {
 	})
 	if err != nil || res.IsError || !unmuted {
 		t.Fatalf("expected unack+unmute, unmuted=%v res=%v err=%v", unmuted, res, err)
+	}
+}
+
+func TestAcknowledgeAlertV2ReportsFailedUnmuteAfterRelease(t *testing.T) {
+	futureMute := utils.Now().Unix() + 1800
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/lookup":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"owner_user_id": "u1", "claimed_by_user_id": "u1", "claimed_at": futureMute - 1900, "muted_until": futureMute,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/unack":
+			_, _ = w.Write([]byte(`{"released":true}`))
+		case r.Method == http.MethodPatch:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"failed"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	res, _, err := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, AcknowledgeAlertArgs{
+		AlertGroupID: "g", RuleID: "r", RuleType: "static", Action: "unack",
+	})
+	if err != nil || !res.IsError {
+		t.Fatalf("expected partial unack result, got res=%v err=%v", res, err)
+	}
+	text := resultText(res)
+	if !strings.Contains(text, "released") || !strings.Contains(text, "still muted") {
+		t.Fatalf("expected released-but-muted guidance, got %q", text)
 	}
 }
