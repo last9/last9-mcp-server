@@ -35,6 +35,7 @@ var pinnedInstructionLines = []string{
 	"- Start a service investigation with <tools>.",
 	"- Service health and performance: <tools>.",
 	"- Firing alerts and rule state: <tools>.",
+	"- Alert evidence attribution: <tools>.",
 	"- Deploys and other changes: <tools>.",
 	"- What deviates from baseline: <tools>.",
 	"- One service's logs, traces and errors: <tools>.",

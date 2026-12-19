@@ -12,7 +12,8 @@
 {{- $loops := tools "get_loops_status" "list_loop_templates" "list_loops" "get_loop" -}}
 {{- $serviceProfile := tools "get_service_profile" -}}
 {{- $health := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" -}}
-{{- $alerts := tools "get_alerts" "get_alert_rule_state" "get_alert_evidence" -}}
+{{- $alerts := tools "get_alerts" "get_alert_rule_state" -}}
+{{- $alertEvidence := tools "get_alert_evidence" -}}
 {{- $coverage := tools "get_alert_coverage" -}}
 {{- $changes := tools "get_change_events" "analyze_change_impact" -}}
 {{- $deviations := tools "get_apm_service_deviations" "get_trace_attribute_deviations" -}}
@@ -79,7 +80,7 @@ Never guess service, environment, attribute, metric or label names, or dashboard
 - Resource links: {{.}}.
 {{- end}}
 {{- end}}
-{{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles $rum}}
+{{- if or $serviceProfile $health $alerts $alertEvidence $coverage $changes $deviations $scoped $databases $profiles $rum}}
 
 ## Prefer dedicated tools
 They return computed answers with the right scoping; reach for them before writing a query.
@@ -91,6 +92,9 @@ They return computed answers with the right scoping; reach for them before writi
 {{- end}}
 {{- with $alerts}}
 - Firing alerts and rule state: {{.}}.
+{{- end}}
+{{- with $alertEvidence}}
+- Alert evidence attribution: {{.}}.
 {{- end}}
 {{- with $changes}}
 - Deploys and other changes: {{.}}.
