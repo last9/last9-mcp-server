@@ -16,7 +16,7 @@ import (
 
 // alertEpisode names one alert as get_alerts lists it.
 type alertEpisode struct {
-	AlertGroupID, RuleID, RuleType string
+	AlertGroupID, RuleID, RuleType, Severity, LabelHash string
 }
 
 // ackLookbackSeconds is the widest window the alert monitor serves (get_alerts' maximum).
@@ -47,6 +47,22 @@ func checkRecentAlert(ctx context.Context, api *last9api.Client, episode alertEp
 		if strings.EqualFold(rule.AlertGroupID, strings.TrimSpace(episode.AlertGroupID)) &&
 			strings.EqualFold(rule.RuleID, strings.TrimSpace(episode.RuleID)) &&
 			strings.EqualFold(rule.RuleType, strings.TrimSpace(episode.RuleType)) {
+			if episode.Severity != "" && !strings.EqualFold(rule.Severity, strings.TrimSpace(episode.Severity)) {
+				continue
+			}
+			if episode.LabelHash != "" {
+				for _, instance := range rule.Alerts {
+					if instance.LabelHash != strings.TrimSpace(episode.LabelHash) {
+						continue
+					}
+					if firingOnly && !strings.EqualFold(instance.State, "firing") {
+						foundNormal = true
+						break
+					}
+					return nil, nil
+				}
+				continue
+			}
 			if firingOnly && strings.EqualFold(rule.State, "normal") {
 				foundNormal = true
 				continue

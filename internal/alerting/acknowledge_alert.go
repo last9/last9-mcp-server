@@ -53,7 +53,13 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 		if action == "unack" {
 			return handleUnackAlert(ctx, api, cfg, args)
 		}
-		if refusal, err := requireFiringAlert(ctx, api, alertEpisode{AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType}); refusal != nil || err != nil {
+		if refusal, err := requireFiringAlert(ctx, api, alertEpisode{
+			AlertGroupID: args.AlertGroupID,
+			RuleID:       args.RuleID,
+			RuleType:     args.RuleType,
+			Severity:     args.Severity,
+			LabelHash:    args.LabelHash,
+		}); refusal != nil || err != nil {
 			return refusal, nil, err
 		}
 		muteUntil := args.MuteUntil

@@ -71,7 +71,7 @@ func TestAcknowledgeAlertV2MuteDurationAndNote(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/alerts/monitor":
-			_, _ = w.Write([]byte(`{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","state":"firing"}]}`))
+			_, _ = w.Write([]byte(`{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","severity":"breach","state":"firing","alerts":[{"label_hash":"pod-a","state":"firing"}]}]}`))
 		case r.Method == http.MethodPatch:
 			_ = json.Unmarshal(b, &patchBody)
 			_, _ = w.Write([]byte(`{}`))
