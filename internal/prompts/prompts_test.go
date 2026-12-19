@@ -208,6 +208,7 @@ func TestGetSessionReplayDescriptionDocumentsBothModes(t *testing.T) {
 		"returned `stream_id`",
 		"Link:",
 		"`offset_ms` = ms from stream start (default 0)",
+		"Logs cannot prove capture",
 	} {
 		if !strings.Contains(prompts.GetSessionReplayDescription, want) {
 			t.Errorf("GetSessionReplayDescription missing %q", want)
