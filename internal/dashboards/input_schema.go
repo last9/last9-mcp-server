@@ -1,10 +1,9 @@
 package dashboards
 
 func dashboardObjectSchema(description string) map[string]interface{} {
-	return map[string]interface{}{
-		"type":        "object",
-		"description": description,
-		"required":    []string{"name", "panels"},
+	schema := map[string]interface{}{
+		"type":     "object",
+		"required": []string{"name", "panels"},
 		"properties": map[string]interface{}{
 			"name": map[string]interface{}{"type": "string"},
 			"variables": map[string]interface{}{
@@ -17,6 +16,10 @@ func dashboardObjectSchema(description string) map[string]interface{} {
 			},
 		},
 	}
+	if description != "" {
+		schema["description"] = description
+	}
+	return schema
 }
 
 func panelObjectSchema() map[string]interface{} {
@@ -130,10 +133,7 @@ func queriesArraySchema() map[string]interface{} {
 }
 
 func metadataObjectSchema() map[string]interface{} {
-	return map[string]interface{}{
-		"type":        "object",
-		"description": "Dashboard metadata",
-	}
+	return map[string]interface{}{"type": "object"}
 }
 
 // GetCreateDashboardInputSchema returns the MCP-facing schema for create_dashboard.
@@ -144,7 +144,7 @@ func GetCreateDashboardInputSchema() map[string]interface{} {
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]interface{}{
-			"dashboard": dashboardObjectSchema("(Required) Dashboard."),
+			"dashboard": dashboardObjectSchema(""),
 			"metadata":  metadataObjectSchema(),
 		},
 		"required": []string{"dashboard"},
@@ -158,10 +158,9 @@ func GetUpdateDashboardInputSchema() map[string]interface{} {
 		"additionalProperties": false,
 		"properties": map[string]interface{}{
 			"id": map[string]interface{}{
-				"type":        "string",
-				"description": "(Required) Dashboard UUID to update.",
+				"type": "string",
 			},
-			"dashboard": dashboardObjectSchema("(Required) Replacement."),
+			"dashboard": dashboardObjectSchema(""),
 			"metadata":  metadataObjectSchema(),
 		},
 		"required": []string{"id", "dashboard"},

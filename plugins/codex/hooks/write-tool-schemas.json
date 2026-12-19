@@ -471,7 +471,6 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Dashboard.",
         "properties": {
           "name": {
             "type": "string"
@@ -844,7 +843,6 @@
         "type": "object"
       },
       "metadata": {
-        "description": "Dashboard metadata",
         "properties": {},
         "type": "object"
       }
@@ -1510,7 +1508,6 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Replacement.",
         "properties": {
           "name": {
             "type": "string"
@@ -1883,11 +1880,9 @@
         "type": "object"
       },
       "id": {
-        "description": "(Required) Dashboard UUID to update.",
         "type": "string"
       },
       "metadata": {
-        "description": "Dashboard metadata",
         "properties": {},
         "type": "object"
       }
