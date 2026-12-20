@@ -942,6 +942,13 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.DescribeAlertChartDescription,
 	}, alerting.NewDescribeAlertChartHandler(client, cfg)))
 
+	// Register get alert evidence tool (read-only episode attribution)
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_alert_evidence",
+		Annotations: readOnlyTool("Get Alert Evidence"),
+		Description: prompts.GetAlertEvidenceDescription,
+	}, alerting.NewGetAlertEvidenceHandler(client, cfg)))
+
 	// Register create alert from chart tool (one-call static-threshold rule from chart identity)
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_alert_from_chart",

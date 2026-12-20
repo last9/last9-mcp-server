@@ -50,9 +50,9 @@ func TestGetTracesStopsLaunchingChunksAfterClientError(t *testing.T) {
 	}
 }
 
-// Chunks 1–5 finish in order only once requests 6–10 have started, so a
-// merge loop that refills a slot on each success before it reads chunk 6's
-// 400 sends four more requests than the parallel limit.
+// Chunks 1–5 stay in flight until cancelled, so only chunk 6's 400 can end the
+// run; a merge loop that waits on chunk 1 first refills a slot per success. A
+// chunk 1 that finished on its own could race that 400 and legitimately refill.
 func TestGetTracesDoesNotRefillAfterLaterClientError(t *testing.T) {
 	const dayEndSec = 24 * 3600
 	var requests atomic.Int32
@@ -67,16 +67,11 @@ func TestGetTracesDoesNotRefillAfterLaterClientError(t *testing.T) {
 			http.Error(w, `{"error":"parse error: invalid JSON pipeline"}`, http.StatusBadRequest)
 			return
 		case chunkNum < 6:
-			deadline := time.After(2 * time.Second)
-			for requests.Load() < chunkNum+5 {
-				select {
-				case <-r.Context().Done():
-					return
-				case <-deadline:
-					t.Errorf("chunk %d: gave up waiting for request %d", chunkNum, chunkNum+5)
-					return
-				case <-time.After(5 * time.Millisecond):
-				}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(2 * time.Second):
+				t.Errorf("chunk %d: not cancelled after chunk 6 returned 400", chunkNum)
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
