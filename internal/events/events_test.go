@@ -410,6 +410,49 @@ func TestPollOverflowStillReportsTrackedTransitions(t *testing.T) {
 	}
 }
 
+func TestPollCapsOccurrencesAndAdvancesAlertStatePerCursor(t *testing.T) {
+	const pollCap = 100
+	rules := make([]map[string]any, pollCap+1)
+	state := make(map[string]string, len(rules))
+	for i := range rules {
+		id := fmt.Sprintf("rule-%03d", i)
+		state[id] = "normal"
+		rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": "firing", "alerts": []any{}}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": rules})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().Add(-time.Minute).UnixMilli(), State: state}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Events) != pollCap {
+		t.Fatalf("events = %d, want %d", len(result.Events), pollCap)
+	}
+	for i, event := range result.Events {
+		progress, _, err := decodeCursor(*event.Cursor, EventAlertStateChanged, time.Now(), mgr.cursorKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j := range rules {
+			want := "normal"
+			if j <= i {
+				want = "firing"
+			}
+			if got := progress.State[fmt.Sprintf("rule-%03d", j)]; got != want {
+				t.Fatalf("event %d state[%d] = %q, want %q", i, j, got, want)
+			}
+		}
+	}
+}
+
 func overflowAlertManager(t *testing.T) (*Manager, string) {
 	t.Helper()
 	rules := make([]map[string]any, maxStateEntries+1)
