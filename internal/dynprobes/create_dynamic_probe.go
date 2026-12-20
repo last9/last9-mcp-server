@@ -2,8 +2,11 @@ package dynprobes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
@@ -35,6 +38,15 @@ func NewCreateDynamicProbeHandler(client *http.Client, cfg models.Config) mcp.To
 				return nil, nil, err
 			}
 			return errResult(err), nil, nil
+		}
+		var created struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(data, &created); err != nil {
+			return nil, nil, utils.MarkUnusableWriteResponse(fmt.Errorf("invalid create dynamic probe response: %w", err))
+		}
+		if strings.TrimSpace(created.ID) == "" {
+			return nil, nil, utils.MarkUnusableWriteResponse(errors.New("invalid create dynamic probe response: API response is missing id"))
 		}
 		return jsonTextResult(data), nil, nil
 	}
