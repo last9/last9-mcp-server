@@ -29,7 +29,13 @@ type eventRegistration struct {
 
 func registerEvents(in eventRegistration) (*events.Manager, error) {
 	manager := events.NewManager(http.DefaultClient, in.cfg, in.served)
-	if err := registerEventsMethods(in.server.Server, manager, in.registry, !in.cfg.ToolFilter.ReadOnly); err != nil {
+	methods := eventMethodRegistration{
+		server:         in.server.Server,
+		manager:        manager,
+		registry:       in.registry,
+		allowMutations: !in.cfg.ToolFilter.ReadOnly,
+	}
+	if err := registerEventsMethods(methods); err != nil {
 		return nil, err
 	}
 	in.registry.addEventManager(manager)
@@ -38,31 +44,38 @@ func registerEvents(in eventRegistration) (*events.Manager, error) {
 	return manager, nil
 }
 
-func registerEventsMethods(server *mcp.Server, manager *events.Manager, reg *sessionRegistry, allowMutations bool) error {
-	if err := mcp.AddReceivingCustomMethod(server, "events/list", func(
+type eventMethodRegistration struct {
+	server         *mcp.Server
+	manager        *events.Manager
+	registry       *sessionRegistry
+	allowMutations bool
+}
+
+func registerEventsMethods(in eventMethodRegistration) error {
+	if err := mcp.AddReceivingCustomMethod(in.server, "events/list", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.ListEventsParams,
 	) (*events.ListEventsResult, error) {
 		var cursor string
 		if params != nil {
 			cursor = params.Cursor
 		}
-		return manager.List(ctx, cursor)
+		return in.manager.List(ctx, cursor)
 	}); err != nil {
 		return err
 	}
 
-	if err := mcp.AddReceivingCustomMethod(server, "events/poll", func(
+	if err := mcp.AddReceivingCustomMethod(in.server, "events/poll", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.PollEventsParams,
 	) (*events.PollEventsResult, error) {
 		if params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing params"}
 		}
-		return manager.Poll(ctx, params)
+		return in.manager.Poll(ctx, params)
 	}); err != nil {
 		return err
 	}
 
-	if err := mcp.AddReceivingCustomMethod(server, "events/stream", func(
+	if err := mcp.AddReceivingCustomMethod(in.server, "events/stream", func(
 		ctx context.Context, ss *mcp.ServerSession, params *events.StreamEventsParams,
 	) (*events.StreamEventsResult, error) {
 		if params == nil {
@@ -74,30 +87,30 @@ func registerEventsMethods(server *mcp.Server, manager *events.Manager, reg *ses
 		if ss != nil {
 			sessionID = ss.ID()
 		}
-		return events.RunStream(ctx, manager, params, sessionNotificationSender{reg: reg, sessionID: sessionID})
+		return events.RunStream(ctx, in.manager, params, sessionNotificationSender{reg: in.registry, sessionID: sessionID})
 	}); err != nil {
 		return err
 	}
 
-	if !allowMutations {
+	if !in.allowMutations {
 		return nil
 	}
 
-	if err := mcp.AddReceivingCustomMethod(server, "events/subscribe", func(
+	if err := mcp.AddReceivingCustomMethod(in.server, "events/subscribe", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.SubscribeEventsParams,
 	) (*events.SubscribeEventsResult, error) {
 		if params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing params"}
 		}
-		return manager.Subscribe(ctx, params)
+		return in.manager.Subscribe(ctx, params)
 	}); err != nil {
 		return err
 	}
 
-	return mcp.AddReceivingCustomMethod(server, "events/unsubscribe", func(
+	return mcp.AddReceivingCustomMethod(in.server, "events/unsubscribe", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.UnsubscribeEventsParams,
 	) (*events.UnsubscribeEventsResult, error) {
-		return manager.Unsubscribe(ctx, params)
+		return in.manager.Unsubscribe(ctx, params)
 	})
 }
 
