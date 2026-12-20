@@ -1644,6 +1644,27 @@ func TestOccurrenceCursorsAreSelfContainedAndBounded(t *testing.T) {
 	}
 }
 
+func TestLargeSameTimestampCursorRemainsResumable(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "large-boundary"}, nil)
+	state := cursorState{
+		Event: EventChangeEventRecorded, SinceMs: time.Now().UnixMilli(), State: map[string]string{},
+		LastTimestamp: "2026-12-20T12:00:00Z",
+	}
+	for i := range 50_000 {
+		state.BoundarySeen = append(state.BoundarySeen, deterministicID("chg", strconv.Itoa(i)))
+	}
+	cursor, err := mgr.encodeOccurrenceCursor(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cursor) > 16*1024 {
+		t.Fatalf("cursor = %d bytes, want at most 16 KiB", len(cursor))
+	}
+	if _, _, err := mgr.decodeCursor(cursor, EventChangeEventRecorded, time.Now()); err != nil {
+		t.Fatalf("resume large same-timestamp boundary: %v", err)
+	}
+}
+
 func TestPollCursorSurvivesManagerReplacementAndReferenceEviction(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
