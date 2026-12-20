@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"net/http/httptest"
 	"os"
 	"reflect"
@@ -45,6 +46,19 @@ func TestSetupConfigCodeModeDirectTools(t *testing.T) {
 	want := toolsets.Set{"list_datasources": {}, "get_current_time": {}}
 	if !reflect.DeepEqual(cfg.CodeModeDirectTools, want) {
 		t.Fatalf("CodeModeDirectTools = %v, want %v", cfg.CodeModeDirectTools, want)
+	}
+}
+
+func TestToolsetsHelpListsEveryValidName(t *testing.T) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	if _, err := bindToolFilterFlags(fs); err != nil {
+		t.Fatal(err)
+	}
+	help := fs.Lookup("toolsets").Usage
+	for _, name := range toolsets.ValidNames() {
+		if !strings.Contains(help, name) {
+			t.Errorf("--toolsets help omits valid name %q: %s", name, help)
+		}
 	}
 }
 
