@@ -730,35 +730,49 @@ func (m *Manager) pollServiceDeviations(ctx context.Context, in pollSourceInput)
 	}
 
 	next := cloneCursorState(prev, now)
-	events := serviceDeviationOccurrences(deviations.Entries, prev, next, bootstrap, now)
+	events := serviceDeviationOccurrences(serviceDeviationTransitionInput{
+		entries:   deviations.Entries,
+		previous:  prev,
+		next:      next,
+		bootstrap: bootstrap,
+		now:       now,
+	})
 	return events, next, nil
 }
 
-func serviceDeviationOccurrences(entries []apm.LeaderboardEntry, prev, next cursorState, bootstrap bool, now time.Time) []EventOccurrence {
+type serviceDeviationTransitionInput struct {
+	entries   []apm.LeaderboardEntry
+	previous  cursorState
+	next      cursorState
+	bootstrap bool
+	now       time.Time
+}
+
+func serviceDeviationOccurrences(in serviceDeviationTransitionInput) []EventOccurrence {
 	var events []EventOccurrence
-	for _, entry := range entries {
+	for _, entry := range in.entries {
 		key := entry.ServiceName + "|" + entry.Env + "|" + entry.SignalCategory
 		sig := entry.Comparison.Classification
-		prevSig, existed := prev.State[key]
-		next.State[key] = sig
-		if bootstrap || (prev.Overflow && !existed) || (existed && prevSig == sig) || (sig != "regression" && sig != "shift") {
+		prevSig, existed := in.previous.State[key]
+		in.next.State[key] = sig
+		if in.bootstrap || (in.previous.Overflow && !existed) || (existed && prevSig == sig) || (sig != "regression" && sig != "shift") {
 			continue
 		}
 		eventID := deterministicID("dev", key, sig,
 			strconv.FormatFloat(entry.Comparison.Baseline.Value, 'g', -1, 64),
 			strconv.FormatFloat(entry.Comparison.Current.Value, 'g', -1, 64))
-		if hasSeenID(next.Seen, eventID) {
+		if hasSeenID(in.next.Seen, eventID) {
 			continue
 		}
-		next.Seen = appendSeenID(next.Seen, eventID)
+		in.next.Seen = appendSeenID(in.next.Seen, eventID)
 		var rel float64
 		if entry.Comparison.RelativeDelta != nil {
 			rel = *entry.Comparison.RelativeDelta
 		}
-		events = appendOccurrence(events, next, EventOccurrence{
+		events = appendOccurrence(events, in.next, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventServiceDeviation,
-			Timestamp: now.Format(time.RFC3339),
+			Timestamp: in.now.Format(time.RFC3339),
 			Data: map[string]any{
 				"service_name":    entry.ServiceName,
 				"env":             entry.Env,

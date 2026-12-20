@@ -352,14 +352,24 @@ func TestServiceDeviationOccurrencesEmitStateTransitions(t *testing.T) {
 	previous := cursorState{State: map[string]string{"checkout|prod|reliability": "regression"}}
 	next := cloneCursorState(previous, now)
 
-	events := serviceDeviationOccurrences([]apm.LeaderboardEntry{entry}, previous, next, false, now)
+	events := serviceDeviationOccurrences(serviceDeviationTransitionInput{
+		entries:  []apm.LeaderboardEntry{entry},
+		previous: previous,
+		next:     next,
+		now:      now,
+	})
 	if len(events) != 0 {
 		t.Fatalf("ongoing regression emitted %d events, want none", len(events))
 	}
 
 	entry.Comparison.Classification = "improvement"
 	entry.Comparison.Direction = "decreased"
-	events = serviceDeviationOccurrences([]apm.LeaderboardEntry{entry}, previous, next, false, now.Add(time.Minute))
+	events = serviceDeviationOccurrences(serviceDeviationTransitionInput{
+		entries:  []apm.LeaderboardEntry{entry},
+		previous: previous,
+		next:     next,
+		now:      now.Add(time.Minute),
+	})
 	if len(events) != 0 {
 		t.Fatalf("improvement emitted %d events, want none", len(events))
 	}
@@ -371,7 +381,12 @@ func TestServiceDeviationOccurrencesEmitStateTransitions(t *testing.T) {
 	next = cloneCursorState(previous, now.Add(2*time.Minute))
 	entry.Comparison.Classification = "regression"
 	entry.Comparison.Direction = "increased"
-	events = serviceDeviationOccurrences([]apm.LeaderboardEntry{entry}, previous, next, false, now.Add(2*time.Minute))
+	events = serviceDeviationOccurrences(serviceDeviationTransitionInput{
+		entries:  []apm.LeaderboardEntry{entry},
+		previous: previous,
+		next:     next,
+		now:      now.Add(2 * time.Minute),
+	})
 	if len(events) != 1 {
 		t.Fatalf("new regression emitted %d events, want one", len(events))
 	}
