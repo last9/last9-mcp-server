@@ -91,3 +91,21 @@ func TestDynamicProbeTools_Errors(t *testing.T) {
 		t.Fatalf("expected HTTP 401 error, got %+v", httpRes)
 	}
 }
+
+func TestDynamicProbeToolsRedactUpstreamErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `rejected token=secret-value customer@example.com`, http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	res, _, err := NewListDynamicProbesHandler(srv.Client(), models.Config{DynamicProbesURL: srv.URL})(context.Background(), nil, ListDynamicProbesArgs{})
+	if err != nil {
+		t.Fatalf("list returned handler error: %v", err)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	for _, secret := range []string{"secret-value"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("upstream error leaked %q: %s", secret, text)
+		}
+	}
+}

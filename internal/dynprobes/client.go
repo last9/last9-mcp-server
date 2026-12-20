@@ -71,16 +71,12 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]by
 		return nil, 0, utils.MarkUnknownWriteOutcome(req, nil, fmt.Errorf("dynamic probes request failed: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, utils.NewUpstreamHTTPError(resp, "dynamic probes"))
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes))
 	if err != nil {
 		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, fmt.Errorf("read response: %w", err))
-	}
-	if resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(data))
-		if msg == "" {
-			msg = http.StatusText(resp.StatusCode)
-		}
-		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, fmt.Errorf("dynamic probes HTTP %d: %s", resp.StatusCode, msg))
 	}
 	return data, resp.StatusCode, nil
 }
