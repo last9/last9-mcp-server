@@ -1475,35 +1475,32 @@ func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 	}
 }
 
-func TestOccurrenceCursorReferencesAreBounded(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "bounded-cursors"}, nil)
+func TestOccurrenceCursorsAreSelfContainedAndBounded(t *testing.T) {
+	cfg := models.Config{RefreshToken: "bounded-cursors"}
+	mgr := NewManager(http.DefaultClient, cfg, nil)
 	state := cursorState{
-		Event: EventChangeEventRecorded, SinceMs: time.Now().UnixMilli(), State: map[string]string{},
+		Event: EventChangeEventRecorded, SinceMs: time.Now().UnixMilli(), State: map[string]string{}, BoundarySeen: []string{},
 	}
-	var oldest, newest string
-	for i := range maxCursorReferences + 1 {
-		state.LastID = fmt.Sprintf("event-%04d", i)
-		cursor, err := mgr.encodeOccurrenceCursor(state)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 {
-			oldest = cursor
-		}
-		newest = cursor
+	for i := range maxSeenIDs {
+		id := fmt.Sprintf("event-%04d", i)
+		state.Seen = append(state.Seen, id)
+		state.BoundarySeen = append(state.BoundarySeen, id)
+		state.State[id] = "recorded"
 	}
-	if len(mgr.cursors) != maxCursorReferences {
-		t.Fatalf("retained cursor references = %d, want %d", len(mgr.cursors), maxCursorReferences)
-	}
-	if _, _, err := mgr.decodeCursor(oldest, EventChangeEventRecorded, time.Now()); err == nil {
-		t.Fatal("oldest cursor reference remained available after capacity eviction")
-	}
-	resolved, _, err := mgr.decodeCursor(newest, EventChangeEventRecorded, time.Now())
+	cursor, err := mgr.encodeOccurrenceCursor(state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.LastID != state.LastID {
-		t.Fatalf("newest cursor last id = %q, want %q", resolved.LastID, state.LastID)
+	if len(cursor) > 16*1024 {
+		t.Fatalf("cursor = %d bytes, want at most 16 KiB", len(cursor))
+	}
+	second := NewManager(http.DefaultClient, cfg, nil)
+	resolved, _, err := second.decodeCursor(cursor, EventChangeEventRecorded, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(resolved.BoundarySeen, state.BoundarySeen) || len(resolved.State) != len(state.State) {
+		t.Fatalf("resolved cursor lost continuation state: %+v", resolved)
 	}
 }
 
@@ -1533,7 +1530,7 @@ func TestPollCursorSurvivesManagerReplacementAndReferenceEviction(t *testing.T) 
 		t.Fatalf("resume after manager replacement: %v", err)
 	}
 
-	for range maxCursorReferences + 1 {
+	for range 1001 {
 		if _, err := first.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged}); err != nil {
 			t.Fatal(err)
 		}

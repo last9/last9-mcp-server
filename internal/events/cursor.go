@@ -1,11 +1,14 @@
 package events
 
 import (
+	"bytes"
+	"compress/flate"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +19,7 @@ const (
 	cursorRetention = 24 * time.Hour
 	maxSeenIDs      = 400
 	maxStateEntries = 400
+	maxContinuation = 1024 * 1024
 )
 
 type cursorState struct {
@@ -28,7 +32,47 @@ type cursorState struct {
 	BoundarySeen  []string          `json:"boundary_seen,omitempty"`
 	State         map[string]string `json:"st,omitempty"`
 	Overflow      bool              `json:"overflow,omitempty"`
-	Reference     string            `json:"ref,omitempty"`
+	Continuation  string            `json:"c,omitempty"`
+}
+
+func encodeCursorContinuation(state cursorState) (string, error) {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return "", err
+	}
+	var compressed bytes.Buffer
+	w, err := flate.NewWriter(&compressed, flate.BestSpeed)
+	if err != nil {
+		return "", err
+	}
+	if _, err := w.Write(raw); err != nil {
+		return "", err
+	}
+	if err := w.Close(); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(compressed.Bytes()), nil
+}
+
+func decodeCursorContinuation(raw string) (cursorState, error) {
+	compressed, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return cursorState{}, err
+	}
+	r := flate.NewReader(bytes.NewReader(compressed))
+	defer r.Close()
+	decoded, err := io.ReadAll(io.LimitReader(r, maxContinuation+1))
+	if err != nil {
+		return cursorState{}, err
+	}
+	if len(decoded) > maxContinuation {
+		return cursorState{}, fmt.Errorf("event cursor continuation exceeds %d bytes", maxContinuation)
+	}
+	var state cursorState
+	if err := json.Unmarshal(decoded, &state); err != nil {
+		return cursorState{}, err
+	}
+	return state, nil
 }
 
 func encodeCursor(state cursorState, key []byte) (string, error) {

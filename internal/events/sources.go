@@ -38,7 +38,6 @@ const (
 	minStreamPollMs     = int64(250)
 	defaultHeartbeatMs  = int64(30000)
 	maxSanitizedTextLen = 512
-	maxCursorReferences = 1000
 )
 
 var (
@@ -59,12 +58,8 @@ type Manager struct {
 	defaultPollMs      int64
 	defaultHeartbeatMs int64
 
-	inflightMu sync.Mutex
-	inflight   map[string]*inflightPoll
-	cursorMu   sync.Mutex
-	cursors    map[string]cursorState
-	cursorRefs []string
-
+	inflightMu     sync.Mutex
+	inflight       map[string]*inflightPoll
 	subMu          sync.Mutex
 	subSeq         int64
 	dispatchOnce   sync.Once
@@ -115,7 +110,6 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 		defaultHeartbeatMs: defaultHeartbeatMs,
 		webhookPollMs:      defaultNextPollMs,
 		inflight:           map[string]*inflightPoll{},
-		cursors:            map[string]cursorState{},
 	}
 }
 
@@ -384,36 +378,26 @@ func (m *Manager) assignOccurrenceCursorsWithDeltas(occurrences []EventOccurrenc
 }
 
 func (m *Manager) encodeOccurrenceCursor(state cursorState) (string, error) {
-	refBytes := make([]byte, 16)
-	if _, err := rand.Read(refBytes); err != nil {
-		return "", err
-	}
-	ref := hex.EncodeToString(refBytes)
 	stored := cloneCursorState(state, time.UnixMilli(state.SinceMs))
 	stored.SinceMs = state.SinceMs
-	m.cursorMu.Lock()
-	m.cursors[ref] = stored
-	m.cursorRefs = append(m.cursorRefs, ref)
-	if len(m.cursorRefs) > maxCursorReferences {
-		delete(m.cursors, m.cursorRefs[0])
-		m.cursorRefs = m.cursorRefs[1:]
+	stored.Continuation = ""
+	continuation, err := encodeCursorContinuation(stored)
+	if err != nil {
+		return "", err
 	}
-	m.cursorMu.Unlock()
 	return encodeCursor(cursorState{
-		Event: state.Event, SinceMs: state.SinceMs, Reference: ref,
+		Event: state.Event, SinceMs: state.SinceMs, Continuation: continuation,
 	}, m.cursorKey)
 }
 
 func (m *Manager) decodeCursor(raw, expectedEvent string, now time.Time) (cursorState, bool, error) {
 	state, expired, err := decodeCursor(raw, expectedEvent, now, m.cursorKey)
-	if err != nil || expired || state.Reference == "" {
+	if err != nil || expired || state.Continuation == "" {
 		return state, expired, err
 	}
-	m.cursorMu.Lock()
-	resolved, ok := m.cursors[state.Reference]
-	m.cursorMu.Unlock()
-	if !ok {
-		return cursorState{}, false, NewEventsError(CodeInvalidParams, "event cursor continuation is no longer available")
+	resolved, err := decodeCursorContinuation(state.Continuation)
+	if err != nil || resolved.Event != expectedEvent || resolved.SinceMs != state.SinceMs {
+		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
 	}
 	return resolved, false, nil
 }
