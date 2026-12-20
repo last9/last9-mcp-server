@@ -41,6 +41,9 @@ func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(contex
 		if strings.TrimSpace(args.AlertGroupID) == "" || strings.TrimSpace(args.RuleID) == "" || strings.TrimSpace(args.RuleType) == "" {
 			return utils.ToolErrorResult("alert_group_id, rule_id and rule_type are required; copy them from the alert in get_alerts"), nil, nil
 		}
+		if refusal := validateScopedAlertSeverity(args.Severity); refusal != nil {
+			return refusal, nil, nil
+		}
 		email, ownerID := strings.TrimSpace(args.OwnerEmail), strings.TrimSpace(args.OwnerUserID)
 		if (email == "") == (ownerID == "") {
 			return utils.ToolErrorResult("provide exactly one of owner_email or owner_user_id"), nil, nil

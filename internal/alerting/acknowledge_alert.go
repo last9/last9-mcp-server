@@ -32,6 +32,9 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 		if strings.TrimSpace(args.AlertGroupID) == "" || strings.TrimSpace(args.RuleID) == "" || strings.TrimSpace(args.RuleType) == "" {
 			return utils.ToolErrorResult("alert_group_id, rule_id and rule_type are required; copy them from the alert in get_alerts"), nil, nil
 		}
+		if refusal := validateScopedAlertSeverity(args.Severity); refusal != nil {
+			return refusal, nil, nil
+		}
 		action := strings.ToLower(strings.TrimSpace(args.Action))
 		if action == "" {
 			action = "ack"
