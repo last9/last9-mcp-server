@@ -74,9 +74,12 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]by
 	if resp.StatusCode >= 300 {
 		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, utils.NewUpstreamHTTPError(resp, "dynamic probes"))
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes+1))
 	if err != nil {
 		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, fmt.Errorf("read response: %w", err))
+	}
+	if len(data) > maxRespBytes {
+		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, fmt.Errorf("dynamic probes response exceeds %d bytes", maxRespBytes))
 	}
 	return data, resp.StatusCode, nil
 }
