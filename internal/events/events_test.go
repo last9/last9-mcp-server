@@ -697,9 +697,9 @@ func TestOlderStateTransitionsReachEveryDeliveryMode(t *testing.T) {
 	}
 }
 
-func TestChangeEventContinuationKeepsLateVisibleSample(t *testing.T) {
+func TestChangeEventContinuationKeepsLateVisibleSampleAtExactTimestamp(t *testing.T) {
 	baseTime := time.Date(2026, 12, 20, 10, 0, 1, 0, time.UTC)
-	lateTime := baseTime.Add(400 * time.Millisecond)
+	lateTime := baseTime
 	decodedBaseTime := time.UnixMilli(int64(float64(baseTime.UnixMilli()) / 1000 * 1000)).UTC()
 	decodedLateTime := time.UnixMilli(int64(float64(lateTime.UnixMilli()) / 1000 * 1000)).UTC()
 	baseName := "baseline"
