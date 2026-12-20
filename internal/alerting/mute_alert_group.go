@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/entities"
 	"last9-mcp/internal/models"
@@ -15,7 +16,7 @@ import (
 
 type MuteAlertGroupArgs struct {
 	EntityID string `json:"entity_id" jsonschema:"(Required) Alert group/entity UUID whose rules are all muted"`
-	Until    *int64 `json:"until" jsonschema:"(Required) Unix epoch seconds when the mute ends; 0 unmutes the group; a negative value such as -1 mutes indefinitely"`
+	Until    *int64 `json:"until" jsonschema:"(Required) Unix seconds. Zero unmutes, negative indefinite."`
 }
 
 func NewMuteAlertGroupHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, MuteAlertGroupArgs) (*mcp.CallToolResult, any, error) {
@@ -32,6 +33,11 @@ func NewMuteAlertGroupHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, withUpstreamBody(err)
 		}
-		return alertMutationResult(cfg, body, `{"muted":true}`), nil, nil
+		if len(body) == 0 {
+			body = []byte(`{"muted":true}`)
+		}
+		return alertRuleTargetMutationResult(cfg, body, deeplink.AlertRuleReference{
+			GroupID: args.EntityID,
+		}), nil, nil
 	}
 }

@@ -365,6 +365,12 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var manifest struct {
+		Description string `json:"description"`
+		Icons       []struct {
+			Src      string   `json:"src"`
+			MIMEType string   `json:"mimeType"`
+			Sizes    []string `json:"sizes"`
+		} `json:"icons"`
 		Remotes []struct {
 			URL string `json:"url"`
 		} `json:"remotes"`
@@ -374,6 +380,12 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 	}
 	if len(manifest.Remotes) != 1 {
 		t.Fatalf("server.json remotes = %+v", manifest.Remotes)
+	}
+	if len(manifest.Icons) != 1 {
+		t.Fatalf("server.json icons = %+v", manifest.Icons)
+	}
+	if !strings.Contains(strings.ToLower(manifest.Description), "profiles") {
+		t.Errorf("server.json description = %q, want profiles mentioned", manifest.Description)
 	}
 
 	for _, path := range []string{"/server-card", "/mcp/server-card"} {
@@ -397,7 +409,12 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 				Name        string `json:"name"`
 				Version     string `json:"version"`
 				Description string `json:"description"`
-				Remotes     []struct {
+				Icons       []struct {
+					Src      string   `json:"src"`
+					MIMEType string   `json:"mimeType"`
+					Sizes    []string `json:"sizes"`
+				} `json:"icons"`
+				Remotes []struct {
 					Type                      string   `json:"type"`
 					URL                       string   `json:"url"`
 					SupportedProtocolVersions []string `json:"supportedProtocolVersions"`
@@ -412,6 +429,12 @@ func TestServerCardMatchesDiscovery(t *testing.T) {
 			}
 			if card.Name != discover.Meta.ServerInfo.Name || card.Version != discover.Meta.ServerInfo.Version {
 				t.Errorf("card identity = %s@%s, discover identity = %s@%s", card.Name, card.Version, discover.Meta.ServerInfo.Name, discover.Meta.ServerInfo.Version)
+			}
+			if !strings.Contains(strings.ToLower(card.Description), "profiles") {
+				t.Errorf("card description = %q, want profiles mentioned", card.Description)
+			}
+			if len(card.Icons) != 1 || card.Icons[0].Src != manifest.Icons[0].Src || card.Icons[0].MIMEType != manifest.Icons[0].MIMEType || !slices.Equal(card.Icons[0].Sizes, manifest.Icons[0].Sizes) {
+				t.Errorf("card icons = %+v, server.json icons = %+v", card.Icons, manifest.Icons)
 			}
 			if len(card.Remotes) != 1 || card.Remotes[0].Type != "streamable-http" {
 				t.Fatalf("remotes = %+v", card.Remotes)
@@ -1078,6 +1101,37 @@ func TestCancelHTTPRequestsOnShutdown(t *testing.T) {
 		t.Fatal("in-flight request was not canceled during shutdown")
 	}
 	<-done
+}
+
+type shutdownCache struct {
+	called bool
+	err    error
+}
+
+func (*shutdownCache) serveHTTP(http.ResponseWriter, *http.Request, toolsets.Set) error { return nil }
+
+func (c *shutdownCache) shutdown(context.Context) error {
+	c.called = true
+	return c.err
+}
+
+func TestHTTPServerShutdownIncludesReadOnlyCaches(t *testing.T) {
+	startup := newRegisterTestServer(t)
+	standardErr := errors.New("standard read-only shutdown")
+	codeErr := errors.New("code read-only shutdown")
+	standard := &shutdownCache{err: standardErr}
+	code := &shutdownCache{err: codeErr}
+	h := NewHTTPServer(startup, models.Config{}, nil)
+	h.readServers = standard
+	h.readCodeServers = code
+
+	err := h.shutdownMCPServers(context.Background())
+	if !standard.called || !code.called {
+		t.Fatalf("read-only cache shutdowns: standard=%v code=%v", standard.called, code.called)
+	}
+	if !errors.Is(err, standardErr) || !errors.Is(err, codeErr) {
+		t.Fatalf("shutdown error = %v, want both read-only cache errors", err)
+	}
 }
 
 // postMCP posts one JSON-RPC body, sending sessionID as Mcp-Session-Id when set, and returns

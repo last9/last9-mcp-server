@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"last9-mcp/internal/models"
@@ -18,9 +17,8 @@ import (
 // GetLogPatternsArgs is the input of the get_log_patterns tool.
 type GetLogPatternsArgs struct {
 	LogPatternScopeArgs
-	TopN         int    `json:"top_n,omitempty" jsonschema:"Patterns returned by count before the rest fold into other (default: 20, maximum: 100)"`
-	MessageField string `json:"message_field,omitempty" jsonschema:"Attribute used as message text, e.g. attributes['message']; empty values fall back to Body"`
-	Region       string `json:"region,omitempty" jsonschema:"Region override; defaults to configured region."`
+	TopN         int    `json:"top_n,omitempty" jsonschema:"Top patterns by count (default 20, max 100)"`
+	MessageField string `json:"message_field,omitempty" jsonschema:"Message attribute with Body fallback"`
 }
 
 // GetLogPatternsResponse is the output of the get_log_patterns tool.
@@ -50,7 +48,10 @@ type LogPatternOther struct {
 // NewGetLogPatternsHandler creates the handler for the get_log_patterns tool.
 func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogPatternsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetLogPatternsArgs) (*mcp.CallToolResult, any, error) {
-		requestCfg := cfg.WithRegion(strings.TrimSpace(args.Region))
+		requestCfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		scope, err := newLogPatternScope(args.LogPatternScopeArgs, args.MessageField)
 		if err != nil {
 			return nil, nil, err
@@ -61,6 +62,9 @@ func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(conte
 		}
 		start, end, err := args.timeRange()
 		if err != nil {
+			return nil, nil, err
+		}
+		if err := scope.resolveIndex(ctx, client, requestCfg); err != nil {
 			return nil, nil, err
 		}
 

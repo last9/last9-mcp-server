@@ -44,6 +44,8 @@ func (a *overviewAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(raw, &body)
 		if label, ok := body["label"].(string); ok {
 			route += " " + label
+		} else if q, ok := body["query"].(string); ok && strings.Contains(q, `domain="rum"`) {
+			route += " rum"
 		}
 	}
 	a.mu.Lock()
@@ -71,6 +73,7 @@ func (a *overviewAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 const (
 	routeEnvs     = "POST /prom_label_values env"
 	routeServices = "POST /prom_query_instant"
+	routeRUMApps  = "POST /prom_query_instant rum"
 	routeMetrics  = "POST /prom_label_values __name__"
 	routeLogs     = "GET /logs/api/v1/labels"
 	routeTraces   = "GET /cat/api/search/tags"
@@ -78,12 +81,13 @@ const (
 	routeAlerts   = "GET /alerts/monitor"
 )
 
-var allRoutes = []string{routeEnvs, routeServices, routeMetrics, routeLogs, routeTraces, routeGroups, routeAlerts}
+var allRoutes = []string{routeEnvs, routeServices, routeRUMApps, routeMetrics, routeLogs, routeTraces, routeGroups, routeAlerts}
 
 func healthyResponses() map[string]string {
 	return map[string]string{
 		routeEnvs:     `["staging","prod"]`,
 		routeServices: `[{"metric":{"service_name":"api"},"value":[1,"10"]},{"metric":{"service_name":"web"},"value":[1,"5"]},{"metric":{"service_name":"worker"},"value":[1,"0"]},{"metric":{"service_name":""},"value":[1,"9"]},{"metric":{"service_name":"nan-svc"},"value":[1,"NaN"]},{"metric":{"service_name":"api"},"value":[1,"3"]}]`,
+		routeRUMApps:  `[{"metric":{"service_name":"web-app"},"value":[1,"12"]},{"metric":{"service_name":"mobile-app"},"value":[1,"4"]}]`,
 		routeMetrics:  `["up"]`,
 		routeLogs:     `{"status":"success","data":["service","severity"]}`,
 		routeTraces:   `{"scopes":[{"name":"span","tags":["http.method"]}]}`,
@@ -215,14 +219,15 @@ func TestWorkspaceOverviewAllOK(t *testing.T) {
 	out := runOverview(t, api, time.Second)
 
 	want := map[string]any{
-		"current_time":       map[string]any{"now": map[string]any{"iso": "2026-10-16T19:00:00Z", "epoch_seconds": float64(1792177200)}, "timezone": "UTC"},
-		"lookback_minutes":   float64(60),
-		"environments":       []any{"prod", "staging"},
-		"telemetry":          map[string]any{"logs": true, "traces": true, "metrics": true},
-		"service_count":      float64(3),
-		"alert_group_count":  float64(2),
-		"firing_alert_count": float64(2),
-		"errors":             []any{},
+		"current_time":          map[string]any{"now": map[string]any{"iso": "2026-10-16T19:00:00Z", "epoch_seconds": float64(1792177200)}, "timezone": "UTC"},
+		"lookback_minutes":      float64(60),
+		"environments":          []any{"prod", "staging"},
+		"telemetry":             map[string]any{"logs": true, "traces": true, "metrics": true},
+		"service_count":         float64(3),
+		"rum_application_count": float64(2),
+		"alert_group_count":     float64(2),
+		"firing_alert_count":    float64(2),
+		"errors":                []any{},
 	}
 	assertJSONEqual(t, out, want)
 
@@ -347,6 +352,7 @@ func TestWorkspaceOverviewEmptyWorkspace(t *testing.T) {
 	api := &overviewAPI{responses: map[string]string{
 		routeEnvs:     `[]`,
 		routeServices: `[]`,
+		routeRUMApps:  `[]`,
 		routeMetrics:  `[]`,
 		routeLogs:     `{"status":"success","data":[]}`,
 		routeTraces:   `{"scopes":[{"name":"span","tags":[""]}]}`,
@@ -356,7 +362,7 @@ func TestWorkspaceOverviewEmptyWorkspace(t *testing.T) {
 	out := runOverview(t, api, time.Second)
 	assertJSONEqual(t, out["telemetry"], map[string]any{"logs": false, "traces": false, "metrics": false})
 	assertJSONEqual(t, out["environments"], []any{})
-	for _, field := range []string{"service_count", "alert_group_count", "firing_alert_count"} {
+	for _, field := range []string{"service_count", "rum_application_count", "alert_group_count", "firing_alert_count"} {
 		if out[field] != float64(0) {
 			t.Errorf("%s = %v, want 0", field, out[field])
 		}
@@ -374,6 +380,7 @@ var subCalls = []struct {
 }{
 	{route: routeEnvs, field: "environments", path: []string{"environments"}},
 	{route: routeServices, field: "service_count", path: []string{"service_count"}},
+	{route: routeRUMApps, field: "rum_application_count", path: []string{"rum_application_count"}},
 	{route: routeMetrics, field: "telemetry.metrics", path: []string{"telemetry", "metrics"}},
 	{route: routeLogs, field: "telemetry.logs", path: []string{"telemetry", "logs"}},
 	{route: routeTraces, field: "telemetry.traces", path: []string{"telemetry", "traces"}},
@@ -443,13 +450,13 @@ func TestWorkspaceOverviewAllSubCallsFail(t *testing.T) {
 		failing[route] = true
 	}
 	out := runOverview(t, &overviewAPI{failing: failing}, time.Second)
-	want := []string{"environments", "service_count", "telemetry.logs", "telemetry.traces", "telemetry.metrics", "alert_group_count", "firing_alert_count"}
+	want := []string{"environments", "service_count", "rum_application_count", "telemetry.logs", "telemetry.traces", "telemetry.metrics", "alert_group_count", "firing_alert_count"}
 	got := errorFields(t, out)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("errors = %v, want %v", got, want)
 	}
 	assertJSONEqual(t, out["telemetry"], map[string]any{"logs": nil, "traces": nil, "metrics": nil})
-	for _, field := range []string{"environments", "service_count", "alert_group_count", "firing_alert_count"} {
+	for _, field := range []string{"environments", "service_count", "rum_application_count", "alert_group_count", "firing_alert_count"} {
 		if out[field] != nil {
 			t.Errorf("%s = %v, want null", field, out[field])
 		}

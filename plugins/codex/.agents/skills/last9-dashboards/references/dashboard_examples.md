@@ -28,6 +28,8 @@ Two timeseries show CPU busy percentage from an idle CPU-time counter and curren
 
 A scoped logjson window_aggregate counts all log entries per five-minute bucket; it is not an error count. A tracejson table computes the selected window's p95 raw span Duration by SpanName in nanoseconds. Discover the actual environment field first. For inbound endpoint latency, add a discovered server-span filter rather than mixing client and server spans. No raw log fetch is needed for the count chart.
 
+Example: [{"type":"filter","query":{"$and":[{"$eq":["ServiceName","checkout"]},{"$eq":["resources['deployment.environment']","prod"]}]}},{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["1","minutes"]}]
+
 ```json
 {
   "dashboard": {

@@ -20,7 +20,7 @@ import (
 // GetEntityAlertRulesArgs holds the input arguments for get_entity_alert_rules.
 type GetEntityAlertRulesArgs struct {
 	EntityID string `json:"entity_id" jsonschema:"(Required) Entity or alert-group UUID from get_alert_config"`
-	Severity string `json:"severity,omitempty" jsonschema:"Optional case-insensitive severity filter (e.g. breach or threat)"`
+	Severity string `json:"severity,omitempty" jsonschema:"Severity, case-insensitive"`
 }
 
 // NewGetEntityAlertRulesHandler returns the MCP tool handler for get_entity_alert_rules.
@@ -48,8 +48,12 @@ func NewGetEntityAlertRulesHandler(client *http.Client, cfg models.Config) func(
 
 		resolveAlertConfigKPIs(ctx, client, cfg, rules)
 
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-		dashboardURL := dlBuilder.BuildAlertingGroupsLink()
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
+		ruleID := ""
+		if len(rules) == 1 {
+			ruleID = rules[0].ID
+		}
+		dashboardURL := dlBuilder.BuildAlertRuleLink(ruleID, entityID)
 
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),

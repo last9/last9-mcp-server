@@ -71,6 +71,7 @@ type TraceData struct {
 	Timestamp   int64  `json:"timestamp"`
 	TraceState  string `json:"trace_state"`
 	StatusCode  string `json:"status_code"`
+	URL         string `json:"url,omitempty"`
 }
 
 // TraceQueryResponse represents the structured response
@@ -134,7 +135,7 @@ func parseGetServiceTraceParams(args GetServiceTracesArgs, cfg models.Config) (*
 		TraceID:         args.TraceID,
 		ServiceName:     args.ServiceName,
 		LookbackMinutes: ServiceLookbackMinutesDefault,
-		Region:          cfg.WithRegion(args.Region).Region,
+		Region:          cfg.Region,
 		Limit:           LimitDefault,
 		Env:             args.Env,
 	}
@@ -226,6 +227,10 @@ func buildTraceDetailsRequestURL(cfg models.Config, params *GetTracesQueryParams
 // GetServiceTracesHandler creates a handler for getting traces by service or ID
 func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetServiceTracesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetServiceTracesArgs) (*mcp.CallToolResult, any, error) {
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		// Parse and validate parameters
 		queryParams, err := parseGetServiceTraceParams(args, cfg)
 		if err != nil {
@@ -278,14 +283,21 @@ func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(contex
 			traceResponse.Message = fmt.Sprintf("Retrieved %d traces for service: %s", len(traceResponse.Data), queryParams.ServiceName)
 		}
 
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
+		startMs, endMs := startTime.UnixMilli(), endTime.UnixMilli()
+		for i := range traceResponse.Data {
+			row := &traceResponse.Data[i]
+			if row.TraceID != "" {
+				row.URL = dlBuilder.BuildTracesLink(startMs, endMs, nil, row.TraceID, row.SpanID)
+			}
+		}
+
 		jsonData, err := json.Marshal(traceResponse)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
 		jsonData = projectTraceJSON(req, jsonData)
 
-		// Build deep link URL
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
 		// Build pipeline from filters
 		pipeline := []map[string]interface{}{
 			{
@@ -293,7 +305,7 @@ func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(contex
 				"query": map[string]interface{}{"$and": buildGetTracesFilters(queryParams)},
 			},
 		}
-		dashboardURL := dlBuilder.BuildTracesLink(startTime.UnixMilli(), endTime.UnixMilli(), pipeline, queryParams.TraceID, "")
+		dashboardURL := dlBuilder.BuildTracesLink(startMs, endMs, pipeline, queryParams.TraceID, "")
 
 		return &mcp.CallToolResult{
 			// Escalate soft failures (e.g. malformed 200 body) per the

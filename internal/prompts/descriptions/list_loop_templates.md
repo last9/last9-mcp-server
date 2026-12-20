@@ -1,0 +1,1 @@
+Prefer a template over a blank Loop. Filter by `capability`. Returns slugs, required parameters and connectors. Never invent recipients.

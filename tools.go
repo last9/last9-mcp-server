@@ -20,12 +20,17 @@ import (
 	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/dashboards"
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/docs"
 	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/grafana"
+	"last9-mcp/internal/knowledge"
+	"last9-mcp/internal/loops"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/remapping"
+	"last9-mcp/internal/rum"
+	"last9-mcp/internal/sessionsignals"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/telemetry/logs"
 	"last9-mcp/internal/telemetry/profiles"
@@ -36,15 +41,17 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 )
 
 // Tool annotations drive client permissions: a client may run a read-only tool
-// without asking, and always confirms a destructive one. Every tool acts only on
-// the caller's own Last9 organization, so none is open-world.
+// without asking, and always confirms a destructive one. Tools built by these helpers
+// act only on the caller's own Last9 organization, so none is open-world.
 func readOnlyTool(title string) *mcp.ToolAnnotations {
-	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: boolPtr(false)}
+	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)}
 }
 
 // writeTool annotates a tool that changes Last9 state. destructive marks tools
@@ -108,7 +115,8 @@ func (g *toolGate) admit(tool *mcp.Tool) bool {
 	// Missing annotations count as write, so read-only mode fails closed.
 	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
 	g.readOnly[tool.Name] = readOnly
-	if !g.filter.Allows(tool.Name, readOnly) {
+	// send_feedback is a write that read-only mode still serves; see its registration.
+	if !g.filter.Allows(tool.Name, readOnly || tool.Name == "send_feedback") {
 		return false
 	}
 	g.served[tool.Name] = struct{}{}
@@ -187,7 +195,7 @@ func (g *toolGate) directlyServedOrder() []string {
 
 func (g *toolGate) servesDirectly(name string) bool {
 	_, configured := g.codeModeDirect[name]
-	return !g.codeMode || !g.readOnly[name] || name == "send_feedback" || configured
+	return !g.codeMode || !g.readOnly[name] || configured
 }
 
 func (g *toolGate) checkCodeModeDirect() error {
@@ -216,8 +224,7 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 		return nil
 	}
 	gate.pending = append(gate.pending, func() error {
-		// Feedback is available in read-only mode, but delivery cannot safely be retried.
-		readOnly := gate.readOnly[tool.Name] && tool.Name != "send_feedback"
+		readOnly := gate.readOnly[tool.Name]
 		if gate.codeMode && readOnly {
 			wrapped := withCallDeadline(gate.callTimeout, true, handler)
 			entry, err := buildCodeModeEntry(tool, wrapped, gate.served.Allows)
@@ -362,7 +369,12 @@ func withCallDeadline[In, Out any](timeout time.Duration, readOnly bool, handler
 		if err != nil {
 			msg += fmt.Sprintf(" (%v)", err)
 		}
-		return last9mcp.SystemErrorResult(msg + ". Narrow the time range or add filters before retrying."), out, nil
+		result = last9mcp.SystemErrorResult(msg + ". Narrow the time range or add filters before retrying.")
+		if result.Meta == nil {
+			result.Meta = mcp.Meta{}
+		}
+		result.Meta[utils.GuidanceCauseMetaKey] = utils.GuidanceCauseTimeout
+		return result, out, nil
 	}
 }
 
@@ -403,9 +415,10 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 			return fmt.Errorf("register %q output schema: %w", tool.Name, schemaErr)
 		}
 		normalizeSchema(normalized, false)
+		nullableMaps(normalized, true)
 		tool.OutputSchema = normalized
 	}
-	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, handler)); regErr != nil {
+	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, withInstallRefSpan(handler))); regErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, regErr)
 	}
 	// Middleware added later runs first, so integer coercion precedes the check.
@@ -427,6 +440,7 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 // the SDK would wrap the error in an untagged result that telemetry counts as user_error.
 func tagSystemErrors[In, Out any](toolName string, handler mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		sessionsignals.MarkHandled(ctx)
 		result, out, err := handler(ctx, req, in)
 		if message, ok := utils.ExpectedEmptyStateMessage(err); ok && alertToolSupportsDisabledState(toolName) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: message}}}, out, nil
@@ -436,6 +450,29 @@ func tagSystemErrors[In, Out any](toolName string, handler mcp.ToolHandlerFor[In
 		}
 		return result, out, err
 	}
+}
+
+// This wrapper records only mcp.install.ref; it adds no prompt, argument, or result data.
+func withInstallRefSpan[In, Out any](handler mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		if ref := installRefForCall(ctx, req); ref != "" {
+			trace.SpanFromContext(ctx).SetAttributes(attribute.String("mcp.install.ref", ref))
+		}
+		return handler(ctx, req, in)
+	}
+}
+
+func installRefForCall(ctx context.Context, req *mcp.CallToolRequest) string {
+	if ref := utils.InstallRefFromContext(ctx); ref != "" {
+		return ref
+	}
+	if req == nil {
+		return ""
+	}
+	if extra := req.GetExtra(); extra != nil && extra.Header != nil {
+		return utils.NormalizeInstallRef(extra.Header.Get(utils.InstallRefHeader))
+	}
+	return ""
 }
 
 func alertToolSupportsDisabledState(toolName string) bool {
@@ -540,11 +577,27 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.SearchDocsDescription,
 	}, docs.NewSearchDocsHandler(client, cfg)))
 
-	// Read-only: feedback changes nothing in the caller's organization, and an agent on
-	// a --read-only server needs a way to report problems too.
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "send_feedback",
-		Annotations: readOnlyTool("Send Feedback"),
+		Name:        "get_resource_link",
+		Annotations: readOnlyTool("Get Resource Link"),
+		Description: prompts.GetResourceLinkDescription,
+	}, deeplink.NewGetResourceLinkHandler(cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "search_ai_knowledge",
+		Annotations: readOnlyTool("Search AI Knowledge"),
+		Description: prompts.SearchAIKnowledgeDescription,
+	}, knowledge.NewSearchAIKnowledgeHandler(client, cfg)))
+
+	// A write, since a report leaves the caller's context for the Last9 team. It changes
+	// nothing in the caller's organization, so admit still serves it in read-only mode.
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name: "send_feedback",
+		Annotations: &mcp.ToolAnnotations{
+			Title:           "Send Feedback",
+			DestructiveHint: boolPtr(false),
+			OpenWorldHint:   boolPtr(true),
+		},
 		Description: prompts.SendFeedbackDescription,
 	}, feedback.NewSendFeedbackHandler(client, cfg)))
 
@@ -686,6 +739,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetServiceLogsDescription,
 		InputSchema: logs.GetServiceLogsInputSchema(),
 	}, logs.NewGetServiceLogsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_related_logs",
+		Annotations: readOnlyTool("Get Related Logs"),
+		Description: prompts.GetRelatedLogsDescription,
+	}, logs.NewGetRelatedLogsHandler(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_log_patterns",
@@ -865,6 +924,13 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	}, "get_entity_kpis for entity_id, looking for a KPI with the name you passed",
 		alerting.NewCreateKPIHandler(client, cfg)))
 
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_alert_group",
+		Annotations: writeTool("Create Alert Group", false, false),
+		Description: prompts.CreateAlertGroupDescription,
+	}, "get_alert_groups with alert_group_name set to the name you passed",
+		alerting.NewCreateAlertGroupHandler(client, cfg)))
+
 	// Register describe alert chart tool (read-only enumerate of alertable signals on a covered Discover chart)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "describe_alert_chart",
@@ -1026,6 +1092,55 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetProfileSummaryDescription,
 	}, profiles.NewGetProfileSummaryHandler(client, cfg)))
 
+	// Real User Monitoring tools
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "list_rum_applications",
+		Annotations: readOnlyTool("List RUM Applications"),
+		Description: prompts.ListRUMApplicationsDescription,
+	}, rum.NewListRUMApplicationsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_summary",
+		Annotations: readOnlyTool("Get RUM Summary"),
+		Description: prompts.GetRUMSummaryDescription,
+	}, rum.NewGetRUMSummaryHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_errors",
+		Annotations: readOnlyTool("Get RUM Errors"),
+		Description: prompts.GetRUMErrorsDescription,
+	}, rum.NewGetRUMErrorsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_setup",
+		Annotations: readOnlyTool("Get RUM Setup"),
+		Description: prompts.GetRUMSetupDescription,
+	}, rum.NewGetRUMSetupHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_vitals_breakdown",
+		Annotations: readOnlyTool("Get RUM Vitals Breakdown"),
+		Description: prompts.GetRUMVitalsBreakdownDescription,
+	}, rum.NewGetRUMVitalsBreakdownHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "search_rum_sessions",
+		Annotations: readOnlyTool("Search RUM Sessions"),
+		Description: prompts.SearchRUMSessionsDescription,
+	}, rum.NewSearchRUMSessionsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_session",
+		Annotations: readOnlyTool("Get RUM Session"),
+		Description: prompts.GetRUMSessionDescription,
+	}, rum.NewGetRUMSessionHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_network",
+		Annotations: readOnlyTool("Get RUM Network"),
+		Description: prompts.GetRUMNetworkDescription,
+	}, rum.NewGetRUMNetworkHandler(client, cfg)))
+
 	// Register dashboard tools
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "list_dashboards",
@@ -1108,6 +1223,30 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.DeleteDashboardSnapshotDescription,
 	}, "get_dashboard_snapshot for id; it reports not found if the delete landed",
 		dashboards.NewDeleteDashboardSnapshotHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_loops_status",
+		Annotations: readOnlyTool("Get Loops Status"),
+		Description: prompts.GetLoopsStatusDescription,
+	}, loops.NewGetLoopsStatusHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "list_loop_templates",
+		Annotations: readOnlyTool("List Loop Templates"),
+		Description: prompts.ListLoopTemplatesDescription,
+	}, loops.NewListLoopTemplatesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "list_loops",
+		Annotations: readOnlyTool("List Loops"),
+		Description: prompts.ListLoopsDescription,
+	}, loops.NewListLoopsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_loop",
+		Annotations: readOnlyTool("Get Loop"),
+		Description: prompts.GetLoopDescription,
+	}, loops.NewGetLoopHandler(client, cfg)))
 
 	// Register Grafana read tools
 	reg(registerIfAllowed(server, gate, &mcp.Tool{

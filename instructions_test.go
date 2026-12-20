@@ -104,6 +104,21 @@ func TestNamedToolsMatchesOnlyRegisteredNames(t *testing.T) {
 	}
 }
 
+func TestExceptionInvestigationRoutesToAggregateLogs(t *testing.T) {
+	instructions, _ := initializeOver(t, "logs")
+	for _, cue := range []string{"client-side exception symptoms", "JSON Body", "SeverityText is empty", "aggregate"} {
+		if !strings.Contains(instructions, cue) {
+			t.Errorf("initialize guidance does not route the %q cue to an aggregate", cue)
+		}
+	}
+	if desc := prompts.GetLogsDescription; !strings.Contains(desc, "severity-less exception") || !strings.Contains(desc, "aggregate") {
+		t.Error("get_logs guidance does not identify the severity-less exception aggregate route")
+	}
+	if desc := prompts.GetServiceLogsDescription; !strings.Contains(desc, "Do not use this tool") || !strings.Contains(desc, "SeverityText is empty") || !strings.Contains(desc, "`get_logs`") {
+		t.Error("get_service_logs guidance does not exclude severity-less exception investigations")
+	}
+}
+
 // A tool registered without a line in server_instructions.md fails here, so
 // the policy cannot silently drift from tools.go. Read-only variants keep the
 // policy from recommending write tools that tools/list hides.
@@ -118,7 +133,7 @@ func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 		filter toolsets.Filter
 	}
 	var variants []variant
-	for _, spec := range []string{"", "logs", "traces", "metrics", "alerts", "dashboards", "profiles", "grafana", "investigate", "logs,alerts"} {
+	for _, spec := range []string{"", "logs", "traces", "metrics", "alerts", "dashboards", "profiles", "rum", "grafana", "investigate", "logs,alerts"} {
 		variants = append(variants, variant{"toolsets=" + spec, toolFilter(t, spec, false, "")})
 	}
 	variants = append(variants,
@@ -255,6 +270,11 @@ func TestServerInstructionsAdaptToToolsets(t *testing.T) {
 			mentions:  []string{"## Discover before you query", "`grafana_search_dashboards`", "`grafana_get_dashboard`", "`grafana_list_datasources`"},
 			omissions: []string{"## Write tools", "last9://reference/"},
 		},
+		{
+			spec:      "rum",
+			mentions:  []string{"## Prefer dedicated tools", "`list_rum_applications`", "`get_rum_summary`", "`get_trace_waterfall`"},
+			omissions: []string{"## Write tools"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run("toolsets="+tt.spec, func(t *testing.T) {
@@ -280,6 +300,96 @@ func TestServerInstructionsStartWithWorkspaceOverview(t *testing.T) {
 			_, rest, ok := strings.Cut(instructions, "\n## ")
 			if !ok || !strings.HasPrefix(rest, "Start here\nWhen a request names no service or tool, call `get_workspace_overview` first") {
 				t.Fatalf("first section must recommend get_workspace_overview:\n%s", instructions)
+			}
+		})
+	}
+}
+
+func TestPercentileRouteWithSandboxProfile(t *testing.T) {
+	const profile, performance = "get_service_profile", "get_service_performance_details"
+	both := toolsets.Set{profile: {}, performance: {}}
+	for _, tc := range []struct {
+		name              string
+		available, direct toolsets.Set
+		want              string
+	}{
+		{"sandbox", both, toolsets.Set{}, "`last9.get_service_performance_details(args)`"},
+		{"hybrid", both, toolsets.Set{performance: {}}, "`get_service_performance_details`"},
+		{"direct", both, both, ""},
+		{"no performance", toolsets.Set{profile: {}}, toolsets.Set{}, ""},
+		{"no profile", toolsets.Set{performance: {}}, toolsets.Set{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, err := transportInstructions(tc.available, tc.direct)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rest, found := strings.Cut(text, "For p99 or halves of one window")
+			line, _, _ := strings.Cut(rest, "\n")
+			_, afterProfile, ordered := strings.Cut(line, "`last9.get_service_profile(args)`")
+			if found != (tc.want != "") || found && (!ordered || !strings.Contains(afterProfile, tc.want)) {
+				t.Errorf("unexpected percentile route: %s", text)
+			}
+		})
+	}
+}
+
+func TestInvestigationScriptsRequireAllReadsToBeHidden(t *testing.T) {
+	for _, route := range []struct {
+		cue   string
+		tools []string
+	}{
+		{"For a latency spike", []string{"get_service_profile", "get_service_performance_details"}},
+		{"For recovery or equal windows", []string{"get_apm_service_deviations"}},
+		{"For deployment impact by time", []string{"get_change_events", "analyze_change_impact"}},
+	} {
+		t.Run(route.cue, func(t *testing.T) {
+			available := toolsets.Set{}
+			for _, name := range route.tools {
+				available[name] = struct{}{}
+			}
+			render := func(available, direct toolsets.Set) string {
+				t.Helper()
+				text, err := transportInstructions(available, direct)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return text
+			}
+			text := render(available, toolsets.Set{})
+			_, after, found := strings.Cut(text, route.cue)
+			line, _, _ := strings.Cut(after, "\n")
+			if !found || !strings.Contains(line, "`execute_code`") {
+				t.Fatal("missing sandbox route")
+			}
+			const mixed = "For a deployment time without a service"
+			if strings.Contains(text, mixed) {
+				t.Fatal("fully sandboxed route suggests a direct call")
+			}
+			const window = "Set `lookback_minutes` to the length of one window"
+			if strings.Contains(text, window) != available.Allows("get_apm_service_deviations") {
+				t.Fatal("relative comparison guidance must accompany the deviations route")
+			}
+			const eventArgs = "`{change_event: row}`"
+			if strings.Contains(text, eventArgs) != available.Allows("analyze_change_impact") {
+				t.Fatal("event argument example must accompany the deployment route")
+			}
+			for _, name := range route.tools {
+				if !strings.Contains(line, "`last9."+name+"(args)`") {
+					t.Errorf("script omits %s", name)
+				}
+				narrow := maps.Clone(available)
+				delete(narrow, name)
+				filtered := render(narrow, toolsets.Set{})
+				hybrid := render(available, toolsets.Set{name: {}})
+				if strings.Contains(filtered, mixed) || strings.Contains(hybrid, mixed) != (name == "analyze_change_impact") {
+					t.Errorf("unexpected mixed deployment route for %s", name)
+				}
+				for _, instructions := range []string{filtered, hybrid} {
+					if strings.Contains(instructions, route.cue) || strings.Contains(instructions, eventArgs) || strings.Contains(instructions, window) {
+						t.Errorf("script still suggested with %s filtered or direct", name)
+					}
+				}
 			}
 		})
 	}
@@ -370,7 +480,7 @@ func TestSearchDocsInstructionStaysRoutingOnly(t *testing.T) {
 // maxInvestigateInstructionsBytes caps the policy automation sessions receive,
 // near its size: it precedes every tool description and growing it moved
 // log_query evals, so each increase is a reviewed decision.
-const maxInvestigateInstructionsBytes = 3110
+const maxInvestigateInstructionsBytes = 3442
 
 func TestInvestigateInstructionsBounded(t *testing.T) {
 	instructions, _ := initializeOver(t, "investigate")

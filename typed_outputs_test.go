@@ -168,8 +168,12 @@ func TestTypedAlertsDisabledStateAcrossCodeModeRelays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("execute Code Mode script: %v", err)
 	}
-	if got := firstResultText(t, result); !strings.HasPrefix(got, "0") {
-		t.Fatalf("Code Mode output = %q, want empty alert_rules array", got)
+	var evidence codemode.ExecuteCodeEvidence
+	if err := json.Unmarshal([]byte(firstResultText(t, result)), &evidence); err != nil {
+		t.Fatalf("decode Code Mode result: %v", err)
+	}
+	if !strings.HasPrefix(evidence.Output, "0") {
+		t.Fatalf("Code Mode output = %q, want empty alert_rules array", evidence.Output)
 	}
 }
 
@@ -224,8 +228,6 @@ func stableLegacyText(t *testing.T, name, text string) string {
 	t.Helper()
 	var volatile []string
 	switch name {
-	case "get_service_summary":
-		volatile = []string{"start_time", "end_time"}
 	case "get_workspace_overview":
 		volatile = []string{"current_time"}
 	default:
@@ -317,7 +319,7 @@ func testTypedServiceContracts(t *testing.T, populated bool) {
 	defer server.Close()
 	cfg := typedOutputConfig(server.URL)
 	assertRegisteredOutputContract(t, registeredOutputContract[apm.ServiceSummaryArgs, apm.ServiceSummaryResult]{
-		name: "get_service_summary", handler: withStructuredJSON[apm.ServiceSummaryArgs, apm.ServiceSummaryResult](apm.NewServiceSummaryHandler(server.Client(), cfg)), args: apm.ServiceSummaryArgs{LookbackMinutes: 5},
+		name: "get_service_summary", handler: withStructuredJSON[apm.ServiceSummaryArgs, apm.ServiceSummaryResult](apm.NewServiceSummaryHandler(server.Client(), cfg)), args: apm.ServiceSummaryArgs{StartTimeISO: "2023-11-14T22:08:20Z", EndTimeISO: "2023-11-14T22:13:20Z"},
 	})
 	assertRegisteredOutputContract(t, registeredOutputContract[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse]{
 		name: "get_service_operations_summary", handler: withStructuredJSON[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse](apm.NewServiceOperationsSummaryHandler(server.Client(), cfg)), args: apm.ServiceOperationsSummaryArgs{ServiceName: "checkout", LookbackMinutes: 5},
@@ -327,17 +329,36 @@ func testTypedServiceContracts(t *testing.T, populated bool) {
 func testTypedAlertContract(t *testing.T, populated bool) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		response := alerting.AlertsResponse{Timestamp: 1700000000, Window: 900, AlertRules: []alerting.AlertRuleData{}}
 		if populated {
-			response.AlertRules = []alerting.AlertRuleData{{RuleID: "rule-1", RuleName: "High errors", RuleProperties: map[string]any{}}}
+			_, _ = io.WriteString(w, `{"timestamp":1700000000,"window":900,"alert_rules":[{"rule_id":"rule-1","rule_name":"High errors","state":"firing","rule_properties":null,"alerts":[{"state":"firing","annotations":null,"group_labels":null}]}]}`)
+			return
 		}
-		_ = json.NewEncoder(w).Encode(response)
+		_ = json.NewEncoder(w).Encode(alerting.AlertsResponse{Timestamp: 1700000000, Window: 900, AlertRules: []alerting.AlertRuleData{}})
 	}))
 	defer server.Close()
 	cfg := typedOutputConfig(server.URL)
+	handler := withStructuredJSON[alerting.GetAlertsArgs, alerting.AlertsResponse](alerting.NewGetAlertsHandler(server.Client(), cfg))
+	args := alerting.GetAlertsArgs{TimeISO: "2023-11-14T22:13:20Z"}
 	assertRegisteredOutputContract(t, registeredOutputContract[alerting.GetAlertsArgs, alerting.AlertsResponse]{
-		name: "get_alerts", handler: withStructuredJSON[alerting.GetAlertsArgs, alerting.AlertsResponse](alerting.NewGetAlertsHandler(server.Client(), cfg)), args: alerting.GetAlertsArgs{TimeISO: "2023-11-14T22:13:20Z"},
+		name: "get_alerts", handler: handler, args: args,
 	})
+	if !populated {
+		return
+	}
+	_, out, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
+	if err != nil {
+		t.Fatalf("populated alerts: %v", err)
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, field := range []string{`"rule_properties":{}`, `"annotations":{}`, `"group_labels":{}`} {
+		if !strings.Contains(text, field) {
+			t.Fatalf("populated alerts missing %s: %s", field, text)
+		}
+	}
 }
 
 func testTypedExceptionsContract(t *testing.T, populated bool) {

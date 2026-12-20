@@ -1,6 +1,9 @@
 package models
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // WithRegion returns a config using region when an override is provided.
 func (c Config) WithRegion(region string) Config {
@@ -11,8 +14,9 @@ func (c Config) WithRegion(region string) Config {
 }
 
 func (c Config) ResolveRegion(region string) (Config, error) {
+	region = strings.TrimSpace(region)
 	if region == "" || region == c.Region {
-		return c.WithRegion(region), nil
+		return c, nil
 	}
 	var match *DatasourceInfo
 	for i := range c.Datasources {

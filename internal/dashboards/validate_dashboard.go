@@ -41,11 +41,11 @@ func GetValidateDashboardInputSchema() map[string]any {
 		"properties": map[string]any{
 			"dashboard_id": map[string]any{
 				"type":        "string",
-				"description": "Saved dashboard UUID. Mutually exclusive with dashboard_definition.",
+				"description": "Saved UUID, excludes dashboard_definition",
 			},
 			"dashboard_definition": map[string]any{
 				"type":        "object",
-				"description": "Inline dashboard object (name, panels[].queries[], variables). Query type is range or instant; query_type identifies the language. Log queries use index_type (physical or rehydration) and bare index_name. Mutually exclusive with dashboard_id. Dry run — nothing is persisted.",
+				"description": "Unsaved dashboard with name, panels and variables. Query type range/instant, query_type for language. Logs take index_type and bare index_name. Excludes dashboard_id.",
 			},
 			"start_time_iso": map[string]any{
 				"type":        "string",
@@ -57,7 +57,7 @@ func GetValidateDashboardInputSchema() map[string]any {
 			},
 			"variables": map[string]any{
 				"type":        "object",
-				"description": "Optional variable values overriding dashboard defaults (scalars only).",
+				"description": "Scalar variable overrides",
 			},
 			"region": map[string]any{
 				"type": "string", "description": "Region to query. Defaults to the configured region.",

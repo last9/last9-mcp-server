@@ -31,14 +31,14 @@ func TestDumpPromptsListsAllPrompts(t *testing.T) {
 		"scoped-log-attribute-discovery", "exception-root-cause-investigation",
 		"create_dashboard_guide", "dashboard_examples", "query_guide",
 		"investigate-latency-spike", "diagnose-error-rate", "analyze-slow-queries", "on-call-runbook",
-		"author-alert",
+		"author-alert", "rum-setup", "frontend-performance-investigation",
 	} {
 		if !names[want] {
 			t.Errorf("dump-prompts missing prompt %q", want)
 		}
 	}
-	if len(out.Prompts) < 10 {
-		t.Errorf("expected >= 10 prompts, got %d", len(out.Prompts))
+	if len(out.Prompts) < 12 {
+		t.Errorf("expected >= 12 prompts, got %d", len(out.Prompts))
 	}
 	// Prompt names must be unique — AddPrompt is last-wins on a duplicate Name,
 	// which would silently drop a workflow.

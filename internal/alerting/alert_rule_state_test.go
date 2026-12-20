@@ -198,12 +198,40 @@ func TestAlertRuleStateHandler_ForwardsFilters(t *testing.T) {
 		"alert_group_id":   "group-7",
 		"rule_name":        ".*latency.*",
 		"alert_group_name": ".*api.*",
-		"label_filters":    "env=prod,team=core",
+		"label_filters":    "env:prod,team:core",
 		"state":            "firing",
 	}
 	for key, want := range expected {
 		if got := captured.Get(key); got != want {
 			t.Errorf("Expected query param %s=%q, got %q", key, want, got)
+		}
+	}
+}
+
+func TestLabelFiltersQuery(t *testing.T) {
+	accepted := map[string]string{
+		"cluster=a":                 "cluster:a",
+		"cluster:a":                 "cluster:a",
+		`cluster="a"`:               "cluster:a",
+		" env = prod , team=core ":  "env:prod,team:core",
+		"instance=host:9090":        "instance:host:9090",
+		"service.name=checkout-api": "service.name:checkout-api",
+		"":                          "",
+	}
+	for in, want := range accepted {
+		got, err := labelFiltersQuery(in)
+		if err != nil || got != want {
+			t.Errorf("labelFiltersQuery(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{`cluster=~"a|b|c"`, "cluster!=a", "cluster!~a", "cluster=a|b", "cluster", "=a", "cluster=", "a=1,,b=2"} {
+		_, err := labelFiltersQuery(in)
+		if err == nil {
+			t.Errorf("labelFiltersQuery(%q) accepted, want error", in)
+			continue
+		}
+		if !strings.Contains(err.Error(), "e.g. cluster=prod,env=staging") {
+			t.Errorf("labelFiltersQuery(%q) error %q does not show the expected form", in, err)
 		}
 	}
 }
