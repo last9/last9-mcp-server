@@ -8,10 +8,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func validateScopedAlertSeverity(severity string) *mcp.CallToolResult {
+func normalizeScopedAlertSeverity(severity string) (string, *mcp.CallToolResult) {
 	severity = strings.TrimSpace(severity)
 	if severity != "" && severity != severityBreach && severity != severityThreat {
-		return utils.ToolErrorResult("severity must be breach or threat")
+		return "", utils.ToolErrorResult("severity must be breach or threat")
 	}
-	return nil
+	return severity, nil
 }

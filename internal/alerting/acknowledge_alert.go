@@ -32,9 +32,11 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 		if strings.TrimSpace(args.AlertGroupID) == "" || strings.TrimSpace(args.RuleID) == "" || strings.TrimSpace(args.RuleType) == "" {
 			return utils.ToolErrorResult("alert_group_id, rule_id and rule_type are required; copy them from the alert in get_alerts"), nil, nil
 		}
-		if refusal := validateScopedAlertSeverity(args.Severity); refusal != nil {
+		severity, refusal := normalizeScopedAlertSeverity(args.Severity)
+		if refusal != nil {
 			return refusal, nil, nil
 		}
+		args.Severity = severity
 		action := strings.ToLower(strings.TrimSpace(args.Action))
 		if action == "" {
 			action = "ack"
@@ -60,7 +62,7 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 			AlertGroupID: args.AlertGroupID,
 			RuleID:       args.RuleID,
 			RuleType:     args.RuleType,
-			Severity:     args.Severity,
+			Severity:     severity,
 			LabelHash:    args.LabelHash,
 		}); refusal != nil || err != nil {
 			return refusal, nil, err
@@ -69,7 +71,7 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 			AlertGroupID: args.AlertGroupID,
 			RuleID:       args.RuleID,
 			RuleType:     args.RuleType,
-			Severity:     strings.TrimSpace(args.Severity),
+			Severity:     severity,
 			LabelHash:    strings.TrimSpace(args.LabelHash),
 			MuteUntil:    args.MuteUntil,
 			Note:         note,
