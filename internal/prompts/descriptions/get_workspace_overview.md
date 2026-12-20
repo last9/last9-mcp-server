@@ -1,12 +1,10 @@
-Orient an open-ended investigation with one call.
-
 ## When to use
 Recommended first call when a request names no service or tool. If it names a service, signal or tool: call its tool directly.
 
 ## When not to use
-- Resolve ranges with `get_current_time`
-- Per-service rates: `get_service_summary`
-- Firing instances: `get_alerts`
+- `get_current_time`
+- `get_service_summary`
+- `get_alerts`
 
 ## Pairs well with
 - `get_service_summary`
@@ -14,9 +12,9 @@ Recommended first call when a request names no service or tool. If it names a se
 - `get_alerts`
 
 ## Output shape
-Current time, environments, distinct services and RUM application count across environments, alert groups and firing instances over 15 minutes.
+Counts include RUM apps and 15m alerts.
 
-- `telemetry` reflects the last 60 minutes in the default scope. Still query the requested time range, index or datasource.
+- `telemetry`: 60m default scope; query the requested time range, index or datasource.
 
 ## Known traps
-Failed probes return `null`, which means unknown. Check `errors` before interpreting `telemetry`. False means unseen in the default scope and window. Counts reflect token access across toolsets.
+Failed probes return `null`, which means unknown. Check `errors`. False means unseen in the default scope/window. Counts reflect token access.
