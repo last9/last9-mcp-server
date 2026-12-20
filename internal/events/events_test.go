@@ -1386,7 +1386,7 @@ func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 		{EventID: "event-c", Timestamp: "2026-12-20T07:02:00Z"},
 		{EventID: "event-a", Timestamp: "2026-12-20T07:01:00Z"},
 	}
-	if err := mgr.assignOccurrenceCursors(occurrences, previous); err != nil {
+	if _, err := mgr.assignOccurrenceCursors(occurrences, previous); err != nil {
 		t.Fatal(err)
 	}
 	if got := []string{occurrences[0].EventID, occurrences[1].EventID, occurrences[2].EventID}; !slices.Equal(got, []string{"event-a", "event-b", "event-c"}) {
@@ -1400,6 +1400,10 @@ func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 		wantSeen := []string{"event-a", "event-b", "event-c"}[:i+1]
 		if !slices.Equal(state.Seen, wantSeen) {
 			t.Fatalf("cursor %d seen = %v, want %v", i, state.Seen, wantSeen)
+		}
+		wantBoundarySeen := [][]string{{"event-a"}, {"event-a", "event-b"}, {"event-c"}}[i]
+		if !slices.Equal(state.BoundarySeen, wantBoundarySeen) {
+			t.Fatalf("cursor %d boundary seen = %v, want %v", i, state.BoundarySeen, wantBoundarySeen)
 		}
 		if state.LastTimestamp != occurrence.Timestamp || state.LastID != occurrence.EventID {
 			t.Fatalf("cursor %d tuple = (%q, %q), want (%q, %q)", i, state.LastTimestamp, state.LastID, occurrence.Timestamp, occurrence.EventID)

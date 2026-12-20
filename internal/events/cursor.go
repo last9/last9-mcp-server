@@ -25,6 +25,7 @@ type cursorState struct {
 	LastTimestamp string            `json:"ts,omitempty"`
 	LastID        string            `json:"id,omitempty"`
 	Seen          []string          `json:"seen,omitempty"`
+	BoundarySeen  []string          `json:"boundary_seen,omitempty"`
 	State         map[string]string `json:"st,omitempty"`
 	Overflow      bool              `json:"overflow,omitempty"`
 }

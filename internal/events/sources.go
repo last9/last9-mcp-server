@@ -253,7 +253,8 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	if refetchesHistoricalOccurrences(previous.Event) {
 		occurrences = occurrencesAfter(occurrences, previous)
 	}
-	if err := m.assignOccurrenceCursors(occurrences, previous); err != nil {
+	progress, err := m.assignOccurrenceCursors(occurrences, previous)
+	if err != nil {
 		return nil, "", false, err
 	}
 	capped := len(occurrences) > maxPollOccurrences
@@ -264,6 +265,7 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	if len(occurrences) > 0 {
 		terminal.LastTimestamp = occurrences[len(occurrences)-1].Timestamp
 		terminal.LastID = occurrences[len(occurrences)-1].EventID
+		terminal.BoundarySeen = progress.BoundarySeen
 	}
 	cursor, err := encodeCursor(terminal, m.cursorKey)
 	return occurrences, cursor, false, err
@@ -278,9 +280,13 @@ func occurrencesAfter(occurrences []EventOccurrence, previous cursorState) []Eve
 		return occurrences
 	}
 	filtered := occurrences[:0]
+	boundarySeen := previous.BoundarySeen
+	if boundarySeen == nil {
+		boundarySeen = previous.Seen
+	}
 	for _, occurrence := range occurrences {
 		timestampOrder := compareOccurrencePosition(occurrence.Timestamp, "", previous.LastTimestamp, "")
-		if timestampOrder > 0 || timestampOrder == 0 && !hasSeenID(previous.Seen, occurrence.EventID) {
+		if timestampOrder > 0 || timestampOrder == 0 && !hasSeenID(boundarySeen, occurrence.EventID) {
 			filtered = append(filtered, occurrence)
 		}
 	}
@@ -305,7 +311,7 @@ func compareOccurrencePosition(timestamp, eventID, otherTimestamp, otherEventID 
 	return strings.Compare(eventID, otherEventID)
 }
 
-func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState) error {
+func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState) (cursorState, error) {
 	deltas := make(map[string]map[string]string, len(occurrences))
 	prior := previous
 	for i := range occurrences {
@@ -328,20 +334,29 @@ func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previou
 		) < 0
 	})
 	progress := previous
+	if progress.BoundarySeen == nil {
+		progress.BoundarySeen = append([]string(nil), progress.Seen...)
+	}
 	for i := range occurrences {
 		for key, value := range deltas[occurrences[i].EventID] {
 			progress.State[key] = value
 		}
 		progress.Seen = appendSeenID(progress.Seen, occurrences[i].EventID)
+		if occurrences[i].Timestamp != progress.LastTimestamp {
+			progress.BoundarySeen = nil
+		}
+		if !hasSeenID(progress.BoundarySeen, occurrences[i].EventID) {
+			progress.BoundarySeen = append(progress.BoundarySeen, occurrences[i].EventID)
+		}
 		progress.LastTimestamp = occurrences[i].Timestamp
 		progress.LastID = occurrences[i].EventID
 		cursor, err := encodeCursor(progress, m.cursorKey)
 		if err != nil {
-			return err
+			return cursorState{}, err
 		}
 		occurrences[i].Cursor = &cursor
 	}
-	return nil
+	return progress, nil
 }
 
 func appendOccurrence(events []EventOccurrence, state cursorState, occurrence EventOccurrence) []EventOccurrence {
@@ -762,6 +777,7 @@ func cloneCursorState(prev cursorState, now time.Time) cursorState {
 		LastTimestamp: prev.LastTimestamp,
 		LastID:        prev.LastID,
 		Seen:          append([]string(nil), prev.Seen...),
+		BoundarySeen:  append([]string(nil), prev.BoundarySeen...),
 		State:         stateCopy,
 		Overflow:      prev.Overflow,
 	}
