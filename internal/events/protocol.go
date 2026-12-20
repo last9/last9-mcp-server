@@ -94,12 +94,13 @@ type PollEventsParams struct {
 // PollEventsResult is the response payload for events/poll.
 type PollEventsResult struct {
 	mcp.ResultBase
-	ResultType string            `json:"resultType"`
-	Events     []EventOccurrence `json:"events"`
-	Cursor     *string           `json:"cursor"`
-	Truncated  bool              `json:"truncated,omitempty"`
-	HasMore    bool              `json:"hasMore,omitempty"`
-	NextPollMs int64             `json:"nextPollMs,omitempty"`
+	ResultType     string            `json:"resultType"`
+	Events         []EventOccurrence `json:"events"`
+	Cursor         *string           `json:"cursor"`
+	Truncated      bool              `json:"truncated,omitempty"`
+	HasMore        bool              `json:"hasMore,omitempty"`
+	NextPollMs     int64             `json:"nextPollMs,omitempty"`
+	acceptedCursor *string
 }
 
 // StreamEventsParams are the parameters for events/stream.

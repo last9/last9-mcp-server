@@ -57,12 +57,8 @@ func RunStream(
 	}
 
 	heartbeatInterval := streamHeartbeatInterval(params.HeartbeatMs, manager.defaultHeartbeatMs)
-	activeCursor := params.Cursor
-	if activeCursor == nil {
-		activeCursor = initialPoll.Cursor
-	}
 	if err := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{
-		Cursor: activeCursor, Truncated: initialPoll.Truncated,
+		Cursor: initialPoll.acceptedCursor, Truncated: initialPoll.Truncated,
 		HeartbeatMs: heartbeatInterval.Milliseconds(), Meta: meta,
 	}); err != nil {
 		return nil, err

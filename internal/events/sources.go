@@ -241,6 +241,11 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		Truncated:  truncated,
 		NextPollMs: m.defaultPollMs,
 	}
+	if isBootstrap {
+		res.acceptedCursor = res.Cursor
+	} else {
+		res.acceptedCursor = &rawCursor
+	}
 	call.result = res
 	return res, nil
 }
