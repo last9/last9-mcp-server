@@ -528,16 +528,18 @@ func TestPollCapResumesBeyondSeenIDCapacity(t *testing.T) {
 	const eventCount = maxSeenIDs + maxPollOccurrences + 1
 	newManager := func(t *testing.T) (*Manager, string) {
 		t.Helper()
-		values := make([][]any, eventCount)
 		start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
-		for i := range values {
-			values[i] = []any{float64(start.Add(time.Duration(i) * time.Second).Unix()), "1"}
+		series := make([]map[string]any, eventCount)
+		for i := range series {
+			series[i] = map[string]any{
+				"metric": map[string]any{
+					"event_name": fmt.Sprintf("deploy-%03d", i), "event_state": "start", "service_name": "checkout",
+				},
+				"values": [][]any{{float64(start.Unix()), "1"}},
+			}
 		}
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_ = json.NewEncoder(w).Encode([]map[string]any{{
-				"metric": map[string]any{"event_name": "deploy", "event_state": "start", "service_name": "checkout"},
-				"values": values,
-			}})
+			_ = json.NewEncoder(w).Encode(series)
 		}))
 		t.Cleanup(upstream.Close)
 
@@ -555,7 +557,7 @@ func TestPollCapResumesBeyondSeenIDCapacity(t *testing.T) {
 	t.Run("poll", func(t *testing.T) {
 		mgr, cursor := newManager(t)
 		seen := map[string]bool{}
-		for range 6 {
+		for range 11 {
 			result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor})
 			if err != nil {
 				t.Fatal(err)
@@ -592,7 +594,7 @@ func TestPollCapResumesBeyondSeenIDCapacity(t *testing.T) {
 			ID: "sub", EventName: EventChangeEventRecorded, Cursor: cursor,
 		}}
 		mgr.SetSubscriptionStoreForTests(store)
-		for range 6 {
+		for range 11 {
 			if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
 				t.Fatal(err)
 			}
