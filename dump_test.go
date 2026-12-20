@@ -499,6 +499,13 @@ func TestDumpTools(t *testing.T) {
 	}
 }
 
+func TestDeleteDashboardSnapshotDescriptionExplainsDiscoveryInput(t *testing.T) {
+	description := servedDescriptions(t, "")["delete_dashboard_snapshot"]
+	if !strings.Contains(description, "dashboard_id") {
+		t.Fatal("delete_dashboard_snapshot description must say list_dashboard_snapshots requires dashboard_id")
+	}
+}
+
 func TestDumpToolsCodeModeDirectTools(t *testing.T) {
 	var buf bytes.Buffer
 	if err := dumpToolsWithCodeMode(
