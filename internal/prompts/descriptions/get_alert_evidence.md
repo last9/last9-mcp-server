@@ -1,1 +1,1 @@
-Rank dimensions; return scoped searches from `get_alerts`.
+Rank causes; return scoped alert searches.
