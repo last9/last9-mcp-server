@@ -250,7 +250,9 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	if occurrences == nil {
 		occurrences = []EventOccurrence{}
 	}
-	occurrences = occurrencesAfter(occurrences, previous.LastTimestamp, previous.LastID)
+	if refetchesHistoricalOccurrences(previous.Event) {
+		occurrences = occurrencesAfter(occurrences, previous.LastTimestamp, previous.LastID)
+	}
 	if err := m.assignOccurrenceCursors(occurrences, previous); err != nil {
 		return nil, "", false, err
 	}
@@ -265,6 +267,10 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	}
 	cursor, err := encodeCursor(terminal, m.cursorKey)
 	return occurrences, cursor, false, err
+}
+
+func refetchesHistoricalOccurrences(eventName string) bool {
+	return eventName == EventChangeEventRecorded
 }
 
 func occurrencesAfter(occurrences []EventOccurrence, timestamp, eventID string) []EventOccurrence {
