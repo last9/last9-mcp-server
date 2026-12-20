@@ -154,8 +154,7 @@ func bindToolFilterFlags(fs *flag.FlagSet) (*toolFilterFlags, error) {
 		return nil, err
 	}
 	f := &toolFilterFlags{}
-	toolsetNames := append(toolsets.ValidNames(), "all")
-	fs.StringVar(&f.toolsets, "toolsets", toolsets.SpecFromEnv(), "Comma-separated MCP toolsets to expose ("+strings.Join(toolsetNames, ",")+"). Empty or all = full surface")
+	fs.StringVar(&f.toolsets, "toolsets", toolsets.SpecFromEnv(), "Comma-separated MCP toolsets to expose ("+strings.Join(toolsets.ValidNames(), ",")+"). Empty or all = full surface")
 	fs.BoolVar(&f.readOnly, "read-only", readOnly, "Serve only read-only tools (env LAST9_MCP_READ_ONLY)")
 	fs.StringVar(&f.allowWrite, "allow-write-tools", toolsets.AllowWriteSpecFromEnv(), "Comma-separated write tools still served with --read-only (env LAST9_MCP_ALLOW_WRITE_TOOLS)")
 	fs.BoolVar(&f.codeMode, "code-mode", codeMode, "Serve search_tools and execute_code for read-only tools instead of individual read tools; Linux only (env LAST9_MCP_CODE_MODE)")
