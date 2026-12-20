@@ -49,16 +49,23 @@ func TestSetupConfigCodeModeDirectTools(t *testing.T) {
 	}
 }
 
-func TestToolsetsHelpListsEveryValidName(t *testing.T) {
+func TestToolsetsHelpListsCanonicalValidNames(t *testing.T) {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	if _, err := bindToolFilterFlags(fs); err != nil {
 		t.Fatal(err)
 	}
 	help := fs.Lookup("toolsets").Usage
-	for _, name := range toolsets.ValidNames() {
-		if !strings.Contains(help, name) {
-			t.Errorf("--toolsets help omits valid name %q: %s", name, help)
-		}
+	prefix := "Comma-separated MCP toolsets to expose ("
+	names, found := strings.CutPrefix(help, prefix)
+	if !found {
+		t.Fatalf("--toolsets help = %q, want prefix %q", help, prefix)
+	}
+	names, _, found = strings.Cut(names, ").")
+	if !found {
+		t.Fatalf("--toolsets help has no closing token list: %q", help)
+	}
+	if got, want := strings.Split(names, ","), toolsets.ValidNames(); !reflect.DeepEqual(got, want) {
+		t.Errorf("--toolsets help names = %v, want canonical names %v", got, want)
 	}
 }
 
