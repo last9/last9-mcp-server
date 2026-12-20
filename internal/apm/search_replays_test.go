@@ -38,22 +38,40 @@ func TestSearchReplaysValidationBeforeRequest(t *testing.T) {
 		}},
 		{"invalid step kind", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "scroll"}} }},
 		{"negative within_ms", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "error", WithinMS: -1}} }},
-		{"within_ms over 30 days", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "error", WithinMS: 30*86400*1000 + 1}} }},
-		{"target over 128 bytes", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", Target: strings.Repeat("a", 129)}} }},
-		{"route over 128 bytes", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "/" + strings.Repeat("r", 128)}} }},
-		{"error_class over 128 bytes", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "error", ErrorClass: strings.Repeat("E", 129)}} }},
+		{"within_ms over 30 days", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "error", WithinMS: 30*86400*1000 + 1}}
+		}},
+		{"target over 128 bytes", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "click", Target: strings.Repeat("a", 129)}}
+		}},
+		{"route over 128 bytes", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "/" + strings.Repeat("r", 128)}}
+		}},
+		{"error_class over 128 bytes", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "error", ErrorClass: strings.Repeat("E", 129)}}
+		}},
 		{"control char in target", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", Target: "pay\nnow"}} }},
 		{"limit negative", func(a *SearchReplaysArgs) { a.Limit = -1 }},
 		{"limit over 200", func(a *SearchReplaysArgs) { a.Limit = 201 }},
 		{"bad cursor", func(a *SearchReplaysArgs) { a.Cursor = "bad.cursor" }},
-		{"unanchored dot-star", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: ".*checkout.*"}} }},
+		{"unanchored dot-star", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: ".*checkout.*"}}
+		}},
 		{"unanchored dot-plus", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "error", ErrorClass: ".+Error"}} }},
-		{"start-only anchor", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "^/checkout"}} }},
-		{"end-only anchor", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "/checkout$"}} }},
+		{"start-only anchor", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "^/checkout"}}
+		}},
+		{"end-only anchor", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "/checkout$"}}
+		}},
 		{"catch-all anchored", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "^.*$"}} }},
-		{"leading wildcard anchored", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "^.*checkout$"}} }},
+		{"leading wildcard anchored", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "^.*checkout$"}}
+		}},
 		{"inline flag unanchored", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", Target: "(?i)pay"}} }},
-		{"alternation unanchored", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "error", ErrorClass: "TypeError|RangeError"}} }},
+		{"alternation unanchored", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "error", ErrorClass: "TypeError|RangeError"}}
+		}},
 		{"anchored top-level alternation", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "^/a|/b$"}} }},
 		{"re prefix unanchored", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", Target: "re:checkout"}} }},
 		{"quantified class unanchored", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "[0-9]+"}} }},
