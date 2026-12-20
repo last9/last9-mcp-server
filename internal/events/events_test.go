@@ -483,9 +483,45 @@ func TestPollCapResultCursorDoesNotSkipUndeliveredOccurrence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(second.Events) != 1 || second.Events[0].Data["rule_id"] != "rule-100" {
-		t.Fatalf("resumed events = %+v, want rule-100", second.Events)
+	if len(second.Events) != 1 {
+		t.Fatalf("resumed events = %d, want 1", len(second.Events))
 	}
+	third, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: second.Cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(third.Events) != 0 {
+		t.Fatalf("events after complete resume = %d, want 0", len(third.Events))
+	}
+
+	t.Run("push", func(t *testing.T) {
+		mgr.SetStreamTimingForTests(1, 1000)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		sender := &recordingSender{}
+		canceling := &cancelAfterEventsSender{sender: sender, cancel: cancel, count: len(rules)}
+		if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged, Cursor: &cursor}, canceling); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(sender.params) - 1; got != len(rules) {
+			t.Fatalf("pushed events = %d, want %d", got, len(rules))
+		}
+	})
+
+	t.Run("webhook", func(t *testing.T) {
+		store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
+			ID: "sub", EventName: EventAlertStateChanged, Cursor: cursor,
+		}}
+		mgr.SetSubscriptionStoreForTests(store)
+		for range 2 {
+			if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if store.deliveries != len(rules) {
+			t.Fatalf("webhook deliveries = %d, want %d", store.deliveries, len(rules))
+		}
+	})
 }
 
 func overflowAlertManager(t *testing.T) (*Manager, string) {
@@ -1082,11 +1118,7 @@ func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 		{EventID: "event-c", Timestamp: "2026-12-20T07:02:00Z"},
 		{EventID: "event-a", Timestamp: "2026-12-20T07:01:00Z"},
 	}
-	terminal, err := encodeCursor(cloneCursorState(previous, time.Date(2026, 12, 20, 7, 3, 0, 0, time.UTC)), mgr.cursorKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.assignOccurrenceCursors(occurrences, previous, terminal); err != nil {
+	if err := mgr.assignOccurrenceCursors(occurrences, previous); err != nil {
 		t.Fatal(err)
 	}
 	if got := []string{occurrences[0].EventID, occurrences[1].EventID, occurrences[2].EventID}; !slices.Equal(got, []string{"event-a", "event-b", "event-c"}) {

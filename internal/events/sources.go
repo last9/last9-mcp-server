@@ -229,25 +229,12 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	if prev.Overflow || nextState.Overflow {
 		truncated = true
 	}
-	nextCursorStr, err := encodeCursor(nextState, m.cursorKey)
+	occurrences, nextCursorStr, capped, err := m.finalizePollBatch(occurrences, prev, nextState)
 	if err != nil {
 		call.err = err
 		return nil, err
 	}
-	if occurrences == nil {
-		occurrences = []EventOccurrence{}
-	}
-	if len(occurrences) > maxPollOccurrences {
-		occurrences = occurrences[:maxPollOccurrences]
-		if occurrences[len(occurrences)-1].continuation != nil {
-			nextState = *occurrences[len(occurrences)-1].continuation
-		}
-		truncated = true
-	}
-	if err := m.assignOccurrenceCursors(occurrences, prev, nextCursorStr); err != nil {
-		call.err = err
-		return nil, err
-	}
+	truncated = truncated || capped
 	res := &PollEventsResult{
 		ResultType: "complete",
 		Events:     occurrences,
@@ -259,7 +246,23 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	return res, nil
 }
 
-func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState, _ string) error {
+func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, terminal cursorState) ([]EventOccurrence, string, bool, error) {
+	if occurrences == nil {
+		occurrences = []EventOccurrence{}
+	}
+	if err := m.assignOccurrenceCursors(occurrences, previous); err != nil {
+		return nil, "", false, err
+	}
+	capped := len(occurrences) > maxPollOccurrences
+	if capped {
+		occurrences = occurrences[:maxPollOccurrences]
+		return occurrences, *occurrences[len(occurrences)-1].Cursor, true, nil
+	}
+	cursor, err := encodeCursor(terminal, m.cursorKey)
+	return occurrences, cursor, false, err
+}
+
+func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState) error {
 	deltas := make(map[string]map[string]string, len(occurrences))
 	prior := previous
 	for i := range occurrences {
