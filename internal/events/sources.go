@@ -38,6 +38,7 @@ const (
 	minStreamPollMs     = int64(250)
 	defaultHeartbeatMs  = int64(30000)
 	maxSanitizedTextLen = 512
+	maxCursorReferences = 1000
 )
 
 var (
@@ -60,6 +61,9 @@ type Manager struct {
 
 	inflightMu sync.Mutex
 	inflight   map[string]*inflightPoll
+	cursorMu   sync.Mutex
+	cursors    map[string]cursorState
+	cursorRefs []string
 
 	subMu          sync.Mutex
 	subSeq         int64
@@ -111,6 +115,7 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 		defaultHeartbeatMs: defaultHeartbeatMs,
 		webhookPollMs:      defaultNextPollMs,
 		inflight:           map[string]*inflightPoll{},
+		cursors:            map[string]cursorState{},
 	}
 }
 
@@ -188,7 +193,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		}
 	} else {
 		var expired bool
-		prev, expired, err = decodeCursor(rawCursor, params.Name, now, m.cursorKey)
+		prev, expired, err = m.decodeCursor(rawCursor, params.Name, now)
 		if err != nil {
 			return nil, err
 		}
@@ -253,13 +258,22 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	if refetchesHistoricalOccurrences(previous.Event) {
 		occurrences = occurrencesAfter(occurrences, previous)
 	}
-	progress, err := m.assignOccurrenceCursors(occurrences, previous)
-	if err != nil {
-		return nil, "", false, err
-	}
+	deltas := occurrenceStateDeltas(occurrences, previous)
+	sort.SliceStable(occurrences, func(i, j int) bool {
+		return compareOccurrencePosition(
+			occurrences[i].Timestamp, occurrences[i].EventID,
+			occurrences[j].Timestamp, occurrences[j].EventID,
+		) < 0
+	})
 	capped := len(occurrences) > maxPollOccurrences
 	if capped {
 		occurrences = occurrences[:maxPollOccurrences]
+	}
+	progress, err := m.assignOccurrenceCursorsWithDeltas(occurrences, previous, deltas)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if capped {
 		return occurrences, *occurrences[len(occurrences)-1].Cursor, true, nil
 	}
 	if len(occurrences) > 0 {
@@ -267,7 +281,7 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 		terminal.LastID = occurrences[len(occurrences)-1].EventID
 		terminal.BoundarySeen = progress.BoundarySeen
 	}
-	cursor, err := encodeCursor(terminal, m.cursorKey)
+	cursor, err := m.encodeOccurrenceCursor(terminal)
 	return occurrences, cursor, false, err
 }
 
@@ -312,6 +326,17 @@ func compareOccurrencePosition(timestamp, eventID, otherTimestamp, otherEventID 
 }
 
 func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState) (cursorState, error) {
+	deltas := occurrenceStateDeltas(occurrences, previous)
+	sort.SliceStable(occurrences, func(i, j int) bool {
+		return compareOccurrencePosition(
+			occurrences[i].Timestamp, occurrences[i].EventID,
+			occurrences[j].Timestamp, occurrences[j].EventID,
+		) < 0
+	})
+	return m.assignOccurrenceCursorsWithDeltas(occurrences, previous, deltas)
+}
+
+func occurrenceStateDeltas(occurrences []EventOccurrence, previous cursorState) map[string]map[string]string {
 	deltas := make(map[string]map[string]string, len(occurrences))
 	prior := previous
 	for i := range occurrences {
@@ -327,13 +352,12 @@ func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previou
 		deltas[occurrences[i].EventID] = delta
 		prior = *occurrences[i].continuation
 	}
-	sort.SliceStable(occurrences, func(i, j int) bool {
-		return compareOccurrencePosition(
-			occurrences[i].Timestamp, occurrences[i].EventID,
-			occurrences[j].Timestamp, occurrences[j].EventID,
-		) < 0
-	})
-	progress := previous
+	return deltas
+}
+
+func (m *Manager) assignOccurrenceCursorsWithDeltas(occurrences []EventOccurrence, previous cursorState, deltas map[string]map[string]string) (cursorState, error) {
+	progress := cloneCursorState(previous, time.UnixMilli(previous.SinceMs))
+	progress.SinceMs = previous.SinceMs
 	if progress.BoundarySeen == nil {
 		progress.BoundarySeen = append([]string(nil), progress.Seen...)
 	}
@@ -350,13 +374,48 @@ func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previou
 		}
 		progress.LastTimestamp = occurrences[i].Timestamp
 		progress.LastID = occurrences[i].EventID
-		cursor, err := encodeCursor(progress, m.cursorKey)
+		cursor, err := m.encodeOccurrenceCursor(progress)
 		if err != nil {
 			return cursorState{}, err
 		}
 		occurrences[i].Cursor = &cursor
 	}
 	return progress, nil
+}
+
+func (m *Manager) encodeOccurrenceCursor(state cursorState) (string, error) {
+	refBytes := make([]byte, 16)
+	if _, err := rand.Read(refBytes); err != nil {
+		return "", err
+	}
+	ref := hex.EncodeToString(refBytes)
+	stored := cloneCursorState(state, time.UnixMilli(state.SinceMs))
+	stored.SinceMs = state.SinceMs
+	m.cursorMu.Lock()
+	m.cursors[ref] = stored
+	m.cursorRefs = append(m.cursorRefs, ref)
+	if len(m.cursorRefs) > maxCursorReferences {
+		delete(m.cursors, m.cursorRefs[0])
+		m.cursorRefs = m.cursorRefs[1:]
+	}
+	m.cursorMu.Unlock()
+	return encodeCursor(cursorState{
+		Event: state.Event, SinceMs: state.SinceMs, Reference: ref,
+	}, m.cursorKey)
+}
+
+func (m *Manager) decodeCursor(raw, expectedEvent string, now time.Time) (cursorState, bool, error) {
+	state, expired, err := decodeCursor(raw, expectedEvent, now, m.cursorKey)
+	if err != nil || expired || state.Reference == "" {
+		return state, expired, err
+	}
+	m.cursorMu.Lock()
+	resolved, ok := m.cursors[state.Reference]
+	m.cursorMu.Unlock()
+	if !ok {
+		return cursorState{}, false, NewEventsError(CodeInvalidParams, "event cursor continuation is no longer available")
+	}
+	return resolved, false, nil
 }
 
 func appendOccurrence(events []EventOccurrence, state cursorState, occurrence EventOccurrence) []EventOccurrence {

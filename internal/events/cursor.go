@@ -28,6 +28,7 @@ type cursorState struct {
 	BoundarySeen  []string          `json:"boundary_seen,omitempty"`
 	State         map[string]string `json:"st,omitempty"`
 	Overflow      bool              `json:"overflow,omitempty"`
+	Reference     string            `json:"ref,omitempty"`
 }
 
 func encodeCursor(state cursorState, key []byte) (string, error) {

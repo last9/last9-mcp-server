@@ -441,7 +441,7 @@ func TestPollCapsOccurrencesAndAdvancesAlertStatePerCursor(t *testing.T) {
 	delivered := map[string]bool{}
 	for i, event := range result.Events {
 		delivered[event.Data["rule_id"].(string)] = true
-		progress, _, err := decodeCursor(*event.Cursor, EventAlertStateChanged, time.Now(), mgr.cursorKey)
+		progress, _, err := mgr.decodeCursor(*event.Cursor, EventAlertStateChanged, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1454,7 +1454,7 @@ func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 		t.Fatalf("event order = %v, want timestamp then id", got)
 	}
 	for i, occurrence := range occurrences {
-		state, _, err := decodeCursor(*occurrence.Cursor, EventChangeEventRecorded, time.Date(2026, 12, 20, 7, 3, 0, 0, time.UTC), mgr.cursorKey)
+		state, _, err := mgr.decodeCursor(*occurrence.Cursor, EventChangeEventRecorded, time.Date(2026, 12, 20, 7, 3, 0, 0, time.UTC))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1472,6 +1472,38 @@ func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 		if state.State["baseline"] != "kept" {
 			t.Fatalf("cursor %d discarded previous source state", i)
 		}
+	}
+}
+
+func TestOccurrenceCursorReferencesAreBounded(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "bounded-cursors"}, nil)
+	state := cursorState{
+		Event: EventChangeEventRecorded, SinceMs: time.Now().UnixMilli(), State: map[string]string{},
+	}
+	var oldest, newest string
+	for i := range maxCursorReferences + 1 {
+		state.LastID = fmt.Sprintf("event-%04d", i)
+		cursor, err := mgr.encodeOccurrenceCursor(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			oldest = cursor
+		}
+		newest = cursor
+	}
+	if len(mgr.cursors) != maxCursorReferences {
+		t.Fatalf("retained cursor references = %d, want %d", len(mgr.cursors), maxCursorReferences)
+	}
+	if _, _, err := mgr.decodeCursor(oldest, EventChangeEventRecorded, time.Now()); err == nil {
+		t.Fatal("oldest cursor reference remained available after capacity eviction")
+	}
+	resolved, _, err := mgr.decodeCursor(newest, EventChangeEventRecorded, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.LastID != state.LastID {
+		t.Fatalf("newest cursor last id = %q, want %q", resolved.LastID, state.LastID)
 	}
 }
 

@@ -374,7 +374,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 			initialCursor = *polled.Cursor
 		}
 	} else {
-		_, expired, err := decodeCursor(initialCursor, params.Name, m.now(), m.cursorKey)
+		_, expired, err := m.decodeCursor(initialCursor, params.Name, m.now())
 		if err != nil {
 			return nil, err
 		}
@@ -388,6 +388,10 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 				initialCursor = *polled.Cursor
 			}
 		}
+	}
+	initialCursor, err := m.durableCursor(initialCursor, params.Name)
+	if err != nil {
+		return nil, err
 	}
 
 	ttlMs := params.TTLMs
@@ -515,12 +519,25 @@ func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
 			}
 		}
 		if delivered {
-			if err := m.store.CommitCursor(dispatchCtx, sub, nextCursor); err != nil {
+			durable, err := m.durableCursor(nextCursor, sub.EventName)
+			if err != nil {
+				dispatchErr = errors.Join(dispatchErr, err)
+				continue
+			}
+			if err := m.store.CommitCursor(dispatchCtx, sub, durable); err != nil {
 				dispatchErr = errors.Join(dispatchErr, err)
 			}
 		}
 	}
 	return dispatchErr
+}
+
+func (m *Manager) durableCursor(raw, eventName string) (string, error) {
+	state, _, err := m.decodeCursor(raw, eventName, m.now())
+	if err != nil {
+		return "", err
+	}
+	return encodeCursor(state, m.cursorKey)
 }
 
 func (m *Manager) authorizationContext(ctx context.Context) string {
