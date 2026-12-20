@@ -3,12 +3,14 @@ package dynprobes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -67,6 +69,38 @@ func TestDynamicProbeTools_RoundTrip(t *testing.T) {
 	delRes, _, _ := NewDeleteDynamicProbeHandler(srv.Client(), cfg)(ctx, nil, ProbeIDArgs{ProbeID: "probe-1"})
 	if delRes.IsError || !strings.Contains(delRes.Content[0].(*mcp.TextContent).Text, `"deleted":true`) {
 		t.Fatalf("delete failed: %+v", delRes)
+	}
+}
+
+func TestCreateDynamicProbeRequiresReturnedID(t *testing.T) {
+	tests := []struct {
+		name     string
+		response string
+		wantErr  bool
+	}{
+		{name: "valid ID", response: `{"id":"probe-1","active":true}`},
+		{name: "missing ID", response: `{}`, wantErr: true},
+		{name: "blank ID", response: `{"id":" "}`, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(tt.response))
+			}))
+			defer srv.Close()
+
+			res, _, err := NewCreateDynamicProbeHandler(srv.Client(), models.Config{DynamicProbesURL: srv.URL})(
+				context.Background(), nil, CreateDynamicProbeArgs{},
+			)
+			var unknown *utils.WriteOutcomeUnknownError
+			if errors.As(err, &unknown) != tt.wantErr {
+				t.Fatalf("unknown write outcome = %v, want %v; err=%v res=%+v", errors.As(err, &unknown), tt.wantErr, err, res)
+			}
+			if !tt.wantErr && (res == nil || res.IsError) {
+				t.Fatalf("valid response failed: err=%v res=%+v", err, res)
+			}
+		})
 	}
 }
 
