@@ -101,6 +101,46 @@ func TestEventsRequireDiscoveryProtocolRevision(t *testing.T) {
 	}
 }
 
+func TestReadOnlyEventsRejectWebhookMutations(t *testing.T) {
+	cfg := testToolRegistrationConfig()
+	cfg.ToolFilter.ReadOnly = true
+	server, err := buildServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "read-only-events", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](client, "events/subscribe"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mcp.AddSendingCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](client, "events/unsubscribe"); err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	_, subscribeErr := mcp.CallCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](
+		context.Background(), cs, "events/subscribe", &events.SubscribeEventsParams{},
+	)
+	_, unsubscribeErr := mcp.CallCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](
+		context.Background(), cs, "events/unsubscribe", &events.UnsubscribeEventsParams{},
+	)
+	for method, err := range map[string]error{"events/subscribe": subscribeErr, "events/unsubscribe": unsubscribeErr} {
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeMethodNotFound {
+			t.Errorf("%s error = %v, want Method not found", method, err)
+		}
+	}
+}
+
 func TestCallerContextSetsTokenAndIdentity(t *testing.T) {
 	ctx := callerContext(context.Background(), "caller-token", true)
 	if token, ok := auth.RequestTokenFromContext(ctx); !ok || token != "caller-token" {
