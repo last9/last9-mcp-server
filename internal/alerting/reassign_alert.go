@@ -93,7 +93,7 @@ func reassignErrorResult(ctx context.Context, api *last9api.Client, err error, e
 	}
 	switch {
 	case upstream.StatusCode == http.StatusNotFound:
-		if refusal, err := requireRecentAlert(ctx, api, episode); refusal != nil || err != nil {
+		if refusal, err := requireFiringAlert(ctx, api, episode); refusal != nil || err != nil {
 			return refusal, nil, err
 		}
 		return utils.ToolErrorResult("this alert has no owner yet; it must be acknowledged (acknowledge_alert) before it can be reassigned"), nil, nil

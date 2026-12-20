@@ -71,7 +71,7 @@ func checkRecentAlert(ctx context.Context, api *last9api.Client, episode alertEp
 		}
 	}
 	if foundNormal {
-		return utils.ToolErrorResult("this alert has already resolved (state: normal) and cannot be acknowledged; nothing was changed"), nil
+		return utils.ToolErrorResult("this alert has already resolved (state: normal) and cannot be acknowledged or reassigned; nothing was changed"), nil
 	}
 	return utils.ToolErrorResult("no alert with this alert_group_id, rule_id and rule_type fired in the last hour; nothing was changed. Copy all three from the alert in get_alerts"), nil
 }
