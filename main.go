@@ -209,6 +209,20 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 	}
 }
 
+func servingHTTPServer(cfg models.Config, startup *last9mcp.Last9MCPServer, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+	altCfg := cfg
+	altCfg.CodeMode = !cfg.CodeMode
+	readCfg := cfg
+	readCfg.ToolFilter.ReadOnly = true
+	readCfg.ToolFilter.AllowWrite = nil
+	readCfg.CodeMode = false
+	readCodeCfg := readCfg
+	readCodeCfg.CodeMode = true
+	return NewHTTPServer(startup, cfg, build).
+		WithAlternateModeBuilder(toolsetServerBuilder(altCfg)).
+		WithReadOnlyBuilders(toolsetServerBuilder(readCfg), toolsetServerBuilder(readCodeCfg))
+}
+
 // buildServer creates the served MCP server for cfg.ToolFilter: resources,
 // prompts, tools and the instructions that name them, behind middleware.
 // middleware is added last so it runs before the per-tool argument middleware.
@@ -418,9 +432,7 @@ func run() int {
 	}
 
 	if cfg.HTTPMode {
-		altCfg := cfg
-		altCfg.CodeMode = !cfg.CodeMode
-		httpServer := NewHTTPServer(server, cfg, build).WithAlternateModeBuilder(toolsetServerBuilder(altCfg))
+		httpServer := servingHTTPServer(cfg, server, build)
 		if err := httpServer.Start(); err != nil {
 			slog.Error("HTTP server error", "error", err)
 			return 1
