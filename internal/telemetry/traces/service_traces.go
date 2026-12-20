@@ -36,6 +36,7 @@ type GetServiceTracesArgs struct {
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z). Leave empty to default to current time."`
 	Limit           float64 `json:"limit,omitempty" jsonschema:"Maximum number of traces to return (optional, default: 10)"`
 	Env             string  `json:"env,omitempty" jsonschema:"Environment to filter by. Empty string if environment is unknown."`
+	Region          string  `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
 }
 
 // GetTracesQueryParams holds the parsed and validated parameters
@@ -226,6 +227,10 @@ func buildTraceDetailsRequestURL(cfg models.Config, params *GetTracesQueryParams
 // GetServiceTracesHandler creates a handler for getting traces by service or ID
 func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetServiceTracesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetServiceTracesArgs) (*mcp.CallToolResult, any, error) {
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		// Parse and validate parameters
 		queryParams, err := parseGetServiceTraceParams(args, cfg)
 		if err != nil {
