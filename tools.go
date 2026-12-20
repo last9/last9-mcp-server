@@ -433,6 +433,9 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 	if coerceErr := addIntegerArgsCoercion[In](server.Server, tool); coerceErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, coerceErr)
 	}
+	if aliasErr := addEnvAliasNormalization[In](server.Server, tool); aliasErr != nil {
+		return fmt.Errorf("register %q: %w", tool.Name, aliasErr)
+	}
 	return nil
 }
 

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Tools that accept `env` now also accept `environment` (and vice versa) across standard MCP and Code Mode calls, with zero extra schema tokens; an explicit non-blank canonical field always wins on conflicts, and non-string aliases remain rejected.
 - Support for the `io.modelcontextprotocol/tasks` MCP extension (`tasks/get`, `tasks/update`, `tasks/cancel`): task-capable clients receive a `CreateTaskResult` handle (`resultType: "task"`) for heavy read tools and any read tool exceeding the adaptive threshold, with bounded TTL storage, caller-identity isolation, cooperative cancellation, and detached HTTP request lifetimes (#927).
 - In `--http` mode, an `X-Last9-User-Scopes` header without `write` (for example `read`) serves that request the `--read-only` surface, in standard or Code Mode, intersected with its toolsets, and its instructions explain how to get write access. `--read-only` servers now carry the same instructions note. The header is meant for a gateway that verified the token. Without the header, or with `write` in it, requests are served exactly as before, and it never re-enables tools hidden by `--read-only` (#890).
 - Added root `gemini-extension.json` so Gemini CLI can crawl Last9 as an extension after the next tagged release; it points at the hosted Streamable HTTP MCP URL with `?toolsets=investigate&ref=gemini-ext` and uses `url` + `type: "http"` (not deprecated `httpUrl`) (#851).
@@ -29,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- Added a crisp opening lede to `get_trace_attribute_deviations` describing which trace attributes explain a latency spike or error surge, and expanded `delete_dashboard_snapshot` to explain that deletion is permanent and affects only the snapshot.
 - For stable comparisons against the automatic previous period, `get_apm_service_deviations` now warns that both windows may include the incident, so stability alone cannot confirm recovery (#919).
 - Tool descriptions route p99 and comparisons between halves of a window to service performance details. They guide agents to stop after a stable recovery comparison and identify a deployment by time when the service is unknown. Code Mode explains that a relative baseline comparison takes one window’s length and suggests combining related reads when all required tools are sandbox-only (#919).
 

@@ -1,3 +1,5 @@
+Find which trace attributes (customer, pod, version, region) explain a latency spike or error surge for a service and environment.
+
 `latency` and `errors` split spans within the same target window. Only `time` compares separate target and baseline windows (equal, non-overlapping). Only latency requires positive latency_threshold_ms.
 
 Discover fields with get_trace_attributes_for_pipeline. Preserve scores, units, quality, warnings and partial errors. Correlation never establishes cause.
