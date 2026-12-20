@@ -18,7 +18,8 @@ type serviceLogProjection struct {
 
 func compileLogProjection(messageField string, includeAttributes []string) (serviceLogProjection, error) {
 	var projection serviceLogProjection
-	if strings.TrimSpace(messageField) != "" {
+	trimmed := strings.TrimSpace(messageField)
+	if trimmed != "" && !strings.EqualFold(trimmed, "Body") {
 		field, err := compileLogProjectionField(messageField, "message_field")
 		if err != nil {
 			return projection, err

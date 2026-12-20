@@ -35,31 +35,20 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			isToolCall := method == "tools/call"
 			isEventsMethod := strings.HasPrefix(method, "events/")
-			if !isToolCall && !isEventsMethod {
+			isTask := isTaskMethod(method)
+			if !isToolCall && !isEventsMethod && !isTask {
 				return next(ctx, method, req)
 			}
 
-			var meta mcp.Meta
-			var header http.Header
-			var tool string
+			var tool = method
 			if isToolCall {
 				call, ok := req.(*mcp.CallToolRequest)
 				if !ok || call.Params == nil {
 					return nil, errors.New("malformed user token request")
 				}
-				meta = call.Params.Meta
-				if call.Extra != nil {
-					header = call.Extra.Header
-				}
 				tool = safeToolName(call.Params.Name)
-			} else {
-				if mcp.HasParams(req) {
-					meta = req.GetParams().GetMeta()
-				}
-				if extra := req.GetExtra(); extra != nil {
-					header = extra.Header
-				}
 			}
+			meta, header := requestTokenInputs(req)
 
 			token, result := evaluateUserToken(ctx, userTokenInput{
 				meta: meta, header: header, expectedHost: expectedHost,
@@ -82,11 +71,33 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 					return userTokenRejection(result), nil
 				}
 				log.Printf("user_token_rejected result=%s method=%s", result, method)
+				if isTask {
+					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: userTokenErrorMessage(result)}
+				}
 				return nil, &jsonrpc.Error{Code: jsonrpcCodeUnauthorized, Message: userTokenErrorMessage(result)}
 			}
 			return next(callerContext(ctx, token, true), method, req)
 		}
 	}
+}
+
+func isTaskMethod(method string) bool {
+	return method == "tasks/get" || method == "tasks/update" || method == "tasks/cancel"
+}
+
+func requestTokenInputs(req mcp.Request) (mcp.Meta, http.Header) {
+	if req == nil {
+		return nil, nil
+	}
+	var meta mcp.Meta
+	if params := req.GetParams(); params != nil {
+		meta = params.GetMeta()
+	}
+	var header http.Header
+	if extra := req.GetExtra(); extra != nil {
+		header = extra.Header
+	}
+	return meta, header
 }
 
 func callerContext(ctx context.Context, token string, authenticated bool) context.Context {
