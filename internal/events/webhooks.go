@@ -115,7 +115,15 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 	err := apievents.DeleteSubscription(ctx, s.client(), id)
 	var upstreamErr *utils.UpstreamHTTPError
 	if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
-		return NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", map[string]string{"feature": DeliveryModeWebhook})
+		_, probeErr := apievents.ListSubscriptions(ctx, s.client())
+		var probeUpstreamErr *utils.UpstreamHTTPError
+		if errors.As(probeErr, &probeUpstreamErr) && probeUpstreamErr.StatusCode == http.StatusNotFound {
+			return NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", map[string]string{"feature": DeliveryModeWebhook})
+		}
+		if probeErr != nil {
+			return probeErr
+		}
+		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 	}
 	return err
 }
