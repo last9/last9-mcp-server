@@ -524,6 +524,85 @@ func TestPollCapResultCursorDoesNotSkipUndeliveredOccurrence(t *testing.T) {
 	})
 }
 
+func TestPollCapResumesBeyondSeenIDCapacity(t *testing.T) {
+	const eventCount = maxSeenIDs + maxPollOccurrences + 1
+	newManager := func(t *testing.T) (*Manager, string) {
+		t.Helper()
+		values := make([][]any, eventCount)
+		start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+		for i := range values {
+			values[i] = []any{float64(start.Add(time.Duration(i) * time.Second).Unix()), "1"}
+		}
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"metric": map[string]any{"event_name": "deploy", "event_state": "start", "service_name": "checkout"},
+				"values": values,
+			}})
+		}))
+		t.Cleanup(upstream.Close)
+
+		mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+		mgr.SetClockForTests(func() time.Time { return start.Add(time.Hour) })
+		cursor, err := encodeCursor(cursorState{
+			Event: EventChangeEventRecorded, SinceMs: start.Add(-time.Second).UnixMilli(), State: map[string]string{},
+		}, mgr.cursorKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mgr, cursor
+	}
+
+	t.Run("poll", func(t *testing.T) {
+		mgr, cursor := newManager(t)
+		seen := map[string]bool{}
+		for range 6 {
+			result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cursor = *result.Cursor
+			for _, event := range result.Events {
+				seen[event.EventID] = true
+			}
+		}
+		if len(seen) != eventCount {
+			t.Fatalf("unique events = %d, want %d", len(seen), eventCount)
+		}
+	})
+
+	t.Run("push", func(t *testing.T) {
+		mgr, cursor := newManager(t)
+		mgr.SetStreamTimingForTests(1, 1000)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		sender := &recordingSender{}
+		if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor}, &cancelAfterEventsSender{
+			sender: sender, cancel: cancel, count: eventCount,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(sender.snapshot()); got != eventCount {
+			t.Fatalf("unique pushed events = %d, want %d", got, eventCount)
+		}
+	})
+
+	t.Run("webhook", func(t *testing.T) {
+		mgr, cursor := newManager(t)
+		store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
+			ID: "sub", EventName: EventChangeEventRecorded, Cursor: cursor,
+		}}
+		mgr.SetSubscriptionStoreForTests(store)
+		for range 6 {
+			if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if store.deliveries != eventCount {
+			t.Fatalf("webhook deliveries = %d, want %d", store.deliveries, eventCount)
+		}
+	})
+}
+
 func overflowAlertManager(t *testing.T) (*Manager, string) {
 	t.Helper()
 	rules := make([]map[string]any, maxStateEntries+1)
