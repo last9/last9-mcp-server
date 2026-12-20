@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
@@ -332,6 +333,47 @@ func TestPollServiceDeviationsAlignsQueryWindowToMinute(t *testing.T) {
 	mgr.SetClockForTests(func() time.Time { return now })
 	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventServiceDeviation}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestServiceDeviationOccurrencesEmitStateTransitions(t *testing.T) {
+	now := time.Date(2026, 12, 20, 19, 8, 0, 0, time.UTC)
+	entry := apm.LeaderboardEntry{
+		ServiceName:    "checkout",
+		Env:            "prod",
+		SignalCategory: "reliability",
+		Comparison: apm.SignalComparison{
+			Classification: "regression",
+			Direction:      "increased",
+			Current:        apm.WindowSummary{Value: 2.4},
+			Baseline:       apm.WindowSummary{Value: 1.4},
+		},
+	}
+	previous := cursorState{State: map[string]string{"checkout|prod|reliability": "regression"}}
+	next := cloneCursorState(previous, now)
+
+	events := serviceDeviationOccurrences([]apm.LeaderboardEntry{entry}, previous, next, false, now)
+	if len(events) != 0 {
+		t.Fatalf("ongoing regression emitted %d events, want none", len(events))
+	}
+
+	entry.Comparison.Classification = "improvement"
+	entry.Comparison.Direction = "decreased"
+	events = serviceDeviationOccurrences([]apm.LeaderboardEntry{entry}, previous, next, false, now.Add(time.Minute))
+	if len(events) != 0 {
+		t.Fatalf("improvement emitted %d events, want none", len(events))
+	}
+	if got := next.State["checkout|prod|reliability"]; got != "improvement" {
+		t.Fatalf("state after improvement = %q, want improvement", got)
+	}
+
+	previous = next
+	next = cloneCursorState(previous, now.Add(2*time.Minute))
+	entry.Comparison.Classification = "regression"
+	entry.Comparison.Direction = "increased"
+	events = serviceDeviationOccurrences([]apm.LeaderboardEntry{entry}, previous, next, false, now.Add(2*time.Minute))
+	if len(events) != 1 {
+		t.Fatalf("new regression emitted %d events, want one", len(events))
 	}
 }
 

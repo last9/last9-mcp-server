@@ -664,19 +664,23 @@ func (m *Manager) pollServiceDeviations(ctx context.Context, in pollSourceInput)
 	}
 
 	next := cloneCursorState(prev, now)
+	events := serviceDeviationOccurrences(deviations.Entries, prev, next, bootstrap, now)
+	return events, next, nil
+}
+
+func serviceDeviationOccurrences(entries []apm.LeaderboardEntry, prev, next cursorState, bootstrap bool, now time.Time) []EventOccurrence {
 	var events []EventOccurrence
-	for _, entry := range deviations.Entries {
+	for _, entry := range entries {
 		key := entry.ServiceName + "|" + entry.Env + "|" + entry.SignalCategory
-		sig := fmt.Sprintf("%s:%.4f", entry.Comparison.Direction, entry.Comparison.Current.Value)
+		sig := entry.Comparison.Classification
 		prevSig, existed := prev.State[key]
 		next.State[key] = sig
-		if bootstrap || (prev.Overflow && !existed) || (existed && prevSig == sig) {
+		if bootstrap || (prev.Overflow && !existed) || (existed && prevSig == sig) || (sig != "regression" && sig != "shift") {
 			continue
 		}
-		if entry.Comparison.Direction == "improved" {
-			continue
-		}
-		eventID := deterministicID("dev", key, sig)
+		eventID := deterministicID("dev", key, sig,
+			strconv.FormatFloat(entry.Comparison.Baseline.Value, 'g', -1, 64),
+			strconv.FormatFloat(entry.Comparison.Current.Value, 'g', -1, 64))
 		if hasSeenID(next.Seen, eventID) {
 			continue
 		}
@@ -699,7 +703,7 @@ func (m *Manager) pollServiceDeviations(ctx context.Context, in pollSourceInput)
 			},
 		})
 	}
-	return events, next, nil
+	return events
 }
 
 func (m *Manager) pollEmergingLogPatterns(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
