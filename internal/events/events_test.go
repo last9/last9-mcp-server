@@ -558,10 +558,19 @@ func TestPollCapResumesBeyondSeenIDCapacity(t *testing.T) {
 	t.Run("poll", func(t *testing.T) {
 		mgr, cursor := newManager(t)
 		seen := map[string]bool{}
-		for range 11 {
+		for poll := range 11 {
 			result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if poll == 0 {
+				body, err := json.Marshal(result)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(body) > 256*1024 {
+					t.Fatalf("serialized first poll = %d bytes, want at most 256 KiB", len(body))
+				}
 			}
 			cursor = *result.Cursor
 			for _, event := range result.Events {
