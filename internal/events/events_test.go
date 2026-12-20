@@ -981,6 +981,57 @@ func TestDispatchWebhooksDoesNotCommitPartialBatch(t *testing.T) {
 	}
 }
 
+func TestDispatchWebhooksDeliversPostOccurrenceCursors(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []map[string]any{
+			{"rule_id": "one", "rule_name": "One", "state": "firing", "alerts": []any{}},
+			{"rule_id": "two", "rule_name": "Two", "state": "firing", "alerts": []any{}},
+		}})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	initial, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().Add(-time.Minute).UnixMilli(), State: map[string]string{}}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{ID: "sub", EventName: EventAlertStateChanged, Cursor: initial}}
+	mgr.SetSubscriptionStoreForTests(store)
+	if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.deliverCursors) != 2 {
+		t.Fatalf("delivered cursors = %d, want 2", len(store.deliverCursors))
+	}
+	if store.deliverCursors[0] == initial || store.deliverCursors[1] == initial || store.deliverCursors[0] == store.deliverCursors[1] {
+		t.Fatalf("delivered cursors = %q, want distinct post-occurrence cursors", store.deliverCursors)
+	}
+}
+
+func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	store := &failingDeliveryStore{failAt: -1}
+	mgr.SetSubscriptionStoreForTests(store)
+	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().UnixMilli(), State: map[string]string{}}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name:   EventAlertStateChanged,
+		Cursor: &cursor,
+		Delivery: DeliveryConfig{
+			Mode: DeliveryModeWebhook,
+			URL:  "https://callback.example/hook",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.dispatchDone != nil {
+		mgr.Close()
+		t.Fatal("subscription manager started a webhook recovery loop")
+	}
+}
+
 func TestDispatchPersistsCursorAfterEmptySuccessfulPoll(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []map[string]any{
