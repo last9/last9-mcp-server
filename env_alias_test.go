@@ -50,7 +50,7 @@ func TestNormalizeEnvAlias(t *testing.T) {
 		{name: "null canonical falls back to alias", canonical: "environment", alias: "env", in: `{"environment":null,"env":"prod"}`, want: `{"environment":"prod"}`},
 		{name: "non-string alias left for validator", canonical: "env", alias: "environment", in: `{"environment":123}`, want: `{"environment":123}`},
 		{name: "non-string alias with canonical left for validator", canonical: "env", alias: "environment", in: `{"env":"prod","environment":123}`, want: `{"env":"prod","environment":123}`},
-		{name: "null alias dropped", canonical: "env", alias: "environment", in: `{"env":"prod","environment":null}`, want: `{"env":"prod"}`},
+		{name: "null alias left for validator", canonical: "env", alias: "environment", in: `{"env":"prod","environment":null}`, want: `{"env":"prod","environment":null}`},
 		{name: "no alias untouched", canonical: "env", alias: "environment", in: `{"limit":10}`, want: `{"limit":10}`},
 		{name: "preserves large integer", canonical: "env", alias: "environment", in: `{"id":9007199254740993,"environment":"prod"}`, want: `{"env":"prod","id":9007199254740993}`},
 	}
@@ -61,6 +61,32 @@ func TestNormalizeEnvAlias(t *testing.T) {
 				t.Fatalf("got %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCodeModeNormalizesEnvAlias(t *testing.T) {
+	type args struct {
+		Env string `json:"env,omitempty"`
+	}
+
+	var got string
+	entry, err := buildCodeModeEntry(
+		&mcp.Tool{Name: "get_env_tool"},
+		func(_ context.Context, _ *mcp.CallToolRequest, in args) (*mcp.CallToolResult, any, error) {
+			got = in.Env
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: in.Env}}}, nil, nil
+		},
+		func(string) bool { return true },
+	)
+	if err != nil {
+		t.Fatalf("buildCodeModeEntry: %v", err)
+	}
+
+	if _, err := entry.Call(context.Background(), map[string]any{"environment": "prod"}); err != nil {
+		t.Fatalf("call with environment alias: %v", err)
+	}
+	if got != "prod" {
+		t.Fatalf("got env %q, want prod", got)
 	}
 }
 
