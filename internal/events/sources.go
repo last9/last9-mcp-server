@@ -486,11 +486,13 @@ func (m *Manager) decodeCursorForOwner(raw, expectedEvent string, now time.Time,
 }
 
 func (m *Manager) cursorOwner(ctx context.Context) string {
-	token, ok := auth.RequestTokenFromContext(ctx)
-	if !ok {
-		return ""
+	if token, ok := auth.RequestTokenFromContext(ctx); ok {
+		return cursorOwner(token, m.cursorKey)
 	}
-	return cursorOwner(token, m.cursorKey)
+	if identity, ok := auth.CallerIdentityFromContext(ctx); ok {
+		return cursorOwner("identity\x00"+string(identity[:]), m.cursorKey)
+	}
+	return ""
 }
 
 func appendOccurrence(events []EventOccurrence, state cursorState, occurrence EventOccurrence) []EventOccurrence {
