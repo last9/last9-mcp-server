@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/alerts"
@@ -41,7 +42,11 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 		if args.MuteUntil < 0 {
 			return utils.ToolErrorResult("mute_until must be a Unix epoch in seconds, or 0/omitted for none"), nil, nil
 		}
-		if action == "unack" && (args.MuteUntil != 0 || strings.TrimSpace(args.Note) != "") {
+		note := strings.TrimSpace(args.Note)
+		if utf8.RuneCountInString(note) > 500 {
+			return utils.ToolErrorResult("note must not exceed 500 characters"), nil, nil
+		}
+		if action == "unack" && (args.MuteUntil != 0 || note != "") {
 			return utils.ToolErrorResult("mute_until and note apply only to action ack"), nil, nil
 		}
 		api := last9api.NewClient(client, cfg)
@@ -64,7 +69,7 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 			Severity:     strings.TrimSpace(args.Severity),
 			LabelHash:    strings.TrimSpace(args.LabelHash),
 			MuteUntil:    args.MuteUntil,
-			Note:         strings.TrimSpace(args.Note),
+			Note:         note,
 		})
 		if err != nil {
 			return acknowledgeErrorResult(err, action)
