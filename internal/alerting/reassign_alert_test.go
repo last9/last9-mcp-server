@@ -157,6 +157,35 @@ func TestReassignAlertNotFoundNamesUnknownAlert(t *testing.T) {
 	}
 }
 
+func TestReassignAlertNotFoundPreservesScopedIdentity(t *testing.T) {
+	selectors := map[string]ReassignAlertArgs{
+		"user id": {OwnerUserID: "u2"},
+		"email":   {OwnerEmail: "b@x.io"},
+	}
+	for selector, owner := range selectors {
+		for _, tt := range []struct {
+			name      string
+			labelHash string
+			want      string
+		}{
+			{name: "live label hash", labelHash: "pod-live", want: "no owner yet"},
+			{name: "stale label hash", labelHash: "pod-stale", want: "no alert with this alert_group_id"},
+		} {
+			t.Run(selector+"/"+tt.name, func(t *testing.T) {
+				s := newReassignServer(t, http.StatusNotFound, "")
+				s.monitor = `{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","severity":"breach","alerts":[{"label_hash":"pod-live","state":"firing"}]}]}`
+				owner.Severity = " breach "
+				owner.LabelHash = " " + tt.labelHash + " "
+
+				text, isErr, err := runReassign(s, owner)
+				if err != nil || !isErr || !strings.Contains(text, tt.want) {
+					t.Fatalf("text=%s isErr=%v err=%v", text, isErr, err)
+				}
+			})
+		}
+	}
+}
+
 func TestReassignAlertChecksMonitorOnlyAfterNotFound(t *testing.T) {
 	s := newReassignServer(t, 0, "")
 	if _, isErr, err := runReassign(s, ReassignAlertArgs{OwnerUserID: "u2"}); err != nil || isErr || s.monitored {
