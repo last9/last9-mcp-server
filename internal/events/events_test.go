@@ -1748,6 +1748,37 @@ func TestPollCursorIsBoundToVerifiedCallerAcrossManagerReplacement(t *testing.T)
 	}
 }
 
+func TestPollCursorIsBoundToShadowCallerAcrossManagerReplacement(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1766232000, "window": 900, "alert_rules": []any{},
+		})
+	}))
+	defer upstream.Close()
+
+	cfg := testConfig(upstream.URL)
+	cfg.RefreshToken = "stable-shadow-caller-bound-cursor"
+	callerA := auth.WithCallerIdentity(context.Background(), "user-a")
+	callerB := auth.WithCallerIdentity(context.Background(), "user-b")
+	first := NewManager(upstream.Client(), cfg, nil)
+	baseline, err := first.Poll(callerA, &PollEventsParams{Name: EventAlertStateChanged})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second := NewManager(upstream.Client(), cfg, nil)
+	if _, err := second.Poll(callerB, &PollEventsParams{
+		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+	}); err == nil {
+		t.Fatal("different shadow caller resumed cursor")
+	}
+	if _, err := second.Poll(callerA, &PollEventsParams{
+		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+	}); err != nil {
+		t.Fatalf("same shadow caller resume after manager replacement: %v", err)
+	}
+}
+
 func TestCatalogDocumentsAtLeastOnceDelivery(t *testing.T) {
 	for _, descriptor := range CatalogFor(nil) {
 		if descriptor.Meta["deliveryGuarantee"] != "at-least-once" || descriptor.Meta["deduplicateBy"] != "eventId" || descriptor.Meta["ordering"] != "timestamp,eventId" {
