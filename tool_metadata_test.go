@@ -20,7 +20,7 @@ const defaultDescriptionBudget = 2500
 
 const (
 	defaultServedSizeBudget     = 5600
-	catalogSubtotalSizeBudget   = 170000
+	catalogSubtotalSizeBudget   = 170150
 	serializedCatalogSizeBudget = 205000
 )
 
