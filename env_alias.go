@@ -41,24 +41,19 @@ func normalizeEnvAlias(canonical, alias string, args json.RawMessage) json.RawMe
 	if !hasAlias {
 		return args
 	}
-	if aliasRaw != nil {
-		if _, ok := aliasRaw.(string); !ok {
-			return args
-		}
+	aliasStr, aliasIsString := aliasRaw.(string)
+	if !aliasIsString {
+		return args
 	}
 	if canonRaw, hasCanon := obj[canonical]; hasCanon {
 		if canonStr, ok := canonRaw.(string); ok && strings.TrimSpace(canonStr) != "" {
 			delete(obj, alias)
 		} else if canonRaw == nil || ok {
-			if aliasStr, ok := aliasRaw.(string); ok {
-				obj[canonical] = aliasStr
-			}
+			obj[canonical] = aliasStr
 			delete(obj, alias)
 		}
 	} else {
-		if aliasStr, ok := aliasRaw.(string); ok {
-			obj[canonical] = aliasStr
-		}
+		obj[canonical] = aliasStr
 		delete(obj, alias)
 	}
 	out, err := json.Marshal(obj)
