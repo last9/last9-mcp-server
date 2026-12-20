@@ -800,18 +800,18 @@
               ],
               "properties": {
                 "current_values": {
-                  "description": "Selected defaults.",
+                  "description": "Selected default values.",
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
                 },
                 "display_name": {
-                  "description": "Label; defaults to target.",
+                  "description": "Display label; defaults to target.",
                   "type": "string"
                 },
                 "id": {
-                  "description": "ID.",
+                  "description": "Stored variable ID.",
                   "type": "string"
                 },
                 "matches": {
@@ -826,26 +826,26 @@
                   "type": "boolean"
                 },
                 "source": {
-                  "description": "Metric label.",
+                  "description": "Metric label name.",
                   "type": "string"
                 },
                 "target": {
-                  "description": "$target; required.",
+                  "description": "Required query $target.",
                   "type": "string"
                 },
                 "telemetry": {
-                  "description": "metrics.",
+                  "description": "Adhoc source: metrics.",
                   "enum": [
                     "metrics"
                   ],
                   "type": "string"
                 },
                 "type": {
-                  "description": "static, label or adhoc.",
+                  "description": "static, label, or adhoc.",
                   "type": "string"
                 },
                 "values": {
-                  "description": "Choices.",
+                  "description": "Static choices.",
                   "items": {
                     "type": "string"
                   },
@@ -1863,18 +1863,18 @@
               ],
               "properties": {
                 "current_values": {
-                  "description": "Selected defaults.",
+                  "description": "Selected default values.",
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
                 },
                 "display_name": {
-                  "description": "Label; defaults to target.",
+                  "description": "Display label; defaults to target.",
                   "type": "string"
                 },
                 "id": {
-                  "description": "ID.",
+                  "description": "Stored variable ID.",
                   "type": "string"
                 },
                 "matches": {
@@ -1889,26 +1889,26 @@
                   "type": "boolean"
                 },
                 "source": {
-                  "description": "Metric label.",
+                  "description": "Metric label name.",
                   "type": "string"
                 },
                 "target": {
-                  "description": "$target; required.",
+                  "description": "Required query $target.",
                   "type": "string"
                 },
                 "telemetry": {
-                  "description": "metrics.",
+                  "description": "Adhoc source: metrics.",
                   "enum": [
                     "metrics"
                   ],
                   "type": "string"
                 },
                 "type": {
-                  "description": "static, label or adhoc.",
+                  "description": "static, label, or adhoc.",
                   "type": "string"
                 },
                 "values": {
-                  "description": "Choices.",
+                  "description": "Static choices.",
                   "items": {
                     "type": "string"
                   },
