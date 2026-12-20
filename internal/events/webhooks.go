@@ -93,7 +93,7 @@ func (s *APISubscriptionStore) CreateOrRefresh(ctx context.Context, record Subsc
 	if err != nil {
 		var upstreamErr *utils.UpstreamHTTPError
 		if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
-			return SubscriptionRecord{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+			return SubscriptionRecord{}, NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", map[string]string{"feature": DeliveryModeWebhook})
 		}
 		return SubscriptionRecord{}, err
 	}
