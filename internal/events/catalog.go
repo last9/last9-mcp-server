@@ -208,6 +208,11 @@ func CatalogFor(served toolsets.Set) []EventDescriptor {
 	allowed := make([]EventDescriptor, 0, len(all))
 	for _, descriptor := range all {
 		if served == nil || served.Allows(descriptor.RequiredTool) {
+			descriptor.Meta = map[string]any{
+				"deliveryGuarantee": "at-least-once",
+				"deduplicateBy":     "eventId",
+				"ordering":          "timestamp,eventId",
+			}
 			allowed = append(allowed, descriptor)
 		}
 	}

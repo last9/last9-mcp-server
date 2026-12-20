@@ -19,12 +19,14 @@ const (
 )
 
 type cursorState struct {
-	Version  int               `json:"v"`
-	Event    string            `json:"e"`
-	SinceMs  int64             `json:"s"`
-	Seen     []string          `json:"seen,omitempty"`
-	State    map[string]string `json:"st,omitempty"`
-	Overflow bool              `json:"overflow,omitempty"`
+	Version       int               `json:"v"`
+	Event         string            `json:"e"`
+	SinceMs       int64             `json:"s"`
+	LastTimestamp string            `json:"ts,omitempty"`
+	LastID        string            `json:"id,omitempty"`
+	Seen          []string          `json:"seen,omitempty"`
+	State         map[string]string `json:"st,omitempty"`
+	Overflow      bool              `json:"overflow,omitempty"`
 }
 
 func encodeCursor(state cursorState, key []byte) (string, error) {

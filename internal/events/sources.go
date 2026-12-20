@@ -259,22 +259,41 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	return res, nil
 }
 
-func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState, terminal string) error {
+func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState, _ string) error {
+	deltas := make(map[string]map[string]string, len(occurrences))
+	prior := previous
 	for i := range occurrences {
-		state := occurrences[i].continuation
-		if state == nil {
-			progress := previous
-			progress.Seen = appendSeenID(progress.Seen, occurrences[i].EventID)
-			state = &progress
+		if occurrences[i].continuation == nil {
+			continue
 		}
-		cursor, err := encodeCursor(*state, m.cursorKey)
+		delta := map[string]string{}
+		for key, value := range occurrences[i].continuation.State {
+			if prior.State[key] != value {
+				delta[key] = value
+			}
+		}
+		deltas[occurrences[i].EventID] = delta
+		prior = *occurrences[i].continuation
+	}
+	sort.SliceStable(occurrences, func(i, j int) bool {
+		if occurrences[i].Timestamp == occurrences[j].Timestamp {
+			return occurrences[i].EventID < occurrences[j].EventID
+		}
+		return occurrences[i].Timestamp < occurrences[j].Timestamp
+	})
+	progress := previous
+	for i := range occurrences {
+		for key, value := range deltas[occurrences[i].EventID] {
+			progress.State[key] = value
+		}
+		progress.Seen = appendSeenID(progress.Seen, occurrences[i].EventID)
+		progress.LastTimestamp = occurrences[i].Timestamp
+		progress.LastID = occurrences[i].EventID
+		cursor, err := encodeCursor(progress, m.cursorKey)
 		if err != nil {
 			return err
 		}
 		occurrences[i].Cursor = &cursor
-	}
-	if len(occurrences) > 0 && occurrences[len(occurrences)-1].continuation == nil {
-		occurrences[len(occurrences)-1].Cursor = &terminal
 	}
 	return nil
 }

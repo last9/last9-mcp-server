@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -436,14 +437,16 @@ func TestPollCapsOccurrencesAndAdvancesAlertStatePerCursor(t *testing.T) {
 	if len(result.Events) != pollCap {
 		t.Fatalf("events = %d, want %d", len(result.Events), pollCap)
 	}
+	delivered := map[string]bool{}
 	for i, event := range result.Events {
+		delivered[event.Data["rule_id"].(string)] = true
 		progress, _, err := decodeCursor(*event.Cursor, EventAlertStateChanged, time.Now(), mgr.cursorKey)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for j := range rules {
 			want := "normal"
-			if j <= i {
+			if delivered[fmt.Sprintf("rule-%03d", j)] {
 				want = "firing"
 			}
 			if got := progress.State[fmt.Sprintf("rule-%03d", j)]; got != want {
@@ -1031,6 +1034,55 @@ func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
 	if mgr.dispatchDone != nil {
 		mgr.Close()
 		t.Fatal("subscription manager started a webhook recovery loop")
+	}
+}
+
+func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "cursor-order"}, nil)
+	previous := cursorState{
+		Version: cursorVersion,
+		Event:   EventChangeEventRecorded,
+		SinceMs: time.Date(2026, 12, 20, 7, 0, 0, 0, time.UTC).UnixMilli(),
+		State:   map[string]string{"baseline": "kept"},
+	}
+	occurrences := []EventOccurrence{
+		{EventID: "event-b", Timestamp: "2026-12-20T07:01:00Z"},
+		{EventID: "event-c", Timestamp: "2026-12-20T07:02:00Z"},
+		{EventID: "event-a", Timestamp: "2026-12-20T07:01:00Z"},
+	}
+	terminal, err := encodeCursor(cloneCursorState(previous, time.Date(2026, 12, 20, 7, 3, 0, 0, time.UTC)), mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.assignOccurrenceCursors(occurrences, previous, terminal); err != nil {
+		t.Fatal(err)
+	}
+	if got := []string{occurrences[0].EventID, occurrences[1].EventID, occurrences[2].EventID}; !slices.Equal(got, []string{"event-a", "event-b", "event-c"}) {
+		t.Fatalf("event order = %v, want timestamp then id", got)
+	}
+	for i, occurrence := range occurrences {
+		state, _, err := decodeCursor(*occurrence.Cursor, EventChangeEventRecorded, time.Date(2026, 12, 20, 7, 3, 0, 0, time.UTC), mgr.cursorKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantSeen := []string{"event-a", "event-b", "event-c"}[:i+1]
+		if !slices.Equal(state.Seen, wantSeen) {
+			t.Fatalf("cursor %d seen = %v, want %v", i, state.Seen, wantSeen)
+		}
+		if state.LastTimestamp != occurrence.Timestamp || state.LastID != occurrence.EventID {
+			t.Fatalf("cursor %d tuple = (%q, %q), want (%q, %q)", i, state.LastTimestamp, state.LastID, occurrence.Timestamp, occurrence.EventID)
+		}
+		if state.State["baseline"] != "kept" {
+			t.Fatalf("cursor %d discarded previous source state", i)
+		}
+	}
+}
+
+func TestCatalogDocumentsAtLeastOnceDelivery(t *testing.T) {
+	for _, descriptor := range CatalogFor(nil) {
+		if descriptor.Meta["deliveryGuarantee"] != "at-least-once" || descriptor.Meta["deduplicateBy"] != "eventId" || descriptor.Meta["ordering"] != "timestamp,eventId" {
+			t.Fatalf("%s delivery metadata = %v", descriptor.Name, descriptor.Meta)
+		}
 	}
 }
 
