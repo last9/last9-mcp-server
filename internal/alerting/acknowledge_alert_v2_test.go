@@ -95,6 +95,46 @@ func TestAcknowledgeAlertV2ScopedClaimWithNoteAndMuteUntil(t *testing.T) {
 	}
 }
 
+func TestAcknowledgeAlertV2ValidatesNoteCharacterLimitBeforeRequests(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch r.URL.Path {
+		case "/alerts/monitor":
+			_, _ = w.Write([]byte(`{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","state":"firing"}]}`))
+		case "/alert-episode-claims/claim":
+			_, _ = w.Write([]byte(ackClaimJSON))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	handler := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))
+	validNote := strings.Repeat("é", 500)
+	res, _, err := handler(context.Background(), nil, AcknowledgeAlertArgs{
+		AlertGroupID: "g", RuleID: "r", RuleType: "static", Note: validNote,
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("expected 500-character note to be accepted, got res=%v err=%v", res, err)
+	}
+	if requests != 2 {
+		t.Fatalf("expected monitor and claim requests, got %d", requests)
+	}
+
+	requests = 0
+	res, _, err = handler(context.Background(), nil, AcknowledgeAlertArgs{
+		AlertGroupID: "g", RuleID: "r", RuleType: "static", Note: validNote + "é",
+	})
+	if err != nil || !res.IsError || !strings.Contains(resultText(res), "note must not exceed 500 characters") {
+		t.Fatalf("expected note length validation error, got res=%v err=%v", res, err)
+	}
+	if requests != 0 {
+		t.Fatalf("oversized note made %d upstream requests", requests)
+	}
+}
+
 func TestAcknowledgeAlertV2ScopedUnackDoesNotPatchRuleMute(t *testing.T) {
 	var calls []string
 	var unackBody map[string]any
