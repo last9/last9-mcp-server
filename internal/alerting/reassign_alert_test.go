@@ -169,11 +169,12 @@ func TestReassignAlertNotFoundPreservesScopedIdentity(t *testing.T) {
 			want      string
 		}{
 			{name: "live label hash", labelHash: "pod-live", want: "no owner yet"},
+			{name: "resolved label hash", labelHash: "pod-resolved", want: "already resolved"},
 			{name: "stale label hash", labelHash: "pod-stale", want: "no alert with this alert_group_id"},
 		} {
 			t.Run(selector+"/"+tt.name, func(t *testing.T) {
 				s := newReassignServer(t, http.StatusNotFound, "")
-				s.monitor = `{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","severity":"breach","alerts":[{"label_hash":"pod-live","state":"firing"}]}]}`
+				s.monitor = `{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","severity":"breach","alerts":[{"label_hash":"pod-live","state":"firing"},{"label_hash":"pod-resolved","state":"normal"}]}]}`
 				owner.Severity = " breach "
 				owner.LabelHash = " " + tt.labelHash + " "
 
