@@ -885,6 +885,19 @@ type cancelingSender struct {
 	events []EventOccurrence
 }
 
+type cancelOnActiveSender struct {
+	cancel context.CancelFunc
+	active ActiveNotificationParams
+}
+
+func (s *cancelOnActiveSender) SendNotification(_ context.Context, method string, params any) error {
+	if method == NotifyActive {
+		s.active = params.(ActiveNotificationParams)
+		s.cancel()
+	}
+	return nil
+}
+
 func (s *cancelingSender) SendNotification(_ context.Context, method string, params any) error {
 	if method == NotifyEvent {
 		s.events = append(s.events, params.(EventOccurrence))
@@ -945,6 +958,69 @@ func TestRunStreamPublishesResumeStateAndPerEventCursors(t *testing.T) {
 	second := sender.params[2].(EventOccurrence)
 	if first.Cursor == nil || second.Cursor == nil || *first.Cursor == *second.Cursor {
 		t.Fatalf("event cursors = %v, %v, want distinct per-event cursors", first.Cursor, second.Cursor)
+	}
+}
+
+func TestRunStreamPublishesAcceptedStartCursor(t *testing.T) {
+	now := time.Unix(1765965600, 0).UTC()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": now.Unix(), "window": 900, "alert_rules": []any{},
+		})
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+	valid, err := encodeCursor(cursorState{
+		Event: EventAlertStateChanged, SinceMs: now.Add(-time.Minute).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired, err := encodeCursor(cursorState{
+		Event: EventAlertStateChanged, SinceMs: now.Add(-cursorRetention - time.Minute).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := ""
+
+	for _, tc := range []struct {
+		name           string
+		cursor         *string
+		preserveCursor bool
+	}{
+		{name: "missing"},
+		{name: "empty", cursor: &empty},
+		{name: "valid", cursor: &valid, preserveCursor: true},
+		{name: "expired", cursor: &expired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expected, err := mgr.Poll(context.Background(), &PollEventsParams{
+				Name: EventAlertStateChanged, Cursor: tc.cursor,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			sender := &cancelOnActiveSender{cancel: cancel}
+			if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+				Name: EventAlertStateChanged, Cursor: tc.cursor,
+			}, sender); err != nil {
+				t.Fatal(err)
+			}
+			want := expected.Cursor
+			if tc.preserveCursor {
+				want = tc.cursor
+			}
+			if sender.active.Cursor == nil || want == nil || *sender.active.Cursor != *want {
+				t.Fatalf("active cursor = %v, want accepted cursor %v", sender.active.Cursor, want)
+			}
+			if sender.active.Truncated != expected.Truncated {
+				t.Fatalf("active truncated = %v, want %v", sender.active.Truncated, expected.Truncated)
+			}
+		})
 	}
 }
 
