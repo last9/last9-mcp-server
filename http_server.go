@@ -33,6 +33,7 @@ const (
 	toolsetsQueryParam = "toolsets"
 	modeHeader         = "X-Last9-Mode"
 	modeQueryParam     = "mode"
+	userScopesHeader   = "X-Last9-User-Scopes"
 	sessionIDHeader    = "Mcp-Session-Id"
 	// maxRequestBodyBytes bounds every POST body, both where we look for initialize and in the SDK.
 	maxRequestBodyBytes = mcp.DefaultMaxRequestBodyBytes
@@ -40,12 +41,14 @@ const (
 
 // HTTPServer wraps the MCP server for HTTP transport
 type HTTPServer struct {
-	server         *last9mcp.Last9MCPServer
-	config         models.Config
-	serverCard     []byte
-	serverCardETag string
-	servers        *toolsetServers
-	codeServers    *toolsetServers
+	server          *last9mcp.Last9MCPServer
+	config          models.Config
+	serverCard      []byte
+	serverCardETag  string
+	servers         serverCache
+	codeServers     serverCache
+	readServers     serverCache
+	readCodeServers serverCache
 }
 
 // NewHTTPServer creates a new HTTP-based MCP server. server serves the startup
@@ -73,6 +76,12 @@ func (h *HTTPServer) WithAlternateModeBuilder(build func(toolsets.Set) (*last9mc
 	return h
 }
 
+func (h *HTTPServer) WithReadOnlyBuilders(standard, code func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+	h.readServers = &toolsetServers{build: standard, cached: map[string]*toolsetServer{}}
+	h.readCodeServers = &toolsetServers{build: code, cached: map[string]*toolsetServer{}}
+	return h
+}
+
 // Handler routes MCP requests to the server for the request's toolsets.
 func (h *HTTPServer) Handler() http.Handler {
 	// Stateless: stateful mode keeps sessions per-instance, so behind a load
@@ -90,31 +99,42 @@ func (h *HTTPServer) Handler() http.Handler {
 			reject(w, r, err.Error(), http.StatusBadRequest)
 			return
 		}
+		// A server already read-only with no allowed writes has nothing to hide.
+		startupReadOnly := h.config.ToolFilter.ReadOnly && len(h.config.ToolFilter.AllowWrite) == 0
+		if requestReadOnly(r) && !startupReadOnly {
+			readServers := h.readServers
+			if wantCodeMode {
+				readServers = h.readCodeServers
+			}
+			if readServers == nil {
+				reject(w, r, "per-request read-only scopes are not configured", http.StatusBadRequest)
+				return
+			}
+			if err := readServers.serveHTTP(w, r, allowed); err != nil {
+				log.Printf("❌ build read-only server for mode=%v: %v", wantCodeMode, err)
+				reject(w, r, "failed to build the read-only server", http.StatusInternalServerError)
+			}
+			return
+		}
 		if wantCodeMode != h.config.CodeMode {
 			if h.codeServers == nil {
 				reject(w, r, "per-request mode switching is not configured", http.StatusBadRequest)
 				return
 			}
-			handler, err := h.codeServers.handler(allowed)
-			if err != nil {
+			if err := h.codeServers.serveHTTP(w, r, allowed); err != nil {
 				log.Printf("❌ build server for mode=%v: %v", wantCodeMode, err)
 				reject(w, r, "failed to build server for the requested mode", http.StatusInternalServerError)
-				return
 			}
-			handler.ServeHTTP(w, r)
 			return
 		}
 		if !narrowed {
 			startup.ServeHTTP(w, r)
 			return
 		}
-		handler, err := h.servers.handler(allowed)
-		if err != nil {
+		if err := h.servers.serveHTTP(w, r, allowed); err != nil {
 			log.Printf("❌ build server for toolsets: %v", err)
 			reject(w, r, "failed to build server for the requested toolsets", http.StatusInternalServerError)
-			return
 		}
-		handler.ServeHTTP(w, r)
 	})
 
 	// Register handlers on both root and /mcp paths for maximum client flexibility
@@ -314,7 +334,7 @@ func withRequestLifetime(next http.Handler) http.Handler {
 // call ends, as when the client cancels or disconnects. Outside HTTP it returns ctx.
 func stopWithRequest(ctx context.Context) (context.Context, context.CancelFunc) {
 	request, ok := ctx.Value(requestLifetimeKey{}).(context.Context)
-	if !ok {
+	if !ok || request == nil {
 		return ctx, func() {}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -323,6 +343,12 @@ func stopWithRequest(ctx context.Context) (context.Context, context.CancelFunc) 
 		stop()
 		cancel()
 	}
+}
+
+// detachRequestLifetime preserves request context values for a background task
+// while severing cancellation from the initiating HTTP request.
+func detachRequestLifetime(ctx context.Context) context.Context {
+	return context.WithValue(context.WithoutCancel(ctx), requestLifetimeKey{}, nil)
 }
 
 func cancelHTTPRequestsOn(shutdown context.Context, next http.Handler) http.Handler {
@@ -399,6 +425,19 @@ func requestToolsetsSpec(r *http.Request) string {
 	return strings.Join(values, ",")
 }
 
+func requestReadOnly(r *http.Request) bool {
+	present := false
+	for _, value := range r.Header.Values(userScopesHeader) {
+		for _, scope := range strings.FieldsFunc(value, func(c rune) bool { return c == ' ' || c == ',' }) {
+			if strings.EqualFold(scope, "write") {
+				return false
+			}
+			present = true
+		}
+	}
+	return present
+}
+
 func requestCodeMode(r *http.Request, startup bool) (bool, error) {
 	spec := strings.TrimSpace(r.Header.Get(modeHeader))
 	if spec == "" {
@@ -468,17 +507,23 @@ func (h *HTTPServer) Start() error {
 	}
 	log.Printf("✅ HTTP server shutdown complete")
 
-	var altErr error
-	if h.codeServers != nil {
-		altErr = h.codeServers.shutdown(shutdownCtx)
-	}
-	if err := errors.Join(h.server.Shutdown(shutdownCtx), h.servers.shutdown(shutdownCtx), altErr); err != nil {
+	if err := h.shutdownMCPServers(shutdownCtx); err != nil {
 		log.Printf("❌ MCP server shutdown error: %v", err)
 		return err
 	}
 
 	log.Printf("✅ MCP server shutdown complete")
 	return nil
+}
+
+func (h *HTTPServer) shutdownMCPServers(ctx context.Context) error {
+	errs := []error{h.server.Shutdown(ctx), h.servers.shutdown(ctx)}
+	for _, cache := range []serverCache{h.codeServers, h.readServers, h.readCodeServers} {
+		if cache != nil {
+			errs = append(errs, cache.shutdown(ctx))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (h *HTTPServer) handleHealth(w http.ResponseWriter, r *http.Request) {
