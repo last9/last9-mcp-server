@@ -76,7 +76,7 @@ var writeToolFixtures = map[string]writeToolFixture{
 	},
 	"acknowledge_alert": {
 		args:  `{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}`,
-		reads: map[string]string{"/alerts/monitor": `{"alert_rules":[{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}]}`},
+		reads: map[string]string{"/alerts/monitor": `{"alert_rules":[{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static","state":"firing"}]}`},
 	},
 	"reassign_alert":              {args: `{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static","owner_user_id":"user-1"}`},
 	"create_notification_channel": {args: `{"name":"oncall","type":"slack","destination":"https://hooks.slack.com/services/x"}`},

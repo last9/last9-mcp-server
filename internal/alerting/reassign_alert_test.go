@@ -187,6 +187,29 @@ func TestReassignAlertNotFoundPreservesScopedIdentity(t *testing.T) {
 	}
 }
 
+func TestReassignAlertNotFoundRequiresFiringInstance(t *testing.T) {
+	for _, state := range []string{"firing", "normal", "resolved", "pending", "silenced"} {
+		t.Run(state, func(t *testing.T) {
+			s := newReassignServer(t, http.StatusNotFound, "")
+			s.monitor = `{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","severity":"breach","alerts":[{"label_hash":"pod","state":"` + state + `"}]}]}`
+
+			text, isErr, err := runReassign(s, ReassignAlertArgs{OwnerUserID: "u2", Severity: "breach", LabelHash: "pod"})
+			if err != nil || !isErr {
+				t.Fatalf("text=%s isErr=%v err=%v", text, isErr, err)
+			}
+			if state == "firing" {
+				if !strings.Contains(text, "no owner yet") {
+					t.Fatalf("text=%s, want unowned firing alert", text)
+				}
+				return
+			}
+			if !strings.Contains(text, "nothing was changed") {
+				t.Fatalf("text=%s, want non-firing refusal", text)
+			}
+		})
+	}
+}
+
 func TestReassignAlertChecksMonitorOnlyAfterNotFound(t *testing.T) {
 	s := newReassignServer(t, 0, "")
 	if _, isErr, err := runReassign(s, ReassignAlertArgs{OwnerUserID: "u2"}); err != nil || isErr || s.monitored {
