@@ -313,6 +313,28 @@ func TestPollCursorValidationAndErrors(t *testing.T) {
 	}
 }
 
+func TestPollServiceDeviationsAlignsQueryWindowToMinute(t *testing.T) {
+	now := time.Date(2026, 12, 20, 19, 8, 37, 456000000, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(body), now.Format(time.RFC3339Nano)) {
+			t.Errorf("service deviation request contains unaligned time %s: %s", now.Format(time.RFC3339Nano), body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventServiceDeviation}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPollDoesNotCoalesceDifferentCallers(t *testing.T) {
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
