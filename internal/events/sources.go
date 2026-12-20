@@ -651,11 +651,12 @@ func (m *Manager) pollExceptions(ctx context.Context, in pollSourceInput) ([]Eve
 func (m *Manager) pollServiceDeviations(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
 	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
 	maxServices := intArg(args, "max_services", 10)
+	windowEnd := now.Truncate(time.Minute)
 	deviations, err := apm.QueryServiceDeviations(ctx, m.httpClient, m.cfg, apm.DeviationArgs{
 		ServiceName:  stringArg(args, "service_name"),
 		Env:          stringArg(args, "env"),
-		StartTimeISO: now.Add(-15 * time.Minute).Format(time.RFC3339),
-		EndTimeISO:   now.Format(time.RFC3339),
+		StartTimeISO: windowEnd.Add(-15 * time.Minute).Format(time.RFC3339),
+		EndTimeISO:   windowEnd.Format(time.RFC3339),
 		MaxServices:  maxServices,
 	})
 	if err != nil {
