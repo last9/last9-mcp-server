@@ -279,11 +279,29 @@ func occurrencesAfter(occurrences []EventOccurrence, timestamp, eventID string) 
 	}
 	filtered := occurrences[:0]
 	for _, occurrence := range occurrences {
-		if occurrence.Timestamp > timestamp || occurrence.Timestamp == timestamp && occurrence.EventID > eventID {
+		if compareOccurrencePosition(occurrence.Timestamp, occurrence.EventID, timestamp, eventID) > 0 {
 			filtered = append(filtered, occurrence)
 		}
 	}
 	return filtered
+}
+
+func compareOccurrencePosition(timestamp, eventID, otherTimestamp, otherEventID string) int {
+	instant, instantErr := time.Parse(time.RFC3339Nano, timestamp)
+	otherInstant, otherErr := time.Parse(time.RFC3339Nano, otherTimestamp)
+	if instantErr == nil && otherErr == nil {
+		if instant.Before(otherInstant) {
+			return -1
+		}
+		if instant.After(otherInstant) {
+			return 1
+		}
+	} else if timestamp < otherTimestamp {
+		return -1
+	} else if timestamp > otherTimestamp {
+		return 1
+	}
+	return strings.Compare(eventID, otherEventID)
 }
 
 func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState) error {
@@ -303,10 +321,10 @@ func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previou
 		prior = *occurrences[i].continuation
 	}
 	sort.SliceStable(occurrences, func(i, j int) bool {
-		if occurrences[i].Timestamp == occurrences[j].Timestamp {
-			return occurrences[i].EventID < occurrences[j].EventID
-		}
-		return occurrences[i].Timestamp < occurrences[j].Timestamp
+		return compareOccurrencePosition(
+			occurrences[i].Timestamp, occurrences[i].EventID,
+			occurrences[j].Timestamp, occurrences[j].EventID,
+		) < 0
 	})
 	progress := previous
 	for i := range occurrences {
@@ -451,12 +469,15 @@ func (m *Manager) pollAlerts(ctx context.Context, in pollSourceInput) ([]EventOc
 func (m *Manager) pollChangeEvents(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
 	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
 	start := time.UnixMilli(prev.SinceMs).UTC()
+	if sourcePosition, err := time.Parse(time.RFC3339Nano, prev.LastTimestamp); err == nil {
+		start = sourcePosition
+	}
 	if bootstrap || !start.Before(now) {
 		start = now.Add(-15 * time.Minute)
 	}
 	queryArgs := change_events.GetChangeEventsArgs{
-		StartTimeISO: start.Format(time.RFC3339),
-		EndTimeISO:   now.Format(time.RFC3339),
+		StartTimeISO: start.Format(time.RFC3339Nano),
+		EndTimeISO:   now.Format(time.RFC3339Nano),
 		ServiceName:  stringArg(args, "service_name"),
 		Env:          stringArg(args, "env"),
 		EventName:    stringArg(args, "event_name"),
@@ -484,13 +505,13 @@ func (m *Manager) pollChangeEvents(ctx context.Context, in pollSourceInput) ([]E
 				continue
 			}
 			next.Seen = appendSeenID(next.Seen, eventID)
-			if bootstrap || sampleTime.UnixMilli() < prev.SinceMs {
+			if bootstrap || sampleTime.Before(start) {
 				continue
 			}
 			events = appendOccurrence(events, next, EventOccurrence{
 				EventID:   eventID,
 				Name:      EventChangeEventRecorded,
-				Timestamp: sampleTime.Format(time.RFC3339),
+				Timestamp: sampleTime.Format(time.RFC3339Nano),
 				Data: map[string]any{
 					"event_name":   eventName,
 					"event_state":  eventState,
