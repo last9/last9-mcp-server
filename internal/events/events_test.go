@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1147,6 +1148,7 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 
 type failingDeliveryStore struct {
 	record         SubscriptionRecord
+	listErr        error
 	failAt         int
 	deliveries     int
 	deliverCursors []string
@@ -1276,6 +1278,9 @@ func (s *failingDeliveryStore) CreateOrRefresh(_ context.Context, record Subscri
 }
 func (s *failingDeliveryStore) Delete(context.Context, string) error { return nil }
 func (s *failingDeliveryStore) ListActive(context.Context) ([]SubscriptionRecord, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
 	return []SubscriptionRecord{s.record}, nil
 }
 func (s *failingDeliveryStore) Deliver(_ context.Context, _ SubscriptionRecord, _ EventOccurrence, cursor string) error {
@@ -1290,6 +1295,53 @@ func (s *failingDeliveryStore) CommitCursor(_ context.Context, _ SubscriptionRec
 	s.commits++
 	s.record.Cursor = cursor
 	return nil
+}
+
+type webhookLogHandler struct {
+	records chan slog.Record
+}
+
+func (h *webhookLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *webhookLogHandler) Handle(_ context.Context, record slog.Record) error {
+	h.records <- record.Clone()
+	return nil
+}
+
+func (h *webhookLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *webhookLogHandler) WithGroup(string) slog.Handler { return h }
+
+func TestScheduledWebhookDispatcherReportsFailures(t *testing.T) {
+	previousLogger := slog.Default()
+	handler := &webhookLogHandler{records: make(chan slog.Record, 1)}
+	slog.SetDefault(slog.New(handler))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{listErr: errors.New("list failed")})
+	mgr.SetWebhookTimingForTests(time.Hour.Milliseconds())
+	mgr.StartWebhookDispatcher()
+	defer mgr.Close()
+
+	select {
+	case record := <-handler.records:
+		if record.Message != "scheduled webhook dispatch failed" {
+			t.Fatalf("log message = %q", record.Message)
+		}
+		var loggedErr error
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "error" {
+				loggedErr, _ = attr.Value.Any().(error)
+			}
+			return true
+		})
+		if loggedErr == nil || loggedErr.Error() != "list failed" {
+			t.Fatalf("logged error = %v", loggedErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("scheduled webhook failure was not logged")
+	}
 }
 
 func TestDispatchWebhooksDoesNotCommitPartialBatch(t *testing.T) {
