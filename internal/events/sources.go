@@ -34,6 +34,7 @@ import (
 const (
 	eventsPageSize      = 20
 	defaultNextPollMs   = int64(10000)
+	maxPollOccurrences  = 100
 	minStreamPollMs     = int64(250)
 	defaultHeartbeatMs  = int64(30000)
 	maxSanitizedTextLen = 512
@@ -236,6 +237,13 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	if occurrences == nil {
 		occurrences = []EventOccurrence{}
 	}
+	if len(occurrences) > maxPollOccurrences {
+		occurrences = occurrences[:maxPollOccurrences]
+		if occurrences[len(occurrences)-1].continuation != nil {
+			nextState = *occurrences[len(occurrences)-1].continuation
+		}
+		truncated = true
+	}
 	if err := m.assignOccurrenceCursors(occurrences, prev, nextCursorStr); err != nil {
 		call.err = err
 		return nil, err
@@ -252,21 +260,30 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 }
 
 func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState, terminal string) error {
-	progress := previous
 	for i := range occurrences {
-		if i == len(occurrences)-1 {
-			cursor := terminal
-			occurrences[i].Cursor = &cursor
-			continue
+		state := occurrences[i].continuation
+		if state == nil {
+			progress := previous
+			progress.Seen = appendSeenID(progress.Seen, occurrences[i].EventID)
+			state = &progress
 		}
-		progress.Seen = appendSeenID(progress.Seen, occurrences[i].EventID)
-		cursor, err := encodeCursor(progress, m.cursorKey)
+		cursor, err := encodeCursor(*state, m.cursorKey)
 		if err != nil {
 			return err
 		}
 		occurrences[i].Cursor = &cursor
 	}
+	if len(occurrences) > 0 && occurrences[len(occurrences)-1].continuation == nil {
+		occurrences[len(occurrences)-1].Cursor = &terminal
+	}
 	return nil
+}
+
+func appendOccurrence(events []EventOccurrence, state cursorState, occurrence EventOccurrence) []EventOccurrence {
+	progress := cloneCursorState(state, time.UnixMilli(state.SinceMs))
+	progress.SinceMs = state.SinceMs
+	occurrence.continuation = &progress
+	return append(events, occurrence)
 }
 
 func (m *Manager) acquireFlight(key string) (*inflightPoll, bool) {
@@ -366,7 +383,7 @@ func (m *Manager) pollAlerts(ctx context.Context, in pollSourceInput) ([]EventOc
 			continue
 		}
 		next.Seen = appendSeenID(next.Seen, eventID)
-		events = append(events, EventOccurrence{
+		events = appendOccurrence(events, next, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventAlertStateChanged,
 			Timestamp: eventTime.Format(time.RFC3339),
@@ -424,7 +441,7 @@ func (m *Manager) pollChangeEvents(ctx context.Context, in pollSourceInput) ([]E
 			if bootstrap || sampleTime.UnixMilli() < prev.SinceMs {
 				continue
 			}
-			events = append(events, EventOccurrence{
+			events = appendOccurrence(events, next, EventOccurrence{
 				EventID:   eventID,
 				Name:      EventChangeEventRecorded,
 				Timestamp: sampleTime.Format(time.RFC3339),
@@ -481,7 +498,7 @@ func (m *Manager) pollExceptions(ctx context.Context, in pollSourceInput) ([]Eve
 			continue
 		}
 		next.Seen = appendSeenID(next.Seen, eventID)
-		events = append(events, EventOccurrence{
+		events = appendOccurrence(events, next, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventExceptionDetected,
 			Timestamp: now.Format(time.RFC3339),
@@ -536,7 +553,7 @@ func (m *Manager) pollServiceDeviations(ctx context.Context, in pollSourceInput)
 		if entry.Comparison.RelativeDelta != nil {
 			rel = *entry.Comparison.RelativeDelta
 		}
-		events = append(events, EventOccurrence{
+		events = appendOccurrence(events, next, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventServiceDeviation,
 			Timestamp: now.Format(time.RFC3339),
@@ -606,7 +623,7 @@ func (m *Manager) pollEmergingLogPatterns(ctx context.Context, in pollSourceInpu
 		if pattern.Ratio != nil {
 			data["ratio"] = *pattern.Ratio
 		}
-		events = append(events, EventOccurrence{
+		events = appendOccurrence(events, next, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventLogEmergingPattern,
 			Timestamp: now.Format(time.RFC3339),
@@ -648,7 +665,7 @@ func (m *Manager) pollLoopRuns(ctx context.Context, in pollSourceInput) ([]Event
 			continue
 		}
 		next.Seen = appendSeenID(next.Seen, eventID)
-		events = append(events, EventOccurrence{
+		events = appendOccurrence(events, next, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventLoopRunCompleted,
 			Timestamp: firstNonEmpty(item.LastRun.StartedAt, now.Format(time.RFC3339)),

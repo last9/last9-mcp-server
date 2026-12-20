@@ -60,12 +60,13 @@ type EventDescriptor struct {
 
 // EventOccurrence represents one delivered event occurrence.
 type EventOccurrence struct {
-	EventID   string         `json:"eventId"`
-	Name      string         `json:"name"`
-	Timestamp string         `json:"timestamp"`
-	Data      map[string]any `json:"data"`
-	Cursor    *string        `json:"cursor,omitempty"`
-	Meta      map[string]any `json:"_meta,omitempty"`
+	EventID      string         `json:"eventId"`
+	Name         string         `json:"name"`
+	Timestamp    string         `json:"timestamp"`
+	Data         map[string]any `json:"data"`
+	Cursor       *string        `json:"cursor,omitempty"`
+	Meta         map[string]any `json:"_meta,omitempty"`
+	continuation *cursorState
 }
 
 // ListEventsParams are the parameters for events/list.
