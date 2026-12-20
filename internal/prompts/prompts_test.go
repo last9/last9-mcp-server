@@ -106,6 +106,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_service_summary.md":               prompts.GetServiceSummaryDescription,
 	"get_service_traces.md":                prompts.GetServiceTracesDescription,
 	"get_session_replay.md":                prompts.GetSessionReplayDescription,
+	"search_replays.md":                    prompts.SearchReplaysDescription,
 	"get_top_functions.md":                 prompts.GetTopFunctionsDescription,
 	"get_trace_attribute_deviations.md":    prompts.GetTraceAttributeDeviationsDescription,
 	"get_trace_attribute_values.md":        prompts.GetTraceAttributeValuesDescription,

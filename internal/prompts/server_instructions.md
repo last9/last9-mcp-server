@@ -17,6 +17,7 @@
 {{- $changes := tools "get_change_events" "analyze_change_impact" -}}
 {{- $deviations := tools "get_apm_service_deviations" "get_trace_attribute_deviations" -}}
 {{- $scoped := tools "get_service_logs" "get_related_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" -}}
+{{- $replay := tools "get_session_replay" "search_replays" -}}
 {{- $databases := tools "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" -}}
 {{- $profiles := tools "get_profile_summary" "get_top_functions" "get_flamegraph" -}}
 {{- $raw := tools "get_logs" "get_traces" -}}
@@ -78,7 +79,7 @@ Never guess service, environment, attribute, metric or label names, or dashboard
 - Resource links: {{.}}.
 {{- end}}
 {{- end}}
-{{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles (has "get_session_replay")}}
+{{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles $replay}}
 
 ## Prefer dedicated tools
 They return computed answers with the right scoping; reach for them before writing a query.
@@ -100,8 +101,8 @@ They return computed answers with the right scoping; reach for them before writi
 {{- with $scoped}}
 - One service's logs, traces and errors: {{.}}.
 {{- end}}
-{{- if has "get_session_replay"}}
-- Replay: `get_session_replay`.
+{{- with $replay}}
+- Replay: {{.}}.
 {{- end}}
 {{- with $databases}}
 - Databases: {{.}}.

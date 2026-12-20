@@ -203,6 +203,9 @@ var AnalyzeChangeImpactDescription string
 //go:embed descriptions/get_session_replay.md
 var GetSessionReplayDescription string
 
+//go:embed descriptions/search_replays.md
+var SearchReplaysDescription string
+
 //go:embed descriptions/get_databases.md
 var GetDatabasesDescription string
 
