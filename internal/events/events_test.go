@@ -603,6 +603,100 @@ func TestPollCapResumesBeyondSeenIDCapacity(t *testing.T) {
 	})
 }
 
+func TestOlderStateTransitionsReachEveryDeliveryMode(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		eventName string
+		state     map[string]string
+		response  any
+	}{
+		{
+			name:      "alert",
+			eventName: EventAlertStateChanged,
+			state:     map[string]string{"rule-1": "normal"},
+			response: map[string]any{
+				"timestamp": now.Unix(), "window": 900,
+				"alert_rules": []map[string]any{{
+					"rule_id": "rule-1", "rule_name": "High latency", "state": "firing",
+					"last_fired_at": now.Add(-time.Hour).Unix(), "alerts": []any{},
+				}},
+			},
+		},
+		{
+			name:      "loop",
+			eventName: EventLoopRunCompleted,
+			state:     map[string]string{"loop-1": "run-old:completed"},
+			response: []map[string]any{{
+				"id": "loop-1", "name": "Triage", "enabled": true,
+				"last_run": map[string]any{
+					"id": "run-new", "status": "completed", "started_at": now.Add(-time.Hour).Format(time.RFC3339),
+				},
+			}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			newManager := func(t *testing.T) (*Manager, string) {
+				t.Helper()
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_ = json.NewEncoder(w).Encode(tc.response)
+				}))
+				t.Cleanup(upstream.Close)
+				mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+				mgr.SetClockForTests(func() time.Time { return now })
+				cursor, err := encodeCursor(cursorState{
+					Event: tc.eventName, SinceMs: now.Add(-time.Minute).UnixMilli(), State: tc.state,
+					LastTimestamp: now.Format(time.RFC3339), LastID: "later-event",
+				}, mgr.cursorKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return mgr, cursor
+			}
+
+			t.Run("poll", func(t *testing.T) {
+				mgr, cursor := newManager(t)
+				result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: tc.eventName, Cursor: &cursor})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(result.Events) != 1 {
+					t.Fatalf("events = %d, want 1", len(result.Events))
+				}
+			})
+
+			t.Run("push", func(t *testing.T) {
+				mgr, cursor := newManager(t)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				sender := &cancelingSender{cancel: cancel}
+				if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: tc.eventName, Cursor: &cursor}, sender); err != nil {
+					t.Fatal(err)
+				}
+				if len(sender.events) != 1 {
+					t.Fatalf("pushed events = %d, want 1", len(sender.events))
+				}
+			})
+
+			t.Run("webhook", func(t *testing.T) {
+				mgr, cursor := newManager(t)
+				store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
+					ID: "sub", EventName: tc.eventName, Cursor: cursor,
+				}}
+				mgr.SetSubscriptionStoreForTests(store)
+				if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if store.deliveries != 1 {
+					t.Fatalf("webhook deliveries = %d, want 1", store.deliveries)
+				}
+			})
+		})
+	}
+}
+
 func overflowAlertManager(t *testing.T) (*Manager, string) {
 	t.Helper()
 	rules := make([]map[string]any, maxStateEntries+1)
