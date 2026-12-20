@@ -17,4 +17,4 @@ Counts include RUM apps and 15m alerts.
 - `telemetry`: 60m default scope; query the requested time range, index or datasource.
 
 ## Known traps
-Failed probes return `null`, which means unknown. Check `errors`. False means unseen in the default scope/window. Counts reflect token access.
+Failed probes return `null`, which means unknown. Check `errors`. False means unseen in the default scope/window. Counts reflect token access. Set `region` to probe outside the configured region.
