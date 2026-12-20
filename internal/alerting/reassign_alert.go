@@ -26,26 +26,15 @@ type ReassignAlertArgs struct {
 	OwnerUserID  string `json:"owner_user_id,omitempty" jsonschema:"ID; excludes owner_email"`
 }
 
-func (args ReassignAlertArgs) episode() alertEpisode {
-	return alertEpisode{
-		AlertGroupID: args.AlertGroupID,
-		RuleID:       args.RuleID,
-		RuleType:     args.RuleType,
-		Severity:     strings.TrimSpace(args.Severity),
-		LabelHash:    strings.TrimSpace(args.LabelHash),
-	}
-}
-
 func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ReassignAlertArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args ReassignAlertArgs) (*mcp.CallToolResult, any, error) {
 		if strings.TrimSpace(args.AlertGroupID) == "" || strings.TrimSpace(args.RuleID) == "" || strings.TrimSpace(args.RuleType) == "" {
 			return utils.ToolErrorResult("alert_group_id, rule_id and rule_type are required; copy them from the alert in get_alerts"), nil, nil
 		}
-		severity, refusal := normalizeScopedAlertSeverity(args.Severity)
+		identity, refusal := normalizeScopedAlertIdentity(args.Severity, args.LabelHash)
 		if refusal != nil {
 			return refusal, nil, nil
 		}
-		args.Severity = severity
 		email, ownerID := strings.TrimSpace(args.OwnerEmail), strings.TrimSpace(args.OwnerUserID)
 		if (email == "") == (ownerID == "") {
 			return utils.ToolErrorResult("provide exactly one of owner_email or owner_user_id"), nil, nil
@@ -64,7 +53,7 @@ func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(contex
 			}
 			if ownerID == "" {
 				// Name an unknown alert before the email: it is the more basic mistake.
-				if refusal, err := requireRecentAlert(ctx, api, args.episode()); refusal != nil || err != nil {
+				if refusal, err := requireRecentAlert(ctx, api, identity.episode(args.AlertGroupID, args.RuleID, args.RuleType)); refusal != nil || err != nil {
 					return refusal, nil, err
 				}
 				return utils.ToolErrorResult("no active user with that email"), nil, nil
@@ -74,12 +63,12 @@ func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(contex
 			AlertGroupID: args.AlertGroupID,
 			RuleID:       args.RuleID,
 			RuleType:     args.RuleType,
-			Severity:     severity,
-			LabelHash:    strings.TrimSpace(args.LabelHash),
+			Severity:     identity.severity,
+			LabelHash:    identity.labelHash,
 			OwnerUserID:  ownerID,
 		})
 		if err != nil {
-			return reassignErrorResult(ctx, api, err, args.episode())
+			return reassignErrorResult(ctx, api, err, identity.episode(args.AlertGroupID, args.RuleID, args.RuleType))
 		}
 		raw, err := json.Marshal(claim)
 		if err != nil {

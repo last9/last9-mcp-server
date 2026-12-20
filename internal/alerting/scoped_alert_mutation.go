@@ -8,10 +8,28 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func normalizeScopedAlertSeverity(severity string) (string, *mcp.CallToolResult) {
-	severity = strings.TrimSpace(severity)
-	if severity != "" && severity != severityBreach && severity != severityThreat {
-		return "", utils.ToolErrorResult("severity must be breach or threat")
+type scopedAlertIdentity struct {
+	severity  string
+	labelHash string
+}
+
+func normalizeScopedAlertIdentity(severity, labelHash string) (scopedAlertIdentity, *mcp.CallToolResult) {
+	identity := scopedAlertIdentity{
+		severity:  strings.TrimSpace(severity),
+		labelHash: strings.TrimSpace(labelHash),
 	}
-	return severity, nil
+	if identity.severity != "" && identity.severity != severityBreach && identity.severity != severityThreat {
+		return scopedAlertIdentity{}, utils.ToolErrorResult("severity must be breach or threat")
+	}
+	return identity, nil
+}
+
+func (identity scopedAlertIdentity) episode(alertGroupID, ruleID, ruleType string) alertEpisode {
+	return alertEpisode{
+		AlertGroupID: alertGroupID,
+		RuleID:       ruleID,
+		RuleType:     ruleType,
+		Severity:     identity.severity,
+		LabelHash:    identity.labelHash,
+	}
 }

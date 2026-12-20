@@ -32,11 +32,12 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 		if strings.TrimSpace(args.AlertGroupID) == "" || strings.TrimSpace(args.RuleID) == "" || strings.TrimSpace(args.RuleType) == "" {
 			return utils.ToolErrorResult("alert_group_id, rule_id and rule_type are required; copy them from the alert in get_alerts"), nil, nil
 		}
-		severity, refusal := normalizeScopedAlertSeverity(args.Severity)
+		identity, refusal := normalizeScopedAlertIdentity(args.Severity, args.LabelHash)
 		if refusal != nil {
 			return refusal, nil, nil
 		}
-		args.Severity = severity
+		args.Severity = identity.severity
+		args.LabelHash = identity.labelHash
 		action := strings.ToLower(strings.TrimSpace(args.Action))
 		if action == "" {
 			action = "ack"
@@ -58,21 +59,15 @@ func NewAcknowledgeAlertHandler(client *http.Client, cfg models.Config) func(con
 		if action == "unack" {
 			return handleUnackAlert(ctx, api, cfg, args)
 		}
-		if refusal, err := requireFiringAlert(ctx, api, alertEpisode{
-			AlertGroupID: args.AlertGroupID,
-			RuleID:       args.RuleID,
-			RuleType:     args.RuleType,
-			Severity:     severity,
-			LabelHash:    args.LabelHash,
-		}); refusal != nil || err != nil {
+		if refusal, err := requireFiringAlert(ctx, api, identity.episode(args.AlertGroupID, args.RuleID, args.RuleType)); refusal != nil || err != nil {
 			return refusal, nil, err
 		}
 		claim, err := alerts.ClaimAlertEpisode(ctx, api, alerts.ClaimAlertEpisodeInput{
 			AlertGroupID: args.AlertGroupID,
 			RuleID:       args.RuleID,
 			RuleType:     args.RuleType,
-			Severity:     severity,
-			LabelHash:    strings.TrimSpace(args.LabelHash),
+			Severity:     identity.severity,
+			LabelHash:    identity.labelHash,
 			MuteUntil:    args.MuteUntil,
 			Note:         note,
 		})
@@ -92,8 +87,8 @@ func handleUnackAlert(ctx context.Context, api *last9api.Client, cfg models.Conf
 		AlertGroupID: args.AlertGroupID,
 		RuleID:       args.RuleID,
 		RuleType:     args.RuleType,
-		Severity:     strings.TrimSpace(args.Severity),
-		LabelHash:    strings.TrimSpace(args.LabelHash),
+		Severity:     args.Severity,
+		LabelHash:    args.LabelHash,
 	})
 	if err != nil {
 		return acknowledgeErrorResult(err, "unack")
