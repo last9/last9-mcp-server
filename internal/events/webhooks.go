@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -426,17 +427,23 @@ func (m *Manager) startWebhookDispatcher() {
 			defer close(m.dispatchDone)
 			ticker := time.NewTicker(time.Duration(max(m.webhookPollMs, 1)) * time.Millisecond)
 			defer ticker.Stop()
-			_ = m.DispatchWebhooksOnce(ctx)
+			m.dispatchScheduledWebhooks(ctx)
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					_ = m.DispatchWebhooksOnce(ctx)
+					m.dispatchScheduledWebhooks(ctx)
 				}
 			}
 		}()
 	})
+}
+
+func (m *Manager) dispatchScheduledWebhooks(ctx context.Context) {
+	if err := m.DispatchWebhooksOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		slog.ErrorContext(ctx, "scheduled webhook dispatch failed", "error", err)
+	}
 }
 
 // StartWebhookDispatcher resumes webhook delivery for persisted subscriptions.
