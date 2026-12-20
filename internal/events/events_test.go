@@ -1507,6 +1507,44 @@ func TestOccurrenceCursorReferencesAreBounded(t *testing.T) {
 	}
 }
 
+func TestPollCursorSurvivesManagerReplacementAndReferenceEviction(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1766232000, "window": 900, "alert_rules": []any{},
+		})
+	}))
+	defer upstream.Close()
+
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	cfg := testConfig(upstream.URL)
+	cfg.RefreshToken = "stable-poll-cursor"
+	first := NewManager(upstream.Client(), cfg, nil)
+	first.SetClockForTests(func() time.Time { return start })
+	baseline, err := first.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second := NewManager(upstream.Client(), cfg, nil)
+	second.SetClockForTests(func() time.Time { return start.Add(time.Minute) })
+	if _, err := second.Poll(context.Background(), &PollEventsParams{
+		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+	}); err != nil {
+		t.Fatalf("resume after manager replacement: %v", err)
+	}
+
+	for range maxCursorReferences + 1 {
+		if _, err := first.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := first.Poll(context.Background(), &PollEventsParams{
+		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+	}); err != nil {
+		t.Fatalf("resume after reference eviction: %v", err)
+	}
+}
+
 func TestCatalogDocumentsAtLeastOnceDelivery(t *testing.T) {
 	for _, descriptor := range CatalogFor(nil) {
 		if descriptor.Meta["deliveryGuarantee"] != "at-least-once" || descriptor.Meta["deduplicateBy"] != "eventId" || descriptor.Meta["ordering"] != "timestamp,eventId" {
