@@ -14,10 +14,6 @@
         "description": "Instance label hash",
         "type": "string"
       },
-      "mute_duration_minutes": {
-        "description": "ack: mute minutes; default 0 (none)",
-        "type": "integer"
-      },
       "mute_until": {
         "description": "ack: existing Unix-second mute; default 0 (none)",
         "type": "integer"

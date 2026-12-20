@@ -8,8 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"last9-mcp/internal/utils"
 )
 
 func TestAcknowledgeAlertV2RefusesResolvedAlert(t *testing.T) {
@@ -32,7 +30,7 @@ func TestAcknowledgeAlertV2RefusesResolvedAlert(t *testing.T) {
 }
 
 func TestAcknowledgeAlertV2RefusesResolvedInstanceInFiringRule(t *testing.T) {
-	var claimed, patched bool
+	var claimed bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/alerts/monitor":
@@ -40,186 +38,110 @@ func TestAcknowledgeAlertV2RefusesResolvedInstanceInFiringRule(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/claim":
 			claimed = true
 			_, _ = w.Write([]byte(ackClaimJSON))
-		case r.Method == http.MethodPatch:
-			patched = true
-			_, _ = w.Write([]byte(`{}`))
 		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(srv.Close)
 
 	res, _, err := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, AcknowledgeAlertArgs{
-		AlertGroupID: "g", RuleID: "r", RuleType: "static", Severity: "breach", LabelHash: "pod-a", MuteDurationMinutes: 30,
+		AlertGroupID: "g", RuleID: "r", RuleType: "static", Severity: "breach", LabelHash: "pod-a",
 	})
 	if err != nil || !res.IsError || !strings.Contains(resultText(res), "resolved") {
 		t.Fatalf("expected resolved-instance refusal, got res=%v err=%v", res, err)
 	}
-	if claimed || patched {
-		t.Fatalf("resolved instance must not be claimed or muted: claimed=%v patched=%v", claimed, patched)
+	if claimed {
+		t.Fatal("resolved instance must not be claimed")
 	}
 }
 
-func TestAcknowledgeAlertV2MuteDurationAndNote(t *testing.T) {
-	before := utils.Now().Unix()
-
+func TestAcknowledgeAlertV2ScopedClaimWithNoteAndMuteUntil(t *testing.T) {
 	var calls []string
 	var claimBody map[string]any
-	var patchBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
 		b, _ := io.ReadAll(r.Body)
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/alerts/monitor":
 			_, _ = w.Write([]byte(`{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","severity":"breach","state":"firing","alerts":[{"label_hash":"pod-a","state":"firing"}]}]}`))
-		case r.Method == http.MethodPatch:
-			_ = json.Unmarshal(b, &patchBody)
-			_, _ = w.Write([]byte(`{}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/claim":
 			_ = json.Unmarshal(b, &claimBody)
-			_, _ = w.Write([]byte(`{"owner_user_id":"u1","owner_name":"A","claimed_by_user_id":"u1","claimed_at":1000,"muted_until":2800,"expires_at":2800,"note":"deploy rollback"}`))
+			_, _ = w.Write([]byte(`{"owner_user_id":"u1","owner_name":"A","claimed_by_user_id":"u1","claimed_at":1000,"muted_until":2800,"note":"deploy rollback"}`))
 		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(srv.Close)
 
 	res, _, err := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, AcknowledgeAlertArgs{
-		AlertGroupID:        "g",
-		RuleID:              "r",
-		RuleType:            "static",
-		Severity:            "breach",
-		LabelHash:           "pod-a",
-		MuteDurationMinutes: 30,
-		Note:                "deploy rollback",
+		AlertGroupID: "g",
+		RuleID:       "r",
+		RuleType:     "static",
+		Severity:     "breach",
+		LabelHash:    "pod-a",
+		MuteUntil:    2800,
+		Note:         "deploy rollback",
 	})
-	after := utils.Now().Unix()
 	if err != nil || res.IsError {
 		t.Fatalf("unexpected error: res=%v err=%v", res, err)
 	}
-	if len(calls) != 3 || calls[1] != "POST /alert-episode-claims/claim" || !strings.HasPrefix(calls[2], "PATCH ") {
-		t.Fatalf("expected monitor -> claim -> patch, got %v", calls)
+	if len(calls) != 2 || calls[0] != "GET /alerts/monitor" || calls[1] != "POST /alert-episode-claims/claim" {
+		t.Fatalf("expected monitor -> claim with no rule patch, got %v", calls)
 	}
-	gotMute, ok := patchBody["mute_until"].(float64)
-	if !ok || int64(gotMute) < before+1800 || int64(gotMute) > after+1800 {
-		t.Fatalf("expected patch mute_until in [%d,%d], got %v", before+1800, after+1800, patchBody)
-	}
-	if claimBody["severity"] != "breach" || claimBody["label_hash"] != "pod-a" || claimBody["note"] != "deploy rollback" || claimBody["mute_until"] != gotMute {
+	if claimBody["severity"] != "breach" || claimBody["label_hash"] != "pod-a" || claimBody["note"] != "deploy rollback" || claimBody["mute_until"] != float64(2800) {
 		t.Fatalf("unexpected claim body: %v", claimBody)
 	}
 }
 
-func TestAcknowledgeAlertV2ClaimConflictDoesNotMute(t *testing.T) {
-	var patched bool
+func TestAcknowledgeAlertV2ScopedUnackDoesNotPatchRuleMute(t *testing.T) {
+	var calls []string
+	var unackBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/alerts/monitor":
-			_, _ = w.Write([]byte(`{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","state":"firing"}]}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/claim":
-			w.WriteHeader(http.StatusConflict)
-			_, _ = w.Write([]byte(`{"error":"already claimed"}`))
-		case r.Method == http.MethodPatch:
-			patched = true
-			_, _ = w.Write([]byte(`{}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	res, _, err := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, AcknowledgeAlertArgs{
-		AlertGroupID: "g", RuleID: "r", RuleType: "static", MuteDurationMinutes: 30,
-	})
-	if err != nil || !res.IsError || !strings.Contains(resultText(res), "already acknowledged") {
-		t.Fatalf("expected ownership conflict, got res=%v err=%v", res, err)
-	}
-	if patched {
-		t.Fatal("claim conflict must not mute the alert rule")
-	}
-}
-
-func TestAcknowledgeAlertV2UnackUnmutesActiveAckMute(t *testing.T) {
-	futureMute := utils.Now().Unix() + 1800
-	var unmuted bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/lookup":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"owner_user_id": "u1", "claimed_by_user_id": "u1", "claimed_at": futureMute - 1900, "muted_until": futureMute,
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/unack":
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		b, _ := io.ReadAll(r.Body)
+		if r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/unack" {
+			_ = json.Unmarshal(b, &unackBody)
 			_, _ = w.Write([]byte(`{"released":true}`))
-		case r.Method == http.MethodPatch:
-			unmuted = true
-			_, _ = w.Write([]byte(`{}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+			return
 		}
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(srv.Close)
 
 	res, _, err := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, AcknowledgeAlertArgs{
 		AlertGroupID: "g", RuleID: "r", RuleType: "static", Action: "unack", Severity: "breach", LabelHash: "pod-a",
 	})
-	if err != nil || res.IsError || !unmuted {
-		t.Fatalf("expected unack+unmute, unmuted=%v res=%v err=%v", unmuted, res, err)
+	if err != nil || res.IsError {
+		t.Fatalf("unexpected error: res=%v err=%v", res, err)
+	}
+	if len(calls) != 1 || calls[0] != "POST /alert-episode-claims/unack" {
+		t.Fatalf("expected single unack call without lookup or patch, got %v", calls)
+	}
+	if unackBody["severity"] != "breach" || unackBody["label_hash"] != "pod-a" {
+		t.Fatalf("unexpected unack body: %v", unackBody)
+	}
+	if resultText(res) != `{"released":true}` {
+		t.Fatalf("unexpected result: %q", resultText(res))
 	}
 }
 
-func TestAcknowledgeAlertV2LookupFailureDoesNotRelease(t *testing.T) {
-	var released bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/lookup":
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"failed"}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/unack":
-			released = true
-			_, _ = w.Write([]byte(`{"released":true}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	res, _, err := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, AcknowledgeAlertArgs{
-		AlertGroupID: "g", RuleID: "r", RuleType: "static", Action: "unack",
-	})
-	if err == nil || res != nil {
-		t.Fatalf("expected lookup error, got res=%v err=%v", res, err)
-	}
-	if released {
-		t.Fatal("lookup failure must not release the acknowledgement")
-	}
-}
-
-func TestAcknowledgeAlertV2ReportsFailedUnmuteAfterRelease(t *testing.T) {
-	futureMute := utils.Now().Unix() + 1800
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/lookup":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"owner_user_id": "u1", "claimed_by_user_id": "u1", "claimed_at": futureMute - 1900, "muted_until": futureMute,
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/alert-episode-claims/unack":
-			_, _ = w.Write([]byte(`{"released":true}`))
-		case r.Method == http.MethodPatch:
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"failed"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	res, _, err := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, AcknowledgeAlertArgs{
-		AlertGroupID: "g", RuleID: "r", RuleType: "static", Action: "unack",
-	})
-	if err != nil || !res.IsError {
-		t.Fatalf("expected partial unack result, got res=%v err=%v", res, err)
-	}
-	text := resultText(res)
-	if !strings.Contains(text, "released") || !strings.Contains(text, "still muted") {
-		t.Fatalf("expected released-but-muted guidance, got %q", text)
+func TestAcknowledgeAlertV2RejectsAckOnlyFieldsOnUnack(t *testing.T) {
+	handler := NewAcknowledgeAlertHandler(http.DefaultClient, testAlertMutationConfig("http://127.0.0.1:1"))
+	for _, tc := range []struct {
+		name string
+		args AcknowledgeAlertArgs
+	}{
+		{name: "mute_until", args: AcknowledgeAlertArgs{AlertGroupID: "g", RuleID: "r", RuleType: "static", Action: "unack", MuteUntil: 2800}},
+		{name: "note", args: AcknowledgeAlertArgs{AlertGroupID: "g", RuleID: "r", RuleType: "static", Action: "unack", Note: "handoff"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, err := handler(context.Background(), nil, tc.args)
+			if err != nil || !res.IsError || !strings.Contains(resultText(res), "apply only to action ack") {
+				t.Fatalf("expected ack-only validation error, got res=%v err=%v", res, err)
+			}
+		})
 	}
 }

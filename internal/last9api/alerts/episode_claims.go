@@ -11,7 +11,6 @@ const (
 	pathAlertEpisodeClaimsClaim    = "/alert-episode-claims/claim"
 	pathAlertEpisodeClaimsUnack    = "/alert-episode-claims/unack"
 	pathAlertEpisodeClaimsReassign = "/alert-episode-claims/reassign"
-	pathAlertEpisodeClaimsLookup   = "/alert-episode-claims/lookup"
 )
 
 type ClaimAlertEpisodeInput struct {
@@ -44,14 +43,6 @@ type ReassignAlertEpisodeInput struct {
 	LabelHash    string   `json:"label_hash,omitempty"`
 	LabelHashes  []string `json:"label_hashes,omitempty"`
 	OwnerUserID  string   `json:"owner_user_id"`
-}
-
-type LookupAlertEpisodeInput struct {
-	AlertGroupID string `json:"alert_group_id"`
-	RuleID       string `json:"rule_id"`
-	RuleType     string `json:"rule_type"`
-	Severity     string `json:"severity,omitempty"`
-	LabelHash    string `json:"label_hash,omitempty"`
 }
 
 type AlertEpisodeClaim struct {
@@ -91,15 +82,4 @@ func ClaimAlertEpisode(ctx context.Context, c *last9api.Client, in ClaimAlertEpi
 func UnackAlertEpisode(ctx context.Context, c *last9api.Client, in UnackAlertEpisodeInput) error {
 	return c.Do(ctx, "unacknowledge alert",
 		last9api.Request{Method: http.MethodPost, Path: pathAlertEpisodeClaimsUnack, Body: in}, nil)
-}
-
-// LookupAlertEpisode calls POST /alert-episode-claims/lookup.
-func LookupAlertEpisode(ctx context.Context, c *last9api.Client, in LookupAlertEpisodeInput) (*AlertEpisodeClaim, error) {
-	var out AlertEpisodeClaim
-	err := c.Do(ctx, "lookup alert claim",
-		last9api.Request{Method: http.MethodPost, Path: pathAlertEpisodeClaimsLookup, Body: in}, &out)
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
 }
