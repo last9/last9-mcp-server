@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"net/http"
+	"strings"
 
 	"time"
 
@@ -220,7 +221,7 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 						formattedResponse += fmt.Sprintf("      Metric Degradation: %.4f\n", alert.MetricDegradation)
 
 						if alert.Claim != nil {
-							formattedResponse += formatInstanceClaim(alert.Claim)
+							formattedResponse += formatInstanceClaim(req, alert.Claim)
 						}
 
 						if len(alert.GroupLabels) > 0 {
@@ -323,7 +324,7 @@ func formatAlertClaim(req *mcp.CallToolRequest, c *AlertClaim) string {
 	return out
 }
 
-func formatInstanceClaim(c *AlertClaim) string {
+func formatInstanceClaim(req *mcp.CallToolRequest, c *AlertClaim) string {
 	const layout = "2006-01-02 15:04:05 UTC"
 	owner := c.OwnerName
 	if owner == "" {
@@ -333,12 +334,26 @@ func formatInstanceClaim(c *AlertClaim) string {
 		owner = c.OwnerUserID
 	}
 	out := fmt.Sprintf("      Claim: %s", owner)
+	var details []string
 	if c.ClaimedAt > 0 {
-		out += fmt.Sprintf(" (claimed %s", time.Unix(c.ClaimedAt, 0).UTC().Format(layout))
-		if c.ExpiresAt > 0 {
-			out += fmt.Sprintf(", expires %s", time.Unix(c.ExpiresAt, 0).UTC().Format(layout))
+		claimedAt := time.Unix(c.ClaimedAt, 0)
+		details = append(details, "claimed "+claimedAt.UTC().Format(layout))
+		if local := utils.ProjectedTime(req, claimedAt); local != "" {
+			details = append(details, "claimed local "+local)
 		}
-		out += ")"
+	}
+	if c.ExpiresAt > 0 {
+		details = append(details, "expires "+time.Unix(c.ExpiresAt, 0).UTC().Format(layout))
+	}
+	if c.MutedUntil > 0 {
+		mutedUntil := time.Unix(c.MutedUntil, 0)
+		details = append(details, "muted until "+mutedUntil.UTC().Format(layout))
+		if local := utils.ProjectedTime(req, mutedUntil); local != "" {
+			details = append(details, "muted until local "+local)
+		}
+	}
+	if len(details) > 0 {
+		out += " (" + strings.Join(details, ", ") + ")"
 	}
 	if c.Note != "" {
 		out += fmt.Sprintf(" — %s", c.Note)
