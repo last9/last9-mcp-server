@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- Dashboard create, update and patch writes reject unsupported query-expression and incomplete static, label or adhoc variables before writing, while dashboard previews report the same failures and tool schemas expose every supported variable field, so successful writes no longer lose variable configuration on readback (#871).
 - Per-request toolset server caches now retain at most eight inactive entries and shut down least-recently-used servers, instead of growing with every requested toolset combination (#890).
 - `prometheus_range_query` accepts `step` as a Prometheus duration (`"15m"`, `"1h"`, `"1d"`) as well as integer seconds; durations used to fail schema validation. Sub-second or malformed durations get a local error naming `step` (#924).
 - `get_log_attributes_for_pipeline` names `pipeline` (not `logjson_query`) in its schema, so callers copying `get_logs` arguments self-correct instead of hitting a bare additional-property rejection (#924).
