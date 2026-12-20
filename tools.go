@@ -539,6 +539,7 @@ type registeredToolSurface struct {
 	direct    toolsets.Set
 	available toolsets.Set
 	known     toolsets.Set
+	readOnly  map[string]bool
 	order     []string
 }
 
@@ -1306,10 +1307,20 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	for name := range gate.readOnly {
 		known[name] = struct{}{}
 	}
+	direct := gate.directlyServed()
+	readOnly := make(map[string]bool, len(direct)+2)
+	for name := range direct {
+		readOnly[name] = gate.readOnly[name] && name != "send_feedback"
+	}
+	if gate.codeMode {
+		readOnly["search_tools"] = true
+		readOnly["execute_code"] = true
+	}
 	return registeredToolSurface{
-		direct:    gate.directlyServed(),
+		direct:    direct,
 		available: available,
 		known:     known,
+		readOnly:  readOnly,
 		order:     gate.directlyServedOrder(),
 	}, nil
 }
