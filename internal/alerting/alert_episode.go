@@ -42,7 +42,8 @@ func checkRecentAlert(ctx context.Context, api *last9api.Client, episode alertEp
 	if err != nil {
 		return nil, withUpstreamBody(err)
 	}
-	foundNormal := false
+	foundNonFiring := false
+	nonFiringState := ""
 	for _, rule := range monitor.AlertRules {
 		if strings.EqualFold(rule.AlertGroupID, strings.TrimSpace(episode.AlertGroupID)) &&
 			strings.EqualFold(rule.RuleID, strings.TrimSpace(episode.RuleID)) &&
@@ -55,23 +56,33 @@ func checkRecentAlert(ctx context.Context, api *last9api.Client, episode alertEp
 					if instance.LabelHash != strings.TrimSpace(episode.LabelHash) {
 						continue
 					}
-					if firingOnly && !strings.EqualFold(instance.State, "firing") {
-						foundNormal = true
+					if firingOnly && !isFiringAlertState(instance.State) {
+						foundNonFiring = true
+						nonFiringState = instance.State
 						break
 					}
 					return nil, nil
 				}
 				continue
 			}
-			if firingOnly && strings.EqualFold(rule.State, "normal") {
-				foundNormal = true
+			if firingOnly && !isFiringAlertState(rule.State) {
+				foundNonFiring = true
+				nonFiringState = rule.State
 				continue
 			}
 			return nil, nil
 		}
 	}
-	if foundNormal {
-		return utils.ToolErrorResult("this alert has already resolved (state: normal) and cannot be acknowledged or reassigned; nothing was changed"), nil
+	if foundNonFiring {
+		status := "is not firing"
+		if strings.EqualFold(nonFiringState, "normal") || strings.EqualFold(nonFiringState, "resolved") {
+			status = "has already resolved"
+		}
+		return utils.ToolErrorResult("this alert " + status + " (state: " + nonFiringState + ") and cannot be acknowledged or reassigned; nothing was changed"), nil
 	}
 	return utils.ToolErrorResult("no alert with this alert_group_id, rule_id and rule_type fired in the last hour; nothing was changed. Copy all three from the alert in get_alerts"), nil
+}
+
+func isFiringAlertState(state string) bool {
+	return strings.EqualFold(strings.TrimSpace(state), "firing")
 }
