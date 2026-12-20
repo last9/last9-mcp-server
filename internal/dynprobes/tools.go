@@ -32,7 +32,7 @@ type ListDynamicProbesArgs struct{}
 
 // ProbeIDArgs selects one dynamic probe by ID.
 type ProbeIDArgs struct {
-	ProbeID string `json:"probe_id" jsonschema:"(Required) Dynamic probe ID returned by create_dynamic_probe or list_dynamic_probes"`
+	ProbeID string `json:"probe_id" jsonschema:"(Required) Dynamic probe ID"`
 }
 
 func jsonTextResult(raw []byte) *mcp.CallToolResult {

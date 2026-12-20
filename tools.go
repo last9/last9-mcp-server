@@ -1291,7 +1291,6 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GrafanaListDatasourcesDescription,
 	}, grafana.NewListDatasourcesHandler(client, cfg)))
 
-	// Register dynamic probe tools
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_dynamic_probe",
 		Annotations: writeTool("Create Dynamic Probe", false, false),

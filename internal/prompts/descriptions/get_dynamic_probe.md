@@ -1,4 +1,4 @@
-Fetch status and redacted captured exchanges for a single dynamic probe by ID from the configured eBPF sensor (`LAST9_DYNAMIC_PROBES_URL`).
+Fetch status and redacted captured exchanges for a dynamic probe by ID from the configured eBPF sensor.
 
 Parameters:
-- `probe_id` (required): probe ID returned by `create_dynamic_probe` or `list_dynamic_probes`.
+- `probe_id` (required): dynamic probe ID.
