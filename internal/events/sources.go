@@ -255,7 +255,7 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 		occurrences = []EventOccurrence{}
 	}
 	if refetchesHistoricalOccurrences(previous.Event) {
-		occurrences = occurrencesAfter(occurrences, previous)
+		occurrences, previous = occurrencesAfter(occurrences, previous)
 	}
 	deltas := occurrenceStateDeltas(occurrences, previous)
 	sort.SliceStable(occurrences, func(i, j int) bool {
@@ -268,7 +268,7 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	if capped {
 		occurrences = occurrences[:maxPollOccurrences]
 	}
-	progress, err := m.assignOccurrenceCursorsWithDeltas(occurrences, previous, deltas)
+	_, err := m.assignOccurrenceCursorsWithDeltas(occurrences, previous, deltas)
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -278,7 +278,10 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	if len(occurrences) > 0 {
 		terminal.LastTimestamp = occurrences[len(occurrences)-1].Timestamp
 		terminal.LastID = occurrences[len(occurrences)-1].EventID
-		terminal.BoundarySeen = progress.BoundarySeen
+	}
+	if previous.BoundaryTarget != "" {
+		terminal.BoundaryHash = previous.BoundaryTarget
+		terminal.BoundaryTarget = ""
 	}
 	cursor, err := m.encodeOccurrenceCursor(terminal)
 	return occurrences, cursor, false, err
@@ -288,22 +291,78 @@ func refetchesHistoricalOccurrences(eventName string) bool {
 	return eventName == EventChangeEventRecorded
 }
 
-func occurrencesAfter(occurrences []EventOccurrence, previous cursorState) []EventOccurrence {
+func occurrencesAfter(occurrences []EventOccurrence, previous cursorState) ([]EventOccurrence, cursorState) {
 	if previous.LastTimestamp == "" {
-		return occurrences
+		if len(occurrences) > maxSeenIDs {
+			firstTimestamp := occurrences[0].Timestamp
+			for _, occurrence := range occurrences[1:] {
+				if compareOccurrencePosition(occurrence.Timestamp, "", firstTimestamp, "") < 0 {
+					firstTimestamp = occurrence.Timestamp
+				}
+			}
+			boundaryIDs := make([]string, 0)
+			for _, occurrence := range occurrences {
+				if compareOccurrencePosition(occurrence.Timestamp, "", firstTimestamp, "") == 0 {
+					boundaryIDs = append(boundaryIDs, occurrence.EventID)
+				}
+			}
+			if len(boundaryIDs) > maxSeenIDs {
+				previous.BoundaryTarget = hashEventIDs(boundaryIDs)
+			}
+		}
+		return occurrences, previous
+	}
+	boundaryIDs := make([]string, 0)
+	for _, occurrence := range occurrences {
+		if compareOccurrencePosition(occurrence.Timestamp, "", previous.LastTimestamp, "") == 0 {
+			boundaryIDs = append(boundaryIDs, occurrence.EventID)
+		}
+	}
+	boundaryHash := hashEventIDs(boundaryIDs)
+	if len(boundaryIDs) <= maxSeenIDs && previous.BoundaryTarget == "" {
+		boundarySeen := previous.BoundarySeen
+		if boundarySeen == nil {
+			boundarySeen = previous.Seen
+		}
+		filtered := occurrences[:0]
+		for _, occurrence := range occurrences {
+			timestampOrder := compareOccurrencePosition(occurrence.Timestamp, "", previous.LastTimestamp, "")
+			if timestampOrder > 0 || timestampOrder == 0 && !hasSeenID(boundarySeen, occurrence.EventID) {
+				filtered = append(filtered, occurrence)
+			}
+		}
+		return filtered, previous
+	}
+	if boundaryHash != previous.BoundaryHash {
+		if previous.BoundaryTarget != boundaryHash {
+			previous.LastID = ""
+		}
+		previous.BoundaryTarget = boundaryHash
+	} else {
+		previous.BoundaryTarget = ""
 	}
 	filtered := occurrences[:0]
-	boundarySeen := previous.BoundarySeen
-	if boundarySeen == nil {
-		boundarySeen = previous.Seen
-	}
 	for _, occurrence := range occurrences {
 		timestampOrder := compareOccurrencePosition(occurrence.Timestamp, "", previous.LastTimestamp, "")
-		if timestampOrder > 0 || timestampOrder == 0 && !hasSeenID(boundarySeen, occurrence.EventID) {
+		if timestampOrder > 0 || timestampOrder == 0 && previous.BoundaryTarget != "" && occurrence.EventID > previous.LastID {
 			filtered = append(filtered, occurrence)
 		}
 	}
-	return filtered
+	return filtered, previous
+}
+
+func hashEventIDs(ids []string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	ids = append([]string(nil), ids...)
+	sort.Strings(ids)
+	hasher := sha256.New()
+	for _, id := range ids {
+		_, _ = hasher.Write([]byte(id))
+		_, _ = hasher.Write([]byte{0})
+	}
+	return base64.RawURLEncoding.EncodeToString(hasher.Sum(nil))
 }
 
 func compareOccurrencePosition(timestamp, eventID, otherTimestamp, otherEventID string) int {
@@ -357,9 +416,6 @@ func occurrenceStateDeltas(occurrences []EventOccurrence, previous cursorState) 
 func (m *Manager) assignOccurrenceCursorsWithDeltas(occurrences []EventOccurrence, previous cursorState, deltas map[string]map[string]string) (cursorState, error) {
 	progress := cloneCursorState(previous, time.UnixMilli(previous.SinceMs))
 	progress.SinceMs = previous.SinceMs
-	if progress.BoundarySeen == nil {
-		progress.BoundarySeen = append([]string(nil), progress.Seen...)
-	}
 	for i := range occurrences {
 		for key, value := range deltas[occurrences[i].EventID] {
 			progress.State[key] = value
@@ -368,8 +424,12 @@ func (m *Manager) assignOccurrenceCursorsWithDeltas(occurrences []EventOccurrenc
 		if occurrences[i].Timestamp != progress.LastTimestamp {
 			progress.BoundarySeen = nil
 		}
-		if !hasSeenID(progress.BoundarySeen, occurrences[i].EventID) {
+		if progress.BoundaryTarget != "" {
+			progress.BoundarySeen = nil
+		} else if len(progress.BoundarySeen) < maxSeenIDs && !hasSeenID(progress.BoundarySeen, occurrences[i].EventID) {
 			progress.BoundarySeen = append(progress.BoundarySeen, occurrences[i].EventID)
+		} else if len(progress.BoundarySeen) >= maxSeenIDs {
+			progress.BoundarySeen = nil
 		}
 		progress.LastTimestamp = occurrences[i].Timestamp
 		progress.LastID = occurrences[i].EventID
@@ -385,6 +445,10 @@ func (m *Manager) assignOccurrenceCursorsWithDeltas(occurrences []EventOccurrenc
 func (m *Manager) encodeOccurrenceCursor(state cursorState) (string, error) {
 	stored := cloneCursorState(state, time.UnixMilli(state.SinceMs))
 	stored.SinceMs = state.SinceMs
+	if len(stored.BoundarySeen) > maxSeenIDs {
+		stored.BoundaryHash = hashEventIDs(stored.BoundarySeen)
+		stored.BoundarySeen = nil
+	}
 	stored.Continuation = ""
 	continuation, err := encodeCursorContinuation(stored)
 	if err != nil {
@@ -554,6 +618,7 @@ func (m *Manager) pollChangeEvents(ctx context.Context, in pollSourceInput) ([]E
 	next := cloneCursorState(prev, now)
 	eventStateFilter := stringArg(args, "event_state")
 	var events []EventOccurrence
+	observed := map[string]bool{}
 	for _, series := range queried.ChangeEvents {
 		eventName := series.Metric["event_name"]
 		eventState := series.Metric["event_state"]
@@ -565,9 +630,10 @@ func (m *Manager) pollChangeEvents(ctx context.Context, in pollSourceInput) ([]E
 		for _, point := range series.Values {
 			sampleTime := time.UnixMilli(int64(point.Timestamp * 1000)).UTC()
 			eventID := deterministicID("chg", eventName, eventState, service, env, sampleTime.Format(time.RFC3339Nano))
-			if hasSeenID(next.Seen, eventID) {
+			if observed[eventID] {
 				continue
 			}
+			observed[eventID] = true
 			next.Seen = appendSeenID(next.Seen, eventID)
 			if bootstrap || sampleTime.Before(start) {
 				continue
@@ -824,15 +890,17 @@ func cloneCursorState(prev cursorState, now time.Time) cursorState {
 		stateCopy[k] = v
 	}
 	return cursorState{
-		Version:       cursorVersion,
-		Event:         prev.Event,
-		SinceMs:       now.UnixMilli(),
-		LastTimestamp: prev.LastTimestamp,
-		LastID:        prev.LastID,
-		Seen:          append([]string(nil), prev.Seen...),
-		BoundarySeen:  append([]string(nil), prev.BoundarySeen...),
-		State:         stateCopy,
-		Overflow:      prev.Overflow,
+		Version:        cursorVersion,
+		Event:          prev.Event,
+		SinceMs:        now.UnixMilli(),
+		LastTimestamp:  prev.LastTimestamp,
+		LastID:         prev.LastID,
+		Seen:           append([]string(nil), prev.Seen...),
+		BoundarySeen:   append([]string(nil), prev.BoundarySeen...),
+		BoundaryHash:   prev.BoundaryHash,
+		BoundaryTarget: prev.BoundaryTarget,
+		State:          stateCopy,
+		Overflow:       prev.Overflow,
 	}
 }
 

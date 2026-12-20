@@ -23,16 +23,18 @@ const (
 )
 
 type cursorState struct {
-	Version       int               `json:"v"`
-	Event         string            `json:"e"`
-	SinceMs       int64             `json:"s"`
-	LastTimestamp string            `json:"ts,omitempty"`
-	LastID        string            `json:"id,omitempty"`
-	Seen          []string          `json:"seen,omitempty"`
-	BoundarySeen  []string          `json:"boundary_seen,omitempty"`
-	State         map[string]string `json:"st,omitempty"`
-	Overflow      bool              `json:"overflow,omitempty"`
-	Continuation  string            `json:"c,omitempty"`
+	Version        int               `json:"v"`
+	Event          string            `json:"e"`
+	SinceMs        int64             `json:"s"`
+	LastTimestamp  string            `json:"ts,omitempty"`
+	LastID         string            `json:"id,omitempty"`
+	Seen           []string          `json:"seen,omitempty"`
+	BoundarySeen   []string          `json:"boundary_seen,omitempty"`
+	BoundaryHash   string            `json:"boundary_hash,omitempty"`
+	BoundaryTarget string            `json:"boundary_target,omitempty"`
+	State          map[string]string `json:"st,omitempty"`
+	Overflow       bool              `json:"overflow,omitempty"`
+	Continuation   string            `json:"c,omitempty"`
 }
 
 func encodeCursorContinuation(state cursorState) (string, error) {
