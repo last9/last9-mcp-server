@@ -1,1 +1,1 @@
-Prefer a template over a blank Loop. Filter by `capability`. Returns slugs, required/optional parameters, connectors, availability and reason. Never invent recipients.
+Prefer templates. Filter by `capability`. Lists slugs, required/optional args, connectors, availability/reason. Don't invent recipient.

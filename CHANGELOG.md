@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `get_alert_evidence` attributes a firing alert episode to ranked contributing dimensions and returns pre-scoped related searches (#926).
 - Support for the `io.modelcontextprotocol/tasks` MCP extension (`tasks/get`, `tasks/update`, `tasks/cancel`): task-capable clients receive a `CreateTaskResult` handle (`resultType: "task"`) for heavy read tools and any read tool exceeding the adaptive threshold, with bounded TTL storage, caller-identity isolation, cooperative cancellation, and detached HTTP request lifetimes (#927).
 - In `--http` mode, an `X-Last9-User-Scopes` header without `write` (for example `read`) serves that request the `--read-only` surface, in standard or Code Mode, intersected with its toolsets, and its instructions explain how to get write access. `--read-only` servers now carry the same instructions note. The header is meant for a gateway that verified the token. Without the header, or with `write` in it, requests are served exactly as before, and it never re-enables tools hidden by `--read-only` (#890).
 - Added root `gemini-extension.json` so Gemini CLI can crawl Last9 as an extension after the next tagged release; it points at the hosted Streamable HTTP MCP URL with `?toolsets=investigate&ref=gemini-ext` and uses `url` + `type: "http"` (not deprecated `httpUrl`) (#851).
