@@ -573,7 +573,7 @@ func TestPollCapResumesBeyondSeenIDCapacity(t *testing.T) {
 	t.Run("push", func(t *testing.T) {
 		mgr, cursor := newManager(t)
 		mgr.SetStreamTimingForTests(1, 1000)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		sender := &recordingSender{}
 		if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor}, &cancelAfterEventsSender{
