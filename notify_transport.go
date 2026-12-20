@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"last9-mcp/internal/events"
-	"last9-mcp/internal/toolsets"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -16,24 +15,20 @@ import (
 // sessionRegistry tracks active transport connections so custom server handlers
 // (such as events/stream) can push JSON-RPC notifications on stdio or in-memory sessions.
 type sessionRegistry struct {
-	mu            sync.RWMutex
-	conns         map[string]mcp.Connection
-	fallback      mcp.Connection
-	eventManagers []*events.Manager
-	recoverySet   string
-	recoveryOwned bool
+	mu              sync.RWMutex
+	conns           map[string]mcp.Connection
+	fallback        mcp.Connection
+	eventManagers   []*events.Manager
+	recoveryManager *events.Manager
 }
 
-func (r *sessionRegistry) addEventManager(manager *events.Manager, served toolsets.Set) bool {
+func (r *sessionRegistry) addEventManager(manager *events.Manager) {
 	if r == nil || manager == nil {
-		return false
+		return
 	}
 	r.mu.Lock()
-	owner := !r.recoveryOwned && toolSetKey(served) == r.recoverySet
-	r.recoveryOwned = r.recoveryOwned || owner
 	r.eventManagers = append(r.eventManagers, manager)
 	r.mu.Unlock()
-	return owner
 }
 
 func (r *sessionRegistry) closeEventManagers() {
@@ -43,18 +38,23 @@ func (r *sessionRegistry) closeEventManagers() {
 	r.mu.Lock()
 	managers := r.eventManagers
 	r.eventManagers = nil
+	recovery := r.recoveryManager
+	r.recoveryManager = nil
 	r.mu.Unlock()
 	for _, manager := range managers {
 		manager.Close()
 	}
+	if recovery != nil {
+		recovery.Close()
+	}
 }
 
 func newSessionRegistry() *sessionRegistry {
-	return newSessionRegistryForEvents(nil)
+	return &sessionRegistry{conns: map[string]mcp.Connection{}}
 }
 
-func newSessionRegistryForEvents(served toolsets.Set) *sessionRegistry {
-	return &sessionRegistry{conns: map[string]mcp.Connection{}, recoverySet: toolSetKey(served)}
+func newSessionRegistryForEvents(recovery *events.Manager) *sessionRegistry {
+	return &sessionRegistry{conns: map[string]mcp.Connection{}, recoveryManager: recovery}
 }
 
 func (r *sessionRegistry) register(conn mcp.Connection) {

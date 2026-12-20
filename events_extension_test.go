@@ -111,20 +111,21 @@ func TestCallerContextSetsTokenAndIdentity(t *testing.T) {
 	}
 }
 
-func TestSessionRegistryChoosesOneWebhookDispatcherOwner(t *testing.T) {
+func TestSessionRegistryUsesDedicatedWebhookDispatcher(t *testing.T) {
 	alerts := toolsets.Set{"alerts": {}}
-	logs := toolsets.Set{"logs": {}}
-	registry := newSessionRegistryForEvents(alerts)
+	recovery := events.NewManager(http.DefaultClient, models.Config{}, alerts)
+	registry := newSessionRegistryForEvents(recovery)
 	first := events.NewManager(http.DefaultClient, models.Config{}, nil)
 	second := events.NewManager(http.DefaultClient, models.Config{}, nil)
-	if registry.addEventManager(first, logs) {
-		t.Fatal("first narrowed manager became dispatcher owner")
+	registry.addEventManager(first)
+	registry.addEventManager(second)
+	if registry.recoveryManager != recovery {
+		t.Fatal("serving manager replaced the dedicated recovery manager")
 	}
-	if !registry.addEventManager(second, alerts) {
-		t.Fatal("configured startup manager did not become dispatcher owner")
-	}
-	if registry.addEventManager(events.NewManager(http.DefaultClient, models.Config{}, nil), alerts) {
-		t.Fatal("second startup manager also became dispatcher owner")
+	for _, manager := range registry.eventManagers {
+		if manager == recovery {
+			t.Fatal("dedicated recovery manager was registered as a serving manager")
+		}
 	}
 }
 

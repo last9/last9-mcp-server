@@ -34,6 +34,7 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/codemode"
+	"last9-mcp/internal/events"
 	"last9-mcp/internal/last9api"
 	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/models"
@@ -195,9 +196,15 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 }
 
 func toolsetServerBuilderWithRegistry(cfg models.Config) (func(toolsets.Set) (*last9mcp.Last9MCPServer, error), *sessionRegistry) {
+	recovery := events.NewManager(http.DefaultClient, cfg, cfg.ToolFilter.Tools)
+	recovery.StartWebhookDispatcher()
+	eventRegistry := newSessionRegistryForEvents(recovery)
+	return toolsetServerBuilderWithSharedRegistry(cfg, eventRegistry), eventRegistry
+}
+
+func toolsetServerBuilderWithSharedRegistry(cfg models.Config, eventRegistry *sessionRegistry) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 	var middleware []mcp.Middleware
 	var signalTracker *sessionsignals.Tracker
-	eventRegistry := newSessionRegistryForEvents(cfg.ToolFilter.Tools)
 	if cfg.HTTPMode {
 		middleware = append(middleware, userTokenMiddleware(cfg, newUserTokenVerifier(apiUserTokenCheck(cfg))))
 		if cfg.ReportToolSignals {
@@ -213,7 +220,7 @@ func toolsetServerBuilderWithRegistry(cfg models.Config) (func(toolsets.Set) (*l
 		c.ToolFilter.Tools = allowed
 		return buildServerWithState(c, signalTracker, eventRegistry, middleware...)
 	}
-	return build, eventRegistry
+	return build
 }
 
 func servingHTTPServer(cfg models.Config, startup *last9mcp.Last9MCPServer, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
@@ -420,7 +427,9 @@ func run() int {
 
 	// From here on, return instead of log.Fatal: os.Exit would skip the deferred telemetry flush.
 	if !cfg.HTTPMode {
-		reg := newSessionRegistry()
+		recovery := events.NewManager(http.DefaultClient, cfg, cfg.ToolFilter.Tools)
+		recovery.StartWebhookDispatcher()
+		reg := newSessionRegistryForEvents(recovery)
 		defer reg.closeEventManagers()
 		server, err := buildServerWithRegistry(cfg, reg)
 		if err != nil {
@@ -473,18 +482,15 @@ func run() int {
 	if cfg.HTTPMode {
 		altCfg := cfg
 		altCfg.CodeMode = !cfg.CodeMode
-		altBuild, altEventRegistry := toolsetServerBuilderWithRegistry(altCfg)
-		defer altEventRegistry.closeEventManagers()
+		altBuild := toolsetServerBuilderWithSharedRegistry(altCfg, eventRegistry)
 		readCfg := cfg
 		readCfg.ToolFilter.ReadOnly = true
 		readCfg.ToolFilter.AllowWrite = nil
 		readCfg.CodeMode = false
-		readBuild, readEventRegistry := toolsetServerBuilderWithRegistry(readCfg)
-		defer readEventRegistry.closeEventManagers()
+		readBuild := toolsetServerBuilderWithSharedRegistry(readCfg, eventRegistry)
 		readCodeCfg := readCfg
 		readCodeCfg.CodeMode = true
-		readCodeBuild, readCodeEventRegistry := toolsetServerBuilderWithRegistry(readCodeCfg)
-		defer readCodeEventRegistry.closeEventManagers()
+		readCodeBuild := toolsetServerBuilderWithSharedRegistry(readCodeCfg, eventRegistry)
 		httpServer := NewHTTPServer(server, cfg, build).
 			WithAlternateModeBuilder(altBuild).
 			WithReadOnlyBuilders(readBuild, readCodeBuild)

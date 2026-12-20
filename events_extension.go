@@ -32,9 +32,7 @@ func registerEvents(in eventRegistration) (*events.Manager, error) {
 	if err := registerEventsMethods(in.server.Server, manager, in.registry); err != nil {
 		return nil, err
 	}
-	if in.registry.addEventManager(manager, in.served) {
-		manager.StartWebhookDispatcher()
-	}
+	in.registry.addEventManager(manager)
 	in.server.Server.AddReceivingMiddleware(eventsHeaderMiddleware)
 	in.server.Server.AddReceivingMiddleware(eventsCapabilitiesMiddleware)
 	return manager, nil
