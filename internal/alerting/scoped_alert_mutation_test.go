@@ -2,12 +2,86 @@ package alerting
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+func TestScopedAlertMutationsNormalizeLabelHash(t *testing.T) {
+	tests := []struct {
+		name      string
+		labelHash string
+		want      string
+	}{
+		{name: "omitted"},
+		{name: "whitespace only", labelHash: " \t "},
+		{name: "instance", labelHash: " pod-a ", want: "pod-a"},
+	}
+
+	for _, tt := range tests {
+		t.Run("acknowledge/"+tt.name, func(t *testing.T) {
+			var claimBody map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/alerts/monitor":
+					_, _ = w.Write([]byte(`{"alert_rules":[{"alert_group_id":"g","rule_id":"r","rule_type":"static","state":"firing","alerts":[{"label_hash":"pod-a","state":"firing"}]}]}`))
+				case "/alert-episode-claims/claim":
+					body, _ := io.ReadAll(r.Body)
+					_ = json.Unmarshal(body, &claimBody)
+					_, _ = w.Write([]byte(ackClaimJSON))
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			res, _, err := NewAcknowledgeAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, AcknowledgeAlertArgs{
+				AlertGroupID: "g", RuleID: "r", RuleType: "static", LabelHash: tt.labelHash,
+			})
+			if err != nil || res.IsError {
+				t.Fatalf("acknowledge label_hash=%q: res=%v err=%v", tt.labelHash, res, err)
+			}
+			assertOptionalStringField(t, claimBody, "label_hash", tt.want)
+		})
+
+		t.Run("reassign/"+tt.name, func(t *testing.T) {
+			var reassignBody map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(body, &reassignBody)
+				_, _ = w.Write([]byte(reassignClaimJSON))
+			}))
+			t.Cleanup(srv.Close)
+
+			res, _, err := NewReassignAlertHandler(srv.Client(), testAlertMutationConfig(srv.URL))(context.Background(), nil, ReassignAlertArgs{
+				AlertGroupID: "g", RuleID: "r", RuleType: "static", LabelHash: tt.labelHash, OwnerUserID: "u2",
+			})
+			if err != nil || res.IsError {
+				t.Fatalf("reassign label_hash=%q: res=%v err=%v", tt.labelHash, res, err)
+			}
+			assertOptionalStringField(t, reassignBody, "label_hash", tt.want)
+		})
+	}
+}
+
+func assertOptionalStringField(t *testing.T, body map[string]any, field, want string) {
+	t.Helper()
+	got, present := body[field]
+	if want == "" {
+		if present {
+			t.Fatalf("%s=%v, want omitted", field, got)
+		}
+		return
+	}
+	if got != want {
+		t.Fatalf("%s=%v, want %q", field, got, want)
+	}
+}
 
 func TestScopedAlertMutationsValidateSeverityBeforeRequests(t *testing.T) {
 	tests := []struct {
