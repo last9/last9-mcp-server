@@ -497,7 +497,12 @@ func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
 		}
 		delivered := true
 		for _, occurrence := range polled.Events {
-			if err := m.store.Deliver(dispatchCtx, sub, occurrence, cursor); err != nil {
+			if occurrence.Cursor == nil {
+				dispatchErr = errors.Join(dispatchErr, errors.New("event occurrence is missing its continuation cursor"))
+				delivered = false
+				break
+			}
+			if err := m.store.Deliver(dispatchCtx, sub, occurrence, *occurrence.Cursor); err != nil {
 				dispatchErr = errors.Join(dispatchErr, err)
 				delivered = false
 				break
