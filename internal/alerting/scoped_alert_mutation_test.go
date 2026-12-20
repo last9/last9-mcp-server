@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -15,6 +16,7 @@ func TestScopedAlertMutationsValidateSeverityBeforeRequests(t *testing.T) {
 		valid    bool
 	}{
 		{name: "omitted", valid: true},
+		{name: "whitespace only", severity: " \t ", valid: true},
 		{name: "breach", severity: "breach", valid: true},
 		{name: "threat", severity: "threat", valid: true},
 		{name: "invalid", severity: "critical"},
@@ -24,7 +26,7 @@ func TestScopedAlertMutationsValidateSeverityBeforeRequests(t *testing.T) {
 		t.Run("acknowledge/"+tt.name, func(t *testing.T) {
 			requests := 0
 			monitorSeverity := tt.severity
-			if monitorSeverity == "" {
+			if strings.TrimSpace(monitorSeverity) == "" {
 				monitorSeverity = "breach"
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
