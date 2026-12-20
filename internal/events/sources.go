@@ -250,6 +250,7 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	if occurrences == nil {
 		occurrences = []EventOccurrence{}
 	}
+	occurrences = occurrencesAfter(occurrences, previous.LastTimestamp, previous.LastID)
 	if err := m.assignOccurrenceCursors(occurrences, previous); err != nil {
 		return nil, "", false, err
 	}
@@ -258,8 +259,25 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 		occurrences = occurrences[:maxPollOccurrences]
 		return occurrences, *occurrences[len(occurrences)-1].Cursor, true, nil
 	}
+	if len(occurrences) > 0 {
+		terminal.LastTimestamp = occurrences[len(occurrences)-1].Timestamp
+		terminal.LastID = occurrences[len(occurrences)-1].EventID
+	}
 	cursor, err := encodeCursor(terminal, m.cursorKey)
 	return occurrences, cursor, false, err
+}
+
+func occurrencesAfter(occurrences []EventOccurrence, timestamp, eventID string) []EventOccurrence {
+	if timestamp == "" {
+		return occurrences
+	}
+	filtered := occurrences[:0]
+	for _, occurrence := range occurrences {
+		if occurrence.Timestamp > timestamp || occurrence.Timestamp == timestamp && occurrence.EventID > eventID {
+			filtered = append(filtered, occurrence)
+		}
+	}
+	return filtered
 }
 
 func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState) error {
@@ -710,12 +728,14 @@ func cloneCursorState(prev cursorState, now time.Time) cursorState {
 		stateCopy[k] = v
 	}
 	return cursorState{
-		Version:  cursorVersion,
-		Event:    prev.Event,
-		SinceMs:  now.UnixMilli(),
-		Seen:     append([]string(nil), prev.Seen...),
-		State:    stateCopy,
-		Overflow: prev.Overflow,
+		Version:       cursorVersion,
+		Event:         prev.Event,
+		SinceMs:       now.UnixMilli(),
+		LastTimestamp: prev.LastTimestamp,
+		LastID:        prev.LastID,
+		Seen:          append([]string(nil), prev.Seen...),
+		State:         stateCopy,
+		Overflow:      prev.Overflow,
 	}
 }
 

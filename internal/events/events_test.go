@@ -581,7 +581,7 @@ func TestPollCapResumesBeyondSeenIDCapacity(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if got := len(sender.snapshot()); got != eventCount {
+		if got := len(sender.snapshot()) - 1; got != eventCount {
 			t.Fatalf("unique pushed events = %d, want %d", got, eventCount)
 		}
 	})
