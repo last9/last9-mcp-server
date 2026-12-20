@@ -697,6 +697,99 @@ func TestOlderStateTransitionsReachEveryDeliveryMode(t *testing.T) {
 	}
 }
 
+func TestChangeEventContinuationKeepsLateVisibleSample(t *testing.T) {
+	baseTime := time.Date(2026, 12, 20, 10, 0, 1, 0, time.UTC)
+	lateTime := baseTime.Add(400 * time.Millisecond)
+	decodedBaseTime := time.UnixMilli(int64(float64(baseTime.UnixMilli()) / 1000 * 1000)).UTC()
+	decodedLateTime := time.UnixMilli(int64(float64(lateTime.UnixMilli()) / 1000 * 1000)).UTC()
+	baseName := "baseline"
+	baseID := deterministicID("chg", baseName, "start", "checkout", "prod", decodedBaseTime.Format(time.RFC3339Nano))
+	lateNames := map[string]string{}
+	for i := 0; len(lateNames) < 2; i++ {
+		name := fmt.Sprintf("delayed-%d", i)
+		id := deterministicID("chg", name, "start", "checkout", "prod", decodedLateTime.Format(time.RFC3339Nano))
+		if id < baseID {
+			lateNames["id_before"] = name
+		} else if id > baseID {
+			lateNames["id_after"] = name
+		}
+	}
+
+	for order, lateName := range lateNames {
+		t.Run(order, func(t *testing.T) {
+			for _, mode := range []string{"poll", "push", "webhook"} {
+				t.Run(mode, func(t *testing.T) {
+					var phase atomic.Int32
+					upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						values := []map[string]any{{
+							"metric": map[string]any{"event_name": baseName, "event_state": "start", "service_name": "checkout", "deployment_environment": "prod"},
+							"values": [][]any{{float64(baseTime.UnixMilli()) / 1000, "1"}},
+						}}
+						if phase.Load() > 0 {
+							values = append(values, map[string]any{
+								"metric": map[string]any{"event_name": lateName, "event_state": "start", "service_name": "checkout", "deployment_environment": "prod"},
+								"values": [][]any{{float64(lateTime.UnixMilli()) / 1000, "1"}},
+							})
+						}
+						_ = json.NewEncoder(w).Encode(values)
+					}))
+					defer upstream.Close()
+
+					now := baseTime
+					mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+					mgr.SetClockForTests(func() time.Time { return now })
+					initial, err := encodeCursor(cursorState{
+						Event: EventChangeEventRecorded, SinceMs: baseTime.Add(-time.Second).UnixMilli(), State: map[string]string{},
+					}, mgr.cursorKey)
+					if err != nil {
+						t.Fatal(err)
+					}
+					first, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &initial})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(first.Events) != 1 {
+						t.Fatalf("initial events = %d, want 1", len(first.Events))
+					}
+
+					phase.Store(1)
+					now = lateTime
+					switch mode {
+					case "poll":
+						result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: first.Cursor})
+						if err != nil {
+							t.Fatal(err)
+						}
+						if len(result.Events) != 1 || result.Events[0].Data["event_name"] != lateName {
+							t.Fatalf("delayed events = %+v, want %q", result.Events, lateName)
+						}
+					case "push":
+						ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+						sender := &cancelingSender{cancel: cancel}
+						if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventChangeEventRecorded, Cursor: first.Cursor}, sender); err != nil {
+							t.Fatal(err)
+						}
+						if len(sender.events) != 1 || sender.events[0].Data["event_name"] != lateName {
+							t.Fatalf("delayed pushed events = %+v, want %q", sender.events, lateName)
+						}
+					case "webhook":
+						store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
+							ID: "sub", EventName: EventChangeEventRecorded, Cursor: *first.Cursor,
+						}}
+						mgr.SetSubscriptionStoreForTests(store)
+						if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
+							t.Fatal(err)
+						}
+						if store.deliveries != 1 {
+							t.Fatalf("delayed webhook deliveries = %d, want 1", store.deliveries)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func overflowAlertManager(t *testing.T) (*Manager, string) {
 	t.Helper()
 	rules := make([]map[string]any, maxStateEntries+1)
