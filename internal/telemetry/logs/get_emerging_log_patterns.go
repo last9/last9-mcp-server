@@ -93,6 +93,10 @@ type EmergingLogPatternsResult struct {
 
 // QueryEmergingLogPatterns samples baseline/current windows and returns emerging log patterns.
 func QueryEmergingLogPatterns(ctx context.Context, client *http.Client, cfg models.Config, args GetEmergingLogPatternsArgs) (EmergingLogPatternsResult, error) {
+	cfg, err := cfg.ResolveRegion(args.Region)
+	if err != nil {
+		return EmergingLogPatternsResult{}, err
+	}
 	scope, err := newLogPatternScope(args.LogPatternScopeArgs)
 	if err != nil {
 		return EmergingLogPatternsResult{}, err
