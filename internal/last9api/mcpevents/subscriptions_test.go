@@ -96,3 +96,20 @@ func TestSubscriptionLifecycleClient(t *testing.T) {
 		t.Fatalf("DeleteSubscription = %v", err)
 	}
 }
+
+func TestDeleteSubscriptionEscapesIDPathSegment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.EscapedPath() != "/mcp_event_subscriptions/sub%2F..%2Fetc" {
+			t.Errorf("request = %s %s", r.Method, r.URL.EscapedPath())
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	client := last9api.NewClient(srv.Client(), testAPIConfig(srv.URL))
+	if err := DeleteSubscription(context.Background(), client, "sub/../etc"); err != nil {
+		t.Fatalf("DeleteSubscription = %v", err)
+	}
+}
