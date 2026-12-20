@@ -26,6 +26,16 @@ type ReassignAlertArgs struct {
 	OwnerUserID  string `json:"owner_user_id,omitempty" jsonschema:"ID; excludes owner_email"`
 }
 
+func (args ReassignAlertArgs) episode() alertEpisode {
+	return alertEpisode{
+		AlertGroupID: args.AlertGroupID,
+		RuleID:       args.RuleID,
+		RuleType:     args.RuleType,
+		Severity:     strings.TrimSpace(args.Severity),
+		LabelHash:    strings.TrimSpace(args.LabelHash),
+	}
+}
+
 func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ReassignAlertArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args ReassignAlertArgs) (*mcp.CallToolResult, any, error) {
 		if strings.TrimSpace(args.AlertGroupID) == "" || strings.TrimSpace(args.RuleID) == "" || strings.TrimSpace(args.RuleType) == "" {
@@ -49,7 +59,7 @@ func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(contex
 			}
 			if ownerID == "" {
 				// Name an unknown alert before the email: it is the more basic mistake.
-				if refusal, err := requireRecentAlert(ctx, api, alertEpisode{AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType}); refusal != nil || err != nil {
+				if refusal, err := requireRecentAlert(ctx, api, args.episode()); refusal != nil || err != nil {
 					return refusal, nil, err
 				}
 				return utils.ToolErrorResult("no active user with that email"), nil, nil
@@ -64,7 +74,7 @@ func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(contex
 			OwnerUserID:  ownerID,
 		})
 		if err != nil {
-			return reassignErrorResult(ctx, api, err, alertEpisode{AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType})
+			return reassignErrorResult(ctx, api, err, args.episode())
 		}
 		raw, err := json.Marshal(claim)
 		if err != nil {
