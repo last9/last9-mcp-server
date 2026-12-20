@@ -115,7 +115,7 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 	err := apievents.DeleteSubscription(ctx, s.client(), id)
 	var upstreamErr *utils.UpstreamHTTPError
 	if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
-		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+		return NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", map[string]string{"feature": DeliveryModeWebhook})
 	}
 	return err
 }

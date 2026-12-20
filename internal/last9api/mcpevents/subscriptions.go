@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"last9-mcp/internal/last9api"
 )
@@ -102,7 +103,7 @@ func ListSubscriptions(ctx context.Context, client *last9api.Client) ([]Subscrip
 func GetSubscription(ctx context.Context, client *last9api.Client, subscriptionID string) (Subscription, error) {
 	var out Subscription
 	err := client.Do(ctx, "get event subscription",
-		last9api.Request{Method: http.MethodGet, Path: fmt.Sprintf("%s/%s", pathEventSubscriptions, subscriptionID)},
+		last9api.Request{Method: http.MethodGet, Path: fmt.Sprintf("%s/%s", pathEventSubscriptions, url.PathEscape(subscriptionID))},
 		&out,
 		last9api.WithRequiredBody(),
 		last9api.WithMaxResponseBytes(maxResponseBytes),
@@ -116,7 +117,7 @@ func GetSubscription(ctx context.Context, client *last9api.Client, subscriptionI
 // DeleteSubscription calls DELETE /mcp_event_subscriptions/{id}.
 func DeleteSubscription(ctx context.Context, client *last9api.Client, subscriptionID string) error {
 	return client.Do(ctx, "delete event subscription",
-		last9api.Request{Method: http.MethodDelete, Path: fmt.Sprintf("%s/%s", pathEventSubscriptions, subscriptionID)},
+		last9api.Request{Method: http.MethodDelete, Path: fmt.Sprintf("%s/%s", pathEventSubscriptions, url.PathEscape(subscriptionID))},
 		nil,
 	)
 }
@@ -127,7 +128,7 @@ func DeliverEvent(ctx context.Context, client *last9api.Client, in DeliverEventI
 	err := client.Do(ctx, "deliver event occurrence",
 		last9api.Request{
 			Method: http.MethodPost,
-			Path:   fmt.Sprintf("%s/%s/deliver", pathEventSubscriptions, in.SubscriptionID),
+			Path:   fmt.Sprintf("%s/%s/deliver", pathEventSubscriptions, url.PathEscape(in.SubscriptionID)),
 			Body:   in,
 		},
 		&out,
