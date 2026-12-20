@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Dynamic probe management tools (`create_dynamic_probe`, `list_dynamic_probes`, `get_dynamic_probe`, `delete_dynamic_probe`) in the `traces` toolset, backed by optional `LAST9_DYNAMIC_PROBES_URL` and `LAST9_DYNAMIC_PROBES_TOKEN` env/flag config (ENG-3333).
 - Tools that accept `env` now also accept `environment` (and vice versa) across standard MCP and Code Mode calls, with zero extra schema tokens; an explicit non-blank canonical field always wins on conflicts, and non-string aliases remain rejected (#942).
 - Log, trace, dashboard preview/validation, pattern, and workspace overview query tools accept an optional `region` that resolves a unique cached datasource (including `ClusterID` for deep links) and rejects missing or ambiguous matches before I/O (#716).
 - `get_alert_evidence` attributes a firing alert episode to ranked contributing dimensions and returns pre-scoped related searches (#926).

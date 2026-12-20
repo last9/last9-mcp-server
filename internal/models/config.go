@@ -70,6 +70,10 @@ type Config struct {
 	PrometheusUsername string // Username for Prometheus authentication
 	PrometheusPassword string // Password for Prometheus authentication
 
+	// Optional eBPF sensor dynamic probes endpoint and bearer token.
+	DynamicProbesURL   string
+	DynamicProbesToken string
+
 	ClusterID string // Cluster ID from datasource (for dashboard deep links)
 
 	ServerVersion string // This binary's release version, sent with feedback

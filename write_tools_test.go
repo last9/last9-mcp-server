@@ -93,16 +93,19 @@ var writeToolFixtures = map[string]writeToolFixture{
 		reads: map[string]string{"/notification_settings/": `[{"id":7,"name":"oncall","type":"slack"}]`},
 	},
 	"create_alert_from_chart": {args: `{"surface":"discover-service","chart_key":"error_rate","service_name":"checkout","signal_key":"error_rate","name":"checkout errors"}`},
+	"create_dynamic_probe":    {args: `{"service_name":"checkout","path_prefix":"/v1/orders"}`},
+	"delete_dynamic_probe":    {args: `{"probe_id":"probe-1"}`},
 }
 
 func writeToolTestConfig(baseURL string) models.Config {
 	return models.Config{
-		APIBaseURL:   baseURL,
-		ActionURL:    baseURL,
-		Region:       "us-east-1",
-		ClusterID:    "cluster-1",
-		OrgSlug:      "test-org",
-		TokenManager: &auth.TokenManager{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)},
+		APIBaseURL:       baseURL,
+		ActionURL:        baseURL,
+		DynamicProbesURL: baseURL,
+		Region:           "us-east-1",
+		ClusterID:        "cluster-1",
+		OrgSlug:          "test-org",
+		TokenManager:     &auth.TokenManager{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)},
 	}
 }
 

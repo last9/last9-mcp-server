@@ -36,6 +36,10 @@ var named = map[string][]string{
 		"get_trace_attribute_deviations",
 		"get_trace_waterfall",
 		"get_exceptions",
+		"create_dynamic_probe",
+		"list_dynamic_probes",
+		"get_dynamic_probe",
+		"delete_dynamic_probe",
 	},
 	"metrics": {
 		"did_you_mean",

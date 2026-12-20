@@ -1,0 +1,1 @@
+List active and recently expired dynamic capture probes on the configured eBPF sensor (`LAST9_DYNAMIC_PROBES_URL`). Takes no parameters.

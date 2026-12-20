@@ -70,6 +70,8 @@ func SetupConfig(defaults models.Config) (models.Config, error) {
 	fs.StringVar(&cfg.RefreshToken, "refresh_token", "", "Last9 refresh token for authentication")
 	fs.StringVar(&cfg.DatasourceName, "datasource", os.Getenv("LAST9_DATASOURCE"), "Datasource name to use (overrides default datasource)")
 	fs.StringVar(&cfg.APIHost, "api_host", os.Getenv("LAST9_API_HOST"), "API host (defaults to app.last9.io)")
+	fs.StringVar(&cfg.DynamicProbesURL, "dynamic_probes_url", os.Getenv("LAST9_DYNAMIC_PROBES_URL"), "Optional eBPF sensor base URL for dynamic probe tools")
+	fs.StringVar(&cfg.DynamicProbesToken, "dynamic_probes_token", os.Getenv("LAST9_DYNAMIC_PROBES_TOKEN"), "Optional bearer token for dynamic probe tools")
 	fs.BoolVar(&cfg.DisableTelemetry, "disable_telemetry", true, "Disable OpenTelemetry tracing/metrics")
 	fs.BoolVar(&cfg.ReportToolSignals, "report-tool-signals", false, "Report content-free per-session tool struggle signals (env LAST9_REPORT_TOOL_SIGNALS)")
 	fs.BoolVar(&cfg.UseLogSearchAPI, "use_log_search_api", false, "Route get_logs through the server-side log search API instead of client-side chunking")

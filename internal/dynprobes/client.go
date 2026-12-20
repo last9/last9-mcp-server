@@ -1,0 +1,86 @@
+// Package dynprobes exposes MCP tools for bounded on-demand dynamic probes
+// backed by an eBPF sensor's /debug/probes HTTP API.
+package dynprobes
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
+)
+
+const (
+	defaultTimeout = 10 * time.Second
+	maxRespBytes   = 1 << 20
+)
+
+var errNotConfigured = errors.New("dynamic probes endpoint not configured: set LAST9_DYNAMIC_PROBES_URL")
+
+type apiClient struct {
+	baseURL string
+	token   string
+	http    *http.Client
+}
+
+func newAPIClient(client *http.Client, cfg models.Config) (*apiClient, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.DynamicProbesURL), "/")
+	if base == "" {
+		return nil, errNotConfigured
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("invalid LAST9_DYNAMIC_PROBES_URL %q: must be an http(s) URL", cfg.DynamicProbesURL)
+	}
+	hc := client
+	if hc == nil {
+		hc = &http.Client{Timeout: defaultTimeout}
+	}
+	return &apiClient{baseURL: base, token: strings.TrimSpace(cfg.DynamicProbesToken), http: hc}, nil
+}
+
+func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]byte, int, error) {
+	var reader io.Reader
+	if body != nil {
+		buf, err := json.Marshal(body)
+		if err != nil {
+			return nil, 0, fmt.Errorf("encode request: %w", err)
+		}
+		reader = bytes.NewReader(buf)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+	if err != nil {
+		return nil, 0, fmt.Errorf("build request: %w", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, 0, utils.MarkUnknownWriteOutcome(req, nil, fmt.Errorf("dynamic probes request failed: %w", err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes))
+	if err != nil {
+		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, fmt.Errorf("read response: %w", err))
+	}
+	if resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(data))
+		if msg == "" {
+			msg = http.StatusText(resp.StatusCode)
+		}
+		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, fmt.Errorf("dynamic probes HTTP %d: %s", resp.StatusCode, msg))
+	}
+	return data, resp.StatusCode, nil
+}

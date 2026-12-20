@@ -33,6 +33,8 @@ var writeTools = map[string]struct{ destructive, idempotent bool }{
 	"create_alert_from_chart":     {destructive: false, idempotent: false},
 	"create_kpi":                  {destructive: false, idempotent: false},
 	"create_alert_group":          {destructive: false, idempotent: false},
+	"create_dynamic_probe":        {destructive: false, idempotent: false},
+	"delete_dynamic_probe":        {destructive: true, idempotent: true},
 }
 
 func TestDumpToolsServesAnnotations(t *testing.T) {
