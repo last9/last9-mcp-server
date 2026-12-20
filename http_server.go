@@ -334,7 +334,7 @@ func withRequestLifetime(next http.Handler) http.Handler {
 // call ends, as when the client cancels or disconnects. Outside HTTP it returns ctx.
 func stopWithRequest(ctx context.Context) (context.Context, context.CancelFunc) {
 	request, ok := ctx.Value(requestLifetimeKey{}).(context.Context)
-	if !ok {
+	if !ok || request == nil {
 		return ctx, func() {}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -343,6 +343,12 @@ func stopWithRequest(ctx context.Context) (context.Context, context.CancelFunc) 
 		stop()
 		cancel()
 	}
+}
+
+// detachRequestLifetime preserves request context values for a background task
+// while severing cancellation from the initiating HTTP request.
+func detachRequestLifetime(ctx context.Context) context.Context {
+	return context.WithValue(context.WithoutCancel(ctx), requestLifetimeKey{}, nil)
 }
 
 func cancelHTTPRequestsOn(shutdown context.Context, next http.Handler) http.Handler {
