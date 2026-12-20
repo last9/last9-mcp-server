@@ -231,6 +231,15 @@ func TestRegionDescriptionFilesPreserveEOF(t *testing.T) {
 	}
 }
 
+func TestGetLogPatternsDescriptionDoesNotCompeteWithGetLogs(t *testing.T) {
+	if strings.Contains(prompts.GetLogPatternsDescription, "call this first") {
+		t.Fatal("get_log_patterns description routes general log investigations away from get_logs")
+	}
+	if !strings.Contains(prompts.GetLogPatternsDescription, "Set `region` to match log discovery") {
+		t.Fatal("get_log_patterns description must preserve cross-region discovery guidance")
+	}
+}
+
 func TestPromptDescriptionEmbedsMatchMarkdownFiles(t *testing.T) {
 	for name, body := range promptDescriptionFiles {
 		t.Run(name, func(t *testing.T) {
