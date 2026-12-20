@@ -406,7 +406,6 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if err != nil {
 		return nil, err
 	}
-	m.startWebhookDispatcher()
 	cursorCopy := saved.Cursor
 	return &SubscribeEventsResult{
 		ResultType:     "complete",

@@ -771,6 +771,7 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 	memStore.SetHTTPClientForTests(receiver.Client())
 	mgr.SetSubscriptionStoreForTests(memStore)
 	mgr.SetWebhookTimingForTests(10)
+	mgr.StartWebhookDispatcher()
 	defer mgr.Close()
 
 	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
@@ -856,6 +857,7 @@ func TestWebhookDispatchUsesSubscriberAuthorization(t *testing.T) {
 	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
 	store := &authorizationRecordingStore{delivered: make(chan string, 1), ready: make(chan struct{})}
 	mgr.SetSubscriptionStoreForTests(store)
+	mgr.StartWebhookDispatcher()
 	defer mgr.Close()
 	ctx := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "subscriber-token"), "subscriber-token")
 	if _, err := mgr.Subscribe(ctx, &SubscribeEventsParams{
