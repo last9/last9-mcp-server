@@ -29,7 +29,7 @@ type eventRegistration struct {
 
 func registerEvents(in eventRegistration) (*events.Manager, error) {
 	manager := events.NewManager(http.DefaultClient, in.cfg, in.served)
-	if err := registerEventsMethods(in.server.Server, manager, in.registry); err != nil {
+	if err := registerEventsMethods(in.server.Server, manager, in.registry, !in.cfg.ToolFilter.ReadOnly); err != nil {
 		return nil, err
 	}
 	in.registry.addEventManager(manager)
@@ -38,7 +38,7 @@ func registerEvents(in eventRegistration) (*events.Manager, error) {
 	return manager, nil
 }
 
-func registerEventsMethods(server *mcp.Server, manager *events.Manager, reg *sessionRegistry) error {
+func registerEventsMethods(server *mcp.Server, manager *events.Manager, reg *sessionRegistry, allowMutations bool) error {
 	if err := mcp.AddReceivingCustomMethod(server, "events/list", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.ListEventsParams,
 	) (*events.ListEventsResult, error) {
@@ -77,6 +77,10 @@ func registerEventsMethods(server *mcp.Server, manager *events.Manager, reg *ses
 		return events.RunStream(ctx, manager, params, sessionNotificationSender{reg: reg, sessionID: sessionID})
 	}); err != nil {
 		return err
+	}
+
+	if !allowMutations {
+		return nil
 	}
 
 	if err := mcp.AddReceivingCustomMethod(server, "events/subscribe", func(
