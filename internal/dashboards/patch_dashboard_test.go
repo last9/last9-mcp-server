@@ -315,6 +315,30 @@ func TestPatchDashboard_SetVariable(t *testing.T) {
 	}
 }
 
+func TestPatchDashboard_RejectsIncompleteVariableWithoutWriting(t *testing.T) {
+	ps := newPatchServer(t)
+	_, err := ps.patch(t, `[{"op":"set_variable","variable":{"target":"zone","display_name":"Zone"}}]`)
+	want := `ops[0] (set_variable): variable.type is required; supported types are static, label and adhoc; for a metric label use type "label", source "zone", and optional matches ["metric_name"]; nothing was written`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	if len(ps.puts) != 0 {
+		t.Fatalf("PUT count = %d, want 0", len(ps.puts))
+	}
+}
+
+func TestPatchDashboard_RejectsVariableNameWithoutTargetBeforeWriting(t *testing.T) {
+	ps := newPatchServer(t)
+	_, err := ps.patch(t, `[{"op":"set_variable","variable":{"name":"zone","type":"static","values":["prod"]}}]`)
+	want := `ops[0] (set_variable): variable.target is required; nothing was written`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	if len(ps.puts) != 0 {
+		t.Fatalf("PUT count = %d, want 0", len(ps.puts))
+	}
+}
+
 func TestPatchDashboard_PreservesMetadataAndSendsRegion(t *testing.T) {
 	ps := newPatchServer(t)
 	result, err := ps.patch(t, `[{"op":"set_title","title":"x"}]`)

@@ -153,7 +153,7 @@ func bindToolFilterFlags(fs *flag.FlagSet) (*toolFilterFlags, error) {
 		return nil, err
 	}
 	f := &toolFilterFlags{}
-	fs.StringVar(&f.toolsets, "toolsets", toolsets.SpecFromEnv(), "Comma-separated MCP toolsets to expose (logs,traces,metrics,alerts,dashboards,profiles,grafana,investigate,all). Empty or all = full surface")
+	fs.StringVar(&f.toolsets, "toolsets", toolsets.SpecFromEnv(), "Comma-separated MCP toolsets to expose (logs,traces,metrics,alerts,dashboards,loops,profiles,rum,grafana,investigate,all). Empty or all = full surface")
 	fs.BoolVar(&f.readOnly, "read-only", readOnly, "Serve only read-only tools (env LAST9_MCP_READ_ONLY)")
 	fs.StringVar(&f.allowWrite, "allow-write-tools", toolsets.AllowWriteSpecFromEnv(), "Comma-separated write tools still served with --read-only (env LAST9_MCP_ALLOW_WRITE_TOOLS)")
 	fs.BoolVar(&f.codeMode, "code-mode", codeMode, "Serve search_tools and execute_code for read-only tools instead of individual read tools; Linux only (env LAST9_MCP_CODE_MODE)")
@@ -209,6 +209,20 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 	}
 }
 
+func servingHTTPServer(cfg models.Config, startup *last9mcp.Last9MCPServer, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+	altCfg := cfg
+	altCfg.CodeMode = !cfg.CodeMode
+	readCfg := cfg
+	readCfg.ToolFilter.ReadOnly = true
+	readCfg.ToolFilter.AllowWrite = nil
+	readCfg.CodeMode = false
+	readCodeCfg := readCfg
+	readCodeCfg.CodeMode = true
+	return NewHTTPServer(startup, cfg, build).
+		WithAlternateModeBuilder(toolsetServerBuilder(altCfg)).
+		WithReadOnlyBuilders(toolsetServerBuilder(readCfg), toolsetServerBuilder(readCodeCfg))
+}
+
 // buildServer creates the served MCP server for cfg.ToolFilter: resources,
 // prompts, tools and the instructions that name them, behind middleware.
 // middleware is added last so it runs before the per-tool argument middleware.
@@ -231,16 +245,19 @@ func buildServerWithSignalTracker(cfg models.Config, tracker *sessionsignals.Tra
 	server.Server.AddReceivingMiddleware(ensureInitializedParams)
 	registerReferenceResources(server)
 	workflows.Register(server)
-	served, known, err := registerToolsAndInstructions(server, cfg)
+	surface, err := registerToolsSurfaceAndInstructions(server, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the served surface: %w", err)
 	}
-	registry := skillCatalogContext{served: served, known: known}
+	registry := skillCatalogContext{served: surface.available, known: surface.known}
 	if err := registerSkills(server, cfg.ToolFilter, registry); err != nil {
 		return nil, fmt.Errorf("failed to register skills: %w", err)
 	}
+	if err := registerTasks(server, tasksOptions{ReadOnlyTools: surface.readOnly}); err != nil {
+		return nil, fmt.Errorf("failed to register tasks: %w", err)
+	}
 	if tracker != nil {
-		middleware = append(middleware, tracker.MiddlewareFor(served.Allows))
+		middleware = append(middleware, tracker.MiddlewareFor(surface.available.Allows))
 	}
 	server.Server.AddReceivingMiddleware(middleware...)
 	return server, nil
@@ -415,9 +432,7 @@ func run() int {
 	}
 
 	if cfg.HTTPMode {
-		altCfg := cfg
-		altCfg.CodeMode = !cfg.CodeMode
-		httpServer := NewHTTPServer(server, cfg, build).WithAlternateModeBuilder(toolsetServerBuilder(altCfg))
+		httpServer := servingHTTPServer(cfg, server, build)
 		if err := httpServer.Start(); err != nil {
 			slog.Error("HTTP server error", "error", err)
 			return 1
