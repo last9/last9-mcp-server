@@ -389,6 +389,94 @@ func TestHTTPEventsStreamEnforcesUserTokenInHTTPMode(t *testing.T) {
 	}
 }
 
+func TestRawNarrowedEventsStreamBindsCursorToVerifiedCaller(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600, "window": 900, "alert_rules": []any{},
+		})
+	}))
+	defer upstream.Close()
+
+	cfg := models.Config{
+		HTTPMode: true, APIBaseURL: upstream.URL, RefreshToken: "raw-stream-cursor-key",
+		TokenManager: &auth.TokenManager{AccessToken: "api-token", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+	alerts, err := toolsets.Parse("alerts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := events.NewManager(upstream.Client(), cfg, alerts)
+	mgr.SetStreamTimingForTests(20, 15)
+	userA := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-a"})
+	userB := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-b"})
+	baseline, err := mgr.Poll(callerContext(context.Background(), userA, true), &events.PollEventsParams{Name: events.EventAlertStateChanged})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server, err := buildServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Shutdown(context.Background())
+	httpServer := NewHTTPServer(server, cfg, func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+		c := cfg
+		c.ToolFilter.Tools = allowed
+		return buildServer(c)
+	})
+	httpServer.verifier = newUserTokenVerifier(func(context.Context, string) error { return nil })
+	httpServer.eventsManagers[toolSetKey(alerts)] = mgr
+	ts := httptest.NewServer(httpServer.Handler())
+	defer ts.Close()
+
+	call := func(ctx context.Context, token string) (*http.Response, error) {
+		body, marshalErr := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "events/stream",
+			"params": map[string]any{"name": events.EventAlertStateChanged, "cursor": baseline.Cursor},
+		})
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+		req.Header.Set("X-Last9-Toolsets", "alerts")
+		return http.DefaultClient.Do(req)
+	}
+
+	other, err := call(context.Background(), userB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherBody := new(bytes.Buffer)
+	_, _ = otherBody.ReadFrom(other.Body)
+	other.Body.Close()
+	if !strings.Contains(otherBody.String(), "event cursor belongs to a different caller") {
+		t.Fatalf("cross-caller stream response = %s", otherBody.String())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	same, err := call(ctx, userA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner := bufio.NewScanner(same.Body)
+	foundActive := false
+	for scanner.Scan() {
+		if strings.Contains(scanner.Text(), events.NotifyActive) {
+			foundActive = true
+			break
+		}
+	}
+	same.Body.Close()
+	if !foundActive {
+		t.Fatal("same caller did not resume raw narrowed stream")
+	}
+}
+
 func TestNotifyTransportDeliversNotifications(t *testing.T) {
 	reg := newSessionRegistry()
 	st, ct := mcp.NewInMemoryTransports()

@@ -25,6 +25,7 @@ const (
 type cursorState struct {
 	Version        int               `json:"v"`
 	Event          string            `json:"e"`
+	Owner          string            `json:"o,omitempty"`
 	SinceMs        int64             `json:"s"`
 	LastTimestamp  string            `json:"ts,omitempty"`
 	LastID         string            `json:"id,omitempty"`
@@ -35,6 +36,13 @@ type cursorState struct {
 	State          map[string]string `json:"st,omitempty"`
 	Overflow       bool              `json:"overflow,omitempty"`
 	Continuation   string            `json:"c,omitempty"`
+}
+
+func cursorOwner(token string, key []byte) string {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("caller\x00"))
+	_, _ = mac.Write([]byte(token))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func encodeCursorContinuation(state cursorState) (string, error) {

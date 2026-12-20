@@ -374,7 +374,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 			initialCursor = *polled.Cursor
 		}
 	} else {
-		_, expired, err := m.decodeCursor(initialCursor, params.Name, m.now())
+		_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), m.cursorOwner(ctx))
 		if err != nil {
 			return nil, err
 		}

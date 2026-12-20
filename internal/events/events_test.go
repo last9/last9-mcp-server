@@ -406,20 +406,11 @@ func TestPollDoesNotCoalesceDifferentCallers(t *testing.T) {
 	defer upstream.Close()
 
 	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
-	cursor, err := encodeCursor(cursorState{
-		Version: cursorVersion,
-		Event:   EventAlertStateChanged,
-		SinceMs: time.Now().Add(-time.Minute).UnixMilli(),
-		State:   map[string]string{},
-	}, mgr.cursorKey)
-	if err != nil {
-		t.Fatal(err)
-	}
 	results := make(chan *PollEventsResult, 2)
 	for _, token := range []string{"user-a", "user-b"} {
 		go func(token string) {
 			ctx := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), token), token)
-			result, err := mgr.Poll(ctx, &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+			result, err := mgr.Poll(ctx, &PollEventsParams{Name: EventAlertStateChanged})
 			if err != nil {
 				t.Errorf("Poll(%s): %v", token, err)
 				return
@@ -435,13 +426,9 @@ func TestPollDoesNotCoalesceDifferentCallers(t *testing.T) {
 		t.Fatal("different callers were coalesced")
 	}
 	close(release)
-	got := map[string]bool{}
-	for range 2 {
-		result := <-results
-		got[result.Events[0].Data["rule_name"].(string)] = true
-	}
-	if len(got) != 2 {
-		t.Fatalf("different callers shared one poll result: %v", got)
+	first, second := <-results, <-results
+	if first.Cursor == nil || second.Cursor == nil || *first.Cursor == *second.Cursor {
+		t.Fatal("different callers received the same bootstrap cursor")
 	}
 }
 
@@ -1394,6 +1381,7 @@ func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
 	cursor, err := encodeCursor(cursorState{
 		Version: cursorVersion,
 		Event:   EventAlertStateChanged,
+		Owner:   cursorOwner("subscriber-token", key[:]),
 		SinceMs: time.Now().Add(-time.Minute).UnixMilli(),
 		State:   map[string]string{},
 	}, key[:])
@@ -1741,6 +1729,17 @@ func TestPollCursorIsBoundToVerifiedCallerAcrossManagerReplacement(t *testing.T)
 		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
 	}); err == nil {
 		t.Fatal("different caller resumed cursor")
+	}
+	if _, err := RunStream(callerB, second, &StreamEventsParams{
+		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+	}, &recordingSender{}); err == nil {
+		t.Fatal("different caller resumed push stream")
+	}
+	if _, err := second.Subscribe(callerB, &SubscribeEventsParams{
+		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "secret"},
+	}); err == nil {
+		t.Fatal("different caller resumed webhook subscription")
 	}
 	if _, err := second.Poll(callerA, &PollEventsParams{
 		Name: EventAlertStateChanged, Cursor: baseline.Cursor,

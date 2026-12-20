@@ -175,6 +175,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		rawCursor = strings.TrimSpace(*params.Cursor)
 	}
 	now := m.now().UTC()
+	owner := m.cursorOwner(ctx)
 	var prev cursorState
 	isBootstrap := rawCursor == ""
 	truncated := false
@@ -182,12 +183,13 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		prev = cursorState{
 			Version: cursorVersion,
 			Event:   params.Name,
+			Owner:   owner,
 			SinceMs: now.UnixMilli(),
 			State:   map[string]string{},
 		}
 	} else {
 		var expired bool
-		prev, expired, err = m.decodeCursor(rawCursor, params.Name, now)
+		prev, expired, err = m.decodeCursorForOwner(rawCursor, params.Name, now, owner)
 		if err != nil {
 			return nil, err
 		}
@@ -197,6 +199,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 			prev = cursorState{
 				Version: cursorVersion,
 				Event:   params.Name,
+				Owner:   owner,
 				SinceMs: now.UnixMilli(),
 				State:   map[string]string{},
 			}
@@ -455,7 +458,7 @@ func (m *Manager) encodeOccurrenceCursor(state cursorState) (string, error) {
 		return "", err
 	}
 	return encodeCursor(cursorState{
-		Event: state.Event, SinceMs: state.SinceMs, Continuation: continuation,
+		Event: state.Event, Owner: state.Owner, SinceMs: state.SinceMs, Continuation: continuation,
 	}, m.cursorKey)
 }
 
@@ -469,6 +472,25 @@ func (m *Manager) decodeCursor(raw, expectedEvent string, now time.Time) (cursor
 		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
 	}
 	return resolved, false, nil
+}
+
+func (m *Manager) decodeCursorForOwner(raw, expectedEvent string, now time.Time, owner string) (cursorState, bool, error) {
+	state, expired, err := m.decodeCursor(raw, expectedEvent, now)
+	if err != nil || expired {
+		return state, expired, err
+	}
+	if state.Owner != owner {
+		return cursorState{}, false, NewEventsError(CodeInvalidParams, "event cursor belongs to a different caller")
+	}
+	return state, false, nil
+}
+
+func (m *Manager) cursorOwner(ctx context.Context) string {
+	token, ok := auth.RequestTokenFromContext(ctx)
+	if !ok {
+		return ""
+	}
+	return cursorOwner(token, m.cursorKey)
 }
 
 func appendOccurrence(events []EventOccurrence, state cursorState, occurrence EventOccurrence) []EventOccurrence {
@@ -906,6 +928,7 @@ func cloneCursorState(prev cursorState, now time.Time) cursorState {
 	return cursorState{
 		Version:        cursorVersion,
 		Event:          prev.Event,
+		Owner:          prev.Owner,
 		SinceMs:        now.UnixMilli(),
 		LastTimestamp:  prev.LastTimestamp,
 		LastID:         prev.LastID,
