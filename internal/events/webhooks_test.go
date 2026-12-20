@@ -44,3 +44,24 @@ func TestAPISubscriptionStoreReportsUnavailableDeleteEndpoint(t *testing.T) {
 		t.Fatalf("error = %v, want unavailable capability error", rpcErr)
 	}
 }
+
+func TestAPISubscriptionStoreReportsMissingSubscription(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/mcp_event_subscriptions" {
+			_, _ = w.Write([]byte(`{"subscriptions":[]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	store := NewAPISubscriptionStore(server.Client(), testConfig(server.URL))
+	err := store.Delete(context.Background(), "missing")
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("error = %v, want JSON-RPC error", err)
+	}
+	if rpcErr.Code != CodeNotFound || !strings.Contains(rpcErr.Message, "not found") {
+		t.Fatalf("error = %v, want missing subscription error", rpcErr)
+	}
+}
