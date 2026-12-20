@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Tools that accept `env` now also accept `environment` (and vice versa) across standard MCP and Code Mode calls, with zero extra schema tokens; an explicit non-blank canonical field always wins on conflicts, and non-string aliases remain rejected (#942).
 - Log, trace, dashboard preview/validation, pattern, and workspace overview query tools accept an optional `region` that resolves a unique cached datasource (including `ClusterID` for deep links) and rejects missing or ambiguous matches before I/O (#716).
 - `get_alert_evidence` attributes a firing alert episode to ranked contributing dimensions and returns pre-scoped related searches (#926).
 - Support for the `io.modelcontextprotocol/tasks` MCP extension (`tasks/get`, `tasks/update`, `tasks/cancel`): task-capable clients receive a `CreateTaskResult` handle (`resultType: "task"`) for heavy read tools and any read tool exceeding the adaptive threshold, with bounded TTL storage, caller-identity isolation, cooperative cancellation, and detached HTTP request lifetimes (#927).
@@ -32,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `get_alerts`, `acknowledge_alert`, and `reassign_alert` now support severity- and labelset-scoped claims (`severity`, `label_hash`), partial-ack `claim_summary` rollups, optional `note` triage context, `expires_at` display, and firing-only enforcement on acknowledgement and reassignment recovery; fixed `reassign_alert` description to note that Last9 emails the new owner (#937).
+- Added a crisp opening lede to `get_trace_attribute_deviations` describing which trace attributes explain a latency spike or error surge, and expanded `delete_dashboard_snapshot` to explain that deletion is permanent and affects only the snapshot (#942).
 - For stable comparisons against the automatic previous period, `get_apm_service_deviations` now warns that both windows may include the incident, so stability alone cannot confirm recovery (#919).
 - Tool descriptions route p99 and comparisons between halves of a window to service performance details. They guide agents to stop after a stable recovery comparison and identify a deployment by time when the service is unknown. Code Mode explains that a relative baseline comparison takes one window’s length and suggests combining related reads when all required tools are sandbox-only (#919).
 
