@@ -15,9 +15,7 @@ import (
 // into a shell string, even inside double quotes.
 const hostileDirName = `pkg "q" $(touch injected) & x`
 
-// stubDownload replaces https.get so the installer streams a local archive, and
-// optionally pretends to run on another platform.
-const stubDownload = `
+const stubDownloadAndPlatform = `
 const fs = require('fs');
 const https = require('https');
 https.get = (url, callback) => {
@@ -66,7 +64,7 @@ func TestNpmInstallerExtractsIntoPathsWithShellSyntax(t *testing.T) {
 			archive := filepath.Join(t.TempDir(), "release")
 			tc.archive(t, archive, tc.binary)
 			stub := filepath.Join(t.TempDir(), "stub.js")
-			if err := os.WriteFile(stub, []byte(stubDownload), 0o644); err != nil {
+			if err := os.WriteFile(stub, []byte(stubDownloadAndPlatform), 0o644); err != nil {
 				t.Fatal(err)
 			}
 
