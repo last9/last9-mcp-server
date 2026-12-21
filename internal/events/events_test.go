@@ -336,6 +336,40 @@ func TestPollServiceDeviationsAlignsQueryWindowToMinute(t *testing.T) {
 	}
 }
 
+func TestPollServiceDeviationsAcceptsAdvertisedMaxServicesRange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer srv.Close()
+
+	var schemaMax float64
+	for _, descriptor := range fullCatalog() {
+		if descriptor.Name == EventServiceDeviation {
+			properties := descriptor.InputSchema["properties"].(map[string]any)
+			schemaMax = float64(properties["max_services"].(map[string]any)["maximum"].(int))
+		}
+	}
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	poll := func(maxServices float64) error {
+		_, err := mgr.Poll(context.Background(), &PollEventsParams{
+			Name:      EventServiceDeviation,
+			Arguments: json.RawMessage(fmt.Sprintf(`{"max_services":%v}`, maxServices)),
+		})
+		return err
+	}
+
+	for _, maxServices := range []float64{1, schemaMax} {
+		if err := poll(maxServices); err != nil {
+			t.Errorf("max_services=%v within advertised maximum %v: %v", maxServices, schemaMax, err)
+		}
+	}
+	var rpcErr *jsonrpc.Error
+	if err := poll(schemaMax + 1); !errors.As(err, &rpcErr) || rpcErr.Code != CodeInvalidParams {
+		t.Errorf("max_services=%v above advertised maximum: err = %v, want code %d", schemaMax+1, err, CodeInvalidParams)
+	}
+}
+
 func TestServiceDeviationOccurrencesEmitStateTransitions(t *testing.T) {
 	now := time.Date(2026, 12, 20, 19, 8, 0, 0, time.UTC)
 	entry := apm.LeaderboardEntry{
