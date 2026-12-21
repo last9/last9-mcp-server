@@ -38,6 +38,7 @@ const (
 	fieldViewTTID       = "attributes['view.ttid']"
 	fieldViewTTFD       = "attributes['view.ttfd']"
 	fieldErrorType      = "attributes['error.type']"
+	fieldExceptionType  = "attributes['exception.type']"
 	fieldANRDurationMs  = "attributes['anr.duration_ms']"
 	fieldServerAddress  = "attributes['server.address']"
 )
@@ -118,6 +119,48 @@ func rumErrorFilter() cond {
 			neq("SpanName", "View"),
 		}},
 	}}
+}
+
+const mobileFingerprintPrefix = "mobile:"
+
+// mobileErrorSpans are the native mobile errors: they carry no web
+// fingerprint, so get_rum_errors names their issues with mobileFingerprint.
+func mobileErrorSpans() []cond {
+	return []cond{eq(fieldErrorFP, ""), eq("StatusCode", "STATUS_CODE_ERROR"), neq("SpanKind", "SPAN_KIND_CLIENT"), neq("SpanName", "View")}
+}
+
+func mobileFingerprint(typ, spanName string) string {
+	return mobileFingerprintPrefix + typ + ":" + spanName
+}
+
+// errorIssueFilter keeps the spans of one get_rum_errors issue. A mobile type
+// or span name can contain a colon, so every split of the fingerprint is tried.
+func errorIssueFilter(fp string) []cond {
+	if rest, ok := strings.CutPrefix(fp, mobileFingerprintPrefix); ok {
+		var splits []any
+		for i := 1; i < len(rest)-1; i++ {
+			if rest[i] == ':' {
+				splits = append(splits, mobileIssueMatch(rest[:i], rest[i+1:]))
+			}
+		}
+		if len(splits) > 0 {
+			return append(mobileErrorSpans(), cond{"$or": splits})
+		}
+	}
+	return []cond{eq(fieldErrorFP, fp)}
+}
+
+// mobileIssueMatch inverts how get_rum_errors picks a mobile issue's type:
+// exception.type, else error.type, else the span name.
+func mobileIssueMatch(typ, spanName string) cond {
+	types := []any{
+		eq(fieldExceptionType, typ),
+		cond{"$and": []any{eq(fieldExceptionType, ""), eq(fieldErrorType, typ)}},
+	}
+	if typ == spanName {
+		types = append(types, cond{"$and": []any{eq(fieldExceptionType, ""), eq(fieldErrorType, "")}})
+	}
+	return cond{"$and": []any{eq("SpanName", spanName), cond{"$or": types}}}
 }
 
 func firstNonEmpty(values ...string) string {
