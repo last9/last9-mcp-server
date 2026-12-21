@@ -86,6 +86,10 @@ type emergingThresholds struct {
 // NewGetEmergingLogPatternsHandler creates the handler for the get_emerging_log_patterns tool.
 func NewGetEmergingLogPatternsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetEmergingLogPatternsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetEmergingLogPatternsArgs) (*mcp.CallToolResult, any, error) {
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		scope, err := newLogPatternScope(args.LogPatternScopeArgs)
 		if err != nil {
 			return nil, nil, err

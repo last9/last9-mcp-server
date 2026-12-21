@@ -19,8 +19,8 @@ const defaultDescriptionBudget = 2500
 
 const (
 	defaultServedSizeBudget     = 5600
-	catalogSubtotalSizeBudget   = 155000
-	serializedCatalogSizeBudget = 190000
+	catalogSubtotalSizeBudget   = 175400
+	serializedCatalogSizeBudget = 210800
 )
 
 // descriptionBudgetOverrides lists the tools allowed past the default, each

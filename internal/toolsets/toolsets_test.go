@@ -126,7 +126,7 @@ func TestAlertsToolsetMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"get_alerts", "add_drop_rule", "describe_alert_chart", "create_alert_from_chart", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "get_entity_kpis", "create_kpi", "get_alert_groups", "create_alert_group", "prometheus_range_query", "get_dashboard"} {
+	for _, tool := range []string{"get_alerts", "get_alert_evidence", "add_drop_rule", "describe_alert_chart", "create_alert_from_chart", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "get_entity_kpis", "create_kpi", "get_alert_groups", "create_alert_group", "prometheus_range_query", "get_dashboard"} {
 		if !set.Allows(tool) {
 			t.Errorf("alerts toolset must include %q", tool)
 		}
@@ -281,6 +281,25 @@ func TestParseDashboardsIncludesValidate(t *testing.T) {
 	}
 	if set.Allows("get_logs") {
 		t.Fatal("dashboards should not include get_logs")
+	}
+}
+
+func TestParseRUM(t *testing.T) {
+	set, err := Parse("rum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{
+		"list_rum_applications", "get_rum_summary", "get_rum_errors", "get_rum_setup",
+		"get_rum_vitals_breakdown", "search_rum_sessions", "get_rum_session", "get_rum_network",
+		"get_trace_waterfall",
+	} {
+		if !set.Allows(tool) {
+			t.Errorf("rum toolset missing %s", tool)
+		}
+	}
+	if set.Allows("get_logs") {
+		t.Error("rum toolset must not include get_logs")
 	}
 }
 

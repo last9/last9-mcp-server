@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"last9-mcp/internal/constants"
@@ -44,9 +43,9 @@ type GetLogsArgs struct {
 func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogsArgs) (*mcp.CallToolResult, any, error) {
 	attributeCache := newAttributeDiscoveryCache()
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogsArgs) (*mcp.CallToolResult, any, error) {
-		requestCfg := cfg
-		if region := strings.TrimSpace(args.Region); region != "" {
-			requestCfg.Region = region
+		requestCfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
 		}
 		// Check if logjson_query is provided
 		if len(args.LogjsonQuery) == 0 {

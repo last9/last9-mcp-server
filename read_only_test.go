@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
@@ -278,5 +280,98 @@ func TestHTTPModeHonorsReadOnly(t *testing.T) {
 	sort.Strings(listed)
 	if want := readToolNames(t, toolsets.Filter{}); !reflect.DeepEqual(listed, want) {
 		t.Fatalf("HTTP tools/list = %v\nwant %v", listed, want)
+	}
+}
+
+type headerTransport map[string]string
+
+func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	for key, value := range h {
+		r.Header.Set(key, value)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestUserScopesNarrowToReadOnly(t *testing.T) {
+	const scopeNote = "## Read-only access"
+	const writeToolsNote = "Write/mutation tools remain direct MCP tools"
+	tests := []struct {
+		name          string
+		filter        toolsets.Filter
+		headers       map[string]string
+		query         string
+		wantWrite     bool
+		wantNote      bool
+		wantCode      bool
+		wantWriteNote bool
+		wantAbsent    string
+	}{
+		{name: "no header keeps writes", wantWrite: true},
+		{name: "blank header keeps writes", headers: map[string]string{userScopesHeader: " "}, wantWrite: true},
+		{name: "write scope keeps writes", headers: map[string]string{userScopesHeader: "read write delete"}, wantWrite: true},
+		{name: "read scope hides writes", headers: map[string]string{userScopesHeader: "read"}, wantNote: true},
+		{name: "comma and case are accepted", headers: map[string]string{userScopesHeader: "READ,Delete"}, wantNote: true},
+		{name: "intersects with toolsets", headers: map[string]string{userScopesHeader: "read", toolsetsHeader: "alerts"}, wantNote: true, wantAbsent: "get_logs"},
+		{name: "read scope in code mode", headers: map[string]string{userScopesHeader: "read"}, query: "?mode=code", wantNote: true, wantCode: true},
+		{name: "write scope in code mode", headers: map[string]string{userScopesHeader: "read write"}, query: "?mode=code", wantWrite: true, wantCode: true, wantWriteNote: true},
+		{name: "write scope never widens a read-only startup", filter: toolsets.Filter{ReadOnly: true}, headers: map[string]string{userScopesHeader: "write"}, wantNote: true},
+		{name: "read scope on a read-only startup keeps it", filter: toolsets.Filter{ReadOnly: true}, headers: map[string]string{userScopesHeader: "read"}, wantNote: true},
+		{name: "read-only startup without header notes it", filter: toolsets.Filter{ReadOnly: true}, wantNote: true},
+		{name: "read scope hides allowed writes", filter: toolsets.Filter{ReadOnly: true, AllowWrite: toolsets.Set{"create_alert": {}}}, headers: map[string]string{userScopesHeader: "read"}, wantNote: true},
+		{name: "write scope keeps allowed writes", filter: toolsets.Filter{ReadOnly: true, AllowWrite: toolsets.Set{"create_alert": {}}}, headers: map[string]string{userScopesHeader: "read write"}, wantWrite: true, wantNote: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testToolRegistrationConfig()
+			cfg.ToolFilter = tt.filter
+			build := toolsetServerBuilder(cfg)
+			startup, err := build(cfg.ToolFilter.Tools)
+			if err != nil {
+				t.Fatalf("build startup server: %v", err)
+			}
+			server := httptest.NewServer(servingHTTPServer(cfg, startup, build).Handler())
+			t.Cleanup(server.Close)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			t.Cleanup(cancel)
+			client := mcp.NewClient(&mcp.Implementation{Name: "scope-test", Version: "1.0"}, nil)
+			transport := &mcp.StreamableClientTransport{
+				Endpoint:   server.URL + "/mcp" + tt.query,
+				HTTPClient: &http.Client{Transport: headerTransport(tt.headers)},
+			}
+			session, err := client.Connect(ctx, transport, nil)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { _ = session.Close() })
+
+			served := map[string]bool{}
+			for tool, err := range session.Tools(ctx, nil) {
+				if err != nil {
+					t.Fatalf("tools/list: %v", err)
+				}
+				served[tool.Name] = true
+			}
+			if served["create_alert"] != tt.wantWrite {
+				t.Errorf("create_alert served = %v, want %v", served["create_alert"], tt.wantWrite)
+			}
+			if !served["get_alert_config"] && !tt.wantCode {
+				t.Errorf("read tool get_alert_config missing")
+			}
+			if served["execute_code"] != tt.wantCode {
+				t.Errorf("execute_code served = %v, want %v", served["execute_code"], tt.wantCode)
+			}
+			if tt.wantAbsent != "" && served[tt.wantAbsent] {
+				t.Errorf("%s served outside the requested toolsets", tt.wantAbsent)
+			}
+			instructions := session.InitializeResult().Instructions
+			if got := strings.Contains(instructions, scopeNote); got != tt.wantNote {
+				t.Errorf("instructions mention read-only access = %v, want %v", got, tt.wantNote)
+			}
+			if got := strings.Contains(instructions, writeToolsNote); got != tt.wantWriteNote {
+				t.Errorf("instructions say write tools remain direct = %v, want %v", got, tt.wantWriteNote)
+			}
+		})
 	}
 }

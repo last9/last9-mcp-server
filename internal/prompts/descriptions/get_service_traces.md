@@ -16,4 +16,4 @@ One exact trace by `trace_id`, or recent traces for one service.
 Spans with trace_id, span_id, span_name, span_kind, service_name, duration, timestamp and status_code.
 
 ## Known traps
-Pass a known `trace_id` alone.
+Pass a known `trace_id` alone. Set `region` to match trace discovery; defaults to configured region.

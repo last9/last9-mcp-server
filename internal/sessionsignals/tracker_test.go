@@ -36,7 +36,7 @@ func TestTrackerSeparatesUsersSharingSessionID(t *testing.T) {
 		MarkHandled(ctx)
 		return &mcp.CallToolResult{IsError: true}, nil
 	})
-	session := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false))
+	session := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false, ""))
 	call := func(token string) {
 		t.Helper()
 		ctx := auth.WithCallerIdentity(auth.WithRequestToken(session, token), token)
@@ -73,7 +73,7 @@ func TestTrackerSkipsCallsWithoutCallerIdentity(t *testing.T) {
 		MarkHandled(ctx)
 		return &mcp.CallToolResult{IsError: true}, nil
 	})
-	ctx := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false))
+	ctx := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false, ""))
 	for range 3 {
 		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{}`)}}
 		if _, err := handler(ctx, "tools/call", req); err != nil {
@@ -179,7 +179,7 @@ func TestTrackerReceiptUsesLatestReliableMatchingCallInSession(t *testing.T) {
 		MarkHandled(ctx)
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "raw-output-sentinel"}}}, nil
 	})
-	session := utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false)
+	session := utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false, "")
 	ctx := withTestCaller(utils.WithClientSession(context.Background(), session), "user-a")
 	ctx = auth.WithRequestToken(ctx, "user-a")
 	ctx = trace.ContextWithSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{
@@ -212,7 +212,7 @@ func TestTrackerReceiptUsesLatestReliableMatchingCallInSession(t *testing.T) {
 	if got := tracker.Receipt(otherUser, "get_logs"); got != nil {
 		t.Fatalf("other-user receipt = %+v, want nil", got)
 	}
-	other := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false)), "user-a")
+	other := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false, "")), "user-a")
 	if got := tracker.Receipt(other, "get_logs"); got != nil {
 		t.Fatalf("other-session receipt = %+v, want nil", got)
 	}
@@ -223,7 +223,7 @@ func TestTrackerReceiptOmitsCallWithoutReliableTrace(t *testing.T) {
 	handler := tracker.Middleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
 	})
-	ctx := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false)), "user-a")
+	ctx := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false, "")), "user-a")
 	if _, err := handler(ctx, "tools/call", &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{}`)}}); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestTrackerPayloadExcludesArgumentsOutputsAndErrors(t *testing.T) {
 		MarkHandled(ctx)
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "output-sentinel"}}}, nil
 	})
-	ctx := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client", Version: "1"}, false)), "user-a")
+	ctx := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client", Version: "1"}, false, "")), "user-a")
 	for i := 0; i < 3; i++ {
 		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{"query":"argument-sentinel"}`)}}
 		if _, err := handler(ctx, "tools/call", req); err != nil {
@@ -265,7 +265,7 @@ func TestFailingSenderDoesNotDelayOrChangeResult(t *testing.T) {
 		MarkHandled(ctx)
 		return &mcp.CallToolResult{IsError: true}, nil
 	})
-	ctx := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false)), "user-a")
+	ctx := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false, "")), "user-a")
 	start := time.Now()
 	var result mcp.Result
 	for i := 0; i < 3; i++ {
@@ -503,7 +503,7 @@ func TestTrackerBoundsSessionKeysAtCapacity(t *testing.T) {
 
 	for i := 0; i < maxSessions; i++ {
 		payload := fmt.Sprintf(`{"name":%q,"version":"%d"}`, strings.Repeat("x", 4096), i)
-		issued := utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false)
+		issued := utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false, "")
 		prefix, _, _ := strings.Cut(issued, ".")
 		id := prefix + "." + base64.RawURLEncoding.EncodeToString([]byte(payload))
 		ctx := withTestCaller(utils.WithClientSession(context.Background(), id), "user-a")
@@ -538,7 +538,7 @@ func TestTrackerRejectsOversizedCallerStringsBeforeRetention(t *testing.T) {
 	}
 
 	for i := 0; i < maxSessions; i++ {
-		ctx := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client", Version: fmt.Sprint(i)}, false)), "user-a")
+		ctx := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client", Version: fmt.Sprint(i)}, false, "")), "user-a")
 		for _, toolName := range largeNames {
 			req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: toolName, Arguments: json.RawMessage(`{}`)}}
 			if _, err := handler(ctx, "tools/call", req); err != nil {
@@ -555,7 +555,7 @@ func TestTrackerRejectsOversizedCallerStringsBeforeRetention(t *testing.T) {
 	default:
 	}
 
-	ctx := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client", Version: "1"}, false)), "user-a")
+	ctx := withTestCaller(utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client", Version: "1"}, false, "")), "user-a")
 	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{}`)}}
 	if _, err := handler(ctx, "tools/call", req); err != nil {
 		t.Fatal(err)
