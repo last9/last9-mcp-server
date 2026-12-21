@@ -136,7 +136,7 @@ func (m *Manager) SetSubscriptionStoreForTests(store SubscriptionStore) {
 
 // List returns paginated event descriptors allowed by the active toolset.
 func (m *Manager) List(_ context.Context, cursor string) (*ListEventsResult, error) {
-	catalog := CatalogFor(m.served)
+	catalog := CatalogFor(m.served, m.cfg.ToolFilter.ReadOnly)
 	start, err := decodeListCursor(cursor)
 	if err != nil || start < 0 || start > len(catalog) {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid events cursor"}
@@ -158,7 +158,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	if params == nil || strings.TrimSpace(params.Name) == "" {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing event name"}
 	}
-	descriptor, ok := LookupDescriptor(m.served, params.Name)
+	descriptor, ok := LookupDescriptor(m.served, m.cfg.ToolFilter.ReadOnly, params.Name)
 	if !ok {
 		return nil, NewEventsError(CodeNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name), map[string]string{"kind": "event"})
 	}

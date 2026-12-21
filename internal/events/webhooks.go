@@ -354,7 +354,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if params == nil || strings.TrimSpace(params.Name) == "" {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing event name"}
 	}
-	descriptor, ok := LookupDescriptor(m.served, params.Name)
+	descriptor, ok := LookupDescriptor(m.served, m.cfg.ToolFilter.ReadOnly, params.Name)
 	if !ok {
 		return nil, NewEventsError(CodeNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name), map[string]string{"kind": "event"})
 	}

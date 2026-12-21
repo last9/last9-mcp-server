@@ -1877,9 +1877,29 @@ func TestPollCursorResumesAcrossTokenRenewalAndRejectsMismatchedPrincipal(t *tes
 }
 
 func TestCatalogDocumentsAtLeastOnceDelivery(t *testing.T) {
-	for _, descriptor := range CatalogFor(nil) {
+	for _, descriptor := range CatalogFor(nil, false) {
 		if descriptor.Meta["deliveryGuarantee"] != "at-least-once" || descriptor.Meta["deduplicateBy"] != "eventId" || descriptor.Meta["ordering"] != "timestamp,eventId" {
 			t.Fatalf("%s delivery metadata = %v", descriptor.Name, descriptor.Meta)
+		}
+	}
+}
+
+func TestCatalogOffersWebhookDeliveryOnlyWhenWritable(t *testing.T) {
+	for _, tc := range []struct {
+		readOnly bool
+		want     []string
+	}{
+		{readOnly: false, want: []string{DeliveryModePoll, DeliveryModePush, DeliveryModeWebhook}},
+		{readOnly: true, want: []string{DeliveryModePoll, DeliveryModePush}},
+	} {
+		for _, descriptor := range CatalogFor(nil, tc.readOnly) {
+			if !slices.Equal(descriptor.Delivery, tc.want) {
+				t.Errorf("readOnly=%v %s delivery = %v, want %v", tc.readOnly, descriptor.Name, descriptor.Delivery, tc.want)
+			}
+		}
+		descriptor, ok := LookupDescriptor(nil, tc.readOnly, EventAlertStateChanged)
+		if !ok || SupportsDelivery(descriptor, DeliveryModeWebhook) == tc.readOnly {
+			t.Errorf("readOnly=%v lookup webhook support = %v, found %v", tc.readOnly, SupportsDelivery(descriptor, DeliveryModeWebhook), ok)
 		}
 	}
 }

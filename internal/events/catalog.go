@@ -203,11 +203,18 @@ func fullCatalog() []EventDescriptor {
 }
 
 // CatalogFor returns all event descriptors allowed under the served toolset.
-func CatalogFor(served toolsets.Set) []EventDescriptor {
+// A read-only server cannot create webhook subscriptions, so it does not offer
+// webhook delivery.
+func CatalogFor(served toolsets.Set, readOnly bool) []EventDescriptor {
 	all := fullCatalog()
 	allowed := make([]EventDescriptor, 0, len(all))
 	for _, descriptor := range all {
 		if served == nil || served.Allows(descriptor.RequiredTool) {
+			if readOnly {
+				descriptor.Delivery = slices.DeleteFunc(descriptor.Delivery, func(mode string) bool {
+					return mode == DeliveryModeWebhook
+				})
+			}
 			descriptor.Meta = map[string]any{
 				"deliveryGuarantee": "at-least-once",
 				"deduplicateBy":     "eventId",
@@ -220,8 +227,8 @@ func CatalogFor(served toolsets.Set) []EventDescriptor {
 }
 
 // LookupDescriptor returns the descriptor for name if allowed under served.
-func LookupDescriptor(served toolsets.Set, name string) (EventDescriptor, bool) {
-	for _, descriptor := range CatalogFor(served) {
+func LookupDescriptor(served toolsets.Set, readOnly bool, name string) (EventDescriptor, bool) {
+	for _, descriptor := range CatalogFor(served, readOnly) {
 		if descriptor.Name == name {
 			return descriptor, true
 		}
