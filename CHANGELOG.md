@@ -21,8 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
-- Event cursors are bound to the verified caller across polling, push streams, webhook delivery, narrowed servers, and process restarts, so one user can no longer resume another user's event state (#929).
+- Event cursors are bound to the verified caller principal across polling, push streams, webhook delivery, narrowed servers, token renewals, and process restarts, so one user can no longer resume another user's event state (#929).
 - Event continuation cursors remain bounded across high-cardinality same-timestamp boundaries; service-deviation events align their APM query windows to the required 60-second step and emit only on regression transitions; webhook unsubscribe keeps IDs within one path segment and distinguishes missing subscriptions from unavailable persistence, and read-only servers no longer expose webhook mutations (#929).
+- The npm installer passes archive and destination paths directly to `unzip` and `tar` so shell characters in directory names no longer change where files are extracted (#946).
 - Dashboard create, update and patch writes reject unsupported query-expression and incomplete static, label or adhoc variables before writing, while dashboard previews report the same failures and tool schemas expose every supported variable field, so successful writes no longer lose variable configuration on readback (#871).
 - Per-request toolset server caches now retain at most eight inactive entries and shut down least-recently-used servers, instead of growing with every requested toolset combination (#890).
 - `prometheus_range_query` accepts `step` as a Prometheus duration (`"15m"`, `"1h"`, `"1d"`) as well as integer seconds; durations used to fail schema validation. Sub-second or malformed durations get a local error naming `step` (#924).
@@ -35,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- `execute_code` no longer duplicates inner calls' `reference_url` and `links` in its model-facing text content block; `structuredContent` keeps the per-call metadata and the result's `_meta` keeps its deduplicated links (#932).
 - Added a crisp opening lede to `get_trace_attribute_deviations` describing which trace attributes explain a latency spike or error surge, and expanded `delete_dashboard_snapshot` to explain that deletion is permanent and affects only the snapshot (#942).
 - For stable comparisons against the automatic previous period, `get_apm_service_deviations` now warns that both windows may include the incident, so stability alone cannot confirm recovery (#919).
 - Tool descriptions route p99 and comparisons between halves of a window to service performance details. They guide agents to stop after a stable recovery comparison and identify a deployment by time when the service is unknown. Code Mode explains that a relative baseline comparison takes one window’s length and suggests combining related reads when all required tools are sandbox-only (#919).
