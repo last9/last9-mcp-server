@@ -10,11 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `get_session_replay` lists authorized browser recording bounds and counts and links to a selected recording offset without returning page content; it is served under its own `replay` toolset, not `traces` or `investigate` (#911).
 - `get_session_replay` returns a paginated list of recorded sessions, at most 50 per page, when you omit `session_id`. Pass `next_cursor` as `cursor` to continue, even after an empty page (#912).
-
-### Fixed
-- `get_session_replay` rejects inconsistent pagination state instead of reporting unreachable older recordings or hiding a supplied continuation cursor (#912).
-- `get_session_replay` list mode now accepts sessions whose duration exceeds the requested window when their last activity is inside it, instead of rejecting the entire page (#912).
-- `get_session_replay` accepts bounded opaque base64url continuation cursors (up to 4096 bytes) for deterministic total-order session discovery while continuing to reject malformed, whitespace/control-char, dot-spliced, and self-looping cursors (#912).
 - Tools that accept `env` now also accept `environment` (and vice versa) across standard MCP and Code Mode calls, with zero extra schema tokens; an explicit non-blank canonical field always wins on conflicts, and non-string aliases remain rejected (#942).
 - Log, trace, dashboard preview/validation, pattern, and workspace overview query tools accept an optional `region` that resolves a unique cached datasource (including `ClusterID` for deep links) and rejects missing or ambiguous matches before I/O (#716).
 - `get_alert_evidence` attributes a firing alert episode to ranked contributing dimensions and returns pre-scoped related searches (#926).
@@ -27,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `get_session_replay` rejects inconsistent pagination state instead of reporting unreachable older recordings or hiding a supplied continuation cursor (#912).
+- `get_session_replay` list mode now accepts sessions whose duration exceeds the requested window when their last activity is inside it, instead of rejecting the entire page (#912).
+- `get_session_replay` accepts bounded opaque base64url continuation cursors (up to 4096 bytes) for deterministic total-order session discovery while continuing to reject malformed, whitespace/control-char, dot-spliced, and self-looping cursors (#912).
 - `execute_code` workers no longer die with "out of memory" while their heap holds a few MiB: the address-space cap now reserves 128 MiB for Go runtime arena reservations beyond the 64 MiB budget, and a worker that does run out of memory reports whether the script crossed its budget or hit a server-side limit (#897).
 - The npm installer passes archive and destination paths directly to `unzip` and `tar` so shell characters in directory names no longer change where files are extracted (#946).
 - Dashboard create, update and patch writes reject unsupported query-expression and incomplete static, label or adhoc variables before writing, while dashboard previews report the same failures and tool schemas expose every supported variable field, so successful writes no longer lose variable configuration on readback (#871).
