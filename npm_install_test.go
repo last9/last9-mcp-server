@@ -37,9 +37,12 @@ func TestNpmInstallerExtractsIntoPathsWithShellSyntax(t *testing.T) {
 	for _, tc := range []struct {
 		name, platform, binary, tool string
 		archive                      func(t *testing.T, path, member string)
+		relativeTmp                  bool
 	}{
 		{name: "tar.gz", binary: "last9-mcp-server", tool: "tar", archive: writeTarGz},
 		{name: "zip", platform: "win32", binary: "last9-mcp-server.exe", tool: "unzip", archive: writeZip},
+		{name: "tar.gz relative tmpdir", binary: "last9-mcp-server", tool: "tar", archive: writeTarGz, relativeTmp: true},
+		{name: "zip relative tmpdir", platform: "win32", binary: "last9-mcp-server.exe", tool: "unzip", archive: writeZip, relativeTmp: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := exec.LookPath(tc.tool); err != nil {
@@ -47,7 +50,13 @@ func TestNpmInstallerExtractsIntoPathsWithShellSyntax(t *testing.T) {
 			}
 			root := t.TempDir()
 			pkg := filepath.Join(root, hostileDirName)
-			tmp := filepath.Join(root, "tmp "+hostileDirName)
+			// A relative tmpdir starting with "-" must reach the extractor as a path, not an option.
+			tmpName := "-tmp " + hostileDirName
+			tmp := filepath.Join(root, tmpName)
+			tmpEnv := tmp
+			if tc.relativeTmp {
+				tmpEnv = tmpName
+			}
 			for _, dir := range []string{filepath.Join(pkg, "bin"), filepath.Join(pkg, "dist"), tmp} {
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatal(err)
@@ -72,8 +81,8 @@ func TestNpmInstallerExtractsIntoPathsWithShellSyntax(t *testing.T) {
 			cmd.Dir = root
 			cmd.Env = append(os.Environ(),
 				// os.tmpdir() reads TMPDIR on Unix and TEMP on Windows.
-				"TMPDIR="+tmp,
-				"TEMP="+tmp,
+				"TMPDIR="+tmpEnv,
+				"TEMP="+tmpEnv,
 				"LAST9_TEST_ARCHIVE="+archive,
 				"LAST9_TEST_PLATFORM="+tc.platform,
 			)
