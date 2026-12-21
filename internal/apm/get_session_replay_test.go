@@ -415,3 +415,30 @@ func TestReplayEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestReplayOffsetErrorsNameTheCause(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("expected rejection before any request")
+	}))
+	defer srv.Close()
+	base := GetSessionReplayArgs{SessionID: "checkout", Application: "cart", Environment: "test", From: 100, To: 111}
+	for _, tc := range []struct {
+		name     string
+		streamID string
+		offset   int64
+		want     string
+	}{
+		{"negative with stream", "12345678-1234-1234-1234-123456789012", -1, "offset_ms must be at least 0"},
+		{"negative without stream", "", -1, "offset_ms must be at least 0"},
+		{"positive without stream", "", 5, "offset_ms requires stream_id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := base
+			args.StreamID, args.OffsetMS = tc.streamID, tc.offset
+			_, _, err := NewGetSessionReplayHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
