@@ -1876,6 +1876,111 @@ func TestPollCursorResumesAcrossTokenRenewalAndRejectsMismatchedPrincipal(t *tes
 	}
 }
 
+func TestPollCursorResumesAcrossOAuthTokenRenewalWithoutSub(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1766232000, "window": 900, "alert_rules": []any{},
+		})
+	}))
+	defer upstream.Close()
+
+	cfg := testConfig(upstream.URL)
+	cfg.RefreshToken = "stable-oauth-principal-bound-cursor"
+	withToken := func(token string) context.Context {
+		return auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), token), token)
+	}
+
+	// Matches Last9 OAuth access token claims (no sub claim).
+	oauthA1 := testPrincipalJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a", "kind": "access",
+		"aud": []string{upstream.URL}, "email": "user@example.test", "refresh_token_id": "rt-1",
+		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "nbf": time.Now().Unix(),
+		"jti": "jti-1", "token_id": "tok-1",
+	}, "sig-1")
+	oauthA2 := testPrincipalJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a", "kind": "access",
+		"aud": []string{upstream.URL}, "email": "user@example.test", "refresh_token_id": "rt-1",
+		"exp": time.Now().Add(2 * time.Hour).Unix(), "iat": time.Now().Add(time.Minute).Unix(), "nbf": time.Now().Add(time.Minute).Unix(),
+		"jti": "jti-2", "token_id": "tok-2",
+	}, "sig-2")
+	diffRT := testPrincipalJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a", "kind": "access",
+		"aud": []string{upstream.URL}, "email": "user@example.test", "refresh_token_id": "rt-2",
+	}, "sig-rt2")
+	diffKind := testPrincipalJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a", "kind": "client",
+		"aud": []string{upstream.URL}, "email": "user@example.test", "refresh_token_id": "rt-1",
+	}, "sig-kind")
+
+	first := NewManager(upstream.Client(), cfg, nil)
+	first.SetStreamTimingForTests(20, 15)
+	baseline, err := first.Poll(withToken(oauthA1), &PollEventsParams{Name: EventAlertStateChanged})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second := NewManager(upstream.Client(), cfg, nil)
+	second.SetStreamTimingForTests(20, 15)
+	if _, err := second.Poll(withToken(oauthA2), &PollEventsParams{
+		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+	}); err != nil {
+		t.Fatalf("renewed OAuth token without sub failed to resume poll cursor: %v", err)
+	}
+	streamCtx, cancel := context.WithTimeout(withToken(oauthA2), 80*time.Millisecond)
+	defer cancel()
+	if _, err := RunStream(streamCtx, second, &StreamEventsParams{
+		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+	}, &recordingSender{}); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("renewed OAuth token without sub failed to resume stream cursor: %v", err)
+	}
+	if _, err := second.Subscribe(withToken(oauthA2), &SubscribeEventsParams{
+		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "secret"},
+	}); err != nil {
+		t.Fatalf("renewed OAuth token without sub failed to resume webhook cursor: %v", err)
+	}
+
+	for _, tc := range []struct{ name, token string }{
+		{"different_refresh_token_id", diffRT},
+		{"different_kind", diffKind},
+	} {
+		_, err := second.Poll(withToken(tc.token), &PollEventsParams{
+			Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+		})
+		if err == nil || !strings.Contains(err.Error(), "event cursor belongs to a different caller") {
+			t.Fatalf("%s: expected different caller error, got %v", tc.name, err)
+		}
+	}
+
+	emailA1 := testPrincipalJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a",
+		"aud": []string{upstream.URL}, "email": "User@Example.test", "jti": "e-1",
+	}, "sig-e1")
+	emailA2 := testPrincipalJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a",
+		"aud": []string{upstream.URL}, "email": "user@example.test", "jti": "e-2",
+	}, "sig-e2")
+	emailB := testPrincipalJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a",
+		"aud": []string{upstream.URL}, "email": "other@example.test", "jti": "e-3",
+	}, "sig-e3")
+
+	emailBaseline, err := first.Poll(withToken(emailA1), &PollEventsParams{Name: EventAlertStateChanged})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.Poll(withToken(emailA2), &PollEventsParams{
+		Name: EventAlertStateChanged, Cursor: emailBaseline.Cursor,
+	}); err != nil {
+		t.Fatalf("email-only principal failed case-insensitive renewal resume: %v", err)
+	}
+	if _, err := second.Poll(withToken(emailB), &PollEventsParams{
+		Name: EventAlertStateChanged, Cursor: emailBaseline.Cursor,
+	}); err == nil || !strings.Contains(err.Error(), "event cursor belongs to a different caller") {
+		t.Fatalf("different email resumed cursor: %v", err)
+	}
+}
+
 func TestCatalogDocumentsAtLeastOnceDelivery(t *testing.T) {
 	for _, descriptor := range CatalogFor(nil, false) {
 		if descriptor.Meta["deliveryGuarantee"] != "at-least-once" || descriptor.Meta["deduplicateBy"] != "eventId" || descriptor.Meta["ordering"] != "timestamp,eventId" {

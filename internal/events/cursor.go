@@ -44,23 +44,41 @@ type cursorState struct {
 func cursorOwner(token string, key []byte) string {
 	mac := hmac.New(sha256.New, key)
 	if claims, err := auth.ExtractClaimsFromToken(token); err == nil {
-		if sub := trimmedStringClaim(claims, "sub"); sub != "" {
+		if principalKind, principalValue := principalClaim(claims); principalKind != "" {
 			_, _ = mac.Write([]byte("principal\x00"))
 			writeCursorOwnerField(mac, trimmedStringClaim(claims, "iss"))
 			writeCursorOwnerField(mac, trimmedStringClaim(claims, "organization_slug"))
 			writeCursorOwnerField(mac, trimmedStringClaim(claims, "organization_id"))
+			writeCursorOwnerField(mac, trimmedStringClaim(claims, "kind"))
 			auds := canonicalAudienceClaims(claims["aud"])
 			_, _ = fmt.Fprintf(mac, "%d\x00", len(auds))
 			for _, aud := range auds {
 				writeCursorOwnerField(mac, aud)
 			}
-			writeCursorOwnerField(mac, sub)
+			writeCursorOwnerField(mac, principalKind)
+			writeCursorOwnerField(mac, principalValue)
 			return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 		}
 	}
 	_, _ = mac.Write([]byte("token\x00"))
 	_, _ = mac.Write([]byte(token))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func principalClaim(claims map[string]any) (string, string) {
+	if sub := trimmedStringClaim(claims, "sub"); sub != "" {
+		return "sub", sub
+	}
+	if userID := trimmedStringClaim(claims, "user_id"); userID != "" {
+		return "user_id", userID
+	}
+	if refreshTokenID := trimmedStringClaim(claims, "refresh_token_id"); refreshTokenID != "" {
+		return "refresh_token_id", refreshTokenID
+	}
+	if email := trimmedStringClaim(claims, "email"); email != "" {
+		return "email", strings.ToLower(email)
+	}
+	return "", ""
 }
 
 func trimmedStringClaim(claims map[string]any, name string) string {
