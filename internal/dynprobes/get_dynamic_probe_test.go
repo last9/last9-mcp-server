@@ -37,3 +37,7 @@ func TestGetDynamicProbeRequiresID(t *testing.T) {
 		t.Fatalf("expected missing probe_id error, got err=%v res=%+v", err, res)
 	}
 }
+
+func TestGetDynamicProbeNotFound(t *testing.T) {
+	testProbeItemNotFound(t, NewGetDynamicProbeHandler)
+}

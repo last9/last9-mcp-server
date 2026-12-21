@@ -54,3 +54,41 @@ func TestDynamicProbeClientRejectsOversizedResponse(t *testing.T) {
 		})
 	}
 }
+
+// A 404 on /debug/probes/<id> is ambiguous: the probe may be gone, or the sensor may not
+// serve the probes API at all. Only a working collection endpoint proves the former.
+func testProbeItemNotFound(t *testing.T, newHandler func(*http.Client, models.Config) mcp.ToolHandlerFor[ProbeIDArgs, any]) {
+	t.Helper()
+	tests := []struct {
+		name           string
+		collectionCode int
+		want           string
+		wantNot        string
+	}{
+		{name: "probe gone", collectionCode: http.StatusOK, want: `dynamic probe "probe-1" not found`, wantNot: "capability"},
+		{name: "probes API missing", collectionCode: http.StatusNotFound, want: "capability may be unavailable", wantNot: "probe-1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/debug/probes" && r.Method == http.MethodGet {
+					w.WriteHeader(tt.collectionCode)
+					_, _ = w.Write([]byte(`[]`))
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer srv.Close()
+
+			handler := newHandler(srv.Client(), models.Config{DynamicProbesURL: srv.URL})
+			res, _, err := handler(context.Background(), nil, ProbeIDArgs{ProbeID: "probe-1"})
+			if err != nil || res == nil || !res.IsError {
+				t.Fatalf("want tool error, got err=%v res=%+v", err, res)
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			if !strings.Contains(text, tt.want) || strings.Contains(text, tt.wantNot) {
+				t.Fatalf("text = %q, want it to contain %q and not %q", text, tt.want, tt.wantNot)
+			}
+		})
+	}
+}

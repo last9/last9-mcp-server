@@ -28,3 +28,7 @@ func TestDeleteDynamicProbe(t *testing.T) {
 		t.Fatalf("delete failed: err=%v res=%+v", err, res)
 	}
 }
+
+func TestDeleteDynamicProbeNotFound(t *testing.T) {
+	testProbeItemNotFound(t, NewDeleteDynamicProbeHandler)
+}
