@@ -652,6 +652,99 @@ func TestRawNarrowedEventsStreamBindsCursorToVerifiedCaller(t *testing.T) {
 	}
 }
 
+func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600, "window": 900, "alert_rules": []any{},
+		})
+	}))
+	defer upstream.Close()
+
+	cfg := models.Config{
+		HTTPMode: true, APIBaseURL: upstream.URL, RefreshToken: "raw-stream-renewal-key",
+		TokenManager: &auth.TokenManager{AccessToken: "api-token", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+	mgr := events.NewManager(upstream.Client(), cfg, nil)
+	mgr.SetStreamTimingForTests(20, 15)
+	userA1 := testUserJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a",
+		"exp": time.Now().Add(time.Hour).Unix(), "jti": "jti-1", "aud": upstream.URL, "sub": "user-a",
+	})
+	userA2 := testUserJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a",
+		"exp": time.Now().Add(2 * time.Hour).Unix(), "jti": "jti-2", "aud": upstream.URL, "sub": "user-a",
+	})
+	userB := testUserJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a",
+		"exp": time.Now().Add(time.Hour).Unix(), "jti": "jti-b", "aud": upstream.URL, "sub": "user-b",
+	})
+	baseline, err := mgr.Poll(callerContext(context.Background(), userA1, true), &events.PollEventsParams{Name: events.EventAlertStateChanged})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server, err := buildServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Shutdown(context.Background())
+	httpServer := NewHTTPServer(server, cfg, func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+		c := cfg
+		c.ToolFilter.Tools = allowed
+		return buildServer(c)
+	})
+	httpServer.verifier = newUserTokenVerifier(func(context.Context, string) error { return nil })
+	httpServer.eventsOverride = mgr
+	ts := httptest.NewServer(httpServer.Handler())
+	defer ts.Close()
+
+	call := func(ctx context.Context, token string) (*http.Response, error) {
+		body, marshalErr := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "events/stream",
+			"params": map[string]any{"name": events.EventAlertStateChanged, "cursor": baseline.Cursor},
+		})
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+		return http.DefaultClient.Do(req)
+	}
+
+	other, err := call(context.Background(), userB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherBody := new(bytes.Buffer)
+	_, _ = otherBody.ReadFrom(other.Body)
+	other.Body.Close()
+	if !strings.Contains(otherBody.String(), "event cursor belongs to a different caller") {
+		t.Fatalf("cross-caller stream response = %s", otherBody.String())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	renewed, err := call(ctx, userA2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer renewed.Body.Close()
+	scanner := bufio.NewScanner(renewed.Body)
+	foundActive := false
+	for scanner.Scan() {
+		if strings.Contains(scanner.Text(), events.NotifyActive) {
+			foundActive = true
+			break
+		}
+	}
+	if !foundActive {
+		t.Fatal("renewed token did not resume raw SSE stream")
+	}
+}
+
 func TestNotifyTransportDeliversNotifications(t *testing.T) {
 	reg := newSessionRegistry()
 	st, ct := mcp.NewInMemoryTransports()

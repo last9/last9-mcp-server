@@ -8,10 +8,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"io"
 	"slices"
 	"strings"
 	"time"
+
+	"last9-mcp/internal/auth"
 )
 
 const (
@@ -40,9 +43,56 @@ type cursorState struct {
 
 func cursorOwner(token string, key []byte) string {
 	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte("caller\x00"))
+	if claims, err := auth.ExtractClaimsFromToken(token); err == nil {
+		if sub := trimmedStringClaim(claims, "sub"); sub != "" {
+			_, _ = mac.Write([]byte("principal\x00"))
+			writeCursorOwnerField(mac, trimmedStringClaim(claims, "iss"))
+			writeCursorOwnerField(mac, trimmedStringClaim(claims, "organization_slug"))
+			writeCursorOwnerField(mac, trimmedStringClaim(claims, "organization_id"))
+			auds := canonicalAudienceClaims(claims["aud"])
+			_, _ = fmt.Fprintf(mac, "%d\x00", len(auds))
+			for _, aud := range auds {
+				writeCursorOwnerField(mac, aud)
+			}
+			writeCursorOwnerField(mac, sub)
+			return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+		}
+	}
+	_, _ = mac.Write([]byte("token\x00"))
 	_, _ = mac.Write([]byte(token))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func trimmedStringClaim(claims map[string]any, name string) string {
+	raw, ok := claims[name].(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(raw)
+}
+
+func canonicalAudienceClaims(raw any) []string {
+	var auds []string
+	switch v := raw.(type) {
+	case string:
+		if s := strings.TrimSpace(v); s != "" {
+			auds = append(auds, s)
+		}
+	case []any:
+		for _, item := range v {
+			if str, ok := item.(string); ok {
+				if s := strings.TrimSpace(str); s != "" {
+					auds = append(auds, s)
+				}
+			}
+		}
+	}
+	slices.Sort(auds)
+	return slices.Compact(auds)
+}
+
+func writeCursorOwnerField(mac hash.Hash, value string) {
+	_, _ = fmt.Fprintf(mac, "%d:%s\x00", len(value), value)
 }
 
 func encodeCursorContinuation(state cursorState) (string, error) {

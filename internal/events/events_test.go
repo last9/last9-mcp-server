@@ -1748,7 +1748,17 @@ func TestPollCursorIsBoundToVerifiedCallerAcrossManagerReplacement(t *testing.T)
 	}
 }
 
-func TestPollCursorIsBoundToShadowCallerAcrossManagerReplacement(t *testing.T) {
+func testPrincipalJWT(t *testing.T, claims map[string]any, sig string) string {
+	t.Helper()
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return header + "." + base64.RawURLEncoding.EncodeToString(payload) + "." + sig
+}
+
+func TestPollCursorResumesAcrossTokenRenewalAndRejectsMismatchedPrincipal(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"timestamp": 1766232000, "window": 900, "alert_rules": []any{},
@@ -1757,25 +1767,112 @@ func TestPollCursorIsBoundToShadowCallerAcrossManagerReplacement(t *testing.T) {
 	defer upstream.Close()
 
 	cfg := testConfig(upstream.URL)
-	cfg.RefreshToken = "stable-shadow-caller-bound-cursor"
-	callerA := auth.WithCallerIdentity(context.Background(), "user-a")
-	callerB := auth.WithCallerIdentity(context.Background(), "user-b")
+	cfg.RefreshToken = "stable-principal-bound-cursor"
+	withToken := func(token string) context.Context {
+		return auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), token), token)
+	}
+
+	tokenA1 := testPrincipalJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a", "organization_id": "101",
+		"aud": []string{upstream.URL, "https://extra.example"}, "sub": "user-a",
+		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "jti": "jti-1",
+	}, "sig-1")
+	tokenA2 := testPrincipalJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a", "organization_id": "101",
+		"aud": []string{"https://extra.example", upstream.URL}, "sub": "user-a",
+		"exp": time.Now().Add(2 * time.Hour).Unix(), "iat": time.Now().Add(time.Minute).Unix(), "jti": "jti-2",
+	}, "sig-2")
+	noSubA := testPrincipalJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a", "organization_id": "101",
+		"aud": []string{upstream.URL}, "exp": time.Now().Add(time.Hour).Unix(),
+	}, "sig-nosub-a")
+	noSubB := testPrincipalJWT(t, map[string]any{
+		"iss": "https://issuer.example", "organization_slug": "org-a", "organization_id": "101",
+		"aud": []string{upstream.URL}, "exp": time.Now().Add(time.Hour).Unix(),
+	}, "sig-nosub-b")
+
 	first := NewManager(upstream.Client(), cfg, nil)
-	baseline, err := first.Poll(callerA, &PollEventsParams{Name: EventAlertStateChanged})
+	first.SetStreamTimingForTests(20, 15)
+	baseline, err := first.Poll(withToken(tokenA1), &PollEventsParams{Name: EventAlertStateChanged})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	second := NewManager(upstream.Client(), cfg, nil)
-	if _, err := second.Poll(callerB, &PollEventsParams{
-		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
-	}); err == nil {
-		t.Fatal("different shadow caller resumed cursor")
-	}
-	if _, err := second.Poll(callerA, &PollEventsParams{
+	second.SetStreamTimingForTests(20, 15)
+	if _, err := second.Poll(withToken(tokenA2), &PollEventsParams{
 		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
 	}); err != nil {
-		t.Fatalf("same shadow caller resume after manager replacement: %v", err)
+		t.Fatalf("renewed token failed to resume poll cursor: %v", err)
+	}
+	streamCtx, cancel := context.WithTimeout(withToken(tokenA2), 80*time.Millisecond)
+	defer cancel()
+	sender := &recordingSender{}
+	if _, err := RunStream(streamCtx, second, &StreamEventsParams{
+		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+	}, sender); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("renewed token failed to resume stream cursor: %v", err)
+	}
+	if _, err := second.Subscribe(withToken(tokenA2), &SubscribeEventsParams{
+		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "secret"},
+	}); err != nil {
+		t.Fatalf("renewed token failed to resume webhook cursor: %v", err)
+	}
+
+	mismatches := []struct {
+		name  string
+		token string
+	}{
+		{"different_sub", testPrincipalJWT(t, map[string]any{
+			"iss": "https://issuer.example", "organization_slug": "org-a", "organization_id": "101",
+			"aud": []string{upstream.URL, "https://extra.example"}, "sub": "user-b",
+		}, "sig-sub")},
+		{"different_iss", testPrincipalJWT(t, map[string]any{
+			"iss": "https://other.example", "organization_slug": "org-a", "organization_id": "101",
+			"aud": []string{upstream.URL, "https://extra.example"}, "sub": "user-a",
+		}, "sig-iss")},
+		{"different_org_slug", testPrincipalJWT(t, map[string]any{
+			"iss": "https://issuer.example", "organization_slug": "org-b", "organization_id": "101",
+			"aud": []string{upstream.URL, "https://extra.example"}, "sub": "user-a",
+		}, "sig-slug")},
+		{"different_org_id", testPrincipalJWT(t, map[string]any{
+			"iss": "https://issuer.example", "organization_slug": "org-a", "organization_id": "202",
+			"aud": []string{upstream.URL, "https://extra.example"}, "sub": "user-a",
+		}, "sig-orgid")},
+		{"different_aud", testPrincipalJWT(t, map[string]any{
+			"iss": "https://issuer.example", "organization_slug": "org-a", "organization_id": "101",
+			"aud": []string{upstream.URL}, "sub": "user-a",
+		}, "sig-aud")},
+		{"missing_sub_jwt", noSubA},
+		{"opaque_token", "opaque-token-a"},
+	}
+	for _, tc := range mismatches {
+		_, err := second.Poll(withToken(tc.token), &PollEventsParams{
+			Name: EventAlertStateChanged, Cursor: baseline.Cursor,
+		})
+		if err == nil || !strings.Contains(err.Error(), "event cursor belongs to a different caller") {
+			t.Fatalf("%s: expected different caller error, got %v", tc.name, err)
+		}
+	}
+
+	noSubBaseline, err := first.Poll(withToken(noSubA), &PollEventsParams{Name: EventAlertStateChanged})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.Poll(withToken(noSubB), &PollEventsParams{
+		Name: EventAlertStateChanged, Cursor: noSubBaseline.Cursor,
+	}); err == nil || !strings.Contains(err.Error(), "event cursor belongs to a different caller") {
+		t.Fatalf("different non-sub token resumed cursor: %v", err)
+	}
+	if _, err := second.Poll(withToken(noSubA), &PollEventsParams{
+		Name: EventAlertStateChanged, Cursor: noSubBaseline.Cursor,
+	}); err != nil {
+		t.Fatalf("same non-sub token failed to resume cursor: %v", err)
+	}
+
+	if cursorOwner(tokenA1, second.cursorKey) == cursorOwner("opaque-token-a", second.cursorKey) {
+		t.Fatal("principal and opaque token owners collided")
 	}
 }
 

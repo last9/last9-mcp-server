@@ -489,9 +489,6 @@ func (m *Manager) cursorOwner(ctx context.Context) string {
 	if token, ok := auth.RequestTokenFromContext(ctx); ok {
 		return cursorOwner(token, m.cursorKey)
 	}
-	if identity, ok := auth.CallerIdentityFromContext(ctx); ok {
-		return cursorOwner("identity\x00"+string(identity[:]), m.cursorKey)
-	}
 	return ""
 }
 
