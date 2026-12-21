@@ -42,4 +42,3 @@ func isUpstreamStatus(err error, status int) bool {
 	var upstream *utils.UpstreamHTTPError
 	return errors.As(err, &upstream) && upstream.StatusCode == status
 }
-
