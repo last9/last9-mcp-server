@@ -215,25 +215,23 @@ func TestExecuteCodeBoundsBothEnvelopes(t *testing.T) {
 			return textResult(`{"payload":"` + strings.Repeat("r", 900) + `"}`), nil
 		},
 	}})
-	exec := NewExecutor(reg, Limits{MaxOutputBytes: maxOutputBytes})
-	res, err := exec.runInProcess(context.Background(), `for (let i = 0; i < 20; i++) last9.get_test_data({payload: "a".repeat(900), index: i});`)
+	handler := NewExecuteCodeHandler(NewExecutor(reg, Limits{MaxOutputBytes: maxOutputBytes}))
+
+	result, _, err := handler(context.Background(), nil, ExecuteCodeArgs{
+		Code: `for (let i = 0; i < 20; i++) last9.get_test_data({payload: "a".repeat(900), index: i});`,
+	})
 	if err != nil {
 		t.Fatalf("execute code: %v", err)
 	}
-	evidence := executeCodeEvidence(res, formatExecuteCodeResponse(res, nil, maxOutputBytes), false)
-	_, structured, err := boundExecuteCodeEvidence(evidence, maxOutputBytes)
+	structured, err := json.Marshal(result.StructuredContent)
 	if err != nil {
 		t.Fatalf("marshal structured content: %v", err)
 	}
-	_, text, err := boundExecuteCodeEvidence(withoutSuccessfulCallEvidence(evidence), maxOutputBytes)
-	if err != nil {
-		t.Fatalf("marshal text content: %v", err)
-	}
-	for _, response := range [][]byte{text, structured} {
+	for _, response := range []string{result.Content[0].(*mcp.TextContent).Text, string(structured)} {
 		if len(response) > maxOutputBytes {
 			t.Fatalf("response length = %d, want at most %d", len(response), maxOutputBytes)
 		}
-		if !strings.Contains(string(response), "truncated") {
+		if !strings.Contains(response, "truncated") {
 			t.Fatalf("bounded response does not mark truncation: %s", response)
 		}
 	}
