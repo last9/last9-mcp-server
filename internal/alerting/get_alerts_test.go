@@ -508,6 +508,31 @@ func TestGetAlertsProjectsClaimTimesIntoCallerTimezone(t *testing.T) {
 	}
 }
 
+func TestGetAlertsDisplaysScopedClaimMuteDeadline(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"timestamp":1767225600,"window":900,"alert_rules":[{"rule_id":"claimed","claim":{"muted_until":1767229200},"alerts":[{"label_hash":"instance","claim":{"owner_name":"Ada","muted_until":1767232800}}]}]}`)
+	}))
+	defer server.Close()
+
+	cfg := models.Config{APIBaseURL: server.URL, TokenManager: &auth.TokenManager{AccessToken: "mock-token", ExpiresAt: time.Now().Add(time.Hour)}}
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}
+	result, _, err := NewGetAlertsHandler(server.Client(), cfg)(context.Background(), req, GetAlertsArgs{})
+	if err != nil {
+		t.Fatalf("handler returned error: %v", err)
+	}
+	text := utils.GetTextContent(t, result)
+	for _, want := range []string{
+		"Muted Until: 2026-01-01 01:00:00 UTC",
+		"muted until 2026-01-01 02:00:00 UTC",
+		"muted until local 2026-01-01T07:30:00+05:30",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestGetAlertsHandler_ShowsReassignIdentity(t *testing.T) {
 	const groupID = "11111111-2222-4333-8444-555555555555"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -345,6 +346,30 @@ func TestGetAlertsServedSchemaLimitsStateValues(t *testing.T) {
 		got, ok := state["enum"].([]any)
 		if want := []any{"firing", "normal"}; !ok || !slices.Equal(got, want) {
 			t.Fatalf("state enum = %v, want %v", got, want)
+		}
+		return
+	}
+	t.Fatal("get_alerts is not served")
+}
+
+func TestGetAlertsOutputSchemaBoundsClaimMetadata(t *testing.T) {
+	tools, _ := servedSurface(t)
+	for _, tool := range tools {
+		if tool.Name != "get_alerts" {
+			continue
+		}
+		schema := schemaAsMap(t, tool.OutputSchema)
+		rule := schema["properties"].(map[string]any)["alert_rules"].(map[string]any)["items"].(map[string]any)
+		instances := rule["properties"].(map[string]any)["alerts"].(map[string]any)["items"].(map[string]any)
+		for name, claim := range map[string]any{
+			"rule claim":     rule["properties"].(map[string]any)["claim"],
+			"claim summary":  rule["properties"].(map[string]any)["claim_summary"],
+			"instance claim": instances["properties"].(map[string]any)["claim"],
+		} {
+			got := claim.(map[string]any)["type"]
+			if !reflect.DeepEqual(got, []any{"object", "null"}) {
+				t.Fatalf("get_alerts %s schema type = %#v, want nullable object", name, got)
+			}
 		}
 		return
 	}

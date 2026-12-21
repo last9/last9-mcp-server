@@ -18,7 +18,7 @@ Alerts now or in any past interval up to 1 hour: always one call (default window
 - `get_current_time`
 
 ## Output shape
-Rules and counts; times are Unix seconds UTC.
+Rules and counts; times are Unix seconds UTC. claim_summary reports claim coverage; claims include owner, note and optional UTC expiry/mute times.
 
 ## Known traps
 Example: between 09:00 and 09:45 UTC → `{"time_iso":"2026-01-05T09:45:00Z","window":2700}`.

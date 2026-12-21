@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/alerts"
 	"last9-mcp/internal/last9api/users"
@@ -18,17 +17,23 @@ import (
 )
 
 type ReassignAlertArgs struct {
-	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) Group ID from get_alerts"`
-	RuleID       string `json:"rule_id" jsonschema:"(Required) Rule ID from get_alerts"`
-	RuleType     string `json:"rule_type" jsonschema:"(Required) Rule type from get_alerts"`
-	OwnerEmail   string `json:"owner_email,omitempty" jsonschema:"Preferred email, case-insensitive. Excludes owner_user_id."`
-	OwnerUserID  string `json:"owner_user_id,omitempty" jsonschema:"New owner ID, excludes owner_email"`
+	AlertGroupID string `json:"alert_group_id" jsonschema:"(Required) get_alerts group"`
+	RuleID       string `json:"rule_id" jsonschema:"(Required) get_alerts rule"`
+	RuleType     string `json:"rule_type" jsonschema:"(Required) get_alerts type"`
+	Severity     string `json:"severity,omitempty" jsonschema:"breach or threat"`
+	LabelHash    string `json:"label_hash,omitempty" jsonschema:"Instance label hash"`
+	OwnerEmail   string `json:"owner_email,omitempty" jsonschema:"Preferred email; excludes owner_user_id"`
+	OwnerUserID  string `json:"owner_user_id,omitempty" jsonschema:"ID; excludes owner_email"`
 }
 
 func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ReassignAlertArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args ReassignAlertArgs) (*mcp.CallToolResult, any, error) {
 		if strings.TrimSpace(args.AlertGroupID) == "" || strings.TrimSpace(args.RuleID) == "" || strings.TrimSpace(args.RuleType) == "" {
 			return utils.ToolErrorResult("alert_group_id, rule_id and rule_type are required; copy them from the alert in get_alerts"), nil, nil
+		}
+		identity, refusal := normalizeScopedAlertIdentity(args.Severity, args.LabelHash)
+		if refusal != nil {
+			return refusal, nil, nil
 		}
 		email, ownerID := strings.TrimSpace(args.OwnerEmail), strings.TrimSpace(args.OwnerUserID)
 		if (email == "") == (ownerID == "") {
@@ -48,25 +53,28 @@ func NewReassignAlertHandler(client *http.Client, cfg models.Config) func(contex
 			}
 			if ownerID == "" {
 				// Name an unknown alert before the email: it is the more basic mistake.
-				if refusal, err := requireRecentAlert(ctx, api, alertEpisode{AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType}); refusal != nil || err != nil {
+				if refusal, err := requireRecentAlert(ctx, api, identity.episode(args.AlertGroupID, args.RuleID, args.RuleType)); refusal != nil || err != nil {
 					return refusal, nil, err
 				}
 				return utils.ToolErrorResult("no active user with that email"), nil, nil
 			}
 		}
 		claim, err := alerts.ReassignAlertEpisode(ctx, api, alerts.ReassignAlertEpisodeInput{
-			AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType, OwnerUserID: ownerID,
+			AlertGroupID: args.AlertGroupID,
+			RuleID:       args.RuleID,
+			RuleType:     args.RuleType,
+			Severity:     identity.severity,
+			LabelHash:    identity.labelHash,
+			OwnerUserID:  ownerID,
 		})
 		if err != nil {
-			return reassignErrorResult(ctx, api, err, alertEpisode{AlertGroupID: args.AlertGroupID, RuleID: args.RuleID, RuleType: args.RuleType})
+			return reassignErrorResult(ctx, api, err, identity.episode(args.AlertGroupID, args.RuleID, args.RuleType))
 		}
 		raw, err := json.Marshal(claim)
 		if err != nil {
 			return nil, nil, err
 		}
-		return alertRuleTargetMutationResult(cfg, raw, deeplink.AlertRuleReference{
-			RuleID: args.RuleID, GroupID: args.AlertGroupID,
-		}), nil, nil
+		return alertMutationResult(cfg, raw, ""), nil, nil
 	}
 }
 
@@ -79,7 +87,7 @@ func reassignErrorResult(ctx context.Context, api *last9api.Client, err error, e
 	}
 	switch {
 	case upstream.StatusCode == http.StatusNotFound:
-		if refusal, err := requireRecentAlert(ctx, api, episode); refusal != nil || err != nil {
+		if refusal, err := requireFiringAlert(ctx, api, episode); refusal != nil || err != nil {
 			return refusal, nil, err
 		}
 		return utils.ToolErrorResult("this alert has no owner yet; it must be acknowledged (acknowledge_alert) before it can be reassigned"), nil, nil
