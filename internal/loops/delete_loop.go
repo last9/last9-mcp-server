@@ -40,6 +40,8 @@ func NewDeleteLoopHandler(client *http.Client, cfg models.Config) func(context.C
 			return utils.ToolErrorResult(err.Error()), nil, nil
 		case isUpstreamStatus(err, http.StatusNotFound):
 			return utils.ToolErrorResult(fmt.Sprintf("loop %q not found; it may already be deleted. list_loops lists loop ids", id)), nil, nil
+		case isUpstreamStatus(err, http.StatusForbidden):
+			return utils.ToolErrorResult("deleting a loop requires a delete-scope token; a write-scope token cannot delete, and nothing was deleted"), nil, nil
 		default:
 			return nil, nil, err
 		}
