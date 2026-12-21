@@ -471,7 +471,7 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Dashboard definition with name and panels.",
+        "description": "(Required) Dashboard.",
         "properties": {
           "name": {
             "type": "string"
@@ -611,18 +611,18 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Example: [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"checkout\"]},{\"$eq\":[\"resources['deployment.environment']\",\"prod\"]}]}},{\"type\":\"window_aggregate\",\"function\":{\"$count\":[]},\"as\":\"count\",\"window\":[\"1\",\"minutes\"]}].",
+                        "description": "Query expression.",
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare index or block name with index_type",
+                        "description": "Omit both index fields for the default.",
                         "type": [
                           "string",
                           "null"
                         ]
                       },
                       "index_type": {
-                        "description": "Log index kind: physical or rehydration. Omit both index fields for the default.",
+                        "description": "physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -651,7 +651,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; match it to telemetry.",
+                        "description": "Query language; match telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -666,7 +666,7 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Execution mode. Set telemetry to metrics, logs, or traces.",
+                        "description": "range or instant.",
                         "enum": [
                           "range",
                           "instant"
@@ -697,7 +697,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Logs require columns from timestamp, reason, severity, kind, service, body.",
+                      "description": "Required for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -746,7 +746,6 @@
                       "type": "object"
                     },
                     "type": {
-                      "description": "A logs visualization requires logs_config.",
                       "type": "string"
                     }
                   },
@@ -763,6 +762,103 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "variables": {
+            "items": {
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "properties": {
+                    "type": {
+                      "const": "adhoc"
+                    }
+                  },
+                  "required": [
+                    "telemetry"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "label"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "static"
+                    }
+                  },
+                  "required": [
+                    "values"
+                  ]
+                }
+              ],
+              "properties": {
+                "current_values": {
+                  "description": "Selected default values.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "display_name": {
+                  "description": "Display label; defaults to target.",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "Stored variable ID.",
+                  "type": "string"
+                },
+                "matches": {
+                  "description": "Metric selectors; all by default.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "multiple": {
+                  "description": "Multi-select; false by default.",
+                  "type": "boolean"
+                },
+                "source": {
+                  "description": "Metric label name.",
+                  "type": "string"
+                },
+                "target": {
+                  "description": "Required query $target.",
+                  "type": "string"
+                },
+                "telemetry": {
+                  "description": "Adhoc source: metrics.",
+                  "enum": [
+                    "metrics"
+                  ],
+                  "type": "string"
+                },
+                "type": {
+                  "description": "static, label, or adhoc.",
+                  "type": "string"
+                },
+                "values": {
+                  "description": "Static choices.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "target",
+                "type"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -772,7 +868,7 @@
         "type": "object"
       },
       "metadata": {
-        "description": "Dashboard metadata",
+        "description": "Metadata.",
         "properties": {},
         "type": "object"
       }
@@ -1438,7 +1534,7 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Replacement with name and panels",
+        "description": "(Required) Dashboard.",
         "properties": {
           "name": {
             "type": "string"
@@ -1578,18 +1674,18 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Example: [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"checkout\"]},{\"$eq\":[\"resources['deployment.environment']\",\"prod\"]}]}},{\"type\":\"window_aggregate\",\"function\":{\"$count\":[]},\"as\":\"count\",\"window\":[\"1\",\"minutes\"]}].",
+                        "description": "Query expression.",
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare index or block name with index_type",
+                        "description": "Omit both index fields for the default.",
                         "type": [
                           "string",
                           "null"
                         ]
                       },
                       "index_type": {
-                        "description": "Log index kind: physical or rehydration. Omit both index fields for the default.",
+                        "description": "physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -1618,7 +1714,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; match it to telemetry.",
+                        "description": "Query language; match telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -1633,7 +1729,7 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Execution mode. Set telemetry to metrics, logs, or traces.",
+                        "description": "range or instant.",
                         "enum": [
                           "range",
                           "instant"
@@ -1664,7 +1760,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Logs require columns from timestamp, reason, severity, kind, service, body.",
+                      "description": "Required for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -1713,7 +1809,6 @@
                       "type": "object"
                     },
                     "type": {
-                      "description": "A logs visualization requires logs_config.",
                       "type": "string"
                     }
                   },
@@ -1730,6 +1825,103 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "variables": {
+            "items": {
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "properties": {
+                    "type": {
+                      "const": "adhoc"
+                    }
+                  },
+                  "required": [
+                    "telemetry"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "label"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "static"
+                    }
+                  },
+                  "required": [
+                    "values"
+                  ]
+                }
+              ],
+              "properties": {
+                "current_values": {
+                  "description": "Selected default values.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "display_name": {
+                  "description": "Display label; defaults to target.",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "Stored variable ID.",
+                  "type": "string"
+                },
+                "matches": {
+                  "description": "Metric selectors; all by default.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "multiple": {
+                  "description": "Multi-select; false by default.",
+                  "type": "boolean"
+                },
+                "source": {
+                  "description": "Metric label name.",
+                  "type": "string"
+                },
+                "target": {
+                  "description": "Required query $target.",
+                  "type": "string"
+                },
+                "telemetry": {
+                  "description": "Adhoc source: metrics.",
+                  "enum": [
+                    "metrics"
+                  ],
+                  "type": "string"
+                },
+                "type": {
+                  "description": "static, label, or adhoc.",
+                  "type": "string"
+                },
+                "values": {
+                  "description": "Static choices.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "target",
+                "type"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -1739,11 +1931,11 @@
         "type": "object"
       },
       "id": {
-        "description": "(Required) Dashboard UUID to update.",
+        "description": "(Required) Dashboard id.",
         "type": "string"
       },
       "metadata": {
-        "description": "Dashboard metadata",
+        "description": "Metadata.",
         "properties": {},
         "type": "object"
       }

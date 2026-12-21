@@ -49,7 +49,7 @@ func TestServedQueryToolSchemas(t *testing.T) {
 			{"service_name": "api", "unexpected": true}, {"trace_id": 1},
 		}},
 		"prometheus_range_query": {valid: map[string]any{"query": "up", "lookback_minutes": 5.5, "step": 120}, invalid: []map[string]any{
-			{"query": "up", "step": "1m"}, {"query": "up", "step": 1.5}, {"query": "up", "unexpected": true}, {}, {"query": 1},
+			{"query": "up", "step": 1.5}, {"query": "up", "unexpected": true}, {}, {"query": 1},
 		}, requiredFields: []string{"query"}},
 		"prometheus_instant_query": {valid: map[string]any{"query": "up", "lookback_minutes": 5.5}, invalid: []map[string]any{
 			{"promql": "up"}, {}, {"query": 1},
@@ -499,6 +499,13 @@ func TestDumpTools(t *testing.T) {
 	}
 }
 
+func TestDeleteDashboardSnapshotDescriptionExplainsDiscoveryInput(t *testing.T) {
+	description := servedDescriptions(t, "")["delete_dashboard_snapshot"]
+	if !strings.Contains(description, "dashboard_id") {
+		t.Fatal("delete_dashboard_snapshot description must say list_dashboard_snapshots requires dashboard_id")
+	}
+}
+
 func TestDumpToolsCodeModeDirectTools(t *testing.T) {
 	var buf bytes.Buffer
 	if err := dumpToolsWithCodeMode(
@@ -578,6 +585,49 @@ func TestDumpToolsTracesToolsetIncludesExceptions(t *testing.T) {
 		}
 	}
 	t.Fatal("traces toolset does not serve get_exceptions")
+}
+
+func TestDumpToolsRUMToolset(t *testing.T) {
+	want := map[string]string{
+		"list_rum_applications":    prompts.ListRUMApplicationsDescription,
+		"get_rum_summary":          prompts.GetRUMSummaryDescription,
+		"get_rum_errors":           prompts.GetRUMErrorsDescription,
+		"get_rum_setup":            prompts.GetRUMSetupDescription,
+		"get_rum_vitals_breakdown": prompts.GetRUMVitalsBreakdownDescription,
+		"search_rum_sessions":      prompts.SearchRUMSessionsDescription,
+		"get_rum_session":          prompts.GetRUMSessionDescription,
+		"get_rum_network":          prompts.GetRUMNetworkDescription,
+	}
+	for _, spec := range []string{"rum", "logs"} {
+		t.Run(spec, func(t *testing.T) {
+			allowed, err := toolsets.Parse(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tools := dumpServedTools(t, toolsets.Filter{Tools: allowed})
+			found := make(map[string]bool, len(want))
+			for _, tool := range tools {
+				description, isRUMTool := want[tool.Name]
+				if !isRUMTool {
+					continue
+				}
+				if spec == "logs" {
+					t.Errorf("logs dump includes %s", tool.Name)
+					continue
+				}
+				found[tool.Name] = true
+				if tool.Description != description {
+					t.Errorf("%s description differs from its embedded description", tool.Name)
+				}
+				if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+					t.Errorf("%s must be read-only", tool.Name)
+				}
+			}
+			if spec == "rum" && len(found) != len(want) {
+				t.Errorf("rum dump found %d/%d RUM tools", len(found), len(want))
+			}
+		})
+	}
 }
 
 func TestDumpToolsLoopsToolset(t *testing.T) {

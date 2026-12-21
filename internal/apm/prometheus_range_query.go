@@ -15,12 +15,12 @@ import (
 )
 
 type PromqlRangeQueryArgs struct {
-	Query           string  `json:"query" jsonschema:"(Required) PromQL query to execute"`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start or use lookback_minutes"`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default now"`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Relative minutes (min 1, default 60)"`
-	Step            int64   `json:"step,omitempty" jsonschema:"Seconds between returned samples; omitted or 0 uses the default resolution."`
-	Datasource      string  `json:"datasource,omitempty" jsonschema:"Datasource name; omitted uses the default, a near miss its closest match (named in a second content block)."`
+	Query           string    `json:"query" jsonschema:"(Required) PromQL query to execute"`
+	StartTimeISO    string    `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start or use lookback_minutes"`
+	EndTimeISO      string    `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default now"`
+	LookbackMinutes float64   `json:"lookback_minutes,omitempty" jsonschema:"Relative minutes (min 1, default 60)"`
+	Step            RangeStep `json:"step,omitempty" jsonschema:"Seconds between returned samples; omitted or 0 uses the default resolution."`
+	Datasource      string    `json:"datasource,omitempty" jsonschema:"Datasource name; omitted uses the default, a near miss its closest match (named in a second content block)."`
 }
 
 type MetricChartResult struct {
@@ -45,7 +45,7 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 			return nil, nil, err
 		}
 		window := endTimeParam - startTimeParam
-		if err := validateRangeStep(args.Step, window); err != nil {
+		if err := validateRangeStep(int64(args.Step), window); err != nil {
 			return nil, nil, err
 		}
 
@@ -61,7 +61,7 @@ func NewPromqlRangeQueryHandler(client *http.Client, cfg models.Config) func(con
 			Query:      query,
 			Timestamp:  float64(endTimeParam),
 			Window:     float64(window),
-			Step:       args.Step,
+			Step:       int64(args.Step),
 		})
 		res, out, err := promToolResult(raw, err, choice.note)
 		res = withMetricsLink(res, choice.cfg, metricsLink{StartSec: startTimeParam, EndSec: endTimeParam, Query: query})

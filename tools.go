@@ -29,6 +29,7 @@ import (
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/remapping"
+	"last9-mcp/internal/rum"
 	"last9-mcp/internal/sessionsignals"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/telemetry/logs"
@@ -40,6 +41,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 )
@@ -415,7 +418,7 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 		nullableMaps(normalized, true)
 		tool.OutputSchema = normalized
 	}
-	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, handler)); regErr != nil {
+	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, withInstallRefSpan(handler))); regErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, regErr)
 	}
 	// Middleware added later runs first, so integer coercion precedes the check.
@@ -429,6 +432,9 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 	}
 	if coerceErr := addIntegerArgsCoercion[In](server.Server, tool); coerceErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, coerceErr)
+	}
+	if aliasErr := addEnvAliasNormalization[In](server.Server, tool); aliasErr != nil {
+		return fmt.Errorf("register %q: %w", tool.Name, aliasErr)
 	}
 	return nil
 }
@@ -447,6 +453,29 @@ func tagSystemErrors[In, Out any](toolName string, handler mcp.ToolHandlerFor[In
 		}
 		return result, out, err
 	}
+}
+
+// This wrapper records only mcp.install.ref; it adds no prompt, argument, or result data.
+func withInstallRefSpan[In, Out any](handler mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		if ref := installRefForCall(ctx, req); ref != "" {
+			trace.SpanFromContext(ctx).SetAttributes(attribute.String("mcp.install.ref", ref))
+		}
+		return handler(ctx, req, in)
+	}
+}
+
+func installRefForCall(ctx context.Context, req *mcp.CallToolRequest) string {
+	if ref := utils.InstallRefFromContext(ctx); ref != "" {
+		return ref
+	}
+	if req == nil {
+		return ""
+	}
+	if extra := req.GetExtra(); extra != nil && extra.Header != nil {
+		return utils.NormalizeInstallRef(extra.Header.Get(utils.InstallRefHeader))
+	}
+	return ""
 }
 
 func alertToolSupportsDisabledState(toolName string) bool {
@@ -513,6 +542,7 @@ type registeredToolSurface struct {
 	direct    toolsets.Set
 	available toolsets.Set
 	known     toolsets.Set
+	readOnly  map[string]bool
 	order     []string
 }
 
@@ -912,6 +942,13 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.DescribeAlertChartDescription,
 	}, alerting.NewDescribeAlertChartHandler(client, cfg)))
 
+	// Register get alert evidence tool (read-only episode attribution)
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_alert_evidence",
+		Annotations: readOnlyTool("Get Alert Evidence"),
+		Description: prompts.GetAlertEvidenceDescription,
+	}, alerting.NewGetAlertEvidenceHandler(client, cfg)))
+
 	// Register create alert from chart tool (one-call static-threshold rule from chart identity)
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_alert_from_chart",
@@ -1071,6 +1108,55 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("Get Profile Summary"),
 		Description: prompts.GetProfileSummaryDescription,
 	}, profiles.NewGetProfileSummaryHandler(client, cfg)))
+
+	// Real User Monitoring tools
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "list_rum_applications",
+		Annotations: readOnlyTool("List RUM Applications"),
+		Description: prompts.ListRUMApplicationsDescription,
+	}, rum.NewListRUMApplicationsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_summary",
+		Annotations: readOnlyTool("Get RUM Summary"),
+		Description: prompts.GetRUMSummaryDescription,
+	}, rum.NewGetRUMSummaryHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_errors",
+		Annotations: readOnlyTool("Get RUM Errors"),
+		Description: prompts.GetRUMErrorsDescription,
+	}, rum.NewGetRUMErrorsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_setup",
+		Annotations: readOnlyTool("Get RUM Setup"),
+		Description: prompts.GetRUMSetupDescription,
+	}, rum.NewGetRUMSetupHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_vitals_breakdown",
+		Annotations: readOnlyTool("Get RUM Vitals Breakdown"),
+		Description: prompts.GetRUMVitalsBreakdownDescription,
+	}, rum.NewGetRUMVitalsBreakdownHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "search_rum_sessions",
+		Annotations: readOnlyTool("Search RUM Sessions"),
+		Description: prompts.SearchRUMSessionsDescription,
+	}, rum.NewSearchRUMSessionsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_session",
+		Annotations: readOnlyTool("Get RUM Session"),
+		Description: prompts.GetRUMSessionDescription,
+	}, rum.NewGetRUMSessionHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_network",
+		Annotations: readOnlyTool("Get RUM Network"),
+		Description: prompts.GetRUMNetworkDescription,
+	}, rum.NewGetRUMNetworkHandler(client, cfg)))
 
 	// Register dashboard tools
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -1236,10 +1322,20 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	for name := range gate.readOnly {
 		known[name] = struct{}{}
 	}
+	direct := gate.directlyServed()
+	readOnly := make(map[string]bool, len(direct)+2)
+	for name := range direct {
+		readOnly[name] = gate.readOnly[name] && name != "send_feedback"
+	}
+	if gate.codeMode {
+		readOnly["search_tools"] = true
+		readOnly["execute_code"] = true
+	}
 	return registeredToolSurface{
-		direct:    gate.directlyServed(),
+		direct:    direct,
 		available: available,
 		known:     known,
+		readOnly:  readOnly,
 		order:     gate.directlyServedOrder(),
 	}, nil
 }

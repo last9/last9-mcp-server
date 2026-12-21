@@ -47,10 +47,16 @@ var traceFilterLogicalOperators = map[string]struct{}{
 // the model can self-correct without waiting for a 400 from the upstream API.
 // Normalizations are applied in place — callers forward the slice they passed in.
 func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
+	aliasesInScope := false
 	for i, stage := range stages {
 		stageType, _ := stage["type"].(string)
 		path := fmt.Sprintf("tracejson_query[%d]", i)
 
+		if stageType == "aggregate" || stageType == "window_aggregate" {
+			if err := rewriteStageAggregateAliases(stage, path); err != nil {
+				return err
+			}
+		}
 		if err := validateStageKeys(stage, stageType, path); err != nil {
 			return err
 		}
@@ -93,6 +99,13 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 			}
 		}
 
+		if stageType == "select" && !aliasesInScope {
+			if err := normalizeSelectLabels(stage, path); err != nil {
+				return err
+			}
+		}
+		aliasesInScope = aliasesInScope || stageProducesAliases(stageType)
+
 		if stageType == "select" && i == len(stages)-1 {
 			if err := validateFinalSelectBounds(stage, path); err != nil {
 				return err
@@ -103,6 +116,25 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 			if pattern, ok := stage["pattern"].(string); ok {
 				if err := utils.CheckPipelineRegex(pattern, path+".pattern"); err != nil {
 					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func rewriteStageAggregateAliases(stage map[string]interface{}, path string) error {
+	if function, ok := stage["function"].(map[string]interface{}); ok {
+		if err := telemetry.RewriteAggregateAliases(function); err != nil {
+			return fmt.Errorf("%s.function: %w", path, err)
+		}
+	}
+	aggregates, _ := stage["aggregates"].([]interface{})
+	for i, rawEntry := range aggregates {
+		if entry, ok := rawEntry.(map[string]interface{}); ok {
+			if function, ok := entry["function"].(map[string]interface{}); ok {
+				if err := telemetry.RewriteAggregateAliases(function); err != nil {
+					return fmt.Errorf("%s.aggregates[%d].function: %w", path, i, err)
 				}
 			}
 		}
