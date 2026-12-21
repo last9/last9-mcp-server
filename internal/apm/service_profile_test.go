@@ -390,44 +390,72 @@ func TestGetServiceProfilePhaseTiming(t *testing.T) {
 
 func TestGetServiceProfileDeepLinkMatchesSignals(t *testing.T) {
 	cases := []struct {
-		name      string
-		service   string
-		body      string
-		wantPath  string
-		wantHas   string
-		wantIndex string
+		name        string
+		service     string
+		datasource  string
+		body        string
+		wantPath    string
+		wantHas     string
+		wantIndex   string
+		wantCluster string
+		wantRegion  string // of the index lookup; empty when none is made
 	}{
 		{
-			name:     "traces present links to service catalog",
-			service:  "checkout",
-			body:     `{"service":"checkout","telemetry":{"traces":"present","logs":"present","metrics":"absent"}}`,
-			wantPath: "/v2/organizations/acme/service-catalog/checkout",
+			name:        "traces present links to service catalog",
+			service:     "checkout",
+			body:        `{"service":"checkout","telemetry":{"traces":"present","logs":"present","metrics":"absent"}}`,
+			wantPath:    "/v2/organizations/acme/service-catalog/checkout",
+			wantCluster: "cluster-default",
 		},
 		{
-			name:     "metrics present links to service catalog",
-			service:  "worker",
-			body:     `{"service":"worker","telemetry":{"traces":"absent","logs":"absent","metrics":"present"}}`,
-			wantPath: "/v2/organizations/acme/service-catalog/worker",
+			name:        "metrics present links to service catalog",
+			service:     "worker",
+			body:        `{"service":"worker","telemetry":{"traces":"absent","logs":"absent","metrics":"present"}}`,
+			wantPath:    "/v2/organizations/acme/service-catalog/worker",
+			wantCluster: "cluster-default",
 		},
 		{
-			name:     "logs only links to logs filtered by service",
-			service:  "mailer",
-			body:     `{"service":"mailer","telemetry":{"traces":"absent","logs":"present","metrics":"absent"},"log_indexes":["default"]}`,
-			wantPath: "/v2/organizations/acme/logs",
-			wantHas:  "mailer",
+			name:        "logs only links to logs filtered by service",
+			service:     "mailer",
+			body:        `{"service":"mailer","telemetry":{"traces":"absent","logs":"present","metrics":"absent"},"log_indexes":["default"]}`,
+			wantPath:    "/v2/organizations/acme/logs",
+			wantHas:     "mailer",
+			wantCluster: "cluster-default",
 		},
 		{
-			name:      "logs only in a named index links that index",
-			service:   "billing",
-			body:      `{"service":"billing","telemetry":{"traces":"absent","logs":"present","metrics":"absent"},"log_indexes":["payments"]}`,
-			wantPath:  "/v2/organizations/acme/logs",
-			wantHas:   "billing",
-			wantIndex: "physical:idx-123",
+			name:        "logs only in a named index links that index",
+			service:     "billing",
+			body:        `{"service":"billing","telemetry":{"traces":"absent","logs":"present","metrics":"absent"},"log_indexes":["payments"]}`,
+			wantPath:    "/v2/organizations/acme/logs",
+			wantHas:     "billing",
+			wantIndex:   "physical:idx-123",
+			wantCluster: "cluster-default",
+			wantRegion:  "us-east-1",
 		},
 		{
-			name:    "logs only in an unresolvable index omits deep link",
-			service: "ledger",
-			body:    `{"service":"ledger","telemetry":{"traces":"absent","logs":"present","metrics":"absent"},"log_indexes":["unknown-index"]}`,
+			name:        "selected datasource scopes index lookup and link",
+			service:     "billing",
+			datasource:  "prod-eu",
+			body:        `{"service":"billing","telemetry":{"traces":"absent","logs":"present","metrics":"absent"},"log_indexes":["payments"]}`,
+			wantPath:    "/v2/organizations/acme/logs",
+			wantHas:     "billing",
+			wantIndex:   "physical:idx-123",
+			wantCluster: "cluster-eu",
+			wantRegion:  "eu-west-1",
+		},
+		{
+			name:        "selected datasource scopes service catalog link",
+			service:     "checkout",
+			datasource:  "prod-eu",
+			body:        `{"service":"checkout","telemetry":{"traces":"present","logs":"absent","metrics":"absent"}}`,
+			wantPath:    "/v2/organizations/acme/service-catalog/checkout",
+			wantCluster: "cluster-eu",
+		},
+		{
+			name:       "logs only in an unresolvable index omits deep link",
+			service:    "ledger",
+			body:       `{"service":"ledger","telemetry":{"traces":"absent","logs":"present","metrics":"absent"},"log_indexes":["unknown-index"]}`,
+			wantRegion: "us-east-1",
 		},
 		{
 			name:    "no signals omits deep link",
@@ -443,9 +471,12 @@ func TestGetServiceProfileDeepLinkMatchesSignals(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			var indexRegion atomic.Value
+			indexRegion.Store("")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == "/logs_settings/physical_indexes" {
+					indexRegion.Store(r.URL.Query().Get("region"))
 					_, _ = w.Write([]byte(`{"properties":[{"id":"idx-123","name":"payments"}]}`))
 					return
 				}
@@ -455,13 +486,19 @@ func TestGetServiceProfileDeepLinkMatchesSignals(t *testing.T) {
 			cfg := models.Config{
 				APIBaseURL:   server.URL,
 				OrgSlug:      "acme",
-				ClusterID:    "c1",
-				Region:       "ap-south-1",
+				ClusterID:    "cluster-default",
+				Region:       "us-east-1",
 				TokenManager: &auth.TokenManager{AccessToken: "tok", ExpiresAt: time.Now().Add(time.Hour)},
+				Datasources: []models.DatasourceInfo{
+					{Name: "prod-eu", ReadURL: "https://prod-eu.example.com/prom", Username: "u", Password: "p", Region: "eu-west-1", ClusterID: "cluster-eu"},
+				},
 			}
-			result, _, err := NewGetServiceProfileHandler(server.Client(), cfg)(context.Background(), nil, GetServiceProfileArgs{ServiceName: tc.service})
+			result, _, err := NewGetServiceProfileHandler(server.Client(), cfg)(context.Background(), nil, GetServiceProfileArgs{ServiceName: tc.service, Datasource: tc.datasource})
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := indexRegion.Load().(string); got != tc.wantRegion {
+				t.Fatalf("index lookup region=%q, want %q", got, tc.wantRegion)
 			}
 			if tc.wantPath == "" {
 				if result.Meta != nil {
@@ -485,6 +522,9 @@ func TestGetServiceProfileDeepLinkMatchesSignals(t *testing.T) {
 			}
 			if got := parsedURL.Query().Get("index"); got != tc.wantIndex {
 				t.Fatalf("reference_url index=%q, want %q (url=%q)", got, tc.wantIndex, rawURL)
+			}
+			if got := parsedURL.Query().Get("cluster"); got != tc.wantCluster {
+				t.Fatalf("reference_url cluster=%q, want %q (url=%q)", got, tc.wantCluster, rawURL)
 			}
 		})
 	}
