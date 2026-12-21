@@ -70,6 +70,7 @@ func Read(ctx context.Context, client *last9api.Client, scope Scope) (Metadata, 
 		}
 		seen[s.ID] = true
 	}
+	// Only an explicit null proves the recording is complete; a missing marker reads as partial.
 	status := "available"
 	if string(response.Incomplete) != "null" {
 		status = "partial"

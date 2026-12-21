@@ -14,7 +14,7 @@ import (
 )
 
 type GetLoopArgs struct {
-	LoopID string `json:"loop_id" jsonschema:"(Required) Loop id from list_loops or create_loop"`
+	LoopID string `json:"loop_id" jsonschema:"(Required) Loop id from list_loops or a create response"`
 }
 
 func NewGetLoopHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLoopArgs) (*mcp.CallToolResult, any, error) {
@@ -27,6 +27,9 @@ func NewGetLoopHandler(client *http.Client, cfg models.Config) func(context.Cont
 		if err != nil {
 			if apiloops.IsNotEnabled(err) {
 				return utils.ToolErrorResult(err.Error()), nil, nil
+			}
+			if isUpstreamStatus(err, http.StatusNotFound) {
+				return loopNotFoundResult(id), nil, nil
 			}
 			return nil, nil, err
 		}

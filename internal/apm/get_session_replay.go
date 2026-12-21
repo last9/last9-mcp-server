@@ -26,8 +26,11 @@ type GetSessionReplayArgs struct {
 
 func NewGetSessionReplayHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetSessionReplayArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetSessionReplayArgs) (*mcp.CallToolResult, any, error) {
-		if args.OffsetMS < 0 || (args.OffsetMS != 0 && args.StreamID == "") {
-			return nil, nil, errors.New("a nonnegative offset requires a recording ID")
+		if args.OffsetMS < 0 {
+			return nil, nil, errors.New("offset_ms must be at least 0")
+		}
+		if args.OffsetMS != 0 && args.StreamID == "" {
+			return nil, nil, errors.New("offset_ms requires stream_id")
 		}
 		scope := replay.Scope{SessionID: args.SessionID, Application: args.Application, Environment: args.Environment, From: args.From, To: args.To}
 		api := last9api.NewClient(client, cfg)

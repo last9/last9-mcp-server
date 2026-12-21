@@ -467,6 +467,46 @@
     ],
     "type": "object"
   },
+  "create_alert_health_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "client_request_id": {
+        "description": "Optional idempotency key; reuse only to retry this create. Omit if the API rejects it",
+        "type": "string"
+      },
+      "name": {
+        "description": "Optional loop display name",
+        "type": "string"
+      },
+      "params": {
+        "additionalProperties": true,
+        "description": "Template field overrides for daily-last9-alert-health-summary (exact names from list_loop_templates); never invent Slack channels or recipients",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "type": "object"
+  },
+  "create_alert_investigation_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "client_request_id": {
+        "description": "Optional idempotency key; reuse only to retry this create. Omit if the API rejects it",
+        "type": "string"
+      },
+      "name": {
+        "description": "Optional loop display name",
+        "type": "string"
+      },
+      "params": {
+        "additionalProperties": true,
+        "description": "Template field overrides for investigate-last9-alert (exact names from list_loop_templates); never invent Slack channels or recipients",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "type": "object"
+  },
   "create_dashboard": {
     "additionalProperties": false,
     "properties": {
@@ -878,6 +918,26 @@
     ],
     "type": "object"
   },
+  "create_dashboard_report_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "client_request_id": {
+        "description": "Optional idempotency key; reuse only to retry this create. Omit if the API rejects it",
+        "type": "string"
+      },
+      "name": {
+        "description": "Optional loop display name",
+        "type": "string"
+      },
+      "params": {
+        "additionalProperties": true,
+        "description": "Template field overrides for daily-last9-dashboard-report (exact names from list_loop_templates); never invent Slack channels or recipients",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "type": "object"
+  },
   "create_kpi": {
     "additionalProperties": false,
     "properties": {
@@ -912,6 +972,30 @@
       "query",
       "unit"
     ],
+    "type": "object"
+  },
+  "create_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "client_request_id": {
+        "description": "Optional idempotency key; reuse only to retry this create. Omit if the API rejects it",
+        "type": "string"
+      },
+      "name": {
+        "description": "Loop display name; required when template_slug is omitted",
+        "type": "string"
+      },
+      "params": {
+        "additionalProperties": true,
+        "description": "Template field overrides; mapped to API inputs. Requires template_slug. Use exact names from list_loop_templates; never invent Slack channels or recipients",
+        "properties": {},
+        "type": "object"
+      },
+      "template_slug": {
+        "description": "Template slug from list_loop_templates (preferred)",
+        "type": "string"
+      }
+    },
     "type": "object"
   },
   "create_notification_channel": {
@@ -1005,6 +1089,23 @@
     },
     "required": [
       "id"
+    ],
+    "type": "object"
+  },
+  "delete_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "confirm": {
+        "description": "Must be true, and only after the user confirmed the deletion. Default false",
+        "type": "boolean"
+      },
+      "loop_id": {
+        "description": "(Required) Loop id from list_loops",
+        "type": "string"
+      }
+    },
+    "required": [
+      "loop_id"
     ],
     "type": "object"
   },
@@ -1295,6 +1396,32 @@
     ],
     "type": "object"
   },
+  "run_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "dry_run": {
+        "description": "true (default) walks the graph without sending actions; false runs it in the loop's action_mode",
+        "type": [
+          "null",
+          "boolean"
+        ]
+      },
+      "event": {
+        "additionalProperties": true,
+        "description": "Trigger payload the run starts from, e.g. a sample alert; omit to use the loop's default",
+        "properties": {},
+        "type": "object"
+      },
+      "loop_id": {
+        "description": "(Required) Loop id from list_loops or create_loop",
+        "type": "string"
+      }
+    },
+    "required": [
+      "loop_id"
+    ],
+    "type": "object"
+  },
   "send_feedback": {
     "additionalProperties": false,
     "properties": {
@@ -1339,6 +1466,45 @@
     "required": [
       "id",
       "locked"
+    ],
+    "type": "object"
+  },
+  "set_loop_lifecycle": {
+    "additionalProperties": false,
+    "properties": {
+      "action_mode": {
+        "description": "simulated (actions are recorded, not sent) or live (actions are sent); omit to keep",
+        "type": "string"
+      },
+      "confirm_live": {
+        "description": "Must be true to set action_mode=live, and only after the user confirmed. Default false",
+        "type": "boolean"
+      },
+      "enabled": {
+        "description": "true lets triggers start runs; false stops them; omit to keep",
+        "type": [
+          "null",
+          "boolean"
+        ]
+      },
+      "loop_id": {
+        "description": "(Required) Loop id from list_loops or create_loop",
+        "type": "string"
+      },
+      "status": {
+        "description": "draft or published; omit to keep the current status",
+        "type": "string"
+      },
+      "version": {
+        "description": "Loop version you last read; omit to use the current version from get_loop",
+        "type": [
+          "null",
+          "integer"
+        ]
+      }
+    },
+    "required": [
+      "loop_id"
     ],
     "type": "object"
   },

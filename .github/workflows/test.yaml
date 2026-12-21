@@ -159,3 +159,8 @@ jobs:
         env:
           # Integration tests will be skipped if TEST_REFRESH_TOKEN is not set
           TEST_REFRESH_TOKEN: ${{ secrets.TEST_REFRESH_TOKEN }}
+
+      # Race builds relax the worker memory-limit assertions; this run holds
+      # the production reserve and exact budget message.
+      - name: Run Code Mode tests without -race
+        run: go test -timeout 5m ./internal/codemode/...

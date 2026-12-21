@@ -16,8 +16,11 @@ type Template struct {
 	Name           string   `json:"name,omitempty"`
 	Description    string   `json:"description,omitempty"`
 	RequiredParams []string `json:"required_params,omitempty"`
+	OptionalParams []string `json:"optional_params,omitempty"`
 	Connectors     []string `json:"connectors,omitempty"`
 	Capability     string   `json:"capability,omitempty"`
+	Available      *bool    `json:"available,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
 }
 
 // LastRun is a compact run pointer on a loop summary.
@@ -35,6 +38,7 @@ type Summary struct {
 	Enabled    bool     `json:"enabled"`
 	ActionMode string   `json:"action_mode,omitempty"`
 	LastRun    *LastRun `json:"last_run,omitempty"`
+	Version    *int64   `json:"version,omitempty"`
 }
 
 // Detail is get_loop output: summary plus graph gaps, never secret material.

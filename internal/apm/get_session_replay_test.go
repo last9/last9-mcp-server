@@ -368,6 +368,7 @@ func TestReplayEvidence(t *testing.T) {
 		{"no recording", 200, `{"streams":[],"incomplete_reason":null}`, "not_found"},
 		{"missing metadata", 200, `{}`, "error"},
 		{"incomplete", 200, strings.Replace(payload, "null", `"PRIVATE"`, 1), "partial"},
+		{"no completeness marker", 200, strings.Replace(payload, `,"incomplete_reason":null`, "", 1), "partial"},
 		{"denied", 403, `PRIVATE`, "error"},
 		{"expired", 410, `PRIVATE`, "error"},
 	} {
@@ -411,6 +412,33 @@ func TestReplayEvidence(t *testing.T) {
 			}
 			if link.Path != "/v2/organizations/test-org/rum" || q.Get("rumTab") != "sessions" || q.Get("sessionId") != "checkout" || q.Get("replayOffset") != "8920" || q.Get("replayStream") != id || q.Get("application") != args.Application || q.Get("from") != "100" || q.Get("to") != "111" {
 				t.Fatal("incorrect link scope")
+			}
+		})
+	}
+}
+
+func TestReplayOffsetErrorsNameTheCause(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("expected rejection before any request")
+	}))
+	defer srv.Close()
+	base := GetSessionReplayArgs{SessionID: "checkout", Application: "cart", Environment: "test", From: 100, To: 111}
+	for _, tc := range []struct {
+		name     string
+		streamID string
+		offset   int64
+		want     string
+	}{
+		{"negative with stream", "12345678-1234-1234-1234-123456789012", -1, "offset_ms must be at least 0"},
+		{"negative without stream", "", -1, "offset_ms must be at least 0"},
+		{"positive without stream", "", 5, "offset_ms requires stream_id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := base
+			args.StreamID, args.OffsetMS = tc.streamID, tc.offset
+			_, _, err := NewGetSessionReplayHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
 	}
