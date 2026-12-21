@@ -187,14 +187,15 @@ func parseDumpArgs(args []string) (toolsets.Filter, bool, toolsets.Set, error) {
 	return filter, flags.codeMode, toolsets.ParseToolNames(flags.codeModeDirect), err
 }
 
-// Startup and narrowed HTTP servers share one user token middleware so
-// narrowing toolsets cannot bypass token enforcement. The builder changes
-// only the configured toolsets.
+// toolsetServerBuilder builds servers on a plain session registry: it starts
+// no webhook dispatcher, so callers own nothing that needs closing. Only
+// run() starts the process-level dispatcher, via toolsetServerBuilderWithRegistry.
 func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
-	build, _ := toolsetServerBuilderWithRegistry(cfg)
-	return build
+	return toolsetServerBuilderWithSharedRegistry(cfg, newSessionRegistry())
 }
 
+// toolsetServerBuilderWithRegistry starts the webhook recovery dispatcher; the
+// caller must close the returned registry's event managers to stop it.
 func toolsetServerBuilderWithRegistry(cfg models.Config) (func(toolsets.Set) (*last9mcp.Last9MCPServer, error), *sessionRegistry) {
 	recovery := events.NewManager(http.DefaultClient, cfg, cfg.ToolFilter.Tools)
 	recovery.StartWebhookDispatcher()
@@ -202,6 +203,9 @@ func toolsetServerBuilderWithRegistry(cfg models.Config) (func(toolsets.Set) (*l
 	return toolsetServerBuilderWithSharedRegistry(cfg, eventRegistry), eventRegistry
 }
 
+// Startup and narrowed HTTP servers share one user token middleware so
+// narrowing toolsets cannot bypass token enforcement. The builder changes
+// only the configured toolsets.
 func toolsetServerBuilderWithSharedRegistry(cfg models.Config, eventRegistry *sessionRegistry) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 	var middleware []mcp.Middleware
 	var signalTracker *sessionsignals.Tracker
@@ -223,7 +227,10 @@ func toolsetServerBuilderWithSharedRegistry(cfg models.Config, eventRegistry *se
 	return build
 }
 
-func servingHTTPServer(cfg models.Config, startup *last9mcp.Last9MCPServer, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+// servingHTTPServer wires the startup server and its alternate-mode and
+// read-only builders onto one event registry, so every served surface shares
+// the same event managers.
+func servingHTTPServer(cfg models.Config, startup *last9mcp.Last9MCPServer, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error), eventRegistry *sessionRegistry) *HTTPServer {
 	altCfg := cfg
 	altCfg.CodeMode = !cfg.CodeMode
 	readCfg := cfg
@@ -233,8 +240,11 @@ func servingHTTPServer(cfg models.Config, startup *last9mcp.Last9MCPServer, buil
 	readCodeCfg := readCfg
 	readCodeCfg.CodeMode = true
 	return NewHTTPServer(startup, cfg, build).
-		WithAlternateModeBuilder(toolsetServerBuilder(altCfg)).
-		WithReadOnlyBuilders(toolsetServerBuilder(readCfg), toolsetServerBuilder(readCodeCfg))
+		WithAlternateModeBuilder(toolsetServerBuilderWithSharedRegistry(altCfg, eventRegistry)).
+		WithReadOnlyBuilders(
+			toolsetServerBuilderWithSharedRegistry(readCfg, eventRegistry),
+			toolsetServerBuilderWithSharedRegistry(readCodeCfg, eventRegistry),
+		)
 }
 
 // buildServer creates the served MCP server for cfg.ToolFilter: resources,
@@ -480,20 +490,7 @@ func run() int {
 	}
 
 	if cfg.HTTPMode {
-		altCfg := cfg
-		altCfg.CodeMode = !cfg.CodeMode
-		altBuild := toolsetServerBuilderWithSharedRegistry(altCfg, eventRegistry)
-		readCfg := cfg
-		readCfg.ToolFilter.ReadOnly = true
-		readCfg.ToolFilter.AllowWrite = nil
-		readCfg.CodeMode = false
-		readBuild := toolsetServerBuilderWithSharedRegistry(readCfg, eventRegistry)
-		readCodeCfg := readCfg
-		readCodeCfg.CodeMode = true
-		readCodeBuild := toolsetServerBuilderWithSharedRegistry(readCodeCfg, eventRegistry)
-		httpServer := NewHTTPServer(server, cfg, build).
-			WithAlternateModeBuilder(altBuild).
-			WithReadOnlyBuilders(readBuild, readCodeBuild)
+		httpServer := servingHTTPServer(cfg, server, build, eventRegistry)
 		if err := httpServer.Start(); err != nil {
 			slog.Error("HTTP server error", "error", err)
 			return 1

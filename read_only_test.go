@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -325,12 +326,13 @@ func TestUserScopesNarrowToReadOnly(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := testToolRegistrationConfig()
 			cfg.ToolFilter = tt.filter
-			build := toolsetServerBuilder(cfg)
+			registry := newSessionRegistry()
+			build := toolsetServerBuilderWithSharedRegistry(cfg, registry)
 			startup, err := build(cfg.ToolFilter.Tools)
 			if err != nil {
 				t.Fatalf("build startup server: %v", err)
 			}
-			server := httptest.NewServer(servingHTTPServer(cfg, startup, build).Handler())
+			server := httptest.NewServer(servingHTTPServer(cfg, startup, build, registry).Handler())
 			t.Cleanup(server.Close)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -373,5 +375,30 @@ func TestUserScopesNarrowToReadOnly(t *testing.T) {
 				t.Errorf("instructions say write tools remain direct = %v, want %v", got, tt.wantWriteNote)
 			}
 		})
+	}
+}
+
+// Only run() owns the webhook dispatcher; servers built for tests or for
+// narrowed HTTP modes must leave no background event worker behind.
+func TestServingHTTPServerStartsNoEventWorker(t *testing.T) {
+	cfg := testToolRegistrationConfig()
+	build := toolsetServerBuilder(cfg)
+	startup, err := build(cfg.ToolFilter.Tools)
+	if err != nil {
+		t.Fatalf("build startup server: %v", err)
+	}
+	_ = servingHTTPServer(cfg, startup, build, newSessionRegistry())
+
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	if bytes.Contains(buf, []byte("events.(*Manager).startWebhookDispatcher")) {
+		t.Fatalf("webhook dispatcher left running:\n%s", buf)
 	}
 }
