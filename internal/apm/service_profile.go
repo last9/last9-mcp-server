@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	apiservices "last9-mcp/internal/last9api/services"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -131,23 +133,18 @@ func NewGetServiceProfileHandler(client *http.Client, cfg models.Config) func(co
 		// the reason to call this tool, is missing.
 		text := string(rawJSON)
 		var profile serviceProfileResponse
-		var parsedProfile *serviceProfileResponse
+		var signals *serviceProfileSignals
 		if err := json.Unmarshal(rawJSON, &profile); err != nil {
 			text = briefUnavailableMarker + "\n\n" + text
 		} else {
 			if profile.Service == "" {
 				profile.Service = service
 			}
-			parsedProfile = &profile
+			signals = &serviceProfileSignals{service: service, telemetry: profile.Telemetry, logIndexes: profile.LogIndexes}
 			text = formatInvestigationBrief(profile) + "\n\n" + text
 		}
 
-		// The profile has no window or environment argument, so link the last hour
-		// of whichever signal the service actually emits.
-		var meta mcp.Meta
-		if targetURL := serviceProfileDeepLink(cfg, service, parsedProfile); targetURL != "" {
-			meta = deeplink.ToMeta(targetURL)
-		}
+		meta := serviceProfileDeepLink(ctx, client, cfg, signals)
 		return withDatasourceNote(&mcp.CallToolResult{
 			Meta: meta,
 			Content: []mcp.Content{
@@ -159,27 +156,56 @@ func NewGetServiceProfileHandler(client *http.Client, cfg models.Config) func(co
 	}
 }
 
-func serviceProfileDeepLink(cfg models.Config, service string, profile *serviceProfileResponse) string {
-	if profile == nil {
-		return ""
+// serviceProfileSignals is what the deep link needs from a parsed profile.
+type serviceProfileSignals struct {
+	service    string
+	telemetry  telemetryPresenceResponse
+	logIndexes []string
+}
+
+// serviceProfileDeepLink links the last hour of whichever signal the service
+// emits: the profile has no window or environment argument.
+func serviceProfileDeepLink(ctx context.Context, client *http.Client, cfg models.Config, signals *serviceProfileSignals) mcp.Meta {
+	if signals == nil {
+		return nil
 	}
 	linkEnd := utils.Now()
 	fromMs := linkEnd.Add(-time.Hour).UnixMilli()
 	toMs := linkEnd.UnixMilli()
 	builder := deeplink.NewBuilderForConfig(cfg)
-	if strings.EqualFold(profile.Telemetry.Traces, "present") || strings.EqualFold(profile.Telemetry.Metrics, "present") {
-		return builder.BuildAPMServiceLink(fromMs, toMs, service, "", "")
+	telemetry := signals.telemetry
+	if strings.EqualFold(telemetry.Traces, "present") || strings.EqualFold(telemetry.Metrics, "present") {
+		return deeplink.ToMeta(builder.BuildAPMServiceLink(fromMs, toMs, signals.service, "", ""))
 	}
-	if strings.EqualFold(profile.Telemetry.Logs, "present") {
-		pipeline := []map[string]any{
-			{
-				"type": "filter",
-				"query": map[string]any{
-					"$eq": []string{"ServiceName", service},
-				},
+	if !strings.EqualFold(telemetry.Logs, "present") {
+		return nil
+	}
+	index, ok := serviceProfileDashboardIndex(ctx, client, cfg, signals.logIndexes)
+	if !ok {
+		return nil
+	}
+	pipeline := []map[string]any{
+		{
+			"type": "filter",
+			"query": map[string]any{
+				"$eq": []string{"ServiceName", signals.service},
 			},
-		}
-		return builder.BuildLogsLink(fromMs, toMs, pipeline, "")
+		},
 	}
-	return ""
+	return deeplink.ToMeta(builder.BuildLogsLink(fromMs, toMs, pipeline, index))
+}
+
+// serviceProfileDashboardIndex picks the logs view index holding the service's
+// lines: the default view when the profile lists default (or no index), else
+// the first listed index. An index the dashboard cannot resolve gets no link,
+// since the default view would show none of the service's logs.
+func serviceProfileDashboardIndex(ctx context.Context, client *http.Client, cfg models.Config, logIndexes []string) (string, bool) {
+	if len(logIndexes) == 0 || slices.Contains(logIndexes, "default") {
+		return "", true
+	}
+	index, err := logindex.ResolveDashboardParam(ctx, client, cfg, "physical_index:"+logIndexes[0])
+	if err != nil || index == "" {
+		return "", false
+	}
+	return index, true
 }

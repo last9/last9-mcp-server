@@ -390,9 +390,9 @@ func TestGetServiceProfilePhaseTiming(t *testing.T) {
 
 func TestGetServiceProfileDeepLinkMatchesSignals(t *testing.T) {
 	cases := []struct {
-		name     string
-		service  string
-		body     string
+		name      string
+		service   string
+		body      string
 		wantPath  string
 		wantHas   string
 		wantIndex string
@@ -456,6 +456,7 @@ func TestGetServiceProfileDeepLinkMatchesSignals(t *testing.T) {
 				APIBaseURL:   server.URL,
 				OrgSlug:      "acme",
 				ClusterID:    "c1",
+				Region:       "ap-south-1",
 				TokenManager: &auth.TokenManager{AccessToken: "tok", ExpiresAt: time.Now().Add(time.Hour)},
 			}
 			result, _, err := NewGetServiceProfileHandler(server.Client(), cfg)(context.Background(), nil, GetServiceProfileArgs{ServiceName: tc.service})
