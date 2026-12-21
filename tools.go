@@ -1270,6 +1270,34 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	}, loops.NewGetLoopHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_loop",
+		Annotations: writeTool("Create Loop", false, false),
+		Description: prompts.CreateLoopDescription,
+	}, "get_loop for the returned loop_id",
+		loops.NewCreateLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_alert_investigation_loop",
+		Annotations: writeTool("Create Alert Investigation Loop", false, false),
+		Description: prompts.CreateAlertInvestigationLoopDescription,
+	}, "get_loop for the returned loop_id",
+		loops.NewCreateAlertInvestigationLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_dashboard_report_loop",
+		Annotations: writeTool("Create Dashboard Report Loop", false, false),
+		Description: prompts.CreateDashboardReportLoopDescription,
+	}, "get_loop for the returned loop_id",
+		loops.NewCreateDashboardReportLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_alert_health_loop",
+		Annotations: writeTool("Create Alert Health Loop", false, false),
+		Description: prompts.CreateAlertHealthLoopDescription,
+	}, "get_loop for the returned loop_id",
+		loops.NewCreateAlertHealthLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "set_loop_lifecycle",
 		Annotations: writeTool("Set Loop Lifecycle", false, true),
 		Description: prompts.SetLoopLifecycleDescription,
