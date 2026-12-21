@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -382,6 +383,86 @@ func TestGetServiceProfilePhaseTiming(t *testing.T) {
 			}
 			if !failed && !strings.Contains(utils.GetTextContent(t, result), `{"service":"api","future_field":true}`) {
 				t.Fatal("raw response changed")
+			}
+		})
+	}
+}
+
+func TestGetServiceProfileDeepLinkMatchesSignals(t *testing.T) {
+	cases := []struct {
+		name     string
+		service  string
+		body     string
+		wantPath string
+		wantHas  string
+	}{
+		{
+			name:     "traces present links to service catalog",
+			service:  "checkout",
+			body:     `{"service":"checkout","telemetry":{"traces":"present","logs":"present","metrics":"absent"}}`,
+			wantPath: "/v2/organizations/acme/service-catalog/checkout",
+		},
+		{
+			name:     "metrics present links to service catalog",
+			service:  "worker",
+			body:     `{"service":"worker","telemetry":{"traces":"absent","logs":"absent","metrics":"present"}}`,
+			wantPath: "/v2/organizations/acme/service-catalog/worker",
+		},
+		{
+			name:     "logs only links to logs filtered by service",
+			service:  "mailer",
+			body:     `{"service":"mailer","telemetry":{"traces":"absent","logs":"present","metrics":"absent"},"log_indexes":["default"]}`,
+			wantPath: "/v2/organizations/acme/logs",
+			wantHas:  "mailer",
+		},
+		{
+			name:    "no signals omits deep link",
+			service: "empty",
+			body:    `{"service":"empty","telemetry":{"traces":"absent","logs":"absent","metrics":"absent"}}`,
+		},
+		{
+			name:    "unparseable profile omits deep link",
+			service: "broken",
+			body:    `not-json`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			cfg := models.Config{
+				APIBaseURL:   server.URL,
+				OrgSlug:      "acme",
+				ClusterID:    "c1",
+				TokenManager: &auth.TokenManager{AccessToken: "tok", ExpiresAt: time.Now().Add(time.Hour)},
+			}
+			result, _, err := NewGetServiceProfileHandler(server.Client(), cfg)(context.Background(), nil, GetServiceProfileArgs{ServiceName: tc.service})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.wantPath == "" {
+				if result.Meta != nil {
+					t.Fatalf("got Meta=%v, want nil", result.Meta)
+				}
+				return
+			}
+			rawURL, ok := result.Meta["reference_url"].(string)
+			if !ok || rawURL == "" {
+				t.Fatalf("missing reference_url in Meta=%v", result.Meta)
+			}
+			parsedURL, err := url.Parse(rawURL)
+			if err != nil {
+				t.Fatalf("invalid reference_url %q: %v", rawURL, err)
+			}
+			if parsedURL.Path != tc.wantPath {
+				t.Fatalf("reference_url path=%q, want %q (url=%q)", parsedURL.Path, tc.wantPath, rawURL)
+			}
+			if tc.wantHas != "" && !strings.Contains(rawURL, tc.wantHas) {
+				t.Fatalf("reference_url=%q, want substring %q", rawURL, tc.wantHas)
 			}
 		})
 	}

@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `get_service_profile` no longer emits an empty `/service-catalog/<service>` APM deep link for logs-only services; it links to `/logs` filtered by `ServiceName` when only logs are present, and omits `reference_url` when no telemetry signals are present or the profile cannot be parsed.
 - The npm installer passes archive and destination paths directly to `unzip` and `tar` so shell characters in directory names no longer change where files are extracted (#946).
 - Dashboard create, update and patch writes reject unsupported query-expression and incomplete static, label or adhoc variables before writing, while dashboard previews report the same failures and tool schemas expose every supported variable field, so successful writes no longer lose variable configuration on readback (#871).
 - Per-request toolset server caches now retain at most eight inactive entries and shut down least-recently-used servers, instead of growing with every requested toolset combination (#890).

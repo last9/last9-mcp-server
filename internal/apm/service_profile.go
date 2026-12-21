@@ -131,21 +131,25 @@ func NewGetServiceProfileHandler(client *http.Client, cfg models.Config) func(co
 		// the reason to call this tool, is missing.
 		text := string(rawJSON)
 		var profile serviceProfileResponse
+		var parsedProfile *serviceProfileResponse
 		if err := json.Unmarshal(rawJSON, &profile); err != nil {
 			text = briefUnavailableMarker + "\n\n" + text
 		} else {
 			if profile.Service == "" {
 				profile.Service = service
 			}
+			parsedProfile = &profile
 			text = formatInvestigationBrief(profile) + "\n\n" + text
 		}
 
-		// The profile has no window or environment argument, so the link opens
-		// the service over the last hour.
-		linkEnd := utils.Now()
-		serviceURL := deeplink.NewBuilderForConfig(cfg).BuildAPMServiceLink(linkEnd.Add(-time.Hour).UnixMilli(), linkEnd.UnixMilli(), service, "", "")
+		// The profile has no window or environment argument, so link the last hour
+		// of whichever signal the service actually emits.
+		var meta mcp.Meta
+		if targetURL := serviceProfileDeepLink(cfg, service, parsedProfile); targetURL != "" {
+			meta = deeplink.ToMeta(targetURL)
+		}
 		return withDatasourceNote(&mcp.CallToolResult{
-			Meta: deeplink.ToMeta(serviceURL),
+			Meta: meta,
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: text,
@@ -153,4 +157,29 @@ func NewGetServiceProfileHandler(client *http.Client, cfg models.Config) func(co
 			},
 		}, choice.note), nil, nil
 	}
+}
+
+func serviceProfileDeepLink(cfg models.Config, service string, profile *serviceProfileResponse) string {
+	if profile == nil {
+		return ""
+	}
+	linkEnd := utils.Now()
+	fromMs := linkEnd.Add(-time.Hour).UnixMilli()
+	toMs := linkEnd.UnixMilli()
+	builder := deeplink.NewBuilderForConfig(cfg)
+	if strings.EqualFold(profile.Telemetry.Traces, "present") || strings.EqualFold(profile.Telemetry.Metrics, "present") {
+		return builder.BuildAPMServiceLink(fromMs, toMs, service, "", "")
+	}
+	if strings.EqualFold(profile.Telemetry.Logs, "present") {
+		pipeline := []map[string]any{
+			{
+				"type": "filter",
+				"query": map[string]any{
+					"$eq": []string{"ServiceName", service},
+				},
+			},
+		}
+		return builder.BuildLogsLink(fromMs, toMs, pipeline, "")
+	}
+	return ""
 }
