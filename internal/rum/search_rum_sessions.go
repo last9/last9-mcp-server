@@ -107,7 +107,6 @@ func (q querier) searchSessions(ctx context.Context, args SearchRUMSessionsArgs,
 	for _, filter := range []struct{ field, value string }{
 		{fieldVersion, args.Version},
 		{"resources['browser.name']", args.Browser},
-		{fieldErrorFP, args.ErrorFingerprint},
 	} {
 		if filter.value != "" {
 			attrs = append(attrs, eq(filter.field, filter.value))
@@ -119,8 +118,11 @@ func (q querier) searchSessions(ctx context.Context, args SearchRUMSessionsArgs,
 	if args.Route != "" {
 		attrs = append(attrs, cond{"$contains": []any{fieldRoute, args.Route}})
 	}
+	if args.ErrorFingerprint != "" {
+		attrs = append(attrs, errorIssueFilter(args.ErrorFingerprint)...)
+	}
 	if args.HasError {
-		attrs = append(attrs, neq(fieldErrorFP, ""))
+		attrs = append(attrs, rumErrorFilter())
 	}
 	want := limit
 	if args.MinDurationSeconds > 0 {
@@ -158,7 +160,7 @@ func (q querier) searchSessions(ctx context.Context, args SearchRUMSessionsArgs,
 		who, whoErr = metrics(r), qErr
 	})
 	wg.Go(func() {
-		r, qErr := q.run(ctx, w, filterStage(scope(args.App, args.Env, inSessions, neq(fieldErrorFP, ""))),
+		r, qErr := q.run(ctx, w, filterStage(scope(args.App, args.Env, inSessions, rumErrorFilter())),
 			aggregateStage(map[string]string{fieldSession: "session"}, count("errors")))
 		errs, errsErr = metrics(r), qErr
 	})
