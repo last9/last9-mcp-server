@@ -546,7 +546,7 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 			},
 		}})
 		exec := NewExecutor(payloadReg, Limits{MaxRawBytes: 63})
-		_, err := exec.Run(context.Background(), `return last9.parallel([
+		_, err := exec.runInProcess(context.Background(), `return last9.parallel([
 			{tool: "payload_read", args: {}},
 			{tool: "payload_read", args: {}},
 		]);`)
