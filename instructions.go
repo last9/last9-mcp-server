@@ -25,6 +25,9 @@ func serverInstructions(served toolsets.Set) (string, error) {
 func transportInstructions(available, direct toolsets.Set) (string, error) {
 	funcs := template.FuncMap{
 		"has": available.Allows,
+		"hidden": func(name string) bool {
+			return available.Allows(name) && !direct.Allows(name)
+		},
 		"tools": func(names ...string) string {
 			var directNames, indirectNames []string
 			for _, name := range names {
@@ -55,34 +58,72 @@ func transportInstructions(available, direct toolsets.Set) (string, error) {
 }
 
 const codeModeInstructionsNote = "\n\n## Code mode\n" +
-	"Read-only Last9 tools are served through `search_tools` and `execute_code` instead of individual tool definitions. " +
-	"Use `search_tools` to discover tool names and typed signatures, then run sandboxed JavaScript in `execute_code` calling `last9.<tool_name>(args)` or `last9.parallel(...)` to filter and aggregate before returning. " +
-	"Write/mutation tools remain direct MCP tools so approval prompts apply."
+	"Read-only Last9 tools are available through `search_tools` and `execute_code`. " +
+	"Use `search_tools` to discover tool names and typed signatures, then run sandboxed JavaScript in `execute_code` calling `last9.<tool_name>(args)` or `last9.parallel(...)` to filter and aggregate before returning."
+
+const codeModeWriteInstructionsNote = " Write/mutation tools remain direct MCP tools so approval prompts apply."
+
+const readOnlyInstructionsNote = "\n\n## Read-only access\n" +
+	"This connection is read-only: tools that create, change or delete alerts, dashboards and other resources are not served, except any named above. " +
+	"If the user asks for a missing one, tell them it needs write access: a Last9 token with write scope, on a server not started with --read-only, then reconnect."
+
+const codeModeDirectInstructionsNote = " Configured direct tools also remain on `tools/list` and call the same implementation."
+
+type codeModeOptions struct {
+	enabled     bool
+	directTools toolsets.Set
+	readOnly    bool
+}
 
 // registerToolsAndInstructions registers every tool cfg serves, then the
 // policy rendered against exactly those tools.
 func registerToolsAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) (toolsets.Set, toolsets.Set, error) {
+	surface, err := registerToolsSurfaceAndInstructions(server, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return surface.available, surface.known, nil
+}
+
+func registerToolsSurfaceAndInstructions(server *last9mcp.Last9MCPServer, cfg models.Config) (registeredToolSurface, error) {
 	surface, err := registerToolsWithAvailable(server, cfg, auth.GetHTTPClient())
 	if err != nil {
-		return nil, nil, fmt.Errorf("register tools: %w", err)
+		return registeredToolSurface{}, fmt.Errorf("register tools: %w", err)
 	}
-	if err := registerServerInstructions(server, surface.available, surface.direct, cfg.CodeMode); err != nil {
-		return nil, nil, fmt.Errorf("register server instructions: %w", err)
+	mode := codeModeOptions{
+		enabled:     cfg.CodeMode,
+		directTools: cfg.CodeModeDirectTools,
+		readOnly:    cfg.ToolFilter.ReadOnly,
+	}
+	if err := registerServerInstructions(server, surface, mode); err != nil {
+		return registeredToolSurface{}, fmt.Errorf("register server instructions: %w", err)
 	}
 	server.Server.AddReceivingMiddleware(discoveryOrderMiddleware(surface.order))
-	return surface.available, surface.known, nil
+	return surface, nil
 }
 
 // registerServerInstructions sends the policy in the initialize and discover
 // results. Instructions vary by the served tool surface, so they are set on
 // the way out after tool registration.
-func registerServerInstructions(server *last9mcp.Last9MCPServer, available, direct toolsets.Set, codeMode bool) error {
-	instructions, err := transportInstructions(available, direct)
+func registerServerInstructions(server *last9mcp.Last9MCPServer, surface registeredToolSurface, mode codeModeOptions) error {
+	instructions, err := transportInstructions(surface.available, surface.direct)
 	if err != nil {
 		return err
 	}
-	if codeMode {
+	if mode.readOnly {
+		instructions += readOnlyInstructionsNote
+	}
+	if mode.enabled {
 		instructions += codeModeInstructionsNote
+		if !mode.readOnly {
+			instructions += codeModeWriteInstructionsNote
+		}
+		for name := range mode.directTools {
+			if surface.available.Allows(name) {
+				instructions += codeModeDirectInstructionsNote
+				break
+			}
+		}
 	}
 	server.Server.AddReceivingMiddleware(instructionsMiddleware(instructions))
 	return nil

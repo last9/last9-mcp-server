@@ -63,6 +63,116 @@ func TestUpdateDashboardInputSchema_DashboardIsObject(t *testing.T) {
 	assertDashboardObjectSchema(t, GetUpdateDashboardInputSchema(), []string{"id", "dashboard"})
 }
 
+func TestDashboardInputSchemasExposePersistedVariableFields(t *testing.T) {
+	for name, schema := range map[string]map[string]interface{}{
+		"create": GetCreateDashboardInputSchema(),
+		"update": GetUpdateDashboardInputSchema(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			properties := schema["properties"].(map[string]interface{})
+			dashboard := properties["dashboard"].(map[string]interface{})
+			dashboardProperties := dashboard["properties"].(map[string]interface{})
+			variables := dashboardProperties["variables"].(map[string]interface{})
+			items := variables["items"].(map[string]interface{})
+			variableProperties := items["properties"].(map[string]interface{})
+
+			for _, field := range []string{"id", "target", "display_name", "type", "source", "multiple", "matches", "values", "current_values", "telemetry"} {
+				if _, ok := variableProperties[field]; !ok {
+					t.Errorf("variable schema omits %q", field)
+				}
+			}
+		})
+	}
+}
+
+func TestDashboardInputSchemasDocumentEveryVariableField(t *testing.T) {
+	for name, schema := range map[string]map[string]interface{}{
+		"create": GetCreateDashboardInputSchema(),
+		"update": GetUpdateDashboardInputSchema(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			properties := schema["properties"].(map[string]interface{})
+			dashboard := properties["dashboard"].(map[string]interface{})
+			dashboardProperties := dashboard["properties"].(map[string]interface{})
+			variables := dashboardProperties["variables"].(map[string]interface{})
+			items := variables["items"].(map[string]interface{})
+			variableProperties := items["properties"].(map[string]interface{})
+
+			for field, rawSchema := range variableProperties {
+				fieldSchema := rawSchema.(map[string]interface{})
+				description, _ := fieldSchema["description"].(string)
+				if strings.TrimSpace(description) == "" {
+					t.Errorf("variable field %q has no description", field)
+				}
+			}
+		})
+	}
+}
+
+func TestDashboardInputSchemaDocumentsQueryContract(t *testing.T) {
+	panelProperties := panelObjectSchema()["properties"].(map[string]interface{})
+	visualizationProperties := panelProperties["visualization"].(map[string]interface{})["properties"].(map[string]interface{})
+	queryProperties := panelProperties["queries"].(map[string]interface{})["items"].(map[string]interface{})["properties"].(map[string]interface{})
+
+	tests := []struct {
+		name   string
+		field  map[string]interface{}
+		phrase string
+	}{
+		{name: "query mode", field: queryProperties["type"].(map[string]interface{}), phrase: "range or instant"},
+		{name: "query language", field: queryProperties["query_type"].(map[string]interface{}), phrase: "query language"},
+		{name: "expression", field: queryProperties["expr"].(map[string]interface{}), phrase: "query expression"},
+		{name: "logs configuration", field: visualizationProperties["logs_config"].(map[string]interface{}), phrase: "logs visualization"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			description, _ := tc.field["description"].(string)
+			if !strings.Contains(strings.ToLower(description), tc.phrase) {
+				t.Errorf("description %q does not document %s", description, tc.phrase)
+			}
+		})
+	}
+}
+
+func TestDashboardInputSchemasRequireFieldsByVariableType(t *testing.T) {
+	tests := []struct {
+		name     string
+		variable map[string]any
+		wantErr  bool
+	}{
+		{name: "static missing values", variable: map[string]any{"target": "env", "type": "static"}, wantErr: true},
+		{name: "static valid", variable: map[string]any{"target": "env", "type": "static", "values": []any{"prod"}}},
+		{name: "label missing source", variable: map[string]any{"target": "env", "type": "label"}, wantErr: true},
+		{name: "label valid", variable: map[string]any{"target": "env", "type": "label", "source": "env"}},
+		{name: "adhoc missing telemetry", variable: map[string]any{"target": "scope", "type": "adhoc"}, wantErr: true},
+		{name: "adhoc valid", variable: map[string]any{"target": "scope", "type": "adhoc", "telemetry": "metrics"}},
+		{name: "unknown field", variable: map[string]any{"target": "env", "type": "label", "source": "env", "regex": "prod.*"}, wantErr: true},
+	}
+
+	for _, operation := range []string{"create", "update"} {
+		t.Run(operation, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					args := map[string]any{"dashboard": map[string]any{
+						"name": "Variables", "panels": []any{}, "variables": []any{tc.variable},
+					}}
+					schema := GetCreateDashboardInputSchema()
+					if operation == "update" {
+						args["id"] = "dashboard-id"
+						schema = GetUpdateDashboardInputSchema()
+					}
+
+					err := validateInputSchema(t, schema, args)
+					if (err != nil) != tc.wantErr {
+						t.Fatalf("validation error = %v, want error = %v", err, tc.wantErr)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestDashboardInputSchema_RejectsUnknownTopLevelArguments(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -153,7 +263,7 @@ func TestDashboardInputSchema_PinsPanelVersionToOne(t *testing.T) {
 				"panels": []any{map[string]any{
 					"name": "Notes", "version": version,
 					"layout":        map[string]any{"x": 0, "y": 0, "w": 12, "h": 8},
-					"visualization": map[string]any{"type": "markdown", "markdown": "Synthetic notes"},
+					"visualization": map[string]any{"type": "markdown", "markdown_config": map[string]any{"content": "Synthetic notes"}},
 				}},
 			},
 		}
@@ -227,7 +337,7 @@ func TestDashboardInputSchema_AllowsSupportedPanelVariants(t *testing.T) {
 		{name: "markdown", panel: map[string]any{
 			"name": "Notes", "version": 1,
 			"layout":        map[string]any{"x": 0, "y": 1, "w": 24, "h": 3},
-			"visualization": map[string]any{"type": "markdown", "markdown": "Synthetic notes"},
+			"visualization": map[string]any{"type": "markdown", "full_width": true, "markdown_config": map[string]any{"content": "Synthetic notes"}},
 		}},
 		{name: "default_version", panel: map[string]any{
 			"name":          "Request rate",
@@ -443,6 +553,54 @@ func TestDashboardInputSchema_ValidatesRawLogsAndCSV(t *testing.T) {
 						t.Fatalf("validation error = %v, want error = %v", err, tc.wantErr)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestDashboardInputSchema_MarkdownConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		viz     map[string]any
+		wantErr bool
+	}{
+		{
+			name: "valid markdown_config and full_width",
+			viz: map[string]any{
+				"type":            "markdown",
+				"full_width":      true,
+				"markdown_config": map[string]any{"content": "## Guide"},
+			},
+		},
+		{
+			name:    "missing content in markdown_config",
+			viz:     map[string]any{"type": "markdown", "markdown_config": map[string]any{}},
+			wantErr: true,
+		},
+		{
+			name:    "non-string content in markdown_config",
+			viz:     map[string]any{"type": "markdown", "markdown_config": map[string]any{"content": 42}},
+			wantErr: true,
+		},
+		{
+			name:    "non-boolean full_width",
+			viz:     map[string]any{"type": "markdown", "full_width": "yes", "markdown_config": map[string]any{"content": "## Guide"}},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{
+				"dashboard": map[string]any{
+					"name": "Guide test",
+					"panels": []any{map[string]any{
+						"name": "Dashboard Guide", "version": 1,
+						"visualization": tc.viz,
+					}},
+				},
+			}
+			err := validateInputSchema(t, GetCreateDashboardInputSchema(), args)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validation error = %v, want error = %v", err, tc.wantErr)
 			}
 		})
 	}

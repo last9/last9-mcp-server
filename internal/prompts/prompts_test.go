@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "caafd0e8c09aa59d17732df76fa714a379bda7f90f78348bd03724806ee2a9e6"
+	const want = "d5db85f623fab8cdf904832dabbe646aadfbdcfbce6f1aa937ff8f4bfd6457da"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -39,12 +39,19 @@ func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 	}
 }
 
+func TestCreateAlertGroupDescriptionDoesNotRouteDatasourceIDDiscovery(t *testing.T) {
+	if strings.Contains(prompts.CreateAlertGroupDescription, "`list_datasources`") {
+		t.Fatal("create_alert_group must not route data_source_id discovery to list_datasources, which does not return IDs")
+	}
+}
+
 var promptDescriptionFiles = map[string]string{
 	"add_drop_rule.md":                     prompts.AddDropRuleDescription,
 	"add_remapping_rule.md":                prompts.AddRemappingRuleDescription,
 	"analyze_change_impact.md":             prompts.AnalyzeChangeImpactDescription,
 	"create_alert.md":                      prompts.CreateAlertDescription,
 	"create_alert_from_chart.md":           prompts.CreateAlertFromChartDescription,
+	"create_alert_group.md":                prompts.CreateAlertGroupDescription,
 	"create_dashboard.md":                  prompts.CreateDashboardDescription,
 	"create_kpi.md":                        prompts.CreateKPIDescription,
 	"delete_alert.md":                      prompts.DeleteAlertDescription,
@@ -55,8 +62,10 @@ var promptDescriptionFiles = map[string]string{
 	"execute_code.md":                      prompts.ExecuteCodeDescription,
 	"search_tools.md":                      prompts.SearchToolsDescription,
 	"search_docs.md":                       prompts.SearchDocsDescription,
+	"search_ai_knowledge.md":               prompts.SearchAIKnowledgeDescription,
 	"get_alert_config.md":                  prompts.GetAlertConfigDescription,
 	"get_alert_coverage.md":                prompts.GetAlertCoverageDescription,
+	"get_alert_evidence.md":                prompts.GetAlertEvidenceDescription,
 	"get_alert_groups.md":                  prompts.GetAlertGroupsDescription,
 	"get_alert_hygiene.md":                 prompts.GetAlertHygieneDescription,
 	"get_alert_operations_summary.md":      prompts.GetAlertOperationsSummaryDescription,
@@ -83,6 +92,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_log_attributes_for_pipeline.md":   prompts.GetLogAttributesForPipelineDescription,
 	"get_log_patterns.md":                  prompts.GetLogPatternsDescription,
 	"get_logs_base.md":                     prompts.GetLogsDescription,
+	"get_related_logs.md":                  prompts.GetRelatedLogsDescription,
 	"get_metric_status.md":                 prompts.GetMetricStatusDescription,
 	"describe_metric.md":                   prompts.DescribeMetricDescription,
 	"get_notification_channels.md":         prompts.GetNotificationChannelsDescription,
@@ -103,6 +113,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_trace_attributes_for_pipeline.md": prompts.GetTraceAttributesForPipelineDescription,
 	"get_trace_waterfall.md":               prompts.GetTraceWaterfallDescription,
 	"get_workspace_overview.md":            prompts.GetWorkspaceOverviewDescription,
+	"get_resource_link.md":                 prompts.GetResourceLinkDescription,
 	"get_traces_base.md":                   prompts.GetTracesDescription,
 	"grafana_get_dashboard.md":             prompts.GrafanaGetDashboardDescription,
 	"grafana_list_datasources.md":          prompts.GrafanaListDatasourcesDescription,
@@ -110,6 +121,10 @@ var promptDescriptionFiles = map[string]string{
 	"grafana_list_folders.md":              prompts.GrafanaListFoldersDescription,
 	"grafana_search_dashboards.md":         prompts.GrafanaSearchDashboardsDescription,
 	"list_dashboard_snapshots.md":          prompts.ListDashboardSnapshotsDescription,
+	"get_loop.md":                          prompts.GetLoopDescription,
+	"get_loops_status.md":                  prompts.GetLoopsStatusDescription,
+	"list_loop_templates.md":               prompts.ListLoopTemplatesDescription,
+	"list_loops.md":                        prompts.ListLoopsDescription,
 	"list_dashboards.md":                   prompts.ListDashboardsDescription,
 	"list_datasources.md":                  prompts.ListDatasourcesDescription,
 	"mute_alert_group.md":                  prompts.MuteAlertGroupDescription,
@@ -133,6 +148,14 @@ var promptDescriptionFiles = map[string]string{
 	"update_dashboard.md":                  prompts.UpdateDashboardDescription,
 	"validate_alert_expression.md":         prompts.ValidateAlertExpressionDescription,
 	"validate_dashboard.md":                prompts.ValidateDashboardDescription,
+	"list_rum_applications.md":             prompts.ListRUMApplicationsDescription,
+	"get_rum_summary.md":                   prompts.GetRUMSummaryDescription,
+	"get_rum_errors.md":                    prompts.GetRUMErrorsDescription,
+	"get_rum_setup.md":                     prompts.GetRUMSetupDescription,
+	"get_rum_vitals_breakdown.md":          prompts.GetRUMVitalsBreakdownDescription,
+	"search_rum_sessions.md":               prompts.SearchRUMSessionsDescription,
+	"get_rum_session.md":                   prompts.GetRUMSessionDescription,
+	"get_rum_network.md":                   prompts.GetRUMNetworkDescription,
 }
 
 var simplePromptDescriptionFiles = map[string]bool{
@@ -146,6 +169,7 @@ var simplePromptDescriptionFiles = map[string]bool{
 	"create_dashboard.md":          true,
 	"delete_dashboard.md":          true,
 	"delete_dashboard_snapshot.md": true,
+	"get_alert_evidence.md":        true,
 	"get_dashboard.md":             true,
 	"get_dashboard_snapshot.md":    true,
 	"get_drop_rules.md":            true,
@@ -184,6 +208,37 @@ func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
 func TestPatchAlertDescriptionPreservesEOF(t *testing.T) {
 	if strings.HasSuffix(prompts.PatchAlertDescription, "\n") {
 		t.Fatal("patch_alert description gained a trailing newline")
+	}
+}
+
+func TestRegionDescriptionFilesPreserveEOF(t *testing.T) {
+	tests := map[string]bool{
+		"get_log_patterns.md":               true,
+		"get_service_traces.md":             true,
+		"get_trace_attribute_deviations.md": true,
+		"get_trace_waterfall.md":            true,
+		"get_workspace_overview.md":         false,
+		"validate_dashboard.md":             true,
+	}
+	for name, wantNewline := range tests {
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile("descriptions/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.HasSuffix(string(raw), "\n"); got != wantNewline {
+				t.Fatalf("trailing newline = %t, want %t", got, wantNewline)
+			}
+		})
+	}
+}
+
+func TestGetLogPatternsDescriptionDoesNotCompeteWithGetLogs(t *testing.T) {
+	if strings.Contains(prompts.GetLogPatternsDescription, "call this first") {
+		t.Fatal("get_log_patterns description routes general log investigations away from get_logs")
+	}
+	if !strings.Contains(prompts.GetLogPatternsDescription, "Set `region` to match log discovery") {
+		t.Fatal("get_log_patterns description must preserve cross-region discovery guidance")
 	}
 }
 
@@ -563,12 +618,45 @@ func TestGetServiceLogsDescriptionCriticalRules(t *testing.T) {
 	}
 }
 
+func TestGetServiceLogsExceptionRoutingIsConcise(t *testing.T) {
+	desc := prompts.GetServiceLogsDescription
+	for _, phrase := range []string{
+		"client-side exception symptoms",
+		"JSON Body",
+		"SeverityText is empty",
+		"filter ERROR/FATAL/CRITICAL",
+		"aggregate",
+	} {
+		if !strings.Contains(desc, phrase) {
+			t.Errorf("get_service_logs exception route missing %q", phrase)
+		}
+	}
+	if got := strings.Count(desc, "`get_exceptions`"); got != 1 {
+		t.Errorf("get_service_logs mentions get_exceptions %d times, want one complete route", got)
+	}
+}
+
 func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 	checks := []struct {
 		name        string
 		description string
 		phrases     []string
 	}{
+		{
+			name:        "deployment identity",
+			description: prompts.AnalyzeChangeImpactDescription,
+			phrases:     []string{"call `get_change_events` first", "match the deployment by time", "Never combine forms"},
+		},
+		{
+			name:        "latency spike evidence",
+			description: prompts.GetServicePerformanceDetails,
+			phrases:     []string{"For a latency spike", "requested percentile in `response_times`", "full requested window", "p99", "halves", "Call `get_service_profile` first"},
+		},
+		{
+			name:        "recovery versus a spike within one window",
+			description: prompts.GetAPMServiceDeviationsDescription,
+			phrases:     []string{"Latency spike within one window: `get_service_performance_details`", "returned windows and limitations, then stop", "p99 or halves of one window: `get_service_performance_details`"},
+		},
 		{
 			name:        "get_service_logs last-N raw mode",
 			description: prompts.GetServiceLogsDescription,
@@ -617,7 +705,6 @@ func TestLogPatternDescriptionsCriticalRules(t *testing.T) {
 	}{
 		{"empty", "must say an empty result is a valid answer"},
 		{"Do not invent", "must forbid manufacturing findings"},
-		{"instead of paging raw lines", "must be preferred over raw log paging during triage"},
 		{"sample_size", "must say counts are within a bounded sample"},
 		{"logs_truncated", "must say a truncated search's total is not complete"},
 		{"Failed search chunks return a tool error", "must say an incomplete search fails rather than reading as fewer patterns"},
@@ -750,6 +837,18 @@ func TestDescribeAlertChartDescriptionSaysChartRulesAreDrafts(t *testing.T) {
 	}
 }
 
+// The feedback scrubber matches labeled secrets, JWTs and emails only, so the description must
+// not promise that every credential is redacted.
+func TestSendFeedbackDescriptionStatesRedactionLimits(t *testing.T) {
+	desc := prompts.SendFeedbackDescription
+	if strings.Contains(desc, "Credentials and email addresses are also redacted") {
+		t.Error("send_feedback promises that every credential is redacted")
+	}
+	if !strings.Contains(desc, "Labeled secrets, JWTs and emails are redacted; bare keys are not.") {
+		t.Error("send_feedback does not say which values are redacted and that bare keys are not")
+	}
+}
+
 // Write tools return their UI link in _meta, which many clients do not show the model.
 func TestDescriptionsSayWhereTheLinkIs(t *testing.T) {
 	for file, desc := range promptDescriptionFiles {
@@ -810,6 +909,13 @@ func TestDiscoverChartAlertsStayOnCatalogPath(t *testing.T) {
 	}
 	if !strings.Contains(prompts.RecommendAlertConfigDescription, "For a Discover chart, skip this tool") {
 		t.Error("recommend_alert_config must skip Discover-chart authoring")
+	}
+}
+
+func TestDeleteAlertStopsForConfirmation(t *testing.T) {
+	const stop = "Without explicit deletion confirmation, call get_alert_config only, explain the impact and STOP."
+	if !strings.Contains(prompts.DeleteAlertDescription, stop) {
+		t.Error("delete_alert must stop after inspection until the user confirms deletion")
 	}
 }
 
@@ -1114,6 +1220,7 @@ func TestAlertToolDescriptionsPointAtAlertingReference(t *testing.T) {
 		"recommend_alert_config":    prompts.RecommendAlertConfigDescription,
 		"get_entity_kpis":           prompts.GetEntityKPIsDescription,
 		"create_kpi":                prompts.CreateKPIDescription,
+		"create_alert_group":        prompts.CreateAlertGroupDescription,
 	} {
 		if !strings.Contains(body, "last9://reference/alerting") {
 			t.Errorf("%s description must point at last9://reference/alerting", name)
@@ -1178,6 +1285,12 @@ func TestKPIToolDescriptionsSteerAuthoring(t *testing.T) {
 			"Never call create_kpi again for the same query", "`get_dashboard`",
 			"rejects only a query that does not parse", "no MCP tool deletes or edits a KPI",
 		}},
+		"create_alert_group": {prompts.CreateAlertGroupDescription, []string{
+			"`get_alert_groups`", "`create_alert_from_chart`", "known data source UUID", "defaults to the organization's default data source",
+			"Create once and keep the returned id",
+			"`create_kpi`", "`validate_alert_expression`", "`create_alert`", "`attach_notification_channel`",
+			"Never call create_alert_group again for the same group",
+		}},
 	} {
 		for _, phrase := range c.phrases {
 			if !strings.Contains(c.body, phrase) {
@@ -1204,6 +1317,7 @@ func TestCreateToolDescriptionsExplainUnknownOutcome(t *testing.T) {
 		"create_alert_from_chart":     {prompts.CreateAlertFromChartDescription, "get_alert_config (rule_name)"},
 		"create_dashboard":            {prompts.CreateDashboardDescription, "list_dashboards"},
 		"create_kpi":                  {prompts.CreateKPIDescription, "get_entity_kpis"},
+		"create_alert_group":          {prompts.CreateAlertGroupDescription, "get_alert_groups (alert_group_name)"},
 		"create_notification_channel": {prompts.CreateNotificationChannelDescription, "get_notification_channels (scope=channels)"},
 	} {
 		if !strings.Contains(c.desc, createRetrySentence(c.readCall)) {

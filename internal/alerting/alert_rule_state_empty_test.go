@@ -27,7 +27,7 @@ func TestAlertRuleStateHandler_EmptyIdentityFiltersThroughTransport(t *testing.T
 		{name: "unmatched group name", filter: "alert_group_name", value: "^missing-group$", wantError: true},
 		{name: "unfiltered empty"},
 		{name: "no firing rules", filter: "state", value: "firing"},
-		{name: "no matching labels", filter: "label_filters", value: "env=test"},
+		{name: "no matching labels", filter: "label_filters", value: "env:test"},
 		{name: "rule appears in later sample", filter: "rule_name", value: "^test-rule$", match: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

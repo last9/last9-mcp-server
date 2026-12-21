@@ -54,7 +54,7 @@ func TestCreateDashboardHandler_POSTsEnvelope(t *testing.T) {
 		t.Fatalf("captured %v", captured)
 	}
 	refURL, ok := result.Meta["reference_url"].(string)
-	if !ok || refURL != "/v2/organizations/test-org/dashboards/new-id" {
+	if !ok || refURL != "https://app.last9.io/v2/organizations/test-org/dashboards/new-id" {
 		t.Fatalf("reference_url %q", refURL)
 	}
 }
@@ -219,6 +219,22 @@ func TestCreateDashboardHandler_Validation(t *testing.T) {
 		context.Background(), &mcp.CallToolRequest{}, CreateDashboardArgs{})
 	if err == nil {
 		t.Fatal("expected validation error")
+	}
+}
+
+func TestCreateDashboardHandler_RejectsQueryVariableWithoutWriting(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected %s for invalid variable", r.Method)
+	}))
+	t.Cleanup(srv.Close)
+
+	args := validCreateArgs()
+	args.Dashboard = json.RawMessage(`{"name":"Created","panels":[],"variables":[{"name":"region","label":"Region","type":"query","query_type":"promql","query":"label_values(example_metric, zone)","multi":false}]}`)
+	_, _, err := NewCreateDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))(
+		context.Background(), &mcp.CallToolRequest{}, args)
+	want := `variables[0].type: got "query", want one of static, label, adhoc; query expressions are not supported; use type "label", target "region", set source to the metric label name, and use matches ["<metric selector>"] to restrict metric discovery`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
 	}
 }
 

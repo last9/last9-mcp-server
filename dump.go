@@ -35,7 +35,14 @@ func dumpTools(w io.Writer, filter toolsets.Filter) error {
 }
 
 func dumpToolsWithMode(w io.Writer, filter toolsets.Filter, codeMode bool) error {
-	if codeMode {
+	return dumpToolsWithCodeMode(w, filter, codeModeOptions{enabled: codeMode})
+}
+
+func dumpToolsWithCodeMode(w io.Writer, filter toolsets.Filter, mode codeModeOptions) error {
+	if len(mode.directTools) > 0 && !mode.enabled {
+		return fmt.Errorf("--code-mode-direct-tools requires --code-mode")
+	}
+	if mode.enabled {
 		if err := codemode.ValidatePlatform(); err != nil {
 			return err
 		}
@@ -46,7 +53,8 @@ func dumpToolsWithMode(w io.Writer, filter toolsets.Filter, codeMode bool) error
 	// handler constructor that touches it can't nil-panic on this path.
 	cfg.TokenManager = &auth.TokenManager{}
 	cfg.ToolFilter = filter
-	cfg.CodeMode = codeMode
+	cfg.CodeMode = mode.enabled
+	cfg.CodeModeDirectTools = mode.directTools
 
 	server, err := newMCPServer("last9-mcp", Version)
 	if err != nil {

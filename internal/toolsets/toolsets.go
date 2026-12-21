@@ -16,6 +16,7 @@ var named = map[string][]string{
 		"get_service_profile",
 		"get_logs",
 		"get_service_logs",
+		"get_related_logs",
 		"get_log_patterns",
 		"get_emerging_log_patterns",
 		"get_log_attributes",
@@ -34,6 +35,7 @@ var named = map[string][]string{
 		"get_trace_attribute_values",
 		"get_trace_attribute_deviations",
 		"get_trace_waterfall",
+		"get_exceptions",
 	},
 	"metrics": {
 		"did_you_mean",
@@ -74,6 +76,7 @@ var named = map[string][]string{
 		"delete_notification_channel",
 		"recommend_alert_config",
 		"get_alert_groups",
+		"create_alert_group",
 		"get_alert_coverage",
 		"get_entity_alert_rules",
 		"get_entity_kpis",
@@ -83,6 +86,7 @@ var named = map[string][]string{
 		"describe_alert_chart",
 		"create_alert_from_chart",
 		"get_alert_rule_state",
+		"get_alert_evidence",
 		"get_change_events",
 		"analyze_change_impact",
 		"get_notification_channels",
@@ -105,11 +109,28 @@ var named = map[string][]string{
 		"get_dashboard_snapshot",
 		"delete_dashboard_snapshot",
 	},
+	"loops": {
+		"get_loops_status",
+		"list_loop_templates",
+		"list_loops",
+		"get_loop",
+	},
 	"profiles": {
 		"get_profile_services",
 		"get_flamegraph",
 		"get_top_functions",
 		"get_profile_summary",
+	},
+	"rum": {
+		"list_rum_applications",
+		"get_rum_summary",
+		"get_rum_errors",
+		"get_rum_setup",
+		"get_rum_vitals_breakdown",
+		"search_rum_sessions",
+		"get_rum_session",
+		"get_rum_network",
+		"get_trace_waterfall",
 	},
 	"grafana": {
 		"grafana_search_dashboards",
@@ -126,12 +147,18 @@ var core = []string{
 	"get_current_time",
 	"get_workspace_overview",
 	"search_docs",
+	"get_resource_link",
 }
 
 // feedback tools join every named toolset so any agent can report a problem. The
 // investigate composite leaves them out: its surface and instructions are eval-budgeted.
 var feedback = []string{
 	"send_feedback",
+}
+
+// AI knowledge search joins named toolsets but not the eval-budgeted investigate composite.
+var knowledge = []string{
+	"search_ai_knowledge",
 }
 
 // discovery tools included in the investigate composite (R9a).
@@ -143,6 +170,7 @@ var investigateExtras = []string{
 	"list_datasources",
 	"get_entity_kpis",
 	"get_alert_coverage",
+	"get_alert_evidence",
 }
 
 // ValidNames returns sorted valid toolset tokens for error messages.
@@ -260,6 +288,9 @@ func Parse(spec string) (Set, error) {
 				out[tool] = struct{}{}
 			}
 			for _, tool := range feedback {
+				out[tool] = struct{}{}
+			}
+			for _, tool := range knowledge {
 				out[tool] = struct{}{}
 			}
 		}

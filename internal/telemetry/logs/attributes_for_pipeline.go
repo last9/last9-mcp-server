@@ -13,6 +13,8 @@ import (
 	"unicode"
 
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -22,12 +24,12 @@ import (
 // GetLogAttributesForPipelineArgs represents the input arguments for the
 // get_log_attributes_for_pipeline tool.
 type GetLogAttributesForPipelineArgs struct {
-	Pipeline        []map[string]interface{} `json:"pipeline,omitempty" jsonschema:"(Required) Pipeline of prior filter stages to scope discovery, e.g. [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"<service>\"]}]}}]"`
-	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 15, minimum: 1)"`
-	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
-	Region          string                   `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
-	Index           string                   `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
+	Pipeline        []map[string]interface{} `json:"pipeline,omitempty" jsonschema:"(Required) Filter stages (pipeline, not logjson_query). Discover HTTP status fields before counting, e.g. [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"<service>\"]}]}}]"`
+	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 15)"`
+	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Region override, default configured region"`
+	Index           string                   `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit default/unknown."`
 }
 
 // logSeriesResponse represents the /logs/api/v2/series/json response. Each entry
@@ -78,19 +80,9 @@ const (
 	maxSampleBodies = 3
 )
 
-// sampleBodyURLPattern/sampleBodyBearerPattern/sampleBodyCredentialPattern
-// mirror utils.SanitizeUpstreamBody's redaction patterns but are kept as a
-// separate, purpose-built copy for sampleBodyForModel: unlike the upstream
-// error-body sanitizer, this transform must preserve byte fidelity (no
-// whitespace collapsing) and preserve credential KEYS (redact only the
-// value), so it cannot share an implementation with SanitizeUpstreamBody.
 var (
-	sampleBodyURLPattern    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
-	sampleBodyBearerPattern = regexp.MustCompile(`(?i)\b(bearer)\s+[^\s"',}]+`)
-	// Optional scheme absorbs a Bearer/Basic prefix: without it the value class
-	// stops at the space and redacts only the scheme word, leaking the token.
-	sampleBodyCredentialPattern = regexp.MustCompile(`(?i)\b(` + utils.CredentialKeyAlternation + `)\b("?\s*[:=]\s*"?)(?:(?:bearer|basic)\s+)?[^"',}\s]+`)
-	sampleBodyEscaper           = strings.NewReplacer("\n", "\\n", "\t", "\\t", "\r", "\\r")
+	sampleBodyURLPattern = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
+	sampleBodyEscaper    = strings.NewReplacer("\n", "\\n", "\t", "\\t", "\r", "\\r")
 )
 
 // sampleBodyForModel transforms a raw sampled log line into a value safe to
@@ -130,11 +122,8 @@ func sampleBodyForModel(line string) (sample string, notes []string) {
 
 	// Redact credential VALUES while preserving the key + separator, so the
 	// model can still see that a token/secret param existed at all.
-	// Bearer first, as in SanitizeUpstreamBody: the credential pass would
-	// otherwise eat the scheme word and leave the token unmatchable.
 	before := s
-	s = sampleBodyBearerPattern.ReplaceAllString(s, "$1 [redacted]")
-	s = sampleBodyCredentialPattern.ReplaceAllString(s, "$1$2[redacted]")
+	s = utils.RedactCredentialText(s, "[redacted]")
 	if s != before {
 		addNote("credential-redacted")
 	}
@@ -696,28 +685,8 @@ func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 		})
 	}
 
-	// Merge: drop a body-derived entry when (a) an indexed entry already
-	// exposes the SAME filter_field or it is trace_id with TraceId indexed
-	// (parsed trace_id maps to attributes['trace_id']), or (b) it is a
-	// severity-family name (level/severity/SeverityText) and any indexed
-	// severity-family field is already present. Indexed severity is the
-	// directly-filterable signal the product UI renders; a parallel
-	// body-derived level that requires a regexp parse is inferior and
-	// must not be advertised alongside it.
-	//
-	// Exception to (a): the plaintext fallback entry (FilterField == "Body"
-	// with len(SampleBodies) > 0) always duplicates the indexed "body" field
-	// (both map to filter_field "Body") — that's not a redundant copy, it's
-	// strictly more useful than the bare indexed entry. Rather than drop it,
-	// enrich the existing indexed "Body" entry in place with the fallback's
-	// Source/SampleBodies/SampleNotes/Hint so the model still sees the
-	// $regex hint and sample lines, as a single entry (not two). Gated on
-	// FilterField == "Body" specifically (not just len(SampleBodies) > 0)
-	// because the severity-token entry also sets SampleBodies but has
-	// FilterField "attributes['level']" — without this gate, an indexed
-	// field literally named "level" would get its bare $eq hint hijacked
-	// into a two-stage parse+filter hint pointing at Body, even though the
-	// indexed field is directly filterable.
+	// Body samples enrich the indexed Body entry because their filter hint is
+	// more useful; other identical filter fields keep the indexed entry.
 	for _, attr := range bodyAttributes {
 		if _, dup := indexedFilterFields[attr.FilterField]; dup {
 			if attr.FilterField == "Body" && len(attr.SampleBodies) > 0 {
@@ -731,9 +700,6 @@ func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 					}
 				}
 			}
-			continue
-		}
-		if _, dup := indexedFilterFields["TraceId"]; dup && attr.Name == "trace_id" {
 			continue
 		}
 		if indexedHasSeverity && isSeverityFamilyName(attr.Name) {
@@ -758,32 +724,36 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 			return nil, nil, err
 		}
 
+		if err := logindex.Validate(args.Index); err != nil {
+			return nil, nil, fmt.Errorf("invalid index: %w", err)
+		}
+
 		startTime, endTime, err := logAttributeWindow(args.LookbackMinutes, args.StartTimeISO, args.EndTimeISO)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		region := cfg.Region
-		if args.Region != "" {
-			region = args.Region
+		if r := strings.TrimSpace(args.Region); r != "" {
+			region = r
 		}
 
-		normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
+		samplingCfg := cfg
+		samplingCfg.Region = region
+		resolvedIndex, err := logindex.Resolve(ctx, client, samplingCfg, args.Index)
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid index: %w", err)
+			return nil, nil, err
 		}
 
 		queryParams := url.Values{}
 		queryParams.Set("region", region)
 		queryParams.Set("start", fmt.Sprintf("%d", startTime))
 		queryParams.Set("end", fmt.Sprintf("%d", endTime))
-		if normalizedIndex != "" {
-			queryParams.Set("index", normalizedIndex)
+		if resolvedIndex.QueryParam != "" {
+			queryParams.Set("index", resolvedIndex.QueryParam)
 		}
 
-		samplingCfg := cfg
-		samplingCfg.Region = region
-		out, err := discoverLogAttributes(ctx, client, samplingCfg, validatedPipeline, startTime, endTime, normalizedIndex, queryParams)
+		out, err := discoverLogAttributes(ctx, client, samplingCfg, validatedPipeline, startTime, endTime, resolvedIndex.QueryParam, queryParams)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -793,7 +763,15 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 			return nil, nil, fmt.Errorf("failed to marshal attributes: %w", err)
 		}
 
+		dashboardURL := deeplink.NewBuilderForConfig(samplingCfg).BuildLogsLink(
+			startTime*1000, endTime*1000, validatedPipeline, resolvedIndex.DashboardParam,
+		)
+		var meta mcp.Meta
+		if strings.TrimSpace(args.Index) == "" || resolvedIndex.DashboardParam != "" {
+			meta = deeplink.ToMeta(dashboardURL)
+		}
 		return &mcp.CallToolResult{
+			Meta: meta,
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: string(payload),

@@ -246,6 +246,38 @@ func TestEntityNameGuidanceNamesOnlyServedTools(t *testing.T) {
 	}
 }
 
+func TestGetLogsServiceLogArgumentsNameOnlyServedRetry(t *testing.T) {
+	args := json.RawMessage(`{"service_name":"example-checkout","body_filters":["payment declined"],"limit":20,"lookback_minutes":60}`)
+	for _, serviceLogs := range []bool{true, false} {
+		cfg := testToolRegistrationConfig()
+		cfg.ToolFilter.Tools = toolsets.Set{"get_logs": {}}
+		want := toolErrorExpectation{contains: []string{`unexpected additional properties ["body_filters" "service_name"]`, "no discovery call is needed first"}}
+		if serviceLogs {
+			cfg.ToolFilter.Tools["get_service_logs"] = struct{}{}
+			want.contains = append(want.contains, "Retry now with get_service_logs and the same arguments.")
+		} else {
+			want.contains = append(want.contains, "Retry now with get_logs", "logjson_query", "ServiceName", "$contains")
+			want.absent = []string{"Retry now with get_service_logs"}
+		}
+		session := connectTestSession(t, cfg, http.DefaultClient)
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_logs", Arguments: args})
+		assertToolError(t, result, want)
+	}
+}
+
+func TestGetLogsArgumentCheckLeavesOtherShapesToTheSchema(t *testing.T) {
+	for _, args := range []string{
+		`{"logjson_query":[{"type":"filter","query":{"$eq":["ServiceName","api"]}}],"lookback_minutes":5}`,
+		`{"logjson_query":[],"foo":1}`,
+		`[]`,
+	} {
+		got, err := checkGetLogsArguments(json.RawMessage(args), func(string) bool { return true })
+		if err != nil || string(got) != args {
+			t.Errorf("checkGetLogsArguments(%s) = %s, %v; want arguments unchanged", args, got, err)
+		}
+	}
+}
+
 func TestGetTracesResponseModeExplainsNeutralRecoveryBeforeSchemaValidation(t *testing.T) {
 	var upstreamCalls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -396,7 +428,7 @@ func TestRegisteredDashboardWritesAcceptRoundTripDefaults(t *testing.T) {
 			writes.Add(1)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example"}}`))
+		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example","created_by":"user-7"}}`))
 	}))
 	t.Cleanup(api.Close)
 	session := connectTestSession(t, writeToolTestConfig(api.URL), api.Client())
@@ -426,7 +458,10 @@ func TestRegisteredDashboardWritesAcceptRoundTripDefaults(t *testing.T) {
 				}
 				wantReads := readsBefore
 				if tool == "update_dashboard" {
-					wantReads++
+					wantReads += 2
+					if text := toolResultText(result); !strings.Contains(text, `"created_by":"user-7"`) {
+						t.Fatalf("update result did not use stored dashboard: %s", text)
+					}
 				}
 				if got := reads.Load(); got != wantReads {
 					t.Fatalf("upstream reads = %d, want %d", got, wantReads)
