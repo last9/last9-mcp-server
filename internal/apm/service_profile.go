@@ -144,7 +144,7 @@ func NewGetServiceProfileHandler(client *http.Client, cfg models.Config) func(co
 			text = formatInvestigationBrief(profile) + "\n\n" + text
 		}
 
-		meta := serviceProfileDeepLink(ctx, client, cfg, signals)
+		meta := serviceProfileDeepLink(ctx, client, queryCfg, signals)
 		return withDatasourceNote(&mcp.CallToolResult{
 			Meta: meta,
 			Content: []mcp.Content{
