@@ -195,10 +195,9 @@ func serviceProfileDeepLink(ctx context.Context, client *http.Client, cfg models
 	return deeplink.ToMeta(builder.BuildLogsLink(fromMs, toMs, pipeline, index))
 }
 
-// serviceProfileDashboardIndex picks the logs view index holding the service's
-// lines: the default view when the profile lists default (or no index), else
-// the first listed index. An index the dashboard cannot resolve gets no link,
-// since the default view would show none of the service's logs.
+// serviceProfileDashboardIndex picks the logs view holding the service's lines:
+// default when listed (or none are), else the first index. An unresolvable index
+// gets no link, since the default view would show none of the service's logs.
 func serviceProfileDashboardIndex(ctx context.Context, client *http.Client, cfg models.Config, logIndexes []string) (string, bool) {
 	if len(logIndexes) == 0 || slices.Contains(logIndexes, "default") {
 		return "", true
