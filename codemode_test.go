@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -422,6 +423,18 @@ func TestCodeModeDirectToolsRejectInvalidNames(t *testing.T) {
 				t.Fatalf("buildServer error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// Race builds relax the worker memory-limit assertions, so CI must also run the
+// codemode tests without -race to hold the exact budget message and reserve.
+func TestCodeModeTestsRunWithoutRaceInCI(t *testing.T) {
+	workflow, err := os.ReadFile(".github/workflows/test.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(workflow), "\n        run: go test -timeout 5m ./internal/codemode/...\n") {
+		t.Fatal("test workflow must run go test ./internal/codemode/... without -race")
 	}
 }
 
