@@ -254,29 +254,64 @@ func decodeLastRun(raw json.RawMessage) *LastRun {
 	return &LastRun{ID: wire.ID, Status: wire.Status, StartedAt: started}
 }
 
+type wireTemplateInput struct {
+	Name     string `json:"name"`
+	Required bool   `json:"required"`
+}
+
 type wireTemplate struct {
-	Slug                string   `json:"slug"`
-	Name                string   `json:"name"`
-	Description         string   `json:"description"`
-	RequiredParams      []string `json:"required_params"`
-	RequiredParamsCamel []string `json:"requiredParams"`
-	Connectors          []string `json:"connectors"`
-	Capability          string   `json:"capability"`
+	Slug                string              `json:"slug"`
+	Name                string              `json:"name"`
+	Description         string              `json:"description"`
+	RequiredParams      []string            `json:"required_params"`
+	RequiredParamsCamel []string            `json:"requiredParams"`
+	OptionalParams      []string            `json:"optional_params"`
+	OptionalParamsCamel []string            `json:"optionalParams"`
+	Inputs              []wireTemplateInput `json:"inputs"`
+	Connectors          []string            `json:"connectors"`
+	Capability          string              `json:"capability"`
+	Category            string              `json:"category"`
+	Available           *bool               `json:"available"`
+	Reason              string              `json:"reason"`
 }
 
 func (w wireTemplate) toTemplate() Template {
-	params := w.RequiredParams
-	if len(params) == 0 {
-		params = w.RequiredParamsCamel
+	required := firstNonEmpty(w.RequiredParams, w.RequiredParamsCamel)
+	optional := firstNonEmpty(w.OptionalParams, w.OptionalParamsCamel)
+	if len(required) == 0 && len(optional) == 0 && len(w.Inputs) > 0 {
+		for _, in := range w.Inputs {
+			if in.Name == "" {
+				continue
+			}
+			if in.Required {
+				required = append(required, in.Name)
+			} else {
+				optional = append(optional, in.Name)
+			}
+		}
+	}
+	capability := w.Capability
+	if capability == "" {
+		capability = w.Category
 	}
 	return Template{
 		Slug:           w.Slug,
 		Name:           w.Name,
 		Description:    w.Description,
-		RequiredParams: params,
+		RequiredParams: required,
+		OptionalParams: optional,
 		Connectors:     w.Connectors,
-		Capability:     w.Capability,
+		Capability:     capability,
+		Available:      w.Available,
+		Reason:         w.Reason,
 	}
+}
+
+func firstNonEmpty(a, b []string) []string {
+	if len(a) > 0 {
+		return a
+	}
+	return b
 }
 
 func setupGaps(w wireLoop) []string {
