@@ -260,4 +260,3 @@ tool_metadata_test.go	4	// descriptionBudgetOverrides lists the tools allowed pa
 tools.go	4	// toolGate applies the served-tool filter and records every tool offered to
 tools.go	5	// registerTool registers one admitted tool, keeping only the description
 tools.go	4	// registerWriteTool registers a tool that changes Last9 state. verify is the read call
-toolset_servers.go	4	// toolsetServers caches one MCP server per distinct effective tool set, keyed

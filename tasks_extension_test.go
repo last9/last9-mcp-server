@@ -1,0 +1,642 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"last9-mcp/internal/models"
+
+	last9mcp "github.com/last9/mcp-go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type taskToolArgs struct {
+	Value string `json:"value,omitempty"`
+}
+
+func newTasksTestHandler(t *testing.T, opts tasksOptions, setup func(*mcp.Server)) http.Handler {
+	t.Helper()
+	srv, err := last9mcp.NewServerWithOptions("tasks-test", "0", last9mcp.WithSkipProviderInit())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	setup(srv.Server)
+	if err := registerTasks(srv, opts); err != nil {
+		t.Fatal(err)
+	}
+	return NewHTTPServer(srv, models.Config{}, nil).Handler()
+}
+
+type tasksHTTPClient struct {
+	handler http.Handler
+}
+
+func (c tasksHTTPClient) post(t *testing.T, sessionID, body string) (int, string, string) {
+	t.Helper()
+	reqCtx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body)).WithContext(reqCtx)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", sessionID)
+	}
+	rec := httptest.NewRecorder()
+	c.handler.ServeHTTP(rec, req)
+	cancel()
+	return rec.Code, rec.Header().Get("Mcp-Session-Id"), rec.Body.String()
+}
+
+func (c tasksHTTPClient) postWithTasks(t *testing.T, sessionID, body string) (int, string, string) {
+	t.Helper()
+	var request struct {
+		JSONRPC string         `json:"jsonrpc"`
+		ID      any            `json:"id"`
+		Method  string         `json:"method"`
+		Params  map[string]any `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(body), &request); err != nil {
+		t.Fatal(err)
+	}
+	request.Params["_meta"] = map[string]any{
+		mcp.MetaKeyClientCapabilities: map[string]any{
+			"extensions": map[string]any{tasksExtension: map[string]any{}},
+		},
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.post(t, sessionID, string(encoded))
+}
+
+func decodeSSEOrJSONRPC(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	payload := strings.TrimSpace(raw)
+	if strings.HasPrefix(payload, "event:") {
+		for _, line := range strings.Split(payload, "\n") {
+			if strings.HasPrefix(line, "data: ") {
+				payload = strings.TrimPrefix(line, "data: ")
+				break
+			}
+		}
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(payload), &out); err != nil {
+		t.Fatalf("decode JSON-RPC %q: %v", raw, err)
+	}
+	return out
+}
+
+func TestTasksCapabilityAdvertisedOnInitializeAndDiscover(t *testing.T) {
+	srv := newRegisterTestServer(t)
+	if err := registerTasks(srv, tasksOptions{Store: newMemoryTaskStore(16, time.Now)}); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHTTPServer(srv, models.Config{}, nil).Handler()
+
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
+	status, _, raw := (tasksHTTPClient{handler}).post(t, "", initBody)
+	if status != http.StatusOK {
+		t.Fatalf("initialize status %d: %s", status, raw)
+	}
+	msg := decodeSSEOrJSONRPC(t, raw)
+	caps := msg["result"].(map[string]any)["capabilities"].(map[string]any)
+	exts := caps["extensions"].(map[string]any)
+	if _, ok := exts[tasksExtension]; !ok {
+		t.Fatalf("initialize missing %s extension: %v", tasksExtension, exts)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ct, st := mcp.NewInMemoryTransports()
+	ss, err := srv.Server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "discover-test", Version: "1"}, nil)
+	cs, err := client.Connect(ctx, ct, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if _, ok := cs.InitializeResult().Capabilities.Extensions[tasksExtension]; !ok {
+		t.Fatalf("server/discover missing %s extension: %+v", tasksExtension, cs.InitializeResult().Capabilities.Extensions)
+	}
+}
+
+func TestTasksNonCapableClientNeverGetsTaskHandle(t *testing.T) {
+	store := newMemoryTaskStore(16, time.Now)
+	handler := newTasksTestHandler(t, tasksOptions{
+		Store:             store,
+		AdaptiveThreshold: 5 * time.Millisecond,
+		HeavyTools:        map[string]struct{}{"get_logs": {}},
+		ReadOnlyTools:     map[string]bool{"get_logs": true, "slow_read": true},
+	}, func(s *mcp.Server) {
+		mcp.AddTool(s, &mcp.Tool{Name: "get_logs", Annotations: readOnlyTool("Get Logs")}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "logs-ok"}}}, nil, nil
+		})
+		mcp.AddTool(s, &mcp.Tool{Name: "slow_read", Annotations: readOnlyTool("Slow Read")}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			time.Sleep(25 * time.Millisecond)
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow-ok"}}}, nil, nil
+		})
+	})
+
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"plain","version":"1"}}}`
+	_, sessionID, _ := (tasksHTTPClient{handler}).post(t, "", initBody)
+	for _, toolName := range []string{"get_logs", "slow_read"} {
+		call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"` + toolName + `","arguments":{}}}`
+		status, _, raw := (tasksHTTPClient{handler}).post(t, sessionID, call)
+		if status != http.StatusOK {
+			t.Fatalf("%s status %d: %s", toolName, status, raw)
+		}
+		res := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
+		if res["resultType"] == "task" {
+			t.Fatalf("%s returned task handle to non-tasks client: %s", toolName, raw)
+		}
+	}
+}
+
+func TestTaskStoreSaturationIsRecordedForSynchronousFallbacks(t *testing.T) {
+	var logs bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
+	store := newMemoryTaskStore(1, time.Now)
+	if err := store.Create(TaskRecord{ID: "occupied", Status: taskStatusWorking}); err != nil {
+		t.Fatal(err)
+	}
+	next := func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return &mcp.CallToolResult{}, nil
+	}
+	dispatcher := taskDispatcher{
+		opts: tasksOptions{
+			Store:              store,
+			AdaptiveThreshold:  time.Nanosecond,
+			TaskTimeout:        time.Second,
+			PollInterval:       time.Second,
+			TTL:                time.Minute,
+			SaturationReporter: newTaskSaturationReporter(time.Minute, time.Now),
+		},
+		next: next,
+	}
+
+	heavy := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs"}}
+	if _, err := dispatcher.runHeavy(context.Background(), heavy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatcher.runHeavy(context.Background(), heavy); err != nil {
+		t.Fatal(err)
+	}
+	slowNext := make(chan struct{})
+	dispatcher.next = func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		<-slowNext
+		return &mcp.CallToolResult{}, nil
+	}
+	adaptive := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "slow_read"}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = dispatcher.runAdaptive(context.Background(), adaptive)
+	}()
+	time.Sleep(time.Millisecond)
+	close(slowNext)
+	<-done
+
+	output := logs.String()
+	if count := strings.Count(output, `"msg":"MCP task store saturated; falling back to synchronous tool call"`); count != 2 {
+		t.Fatalf("saturation log count = %d, want one per fallback path: %s", count, output)
+	}
+	for _, want := range []string{
+		`"msg":"MCP task store saturated; falling back to synchronous tool call"`,
+		`"tool":"get_logs"`,
+		`"fallback":"heavy"`,
+		`"tool":"slow_read"`,
+		`"fallback":"adaptive"`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("logs missing %s: %s", want, output)
+		}
+	}
+}
+
+func TestTasksRequireCapabilityOnEachRequest(t *testing.T) {
+	store := newMemoryTaskStore(16, time.Now)
+	handler := newTasksTestHandler(t, tasksOptions{
+		Store:         store,
+		HeavyTools:    map[string]struct{}{"get_logs": {}},
+		ReadOnlyTools: map[string]bool{"get_logs": true},
+	}, func(s *mcp.Server) {
+		mcp.AddTool(s, &mcp.Tool{Name: "get_logs", Annotations: readOnlyTool("Get Logs")}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "logs-ok"}}}, nil, nil
+		})
+	})
+
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"task-client","version":"1"}}}`
+	_, sessionID, _ := (tasksHTTPClient{handler}).post(t, "", initBody)
+	_, _, raw := (tasksHTTPClient{handler}).post(t, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
+	if result := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); result["resultType"] == "task" {
+		t.Fatalf("initialize-time capability promoted request without capability metadata: %s", raw)
+	}
+
+	for _, method := range []string{"tasks/get", "tasks/update", "tasks/cancel"} {
+		_, _, raw = (tasksHTTPClient{handler}).post(t, sessionID, `{"jsonrpc":"2.0","id":3,"method":"`+method+`","params":{}}`)
+		errResult := decodeSSEOrJSONRPC(t, raw)["error"].(map[string]any)
+		if code := int(errResult["code"].(float64)); code != mcp.CodeMissingRequiredClientCapabilities {
+			t.Errorf("%s error code = %d, want %d: %s", method, code, mcp.CodeMissingRequiredClientCapabilities, raw)
+		}
+	}
+
+	requestMeta := `"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}`
+	_, _, raw = (tasksHTTPClient{handler}).post(t, sessionID, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_logs","arguments":{},`+requestMeta+`}}`)
+	if result := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); result["resultType"] != "task" {
+		t.Fatalf("per-request capability did not enable task response: %s", raw)
+	}
+	_, _, raw = (tasksHTTPClient{handler}).post(t, sessionID, `{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{`+requestMeta+`}}`)
+	if code := int(decodeSSEOrJSONRPC(t, raw)["error"].(map[string]any)["code"].(float64)); code != int(jsonrpc.CodeInvalidParams) {
+		t.Fatalf("capable tasks/get error code = %d, want %d: %s", code, jsonrpc.CodeInvalidParams, raw)
+	}
+}
+
+func TestTasksDoNotPromoteToolsOutsideActiveToolset(t *testing.T) {
+	cfg := testToolRegistrationConfig()
+	cfg.ToolFilter = toolFilter(t, "logs", false, "")
+	server, err := buildServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	handler := NewHTTPServer(server, cfg, nil).Handler()
+
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"task-client","version":"1"}}}`
+	_, sessionID, _ := (tasksHTTPClient{handler}).post(t, "", initBody)
+
+	_, _, raw := (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
+	if result := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); result["resultType"] != "task" {
+		t.Fatalf("served heavy tool did not return a task: %s", raw)
+	}
+
+	_, _, raw = (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"prometheus_range_query","arguments":{}}}`)
+	if result, ok := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any); ok && result["resultType"] == "task" {
+		t.Fatalf("tool outside active toolset returned a task: %s", raw)
+	}
+}
+
+func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
+	store := newMemoryTaskStore(16, time.Now)
+	var detachedAlive atomic.Bool
+	releaseHeavy := make(chan struct{})
+	handler := newTasksTestHandler(t, tasksOptions{
+		Store:             store,
+		AdaptiveThreshold: 30 * time.Millisecond,
+		PollInterval:      10 * time.Millisecond,
+		HeavyTools:        map[string]struct{}{"get_logs": {}},
+		ReadOnlyTools: map[string]bool{
+			"get_logs":   true,
+			"fast_read":  true,
+			"slow_read":  true,
+			"write_tool": false,
+		},
+	}, func(s *mcp.Server) {
+		mcp.AddTool(s, &mcp.Tool{Name: "get_logs", Annotations: readOnlyTool("Get Logs")}, func(ctx context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			parent, stop := stopWithRequest(ctx)
+			defer stop()
+			<-releaseHeavy
+			if parent.Err() == nil {
+				detachedAlive.Store(true)
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "heavy-done"}}}, nil, nil
+		})
+		mcp.AddTool(s, &mcp.Tool{Name: "fast_read", Annotations: readOnlyTool("Fast Read")}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "fast-done"}}}, nil, nil
+		})
+		mcp.AddTool(s, &mcp.Tool{Name: "slow_read", Annotations: readOnlyTool("Slow Read")}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			time.Sleep(60 * time.Millisecond)
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow-done"}}}, nil, nil
+		})
+		mcp.AddTool(s, &mcp.Tool{Name: "write_tool", Annotations: writeTool("Write Tool", false, false)}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			time.Sleep(60 * time.Millisecond)
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "write-done"}}}, nil, nil
+		})
+	})
+
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"task-client","version":"1"}}}`
+	status, sessionID, _ := (tasksHTTPClient{handler}).post(t, "", initBody)
+	if status != http.StatusOK || sessionID == "" {
+		t.Fatalf("initialize failed: %d session=%q", status, sessionID)
+	}
+
+	_, _, raw := (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fast_read","arguments":{}}}`)
+	fastRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
+	if fastRes["resultType"] == "task" {
+		t.Fatalf("fast_read unexpectedly promoted to task: %s", raw)
+	}
+
+	_, _, raw = (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write_tool","arguments":{}}}`)
+	writeRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
+	if writeRes["resultType"] == "task" {
+		t.Fatalf("write_tool unexpectedly promoted to task: %s", raw)
+	}
+
+	_, _, raw = (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_logs","arguments":{}}}`)
+	heavyRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
+	if heavyRes["resultType"] != "task" || heavyRes["status"] != "working" {
+		t.Fatalf("get_logs did not return CreateTaskResult: %s", raw)
+	}
+	taskID := heavyRes["taskId"].(string)
+	close(releaseHeavy)
+
+	var final map[string]any
+	for range 30 {
+		_, _, pollRaw := (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+		final = decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
+		if final["status"] == "completed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if final["status"] != "completed" || !detachedAlive.Load() {
+		t.Fatalf("heavy task did not complete with detached lifetime: final=%v detached=%v", final, detachedAlive.Load())
+	}
+
+	_, _, raw = (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"slow_read","arguments":{}}}`)
+	slowRes := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
+	if slowRes["resultType"] != "task" {
+		t.Fatalf("slow_read did not promote to task: %s", raw)
+	}
+	slowID := slowRes["taskId"].(string)
+	for range 30 {
+		_, _, pollRaw := (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+slowID+`"}}`)
+		final = decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
+		if final["status"] == "completed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if final["status"] != "completed" {
+		t.Fatalf("slow_read task did not complete: %v", final)
+	}
+}
+
+func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	store := newMemoryTaskStore(1, func() time.Time { return now })
+	releaseBlocking := make(chan struct{})
+	cancelledSignal := make(chan struct{})
+	handler := newTasksTestHandler(t, tasksOptions{
+		Store:             store,
+		AdaptiveThreshold: 5 * time.Millisecond,
+		TTL:               time.Minute,
+		HeavyTools:        map[string]struct{}{"cancellable": {}, "blocking": {}, "fallback_heavy": {}},
+		ReadOnlyTools:     map[string]bool{"cancellable": true, "blocking": true, "fallback_heavy": true},
+	}, func(s *mcp.Server) {
+		mcp.AddTool(s, &mcp.Tool{Name: "cancellable", Annotations: readOnlyTool("Cancellable")}, func(ctx context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			<-ctx.Done()
+			close(cancelledSignal)
+			return nil, nil, ctx.Err()
+		})
+		mcp.AddTool(s, &mcp.Tool{Name: "blocking", Annotations: readOnlyTool("Blocking")}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			<-releaseBlocking
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "blocking-done"}}}, nil, nil
+		})
+		mcp.AddTool(s, &mcp.Tool{Name: "fallback_heavy", Annotations: readOnlyTool("Fallback Heavy")}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "inline-fallback"}}}, nil, nil
+		})
+	})
+
+	initA := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"clientA","version":"1"}}}`
+	initB := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"clientB","version":"1"}}}`
+	client := tasksHTTPClient{handler}
+	_, sessionA, _ := client.post(t, "", initA)
+	_, sessionB, _ := client.post(t, "", initB)
+
+	_, _, raw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"blocking","arguments":{}}}`)
+	taskID := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)["taskId"].(string)
+
+	_, _, rawB := client.postWithTasks(t, sessionB, `{"jsonrpc":"2.0","id":4,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+	if decodeSSEOrJSONRPC(t, rawB)["error"] == nil {
+		t.Fatalf("expected owner isolation error for clientB, got %s", rawB)
+	}
+
+	_, _, inlineRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fallback_heavy","arguments":{}}}`)
+	inlineMsg := decodeSSEOrJSONRPC(t, inlineRaw)
+	inlineRes, ok := inlineMsg["result"].(map[string]any)
+	if !ok || inlineRes["resultType"] == "task" {
+		t.Fatalf("expected inline fallback when store full, got %s", inlineRaw)
+	}
+
+	close(releaseBlocking)
+	for range 30 {
+		_, _, pollRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+		res := decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
+		if res["status"] == "completed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	now = now.Add(2 * time.Minute)
+	_, _, expiredRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":8,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+	if decodeSSEOrJSONRPC(t, expiredRaw)["error"] == nil {
+		t.Fatalf("expected expired task error, got %s", expiredRaw)
+	}
+
+	_, _, cancelCallRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}`)
+	cancelID := decodeSSEOrJSONRPC(t, cancelCallRaw)["result"].(map[string]any)["taskId"].(string)
+	_, _, cancelRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":10,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
+	if errObj := decodeSSEOrJSONRPC(t, cancelRaw)["error"]; errObj != nil {
+		t.Fatalf("tasks/cancel failed: %v", errObj)
+	}
+	select {
+	case <-cancelledSignal:
+	case <-time.After(time.Second):
+		t.Fatal("cancellable handler ctx was not cancelled")
+	}
+	_, _, cancelAgain := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":11,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
+	if errObj := decodeSSEOrJSONRPC(t, cancelAgain)["error"]; errObj != nil {
+		t.Fatalf("idempotent tasks/cancel failed: %v", errObj)
+	}
+	_, _, getCancelled := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":12,"method":"tasks/get","params":{"taskId":"`+cancelID+`"}}`)
+	if status := decodeSSEOrJSONRPC(t, getCancelled)["result"].(map[string]any)["status"]; status != "cancelled" {
+		t.Fatalf("status after cancel = %v, want cancelled", status)
+	}
+}
+
+func TestTaskStoreKeepsCompletedTaskUntilAdvertisedTTL(t *testing.T) {
+	now := time.Date(2026, 12, 19, 7, 0, 0, 0, time.UTC)
+	store := newMemoryTaskStore(1, func() time.Time { return now })
+	first := TaskRecord{
+		ID:       "first",
+		OwnerKey: "owner",
+		Status:   taskStatusWorking,
+		TTL:      5 * time.Minute,
+	}
+	if err := store.Create(first); err != nil {
+		t.Fatalf("Create(first) error = %v", err)
+	}
+	if !store.Complete(first.ID, &mcp.CallToolResult{}) {
+		t.Fatal("Complete(first) = false")
+	}
+
+	now = now.Add(time.Second)
+	second := TaskRecord{
+		ID:       "second",
+		OwnerKey: "owner",
+		Status:   taskStatusWorking,
+		TTL:      5 * time.Minute,
+	}
+	if err := store.Create(second); !errors.Is(err, errTaskStoreFull) {
+		t.Fatalf("Create(second) before first TTL error = %v, want %v", err, errTaskStoreFull)
+	}
+	if _, ok := store.Get(first.ID, first.OwnerKey); !ok {
+		t.Fatal("completed task was removed before its advertised TTL")
+	}
+
+	now = now.Add(5 * time.Minute)
+	if err := store.Create(second); err != nil {
+		t.Fatalf("Create(second) after first TTL error = %v", err)
+	}
+	if _, ok := store.Get(first.ID, first.OwnerKey); ok {
+		t.Fatal("completed task remained after its advertised TTL")
+	}
+}
+
+func TestTasksInputRequiredAndUpdate(t *testing.T) {
+	srv, err := last9mcp.NewServerWithOptions("tasks-input-test", "0", last9mcp.WithSkipProviderInit())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	mcp.AddTool(srv.Server, &mcp.Tool{Name: "interactive", Annotations: readOnlyTool("Interactive")}, func(_ context.Context, req *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+		if req.Params.RequestState == "" {
+			return &mcp.CallToolResult{
+				RequestState: "step-1",
+				InputRequests: mcp.InputRequestMap{
+					"confirm": &mcp.ElicitParams{
+						Mode:            "form",
+						Message:         "continue?",
+						RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"ok": map[string]any{"type": "boolean"}}},
+					},
+				},
+			}, nil, nil
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "resumed-" + req.Params.RequestState}}}, nil, nil
+	})
+	store := newMemoryTaskStore(16, time.Now)
+	if err := registerTasks(srv, tasksOptions{
+		Store:         store,
+		HeavyTools:    map[string]struct{}{"interactive": {}},
+		ReadOnlyTools: map[string]bool{"interactive": true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ct, st := mcp.NewInMemoryTransports()
+	ss, err := srv.Server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "tasks-client", Version: "1"}, &mcp.ClientOptions{
+		Capabilities: &mcp.ClientCapabilities{
+			Extensions: map[string]any{tasksExtension: map[string]any{}},
+		},
+	})
+	cs, err := client.Connect(ctx, ct, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	if err := mcp.AddSendingCustomMethod[*getTaskParams, *getTaskResult](client, "tasks/get"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mcp.AddSendingCustomMethod[*updateTaskParams, *tasksAckResult](client, "tasks/update"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "interactive", Arguments: map[string]any{}}); err != nil {
+		t.Fatalf("CallTool failed: %v", err)
+	}
+	store.mu.Lock()
+	if len(store.order) != 1 {
+		store.mu.Unlock()
+		t.Fatalf("expected 1 stored task, got %d", len(store.order))
+	}
+	taskID := store.order[0]
+	store.mu.Unlock()
+
+	var got *getTaskResult
+	for range 30 {
+		got, err = mcp.CallCustomMethod[*getTaskParams, *getTaskResult](ctx, cs, "tasks/get", &getTaskParams{TaskID: taskID})
+		if err != nil {
+			t.Fatalf("tasks/get failed: %v", err)
+		}
+		if got.Status == taskStatusInputRequired {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got.Status != taskStatusInputRequired || len(got.InputRequests) != 1 {
+		t.Fatalf("expected input_required with 1 request, got %+v", got)
+	}
+	if _, err := mcp.CallCustomMethod[*updateTaskParams, *tasksAckResult](ctx, cs, "tasks/update", &updateTaskParams{
+		TaskID:         taskID,
+		InputResponses: mcp.InputResponseMap{"confirm": &mcp.ElicitResult{Action: "accept", Content: map[string]any{"ok": true}}},
+	}); err != nil {
+		t.Fatalf("tasks/update failed: %v", err)
+	}
+	for range 30 {
+		got, err = mcp.CallCustomMethod[*getTaskParams, *getTaskResult](ctx, cs, "tasks/get", &getTaskParams{TaskID: taskID})
+		if err != nil {
+			t.Fatalf("tasks/get after update failed: %v", err)
+		}
+		if got.Status == taskStatusCompleted {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got.Status != taskStatusCompleted || got.Result == nil || len(got.Result.Content) == 0 {
+		t.Fatalf("expected completed task result after update, got %+v", got)
+	}
+	if text, ok := got.Result.Content[0].(*mcp.TextContent); !ok || text.Text != "resumed-step-1" {
+		t.Fatalf("unexpected resumed text: %#v", got.Result.Content[0])
+	}
+}
+
+func TestUserTokenMiddlewareProtectsTaskMethods(t *testing.T) {
+	valid := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": []string{"api.example.test"}})
+	cfg := models.Config{APIBaseURL: "https://api.example.test/api/v4/organizations/test", UserTokenFallback: false}
+	verifier := newUserTokenVerifier(func(context.Context, string) error { return nil })
+	mw := userTokenMiddleware(cfg, verifier)
+	h := mw(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+		return &tasksAckResult{ResultType: "complete"}, nil
+	})
+
+	req := &mcp.ServerRequest[*getTaskParams]{
+		Params: &getTaskParams{TaskID: "t1"},
+		Extra:  &mcp.RequestExtra{Header: http.Header{}},
+	}
+	if _, err := h(context.Background(), "tasks/get", req); err == nil {
+		t.Fatal("expected JSON-RPC error when tasks/get lacks user token")
+	}
+	req.Params.Meta = mcp.Meta{"last9_user_token": valid}
+	if _, err := h(context.Background(), "tasks/get", req); err != nil {
+		t.Fatalf("valid tasks/get token failed: %v", err)
+	}
+}

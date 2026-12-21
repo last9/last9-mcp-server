@@ -133,7 +133,7 @@ func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 		filter toolsets.Filter
 	}
 	var variants []variant
-	for _, spec := range []string{"", "logs", "traces", "metrics", "alerts", "dashboards", "profiles", "grafana", "investigate", "logs,alerts"} {
+	for _, spec := range []string{"", "logs", "traces", "metrics", "alerts", "dashboards", "profiles", "rum", "grafana", "investigate", "logs,alerts"} {
 		variants = append(variants, variant{"toolsets=" + spec, toolFilter(t, spec, false, "")})
 	}
 	variants = append(variants,
@@ -269,6 +269,11 @@ func TestServerInstructionsAdaptToToolsets(t *testing.T) {
 			spec:      "grafana",
 			mentions:  []string{"## Discover before you query", "`grafana_search_dashboards`", "`grafana_get_dashboard`", "`grafana_list_datasources`"},
 			omissions: []string{"## Write tools", "last9://reference/"},
+		},
+		{
+			spec:      "rum",
+			mentions:  []string{"## Prefer dedicated tools", "`list_rum_applications`", "`get_rum_summary`", "`get_trace_waterfall`"},
+			omissions: []string{"## Write tools"},
 		},
 	}
 	for _, tt := range tests {
@@ -458,7 +463,10 @@ func TestDiscoverSectionListsOnlyNameLookups(t *testing.T) {
 		t.Errorf("Discover before you query must list name lookups only, not get_current_time:\n%s", discover)
 	}
 	if !strings.Contains(start, "`get_current_time`") {
-		t.Errorf("Start here must point to get_current_time for dates and relative windows:\n%s", start)
+		t.Errorf("Start here must point to get_current_time for dates and dated bounds:\n%s", start)
+	}
+	if strings.Contains(start, "or a relative window") {
+		t.Errorf("Start here must not require get_current_time for relative windows accepted as lookback_minutes:\n%s", start)
 	}
 }
 
@@ -475,7 +483,7 @@ func TestSearchDocsInstructionStaysRoutingOnly(t *testing.T) {
 // maxInvestigateInstructionsBytes caps the policy automation sessions receive,
 // near its size: it precedes every tool description and growing it moved
 // log_query evals, so each increase is a reviewed decision.
-const maxInvestigateInstructionsBytes = 3442
+const maxInvestigateInstructionsBytes = 3496
 
 func TestInvestigateInstructionsBounded(t *testing.T) {
 	instructions, _ := initializeOver(t, "investigate")
@@ -845,6 +853,28 @@ func TestServerInstructionsAlertsLineKeepsItsWording(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServerInstructionsRouteAlertEvidenceByPurpose(t *testing.T) {
+	t.Run("alert listing and rule state", func(t *testing.T) {
+		instructions := renderInstructions(t, "get_alerts", "get_alert_rule_state", "get_alert_evidence")
+		const alertsRoute = "- Firing alerts and rule state: `get_alerts`, `get_alert_rule_state`."
+		const evidenceRoute = "- Alert evidence attribution: `get_alert_evidence`."
+		if !strings.Contains(instructions, alertsRoute+"\n"+evidenceRoute) {
+			t.Errorf("alert routes are not adjacent by purpose:\n%s", instructions)
+		}
+	})
+
+	t.Run("investigate evidence attribution", func(t *testing.T) {
+		instructions, _ := initializeOver(t, "investigate")
+		const want = "- Alert evidence attribution: `get_alert_evidence`."
+		if got := lineNaming(instructions, "get_alert_evidence"); got != want {
+			t.Errorf("alert evidence line = %q, want %q", got, want)
+		}
+		if strings.Contains(instructions, "Firing alerts and rule state: `get_alert_evidence`") {
+			t.Errorf("alert evidence is routed as alert enumeration:\n%s", instructions)
+		}
+	})
 }
 
 // "; alerts are created as drafts" on this line repeated the created-disabled

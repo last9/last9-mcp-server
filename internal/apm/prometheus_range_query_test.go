@@ -433,7 +433,7 @@ func stepTestConfig(baseURL string) models.Config {
 func TestPromqlRangeHandler_ForwardsStep(t *testing.T) {
 	cases := []struct {
 		name     string
-		step     int64
+		step     RangeStep
 		wantStep any
 	}{
 		{name: "omitted or zero keeps backend default", step: 0, wantStep: nil},
@@ -485,7 +485,7 @@ func TestPromqlRangeHandler_RejectsOutOfRangeStepBeforeQuery(t *testing.T) {
 			handler := NewPromqlRangeQueryHandler(server.Client(), stepTestConfig(server.URL))
 
 			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, PromqlRangeQueryArgs{
-				Query: "vector(1)", StartTimeISO: "2025-06-23T16:00:00Z", EndTimeISO: tt.end, Step: tt.step,
+				Query: "vector(1)", StartTimeISO: "2025-06-23T16:00:00Z", EndTimeISO: tt.end, Step: RangeStep(tt.step),
 			})
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
