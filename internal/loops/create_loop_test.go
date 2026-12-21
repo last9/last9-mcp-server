@@ -74,7 +74,6 @@ func TestCreateLoop_FromTemplateMapsParamsToInputsWithSafeDefaults(t *testing.T)
 		"clientRequestId": "req-1",
 		"status":          "draft",
 		"actionMode":      "simulated",
-		"enabled":         false,
 	}
 	got, _ := json.Marshal(rec.body)
 	wantJSON, _ := json.Marshal(want)
@@ -93,7 +92,7 @@ func TestCreateLoop_NameOnlySendsNoTemplateFields(t *testing.T) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	got, _ := json.Marshal(rec.body)
-	if string(got) != `{"actionMode":"simulated","enabled":false,"name":"Blank","status":"draft"}` {
+	if string(got) != `{"actionMode":"simulated","name":"Blank","status":"draft"}` {
 		t.Fatalf("body = %s", got)
 	}
 	if !strings.Contains(resultText(t, result), `"loop_id":"loop-2"`) {
@@ -252,7 +251,7 @@ func TestJobWrappers_PinTemplateSlugs(t *testing.T) {
 			if inputs["channel"] != "#ops" {
 				t.Fatalf("inputs = %v", rec.body["inputs"])
 			}
-			if rec.body["enabled"] != false || rec.body["status"] != "draft" || rec.body["actionMode"] != "simulated" {
+			if _, hasEnabled := rec.body["enabled"]; hasEnabled || rec.body["status"] != "draft" || rec.body["actionMode"] != "simulated" {
 				t.Fatalf("defaults = %v", rec.body)
 			}
 		})

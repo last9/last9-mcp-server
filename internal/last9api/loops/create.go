@@ -35,7 +35,6 @@ type createLoopBody struct {
 	ClientRequestID string         `json:"clientRequestId,omitempty"`
 	Status          string         `json:"status"`
 	ActionMode      string         `json:"actionMode"`
-	Enabled         bool           `json:"enabled"`
 }
 
 // CreateLoop calls POST /loops/loops.
@@ -48,7 +47,6 @@ func CreateLoop(ctx context.Context, c *last9api.Client, in CreateLoopInput) (*D
 		ClientRequestID: in.ClientRequestID,
 		Status:          createStatus,
 		ActionMode:      createActionMode,
-		Enabled:         false,
 	}
 	var raw json.RawMessage
 	if err := c.Do(ctx, op, last9api.Request{Method: http.MethodPost, Path: pathLoops, Body: body}, &raw, last9api.WithMaxResponseBytes(maxResponseBytes)); err != nil {
