@@ -37,8 +37,9 @@ const downloadUrl = `https://github.com/last9/last9-mcp-server/releases/download
 console.log(`Downloading from: ${downloadUrl}`);
 console.log(`Extracting to: ${binaryPath}`);
 
-// Create temporary file for the archive
-const tempArchivePath = path.join(os.tmpdir(), `last9-mcp-server-${Date.now()}${platform === 'win32' ? '.zip' : '.tar.gz'}`);
+// Create temporary file for the archive. The path is absolute because unzip
+// runs from distDir, and a relative tmpdir starting with "-" would read as an option.
+const tempArchivePath = path.resolve(os.tmpdir(), `last9-mcp-server-${Date.now()}${platform === 'win32' ? '.zip' : '.tar.gz'}`);
 const file = fs.createWriteStream(tempArchivePath);
 
 const download = (url) => {
