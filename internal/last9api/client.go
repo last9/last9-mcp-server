@@ -35,6 +35,8 @@ type Request struct {
 	Body   any
 }
 
+const maxErrorBodyBytes = 64 << 10
+
 type options struct {
 	query            url.Values
 	regionHeader     bool
@@ -42,11 +44,18 @@ type options struct {
 	requiredBody     bool
 	maxResponseBytes int64
 	successStatus    int
+	errorHandler     func(status int, body []byte) error
 }
 
 type Option func(*options)
 
 func WithSuccessStatus(status int) Option { return func(o *options) { o.successStatus = status } }
+
+// WithErrorHandler inspects a non-success response body (up to 64 KiB) before
+// Do truncates it for UpstreamHTTPError. Returning nil falls back to standard handling.
+func WithErrorHandler(fn func(status int, body []byte) error) Option {
+	return func(o *options) { o.errorHandler = fn }
+}
 
 func WithQuery(q url.Values) Option { return func(o *options) { o.query = q } }
 
@@ -100,6 +109,13 @@ func (c *Client) Do(ctx context.Context, op string, r Request, out any, opts ...
 	defer resp.Body.Close()
 
 	if !isSuccess(resp.StatusCode) || (o.successStatus != 0 && resp.StatusCode != o.successStatus) {
+		if o.errorHandler != nil {
+			rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+			if handled := o.errorHandler(resp.StatusCode, rawBody); handled != nil {
+				return utils.MarkUnknownWriteOutcome(req, resp, handled)
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(rawBody))
+		}
 		return utils.MarkUnknownWriteOutcome(req, resp, utils.NewUpstreamHTTPError(resp, op))
 	}
 	return utils.MarkUnknownWriteOutcome(req, resp, decodeResponse(resp, op, out, o.requiredBody, o.maxResponseBytes))

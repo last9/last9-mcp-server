@@ -20,6 +20,14 @@ func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
 	}
 }
 
+func TestListLoopTemplatesDescriptionEvalGatedCopy(t *testing.T) {
+	const want = "06e8847f5817a69e82080bd36772f2f1d78f03c1adaded9f30ddf26420e2bf49"
+	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.ListLoopTemplatesDescription)))
+	if got != want {
+		t.Fatalf("list_loop_templates description changed without a slad-003 gate run: got sha256 %s, want %s", got, want)
+	}
+}
+
 func TestGetLogsDescriptionKeepsArgumentRoutingConcise(t *testing.T) {
 	const want = "Pass JSON stages in `logjson_query`, never `pipeline`.\n\n"
 	if !strings.HasPrefix(prompts.GetLogsDescription, want) {
@@ -57,6 +65,7 @@ var promptDescriptionFiles = map[string]string{
 	"delete_alert.md":                      prompts.DeleteAlertDescription,
 	"delete_dashboard.md":                  prompts.DeleteDashboardDescription,
 	"delete_dashboard_snapshot.md":         prompts.DeleteDashboardSnapshotDescription,
+	"delete_loop.md":                       prompts.DeleteLoopDescription,
 	"describe_alert_chart.md":              prompts.DescribeAlertChartDescription,
 	"did_you_mean.md":                      prompts.DidYouMeanDescription,
 	"execute_code.md":                      prompts.ExecuteCodeDescription,
@@ -125,6 +134,8 @@ var promptDescriptionFiles = map[string]string{
 	"get_loops_status.md":                  prompts.GetLoopsStatusDescription,
 	"list_loop_templates.md":               prompts.ListLoopTemplatesDescription,
 	"list_loops.md":                        prompts.ListLoopsDescription,
+	"run_loop.md":                          prompts.RunLoopDescription,
+	"set_loop_lifecycle.md":                prompts.SetLoopLifecycleDescription,
 	"list_dashboards.md":                   prompts.ListDashboardsDescription,
 	"list_datasources.md":                  prompts.ListDatasourcesDescription,
 	"mute_alert_group.md":                  prompts.MuteAlertGroupDescription,
