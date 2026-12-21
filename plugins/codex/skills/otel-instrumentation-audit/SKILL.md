@@ -111,11 +111,11 @@ Use a window when the service had traffic. If a tool is not available in this se
 1. `get_service_profile` with `service_name`: confirms Last9 knows the service and which signals it sends. An absent signal with code that exports it points at the exporter or auth.
 2. `get_service_environments` with `service_name`: an empty list means the environment attribute is missing or uses a key Last9 does not read there.
 3. `get_service_summary`: the service must appear. Missing while traces exist means it has no `SERVER` spans.
-4. `get_service_traces` with `service_name`, then `get_trace_waterfall` with one `trace_id`: check parent links, span kinds, span names, and that downstream services join the same trace. Pass `selected_span_id` to read one span's attributes and events, including `exception` events on failed spans.
-5. `get_trace_attribute_values` with `tag_name` set to each name of a pair, such as `db.system` and `db.system.name`, and a `pipeline` filtering `ServiceName` to the service: shows which convention names actually arrive. Skip the org-wide attribute catalog; it is too large to read.
-6. `get_databases` and `get_service_dependency_graph` with `service_name`: a database or downstream service the code calls but these omit points at missing client instrumentation, a missing `CLIENT` kind, or newer-only attribute names.
+4. `get_service_traces` with `service_name`, then `get_trace_waterfall` with one `trace_id` and `max_spans` set to 100 (an unbounded busy trace runs past 100 KB): check parent links, span kinds, span names, and that downstream services join the same trace. Pass `selected_span_id` to read one span's attributes and events, including `exception` events on failed spans.
+5. `get_trace_attribute_values` with `tag_name` set to each name of a pair, such as `db.system` and `db.system.name`, and a `pipeline` filtering `ServiceName` to the service: shows which convention names actually arrive. Check the environment keys with step 2 instead; these values may omit resource-level environment attributes. Skip the org-wide attribute catalog; it is too large to read.
+6. `get_databases` with `env` (it lists databases for every service, so look for the ones this service calls) and `get_service_dependency_graph` with `service_name`: a database or downstream service the code calls but these omit points at missing client instrumentation, a missing `CLIENT` kind, or newer-only attribute names.
 7. `get_exceptions` with `service_name`: failures visible in traces but absent here mean errors set the status without recording the exception.
-8. `get_related_logs` with a `trace_id` from step 4 and that trace's start time as `timestamp_iso` (the tool requires an anchor timestamp): no logs, while the service sends logs (`get_log_services`), means log records lack trace IDs.
+8. `get_related_logs` with a `trace_id` from step 4 and that trace's start time as `timestamp_iso` (the tool requires an anchor timestamp; step 4 returns it in Unix seconds, so convert it to RFC 3339): no logs, while the service sends logs (`get_log_services`), means log records lack trace IDs.
 
 ## 4. Report
 
