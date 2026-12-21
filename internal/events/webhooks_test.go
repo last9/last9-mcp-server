@@ -65,3 +65,46 @@ func TestAPISubscriptionStoreReportsMissingSubscription(t *testing.T) {
 		t.Fatalf("error = %v, want missing subscription error", rpcErr)
 	}
 }
+
+func TestAPISubscriptionStoreReportsUncertainWriteOutcome(t *testing.T) {
+	faults := map[string]http.HandlerFunc{
+		"gateway timeout": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGatewayTimeout) },
+		"dropped connection": func(w http.ResponseWriter, _ *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		},
+	}
+	for name, fault := range faults {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(fault)
+			defer server.Close()
+			store := NewAPISubscriptionStore(server.Client(), testConfig(server.URL))
+
+			_, createWithID := store.CreateOrRefresh(context.Background(), SubscriptionRecord{ID: "sub-1", EventName: EventChangeEventRecorded})
+			_, createWithoutID := store.CreateOrRefresh(context.Background(), SubscriptionRecord{EventName: EventChangeEventRecorded})
+			deleteErr := store.Delete(context.Background(), "sub-1")
+			cases := []struct {
+				name string
+				err  error
+				want []string
+			}{
+				{"subscribe with id", createWithID, []string{"events/subscribe may or may not have been applied", `Retry events/subscribe with id "sub-1"`}},
+				{"subscribe without id", createWithoutID, []string{"events/subscribe may or may not have been applied", "server-assigned id", "Retry with an explicit id"}},
+				{"unsubscribe", deleteErr, []string{"events/unsubscribe may or may not have been applied", `Retry events/unsubscribe with id "sub-1"`, "subscription not found"}},
+			}
+			for _, tc := range cases {
+				var rpcErr *jsonrpc.Error
+				if !errors.As(tc.err, &rpcErr) {
+					t.Fatalf("%s: error = %v, want JSON-RPC error", tc.name, tc.err)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(rpcErr.Message, want) {
+						t.Errorf("%s: message = %q, want it to contain %q", tc.name, rpcErr.Message, want)
+					}
+				}
+			}
+		})
+	}
+}
