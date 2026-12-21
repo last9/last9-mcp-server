@@ -25,12 +25,12 @@ func NewDeleteDynamicProbeHandler(client *http.Client, cfg models.Config) mcp.To
 		if err != nil {
 			return errResult(err), nil, nil
 		}
-		if _, _, err := api.do(ctx, http.MethodDelete, "/debug/probes/"+url.PathEscape(id), nil); err != nil {
+		if _, status, err := api.do(ctx, http.MethodDelete, "/debug/probes/"+url.PathEscape(id), nil); err != nil {
 			var unknown *utils.WriteOutcomeUnknownError
 			if errors.As(err, &unknown) {
 				return nil, nil, err
 			}
-			return errResult(err), nil, nil
+			return errResult(api.probeLookupError(ctx, id, status, err)), nil, nil
 		}
 		out, _ := json.Marshal(map[string]any{"deleted": true, "probe_id": id})
 		return jsonTextResult(out), nil, nil

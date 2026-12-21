@@ -26,9 +26,9 @@ func NewGetDynamicProbeHandler(client *http.Client, cfg models.Config) mcp.ToolH
 		if err != nil {
 			return errResult(err), nil, nil
 		}
-		data, _, err := api.do(ctx, http.MethodGet, "/debug/probes/"+url.PathEscape(id), nil)
+		data, status, err := api.do(ctx, http.MethodGet, "/debug/probes/"+url.PathEscape(id), nil)
 		if err != nil {
-			return errResult(err), nil, nil
+			return errResult(api.probeLookupError(ctx, id, status, err)), nil, nil
 		}
 		return jsonTextResult(data), nil, nil
 	}

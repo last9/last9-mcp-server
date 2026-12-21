@@ -83,3 +83,15 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]by
 	}
 	return data, resp.StatusCode, nil
 }
+
+// probeLookupError rewrites a 404 on /debug/probes/<id> as "probe not found" once the
+// collection endpoint answers, since a sensor without the probes API also returns 404.
+func (c *apiClient) probeLookupError(ctx context.Context, id string, status int, err error) error {
+	if status != http.StatusNotFound {
+		return err
+	}
+	if _, _, listErr := c.do(ctx, http.MethodGet, "/debug/probes", nil); listErr != nil {
+		return err
+	}
+	return fmt.Errorf("dynamic probe %q not found: it was deleted, has expired, or never existed", id)
+}
