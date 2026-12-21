@@ -266,6 +266,18 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 	}
 	response.Args = prepared
 	value, raw := toolResultValue(res)
+	if res != nil && len(res.Meta) > 0 {
+		refURL, links := extractMetaLinks(res.Meta)
+		if refURL != "" || len(links) > 0 {
+			response.Meta = mcp.Meta{}
+			if refURL != "" {
+				response.Meta["reference_url"] = refURL
+			}
+			if len(links) > 0 {
+				response.Meta["links"] = links
+			}
+		}
+	}
 	preview = raw
 	resultBytes = int64(len(raw))
 	totalBytes := r.rawBytes.Add(resultBytes)
@@ -283,19 +295,6 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 		return response
 	}
 	response.Result = value
-	if res != nil && len(res.Meta) > 0 {
-		refURL, links := extractMetaLinks(res.Meta)
-		if refURL != "" || len(links) > 0 {
-			meta := mcp.Meta{}
-			if refURL != "" {
-				meta["reference_url"] = refURL
-			}
-			if len(links) > 0 {
-				meta["links"] = links
-			}
-			response.Meta = meta
-		}
-	}
 	return response
 }
 
@@ -407,7 +406,7 @@ func RunWorker(in io.Reader, out io.Writer) error {
 				if !response.Executed {
 					return nil, notExecutedError{err: errors.New(response.Error)}
 				}
-				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: response.Error}}}, nil
+				return &mcp.CallToolResult{Meta: response.Meta, IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: response.Error}}}, nil
 			}
 			text, ok := response.Result.(string)
 			if !ok {
