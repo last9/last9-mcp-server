@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Dynamic probe management tools (`create_dynamic_probe`, `list_dynamic_probes`, `get_dynamic_probe`, `delete_dynamic_probe`) in the `traces` toolset, backed by optional sensor URL and token configuration (#944).
+- `get_service_logs` asks clients with MCP form elicitation to choose among two or three close service-name matches after an empty lookup, then retries with the selected exact name; signed, one-time state rejects altered choices, while legacy clients retain the existing empty-result response (#789).
 - Tools that accept `env` now also accept `environment` (and vice versa) across standard MCP and Code Mode calls, with zero extra schema tokens; an explicit non-blank canonical field always wins on conflicts, and non-string aliases remain rejected (#942).
 - Log, trace, dashboard preview/validation, pattern, and workspace overview query tools accept an optional `region` that resolves a unique cached datasource (including `ClusterID` for deep links) and rejects missing or ambiguous matches before I/O (#716).
 - `get_alert_evidence` attributes a firing alert episode to ranked contributing dimensions and returns pre-scoped related searches (#926).
@@ -21,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `execute_code` workers no longer die with "out of memory" while their heap holds a few MiB: the address-space cap now reserves 128 MiB for Go runtime arena reservations beyond the 64 MiB budget, and a worker that does run out of memory reports whether the script crossed its budget or hit a server-side limit (#897).
+- The npm installer passes archive and destination paths directly to `unzip` and `tar` so shell characters in directory names no longer change where files are extracted (#946).
 - Dashboard create, update and patch writes reject unsupported query-expression and incomplete static, label or adhoc variables before writing, while dashboard previews report the same failures and tool schemas expose every supported variable field, so successful writes no longer lose variable configuration on readback (#871).
 - Per-request toolset server caches now retain at most eight inactive entries and shut down least-recently-used servers, instead of growing with every requested toolset combination (#890).
 - `prometheus_range_query` accepts `step` as a Prometheus duration (`"15m"`, `"1h"`, `"1d"`) as well as integer seconds; durations used to fail schema validation. Sub-second or malformed durations get a local error naming `step` (#924).
@@ -33,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- `execute_code` no longer duplicates inner calls' `reference_url` and `links` in its model-facing text content block; `structuredContent` keeps the per-call metadata and the result's `_meta` keeps its deduplicated links (#932).
 - Added a crisp opening lede to `get_trace_attribute_deviations` describing which trace attributes explain a latency spike or error surge, and expanded `delete_dashboard_snapshot` to explain that deletion is permanent and affects only the snapshot (#942).
 - For stable comparisons against the automatic previous period, `get_apm_service_deviations` now warns that both windows may include the incident, so stability alone cannot confirm recovery (#919).
 - Tool descriptions route p99 and comparisons between halves of a window to service performance details. They guide agents to stop after a stable recovery comparison and identify a deployment by time when the service is unknown. Code Mode explains that a relative baseline comparison takes one window’s length and suggests combining related reads when all required tools are sandbox-only (#919).
