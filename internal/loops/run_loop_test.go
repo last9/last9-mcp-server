@@ -89,7 +89,7 @@ func TestRunLoop_NotEnabledReturnsSoftError(t *testing.T) {
 
 func TestRunLoop_AcceptsMixedCasingAndSanitizesStepMessages(t *testing.T) {
 	const mixed = `{"run":{"runId":"run-11","status":"failed","dry_run":true,"steps":[` +
-		`{"node_id":"http-1","label":"Webhook","status":"error","error":"Bearer super-secret-token failed","warning":"<b>warn</b>"}]}}`
+		`{"node_id":"http-1","label":"Webhook","status":"error","error":"Bearer super-secret-token failed","warning":"retry\nlater at https://internal.example/hook"}]}}`
 	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
 		"POST /loops/loops/loop-1/runs": {body: mixed},
 	})
@@ -107,7 +107,7 @@ func TestRunLoop_AcceptsMixedCasingAndSanitizesStepMessages(t *testing.T) {
 	if strings.Contains(run.Steps[0].Error, "super-secret-token") {
 		t.Fatalf("step error leaked bearer token: %q", run.Steps[0].Error)
 	}
-	if run.Steps[0].Warning != "<b>warn</b>" && strings.Contains(run.Steps[0].Warning, "<") {
-		t.Fatalf("step warning not sanitized: %q", run.Steps[0].Warning)
+	if want := "retry later at [redacted-url]"; run.Steps[0].Warning != want {
+		t.Fatalf("step warning = %q, want %q", run.Steps[0].Warning, want)
 	}
 }
