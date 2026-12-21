@@ -254,6 +254,15 @@ var CreateDashboardReportLoopDescription string
 //go:embed descriptions/create_alert_health_loop.md
 var CreateAlertHealthLoopDescription string
 
+//go:embed descriptions/set_loop_lifecycle.md
+var SetLoopLifecycleDescription string
+
+//go:embed descriptions/run_loop.md
+var RunLoopDescription string
+
+//go:embed descriptions/delete_loop.md
+var DeleteLoopDescription string
+
 //go:embed descriptions/get_dashboard.md
 var GetDashboardDescription string
 

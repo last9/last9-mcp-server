@@ -97,6 +97,12 @@ var writeToolFixtures = map[string]writeToolFixture{
 	"create_alert_investigation_loop": {args: `{"params":{"channel":"#ops"}}`},
 	"create_dashboard_report_loop":    {args: `{"params":{"dashboardId":"dash-1"}}`},
 	"create_alert_health_loop":        {args: `{"params":{"channel":"#ops"}}`},
+	"set_loop_lifecycle": {
+		args:  `{"loop_id":"loop-1","status":"published"}`,
+		reads: map[string]string{"/loops/loops/loop-1": `{"id":"loop-1","name":"triage","version":3}`},
+	},
+	"run_loop":    {args: `{"loop_id":"loop-1"}`},
+	"delete_loop": {args: `{"loop_id":"loop-1","confirm":true}`},
 }
 
 func writeToolTestConfig(baseURL string) models.Config {
@@ -300,6 +306,8 @@ func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 		"create_alert_investigation_loop": {"", "{}", `{"loop":{}}`},
 		"create_dashboard_report_loop":    {"", "{}", `{"loop":{}}`},
 		"create_alert_health_loop":        {"", "{}", `{"loop":{}}`},
+		"set_loop_lifecycle":              {"", "{}", "<html>ok</html>"},
+		"run_loop":                        {"", "{}", "<html>ok</html>"},
 	}
 	for name, bodies := range cases {
 		fixture := writeToolFixtures[name]

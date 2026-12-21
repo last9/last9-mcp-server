@@ -642,6 +642,9 @@ func TestDumpToolsLoopsToolset(t *testing.T) {
 		"create_alert_investigation_loop": prompts.CreateAlertInvestigationLoopDescription,
 		"create_dashboard_report_loop":    prompts.CreateDashboardReportLoopDescription,
 		"create_alert_health_loop":        prompts.CreateAlertHealthLoopDescription,
+		"set_loop_lifecycle":              prompts.SetLoopLifecycleDescription,
+		"run_loop":                        prompts.RunLoopDescription,
+		"delete_loop":                     prompts.DeleteLoopDescription,
 	}
 	for _, spec := range []string{"loops", "logs"} {
 		t.Run(spec, func(t *testing.T) {
