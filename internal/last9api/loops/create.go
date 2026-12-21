@@ -1,6 +1,7 @@
 package loops
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,14 +12,15 @@ import (
 	"last9-mcp/internal/utils"
 )
 
-// Every create is a simulating draft whatever the caller asks; going live is a separate,
-// user-confirmed lifecycle change.
 const (
 	createStatus     = "draft"
 	createActionMode = "simulated"
 )
 
-// CreateLoopInput is the caller-controlled part of a create; the safe defaults are fixed.
+// ClientRequestIDField is the wire name of the optional create idempotency key.
+const ClientRequestIDField = "clientRequestId"
+
+// CreateLoopInput is the caller-controlled part of a create; safe defaults are fixed.
 type CreateLoopInput struct {
 	Name            string
 	TemplateSlug    string
@@ -75,17 +77,21 @@ func RejectionOf(err error) (Rejection, bool) {
 		return Rejection{}, false
 	}
 	var envelope struct {
-		Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Error   struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
 			Field   string `json:"field"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal([]byte(upstream.Body), &envelope)
+	message := cmp.Or(envelope.Error.Message, envelope.Message, upstream.Body, http.StatusText(upstream.StatusCode))
+	code := cmp.Or(envelope.Error.Code, envelope.Code)
 	return Rejection{
 		StatusCode: upstream.StatusCode,
-		Code:       envelope.Error.Code,
-		Message:    envelope.Error.Message,
+		Code:       code,
+		Message:    message,
 		Field:      envelope.Error.Field,
 	}, true
 }

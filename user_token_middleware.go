@@ -30,10 +30,13 @@ func userTokenFallbackFromEnv() bool {
 // acting user, role), so they require a verified caller token even in fallback
 // mode and never run as the org token.
 var callerAttributedTools = map[string]bool{
-	"create_loop":        true,
-	"set_loop_lifecycle": true,
-	"run_loop":           true,
-	"delete_loop":        true,
+	"create_loop":                     true,
+	"create_alert_investigation_loop": true,
+	"create_dashboard_report_loop":    true,
+	"create_alert_health_loop":        true,
+	"set_loop_lifecycle":              true,
+	"run_loop":                        true,
+	"delete_loop":                     true,
 }
 
 func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Middleware {

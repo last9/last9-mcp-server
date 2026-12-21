@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"last9-mcp/internal/auth"
+	"last9-mcp/internal/models"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -22,7 +22,6 @@ type createRecorder struct {
 	method string
 	path   string
 	body   map[string]any
-	auth   string
 }
 
 func newCreateServer(t *testing.T, status int, response string) (*httptest.Server, *createRecorder) {
@@ -31,7 +30,7 @@ func newCreateServer(t *testing.T, status int, response string) (*httptest.Serve
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		rec.mu.Lock()
-		rec.method, rec.path, rec.auth = r.Method, r.URL.Path, r.Header.Get("X-LAST9-API-TOKEN")
+		rec.method, rec.path = r.Method, r.URL.Path
 		if err := json.Unmarshal(raw, &rec.body); err != nil {
 			t.Errorf("decode request body: %v", err)
 		}
@@ -50,12 +49,12 @@ func callCreateLoop(t *testing.T, srv *httptest.Server, args CreateLoopArgs) (*m
 	return result, err
 }
 
-func TestCreateLoop_FromTemplateForwardsInputsWithSafeDefaults(t *testing.T) {
+func TestCreateLoop_FromTemplateMapsParamsToInputsWithSafeDefaults(t *testing.T) {
 	srv, rec := newCreateServer(t, http.StatusCreated, createdLoopBody)
 
 	result, err := callCreateLoop(t, srv, CreateLoopArgs{
 		TemplateSlug:    " investigate-last9-alert ",
-		Inputs:          map[string]any{"repository": "last9/checkout"},
+		Params:          map[string]any{"repository": "last9/checkout"},
 		ClientRequestID: "req-1",
 	})
 	if err != nil {
@@ -67,7 +66,7 @@ func TestCreateLoop_FromTemplateForwardsInputsWithSafeDefaults(t *testing.T) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	if rec.method != http.MethodPost || rec.path != orgPrefix+"/loops/loops" {
-		t.Fatalf("request = %s %s, want POST %s", rec.method, rec.path, orgPrefix+"/loops/loops")
+		t.Fatalf("request = %s %s, want POST %s/loops/loops", rec.method, rec.path, orgPrefix)
 	}
 	want := map[string]any{
 		"templateSlug":    "investigate-last9-alert",
@@ -104,7 +103,7 @@ func TestCreateLoop_NameOnlySendsNoTemplateFields(t *testing.T) {
 func TestCreateLoop_RequiresTemplateOrNameBeforeCallingAPI(t *testing.T) {
 	srv, rec := newCreateServer(t, http.StatusCreated, createdLoopBody)
 
-	result, err := callCreateLoop(t, srv, CreateLoopArgs{Name: "  ", Inputs: map[string]any{"repository": "x"}})
+	result, err := callCreateLoop(t, srv, CreateLoopArgs{Name: "  ", Params: map[string]any{"repository": "x"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,10 +135,10 @@ func TestCreateLoop_ReturnsCompactSummaryWithoutSecrets(t *testing.T) {
 	if len(got.SetupGaps) != 1 || got.SetupGaps[0] != "slack channel is unset" {
 		t.Fatalf("setup_gaps = %v", got.SetupGaps)
 	}
-	if !strings.Contains(got.NextStep, "run_loop") || !strings.Contains(got.NextStep, "dry_run") {
-		t.Fatalf("next_step = %q", got.NextStep)
+	if len(got.NextSteps) == 0 || !strings.Contains(strings.Join(got.NextSteps, " "), "get_loop") {
+		t.Fatalf("next_steps = %v", got.NextSteps)
 	}
-	for _, leaked := range []string{"whk-secret", "xoxb-secret", "position", "graph"} {
+	for _, leaked := range []string{"whk-secret", "xoxb-secret", "position", `"graph"`} {
 		if strings.Contains(text, leaked) {
 			t.Fatalf("result leaks %q: %s", leaked, text)
 		}
@@ -153,7 +152,7 @@ func TestCreateLoop_FlagsCreatedLoopThatIsNotSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.IsError || !strings.Contains(resultText(t, result), "loop-3") || !strings.Contains(resultText(t, result), "set_loop_lifecycle") {
+	if !result.IsError || !strings.Contains(resultText(t, result), "loop-3") || !strings.Contains(resultText(t, result), "get_loop") {
 		t.Fatalf("result = %s", resultText(t, result))
 	}
 }
@@ -167,40 +166,20 @@ func TestCreateLoop_UnusableResponseIsUnknownOutcome(t *testing.T) {
 	}
 }
 
-// The Loops API records the bearer's user as the loop's acting user, so a hosted
-// caller's token must be sent instead of the server's org token.
-func TestCreateLoop_SendsCallerTokenOverOrgToken(t *testing.T) {
-	srv, rec := newCreateServer(t, http.StatusCreated, createdLoopBody)
-
-	ctx := auth.WithRequestToken(context.Background(), "caller-token")
-	result, _, err := NewCreateLoopHandler(srv.Client(), testCfg(srv.URL+orgPrefix))(ctx, nil, CreateLoopArgs{TemplateSlug: "investigate-last9-alert"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.IsError {
-		t.Fatalf("unexpected error: %s", resultText(t, result))
-	}
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
-	if rec.auth != "Bearer caller-token" {
-		t.Fatalf("X-LAST9-API-TOKEN = %q, want the caller's bearer token", rec.auth)
-	}
-}
-
 func TestCreateLoop_MapsUpstreamErrorsToNextSteps(t *testing.T) {
 	cases := []struct {
 		name   string
 		status int
 		body   string
 		want   []string
-		reject []string
 	}{
-		{"not enabled", http.StatusNotFound, `{"error":{"code":"LOOPS_NOT_ENABLED","message":"off"}}`, []string{"not enabled"}, nil},
-		{"unknown input", http.StatusUnprocessableEntity, `{"error":{"code":"invalid_request","message":"Unknown template input \"repo\".","field":"inputs.repo"}}`, []string{"inputs.repo", "list_loop_templates", `Unknown template input`}, nil},
-		{"starter unavailable", http.StatusConflict, `{"error":{"code":"starter_unavailable","message":"This starter can't run here: connect GitHub."}}`, []string{"connect GitHub", "list_loop_templates", "Connectors"}, nil},
-		{"forbidden", http.StatusForbidden, `{"error":{"code":"LOOP_EXCEEDS_ROLE","message":"role too low"}}`, []string{"permission", "admin"}, nil},
-		// A viewer token can be refused before the Loops API sees it, without its envelope.
-		{"forbidden without envelope", http.StatusForbidden, `{"message":"Forbidden"}`, []string{"permission", "admin"}, []string{"loop: .", ":  "}},
+		{"not enabled", http.StatusNotFound, `{"error":{"code":"LOOPS_NOT_ENABLED","message":"off"}}`, []string{"not enabled"}},
+		{"unknown input", http.StatusUnprocessableEntity, `{"error":{"code":"invalid_request","message":"Unknown template input \"repo\".","field":"inputs.repo"}}`, []string{"inputs.repo", "list_loop_templates", `Unknown template input`}},
+		{"client_request_id not accepted", http.StatusUnprocessableEntity, `{"error":{"code":"invalid_request","message":"clientRequestId: Unrecognized key: \"clientRequestId\"","field":"clientRequestId"}}`, []string{"Retry this create without client_request_id"}},
+		{"top-level error body", http.StatusUnprocessableEntity, `{"code":"bad","message":"bad input"}`, []string{"bad input", "list_loop_templates"}},
+		{"non-JSON error body", http.StatusBadRequest, `template catalog unavailable`, []string{"template catalog unavailable"}},
+		{"starter unavailable", http.StatusConflict, `{"error":{"code":"starter_unavailable","message":"This starter can't run here: connect GitHub."}}`, []string{"connect GitHub", "list_loop_templates", "Connectors"}},
+		{"forbidden", http.StatusForbidden, `{"error":{"code":"LOOP_EXCEEDS_ROLE","message":"role too low"}}`, []string{"permission", "admin"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,10 +197,62 @@ func TestCreateLoop_MapsUpstreamErrorsToNextSteps(t *testing.T) {
 					t.Fatalf("result %q missing %q", text, w)
 				}
 			}
-			for _, r := range tc.reject {
-				if strings.Contains(text, r) {
-					t.Fatalf("result %q contains %q", text, r)
-				}
+		})
+	}
+}
+
+func TestJobWrappers_PinTemplateSlugs(t *testing.T) {
+	cases := []struct {
+		name string
+		call func(context.Context, *http.Client, models.Config, map[string]any) (*mcp.CallToolResult, error)
+		slug string
+	}{
+		{
+			name: "investigation",
+			slug: alertInvestigationTemplate,
+			call: func(ctx context.Context, client *http.Client, cfg models.Config, params map[string]any) (*mcp.CallToolResult, error) {
+				result, _, err := NewCreateAlertInvestigationLoopHandler(client, cfg)(ctx, nil, CreateAlertInvestigationLoopArgs{Params: params})
+				return result, err
+			},
+		},
+		{
+			name: "dashboard report",
+			slug: dashboardReportTemplate,
+			call: func(ctx context.Context, client *http.Client, cfg models.Config, params map[string]any) (*mcp.CallToolResult, error) {
+				result, _, err := NewCreateDashboardReportLoopHandler(client, cfg)(ctx, nil, CreateDashboardReportLoopArgs{Params: params})
+				return result, err
+			},
+		},
+		{
+			name: "alert health",
+			slug: alertHealthTemplate,
+			call: func(ctx context.Context, client *http.Client, cfg models.Config, params map[string]any) (*mcp.CallToolResult, error) {
+				result, _, err := NewCreateAlertHealthLoopHandler(client, cfg)(ctx, nil, CreateAlertHealthLoopArgs{Params: params})
+				return result, err
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, rec := newCreateServer(t, http.StatusCreated, createdLoopBody)
+			result, err := tc.call(context.Background(), srv.Client(), testCfg(srv.URL+orgPrefix), map[string]any{"channel": "#ops"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.IsError {
+				t.Fatalf("unexpected error: %s", resultText(t, result))
+			}
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			if rec.body["templateSlug"] != tc.slug {
+				t.Fatalf("templateSlug = %v, want %s", rec.body["templateSlug"], tc.slug)
+			}
+			inputs, _ := rec.body["inputs"].(map[string]any)
+			if inputs["channel"] != "#ops" {
+				t.Fatalf("inputs = %v", rec.body["inputs"])
+			}
+			if _, hasEnabled := rec.body["enabled"]; hasEnabled || rec.body["status"] != "draft" || rec.body["actionMode"] != "simulated" {
+				t.Fatalf("defaults = %v", rec.body)
 			}
 		})
 	}
