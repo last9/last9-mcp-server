@@ -2072,3 +2072,40 @@ func TestDispatchPersistsCursorAfterEmptySuccessfulPoll(t *testing.T) {
 		t.Fatalf("cursor commits = %d, want 1", store.commits)
 	}
 }
+
+func TestServiceDeviationMaxServicesMatchesAPMLimit(t *testing.T) {
+	descriptor, ok := LookupDescriptor(nil, false, EventServiceDeviation)
+	if !ok {
+		t.Fatalf("missing descriptor %s", EventServiceDeviation)
+	}
+	props, _ := descriptor.InputSchema["properties"].(map[string]any)
+	maxServicesSchema, _ := props["max_services"].(map[string]any)
+	if maxServicesSchema["minimum"] != 1 || maxServicesSchema["maximum"] != 10 {
+		t.Fatalf("max_services schema bounds = (%v, %v), want (1, 10)", maxServicesSchema["minimum"], maxServicesSchema["maximum"])
+	}
+
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "matrix", "result": []any{}}})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	ctx := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "user-a"), "user-a")
+	_, err := mgr.Poll(ctx, &PollEventsParams{
+		Name:      EventServiceDeviation,
+		Arguments: json.RawMessage(`{"max_services":11}`),
+	})
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != CodeInvalidParams {
+		t.Fatalf("max_services=11 err = %v, want JSON-RPC %d", err, CodeInvalidParams)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("max_services=11 made %d upstream calls, want 0", calls.Load())
+	}
+
+	if _, err := ValidateEventArguments(descriptor, json.RawMessage(`{"max_services":10}`)); err != nil {
+		t.Fatalf("max_services=10 rejected by schema validation: %v", err)
+	}
+}
