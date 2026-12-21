@@ -389,6 +389,181 @@ func TestHTTPEventsStreamEnforcesUserTokenInHTTPMode(t *testing.T) {
 	}
 }
 
+func TestUserTokenMiddlewareEnforcesEventsMethodsInShadowMode(t *testing.T) {
+	verifier := newUserTokenVerifier(func(_ context.Context, token string) error {
+		claims, err := auth.ExtractClaimsFromToken(token)
+		if err != nil {
+			return err
+		}
+		if claims["forged"] == true {
+			return &utils.UpstreamHTTPError{StatusCode: http.StatusUnauthorized}
+		}
+		if claims["boom"] == true {
+			return errors.New("verifier unavailable")
+		}
+		return nil
+	})
+	mw := userTokenMiddleware(models.Config{
+		APIBaseURL:        "https://api.example.test",
+		UserTokenFallback: true,
+	}, verifier)
+
+	valid := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": "https://api.example.test", "sub": "user-a"})
+	forged := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": "https://api.example.test", "forged": true})
+	unverifiable := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": "https://api.example.test", "boom": true})
+
+	for _, method := range []string{"events/list", "events/poll", "events/subscribe"} {
+		t.Run(method, func(t *testing.T) {
+			called := false
+			var gotReqToken string
+			var gotCaller auth.CallerIdentity
+			var hasReqToken, hasCaller bool
+			handler := mw(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+				called = true
+				gotReqToken, hasReqToken = auth.RequestTokenFromContext(ctx)
+				gotCaller, hasCaller = auth.CallerIdentityFromContext(ctx)
+				return &events.ListEventsResult{ResultType: "complete"}, nil
+			})
+
+			cases := []struct {
+				name  string
+				token string
+			}{
+				{name: "missing"},
+				{name: "forged", token: forged},
+				{name: "verifier_error", token: unverifiable},
+			}
+			for _, tc := range cases {
+				called = false
+				params := &events.ListEventsParams{}
+				if tc.token != "" {
+					params.Meta = mcp.Meta{"last9_user_token": tc.token}
+				}
+				_, err := handler(context.Background(), method, &mcp.ServerRequest[*events.ListEventsParams]{Params: params})
+				var rpcErr *jsonrpc.Error
+				if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpcCodeUnauthorized || called {
+					t.Fatalf("%s %s: err=%v called=%v", method, tc.name, err, called)
+				}
+			}
+
+			called = false
+			_, err := handler(context.Background(), method, &mcp.ServerRequest[*events.ListEventsParams]{
+				Params: &events.ListEventsParams{
+					ParamsBase: mcp.ParamsBase{Meta: mcp.Meta{"last9_user_token": valid}},
+				},
+			})
+			if err != nil || !called {
+				t.Fatalf("%s valid: err=%v called=%v", method, err, called)
+			}
+			if !hasReqToken || gotReqToken != valid {
+				t.Fatalf("%s request token = %q, %v", method, gotReqToken, hasReqToken)
+			}
+			if !hasCaller || gotCaller == (auth.CallerIdentity{}) {
+				t.Fatalf("%s caller identity = %x, %v", method, gotCaller, hasCaller)
+			}
+		})
+	}
+
+	toolCalled := false
+	toolHandler := mw(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		toolCalled = true
+		return &mcp.CallToolResult{}, nil
+	})
+	if _, err := toolHandler(context.Background(), "tools/call", &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{Name: "get_current_time"},
+	}); err != nil || !toolCalled {
+		t.Fatalf("shadow mode tools/call failed: err=%v called=%v", err, toolCalled)
+	}
+}
+
+func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600, "window": 900, "alert_rules": []any{},
+		})
+	}))
+	defer upstream.Close()
+
+	cfg := models.Config{
+		HTTPMode:          true,
+		APIBaseURL:        upstream.URL,
+		RefreshToken:      "shadow-stream-cursor-key",
+		UserTokenFallback: true,
+		TokenManager:      &auth.TokenManager{AccessToken: "api-token", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+	srv, err := buildServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown(context.Background())
+
+	httpSrv := NewHTTPServer(srv, cfg, func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+		c := cfg
+		c.ToolFilter.Tools = allowed
+		return buildServer(c)
+	})
+	httpSrv.verifier = newUserTokenVerifier(func(_ context.Context, token string) error {
+		claims, err := auth.ExtractClaimsFromToken(token)
+		if err == nil && claims["forged"] == true {
+			return &utils.UpstreamHTTPError{StatusCode: http.StatusUnauthorized}
+		}
+		return nil
+	})
+	mgr := events.NewManager(upstream.Client(), cfg, nil)
+	mgr.SetStreamTimingForTests(20, 15)
+	httpSrv.eventsOverride = mgr
+	ts := httptest.NewServer(httpSrv.Handler())
+	defer ts.Close()
+
+	call := func(ctx context.Context, token string) (*http.Response, error) {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		return http.DefaultClient.Do(req)
+	}
+
+	forged := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "forged": true})
+	for _, tc := range []struct{ name, token string }{
+		{name: "missing"},
+		{name: "forged", token: forged},
+	} {
+		resp, err := call(context.Background(), tc.token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body bytes.Buffer
+		_, _ = body.ReadFrom(resp.Body)
+		resp.Body.Close()
+		if !strings.Contains(body.String(), `"code":-32001`) {
+			t.Fatalf("%s: expected -32001 on HTTP events/stream in shadow mode, got %s", tc.name, body.String())
+		}
+	}
+
+	valid := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-a"})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	resp, err := call(ctx, valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	scanner := bufio.NewScanner(resp.Body)
+	foundActive := false
+	for scanner.Scan() {
+		if strings.Contains(scanner.Text(), events.NotifyActive) {
+			foundActive = true
+			break
+		}
+	}
+	if !foundActive {
+		t.Fatal("valid verified token did not start HTTP events/stream in shadow mode")
+	}
+}
+
 func TestRawNarrowedEventsStreamBindsCursorToVerifiedCaller(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{

@@ -608,20 +608,14 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	if h.config.HTTPMode {
 		token, result := evaluateUserToken(ctx, userTokenInput{
 			meta: params.Meta, header: r.Header, expectedHost: expectedTokenHost(h.config),
-			fallback: h.config.UserTokenFallback, verifier: h.verifier,
+			fallback: false, verifier: h.verifier,
 		})
-		if h.config.UserTokenFallback {
-			log.Printf("user_token_shadow result=%s method=events/stream", result)
-			if result == "ok" {
-				ctx = callerContext(ctx, token, false)
-			}
-		} else if result != "ok" {
+		if result != "ok" {
 			log.Printf("user_token_rejected result=%s method=events/stream", result)
 			writeJSONRPCError(w, envelope.ID, &jsonrpc.Error{Code: jsonrpcCodeUnauthorized, Message: userTokenErrorMessage(result)})
 			return true
-		} else {
-			ctx = callerContext(ctx, token, true)
 		}
+		ctx = callerContext(ctx, token, true)
 	}
 
 	if header := strings.TrimSpace(r.Header.Get(events.EventNameHeader)); header != "" && header != strings.TrimSpace(params.Name) {

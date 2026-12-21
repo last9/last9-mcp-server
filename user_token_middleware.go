@@ -50,11 +50,12 @@ func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Mid
 			}
 			meta, header := requestTokenInputs(req)
 
+			enforce := !cfg.UserTokenFallback || isEventsMethod
 			token, result := evaluateUserToken(ctx, userTokenInput{
 				meta: meta, header: header, expectedHost: expectedHost,
-				fallback: cfg.UserTokenFallback, verifier: verifier,
+				fallback: !enforce, verifier: verifier,
 			})
-			if cfg.UserTokenFallback {
+			if !enforce {
 				if isToolCall {
 					log.Printf("user_token_shadow result=%s method=tools/call tool=%s", result, tool)
 				} else {
