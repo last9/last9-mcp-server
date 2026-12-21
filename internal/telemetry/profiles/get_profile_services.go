@@ -19,10 +19,10 @@ type GetProfileServicesArgs struct {
 	Namespace       string `json:"namespace,omitempty" jsonschema:"Filter by k8s.namespace.name"`
 	Runtime         string `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language (go, java, python, …)"`
 	ProfileType     string `json:"profile_type,omitempty" jsonschema:"Profile type: cpu (default), alloc, or wall"`
-	Region          string `json:"region,omitempty" jsonschema:"Optional region override; defaults to the configured datasource region"`
-	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back from now (default: 60, minimum: 1)"`
-	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"(Optional) Start time in RFC3339/ISO8601 format"`
-	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"(Optional) End time in RFC3339/ISO8601 format"`
+	Region          string `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
+	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
+	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 }
 
 // NewGetProfileServicesHandler returns services with relative sample share in range.

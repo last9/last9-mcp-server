@@ -229,3 +229,43 @@ func TestListTemplates_CapabilityFilter(t *testing.T) {
 		t.Fatalf("items = %+v", items)
 	}
 }
+
+func TestListTemplates_DecodesInputsOptionalParamsAndAvailability(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != orgPrefix+"/loops/templates" {
+			t.Errorf("path = %q", r.URL.Path)
+			http.Error(w, "unexpected path", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"templates":[{
+			"slug":"cve-fix-pr",
+			"name":"Watch CVEs, notify Slack & email, and open fix PRs",
+			"category":"Remediation",
+			"available":true,
+			"reason":"Needs Last9 AI",
+			"inputs":[
+				{"name":"repository","required":true},
+				{"name":"slackChannel","required":false},
+				{"name":"emailRecipients","required":false},
+				{"name":"prMode","required":false}
+			]
+		}]}`)
+	})
+	items, err := ListTemplates(context.Background(), c, "Remediation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %+v", items)
+	}
+	got := items[0]
+	if got.Capability != "Remediation" || got.Available == nil || !*got.Available || got.Reason != "Needs Last9 AI" {
+		t.Fatalf("template = %+v", got)
+	}
+	if len(got.RequiredParams) != 1 || got.RequiredParams[0] != "repository" {
+		t.Fatalf("required = %v", got.RequiredParams)
+	}
+	if len(got.OptionalParams) != 3 || got.OptionalParams[0] != "slackChannel" {
+		t.Fatalf("optional = %v", got.OptionalParams)
+	}
+}

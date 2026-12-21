@@ -115,7 +115,7 @@ func NewGetAlertOperationsSummaryHandler(client *http.Client, cfg models.Config)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to encode alert operations summary: %w", err)
 		}
-		alertingURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAlertingLink(in.From.UnixMilli(), in.To.UnixMilli(), "", "")
+		alertingURL := deeplink.NewBuilderForConfig(cfg).BuildAlertingLink(in.From.UnixMilli(), in.To.UnixMilli(), "", "")
 		return &mcp.CallToolResult{
 			Meta:    deeplink.ToMeta(alertingURL),
 			Content: []mcp.Content{&mcp.TextContent{Text: string(body)}},

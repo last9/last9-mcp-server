@@ -13,7 +13,7 @@ import (
 )
 
 type ListLoopTemplatesArgs struct {
-	Capability string `json:"capability,omitempty" jsonschema:"Optional capability filter (substring of slug or exact capability label)"`
+	Capability string `json:"capability,omitempty" jsonschema:"Slug substring or exact capability"`
 }
 
 func NewListLoopTemplatesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ListLoopTemplatesArgs) (*mcp.CallToolResult, any, error) {

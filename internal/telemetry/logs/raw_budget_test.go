@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -456,6 +457,40 @@ func BenchmarkSummaryModeLargeResults(b *testing.B) {
 			for range b.N {
 				if err := tc.call(srv); err != nil {
 					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkSummaryMessageDiversity(b *testing.B) {
+	for _, distinct := range []int{1, 100, 1000} {
+		b.Run(fmt.Sprintf("%d_distinct", distinct), func(b *testing.B) {
+			lines := repeatedLines(1000, "ERROR", func(i int) string {
+				const message = "worker failed to open connection to 127.0.0.1:443 due to timeout after 30s"
+				if distinct == 1 {
+					return message
+				}
+				return message + " id=" + time.Unix(int64(i%distinct), 0).UTC().Format(time.RFC3339Nano)
+			})
+			body, err := json.Marshal(map[string]any{"query_result": streamsResult(lines)})
+			if err != nil {
+				b.Fatal(err)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+			defer srv.Close()
+			b.ReportAllocs()
+			b.SetBytes(int64(len(body)))
+			for b.Loop() {
+				result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(b.Context(), &mcp.CallToolRequest{}, GetLogsArgs{
+					LogjsonQuery: []map[string]any{{"type": "filter", "query": map[string]any{"$eq": []any{"ServiceName", "api"}}}},
+					ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z",
+				})
+				if err != nil {
+					b.Fatal(err)
+				}
+				if result == nil || result.IsError || len(result.Content) == 0 {
+					b.Fatal("expected a log summary")
 				}
 			}
 		})

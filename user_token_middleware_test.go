@@ -14,11 +14,69 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/sessionsignals"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/trace"
 )
+
+func TestUserTokenMiddlewareIsolatesSessionSignalState(t *testing.T) {
+	for _, shadow := range []bool{true, false} {
+		t.Run(map[bool]string{true: "shadow", false: "strict"}[shadow], func(t *testing.T) {
+			reports := make(chan apisignals.Input, 1)
+			tracker := sessionsignals.NewTracker("test", func(_ context.Context, in apisignals.Input) error { reports <- in; return nil })
+			cfg := models.Config{APIBaseURL: "https://api.example.test/api/v4/organizations/test", UserTokenFallback: shadow}
+			var callerContexts = map[string]context.Context{}
+			next := tracker.Middleware(func(ctx context.Context, _ string, req mcp.Request) (mcp.Result, error) {
+				call := req.(*mcp.CallToolRequest)
+				token, _, _ := requestUserToken(call)
+				callerContexts[token] = ctx
+				sessionsignals.MarkHandled(ctx)
+				return &mcp.CallToolResult{IsError: true}, nil
+			})
+			handler := userTokenMiddleware(cfg, newUserTokenVerifier(func(context.Context, string) error { return nil }))(next)
+			tokenA := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": "api.example.test", "sub": "a"})
+			tokenB := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": "api.example.test", "sub": "b"})
+			session := utils.WithClientSession(context.Background(), utils.NewClientSessionID(mcp.Implementation{Name: "client"}, false, ""))
+			call := func(token string, traceID trace.TraceID) {
+				t.Helper()
+				ctx := trace.ContextWithSpanContext(session, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: trace.SpanID{1}}))
+				req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs", Arguments: json.RawMessage(`{}`)}, Extra: &mcp.RequestExtra{Header: http.Header{}}}
+				req.Extra.Header.Set("Authorization", "Bearer "+token)
+				if _, err := handler(ctx, "tools/call", req); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			call(tokenA, trace.TraceID{1})
+			call(tokenA, trace.TraceID{2})
+			call(tokenB, trace.TraceID{3})
+			select {
+			case report := <-reports:
+				t.Fatalf("shared session combined callers: %+v", report.Signals)
+			case <-time.After(100 * time.Millisecond):
+			}
+			call(tokenA, trace.TraceID{4})
+			select {
+			case report := <-reports:
+				if len(report.Signals) != 1 || report.Signals[0].Count != 3 || len(report.Signals[0].TraceIDs) != 1 || report.Signals[0].TraceIDs[0] != (trace.TraceID{4}).String() {
+					t.Fatalf("signals = %+v, want only caller A's third error", report.Signals)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for caller A signal")
+			}
+			if got := tracker.Receipt(callerContexts[tokenB], "get_logs"); got == nil || got.TraceID != (trace.TraceID{3}).String() {
+				t.Fatalf("caller B receipt = %+v", got)
+			}
+			if got := tracker.Receipt(callerContexts[tokenA], "get_logs"); got == nil || got.TraceID != (trace.TraceID{4}).String() {
+				t.Fatalf("caller A receipt = %+v", got)
+			}
+		})
+	}
+}
 
 func testUserJWT(t *testing.T, claims map[string]any) string {
 	t.Helper()
@@ -40,25 +98,26 @@ func TestUserTokenMiddleware(t *testing.T) {
 	tests := []struct {
 		name, method, meta, header, wantToken, wantError, wantResult string
 		shadow                                                       bool
+		wantIdentity                                                 bool
 	}{
-		{"other method", "tools/list", "", "", "", "", "", false},
-		{"other method ignores bad token", "tools/list", "bad-token", "", "", "", "", false},
-		{"meta", "tools/call", valid, "", valid, "", "", false},
-		{"header", "tools/call", "", other, other, "", "", false},
-		{"meta wins", "tools/call", valid, other, valid, "", "", false},
-		{"missing", "tools/call", "", "", "", "user token required", "missing", false},
-		{"expired", "tools/call", expired, "", "", "user token rejected: expired", "expired", false},
-		{"malformed", "tools/call", "bad-token", "", "", "user token rejected: malformed", "malformed", false},
-		{"audience", "tools/call", wrongAud, "", "", "user token rejected: audience_mismatch", "audience_mismatch", false},
-		{"forged signature", "tools/call", forged, "", "", "user token rejected: unauthorized", "unauthorized", false},
-		{"forged header", "tools/call", "", forged, "", "user token rejected: unauthorized", "unauthorized", false},
-		{"verification unavailable", "tools/call", unverifiable, "", "", "user token rejected: verify_failed", "verify_failed", false},
-		{"shadow valid", "tools/call", valid, "", "", "", "", true},
-		{"shadow forged", "tools/call", forged, "", "", "", "", true},
-		{"shadow missing", "tools/call", "", "", "", "", "", true},
-		{"shadow malformed", "tools/call", "bad-token", "", "", "", "", true},
-		{"shadow expired", "tools/call", expired, "", "", "", "", true},
-		{"shadow audience", "tools/call", wrongAud, "", "", "", "", true},
+		{"other method", "tools/list", "", "", "", "", "", false, false},
+		{"other method ignores bad token", "tools/list", "bad-token", "", "", "", "", false, false},
+		{"meta", "tools/call", valid, "", valid, "", "", false, true},
+		{"header", "tools/call", "", other, other, "", "", false, true},
+		{"meta wins", "tools/call", valid, other, valid, "", "", false, true},
+		{"missing", "tools/call", "", "", "", "user token required", "missing", false, false},
+		{"expired", "tools/call", expired, "", "", "user token rejected: expired", "expired", false, false},
+		{"malformed", "tools/call", "bad-token", "", "", "user token rejected: malformed", "malformed", false, false},
+		{"audience", "tools/call", wrongAud, "", "", "user token rejected: audience_mismatch", "audience_mismatch", false, false},
+		{"forged signature", "tools/call", forged, "", "", "user token rejected: unauthorized", "unauthorized", false, false},
+		{"forged header", "tools/call", "", forged, "", "user token rejected: unauthorized", "unauthorized", false, false},
+		{"verification unavailable", "tools/call", unverifiable, "", "", "user token rejected: verify_failed", "verify_failed", false, false},
+		{"shadow valid", "tools/call", valid, "", "", "", "", true, true},
+		{"shadow forged", "tools/call", forged, "", "", "", "", true, true},
+		{"shadow missing", "tools/call", "", "", "", "", "", true, false},
+		{"shadow malformed", "tools/call", "bad-token", "", "", "", "", true, false},
+		{"shadow expired", "tools/call", expired, "", "", "", "", true, false},
+		{"shadow audience", "tools/call", wrongAud, "", "", "", "", true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -85,6 +144,10 @@ func TestUserTokenMiddleware(t *testing.T) {
 				got, _ := auth.RequestTokenFromContext(ctx)
 				if got != tt.wantToken {
 					t.Errorf("context token = %q, want %q", got, tt.wantToken)
+				}
+				_, hasIdentity := auth.CallerIdentityFromContext(ctx)
+				if hasIdentity != tt.wantIdentity {
+					t.Errorf("caller identity present = %v, want %v", hasIdentity, tt.wantIdentity)
 				}
 				return &mcp.CallToolResult{}, nil
 			})

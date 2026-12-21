@@ -10,14 +10,17 @@ import (
 	"strings"
 
 	"last9-mcp/internal/otelids"
+	"last9-mcp/internal/telemetry"
 	"last9-mcp/internal/utils"
 )
 
 var (
-	logAttributeFieldRefPattern = regexp.MustCompile(`^attributes\['[^'\[\]]+'\]$`)
-	logResourceFieldRefPattern  = regexp.MustCompile(`^resources\['[^'\[\]]+'\]$`)
-	logKubernetesAliasPattern   = regexp.MustCompile(`^k8s(?:\.[A-Za-z0-9_/-]+)+$`)
-	logSimpleFieldRefPattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	logAttributeFieldRefPattern    = regexp.MustCompile(`^attributes\['[^'\[\]]+'\]$`)
+	logResourceFieldRefPattern     = regexp.MustCompile(`^resources\['[^'\[\]]+'\]$`)
+	logRawAttributeFieldRefPattern = regexp.MustCompile(`^LogAttributes\['([^'\[\]]+)'\]$`)
+	logRawResourceFieldRefPattern  = regexp.MustCompile(`^ResourceAttributes\['([^'\[\]]+)'\]$`)
+	logKubernetesAliasPattern      = regexp.MustCompile(`^k8s(?:\.[A-Za-z0-9_/-]+)+$`)
+	logSimpleFieldRefPattern       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 var logFilterFieldOperators = map[string]int{
@@ -55,6 +58,7 @@ var logAggregateFieldArgIndexes = map[string][]int{
 	"$min":      {0},
 	"$quantile": {1},
 	"$sum":      {0},
+	"$uniq":     {0},
 }
 
 func sanitizeLogJSONQuery(stages []map[string]interface{}) ([]map[string]interface{}, error) {
@@ -101,6 +105,13 @@ func sanitizeLogJSONQueryPrefixed(stages []map[string]interface{}, pathPrefix st
 		if stageType, _ := sanitizedStage["type"].(string); stageType == "parse" {
 			if field, _ := sanitizedStage["field"].(string); strings.TrimSpace(field) == "" {
 				sanitizedStage["field"] = "Body"
+			}
+			if parser, _ := sanitizedStage["parser"].(string); parser == "regexp" {
+				labels, _ := sanitizedStage["labels"].(map[string]interface{})
+				pattern, _ := sanitizedStage["pattern"].(string)
+				if isRedundantRegexpLabels(labels, pattern) {
+					delete(sanitizedStage, "labels")
+				}
 			}
 		}
 
@@ -348,6 +359,9 @@ func sanitizeLogFunction(value interface{}, path string) (interface{}, error) {
 	if !ok {
 		return value, nil
 	}
+	if err := telemetry.ValidateAggregateAliases(functionMap); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 
 	sanitized := make(map[string]interface{}, len(functionMap))
 	for operator, rawArgs := range functionMap {
@@ -357,6 +371,7 @@ func sanitizeLogFunction(value interface{}, path string) (interface{}, error) {
 			continue
 		}
 
+		operator = telemetry.CanonicalAggregateOperator(operator, args)
 		sanitizedArgs := append([]interface{}(nil), args...)
 		for _, fieldArgIndex := range logAggregateFieldArgIndexes[operator] {
 			if fieldArgIndex >= len(sanitizedArgs) {
@@ -417,9 +432,16 @@ func sanitizeLogGroupBy(value interface{}, path string) (interface{}, error) {
 }
 
 func sanitizeLogFieldRef(fieldRef, path string) (string, error) {
-	trimmed := strings.TrimSpace(fieldRef)
+	trimmed := telemetry.UnwrapQuotedFieldRef(fieldRef)
 	if trimmed == "" {
 		return fieldRef, nil
+	}
+
+	if m := logRawAttributeFieldRefPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		return fmt.Sprintf("attributes['%s']", m[1]), nil
+	}
+	if m := logRawResourceFieldRefPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		return fmt.Sprintf("resources['%s']", m[1]), nil
 	}
 
 	switch {

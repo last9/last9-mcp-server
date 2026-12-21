@@ -24,6 +24,9 @@ var SendFeedbackDescription string
 //go:embed descriptions/get_workspace_overview.md
 var GetWorkspaceOverviewDescription string
 
+//go:embed descriptions/get_resource_link.md
+var GetResourceLinkDescription string
+
 //go:embed descriptions/search_tools.md
 var SearchToolsDescription string
 
@@ -149,6 +152,9 @@ var GetEntityKPIsDescription string
 //go:embed descriptions/create_kpi.md
 var CreateKPIDescription string
 
+//go:embed descriptions/create_alert_group.md
+var CreateAlertGroupDescription string
+
 //go:embed descriptions/get_alerts.md
 var GetAlertsDescription string
 
@@ -160,6 +166,9 @@ var GetAlertHygieneDescription string
 
 //go:embed descriptions/describe_alert_chart.md
 var DescribeAlertChartDescription string
+
+//go:embed descriptions/get_alert_evidence.md
+var GetAlertEvidenceDescription string
 
 //go:embed descriptions/create_alert_from_chart.md
 var CreateAlertFromChartDescription string
@@ -211,6 +220,9 @@ var DidYouMeanDescription string
 
 //go:embed descriptions/search_docs.md
 var SearchDocsDescription string
+
+//go:embed descriptions/search_ai_knowledge.md
+var SearchAIKnowledgeDescription string
 
 //go:embed descriptions/get_service_profile.md
 var GetServiceProfileDescription string
@@ -287,6 +299,9 @@ var GetLogsDescription string
 //go:embed descriptions/get_service_logs_base.md
 var GetServiceLogsDescription string
 
+//go:embed descriptions/get_related_logs.md
+var GetRelatedLogsDescription string
+
 //go:embed descriptions/get_log_patterns.md
 var GetLogPatternsDescription string
 
@@ -314,6 +329,30 @@ var GetTopFunctionsDescription string
 //go:embed descriptions/get_profile_summary.md
 var GetProfileSummaryDescription string
 
+//go:embed descriptions/list_rum_applications.md
+var ListRUMApplicationsDescription string
+
+//go:embed descriptions/get_rum_summary.md
+var GetRUMSummaryDescription string
+
+//go:embed descriptions/get_rum_errors.md
+var GetRUMErrorsDescription string
+
+//go:embed descriptions/get_rum_setup.md
+var GetRUMSetupDescription string
+
+//go:embed descriptions/get_rum_vitals_breakdown.md
+var GetRUMVitalsBreakdownDescription string
+
+//go:embed descriptions/search_rum_sessions.md
+var SearchRUMSessionsDescription string
+
+//go:embed descriptions/get_rum_session.md
+var GetRUMSessionDescription string
+
+//go:embed descriptions/get_rum_network.md
+var GetRUMNetworkDescription string
+
 var ScopedLogAttributeDiscoveryWorkflow = agentskills.MustBody("scoped-log-attribute-discovery/SKILL.md")
 var ExceptionRootCauseInvestigationWorkflow = agentskills.MustBody("exception-root-cause-investigation/SKILL.md")
 var InvestigateLatencySpikeWorkflow = agentskills.MustBody("investigate-latency-spike/SKILL.md")
@@ -321,6 +360,8 @@ var DiagnoseErrorRateWorkflow = agentskills.MustBody("diagnose-error-rate/SKILL.
 var AnalyzeSlowQueriesWorkflow = agentskills.MustBody("analyze-slow-queries/SKILL.md")
 var OnCallRunbookWorkflow = agentskills.MustBody("on-call-runbook/SKILL.md")
 var AuthorAlertWorkflow = agentskills.MustBody("author-alert/SKILL.md")
+var RUMSetupWorkflow = agentskills.MustBody("rum-setup/SKILL.md")
+var FrontendPerformanceInvestigationWorkflow = agentskills.MustBody("frontend-performance-investigation/SKILL.md")
 
 // WorkflowPartials holds the {{define}} blocks workflow templates share.
 var WorkflowPartials = agentskills.MustBody("scoped-log-attribute-discovery/references/partials.md")

@@ -22,21 +22,21 @@ Pass JSON stages in `logjson_query`, never `pipeline`.
 
 **HTTP counts:** `get_logs`; status from Body, not SeverityText. `get_service_logs` for lines.
 
-**Time:** `lookback_minutes` default **5**, min 1; absolute→`start_time_iso`+`end_time_iso` (not Timestamp). Body contains-family searches require explicit `lookback_minutes` or `start_time_iso`.
+**Time:** `lookback_minutes` default **5**, min 1; absolute→top-level `start_time_iso`+`end_time_iso` (NEVER filter `Timestamp` in `logjson_query`). Body contains searches require `lookback_minutes` or `start_time_iso`.
 
-**Lines:** omit `response_mode`; >20→summary; `raw` only for exact text, max 32000 bytes (truncates/errors).
+**Lines:** omit `response_mode`; >20→summary; `raw` only for exact text, max 32KB (truncates/errors).
 
 **l9_sanity:** high→add filter, recount; zero→inspect samples.
 
 Manual: `last9://reference/logjson`
 
 ## When to use
-Counts, aggregates, percentiles or ad-hoc filters over logs, across services or with no known service.
+Log-heavy or severity-less exception investigations: `get_logs` aggregate (even known service), counts, percentiles, ad-hoc filters.
 
 ## When not to use
-- Raw lines for one known service: `get_service_logs`
+- Known-service raw lines: `get_service_logs`
 - Ranked exceptions: `get_exceptions`
-- APM fleet error ranking: `get_service_summary`
+- Fleet APM errors: `get_service_summary`
 
 ## Output shape
-Line summary, log rows (`raw`) or aggregate rows, with `l9_result` / `l9_sanity` metadata on partial or suspicious counts.
+Summary, raw or aggregate rows with `l9_result`/`l9_sanity` for partial/suspicious counts.

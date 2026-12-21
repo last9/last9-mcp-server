@@ -41,7 +41,7 @@ func TestPreviewPanelsStatusesAndResolvedQueries(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	definition := map[string]any{"name": "Preview", "variables": []any{map[string]any{"target": "env", "values": []any{"dev"}}}, "panels": []any{
+	definition := map[string]any{"name": "Preview", "variables": []any{map[string]any{"target": "env", "type": "static", "values": []any{"dev"}}}, "panels": []any{
 		previewTestPanel("data", `up{env="$env"}`), previewTestPanel("empty", "empty"), previewTestPanel("error", "broken"),
 		map[string]any{"id": "section", "name": "Section", "layout": map[string]any{"x": 0, "y": 0, "w": 12, "h": 1}, "visualization": map[string]any{"type": "section"}},
 	}}
