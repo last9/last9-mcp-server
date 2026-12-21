@@ -24,7 +24,7 @@
 {{- $raw := tools "get_logs" "get_traces" -}}
 {{- $logInventory := "" -}}
 {{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{else}}{{$logInventory = tools "prometheus_instant_query"}}{{end -}}
-{{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" "create_alert_group" -}}
+{{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" "create_alert_group" "create_loop" "create_alert_investigation_loop" "create_dashboard_report_loop" "create_alert_health_loop" -}}
 {{- $validate := tools "validate_dashboard" "preview_dashboard" -}}
 {{- $alertValidate := tools "validate_alert_expression" -}}
 {{- $alertDesign := tools "recommend_alert_config" "describe_alert_chart" -}}
@@ -35,6 +35,9 @@
 {{- $addDropRule := tools "add_drop_rule" -}}
 {{- $addRemappingRule := tools "add_remapping_rule" -}}
 {{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
+{{- $loopLifecycle := tools "set_loop_lifecycle" -}}
+{{- $runLoop := tools "run_loop" -}}
+{{- $deleteLoop := tools "delete_loop" -}}
 Last9 observability for the caller's organization. Discover names first, answer with the most specific tool, and treat writes with care.
 {{- if or $overview $time}}
 
@@ -199,7 +202,7 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 - List existing remapping rules of the same type with {{.}} before adding one.
 {{- end}}
 {{- end}}
-{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule}}
+{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule $loopLifecycle $runLoop $deleteLoop}}
 
 ## Write tools
 {{- with $create}}
@@ -207,6 +210,9 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 {{- end}}
 {{- with tools "create_alert" "create_alert_from_chart"}}
 - Alert rules from {{.}} are created disabled{{with tools "patch_alert"}}; enable them with {{.}} after validating{{end}}.
+{{- end}}
+{{- with tools "create_loop" "create_alert_investigation_loop" "create_dashboard_report_loop" "create_alert_health_loop"}}
+- Loops from {{.}} are always draft, simulated and disabled; keep the returned loop_id and review it before any later lifecycle change.
 {{- end}}
 {{- with tools "create_alert_from_chart"}}
 - An alert on a Discover chart uses {{.}} with a catalog signal_key{{with tools "create_alert" "create_kpi"}}; never {{.}} even if the user pastes PromQL{{end}}.
@@ -231,5 +237,14 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 {{- end}}
 {{- with $addRemappingRule}}
 - {{.}} rewrites attributes on future logs or traces: confirm with the user first.
+{{- end}}
+{{- with $loopLifecycle}}
+- Publish, enable or switch a loop to live with {{.}}; {{with $runLoop}}dry-run it with {{.}} first, and {{end}}pass confirm_live only after the user agrees to live actions.
+{{- end}}
+{{- with $runLoop}}
+- Run a loop with {{.}}; it dry-runs by default, so pass dry_run: false only when the user wants a real run.
+{{- end}}
+{{- with $deleteLoop}}
+- Delete a loop with {{.}} only after the user confirms.
 {{- end}}
 {{- end}}

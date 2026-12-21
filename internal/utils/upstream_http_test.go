@@ -180,6 +180,30 @@ func TestSanitizeUpstreamBodyRedactsAndBounds(t *testing.T) {
 	}
 }
 
+func TestSanitizeUpstreamBodyRedactsBareTokensAndPreservesProse(t *testing.T) {
+	secrets := []string{
+		"sk-proj-AbCdEfGhIjKlMnOpQrSt",
+		"ghp_1234567890AbCdEfGhIj",
+		"xoxb-1234567890-abcdef",
+		"AKIAIOSFODNN7EXAMPLE",
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+	}
+	for _, secret := range secrets {
+		got := SanitizeUpstreamBody("invalid value " + secret + " rejected")
+		if strings.Contains(got, secret) {
+			t.Errorf("SanitizeUpstreamBody leaked bare secret %q: %s", secret, got)
+		}
+		if !strings.Contains(got, "[redacted-credential]") {
+			t.Errorf("SanitizeUpstreamBody did not replace %q with marker: %s", secret, got)
+		}
+	}
+	for _, prose := range []string{"invalid token is required", "token expired"} {
+		if got := SanitizeUpstreamBody(prose); got != prose {
+			t.Errorf("SanitizeUpstreamBody(%q) = %q, want unchanged", prose, got)
+		}
+	}
+}
+
 func TestNewUpstreamHTTPErrorIsTyped(t *testing.T) {
 	resp := &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader("unknown chart key"))}
 	var typed *UpstreamHTTPError
