@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -75,9 +76,10 @@ type GetServiceLogsArgs struct {
 	HTTPStatusField   string                      `json:"http_status_field,omitempty" jsonschema:"Explicit logjson field for HTTP status (e.g. attributes['http.status_code']). Required when discovery finds zero or multiple status-like fields."`
 	AttributeFilters  []ServiceLogAttributeFilter `json:"attribute_filters,omitempty" jsonschema:"Equality filters on named log attributes. Each entry is field plus value. field uses logjson syntax such as attributes['user_id']. Unknown org fields are allowed; invalid syntax is rejected."`
 	Env               string                      `json:"env,omitempty" jsonschema:"Environment to filter by. Empty string if environment is unknown (e.g. production)"`
-	Index             string                      `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
+	Index             string                      `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit default/unknown."`
 	ResponseMode      string                      `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
-	MessageField      string                      `json:"message_field,omitempty" jsonschema:"Attribute used as message text, e.g. attributes['message']; empty values fall back to Body"`
+	Region            string                      `json:"region,omitempty" jsonschema:"Region override; defaults to configured region."`
+	MessageField      string                      `json:"message_field,omitempty" jsonschema:"Message attribute with Body fallback"`
 	IncludeAttributes []string                    `json:"include_attributes,omitempty" jsonschema:"Attributes included in raw rows (maximum: 10; maximum projected values: 4096 bytes per row)"`
 }
 
@@ -90,6 +92,10 @@ type ServiceLogAttributeFilter struct {
 // NewGetServiceLogsHandler creates a new handler for the get_service_logs tool
 func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetServiceLogsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetServiceLogsArgs) (*mcp.CallToolResult, any, error) {
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		// Validate required parameters
 		if args.ServiceName == "" {
 			return nil, nil, fmt.Errorf("service_name is required")
@@ -595,7 +601,7 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 			chunkCtx, cancel := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
 			defer cancel()
 			return fetchServiceLogsChunk(chunkCtx, client, cfg, service, logjsonQuery, chunk.StartMs, chunk.EndMs, limit, index, projection)
-		})
+		}, utils.StopOnClientError())
 
 	logs := make([]LogEntry, 0, limit)
 	verified := len(chunks) > 0 && startTime.Nanosecond() == 0 && endTime.Nanosecond() == 0
@@ -611,6 +617,9 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 	for _, r := range results {
 		chunkNum := r.Index + 1
 
+		if errors.Is(r.Err, utils.ErrSiblingChunkFailed) {
+			continue
+		}
 		if r.Err != nil {
 			slog.Error("chunked service_logs query failed",
 				"tool", "get_service_logs",

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -12,25 +13,29 @@ import (
 // Log pattern mining is a Drain-style template miner run in the MCP server
 // over a bounded sample of lines: the Last9 API has no log-pattern endpoint.
 const (
-	patternWildcard        = "<*>"
-	emptyPatternTemplate   = "(empty message)"
-	patternRouteTokens     = 2
-	patternSimilarity      = 0.5
-	maxPatternTextRunes    = 500
-	unknownPatternSeverity = "unknown"
+	patternWildcard          = "<*>"
+	emptyPatternTemplate     = "(empty message)"
+	patternRouteTokens       = 2
+	maxCachedPatternMessages = 128
+	patternSimilarity        = 0.5
+	maxPatternTextRunes      = 500
+	unknownPatternSeverity   = "unknown"
 )
 
 // Masks run in order: the specific shapes first, so a bare-number mask cannot
 // split a UUID, timestamp or address into several wildcards.
-var patternMasks = []*regexp.Regexp{
-	regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`),
-	regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?`),
+var patternMasks = []struct {
+	required string
+	re       *regexp.Regexp
+}{
+	{"-", regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)},
+	{"-", regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?`)},
 	// Four-part versions (1.2.3.4) mask like IPs. That merges nothing extra:
 	// the bare-number mask below would wildcard every part of them anyway.
-	regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b`),
-	regexp.MustCompile(`\b0x[0-9a-fA-F]+\b`),
-	regexp.MustCompile(`\b[0-9a-fA-F]{16,}\b`),
-	regexp.MustCompile(`\b\d+(\.\d+)?\b`),
+	{".", regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b`)},
+	{"0x", regexp.MustCompile(`\b0x[0-9a-fA-F]+\b`)},
+	{"", regexp.MustCompile(`\b[0-9a-fA-F]{16,}\b`)},
+	{"", regexp.MustCompile(`\b\d+(\.\d+)?\b`)},
 }
 
 var patternJSONMessageKeys = []string{"message", "msg", "log", "event", "error", "err"}
@@ -86,12 +91,22 @@ func (p *logPattern) stats(window int) LogPatternStats {
 // generalise as lines arrive, so earlier counts would split identical lines.
 func mineLogPatterns(windows ...[]LogEntry) ([]*logPattern, error) {
 	miner := logPatternMiner{groups: map[string][]*logPattern{}}
+	// Bound the extra index for windows of unique messages. Learning copies
+	// its templates, so identical messages can share immutable tokens.
+	byMessage := make(map[string][]string)
 	tokens := make([][][]string, len(windows))
 	for w, entries := range windows {
 		tokens[w] = make([][]string, len(entries))
 		for i, entry := range entries {
-			tokens[w][i] = patternTokens(entry.Message)
-			miner.learn(tokens[w][i])
+			parts, ok := byMessage[entry.Message]
+			if !ok {
+				parts = patternTokens(entry.Message)
+				if len(byMessage) < maxCachedPatternMessages {
+					byMessage[entry.Message] = parts
+				}
+			}
+			tokens[w][i] = parts
+			miner.learn(parts)
 		}
 	}
 	if err := miner.count(windows, tokens); err != nil {
@@ -241,7 +256,8 @@ func patternSimilarityScore(template, tokens []string) float64 {
 // Drain's fixed-depth tree does. Tokens holding digits route as wildcards
 // because they are likely variables the masks missed.
 func patternRouteKey(tokens []string) string {
-	parts := []string{fmt.Sprint(len(tokens))}
+	parts := make([]string, 1, 1+patternRouteTokens)
+	parts[0] = strconv.Itoa(len(tokens))
 	for i := 0; i < patternRouteTokens && i < len(tokens); i++ {
 		token := tokens[i]
 		if strings.ContainsAny(token, "0123456789") {
@@ -255,7 +271,9 @@ func patternRouteKey(tokens []string) string {
 func patternTokens(message string) []string {
 	text := patternText(message)
 	for _, mask := range patternMasks {
-		text = mask.ReplaceAllString(text, patternWildcard)
+		if mask.required == "" || strings.Contains(text, mask.required) {
+			text = mask.re.ReplaceAllString(text, patternWildcard)
+		}
 	}
 	return strings.Fields(text)
 }

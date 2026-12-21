@@ -86,6 +86,7 @@ var named = map[string][]string{
 		"describe_alert_chart",
 		"create_alert_from_chart",
 		"get_alert_rule_state",
+		"get_alert_evidence",
 		"get_change_events",
 		"analyze_change_impact",
 		"get_notification_channels",
@@ -119,6 +120,17 @@ var named = map[string][]string{
 		"get_flamegraph",
 		"get_top_functions",
 		"get_profile_summary",
+	},
+	"rum": {
+		"list_rum_applications",
+		"get_rum_summary",
+		"get_rum_errors",
+		"get_rum_setup",
+		"get_rum_vitals_breakdown",
+		"search_rum_sessions",
+		"get_rum_session",
+		"get_rum_network",
+		"get_trace_waterfall",
 	},
 	"grafana": {
 		"grafana_search_dashboards",
@@ -158,6 +170,7 @@ var investigateExtras = []string{
 	"list_datasources",
 	"get_entity_kpis",
 	"get_alert_coverage",
+	"get_alert_evidence",
 }
 
 // ValidNames returns sorted valid toolset tokens for error messages.

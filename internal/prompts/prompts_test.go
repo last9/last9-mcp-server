@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "70c4a3b20462e134f803f309f34b17251f8c9988610f0dab796cf4a8cdfce176"
+	const want = "d5db85f623fab8cdf904832dabbe646aadfbdcfbce6f1aa937ff8f4bfd6457da"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -65,6 +65,7 @@ var promptDescriptionFiles = map[string]string{
 	"search_ai_knowledge.md":               prompts.SearchAIKnowledgeDescription,
 	"get_alert_config.md":                  prompts.GetAlertConfigDescription,
 	"get_alert_coverage.md":                prompts.GetAlertCoverageDescription,
+	"get_alert_evidence.md":                prompts.GetAlertEvidenceDescription,
 	"get_alert_groups.md":                  prompts.GetAlertGroupsDescription,
 	"get_alert_hygiene.md":                 prompts.GetAlertHygieneDescription,
 	"get_alert_operations_summary.md":      prompts.GetAlertOperationsSummaryDescription,
@@ -147,6 +148,14 @@ var promptDescriptionFiles = map[string]string{
 	"update_dashboard.md":                  prompts.UpdateDashboardDescription,
 	"validate_alert_expression.md":         prompts.ValidateAlertExpressionDescription,
 	"validate_dashboard.md":                prompts.ValidateDashboardDescription,
+	"list_rum_applications.md":             prompts.ListRUMApplicationsDescription,
+	"get_rum_summary.md":                   prompts.GetRUMSummaryDescription,
+	"get_rum_errors.md":                    prompts.GetRUMErrorsDescription,
+	"get_rum_setup.md":                     prompts.GetRUMSetupDescription,
+	"get_rum_vitals_breakdown.md":          prompts.GetRUMVitalsBreakdownDescription,
+	"search_rum_sessions.md":               prompts.SearchRUMSessionsDescription,
+	"get_rum_session.md":                   prompts.GetRUMSessionDescription,
+	"get_rum_network.md":                   prompts.GetRUMNetworkDescription,
 }
 
 var simplePromptDescriptionFiles = map[string]bool{
@@ -160,6 +169,7 @@ var simplePromptDescriptionFiles = map[string]bool{
 	"create_dashboard.md":          true,
 	"delete_dashboard.md":          true,
 	"delete_dashboard_snapshot.md": true,
+	"get_alert_evidence.md":        true,
 	"get_dashboard.md":             true,
 	"get_dashboard_snapshot.md":    true,
 	"get_drop_rules.md":            true,
@@ -198,6 +208,37 @@ func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
 func TestPatchAlertDescriptionPreservesEOF(t *testing.T) {
 	if strings.HasSuffix(prompts.PatchAlertDescription, "\n") {
 		t.Fatal("patch_alert description gained a trailing newline")
+	}
+}
+
+func TestRegionDescriptionFilesPreserveEOF(t *testing.T) {
+	tests := map[string]bool{
+		"get_log_patterns.md":               true,
+		"get_service_traces.md":             true,
+		"get_trace_attribute_deviations.md": true,
+		"get_trace_waterfall.md":            true,
+		"get_workspace_overview.md":         false,
+		"validate_dashboard.md":             true,
+	}
+	for name, wantNewline := range tests {
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile("descriptions/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.HasSuffix(string(raw), "\n"); got != wantNewline {
+				t.Fatalf("trailing newline = %t, want %t", got, wantNewline)
+			}
+		})
+	}
+}
+
+func TestGetLogPatternsDescriptionDoesNotCompeteWithGetLogs(t *testing.T) {
+	if strings.Contains(prompts.GetLogPatternsDescription, "call this first") {
+		t.Fatal("get_log_patterns description routes general log investigations away from get_logs")
+	}
+	if !strings.Contains(prompts.GetLogPatternsDescription, "Set `region` to match log discovery") {
+		t.Fatal("get_log_patterns description must preserve cross-region discovery guidance")
 	}
 }
 
@@ -602,6 +643,21 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 		phrases     []string
 	}{
 		{
+			name:        "deployment identity",
+			description: prompts.AnalyzeChangeImpactDescription,
+			phrases:     []string{"call `get_change_events` first", "match the deployment by time", "Never combine forms"},
+		},
+		{
+			name:        "latency spike evidence",
+			description: prompts.GetServicePerformanceDetails,
+			phrases:     []string{"For a latency spike", "requested percentile in `response_times`", "full requested window", "p99", "halves", "Call `get_service_profile` first"},
+		},
+		{
+			name:        "recovery versus a spike within one window",
+			description: prompts.GetAPMServiceDeviationsDescription,
+			phrases:     []string{"Latency spike within one window: `get_service_performance_details`", "returned windows and limitations, then stop", "p99 or halves of one window: `get_service_performance_details`"},
+		},
+		{
 			name:        "get_service_logs last-N raw mode",
 			description: prompts.GetServiceLogsDescription,
 			phrases:     []string{"last/first N lines", "`response_mode: \"raw\"` with `limit: N`"},
@@ -649,7 +705,6 @@ func TestLogPatternDescriptionsCriticalRules(t *testing.T) {
 	}{
 		{"empty", "must say an empty result is a valid answer"},
 		{"Do not invent", "must forbid manufacturing findings"},
-		{"instead of paging raw lines", "must be preferred over raw log paging during triage"},
 		{"sample_size", "must say counts are within a bounded sample"},
 		{"logs_truncated", "must say a truncated search's total is not complete"},
 		{"Failed search chunks return a tool error", "must say an incomplete search fails rather than reading as fewer patterns"},
@@ -854,6 +909,13 @@ func TestDiscoverChartAlertsStayOnCatalogPath(t *testing.T) {
 	}
 	if !strings.Contains(prompts.RecommendAlertConfigDescription, "For a Discover chart, skip this tool") {
 		t.Error("recommend_alert_config must skip Discover-chart authoring")
+	}
+}
+
+func TestDeleteAlertStopsForConfirmation(t *testing.T) {
+	const stop = "Without explicit deletion confirmation, call get_alert_config only, explain the impact and STOP."
+	if !strings.Contains(prompts.DeleteAlertDescription, stop) {
+		t.Error("delete_alert must stop after inspection until the user confirms deletion")
 	}
 }
 

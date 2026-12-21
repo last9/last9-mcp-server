@@ -13,12 +13,14 @@
 {{- $serviceProfile := tools "get_service_profile" -}}
 {{- $health := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" -}}
 {{- $alerts := tools "get_alerts" "get_alert_rule_state" -}}
+{{- $alertEvidence := tools "get_alert_evidence" -}}
 {{- $coverage := tools "get_alert_coverage" -}}
 {{- $changes := tools "get_change_events" "analyze_change_impact" -}}
 {{- $deviations := tools "get_apm_service_deviations" "get_trace_attribute_deviations" -}}
 {{- $scoped := tools "get_service_logs" "get_related_logs" "get_log_patterns" "get_emerging_log_patterns" "get_service_traces" "get_exceptions" "get_trace_waterfall" -}}
 {{- $databases := tools "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" -}}
 {{- $profiles := tools "get_profile_summary" "get_top_functions" "get_flamegraph" -}}
+{{- $rum := tools "list_rum_applications" "get_rum_summary" "get_rum_vitals_breakdown" "get_rum_errors" "search_rum_sessions" "get_rum_session" "get_rum_network" "get_rum_setup" -}}
 {{- $raw := tools "get_logs" "get_traces" -}}
 {{- $logInventory := "" -}}
 {{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{else}}{{$logInventory = tools "prometheus_instant_query"}}{{end -}}
@@ -41,7 +43,7 @@ Last9 observability for the caller's organization. Discover names first, answer 
 When a request names no service or tool, call {{.}} first: it returns environments, signals seen in the last hour, service and alert-group counts, firing alerts and the current time. Otherwise go straight to the most specific tool. A signal it reports absent was only not observed in that hour: still query it for the user's requested time range, index or datasource.
 {{- end}}
 {{- with $time}}
-For today's date or a relative window ("since 9am IST"), call {{.}}.
+For today's date or dated bounds ("since 9am IST"), call {{.}}.
 {{- end}}
 {{- end}}
 {{- if or $docs $resourceLinks $services $attributes $metricNames $metricLookups $logInventory $alertRules $dashboards $dashboardReads $loops}}
@@ -78,7 +80,7 @@ Never guess service, environment, attribute, metric or label names, or dashboard
 - Resource links: {{.}}.
 {{- end}}
 {{- end}}
-{{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles}}
+{{- if or $serviceProfile $health $alerts $alertEvidence $coverage $changes $deviations $scoped $databases $profiles $rum}}
 
 ## Prefer dedicated tools
 They return computed answers with the right scoping; reach for them before writing a query.
@@ -90,6 +92,9 @@ They return computed answers with the right scoping; reach for them before writi
 {{- end}}
 {{- with $alerts}}
 - Firing alerts and rule state: {{.}}.
+{{- end}}
+{{- with $alertEvidence}}
+- Alert evidence attribution: {{.}}.
 {{- end}}
 {{- with $changes}}
 - Deploys and other changes: {{.}}.
@@ -106,8 +111,29 @@ They return computed answers with the right scoping; reach for them before writi
 {{- with $profiles}}
 - Profiles: {{.}}.
 {{- end}}
+{{- with $rum}}
+- Frontend apps (RUM): web vitals, page routes, browser errors, sessions, requests and SDK setup: {{.}}. RUM apps are not APM services; list them first.
+{{- end}}
 {{- with $coverage}}
 - Alert coverage gaps: {{.}}.
+{{- end}}
+{{- if and (hidden "get_service_profile") (hidden "get_service_performance_details")}}
+- For a latency spike, use one script for {{tools "get_service_profile" "get_service_performance_details"}}. Read the profile with `service_name`, then performance for the requested service, environment and window. Return the requested percentile from `response_times` and any partial errors before investigating causes.
+{{- end}}
+{{- if hidden "get_apm_service_deviations"}}
+- For recovery or equal windows, start with {{tools "get_apm_service_deviations"}} alone. Preserve `service_name` and `env` when given. For a relative window use `lookback_minutes`. Return the outcome, windows, evidence and limitations. Stop on `stable`.
+{{- end}}
+{{- if and (hidden "get_service_profile") (has "get_service_performance_details")}}
+- For p99 or halves of one window, first use {{tools "get_service_profile"}} with `service_name` only, then {{tools "get_service_performance_details"}} with `service_name`, `env` if given and the full window. For relative time use `lookback_minutes`. Read the percentile from `response_times`. A change alone cannot establish cause.
+{{- end}}
+{{- if hidden "get_apm_service_deviations"}}
+- For p95 across two windows or recovery, use {{tools "get_apm_service_deviations"}}. Set `lookback_minutes` to the length of one window. The server adds the preceding window automatically.
+{{- end}}
+{{- if and (hidden "get_change_events") (hidden "analyze_change_impact")}}
+- For deployment impact by time, use one script for {{tools "get_change_events" "analyze_change_impact"}}. Match `change_events` by Unix seconds in `values[].timestamp`. Pass the matching row unchanged as `change_event`. Return the verdict, regressions and notes.
+  For the matched deployment row, pass `{change_event: row}` to the impact tool. Never include `service` or `timestamp` alongside `change_event`.
+{{- else if and (hidden "get_change_events") (has "analyze_change_impact")}}
+- For a deployment time without a service, first use {{tools "get_change_events"}} to match the event by Unix seconds, then call {{tools "analyze_change_impact"}} directly with only `change_event` set to the matched row.
 {{- end}}
 {{- end}}
 {{- with $raw}}

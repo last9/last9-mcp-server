@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -51,7 +52,9 @@ func TestGetLogsHandler_ConfigurationFailureNamesCodeAndRegionWithoutScanGuidanc
 		_, _ = w.Write([]byte(`{"error":"ERR_S3_CONFIG_MISSING"}`))
 	}))
 	t.Cleanup(srv.Close)
-	result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+	cfg := apiModeCfg(srv.URL)
+	cfg.Datasources = []models.DatasourceInfo{{Name: "eu-ds", Region: "eu-west-1", ClusterID: "cluster-eu"}}
+	result, _, err := NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
 		LogjsonQuery: wideParsePipeline, LookbackMinutes: 60, Region: "eu-west-1",
 	})
 	if err != nil {
@@ -185,9 +188,9 @@ func TestGetLogPatternsConfigurationGuidanceUsesAcceptedRegionArgument(t *testin
 	}))
 	t.Cleanup(srv.Close)
 	cfg := apiModeCfg(srv.URL)
+	cfg.Datasources = []models.DatasourceInfo{{Name: "eu-ds", Region: "eu-west-1", ClusterID: "cluster-eu"}}
 	result, _, err := NewGetLogPatternsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
-		LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "checkout", LookbackMinutes: 60},
-		Region:              "eu-west-1",
+		LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "checkout", LookbackMinutes: 60, Region: "eu-west-1"},
 	})
 	if err != nil {
 		t.Fatalf("handler returned a bare error: %v", err)

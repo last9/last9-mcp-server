@@ -26,22 +26,22 @@ type AlertRunbook struct {
 type AlertProperties struct {
 	Description string            `json:"description,omitempty" jsonschema:"Responder-facing symptom, impact, and intended action"`
 	Runbook     *AlertRunbook     `json:"runbook,omitempty" jsonschema:"Runbook link for responders"`
-	Annotations map[string]string `json:"annotations,omitempty" jsonschema:"Responder context and links; values may use Last9 annotation templates"`
+	Annotations map[string]string `json:"annotations,omitempty" jsonschema:"Responder context and links with annotation templates"`
 	QueryMode   string            `json:"query_mode,omitempty" jsonschema:"Query authoring mode: builder or code"`
 }
 
 type AlertRulePayload struct {
-	PrimaryIndicator             string                        `json:"primary_indicator" jsonschema:"(Required) Primary KPI name; must be a key in expression_args"`
+	PrimaryIndicator             string                        `json:"primary_indicator" jsonschema:"(Required) Primary key in expression_args"`
 	ExpressionArgs               map[string]AlertExpressionArg `json:"expression_args" jsonschema:"(Required) Exact KPI name to KPI binding"`
 	Expression                   *string                       `json:"expression,omitempty" jsonschema:"Static arithmetic or adaptive_std_cmp expression"`
-	Condition                    *string                       `json:"condition,omitempty" jsonschema:"Required for static rules; boolean expression over expr, for example expr > 100"`
-	AlertCondition               *string                       `json:"alert_condition,omitempty" jsonschema:"Required for static rules; firing window expression, for example count_true(result) >= 3"`
+	Condition                    *string                       `json:"condition,omitempty" jsonschema:"Static rules require a condition like expr > 100"`
+	AlertCondition               *string                       `json:"alert_condition,omitempty" jsonschema:"Static rules require firing logic, e.g. count_true(result) >= 3"`
 	EvalWindow                   *int                          `json:"eval_window,omitempty" jsonschema:"Required for static rules; evaluation window in minutes, range 0-60"`
 	IsDisabled                   *bool                         `json:"is_disabled,omitempty" jsonschema:"Ignored by create_alert, which always creates the rule disabled; promote with patch_alert"`
 	ExternalRef                  *string                       `json:"external_ref,omitempty" jsonschema:"Optional alphanumeric-and-hyphen external reference"`
-	Severity                     *string                       `json:"severity,omitempty" jsonschema:"Severity: breach or threat; backend chooses an algorithm default when omitted"`
+	Severity                     *string                       `json:"severity,omitempty" jsonschema:"breach or threat, default by algorithm"`
 	RuleName                     *string                       `json:"rule_name,omitempty" jsonschema:"Alert rule name; backend generates one when omitted"`
-	MuteUntil                    *int64                        `json:"mute_until,omitempty" jsonschema:"Unix epoch mute deadline; use patch_alert for lifecycle-only changes"`
+	MuteUntil                    *int64                        `json:"mute_until,omitempty" jsonschema:"Unix mute deadline in seconds. Prefer patch_alert for lifecycle edits."`
 	Properties                   *AlertProperties              `json:"properties,omitempty" jsonschema:"Description, runbook, annotations, and query mode"`
 	GroupTimeseriesNotifications *bool                         `json:"group_timeseries_notifications,omitempty" jsonschema:"Group notifications across matching time series"`
 	OnNoData                     *string                       `json:"on_no_data,omitempty" jsonschema:"No-data policy: alert, empty to clear on update, or omit"`

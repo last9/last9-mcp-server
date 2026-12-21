@@ -18,12 +18,12 @@ import (
 
 // GetTraceAttributeValuesArgs is the input for get_trace_attribute_values.
 type GetTraceAttributeValuesArgs struct {
-	TagName         string                   `json:"tag_name" jsonschema:"(Required) Attribute name from get_trace_attributes (e.g. resource_department or attributes['http.method'])"`
-	Region          string                   `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
+	TagName         string                   `json:"tag_name" jsonschema:"(Required) Field from get_trace_attributes"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Region override, default configured region"`
 	Pipeline        []map[string]interface{} `json:"pipeline,omitempty" jsonschema:"Optional pipeline of prior filter stages to scope values to a slice, e.g. [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"<service>\"]}]}}]. Omit for global values."`
-	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 15, minimum: 1)"`
-	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
+	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 15)"`
+	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 }
 
 // traceTagValuesAPIResponse is the raw API shape.

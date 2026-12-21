@@ -39,10 +39,10 @@ var changeRank = map[string]int{changeNew: 0, changeIncreased: 1, changeDecrease
 // The embedded scope's time range is the current window.
 type GetEmergingLogPatternsArgs struct {
 	LogPatternScopeArgs
-	BaselineStartTimeISO string   `json:"baseline_start_time_iso,omitempty" jsonschema:"Baseline window start, RFC3339. Set together with baseline_end_time_iso. Default: the window of equal length ending where the current window starts. For same time yesterday, pass that window."`
-	BaselineEndTimeISO   string   `json:"baseline_end_time_iso,omitempty" jsonschema:"Baseline window end, RFC3339, at or before the current window start. Set together with baseline_start_time_iso."`
-	MinCount             int      `json:"min_count,omitempty" jsonschema:"Minimum lines a pattern needs in the window it grew in (or, for decreases, the baseline) to be reported (default: 3, or sample_size if smaller; maximum: sample_size)"`
-	ChangeFactor         *float64 `json:"change_factor,omitempty" jsonschema:"Frequency ratio between windows counted as significant, greater than 1 (default: 2, i.e. doubled or halved)"`
+	BaselineStartTimeISO string   `json:"baseline_start_time_iso,omitempty" jsonschema:"RFC3339 baseline start. Set both bounds or default to the preceding equal window."`
+	BaselineEndTimeISO   string   `json:"baseline_end_time_iso,omitempty" jsonschema:"RFC3339 baseline end by current start. Requires baseline_start_time_iso."`
+	MinCount             int      `json:"min_count,omitempty" jsonschema:"Minimum lines on larger side (max sample_size, default 3 or sample_size if lower)."`
+	ChangeFactor         *float64 `json:"change_factor,omitempty" jsonschema:"Significant frequency ratio >1 (default 2)"`
 	TopN                 int      `json:"top_n,omitempty" jsonschema:"Changed patterns returned before the rest fold into other (default: 20, maximum: 100)"`
 }
 
@@ -86,6 +86,10 @@ type emergingThresholds struct {
 // NewGetEmergingLogPatternsHandler creates the handler for the get_emerging_log_patterns tool.
 func NewGetEmergingLogPatternsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetEmergingLogPatternsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetEmergingLogPatternsArgs) (*mcp.CallToolResult, any, error) {
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		scope, err := newLogPatternScope(args.LogPatternScopeArgs)
 		if err != nil {
 			return nil, nil, err
