@@ -393,8 +393,9 @@ func TestGetServiceProfileDeepLinkMatchesSignals(t *testing.T) {
 		name     string
 		service  string
 		body     string
-		wantPath string
-		wantHas  string
+		wantPath  string
+		wantHas   string
+		wantIndex string
 	}{
 		{
 			name:     "traces present links to service catalog",
@@ -416,6 +417,19 @@ func TestGetServiceProfileDeepLinkMatchesSignals(t *testing.T) {
 			wantHas:  "mailer",
 		},
 		{
+			name:      "logs only in a named index links that index",
+			service:   "billing",
+			body:      `{"service":"billing","telemetry":{"traces":"absent","logs":"present","metrics":"absent"},"log_indexes":["payments"]}`,
+			wantPath:  "/v2/organizations/acme/logs",
+			wantHas:   "billing",
+			wantIndex: "physical:idx-123",
+		},
+		{
+			name:    "logs only in an unresolvable index omits deep link",
+			service: "ledger",
+			body:    `{"service":"ledger","telemetry":{"traces":"absent","logs":"present","metrics":"absent"},"log_indexes":["unknown-index"]}`,
+		},
+		{
 			name:    "no signals omits deep link",
 			service: "empty",
 			body:    `{"service":"empty","telemetry":{"traces":"absent","logs":"absent","metrics":"absent"}}`,
@@ -431,6 +445,10 @@ func TestGetServiceProfileDeepLinkMatchesSignals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/logs_settings/physical_indexes" {
+					_, _ = w.Write([]byte(`{"properties":[{"id":"idx-123","name":"payments"}]}`))
+					return
+				}
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer server.Close()
@@ -463,6 +481,9 @@ func TestGetServiceProfileDeepLinkMatchesSignals(t *testing.T) {
 			}
 			if tc.wantHas != "" && !strings.Contains(rawURL, tc.wantHas) {
 				t.Fatalf("reference_url=%q, want substring %q", rawURL, tc.wantHas)
+			}
+			if got := parsedURL.Query().Get("index"); got != tc.wantIndex {
+				t.Fatalf("reference_url index=%q, want %q (url=%q)", got, tc.wantIndex, rawURL)
 			}
 		})
 	}
