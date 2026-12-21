@@ -20,6 +20,14 @@ func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
 	}
 }
 
+func TestListLoopTemplatesDescriptionEvalGatedCopy(t *testing.T) {
+	const want = "06e8847f5817a69e82080bd36772f2f1d78f03c1adaded9f30ddf26420e2bf49"
+	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.ListLoopTemplatesDescription)))
+	if got != want {
+		t.Fatalf("list_loop_templates description changed without a slad-003 gate run: got sha256 %s, want %s", got, want)
+	}
+}
+
 func TestGetLogsDescriptionKeepsArgumentRoutingConcise(t *testing.T) {
 	const want = "Pass JSON stages in `logjson_query`, never `pipeline`.\n\n"
 	if !strings.HasPrefix(prompts.GetLogsDescription, want) {
