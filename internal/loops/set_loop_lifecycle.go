@@ -2,7 +2,6 @@ package loops
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -92,11 +91,16 @@ func lifecycleInput(id string, args SetLoopLifecycleArgs) (apiloops.UpdateLifecy
 
 func lifecycleErrorResult(id string, err error) (*mcp.CallToolResult, any, error) {
 	var unknown *utils.WriteOutcomeUnknownError
+	var validation *apiloops.GraphValidationError
 	var upstream *utils.UpstreamHTTPError
 	switch {
 	case apiloops.IsNotEnabled(err):
 		return utils.ToolErrorResult(err.Error()), nil, nil
-	case errors.As(err, &unknown) || !errors.As(err, &upstream):
+	case errors.As(err, &unknown):
+		return nil, nil, err
+	case errors.As(err, &validation):
+		return utils.ToolErrorResult(formatGraphValidationError(validation)), nil, nil
+	case !errors.As(err, &upstream):
 		return nil, nil, err
 	case upstream.StatusCode == http.StatusNotFound:
 		return loopNotFoundResult(id), nil, nil
@@ -110,39 +114,10 @@ func lifecycleErrorResult(id string, err error) (*mcp.CallToolResult, any, error
 	}
 }
 
-type graphIssue struct {
-	NodeID      string `json:"node_id"`
-	NodeIDCamel string `json:"nodeId"`
-	Node        string `json:"node"`
-	Field       string `json:"field"`
-	Message     string `json:"message"`
-}
-
-// graphValidationMessage lists node-level issues from a 422 body Do has already sanitized.
-func graphValidationMessage(body string) string {
-	var envelope struct {
-		Message string `json:"message"`
-		Errors  []graphIssue
-		Error   struct {
-			Message string       `json:"message"`
-			Issues  []graphIssue `json:"issues"`
-			Node    string       `json:"node"`
-			Field   string       `json:"field"`
-		} `json:"error"`
-		ErrorDetails struct {
-			Message string       `json:"message"`
-			Errors  []graphIssue `json:"errors"`
-		} `json:"error_details"`
-	}
-	_ = json.Unmarshal([]byte(body), &envelope)
-	issues := append(envelope.Errors, envelope.ErrorDetails.Errors...)
-	issues = append(issues, envelope.Error.Issues...)
-	if envelope.Error.Node != "" || envelope.Error.Field != "" {
-		issues = append(issues, graphIssue{Node: envelope.Error.Node, Field: envelope.Error.Field, Message: envelope.Error.Message})
-	}
+func formatGraphValidationError(v *apiloops.GraphValidationError) string {
 	var b strings.Builder
 	b.WriteString("Not changed: the loop graph failed validation. Fix these nodes (get_loop shows the graph), then retry.")
-	for _, issue := range issues {
+	for _, issue := range v.Issues {
 		node := firstNonEmpty(issue.NodeID, issue.NodeIDCamel, issue.Node)
 		b.WriteString("\n- ")
 		if node != "" {
@@ -160,12 +135,19 @@ func graphValidationMessage(body string) string {
 			b.WriteString(utils.SanitizeUpstreamBody(issue.Message))
 		}
 	}
-	if len(issues) == 0 {
-		if msg := firstNonEmpty(envelope.Error.Message, envelope.ErrorDetails.Message, envelope.Message); msg != "" {
-			b.WriteString("\n- " + utils.SanitizeUpstreamBody(msg))
+	if len(v.Issues) == 0 {
+		if v.Message != "" {
+			b.WriteString("\n- " + utils.SanitizeUpstreamBody(v.Message))
+		} else {
+			b.WriteString("\n- Validation details were truncated or could not be parsed; call get_loop to inspect the graph.")
 		}
 	}
 	return b.String()
+}
+
+// graphValidationMessage formats node-level issues from a 422 body string.
+func graphValidationMessage(body string) string {
+	return formatGraphValidationError(apiloops.ParseGraphValidationError([]byte(body)))
 }
 
 func firstNonEmpty(values ...string) string {

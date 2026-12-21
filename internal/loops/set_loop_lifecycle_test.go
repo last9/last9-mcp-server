@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -261,6 +262,55 @@ func TestSetLoopLifecycle_VersionConflictTellsAgentToReread(t *testing.T) {
 	}
 	text := resultText(t, result)
 	if !result.IsError || !strings.Contains(text, "modified since the version you sent") || !strings.Contains(text, "get_loop") {
+		t.Fatalf("result = %s", text)
+	}
+}
+
+func TestSetLoopLifecycle_ListsAllIssuesInLong422Body(t *testing.T) {
+	issues := make([]map[string]string, 0, 10)
+	for i := 1; i <= 10; i++ {
+		issues = append(issues, map[string]string{
+			"node_id": fmt.Sprintf("n%d", i),
+			"field":   "channel",
+			"message": "slack connector is not connected",
+		})
+	}
+	body, err := json.Marshal(map[string]any{"errors": issues})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) <= utils.UpstreamBodyLimit {
+		t.Fatalf("test setup error: body len %d must exceed %d", len(body), utils.UpstreamBodyLimit)
+	}
+	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+		"PATCH /loops/loops/loop-1": {status: http.StatusUnprocessableEntity, body: string(body)},
+	})
+	result, _, err := NewSetLoopLifecycleHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, SetLoopLifecycleArgs{LoopID: "loop-1", Status: "published", Version: int64Ptr(3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := resultText(t, result)
+	if !result.IsError {
+		t.Fatalf("expected error result, got %s", text)
+	}
+	for i := 1; i <= 10; i++ {
+		want := fmt.Sprintf("node n%d field channel: slack connector is not connected", i)
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in result:\n%s", want, text)
+		}
+	}
+}
+
+func TestSetLoopLifecycle_TruncatedOrInvalid422MentionsGetLoop(t *testing.T) {
+	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+		"PATCH /loops/loops/loop-1": {status: http.StatusUnprocessableEntity, body: `{"errors":[{"node_id":"n1","field":"channel","message":"slack`},
+	})
+	result, _, err := NewSetLoopLifecycleHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, SetLoopLifecycleArgs{LoopID: "loop-1", Status: "published", Version: int64Ptr(3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := resultText(t, result)
+	if !result.IsError || !strings.Contains(text, "truncated or could not be parsed") || !strings.Contains(text, "get_loop") {
 		t.Fatalf("result = %s", text)
 	}
 }
