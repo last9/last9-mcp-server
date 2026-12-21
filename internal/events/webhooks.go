@@ -95,6 +95,15 @@ func (s *APISubscriptionStore) CreateOrRefresh(ctx context.Context, record Subsc
 		if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
 			return SubscriptionRecord{}, NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", map[string]string{"feature": DeliveryModeWebhook})
 		}
+		if cause, ok := unknownWriteOutcome(err); ok {
+			// Retrying with the same id refreshes rather than duplicates, so
+			// that is the only safe reconciliation the protocol offers.
+			recovery := fmt.Sprintf("Retry events/subscribe with id %q to create or refresh that subscription.", record.ID)
+			if record.ID == "" {
+				recovery = "It may have created a subscription with a server-assigned id that expires after its ttlMs. Retry with an explicit id so later retries refresh it instead of creating another."
+			}
+			return SubscriptionRecord{}, uncertainWriteError("events/subscribe", cause, recovery)
+		}
 		return SubscriptionRecord{}, err
 	}
 	expiresAt, _ := time.Parse(time.RFC3339, sub.ExpiresAt)
@@ -125,7 +134,25 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 		}
 		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 	}
+	if cause, ok := unknownWriteOutcome(err); ok {
+		recovery := fmt.Sprintf("Retry events/unsubscribe with id %q; \"subscription not found\" then confirms it was removed.", id)
+		return uncertainWriteError("events/unsubscribe", cause, recovery)
+	}
 	return err
+}
+
+func unknownWriteOutcome(err error) (string, bool) {
+	var unknown *utils.WriteOutcomeUnknownError
+	if !errors.As(err, &unknown) {
+		return "", false
+	}
+	return unknown.Cause, true
+}
+
+func uncertainWriteError(method, cause, recovery string) *jsonrpc.Error {
+	return NewEventsError(jsonrpc.CodeInternalError,
+		fmt.Sprintf("%s may or may not have been applied (%s). %s", method, cause, recovery),
+		map[string]string{"outcome": "unknown"})
 }
 
 func (s *APISubscriptionStore) ListActive(ctx context.Context) ([]SubscriptionRecord, error) {
