@@ -337,7 +337,7 @@ func redactValue(v any) any {
 }
 
 func shouldRedact(key string, genericValue bool) bool {
-	return secretKey(key) ||
+	return IsSecretKey(key) ||
 		strings.EqualFold(key, "url") ||
 		genericValue && strings.EqualFold(key, "value")
 }
@@ -345,16 +345,17 @@ func shouldRedact(key string, genericValue bool) bool {
 func hasSecretNameValue(v map[string]any) bool {
 	for key, raw := range v {
 		value, ok := raw.(string)
-		if ok && (strings.EqualFold(key, "key") || strings.EqualFold(key, "name") || strings.EqualFold(key, "header")) && secretKey(value) {
+		if ok && (strings.EqualFold(key, "key") || strings.EqualFold(key, "name") || strings.EqualFold(key, "header")) && IsSecretKey(value) {
 			return true
 		}
 	}
 	return false
 }
 
-func secretKey(k string) bool {
+// IsSecretKey reports whether a field or key name may hold credential material.
+func IsSecretKey(k string) bool {
 	lower := strings.ToLower(k)
-	for _, needle := range []string{"token", "secret", "password", "authorization", "cookie", "webhook", "api_key", "api-key", "apikey"} {
+	for _, needle := range []string{"token", "secret", "password", "authorization", "cookie", "webhook", "api_key", "api-key", "apikey", "credential"} {
 		if strings.Contains(lower, needle) {
 			return true
 		}

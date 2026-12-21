@@ -111,3 +111,26 @@ func TestRunLoop_AcceptsMixedCasingAndSanitizesStepMessages(t *testing.T) {
 		t.Fatalf("step warning = %q, want %q", run.Steps[0].Warning, want)
 	}
 }
+
+func TestRunLoop_RedactsBareTokensInStepMessages(t *testing.T) {
+	const (
+		skSecret  = "sk-proj-AbCdEfGhIjKlMnOpQrSt"
+		ghpSecret = "ghp_1234567890AbCdEfGhIj"
+		jwtSecret = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+	)
+	const body = `{"run":{"id":"run-12","status":"failed","dryRun":true,"steps":[` +
+		`{"nodeId":"n1","status":"error","error":"bad ` + skSecret + ` and ` + ghpSecret + `","warning":"jwt ` + jwtSecret + `"}]}}`
+	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+		"POST /loops/loops/loop-1/runs": {body: body},
+	})
+	result, _, err := NewRunLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, RunLoopArgs{LoopID: "loop-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := resultText(t, result)
+	for _, secret := range []string{skSecret, ghpSecret, jwtSecret} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("run_loop leaked bare secret %q: %s", secret, text)
+		}
+	}
+}

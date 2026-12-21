@@ -145,6 +145,73 @@ func TestSetLoopLifecycle_PostPatchGetFailureMarksOutcomeUnknown(t *testing.T) {
 	}
 }
 
+func TestSetLoopLifecycle_RedactsSecretsIn422Issues(t *testing.T) {
+	const (
+		plainSecret = "a9fK2mP8qR4xL7vN9zQ2"
+		skSecret    = "sk-proj-AbCdEfGhIjKlMnOpQrSt"
+		ghpSecret   = "ghp_1234567890AbCdEfGhIj"
+		jwtSecret   = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+	)
+	tests := []struct {
+		name   string
+		body   string
+		secret string
+		want   string
+	}{
+		{
+			name:   "plain secret on secret field",
+			body:   `{"errors":[{"node_id":"n1","field":"token","message":"invalid token ` + plainSecret + ` Bearer ` + plainSecret + `"}]}`,
+			secret: plainSecret,
+			want:   "node n1 field token: value rejected (message redacted)",
+		},
+		{
+			name:   "sk token on secret field",
+			body:   `{"errors":[{"node_id":"n1","field":"token","message":"rejected ` + skSecret + `"}]}`,
+			secret: skSecret,
+			want:   "node n1 field token: value rejected (message redacted)",
+		},
+		{
+			name:   "sk token on non-secret field",
+			body:   `{"errors":[{"node_id":"n2","field":"channel","message":"bad ` + skSecret + `"}]}`,
+			secret: skSecret,
+			want:   "node n2 field channel: bad [redacted-credential]",
+		},
+		{
+			name:   "ghp token on non-secret field",
+			body:   `{"errors":[{"node_id":"n3","field":"channel","message":"bad ` + ghpSecret + `"}]}`,
+			secret: ghpSecret,
+			want:   "node n3 field channel: bad [redacted-credential]",
+		},
+		{
+			name:   "jwt on non-secret field",
+			body:   `{"errors":[{"node_id":"n4","field":"channel","message":"bad ` + jwtSecret + `"}]}`,
+			secret: jwtSecret,
+			want:   "node n4 field channel: bad [redacted-credential]",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+				"PATCH /loops/loops/loop-1": {status: http.StatusUnprocessableEntity, body: tt.body},
+			})
+			result, _, err := NewSetLoopLifecycleHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, SetLoopLifecycleArgs{LoopID: "loop-1", Status: "published", Version: int64Ptr(3)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := resultText(t, result)
+			if !result.IsError {
+				t.Fatalf("expected error result, got %s", text)
+			}
+			if strings.Contains(text, tt.secret) {
+				t.Fatalf("422 result leaked secret %q: %s", tt.secret, text)
+			}
+			if !strings.Contains(text, tt.want) {
+				t.Fatalf("result = %s, want substring %q", text, tt.want)
+			}
+		})
+	}
+}
+
 func TestSetLoopLifecycle_LiveRefusedWithoutConfirmation(t *testing.T) {
 	api, srv := newFakeLoopsAPI(t, nil)
 	result, _, err := NewSetLoopLifecycleHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, SetLoopLifecycleArgs{LoopID: "loop-1", ActionMode: "live"})

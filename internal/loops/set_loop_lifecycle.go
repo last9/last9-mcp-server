@@ -154,11 +154,15 @@ func graphValidationMessage(body string) string {
 		} else if issue.Field != "" {
 			b.WriteString("field " + issue.Field + ": ")
 		}
-		b.WriteString(issue.Message)
+		if apiloops.IsSecretKey(issue.Field) {
+			b.WriteString("value rejected (message redacted)")
+		} else {
+			b.WriteString(utils.SanitizeUpstreamBody(issue.Message))
+		}
 	}
 	if len(issues) == 0 {
 		if msg := firstNonEmpty(envelope.Error.Message, envelope.ErrorDetails.Message, envelope.Message); msg != "" {
-			b.WriteString("\n- " + msg)
+			b.WriteString("\n- " + utils.SanitizeUpstreamBody(msg))
 		}
 	}
 	return b.String()
