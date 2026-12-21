@@ -308,13 +308,16 @@ func TestParseLoops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"get_loops_status", "list_loop_templates", "list_loops", "get_loop", "create_loop"} {
+	for _, want := range []string{
+		"get_loops_status", "list_loop_templates", "list_loops", "get_loop",
+		"create_loop", "set_loop_lifecycle", "run_loop", "delete_loop",
+	} {
 		if !set.Allows(want) {
 			t.Errorf("loops missing %q", want)
 		}
 	}
 	if set.Allows("get_logs") || set.Allows("create_dashboard") {
-		t.Fatal("loops should carry only Loops tools, not logs or dashboard writes")
+		t.Fatal("loops must not include unrelated tools")
 	}
 }
 

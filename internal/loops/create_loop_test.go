@@ -50,14 +50,6 @@ func callCreateLoop(t *testing.T, srv *httptest.Server, args CreateLoopArgs) (*m
 	return result, err
 }
 
-func resultText(t *testing.T, result *mcp.CallToolResult) string {
-	t.Helper()
-	if result == nil || len(result.Content) == 0 {
-		t.Fatalf("empty result: %#v", result)
-	}
-	return result.Content[0].(*mcp.TextContent).Text
-}
-
 func TestCreateLoop_FromTemplateForwardsInputsWithSafeDefaults(t *testing.T) {
 	srv, rec := newCreateServer(t, http.StatusCreated, createdLoopBody)
 
