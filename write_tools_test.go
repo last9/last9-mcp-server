@@ -93,6 +93,12 @@ var writeToolFixtures = map[string]writeToolFixture{
 		reads: map[string]string{"/notification_settings/": `[{"id":7,"name":"oncall","type":"slack"}]`},
 	},
 	"create_alert_from_chart": {args: `{"surface":"discover-service","chart_key":"error_rate","service_name":"checkout","signal_key":"error_rate","name":"checkout errors"}`},
+	"set_loop_lifecycle": {
+		args:  `{"loop_id":"loop-1","status":"published"}`,
+		reads: map[string]string{"/loops/loops/loop-1": `{"id":"loop-1","name":"triage","version":3}`},
+	},
+	"run_loop":    {args: `{"loop_id":"loop-1"}`},
+	"delete_loop": {args: `{"loop_id":"loop-1","confirm":true}`},
 }
 
 func writeToolTestConfig(baseURL string) models.Config {
@@ -290,6 +296,8 @@ func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 		"create_kpi":              {"", "{}"},
 		"create_alert_group":      {"", "{}", "<html>ok</html>"},
 		"create_alert_from_chart": {"", "{}", "<html>ok</html>"},
+		"set_loop_lifecycle":      {"", "{}", "<html>ok</html>"},
+		"run_loop":                {"", "{}", "<html>ok</html>"},
 		"create_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
 		"update_dashboard":        {"", "{}", `{"dashboard":null}`, oversized},
 	}
