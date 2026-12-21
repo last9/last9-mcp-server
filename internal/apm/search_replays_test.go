@@ -55,9 +55,21 @@ func TestSearchReplaysValidationBeforeRequest(t *testing.T) {
 		{"inline flag unanchored", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", Target: "(?i)pay"}} }},
 		{"alternation unanchored", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "error", ErrorClass: "TypeError|RangeError"}} }},
 		{"anchored top-level alternation", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "^/a|/b$"}} }},
-		{"re prefix unanchored", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", Target: "re:checkout"}} }},
 		{"quantified class unanchored", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "[0-9]+"}} }},
 		{"shorthand regex class", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: `\d+`}} }},
+		{"fully anchored regex", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "^/api/orders$"}} }},
+		{"within_ms on step 0", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", WithinMS: 10}} }},
+		{"within_ms over window", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{validStep, {Kind: "error", WithinMS: (a.To-a.From)*1000 + 1}}
+		}},
+		{"fragment in route", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "/a#b"}} }},
+		{"leading wildcard", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", Target: "*btn"}} }},
+		{"lone wildcard", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", Target: "*"}} }},
+		{"click with route", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", Route: "/a"}} }},
+		{"navigation with method", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Method: "GET"}} }},
+		{"request with error_class", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "request", ErrorClass: "E"}} }},
+		{"invalid method", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "request", Method: "FETCH"}} }},
+		{"invalid status class", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "request", StatusClass: "9xx"}} }},
 	}
 
 	for _, tc := range cases {
@@ -95,7 +107,7 @@ func TestSearchReplaysWireShapeAndResponseShaping(t *testing.T) {
 		To:          100 + 30*86400,
 		Steps: []SearchReplayStepArgs{
 			{Kind: "click", Target: "pay-button"},
-			{Kind: "navigation", Route: "^/api/v[0-9]+/checkout$", WithinMS: 5000},
+			{Kind: "navigation", Route: "/api/checkout/*", WithinMS: 5000},
 			{Kind: "request", Method: "POST", StatusClass: "5xx", Route: "/api/orders"},
 			{Kind: "error", ErrorClass: "TypeError"},
 		},
@@ -263,10 +275,10 @@ func TestSearchReplaysAllowsLiteralSpecialCharsAndMaxTargetBytes(t *testing.T) {
 		To:          200,
 		Steps: []SearchReplayStepArgs{
 			{Kind: "click", Target: strings.Repeat("b", 128)},
-			{Kind: "navigation", Route: "/search?q=shoes"},
-			{Kind: "click", Target: "button[type=submit]"},
-			{Kind: "navigation", Route: "^/api/orders$"},
-			{Kind: "navigation", Route: "^(cart|checkout)$"},
+			{Kind: "navigation", Route: "/search"},
+			{Kind: "click", Target: "button-submit"},
+			{Kind: "navigation", Route: "/api/orders"},
+			{Kind: "navigation", Route: "/cart/*"},
 		},
 	}
 	if _, _, err := NewSearchReplaysHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args); err != nil {

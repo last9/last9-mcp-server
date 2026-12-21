@@ -13,12 +13,12 @@ import (
 
 type SearchReplayStepArgs struct {
 	Kind        string `json:"kind" jsonschema:"(Required) click, navigation, error, or request"`
-	Target      string `json:"target,omitempty" jsonschema:"Click target (max 128 bytes; no unanchored regex)"`
-	Route       string `json:"route,omitempty" jsonschema:"Route or request path (max 128 bytes; no unanchored regex)"`
-	Method      string `json:"method,omitempty" jsonschema:"HTTP method (max 128 bytes)"`
-	StatusClass string `json:"status_class,omitempty" jsonschema:"HTTP status class e.g. 5xx (max 128 bytes)"`
-	ErrorClass  string `json:"error_class,omitempty" jsonschema:"Error class name (max 128 bytes; no unanchored regex)"`
-	WithinMS    int64  `json:"within_ms,omitempty" jsonschema:"Max ms after previous step; default=0"`
+	Target      string `json:"target,omitempty" jsonschema:"Click target; literal, optional trailing *"`
+	Route       string `json:"route,omitempty" jsonschema:"Route or request path; literal, optional trailing *"`
+	Method      string `json:"method,omitempty" jsonschema:"HTTP method"`
+	StatusClass string `json:"status_class,omitempty" jsonschema:"HTTP status class e.g. 5xx"`
+	ErrorClass  string `json:"error_class,omitempty" jsonschema:"Error class name; literal, optional trailing *"`
+	WithinMS    int64  `json:"within_ms,omitempty" jsonschema:"Max ms after previous step (not on step 1)"`
 }
 
 type SearchReplaysArgs struct {

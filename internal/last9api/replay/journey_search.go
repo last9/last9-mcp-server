@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp/syntax"
 	"strings"
 
 	"last9-mcp/internal/last9api"
@@ -111,7 +110,7 @@ func validateJourneySearch(in JourneySearchInput, region string) (int, error) {
 		return 0, fmt.Errorf("steps must contain between %d and %d entries", minJourneySteps, maxJourneySteps)
 	}
 	for i, step := range in.Steps {
-		if err := validateJourneyStep(i, step); err != nil {
+		if err := validateJourneyStep(i, step, (in.Scope.To-in.Scope.From)*1000); err != nil {
 			return 0, err
 		}
 	}
@@ -128,26 +127,60 @@ func validateJourneySearch(in JourneySearchInput, region string) (int, error) {
 	return limit, nil
 }
 
-func validateJourneyStep(index int, step JourneyStep) error {
+func validateJourneyStep(index int, step JourneyStep, windowMS int64) error {
 	if !validJourneyKinds[step.Kind] {
 		return fmt.Errorf("step %d has invalid kind %q; valid kinds: click, navigation, error, request", index, step.Kind)
 	}
-	if step.WithinMS < 0 || step.WithinMS > maxJourneyWindowMS {
-		return fmt.Errorf("step %d within_ms must be between 0 and %d", index, maxJourneyWindowMS)
+	if err := validateJourneyStepFields(index, step); err != nil {
+		return err
 	}
-	fields := []struct {
-		name  string
-		value string
-	}{
-		{"target", step.Target},
-		{"route", step.Route},
-		{"method", step.Method},
-		{"status_class", step.StatusClass},
-		{"error_class", step.ErrorClass},
+	if step.WithinMS != 0 && index == 0 {
+		return fmt.Errorf("step 0 cannot specify within_ms")
 	}
-	for _, f := range fields {
+	if step.WithinMS < 0 || step.WithinMS > windowMS {
+		return fmt.Errorf("step %d within_ms must be between 0 and the window duration", index)
+	}
+	if !validJourneyMethod(step.Method) {
+		return fmt.Errorf("step %d has invalid method %q", index, step.Method)
+	}
+	if step.StatusClass != "" && !validStatusClasses[strings.ToLower(step.StatusClass)] {
+		return fmt.Errorf("step %d has invalid status_class %q", index, step.StatusClass)
+	}
+	for _, f := range []struct{ name, value string }{{"target", step.Target}, {"route", step.Route}, {"error_class", step.ErrorClass}} {
 		if err := validateStepValue(index, f.name, f.value); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+var validStatusClasses = map[string]bool{"1xx": true, "2xx": true, "3xx": true, "4xx": true, "5xx": true}
+
+func validJourneyMethod(method string) bool {
+	switch strings.ToUpper(method) {
+	case "", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
+		return true
+	}
+	return false
+}
+
+func validateJourneyStepFields(index int, step JourneyStep) error {
+	switch step.Kind {
+	case "click":
+		if step.Route != "" || step.Method != "" || step.StatusClass != "" || step.ErrorClass != "" {
+			return fmt.Errorf("step %d kind click only allows target and within_ms", index)
+		}
+	case "navigation":
+		if step.Method != "" || step.StatusClass != "" || step.ErrorClass != "" {
+			return fmt.Errorf("step %d kind navigation only allows target, route, and within_ms", index)
+		}
+	case "error":
+		if step.Method != "" || step.StatusClass != "" {
+			return fmt.Errorf("step %d kind error only allows target, route, error_class, and within_ms", index)
+		}
+	case "request":
+		if step.ErrorClass != "" {
+			return fmt.Errorf("step %d kind request does not allow error_class", index)
 		}
 	}
 	return nil
@@ -157,47 +190,27 @@ func validateStepValue(index int, name, value string) error {
 	if value == "" {
 		return nil
 	}
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("step %d %s must not be blank", index, name)
+	}
 	if len(value) > maxStepValueBytes {
 		return fmt.Errorf("step %d %s exceeds %d bytes", index, name, maxStepValueBytes)
 	}
 	if strings.ContainsAny(value, "\x00\r\n") {
 		return fmt.Errorf("step %d %s must not contain control characters", index, name)
 	}
-	if hasUnanchoredRegex(value) {
-		return fmt.Errorf("step %d %s must not use an unanchored regex", index, name)
+	if strings.ContainsAny(value, `^$|\[]()+?`) || strings.Contains(value, ".*") {
+		return fmt.Errorf("step %d %s disallows regex patterns", index, name)
 	}
-	return nil
-}
-
-// Reject unanchored or leading-wildcard patterns so journey matchers stay bounded.
-func hasUnanchoredRegex(value string) bool {
-	lower := strings.ToLower(value)
-	if strings.HasPrefix(lower, "re:") || strings.HasPrefix(lower, "regex:") {
-		pattern := value[strings.IndexByte(value, ':')+1:]
-		return !isAnchoredRegex(pattern)
+	if name == "route" && strings.Contains(value, "#") {
+		return fmt.Errorf("step %d route must not contain query strings or fragments", index)
 	}
-	hasStart := strings.HasPrefix(value, "^")
-	hasEnd := strings.HasSuffix(value, "$")
-	if hasStart || hasEnd {
-		return !(hasStart && hasEnd && isAnchoredRegex(value))
-	}
-	for _, token := range []string{".*", ".+", "(?", "|", "^", "$", `\d`, `\w`, `\s`, `\b`, "]+", "]*", ")+", ")*"} {
-		if strings.Contains(value, token) {
-			return true
+	if strings.Contains(value, "*") {
+		if strings.Count(value, "*") != 1 || !strings.HasSuffix(value, "*") || strings.TrimSpace(value[:len(value)-1]) == "" {
+			return fmt.Errorf("step %d %s only allows a trailing '*' prefix wildcard", index, name)
 		}
 	}
-	return false
-}
-
-func isAnchoredRegex(pattern string) bool {
-	if !strings.HasPrefix(pattern, "^") || !strings.HasSuffix(pattern, "$") {
-		return false
-	}
-	if pattern == "^$" || strings.HasPrefix(pattern, "^.*") || strings.HasPrefix(pattern, "^.+") {
-		return false
-	}
-	parsed, err := syntax.Parse(pattern, syntax.Perl)
-	return err == nil && parsed.Op != syntax.OpAlternate
+	return nil
 }
 
 func validJourneyPage(page JourneySearchResponse, in JourneySearchInput, limit int) bool {
