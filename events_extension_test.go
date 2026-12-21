@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -101,7 +102,7 @@ func TestEventsRequireDiscoveryProtocolRevision(t *testing.T) {
 	}
 }
 
-func TestReadOnlyEventsRejectWebhookMutations(t *testing.T) {
+func TestReadOnlyEventsOmitWebhookDelivery(t *testing.T) {
 	cfg := testToolRegistrationConfig()
 	cfg.ToolFilter.ReadOnly = true
 	server, err := buildServer(cfg)
@@ -109,6 +110,9 @@ func TestReadOnlyEventsRejectWebhookMutations(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "read-only-events", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.ListEventsParams, *events.ListEventsResult](client, "events/list"); err != nil {
+		t.Fatal(err)
+	}
 	if err := mcp.AddSendingCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](client, "events/subscribe"); err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +130,21 @@ func TestReadOnlyEventsRejectWebhookMutations(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cs.Close()
+
+	list, err := mcp.CallCustomMethod[*events.ListEventsParams, *events.ListEventsResult](
+		context.Background(), cs, "events/list", &events.ListEventsParams{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Events) == 0 {
+		t.Fatal("read-only events/list returned no events")
+	}
+	for _, descriptor := range list.Events {
+		if !slices.Equal(descriptor.Delivery, []string{events.DeliveryModePoll, events.DeliveryModePush}) {
+			t.Errorf("%s delivery = %v, want [poll push] on a read-only server", descriptor.Name, descriptor.Delivery)
+		}
+	}
 
 	_, subscribeErr := mcp.CallCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](
 		context.Background(), cs, "events/subscribe", &events.SubscribeEventsParams{},
