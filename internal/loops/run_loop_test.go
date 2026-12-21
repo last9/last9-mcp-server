@@ -3,6 +3,8 @@ package loops
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"strings"
 	"testing"
 
 	apiloops "last9-mcp/internal/last9api/loops"
@@ -56,5 +58,56 @@ func TestRunLoop_ExplicitLiveRunAndEventAreForwarded(t *testing.T) {
 	}
 	if run.RunID != "run-10" || run.DryRun || run.Steps == nil {
 		t.Fatalf("run = %+v", run)
+	}
+}
+
+func TestRunLoop_MissingLoopReportsNotFound(t *testing.T) {
+	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+		"POST /loops/loops/loop-1/runs": {status: http.StatusNotFound, body: `{"error":{"code":"not_found","message":"missing"}}`},
+	})
+	result, _, err := NewRunLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, RunLoopArgs{LoopID: "loop-1"})
+	if err != nil {
+		t.Fatalf("err = %v, want not-found tool result", err)
+	}
+	if text := resultText(t, result); !result.IsError || !strings.Contains(text, `loop "loop-1" not found`) {
+		t.Fatalf("result = %s", text)
+	}
+}
+
+func TestRunLoop_NotEnabledReturnsSoftError(t *testing.T) {
+	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+		"POST /loops/loops/loop-1/runs": {status: http.StatusNotFound, body: `{"error":{"code":"LOOPS_NOT_ENABLED","message":"disabled"}}`},
+	})
+	result, _, err := NewRunLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, RunLoopArgs{LoopID: "loop-1"})
+	if err != nil {
+		t.Fatalf("err = %v, want soft tool error", err)
+	}
+	if text := resultText(t, result); !result.IsError || !strings.Contains(text, "Loops is not enabled") {
+		t.Fatalf("result = %s", text)
+	}
+}
+
+func TestRunLoop_AcceptsMixedCasingAndSanitizesStepMessages(t *testing.T) {
+	const mixed = `{"run":{"runId":"run-11","status":"failed","dry_run":true,"steps":[` +
+		`{"node_id":"http-1","label":"Webhook","status":"error","error":"Bearer super-secret-token failed","warning":"<b>warn</b>"}]}}`
+	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+		"POST /loops/loops/loop-1/runs": {body: mixed},
+	})
+	result, _, err := NewRunLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, RunLoopArgs{LoopID: "loop-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run apiloops.RunLoopResponse
+	if err := json.Unmarshal([]byte(resultText(t, result)), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.RunID != "run-11" || !run.DryRun || len(run.Steps) != 1 || run.Steps[0].NodeID != "http-1" {
+		t.Fatalf("run = %+v", run)
+	}
+	if strings.Contains(run.Steps[0].Error, "super-secret-token") {
+		t.Fatalf("step error leaked bearer token: %q", run.Steps[0].Error)
+	}
+	if run.Steps[0].Warning != "<b>warn</b>" && strings.Contains(run.Steps[0].Warning, "<") {
+		t.Fatalf("step warning not sanitized: %q", run.Steps[0].Warning)
 	}
 }

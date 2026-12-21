@@ -35,3 +35,29 @@ func TestDeleteLoop_DeletesWithConfirm(t *testing.T) {
 		t.Fatalf("requests = %+v", reqs)
 	}
 }
+
+func TestDeleteLoop_MissingLoopReportsNotFound(t *testing.T) {
+	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+		"DELETE /loops/loops/loop-1": {status: http.StatusNotFound, body: `{"error":{"code":"not_found","message":"missing"}}`},
+	})
+	result, _, err := NewDeleteLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, DeleteLoopArgs{LoopID: "loop-1", Confirm: true})
+	if err != nil {
+		t.Fatalf("err = %v, want not-found tool result", err)
+	}
+	if text := resultText(t, result); !result.IsError || !strings.Contains(text, `loop "loop-1" not found`) {
+		t.Fatalf("result = %s", text)
+	}
+}
+
+func TestDeleteLoop_NotEnabledReturnsSoftError(t *testing.T) {
+	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+		"DELETE /loops/loops/loop-1": {status: http.StatusNotFound, body: `{"error":{"code":"LOOPS_NOT_ENABLED","message":"disabled"}}`},
+	})
+	result, _, err := NewDeleteLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, DeleteLoopArgs{LoopID: "loop-1", Confirm: true})
+	if err != nil {
+		t.Fatalf("err = %v, want soft tool error", err)
+	}
+	if text := resultText(t, result); !result.IsError || !strings.Contains(text, "Loops is not enabled") {
+		t.Fatalf("result = %s", text)
+	}
+}

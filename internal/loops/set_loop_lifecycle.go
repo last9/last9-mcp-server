@@ -111,10 +111,11 @@ func lifecycleErrorResult(id string, err error) (*mcp.CallToolResult, any, error
 }
 
 type graphIssue struct {
-	NodeID  string `json:"node_id"`
-	Node    string `json:"node"`
-	Field   string `json:"field"`
-	Message string `json:"message"`
+	NodeID      string `json:"node_id"`
+	NodeIDCamel string `json:"nodeId"`
+	Node        string `json:"node"`
+	Field       string `json:"field"`
+	Message     string `json:"message"`
 }
 
 // graphValidationMessage lists node-level issues from a 422 body Do has already sanitized.
@@ -136,13 +137,13 @@ func graphValidationMessage(body string) string {
 	_ = json.Unmarshal([]byte(body), &envelope)
 	issues := append(envelope.Errors, envelope.ErrorDetails.Errors...)
 	issues = append(issues, envelope.Error.Issues...)
-	if envelope.Error.Node != "" || envelope.Error.Field != "" || envelope.Error.Message != "" {
+	if envelope.Error.Node != "" || envelope.Error.Field != "" {
 		issues = append(issues, graphIssue{Node: envelope.Error.Node, Field: envelope.Error.Field, Message: envelope.Error.Message})
 	}
 	var b strings.Builder
 	b.WriteString("Not changed: the loop graph failed validation. Fix these nodes (get_loop shows the graph), then retry.")
 	for _, issue := range issues {
-		node := firstNonEmpty(issue.NodeID, issue.Node)
+		node := firstNonEmpty(issue.NodeID, issue.NodeIDCamel, issue.Node)
 		b.WriteString("\n- ")
 		if node != "" {
 			b.WriteString("node " + node)

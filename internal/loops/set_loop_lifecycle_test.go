@@ -3,12 +3,15 @@ package loops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+
+	"last9-mcp/internal/utils"
 )
 
 const loopV3 = `{"id":"loop-1","name":"triage","status":"draft","enabled":false,"action_mode":"simulated","version":3}`
@@ -111,7 +114,8 @@ func TestSetLoopLifecycle_EnableSurfacesGraphValidationNodes(t *testing.T) {
 	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
 		"GET /loops/loops/loop-1": {body: loopV3},
 		"PATCH /loops/loops/loop-1": {status: http.StatusUnprocessableEntity, body: `{"error":{"code":"invalid_request","message":"Fix this loop before enabling","issues":[` +
-			`{"node":"notify-1","field":"channel","message":"slack connector is not connected"}]}}`},
+			`{"node":"notify-1","field":"channel","message":"slack connector is not connected"},` +
+			`{"nodeId":"trigger-2","field":"query","message":"missing filter"}]}}`},
 	})
 	result, _, err := NewSetLoopLifecycleHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, SetLoopLifecycleArgs{LoopID: "loop-1", Enabled: boolPtr(true)})
 	if err != nil {
@@ -120,6 +124,24 @@ func TestSetLoopLifecycle_EnableSurfacesGraphValidationNodes(t *testing.T) {
 	text := resultText(t, result)
 	if !result.IsError || !strings.Contains(text, "node notify-1 field channel: slack connector is not connected") {
 		t.Fatalf("result = %s", text)
+	}
+	if !strings.Contains(text, "node trigger-2 field query: missing filter") {
+		t.Fatalf("missing camelCase nodeId issue: %s", text)
+	}
+	if strings.Contains(text, "- Fix this loop before enabling") {
+		t.Fatalf("unexpected duplicate error.message bullet when issues are present: %s", text)
+	}
+}
+
+func TestSetLoopLifecycle_PostPatchGetFailureMarksOutcomeUnknown(t *testing.T) {
+	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+		"PATCH /loops/loops/loop-1": {body: `{"loop":{"id":"loop-1","version":4}}`},
+		"GET /loops/loops/loop-1":   {status: http.StatusInternalServerError, body: `{"error":"boom"}`},
+	})
+	_, _, err := NewSetLoopLifecycleHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, SetLoopLifecycleArgs{LoopID: "loop-1", Status: "published", Version: int64Ptr(3)})
+	var unknown *utils.WriteOutcomeUnknownError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("err = %v, want *utils.WriteOutcomeUnknownError", err)
 	}
 }
 

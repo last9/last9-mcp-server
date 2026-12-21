@@ -47,19 +47,22 @@ func RunLoop(ctx context.Context, c *last9api.Client, id string, in RunLoopInput
 	}
 	raw = unwrapObject(raw, "run")
 	var wire struct {
-		ID     string `json:"id"`
-		RunID  string `json:"run_id"`
-		Status string `json:"status"`
-		DryRun *bool  `json:"dryRun"`
-		Steps  []struct {
-			NodeID  string  `json:"nodeId"`
-			Label   string  `json:"label"`
-			Status  string  `json:"status"`
-			Error   *string `json:"error"`
-			Warning string  `json:"warning"`
+		ID          string `json:"id"`
+		RunID       string `json:"run_id"`
+		RunIDCamel  string `json:"runId"`
+		Status      string `json:"status"`
+		DryRun      *bool  `json:"dryRun"`
+		DryRunSnake *bool  `json:"dry_run"`
+		Steps       []struct {
+			NodeID      string  `json:"nodeId"`
+			NodeIDSnake string  `json:"node_id"`
+			Label       string  `json:"label"`
+			Status      string  `json:"status"`
+			Error       *string `json:"error"`
+			Warning     string  `json:"warning"`
 		} `json:"steps"`
 	}
-	if json.Unmarshal(raw, &wire) != nil || (wire.RunID == "" && wire.ID == "") {
+	if json.Unmarshal(raw, &wire) != nil || (wire.RunID == "" && wire.RunIDCamel == "" && wire.ID == "") {
 		return nil, utils.MarkUnusableWriteResponse(errors.New(op + ": response did not contain a run id"))
 	}
 	out := &RunLoopResponse{
@@ -69,14 +72,23 @@ func RunLoop(ctx context.Context, c *last9api.Client, id string, in RunLoopInput
 		Steps:  make([]RunStep, 0, len(wire.Steps)),
 	}
 	if out.RunID == "" {
+		out.RunID = wire.RunIDCamel
+	}
+	if out.RunID == "" {
 		out.RunID = wire.ID
 	}
 	if wire.DryRun != nil {
 		out.DryRun = *wire.DryRun
+	} else if wire.DryRunSnake != nil {
+		out.DryRun = *wire.DryRunSnake
 	}
 	for _, s := range wire.Steps {
+		nodeID := s.NodeID
+		if nodeID == "" {
+			nodeID = s.NodeIDSnake
+		}
 		step := RunStep{
-			NodeID:  s.NodeID,
+			NodeID:  nodeID,
 			Label:   s.Label,
 			Status:  s.Status,
 			Warning: utils.SanitizeUpstreamBody(s.Warning),

@@ -7,8 +7,13 @@ import (
 	"strings"
 	"unicode"
 
+	"last9-mcp/internal/models"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// DefaultAppHost is the production Last9 UI host used when no APIHost is configured.
+const DefaultAppHost = "app.last9.io"
 
 // Route constants matching dashboard routes
 const (
@@ -19,7 +24,7 @@ const (
 	RouteDatabases            = "databases"
 	RouteAlerting             = "alerting/monitor"
 	RouteAlertingGroups       = "alerting/groups"
-	RouteNotificationChannels = "settings/notification-channels"
+	RouteNotificationChannels = "alerting/notification-channels"
 	RouteDropRules            = "control-plane/%s/drop" // requires clusterId
 	RouteRemapping            = "control-plane/%s/remapping"
 	RouteDashboards           = "dashboards"
@@ -27,6 +32,9 @@ const (
 	RouteMetrics              = "metrics"
 	RouteProfiles             = "profiles"
 	RouteGrafana              = "grafana"
+	RouteOverview             = "overview"
+	RouteRUMApplications      = "applications"
+	RouteRUM                  = "rum"
 )
 
 // grafanaProxyPrefix starts the Grafana page's url param.
@@ -34,13 +42,67 @@ const grafanaProxyPrefix = "/api/gp"
 
 // Builder helps construct deep links
 type Builder struct {
+	host      string
 	orgSlug   string
 	clusterID string
 }
 
-// NewBuilder creates a new deep link builder for the given organization and cluster
+// NewBuilder creates a deep link builder targeting DefaultAppHost.
 func NewBuilder(orgSlug, clusterID string) *Builder {
-	return &Builder{orgSlug: orgSlug, clusterID: clusterID}
+	return NewBuilderWithHost(DefaultAppHost, orgSlug, clusterID)
+}
+
+// NewBuilderWithHost creates a deep link builder targeting host.
+func NewBuilderWithHost(host, orgSlug, clusterID string) *Builder {
+	return &Builder{host: normalizeHost(host), orgSlug: orgSlug, clusterID: clusterID}
+}
+
+// NewBuilderForConfig creates a deep link builder using cfg's API host and org/cluster scope.
+func NewBuilderForConfig(cfg models.Config) *Builder {
+	return NewBuilderWithHost(hostFromConfig(cfg), cfg.OrgSlug, cfg.ClusterID)
+}
+
+func hostFromConfig(cfg models.Config) string {
+	if host := normalizeHostCandidate(cfg.APIHost); host != "" {
+		return host
+	}
+	if u, err := url.Parse(strings.TrimSpace(cfg.APIBaseURL)); err == nil &&
+		strings.EqualFold(u.Scheme, "https") && u.User == nil && u.Host != "" {
+		if host := normalizeHostCandidate(u.Host); host != "" {
+			return host
+		}
+	}
+	return DefaultAppHost
+}
+
+func normalizeHost(raw string) string {
+	if host := normalizeHostCandidate(raw); host != "" {
+		return host
+	}
+	return DefaultAppHost
+}
+
+func normalizeHostCandidate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil || u.User != nil || u.Host == "" {
+			return ""
+		}
+		s = u.Host
+	}
+	s = strings.TrimRight(s, "/")
+	if s == "" || strings.ContainsAny(s, "/?#@\\") || strings.IndexFunc(s, unicode.IsSpace) >= 0 {
+		return ""
+	}
+	return s
+}
+
+func (b *Builder) orgURL(route string) string {
+	return fmt.Sprintf("https://%s/v2/organizations/%s/%s", b.host, b.orgSlug, route)
 }
 
 // BuildLogsLink creates a logs dashboard deep link
@@ -59,7 +121,7 @@ func (b *Builder) BuildLogsLink(fromMs, toMs int64, pipeline any, index string) 
 			params.Set("pipeline", string(pipelineJSON))
 		}
 	}
-	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteLogs, params.Encode())
+	return b.orgURL(RouteLogs) + "?" + params.Encode()
 }
 
 // BuildTracesLink creates a traces dashboard deep link
@@ -77,12 +139,12 @@ func (b *Builder) BuildTracesLink(fromMs, toMs int64, pipeline any, traceID, spa
 	}
 	if traceID != "" {
 		params.Set("trace", traceID)
-		params.Set("queryMode", "Trace")
+		params.Set("queryMode", "trace")
 	}
 	if spanID != "" {
 		params.Set("span", spanID)
 	}
-	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteTraces, params.Encode())
+	return b.orgURL(RouteTraces) + "?" + params.Encode()
 }
 
 // ExceptionRow names one row of the exceptions page. The link narrows the page to Env (empty is
@@ -147,7 +209,7 @@ func (b *Builder) exceptionsParams(fromMs, toMs int64) url.Values {
 }
 
 func (b *Builder) exceptionsLink(params url.Values) string {
-	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteExceptions, params.Encode())
+	return b.orgURL(RouteExceptions) + "?" + params.Encode()
 }
 
 // BuildMetricsLink creates a Metrics explorer deep link that opens the query in
@@ -163,7 +225,7 @@ func (b *Builder) BuildMetricsLink(fromMs, toMs int64, query string) string {
 		params.Set("mode", "code")
 		params.Set("query", query)
 	}
-	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteMetrics, params.Encode())
+	return b.orgURL(RouteMetrics) + "?" + params.Encode()
 }
 
 // BuildAlertingLink creates an alerting dashboard deep link
@@ -181,7 +243,10 @@ func (b *Builder) BuildAlertingLink(fromMs, toMs int64, severity, ruleID string)
 	if ruleID != "" {
 		params.Set("rule_id", ruleID)
 	}
-	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteAlerting, params.Encode())
+	if len(params) == 0 {
+		return b.orgURL(RouteAlerting)
+	}
+	return b.orgURL(RouteAlerting) + "?" + params.Encode()
 }
 
 // BuildRemappingLink creates a remapping rules dashboard deep link.
@@ -191,7 +256,7 @@ func (b *Builder) BuildRemappingLink() string {
 		clusterID = "default"
 	}
 	route := fmt.Sprintf(RouteRemapping, url.PathEscape(clusterID))
-	return fmt.Sprintf("/v2/organizations/%s/%s", b.orgSlug, route)
+	return b.orgURL(route)
 }
 
 // BuildDropRulesLink creates a drop rules dashboard deep link
@@ -201,7 +266,7 @@ func (b *Builder) BuildDropRulesLink() string {
 		clusterID = "default"
 	}
 	route := fmt.Sprintf(RouteDropRules, url.PathEscape(clusterID))
-	return fmt.Sprintf("/v2/organizations/%s/%s", b.orgSlug, route)
+	return b.orgURL(route)
 }
 
 // apmCatalogEnvRegexMeta are characters that make an env argument a pattern,
@@ -262,19 +327,95 @@ func (b *Builder) BuildAPMServiceLink(fromMs, toMs int64, serviceName, env, tab 
 		params.Set("activeServicePanelTab", tab)
 	}
 	if serviceName != "" {
-		return fmt.Sprintf("/v2/organizations/%s/%s/%s?%s", b.orgSlug, RouteServiceCatalog, url.PathEscape(serviceName), params.Encode())
+		return b.orgURL(RouteServiceCatalog+"/"+url.PathEscape(serviceName)) + "?" + params.Encode()
 	}
-	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteServiceCatalog, params.Encode())
+	return b.orgURL(RouteServiceCatalog) + "?" + params.Encode()
 }
 
 // BuildDatabasesLink creates a deep link to the databases discovery page
 func (b *Builder) BuildDatabasesLink() string {
-	return fmt.Sprintf("/v2/organizations/%s/%s", b.orgSlug, RouteDatabases)
+	return b.orgURL(RouteDatabases)
+}
+
+// BuildDatabaseLink creates a deep link to a single database page by ID.
+func (b *Builder) BuildDatabaseLink(databaseID string) string {
+	if strings.TrimSpace(databaseID) == "" {
+		return b.BuildDatabasesLink()
+	}
+	base := b.orgURL(RouteDatabases + "/" + url.PathEscape(databaseID))
+	if b.clusterID != "" {
+		params := url.Values{}
+		params.Set("cluster", b.clusterID)
+		return base + "?" + params.Encode()
+	}
+	return base
 }
 
 // BuildAlertingGroupsLink creates a deep link to the alerting groups page
 func (b *Builder) BuildAlertingGroupsLink() string {
-	return fmt.Sprintf("/v2/organizations/%s/%s", b.orgSlug, RouteAlertingGroups)
+	return b.orgURL(RouteAlertingGroups)
+}
+
+// BuildAlertRuleLink creates a deep link to a specific alert rule inside its alert group.
+func (b *Builder) BuildAlertRuleLink(ruleID, groupID string) string {
+	params := url.Values{}
+	if ruleID != "" {
+		params.Set("rule", ruleID)
+	}
+	if groupID != "" {
+		params.Set("group_id", groupID)
+	}
+	if len(params) == 0 {
+		return b.BuildAlertingGroupsLink()
+	}
+	return b.BuildAlertingGroupsLink() + "?" + params.Encode()
+}
+
+// BuildAlertGroupLink creates a deep link to the alert groups page filtered by group name.
+func (b *Builder) BuildAlertGroupLink(groupName string) string {
+	if strings.TrimSpace(groupName) == "" {
+		return b.BuildAlertingGroupsLink()
+	}
+	return b.BuildAlertingGroupsLink() + "?" + url.Values{"alertGroupNames": {groupName}}.Encode()
+}
+
+// BuildRUMApplicationsLink creates a deep link to the RUM applications list;
+// zero bounds leave the page on its default window.
+func (b *Builder) BuildRUMApplicationsLink(fromMs, toMs int64) string {
+	if fromMs == 0 && toMs == 0 {
+		return b.orgURL(RouteRUMApplications)
+	}
+	params := url.Values{}
+	params.Set("from", fmt.Sprintf("%d", fromMs/1000))
+	params.Set("to", fmt.Sprintf("%d", toMs/1000))
+	return b.orgURL(RouteRUMApplications) + "?" + params.Encode()
+}
+
+// RUMLinkParams scopes a RUM application page; empty fields are left off the link.
+type RUMLinkParams struct {
+	App, Env, Platform string
+	// Tab is the page tab, such as performance or sessions.
+	Tab       string
+	SessionID string
+}
+
+// BuildRUMLink creates a deep link to one RUM application's page.
+func (b *Builder) BuildRUMLink(fromMs, toMs int64, p RUMLinkParams) string {
+	params := url.Values{}
+	params.Set("application", p.App)
+	params.Set("from", fmt.Sprintf("%d", fromMs/1000))
+	params.Set("to", fmt.Sprintf("%d", toMs/1000))
+	for key, value := range map[string]string{"environment": p.Env, "platform": p.Platform, "rumTab": p.Tab, "sessionId": p.SessionID} {
+		if value != "" {
+			params.Set(key, value)
+		}
+	}
+	return b.orgURL(RouteRUM) + "?" + params.Encode()
+}
+
+// BuildWorkspaceOverviewLink creates a deep link to the workspace overview page.
+func (b *Builder) BuildWorkspaceOverviewLink() string {
+	return b.orgURL(RouteOverview)
 }
 
 type AlertRuleReference struct {
@@ -298,32 +439,32 @@ func (b *Builder) AlertRuleMeta(rule AlertRuleReference) mcp.Meta {
 
 // BuildNotificationChannelsLink creates a deep link to the notification channels settings page
 func (b *Builder) BuildNotificationChannelsLink() string {
-	return fmt.Sprintf("/v2/organizations/%s/%s", b.orgSlug, RouteNotificationChannels)
+	return b.orgURL(RouteNotificationChannels)
 }
 
 // BuildDashboardsIndexLink creates a deep link to the custom dashboards list in the Last9 UI.
 func (b *Builder) BuildDashboardsIndexLink() string {
-	return fmt.Sprintf("/v2/organizations/%s/%s", b.orgSlug, RouteDashboards)
+	return b.orgURL(RouteDashboards)
 }
 
 // BuildDashboardLink creates a deep link to a single custom dashboard by ID.
 func (b *Builder) BuildDashboardLink(dashboardID string) string {
-	return fmt.Sprintf("/v2/organizations/%s/%s/%s", b.orgSlug, RouteDashboards, url.PathEscape(dashboardID))
+	return b.orgURL(RouteDashboards + "/" + url.PathEscape(dashboardID))
 }
 
 // BuildDashboardSnapshotLink creates a deep link to a frozen dashboard snapshot by ID.
 func (b *Builder) BuildDashboardSnapshotLink(snapshotID string) string {
-	return fmt.Sprintf("/v2/organizations/%s/%s/snapshots/%s", b.orgSlug, RouteDashboards, url.PathEscape(snapshotID))
+	return b.orgURL(RouteDashboards + "/snapshots/" + url.PathEscape(snapshotID))
 }
 
 // BuildLoopsLink creates a deep link to the Loops list in the Last9 UI.
 func (b *Builder) BuildLoopsLink() string {
-	return fmt.Sprintf("/v2/organizations/%s/%s", b.orgSlug, RouteLoops)
+	return b.orgURL(RouteLoops)
 }
 
 // BuildLoopLink creates a deep link to a single Loop by id.
 func (b *Builder) BuildLoopLink(loopID string) string {
-	return fmt.Sprintf("/v2/organizations/%s/%s/%s", b.orgSlug, RouteLoops, url.PathEscape(loopID))
+	return b.orgURL(RouteLoops + "/" + url.PathEscape(loopID))
 }
 
 // ProfilesLinkParams are the Profiles page filters. Cluster is the k8s cluster
@@ -357,7 +498,7 @@ func (b *Builder) BuildProfilesLink(fromMs, toMs int64, p ProfilesLinkParams) st
 			params.Set(key, value)
 		}
 	}
-	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteProfiles, params.Encode())
+	return b.orgURL(RouteProfiles) + "?" + params.Encode()
 }
 
 // BuildGrafanaLink creates a deep link to the embedded Grafana page at the
@@ -365,7 +506,7 @@ func (b *Builder) BuildProfilesLink(fromMs, toMs int64, p ProfilesLinkParams) st
 func (b *Builder) BuildGrafanaLink(grafanaPath string) string {
 	params := url.Values{}
 	params.Set("url", grafanaProxyPrefix+grafanaPath)
-	return fmt.Sprintf("/v2/organizations/%s/%s?%s", b.orgSlug, RouteGrafana, params.Encode())
+	return b.orgURL(RouteGrafana) + "?" + params.Encode()
 }
 
 // ToMeta converts a dashboard URL to MCP Meta format

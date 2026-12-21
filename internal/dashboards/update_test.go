@@ -101,7 +101,7 @@ func TestUpdateDashboardHandler_PUTsToID(t *testing.T) {
 		t.Fatalf("path %s", capturedPath)
 	}
 	refURL, ok := result.Meta["reference_url"].(string)
-	if !ok || refURL != "/v2/organizations/test-org/dashboards/uuid-1" {
+	if !ok || refURL != "https://app.last9.io/v2/organizations/test-org/dashboards/uuid-1" {
 		t.Fatalf("reference_url %q", refURL)
 	}
 }

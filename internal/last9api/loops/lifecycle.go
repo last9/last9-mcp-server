@@ -36,5 +36,9 @@ func UpdateLoopLifecycle(ctx context.Context, c *last9api.Client, id string, in 
 	if json.Unmarshal(raw, &ack) != nil || ack.ID == "" {
 		return nil, utils.MarkUnusableWriteResponse(errors.New(op + ": response did not contain the loop"))
 	}
-	return GetLoop(ctx, c, id)
+	detail, err := GetLoop(ctx, c, id)
+	if err != nil {
+		return nil, utils.MarkUnusableWriteResponse(fmt.Errorf("%s: updated loop but re-read failed: %w", op, err))
+	}
+	return detail, nil
 }

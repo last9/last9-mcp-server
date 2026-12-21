@@ -3,23 +3,23 @@
     "additionalProperties": false,
     "properties": {
       "action": {
-        "description": "ack (default) takes ownership; unack releases it. Only ack accepts mute_until",
+        "description": "ack (default) or unack",
         "type": "string"
       },
       "alert_group_id": {
-        "description": "(Required) Alert group id; copy from the alert in get_alerts",
+        "description": "(Required) Group ID from get_alerts",
         "type": "string"
       },
       "mute_until": {
-        "description": "Unix epoch seconds of a mute already applied to this alert; recorded on the claim, does not mute. Omit or 0 for none. Only with action ack",
+        "description": "ack only. Existing mute deadline in Unix seconds, 0 or omitted for none. Does not mute.",
         "type": "integer"
       },
       "rule_id": {
-        "description": "(Required) Alert rule id; copy from the alert in get_alerts",
+        "description": "(Required) Rule ID from get_alerts",
         "type": "string"
       },
       "rule_type": {
-        "description": "(Required) Alert rule type; copy from the alert in get_alerts",
+        "description": "(Required) Rule type from get_alerts",
         "type": "string"
       }
     },
@@ -39,7 +39,7 @@
           "additionalProperties": false,
           "properties": {
             "conjunction": {
-              "description": "How to combine with other filters (default: and, options: and)",
+              "description": "Only and (default)",
               "type": "string"
             },
             "key": {
@@ -87,7 +87,7 @@
         "type": "string"
       },
       "extract_type": {
-        "description": "logs_extract only. Extraction method: json or pattern (regex with named capture groups)",
+        "description": "logs_extract only: json or pattern with named captures",
         "type": "string"
       },
       "name": {
@@ -95,7 +95,7 @@
         "type": "string"
       },
       "preconditions": {
-        "description": "logs_extract only. At most one scope filter; apply extraction only to matching lines",
+        "description": "logs_extract only, at most one filter",
         "items": {
           "additionalProperties": false,
           "properties": {
@@ -124,7 +124,7 @@
         ]
       },
       "prefix": {
-        "description": "logs_extract only. Optional prefix added to extracted field names",
+        "description": "logs_extract field prefix",
         "type": "string"
       },
       "region": {
@@ -132,7 +132,7 @@
         "type": "string"
       },
       "remap_keys": {
-        "description": "(Required) Source field(s) to remap from, evaluated left to right for map rules",
+        "description": "(Required) Ordered source fields",
         "items": {
           "type": "string"
         },
@@ -166,11 +166,11 @@
         "type": "string"
       },
       "channel_id": {
-        "description": "(Required) Channel id from create_notification_channel or get_notification_channels with scope=channels",
+        "description": "(Required) Channel ID from create or scope=channels",
         "type": "integer"
       },
       "severity": {
-        "description": "(Required) breach, threat, or both. both attaches the channel twice, once per severity",
+        "description": "(Required) breach, threat or both (two attachments)",
         "type": "string"
       }
     },
@@ -189,14 +189,14 @@
         "description": "(Required) Complete alert-rule configuration",
         "properties": {
           "alert_condition": {
-            "description": "Required for static rules; firing window expression, for example count_true(result) \u003e= 3",
+            "description": "Static rules require firing logic, e.g. count_true(result) \u003e= 3",
             "type": [
               "null",
               "string"
             ]
           },
           "condition": {
-            "description": "Required for static rules; boolean expression over expr, for example expr \u003e 100",
+            "description": "Static rules require a condition like expr \u003e 100",
             "type": [
               "null",
               "string"
@@ -272,7 +272,7 @@
             ]
           },
           "mute_until": {
-            "description": "Unix epoch mute deadline; use patch_alert for lifecycle-only changes",
+            "description": "Unix mute deadline in seconds. Prefer patch_alert for lifecycle edits.",
             "type": [
               "null",
               "integer"
@@ -286,7 +286,7 @@
             ]
           },
           "primary_indicator": {
-            "description": "(Required) Primary KPI name; must be a key in expression_args",
+            "description": "(Required) Primary key in expression_args",
             "type": "string"
           },
           "properties": {
@@ -297,7 +297,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "description": "Responder context and links; values may use Last9 annotation templates",
+                "description": "Responder context and links with annotation templates",
                 "properties": {},
                 "type": "object"
               },
@@ -340,7 +340,7 @@
             ]
           },
           "severity": {
-            "description": "Severity: breach or threat; backend chooses an algorithm default when omitted",
+            "description": "breach or threat, default by algorithm",
             "type": [
               "null",
               "string"
@@ -354,7 +354,7 @@
         "type": "object"
       },
       "entity_id": {
-        "description": "(Required) Alert group/entity UUID; discover it before creating the rule",
+        "description": "(Required) Existing alert group UUID",
         "type": "string"
       }
     },
@@ -371,27 +371,27 @@
         "additionalProperties": {
           "type": "string"
         },
-        "description": "Extra identity dimensions some charts need; use exactly the key names describe_alert_chart reports",
+        "description": "Exact identity keys from describe_alert_chart",
         "properties": {},
         "type": "object"
       },
       "bad_minutes": {
-        "description": "Minutes within eval_window the condition must hold before firing, range 1-eval_window; default 3",
+        "description": "Bad minutes (1 to eval_window, default 3)",
         "type": [
           "null",
           "integer"
         ]
       },
       "chart_key": {
-        "description": "(Required) Chart key within the surface, for example apdex, error_rate, response_time, exception_count",
+        "description": "(Required) Chart key on the chosen surface",
         "type": "string"
       },
       "description": {
-        "description": "Responder-facing symptom, impact, and intended action stored on the rule as properties.description",
+        "description": "Responder symptom, impact and action",
         "type": "string"
       },
       "env": {
-        "description": "Environment when the chart distinguishes one, for example prod",
+        "description": "Chart environment when applicable",
         "type": "string"
       },
       "eval_window": {
@@ -402,35 +402,35 @@
         ]
       },
       "group_id": {
-        "description": "Alert group UUID the chart resolves to; normally omit. The backend rejects any group other than the chart's own, so use only a group_id already returned for this chart",
+        "description": "Omit or use only the group_id returned for this chart",
         "type": "string"
       },
       "name": {
-        "description": "(Required) Alert rule name; duplicate names are rejected with a conflict",
+        "description": "(Required) Unique rule name",
         "type": "string"
       },
       "on_no_data": {
-        "description": "Set to alert to fire a No data alert after 2x eval_window minutes without samples; omit to leave off",
+        "description": "alert fires after 2x eval_window minutes without data. Default off.",
         "type": "string"
       },
       "service_name": {
-        "description": "(Required) Service/entity name the chart is scoped to",
+        "description": "(Required) Chart service",
         "type": "string"
       },
       "severity": {
-        "description": "Severity: breach or threat; when omitted the backend derives it from the algorithm and static chart rules default to breach",
+        "description": "breach or threat, default by algorithm (static breach)",
         "type": "string"
       },
       "signal_key": {
-        "description": "(Required) Signal key returned by describe_alert_chart for this chart",
+        "description": "(Required) Signal from describe_alert_chart",
         "type": "string"
       },
       "surface": {
-        "description": "(Required) Surface identifier; one of discover-service or discover-exceptions",
+        "description": "(Required) discover-service or discover-exceptions",
         "type": "string"
       },
       "threshold": {
-        "description": "Breach threshold in the signal's own unit as reported by describe_alert_chart; must be 0 or more; omit for the backend default 0.01 (rate/count signals only — score-unit signals like apdex need an explicit threshold)",
+        "description": "Nonnegative signal units. Default 0.01 for rate/count. Set scores explicitly.",
         "type": [
           "null",
           "number"
@@ -450,11 +450,28 @@
     ],
     "type": "object"
   },
+  "create_alert_group": {
+    "additionalProperties": false,
+    "properties": {
+      "data_source_id": {
+        "description": "Datasource UUID, default organization datasource",
+        "type": "string"
+      },
+      "name": {
+        "description": "(Required) Unique group name, trimmed and case-insensitive",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "type": "object"
+  },
   "create_dashboard": {
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Dashboard definition with name and panels.",
+        "description": "(Required) Dashboard.",
         "properties": {
           "name": {
             "type": "string"
@@ -594,18 +611,18 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Example: [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"checkout\"]},{\"$eq\":[\"resources['deployment.environment']\",\"prod\"]}]}},{\"type\":\"window_aggregate\",\"function\":{\"$count\":[]},\"as\":\"count\",\"window\":[\"1\",\"minutes\"]}].",
+                        "description": "Query expression.",
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare physical index name or rehydration block name, paired with index_type.",
+                        "description": "Omit both index fields for the default.",
                         "type": [
                           "string",
                           "null"
                         ]
                       },
                       "index_type": {
-                        "description": "Log index kind: physical or rehydration. Omit both index fields for the default.",
+                        "description": "physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -634,7 +651,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; match it to telemetry.",
+                        "description": "Query language; match telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -649,7 +666,7 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Execution mode. Set telemetry to metrics, logs, or traces.",
+                        "description": "range or instant.",
                         "enum": [
                           "range",
                           "instant"
@@ -680,7 +697,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required when type is logs. Choose one or more columns from timestamp, reason, severity, kind, service, body.",
+                      "description": "Required for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -729,7 +746,6 @@
                       "type": "object"
                     },
                     "type": {
-                      "description": "A logs visualization requires logs_config.",
                       "type": "string"
                     }
                   },
@@ -746,6 +762,103 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "variables": {
+            "items": {
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "properties": {
+                    "type": {
+                      "const": "adhoc"
+                    }
+                  },
+                  "required": [
+                    "telemetry"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "label"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "static"
+                    }
+                  },
+                  "required": [
+                    "values"
+                  ]
+                }
+              ],
+              "properties": {
+                "current_values": {
+                  "description": "Selected default values.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "display_name": {
+                  "description": "Display label; defaults to target.",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "Stored variable ID.",
+                  "type": "string"
+                },
+                "matches": {
+                  "description": "Metric selectors; all by default.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "multiple": {
+                  "description": "Multi-select; false by default.",
+                  "type": "boolean"
+                },
+                "source": {
+                  "description": "Metric label name.",
+                  "type": "string"
+                },
+                "target": {
+                  "description": "Required query $target.",
+                  "type": "string"
+                },
+                "telemetry": {
+                  "description": "Adhoc source: metrics.",
+                  "enum": [
+                    "metrics"
+                  ],
+                  "type": "string"
+                },
+                "type": {
+                  "description": "static, label, or adhoc.",
+                  "type": "string"
+                },
+                "values": {
+                  "description": "Static choices.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "target",
+                "type"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -755,7 +868,7 @@
         "type": "object"
       },
       "metadata": {
-        "description": "Optional dashboard metadata, for example {\"_category\":\"custom\",\"_type\":\"metrics\"}.",
+        "description": "Metadata.",
         "properties": {},
         "type": "object"
       }
@@ -769,7 +882,7 @@
     "additionalProperties": false,
     "properties": {
       "data_source_id": {
-        "description": "Data source UUID to evaluate the query against (optional; defaults to the alert group's data source)",
+        "description": "Datasource UUID, default group datasource",
         "type": "string"
       },
       "description": {
@@ -781,7 +894,7 @@
         "type": "string"
       },
       "name": {
-        "description": "(Required) KPI name, unique within the alert group; alert expressions refer to the KPI by an indicator name you choose, not this name",
+        "description": "(Required) KPI name unique in group",
         "type": "string"
       },
       "query": {
@@ -789,7 +902,7 @@
         "type": "string"
       },
       "unit": {
-        "description": "(Required) Unit label of the query's raw value, for example seconds, ms, percent, ratio, count, req/s; it does not convert values",
+        "description": "(Required) Raw unit label without conversion",
         "type": "string"
       }
     },
@@ -805,7 +918,7 @@
     "additionalProperties": false,
     "properties": {
       "destination": {
-        "description": "(Required) Where notifications go; format depends on type: slack Incoming Webhook URL (https://hooks.slack.com/...) or, with slack_app_mode, a Slack channel ID; pagerduty routing key; opsgenie API key; email comma-separated addresses; generic_webhook the HTTPS URL",
+        "description": "(Required) Slack webhook URL or channel ID in app mode, PagerDuty routing key, Opsgenie API key, comma-separated emails or HTTPS webhook URL",
         "type": "string"
       },
       "mention_handles": {
@@ -813,7 +926,7 @@
         "type": "string"
       },
       "name": {
-        "description": "(Required) Channel name; must be unique per type and must not contain ':'",
+        "description": "(Required) Unique per type, no colon",
         "type": "string"
       },
       "send_resolved": {
@@ -824,7 +937,7 @@
         ]
       },
       "slack_app_mode": {
-        "description": "slack only. true sends through the Last9 Slack app and destination is a channel ID rather than a webhook URL. Default false",
+        "description": "Slack app channel ID instead of webhook (default false)",
         "type": "boolean"
       },
       "type": {
@@ -832,14 +945,14 @@
         "type": "string"
       },
       "webhook_ca_certificate": {
-        "description": "generic_webhook only. One PEM CA certificate (max 64 KiB) to trust for an HTTPS webhook with a private CA. Default none",
+        "description": "generic_webhook only. Optional private CA certificate (PEM, max 64 KiB).",
         "type": "string"
       },
       "webhook_headers": {
         "additionalProperties": {
           "type": "string"
         },
-        "description": "generic_webhook only. Extra HTTP headers sent with each call, e.g. an Authorization header. Default none",
+        "description": "generic_webhook only. Optional HTTP headers.",
         "properties": {},
         "type": "object"
       }
@@ -916,7 +1029,7 @@
     "additionalProperties": false,
     "properties": {
       "channel_id": {
-        "description": "(Required) Channel id: the id column of get_notification_channels with scope=channels. Not an attachment id",
+        "description": "(Required) Channel ID from get_notification_channels scope=channels",
         "type": "integer"
       }
     },
@@ -929,11 +1042,11 @@
     "additionalProperties": false,
     "properties": {
       "alert_group_id": {
-        "description": "Alert group id the attachment must belong to; refuses on mismatch. Default: no check",
+        "description": "Verify group if supplied",
         "type": "string"
       },
       "attachment_id": {
-        "description": "(Required) Attachment id: the id column of get_notification_channels with scope=attached (default). Not a channel id",
+        "description": "(Required) Attachment ID from get_notification_channels scope=attached",
         "type": "integer"
       }
     },
@@ -950,7 +1063,7 @@
         "type": "string"
       },
       "until": {
-        "description": "(Required) Unix epoch seconds when the mute ends; 0 unmutes the group; a negative value such as -1 mutes indefinitely",
+        "description": "(Required) Unix seconds. Zero unmutes, negative indefinite.",
         "type": [
           "null",
           "integer"
@@ -967,7 +1080,7 @@
     "additionalProperties": false,
     "properties": {
       "clear_recurring_mute_schedule": {
-        "description": "Set true to remove the rule's recurring mute schedule entirely (default false); cannot be combined with recurring_mute_schedule",
+        "description": "Remove recurring mute (default false). Excludes recurring_mute_schedule.",
         "type": "boolean"
       },
       "entity_id": {
@@ -986,7 +1099,7 @@
         ]
       },
       "mute_until": {
-        "description": "Unix epoch mute deadline; 0 unmutes when the entity itself is not snoozed",
+        "description": "Unix seconds, 0 unmutes unless group snoozed",
         "type": [
           "null",
           "integer"
@@ -994,13 +1107,13 @@
       },
       "properties": {
         "additionalProperties": false,
-        "description": "Change responder description, runbook, annotations, or query mode without recreating the rule. Each field sent replaces the stored one (annotations as a whole map; {} clears them); omitted or blank fields keep their stored value",
+        "description": "Replace supplied fields. Blank or omitted fields stay unchanged. Annotations replace the whole map, {} clears it.",
         "properties": {
           "annotations": {
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Responder context and links; values may use Last9 annotation templates",
+            "description": "Responder context and links with annotation templates",
             "properties": {},
             "type": "object"
           },
@@ -1040,7 +1153,7 @@
         "description": "Replace the weekly recurring mute schedule (timezone plus up to 20 windows)",
         "properties": {
           "enabled": {
-            "description": "Set true to suppress notifications during the windows, false to keep the schedule stored but inactive",
+            "description": "Suppress during windows, false pauses schedule",
             "type": "boolean"
           },
           "timezone": {
@@ -1053,7 +1166,7 @@
               "additionalProperties": false,
               "properties": {
                 "end_time": {
-                  "description": "(Required) Window end, 24-hour HH:MM in the schedule timezone; must differ from start_time. An end at or before start_time ends on the following day",
+                  "description": "(Required) Local HH:MM end. Earlier means next day. Equal times invalid.",
                   "type": "string"
                 },
                 "start_time": {
@@ -1109,18 +1222,18 @@
         "type": "string"
       },
       "ops": {
-        "description": "(Required) Ops applied in order; if any op is invalid nothing is written",
+        "description": "(Required) Ordered operations, all must validate",
         "items": {
           "additionalProperties": false,
           "properties": {
             "fields": {
               "additionalProperties": true,
-              "description": "Top-level panel fields to replace (update_panel); null removes a field. Log queries use index_type and index_name",
+              "description": "update_panel fields, null deletes. Logs use index_type and index_name.",
               "properties": {},
               "type": "object"
             },
             "index": {
-              "description": "0-based position in panels: insert position for add_panel (default: append), target position for move_panel (required)",
+              "description": "Zero-based panel index. Required for move_panel, default append for add_panel.",
               "type": [
                 "null",
                 "integer"
@@ -1132,7 +1245,7 @@
             },
             "panel": {
               "additionalProperties": true,
-              "description": "Full panel object (add_panel); log queries use index_type (physical or rehydration) and bare index_name",
+              "description": "add_panel object. Logs use index_type (physical or rehydration) and bare index_name.",
               "properties": {},
               "type": "object"
             },
@@ -1146,7 +1259,7 @@
             },
             "variable": {
               "additionalProperties": true,
-              "description": "Variable object; replaces the variable with the same target, else is appended (set_variable)",
+              "description": "set_variable upserts by target",
               "properties": {},
               "type": "object"
             }
@@ -1172,23 +1285,23 @@
     "additionalProperties": false,
     "properties": {
       "alert_group_id": {
-        "description": "(Required) Alert group id; copy from the alert in get_alerts",
+        "description": "(Required) Group ID from get_alerts",
         "type": "string"
       },
       "owner_email": {
-        "description": "Email of the new owner (preferred); matched case-insensitively. Provide exactly one of owner_email or owner_user_id",
+        "description": "Preferred email, case-insensitive. Excludes owner_user_id.",
         "type": "string"
       },
       "owner_user_id": {
-        "description": "User id of the new owner. Provide exactly one of owner_email or owner_user_id",
+        "description": "New owner ID, excludes owner_email",
         "type": "string"
       },
       "rule_id": {
-        "description": "(Required) Alert rule id; copy from the alert in get_alerts",
+        "description": "(Required) Rule ID from get_alerts",
         "type": "string"
       },
       "rule_type": {
-        "description": "(Required) Alert rule type; copy from the alert in get_alerts",
+        "description": "(Required) Rule type from get_alerts",
         "type": "string"
       }
     },
@@ -1225,6 +1338,32 @@
     ],
     "type": "object"
   },
+  "send_feedback": {
+    "additionalProperties": false,
+    "properties": {
+      "category": {
+        "description": "(Required) One of: bug, wrong_result, missing_capability, confusing_description, slow, praise, other",
+        "type": "string"
+      },
+      "details": {
+        "description": "Up to 4000 characters on inputs, symptoms and workarounds. No secrets or customer data.",
+        "type": "string"
+      },
+      "summary": {
+        "description": "(Required) Observed vs expected in one sentence (max 300 characters)",
+        "type": "string"
+      },
+      "tool_name": {
+        "description": "Affected tool (max 100 characters)",
+        "type": "string"
+      }
+    },
+    "required": [
+      "category",
+      "summary"
+    ],
+    "type": "object"
+  },
   "set_dashboard_lock": {
     "additionalProperties": false,
     "properties": {
@@ -1233,7 +1372,7 @@
         "type": "string"
       },
       "locked": {
-        "description": "(Required) true locks the dashboard against edits and deletes; false unlocks it",
+        "description": "(Required) true locks, false unlocks",
         "type": [
           "null",
           "boolean"
@@ -1293,14 +1432,14 @@
         "description": "(Required) Complete alert-rule configuration",
         "properties": {
           "alert_condition": {
-            "description": "Required for static rules; firing window expression, for example count_true(result) \u003e= 3",
+            "description": "Static rules require firing logic, e.g. count_true(result) \u003e= 3",
             "type": [
               "null",
               "string"
             ]
           },
           "condition": {
-            "description": "Required for static rules; boolean expression over expr, for example expr \u003e 100",
+            "description": "Static rules require a condition like expr \u003e 100",
             "type": [
               "null",
               "string"
@@ -1376,7 +1515,7 @@
             ]
           },
           "mute_until": {
-            "description": "Unix epoch mute deadline; use patch_alert for lifecycle-only changes",
+            "description": "Unix mute deadline in seconds. Prefer patch_alert for lifecycle edits.",
             "type": [
               "null",
               "integer"
@@ -1390,7 +1529,7 @@
             ]
           },
           "primary_indicator": {
-            "description": "(Required) Primary KPI name; must be a key in expression_args",
+            "description": "(Required) Primary key in expression_args",
             "type": "string"
           },
           "properties": {
@@ -1401,7 +1540,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "description": "Responder context and links; values may use Last9 annotation templates",
+                "description": "Responder context and links with annotation templates",
                 "properties": {},
                 "type": "object"
               },
@@ -1444,7 +1583,7 @@
             ]
           },
           "severity": {
-            "description": "Severity: breach or threat; backend chooses an algorithm default when omitted",
+            "description": "breach or threat, default by algorithm",
             "type": [
               "null",
               "string"
@@ -1477,7 +1616,7 @@
     "additionalProperties": false,
     "properties": {
       "dashboard": {
-        "description": "(Required) Full replacement dashboard definition with name and panels.",
+        "description": "(Required) Dashboard.",
         "properties": {
           "name": {
             "type": "string"
@@ -1617,18 +1756,18 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Example: [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"checkout\"]},{\"$eq\":[\"resources['deployment.environment']\",\"prod\"]}]}},{\"type\":\"window_aggregate\",\"function\":{\"$count\":[]},\"as\":\"count\",\"window\":[\"1\",\"minutes\"]}].",
+                        "description": "Query expression.",
                         "type": "string"
                       },
                       "index_name": {
-                        "description": "Bare physical index name or rehydration block name, paired with index_type.",
+                        "description": "Omit both index fields for the default.",
                         "type": [
                           "string",
                           "null"
                         ]
                       },
                       "index_type": {
-                        "description": "Log index kind: physical or rehydration. Omit both index fields for the default.",
+                        "description": "physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -1657,7 +1796,7 @@
                         "type": "string"
                       },
                       "query_type": {
-                        "description": "Query language; match it to telemetry.",
+                        "description": "Query language; match telemetry.",
                         "enum": [
                           "promql",
                           "log_json",
@@ -1672,7 +1811,7 @@
                         "type": "string"
                       },
                       "type": {
-                        "description": "Execution mode. Set telemetry to metrics, logs, or traces.",
+                        "description": "range or instant.",
                         "enum": [
                           "range",
                           "instant"
@@ -1703,7 +1842,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required when type is logs. Choose one or more columns from timestamp, reason, severity, kind, service, body.",
+                      "description": "Required for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -1752,7 +1891,6 @@
                       "type": "object"
                     },
                     "type": {
-                      "description": "A logs visualization requires logs_config.",
                       "type": "string"
                     }
                   },
@@ -1769,6 +1907,103 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "variables": {
+            "items": {
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "properties": {
+                    "type": {
+                      "const": "adhoc"
+                    }
+                  },
+                  "required": [
+                    "telemetry"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "label"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ]
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "const": "static"
+                    }
+                  },
+                  "required": [
+                    "values"
+                  ]
+                }
+              ],
+              "properties": {
+                "current_values": {
+                  "description": "Selected default values.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "display_name": {
+                  "description": "Display label; defaults to target.",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "Stored variable ID.",
+                  "type": "string"
+                },
+                "matches": {
+                  "description": "Metric selectors; all by default.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "multiple": {
+                  "description": "Multi-select; false by default.",
+                  "type": "boolean"
+                },
+                "source": {
+                  "description": "Metric label name.",
+                  "type": "string"
+                },
+                "target": {
+                  "description": "Required query $target.",
+                  "type": "string"
+                },
+                "telemetry": {
+                  "description": "Adhoc source: metrics.",
+                  "enum": [
+                    "metrics"
+                  ],
+                  "type": "string"
+                },
+                "type": {
+                  "description": "static, label, or adhoc.",
+                  "type": "string"
+                },
+                "values": {
+                  "description": "Static choices.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "target",
+                "type"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -1778,11 +2013,11 @@
         "type": "object"
       },
       "id": {
-        "description": "(Required) Dashboard UUID to update.",
+        "description": "(Required) Dashboard id.",
         "type": "string"
       },
       "metadata": {
-        "description": "Optional dashboard metadata, for example {\"_category\":\"custom\",\"_type\":\"metrics\"}.",
+        "description": "Metadata.",
         "properties": {},
         "type": "object"
       }

@@ -20,11 +20,11 @@ import (
 
 // DescribeAlertChartArgs holds the input arguments for describe_alert_chart.
 type DescribeAlertChartArgs struct {
-	Surface     string            `json:"surface" jsonschema:"(Required) Surface identifier; currently covered surfaces: discover-service, discover-exceptions"`
-	ChartKey    string            `json:"chart_key" jsonschema:"(Required) Chart key within the surface, for example apdex, error_rate, response_time, exception_count"`
-	ServiceName string            `json:"service_name" jsonschema:"(Required) Service/entity name the chart is scoped to"`
-	Env         string            `json:"env,omitempty" jsonschema:"Environment when the chart distinguishes one, for example prod"`
-	Attributes  map[string]string `json:"attributes,omitempty" jsonschema:"Extra identity dimensions some charts need; use exactly the key names describe reports"`
+	Surface     string            `json:"surface" jsonschema:"(Required) discover-service or discover-exceptions"`
+	ChartKey    string            `json:"chart_key" jsonschema:"(Required) Chart key on the chosen surface"`
+	ServiceName string            `json:"service_name" jsonschema:"(Required) Chart service"`
+	Env         string            `json:"env,omitempty" jsonschema:"Chart environment when applicable"`
+	Attributes  map[string]string `json:"attributes,omitempty" jsonschema:"Exact identity keys from describe_alert_chart"`
 }
 
 // NewDescribeAlertChartHandler returns the MCP tool handler for
@@ -73,7 +73,7 @@ func NewDescribeAlertChartHandler(client *http.Client, cfg models.Config) func(c
 		// get no link.
 		if surface == "discover-service" {
 			linkEnd := utils.Now()
-			serviceURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAPMServiceLink(linkEnd.Add(-time.Hour).UnixMilli(), linkEnd.UnixMilli(), serviceName, deeplink.APMCatalogEnvExact(args.Env), "")
+			serviceURL := deeplink.NewBuilderForConfig(cfg).BuildAPMServiceLink(linkEnd.Add(-time.Hour).UnixMilli(), linkEnd.UnixMilli(), serviceName, deeplink.APMCatalogEnvExact(args.Env), "")
 			res.Meta = deeplink.ToMeta(serviceURL)
 		}
 		return res, nil, nil
