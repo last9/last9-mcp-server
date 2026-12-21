@@ -618,6 +618,24 @@ func TestGetServiceLogsDescriptionCriticalRules(t *testing.T) {
 	}
 }
 
+func TestGetServiceOperationsSummaryDescriptionKeepsRoutingSteps(t *testing.T) {
+	desc := prompts.GetServiceOperationsSummaryDescription
+	for _, phrase := range []string{
+		"never pass `limit` or `sort_by`",
+		"`response_time[\"0.95\"]` descending",
+		"`get_service_profile` first",
+		"last9://reference/investigation",
+		"rediscover on conflict",
+		"`did_you_mean` or `get_service_environments`",
+		"`get_service_summary` for regex",
+		"latency ms",
+	} {
+		if !strings.Contains(desc, phrase) {
+			t.Errorf("get_service_operations_summary description missing %q", phrase)
+		}
+	}
+}
+
 func TestGetServiceLogsExceptionRoutingIsConcise(t *testing.T) {
 	desc := prompts.GetServiceLogsDescription
 	for _, phrase := range []string{
