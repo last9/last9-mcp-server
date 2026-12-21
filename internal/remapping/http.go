@@ -42,7 +42,7 @@ func newRegionClient(client *http.Client, cfg models.Config, region string) (*la
 }
 
 func remappingResult(cfg models.Config, raw json.RawMessage) (*mcp.CallToolResult, error) {
-	dashboardURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildRemappingLink()
+	dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildRemappingLink()
 
 	// Marshal compacts the body, and renders an empty one as null.
 	formatted, err := json.Marshal(raw)

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -316,19 +317,27 @@ func TestExecutorUsesFirstToolResultTextBlock(t *testing.T) {
 func TestExecutorParallel(t *testing.T) {
 	var inFlight atomic.Int32
 	var maxInFlight atomic.Int32
+	var releaseOnce sync.Once
+	concurrent := make(chan struct{})
 	reg := NewRegistry([]ToolEntry{
 		{
 			Name: "slow_read",
 			Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
 				cur := inFlight.Add(1)
+				defer inFlight.Add(-1)
 				for {
 					prev := maxInFlight.Load()
 					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
 						break
 					}
 				}
-				time.Sleep(40 * time.Millisecond)
-				inFlight.Add(-1)
+				if cur == 2 {
+					releaseOnce.Do(func() { close(concurrent) })
+				}
+				select {
+				case <-concurrent:
+				case <-time.After(5 * time.Second):
+				}
 				b, _ := json.Marshal(args)
 				return textResult(string(b)), nil
 			},
@@ -538,7 +547,7 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 			},
 		}})
 		exec := NewExecutor(payloadReg, Limits{MaxRawBytes: 63})
-		_, err := exec.Run(context.Background(), `return last9.parallel([
+		_, err := exec.runInProcess(context.Background(), `return last9.parallel([
 			{tool: "payload_read", args: {}},
 			{tool: "payload_read", args: {}},
 		]);`)
@@ -654,8 +663,10 @@ func TestExecutorWorkerMemoryLimit(t *testing.T) {
 	}
 
 	_, err = exec.Run(context.Background(), `return new Array(500_000_000).fill("x").length;`)
-	if err == nil || !strings.Contains(err.Error(), "memory limit") {
-		t.Fatalf("large allocation error = %v, want memory limit", err)
+	if err == nil || !strings.Contains(err.Error(), "script exceeded its 16 MiB memory budget") && !slices.ContainsFunc(raceOutOfAddressSpace, func(msg string) bool {
+		return strings.Contains(err.Error(), msg)
+	}) {
+		t.Fatalf("large allocation error = %v, want exceeded memory budget", err)
 	}
 
 	result, err = exec.Run(context.Background(), `return "still running";`)

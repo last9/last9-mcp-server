@@ -43,13 +43,32 @@ func alertMutationResult(cfg models.Config, body []byte, fallback string) *mcp.C
 	if text == "" {
 		text = fallback
 	}
-	link := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAlertingGroupsLink()
+	link := deeplink.NewBuilderForConfig(cfg).BuildAlertingGroupsLink()
 	return &mcp.CallToolResult{Meta: deeplink.ToMeta(link), Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+}
+
+func alertRuleTargetMutationResult(cfg models.Config, body []byte, rule deeplink.AlertRuleReference) *mcp.CallToolResult {
+	text := strings.TrimSpace(string(body))
+	if text == "" {
+		text = `{"ok":true}`
+	}
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
+	if rule.RuleID != "" && rule.GroupID != "" {
+		return &mcp.CallToolResult{
+			Meta:    dlBuilder.AlertRuleMeta(rule),
+			Content: []mcp.Content{&mcp.TextContent{Text: text}},
+		}
+	}
+	link := dlBuilder.BuildAlertRuleLink(rule.RuleID, rule.GroupID)
+	return &mcp.CallToolResult{
+		Meta:    deeplink.ToMeta(link),
+		Content: []mcp.Content{&mcp.TextContent{Text: text}},
+	}
 }
 
 func alertRuleMutationResult(cfg models.Config, text string, rule deeplink.AlertRuleReference) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
-		Meta:    deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).AlertRuleMeta(rule),
+		Meta:    deeplink.NewBuilderForConfig(cfg).AlertRuleMeta(rule),
 		Content: []mcp.Content{&mcp.TextContent{Text: text}},
 	}
 }
