@@ -368,6 +368,7 @@ func TestReplayEvidence(t *testing.T) {
 		{"no recording", 200, `{"streams":[],"incomplete_reason":null}`, "not_found"},
 		{"missing metadata", 200, `{}`, "error"},
 		{"incomplete", 200, strings.Replace(payload, "null", `"PRIVATE"`, 1), "partial"},
+		{"no completeness marker", 200, strings.Replace(payload, `,"incomplete_reason":null`, "", 1), "partial"},
 		{"denied", 403, `PRIVATE`, "error"},
 		{"expired", 410, `PRIVATE`, "error"},
 	} {
