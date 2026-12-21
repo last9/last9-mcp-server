@@ -624,6 +624,7 @@ func TestGetServiceOperationsSummaryDescriptionKeepsRoutingSteps(t *testing.T) {
 		"never pass `limit` or `sort_by`",
 		"`response_time[\"0.95\"]` descending",
 		"`get_service_profile` first",
+		"follow signal_shape and telemetry",
 		"last9://reference/investigation",
 		"rediscover on conflict",
 		"`did_you_mean` or `get_service_environments`",
