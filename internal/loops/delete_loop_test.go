@@ -49,6 +49,23 @@ func TestDeleteLoop_MissingLoopReportsNotFound(t *testing.T) {
 	}
 }
 
+func TestDeleteLoop_ForbiddenNamesDeleteScope(t *testing.T) {
+	api, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+		"DELETE /loops/loops/loop-1": {status: http.StatusForbidden, body: `{"error":{"code":"forbidden","message":"insufficient scope"}}`},
+	})
+	result, _, err := NewDeleteLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, DeleteLoopArgs{LoopID: "loop-1", Confirm: true})
+	if err != nil {
+		t.Fatalf("err = %v, want scope tool error", err)
+	}
+	want := "deleting a loop requires a delete-scope token; a write-scope token cannot delete, and nothing was deleted"
+	if text := resultText(t, result); !result.IsError || text != want {
+		t.Fatalf("result = %s", text)
+	}
+	if n := len(api.seen()); n != 1 {
+		t.Fatalf("forbidden delete sent %d requests, want 1", n)
+	}
+}
+
 func TestDeleteLoop_NotEnabledReturnsSoftError(t *testing.T) {
 	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
 		"DELETE /loops/loops/loop-1": {status: http.StatusNotFound, body: `{"error":{"code":"LOOPS_NOT_ENABLED","message":"disabled"}}`},
