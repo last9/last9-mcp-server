@@ -28,6 +28,9 @@ func NewGetLoopHandler(client *http.Client, cfg models.Config) func(context.Cont
 			if apiloops.IsNotEnabled(err) {
 				return utils.ToolErrorResult(err.Error()), nil, nil
 			}
+			if isUpstreamStatus(err, http.StatusNotFound) {
+				return loopNotFoundResult(id), nil, nil
+			}
 			return nil, nil, err
 		}
 		return jsonResult(detail, loopsDetailLink(cfg, id)), nil, nil

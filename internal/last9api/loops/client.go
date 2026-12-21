@@ -203,6 +203,7 @@ type wireLoop struct {
 	LastRunCamel    json.RawMessage `json:"lastRun"`
 	Graph           json.RawMessage `json:"graph"`
 	SetupGaps       []string        `json:"setup_gaps"`
+	Version         *int64          `json:"version"`
 }
 
 func (w wireLoop) toSummary() Summary {
@@ -221,6 +222,7 @@ func (w wireLoop) toSummary() Summary {
 		Enabled:    enabled,
 		ActionMode: mode,
 		LastRun:    decodeLastRun(firstRaw(w.LastRun, w.LastRunCamel)),
+		Version:    w.Version,
 	}
 }
 
@@ -254,29 +256,64 @@ func decodeLastRun(raw json.RawMessage) *LastRun {
 	return &LastRun{ID: wire.ID, Status: wire.Status, StartedAt: started}
 }
 
+type wireTemplateInput struct {
+	Name     string `json:"name"`
+	Required bool   `json:"required"`
+}
+
 type wireTemplate struct {
-	Slug                string   `json:"slug"`
-	Name                string   `json:"name"`
-	Description         string   `json:"description"`
-	RequiredParams      []string `json:"required_params"`
-	RequiredParamsCamel []string `json:"requiredParams"`
-	Connectors          []string `json:"connectors"`
-	Capability          string   `json:"capability"`
+	Slug                string              `json:"slug"`
+	Name                string              `json:"name"`
+	Description         string              `json:"description"`
+	RequiredParams      []string            `json:"required_params"`
+	RequiredParamsCamel []string            `json:"requiredParams"`
+	OptionalParams      []string            `json:"optional_params"`
+	OptionalParamsCamel []string            `json:"optionalParams"`
+	Inputs              []wireTemplateInput `json:"inputs"`
+	Connectors          []string            `json:"connectors"`
+	Capability          string              `json:"capability"`
+	Category            string              `json:"category"`
+	Available           *bool               `json:"available"`
+	Reason              string              `json:"reason"`
 }
 
 func (w wireTemplate) toTemplate() Template {
-	params := w.RequiredParams
-	if len(params) == 0 {
-		params = w.RequiredParamsCamel
+	required := firstNonEmpty(w.RequiredParams, w.RequiredParamsCamel)
+	optional := firstNonEmpty(w.OptionalParams, w.OptionalParamsCamel)
+	if len(required) == 0 && len(optional) == 0 && len(w.Inputs) > 0 {
+		for _, in := range w.Inputs {
+			if in.Name == "" {
+				continue
+			}
+			if in.Required {
+				required = append(required, in.Name)
+			} else {
+				optional = append(optional, in.Name)
+			}
+		}
+	}
+	capability := w.Capability
+	if capability == "" {
+		capability = w.Category
 	}
 	return Template{
 		Slug:           w.Slug,
 		Name:           w.Name,
 		Description:    w.Description,
-		RequiredParams: params,
+		RequiredParams: required,
+		OptionalParams: optional,
 		Connectors:     w.Connectors,
-		Capability:     w.Capability,
+		Capability:     capability,
+		Available:      w.Available,
+		Reason:         w.Reason,
 	}
+}
+
+func firstNonEmpty(a, b []string) []string {
+	if len(a) > 0 {
+		return a
+	}
+	return b
 }
 
 func setupGaps(w wireLoop) []string {
@@ -335,7 +372,7 @@ func redactValue(v any) any {
 }
 
 func shouldRedact(key string, genericValue bool) bool {
-	return secretKey(key) ||
+	return IsSecretKey(key) ||
 		strings.EqualFold(key, "url") ||
 		genericValue && strings.EqualFold(key, "value")
 }
@@ -343,16 +380,17 @@ func shouldRedact(key string, genericValue bool) bool {
 func hasSecretNameValue(v map[string]any) bool {
 	for key, raw := range v {
 		value, ok := raw.(string)
-		if ok && (strings.EqualFold(key, "key") || strings.EqualFold(key, "name") || strings.EqualFold(key, "header")) && secretKey(value) {
+		if ok && (strings.EqualFold(key, "key") || strings.EqualFold(key, "name") || strings.EqualFold(key, "header")) && IsSecretKey(value) {
 			return true
 		}
 	}
 	return false
 }
 
-func secretKey(k string) bool {
+// IsSecretKey reports whether a field or key name may hold credential material.
+func IsSecretKey(k string) bool {
 	lower := strings.ToLower(k)
-	for _, needle := range []string{"token", "secret", "password", "authorization", "cookie", "webhook", "api_key", "api-key", "apikey"} {
+	for _, needle := range []string{"token", "secret", "password", "authorization", "cookie", "webhook", "api_key", "api-key", "apikey", "credential"} {
 		if strings.Contains(lower, needle) {
 			return true
 		}

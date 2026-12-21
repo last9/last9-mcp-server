@@ -35,6 +35,9 @@ var writeTools = map[string]struct{ destructive, idempotent bool }{
 	"create_alert_group":          {destructive: false, idempotent: false},
 	"create_dynamic_probe":        {destructive: false, idempotent: false},
 	"delete_dynamic_probe":        {destructive: true, idempotent: true},
+	"set_loop_lifecycle":          {destructive: false, idempotent: true},
+	"run_loop":                    {destructive: false, idempotent: false},
+	"delete_loop":                 {destructive: true, idempotent: true},
 }
 
 func TestDumpToolsServesAnnotations(t *testing.T) {
