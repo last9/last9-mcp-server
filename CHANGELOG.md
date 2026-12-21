@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `get_service_profile` no longer emits an empty `/service-catalog/<service>` APM deep link for logs-only services; it links to `/logs` filtered by `ServiceName`, opened on the service's log index when the profile lists only non-default indexes; both links and the index lookup use the selected `datasource`'s region and cluster. It omits `reference_url` when that index cannot be resolved, no telemetry signals are present, or the profile cannot be parsed (#947).
 - `execute_code` workers no longer die with "out of memory" while their heap holds a few MiB: the address-space cap now reserves 128 MiB for Go runtime arena reservations beyond the 64 MiB budget, and a worker that does run out of memory reports whether the script crossed its budget or hit a server-side limit (#897).
 - The npm installer passes archive and destination paths directly to `unzip` and `tar` so shell characters in directory names no longer change where files are extracted (#946).
 - Dashboard create, update and patch writes reject unsupported query-expression and incomplete static, label or adhoc variables before writing, while dashboard previews report the same failures and tool schemas expose every supported variable field, so successful writes no longer lose variable configuration on readback (#871).
@@ -91,6 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `prometheus_instant_query` accepts the Prometheus `time` argument as RFC3339 or positive Unix seconds and rejects non-positive or conflicting evaluation times (#625).
 
 ### Changed
+- `list_loop_templates` now decodes optional template parameters (`optional_params`), availability status (`available`, `reason`), and `category` fallback for `capability` when templates declare structured `inputs` (#936).
 - Deep links across all tools now emit absolute `https://<host>/v2/organizations/{org}/...` URLs derived from the configured `APIHost` / JWT `aud` host (defaulting to `https://app.last9.io`) so standalone MCP clients receive directly clickable links (#885).
 - `execute_code` no longer copies successful inner calls' raw `evidence` into its text content block, which clients such as Claude Code pass to the model; the text keeps the script output and each call's tool, arguments, timing and error state, failed calls keep their error evidence, and `structuredContent` still carries the full evidence for audit logs and evals (#891).
 - CI uses [tare-mcp](https://github.com/marketplace/actions/tare-mcp) to enforce separate token budgets for standard and Code Mode catalogs with and without writes. It reports the largest tool and schema changes on pull requests and checks the default catalog badge. Refresh the badge with `make tare-badge` (#884).
