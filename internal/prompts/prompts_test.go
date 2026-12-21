@@ -633,7 +633,7 @@ func TestGetServiceOperationsSummaryDescriptionKeepsRoutingSteps(t *testing.T) {
 	desc := prompts.GetServiceOperationsSummaryDescription
 	for _, phrase := range []string{
 		"never pass `limit` or `sort_by`",
-		"`response_time[\"0.95\"]` descending",
+		"`response_time[\"p95\"]` descending",
 		"`get_service_profile` first",
 		"follow signal_shape and telemetry",
 		"last9://reference/investigation",
@@ -645,6 +645,10 @@ func TestGetServiceOperationsSummaryDescriptionKeepsRoutingSteps(t *testing.T) {
 		if !strings.Contains(desc, phrase) {
 			t.Errorf("get_service_operations_summary description missing %q", phrase)
 		}
+	}
+	// response_time is keyed p95/p90/p50/avg/max; a quantile key sends agents to a missing field.
+	if strings.Contains(desc, `"0.95"`) {
+		t.Errorf("get_service_operations_summary description names response_time key \"0.95\"; the handler emits \"p95\"")
 	}
 }
 

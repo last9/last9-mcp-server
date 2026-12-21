@@ -149,7 +149,7 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		"on-call-runbook/references/tool_recipes.md":            "fa46d56d2485945461e81000f2053872158cbd0a626ed36ce0641412b584b100",
 		"scoped-log-attribute-discovery/SKILL.md":               "6470c0e42bc841585981db575252f61a097cc0aeb3710b3d5197129311df603d",
 		"scoped-log-attribute-discovery/references/partials.md": "f69fa92e593dd01f745c71d6a21ca0b53cf9baf775e9b6f16f0a5cfd8057cfd3",
-		"investigate-latency-spike/references/investigation.md": "f94a1cdc56f941cec71e7e86a76a7c495662525f1e8a5d8a5c5bb32af8538c3c",
+		"investigate-latency-spike/references/investigation.md": "ef7b9f447007fd4f8717febda75e7786637c70356d1c3755f0cd069ad517e5e9",
 		"author-alert/references/alerting.md":                   "1cc4497211d307be900dddaac88a7548fdc570e9b5c11ef7de8018de3fde9b1c",
 	}
 	for path, digest := range want {
