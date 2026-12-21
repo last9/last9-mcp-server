@@ -25,8 +25,36 @@ type CreateDynamicProbeArgs struct {
 	CaptureBodies bool    `json:"capture_bodies,omitempty" jsonschema:"Opt-in redacted request/response body prefix capture (default false)"`
 }
 
+// Caps the sensor documents; zero means "use the sensor default" for both.
+const (
+	maxProbeCaptures   = 100
+	maxProbeTTLSeconds = 600
+)
+
+// validate rejects out-of-range filters and limits before the probe is armed, so an
+// agent gets a per-argument error instead of whatever the sensor does with them.
+func (a CreateDynamicProbeArgs) validate() error {
+	var errs []error
+	if a.MinStatus != 0 && (a.MinStatus < 100 || a.MinStatus > 599) {
+		errs = append(errs, fmt.Errorf("min_status must be an HTTP status code from 100 to 599, got %d", a.MinStatus))
+	}
+	if a.MinDurationMs < 0 {
+		errs = append(errs, fmt.Errorf("min_duration_ms must not be negative, got %v", a.MinDurationMs))
+	}
+	if a.MaxCaptures < 0 || a.MaxCaptures > maxProbeCaptures {
+		errs = append(errs, fmt.Errorf("max_captures must be from 1 to %d (omit for the default), got %d", maxProbeCaptures, a.MaxCaptures))
+	}
+	if a.TTLSeconds < 0 || a.TTLSeconds > maxProbeTTLSeconds {
+		errs = append(errs, fmt.Errorf("ttl_seconds must be from 1 to %d (omit for the default), got %d", maxProbeTTLSeconds, a.TTLSeconds))
+	}
+	return errors.Join(errs...)
+}
+
 func NewCreateDynamicProbeHandler(client *http.Client, cfg models.Config) mcp.ToolHandlerFor[CreateDynamicProbeArgs, any] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args CreateDynamicProbeArgs) (*mcp.CallToolResult, any, error) {
+		if err := args.validate(); err != nil {
+			return errResult(err), nil, nil
+		}
 		api, err := newAPIClient(client, cfg)
 		if err != nil {
 			return errResult(err), nil, nil

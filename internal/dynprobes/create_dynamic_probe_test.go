@@ -11,7 +11,55 @@ import (
 
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestCreateDynamicProbeRejectsOutOfRangeArgsBeforeCalling(t *testing.T) {
+	tests := []struct {
+		name string
+		args CreateDynamicProbeArgs
+		want string // empty: accepted
+	}{
+		{name: "limits", args: CreateDynamicProbeArgs{MinStatus: 599, MinDurationMs: 0.5, MaxCaptures: 100, TTLSeconds: 600}},
+		{name: "lowest status", args: CreateDynamicProbeArgs{MinStatus: 100}},
+		{name: "status below range", args: CreateDynamicProbeArgs{MinStatus: 99}, want: "min_status"},
+		{name: "status above range", args: CreateDynamicProbeArgs{MinStatus: 600}, want: "min_status"},
+		{name: "negative latency", args: CreateDynamicProbeArgs{MinDurationMs: -5}, want: "min_duration_ms"},
+		{name: "negative captures", args: CreateDynamicProbeArgs{MaxCaptures: -1}, want: "max_captures"},
+		{name: "captures over cap", args: CreateDynamicProbeArgs{MaxCaptures: 101}, want: "max_captures"},
+		{name: "negative ttl", args: CreateDynamicProbeArgs{TTLSeconds: -1}, want: "ttl_seconds"},
+		{name: "ttl over cap", args: CreateDynamicProbeArgs{TTLSeconds: 601}, want: "ttl_seconds"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"probe-1"}`))
+			}))
+			defer srv.Close()
+
+			res, _, err := NewCreateDynamicProbeHandler(srv.Client(), models.Config{DynamicProbesURL: srv.URL})(
+				context.Background(), nil, tt.args,
+			)
+			if err != nil {
+				t.Fatalf("unexpected protocol error: %v", err)
+			}
+			if tt.want == "" {
+				if res.IsError || calls != 1 {
+					t.Fatalf("want accepted with 1 call, got calls=%d res=%+v", calls, res)
+				}
+				return
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			if !res.IsError || calls != 0 || !strings.Contains(text, tt.want) {
+				t.Fatalf("want rejection naming %s with 0 calls, got calls=%d text=%q", tt.want, calls, text)
+			}
+		})
+	}
+}
 
 func TestCreateDynamicProbe(t *testing.T) {
 	var authHeader string
