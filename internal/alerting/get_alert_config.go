@@ -31,7 +31,7 @@ type GetAlertConfigArgs struct {
 	OnlyWithoutNotificationChannel bool     `json:"only_without_notification_channel,omitempty" jsonschema:"Missing per-entity bindings"`
 	NotificationChannelTypes       []string `json:"notification_channel_types,omitempty" jsonschema:"Per-entity channel types"`
 	NotificationChannelNames       []string `json:"notification_channel_names,omitempty" jsonschema:"Channel names"`
-	NotificationChannelSeverities  []string `json:"notification_channel_severities,omitempty" jsonschema:"Binding severities"`
+	NotificationChannelSeverities  []string `json:"notification_channel_severities,omitempty" jsonschema:"Binding severities: breach or threat"`
 }
 
 func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetAlertConfigArgs) (*mcp.CallToolResult, any, error) {
