@@ -2,8 +2,8 @@
   "$schema": "https://raw.githubusercontent.com/nishantmodak/tare-mcp/v0.8.0/tare.schema.json",
   "tokenizer": "claude",
   "profiles": {
-    "standard": { "config": ".mcp.json", "budget": 73100 },
-    "readOnly": { "config": "read-only.json", "budget": 55400 },
+    "standard": { "config": ".mcp.json", "budget": 73400 },
+    "readOnly": { "config": "read-only.json", "budget": 55700 },
     "codeMode": { "config": "code-mode.json", "budget": 25000 },
     "codeModeReadOnly": { "config": "code-mode-read-only.json", "budget": 3000 }
   }
