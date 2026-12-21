@@ -1,7 +1,7 @@
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { execSync, execFileSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const os = require('os');
 
 // Get version from package.json
@@ -67,10 +67,10 @@ const download = (url) => {
         try {
           if (platform === 'win32') {
             // Extract zip file (requires unzip or similar)
-            execSync(`cd "${distDir}" && unzip -o "${tempArchivePath}"`);
+            execFileSync('unzip', ['-o', tempArchivePath], { cwd: distDir });
           } else {
             // Extract tar.gz file
-            execSync(`tar -xzf "${tempArchivePath}" -C "${distDir}"`);
+            execFileSync('tar', ['-xzf', tempArchivePath, '-C', distDir]);
           }
           console.log('Archive extracted');
 
