@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `get_service_logs` asks clients with MCP form elicitation to choose among two or three close service-name matches after an empty lookup, then retries with the selected exact name; signed, one-time state rejects altered choices, while legacy clients retain the existing empty-result response (#789).
 - Tools that accept `env` now also accept `environment` (and vice versa) across standard MCP and Code Mode calls, with zero extra schema tokens; an explicit non-blank canonical field always wins on conflicts, and non-string aliases remain rejected (#942).
 - Log, trace, dashboard preview/validation, pattern, and workspace overview query tools accept an optional `region` that resolves a unique cached datasource (including `ClusterID` for deep links) and rejects missing or ambiguous matches before I/O (#716).
 - `get_alert_evidence` attributes a firing alert episode to ranked contributing dimensions and returns pre-scoped related searches (#926).
