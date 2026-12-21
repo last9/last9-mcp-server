@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"last9-mcp/internal/apm"
 	"last9-mcp/internal/toolsets"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -127,7 +128,7 @@ func fullCatalog() []EventDescriptor {
 				"properties": map[string]any{
 					"service_name": map[string]any{"type": "string", "description": "Optional service filter."},
 					"env":          map[string]any{"type": "string", "description": "Optional environment filter."},
-					"max_services": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Max services per poll."},
+					"max_services": map[string]any{"type": "integer", "minimum": 1, "maximum": apm.DeviationResultCap, "description": "Max services per poll."},
 				},
 			},
 			PayloadSchema: map[string]any{
