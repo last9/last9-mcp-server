@@ -17,7 +17,7 @@ import (
 
 var createNextSteps = []string{
 	"Review the loop with get_loop using this loop_id.",
-	"Dry-run with run_loop (dry_run true).",
+	"Dry-run with run_loop (dry_run defaults to true) using this loop_id.",
 	"Publish or enable only through set_loop_lifecycle after the user confirms; this create never goes live.",
 }
 

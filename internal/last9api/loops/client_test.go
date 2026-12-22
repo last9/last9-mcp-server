@@ -334,6 +334,38 @@ func TestGet_UnwrapsLoopEnvelope(t *testing.T) {
 	}
 }
 
+func TestGet_DecodesLastRunAtFallback(t *testing.T) {
+	tests := []struct {
+		name      string
+		fieldJSON string
+		want      *LastRun
+	}{
+		{name: "camelCase lastRunAt", fieldJSON: `"lastRunAt":"2026-12-22T08:00:00Z"`, want: &LastRun{StartedAt: "2026-12-22T08:00:00Z"}},
+		{name: "snake_case last_run_at", fieldJSON: `"last_run_at":"2026-12-22T08:01:00Z"`, want: &LastRun{StartedAt: "2026-12-22T08:01:00Z"}},
+		{name: "null lastRunAt", fieldJSON: `"lastRunAt":null`, want: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, `{"loop":{"id":"aut_1","name":"RCA","status":"published","enabled":false,"actionMode":"simulated",`+tc.fieldJSON+`}}`)
+			})
+			detail, err := GetLoop(context.Background(), c, "aut_1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == nil {
+				if detail.LastRun != nil {
+					t.Fatalf("LastRun = %+v, want nil", detail.LastRun)
+				}
+				return
+			}
+			if detail.LastRun == nil || detail.LastRun.StartedAt != tc.want.StartedAt {
+				t.Fatalf("LastRun = %+v, want %+v", detail.LastRun, tc.want)
+			}
+		})
+	}
+}
+
 func TestListTemplates_CapabilityFilter(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != orgPrefix+"/loops/templates" {
