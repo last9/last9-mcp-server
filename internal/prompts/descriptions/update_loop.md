@@ -1,9 +1,5 @@
-Edit an existing Loop without deleting and recreating it, preserving run history. Pass at least one of `name`, `description`, `params`, `throttle`, or `clear_throttle`. Lifecycle changes (`status`, `enabled`, `action_mode`) are never changed here — use `set_loop_lifecycle`.
+Refine an existing Loop in place, keeping its `loop_id` and run history. Create a loop once with `create_loop` and keep its `loop_id`; never delete and recreate a loop to change it.
 
-- `loop_id`: (Required) Loop id from `list_loops` or `create_loop`.
-- `name`: New display name (non-blank).
-- `description`: New description text.
-- `params`: Map of scalar overrides patched into the existing graph (e.g. `channel`, `cron`, `timezone`, `dashboard_id`, `email`, `promql`, `config.<key>`, or `<node_id>.<param>`). Unknown keys return the editable fields on the loop.
-- `throttle`: `{key, window_minutes}` where `window_minutes` is 1–525600 minutes.
-- `clear_throttle`: `true` to remove throttling (cannot be combined with `throttle`).
-- `version`: Optional optimistic-concurrency version. Omitting it reads the current version first; on a 409 conflict, call `get_loop` and retry.
+Pass at least one of `name`, `description`, `params`, `throttle` or `clear_throttle`. `params` patches scalar values in the existing graph; an unknown key returns the loop's editable fields. Lifecycle (`status`, `enabled`, `action_mode`) changes only through `set_loop_lifecycle`.
+
+`version` defaults to the current one; on a version conflict, re-read with `get_loop` and retry. Returns the updated loop summary with its new `version`.
