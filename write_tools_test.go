@@ -102,6 +102,10 @@ var writeToolFixtures = map[string]writeToolFixture{
 		reads: map[string]string{"/dashboards/dash-1": `{"dashboard":{"id":"dash-1"}}`},
 	},
 	"create_alert_health_loop": {args: `{"params":{"channel":"#ops"}}`},
+	"update_loop": {
+		args:  `{"loop_id":"loop-1","name":"renamed"}`,
+		reads: map[string]string{"/loops/loops/loop-1": `{"id":"loop-1","name":"triage","version":3,"graph":{"nodes":[],"edges":[]}}`},
+	},
 	"set_loop_lifecycle": {
 		args:  `{"loop_id":"loop-1","status":"published"}`,
 		reads: map[string]string{"/loops/loops/loop-1": `{"id":"loop-1","name":"triage","version":3}`},
@@ -312,6 +316,7 @@ func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 		"create_alert_investigation_loop": {"", "{}", `{"loop":{}}`},
 		"create_dashboard_report_loop":    {"", "{}", `{"loop":{}}`},
 		"create_alert_health_loop":        {"", "{}", `{"loop":{}}`},
+		"update_loop":                     {"", "{}", "<html>ok</html>"},
 		"set_loop_lifecycle":              {"", "{}", "<html>ok</html>"},
 		"run_loop":                        {"", "{}", "<html>ok</html>"},
 	}
