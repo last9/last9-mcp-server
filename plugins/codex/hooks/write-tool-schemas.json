@@ -2111,5 +2111,71 @@
       "dashboard"
     ],
     "type": "object"
+  },
+  "update_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "clear_throttle": {
+        "description": "Set true to remove loop throttling; cannot be combined with throttle",
+        "type": "boolean"
+      },
+      "description": {
+        "description": "New description; omit to keep current",
+        "type": [
+          "null",
+          "string"
+        ]
+      },
+      "loop_id": {
+        "description": "(Required) Loop id from list_loops or create_loop",
+        "type": "string"
+      },
+      "name": {
+        "description": "New display name; omit to keep current",
+        "type": [
+          "null",
+          "string"
+        ]
+      },
+      "params": {
+        "additionalProperties": true,
+        "description": "Parameter overrides applied to the existing graph (e.g. channel, cron, timezone, dashboard_id, email, promql, node_id.param, config.key)",
+        "properties": {},
+        "type": "object"
+      },
+      "throttle": {
+        "additionalProperties": false,
+        "description": "Set or replace loop throttling; omit to keep current",
+        "properties": {
+          "key": {
+            "description": "(Required) Dedup key template, e.g. the event service field",
+            "type": "string"
+          },
+          "window_minutes": {
+            "description": "(Required) Throttle window in minutes (1-525600)",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "window_minutes"
+        ],
+        "type": [
+          "null",
+          "object"
+        ]
+      },
+      "version": {
+        "description": "Loop version you last read; omit to use the current version from get_loop",
+        "type": [
+          "null",
+          "integer"
+        ]
+      }
+    },
+    "required": [
+      "loop_id"
+    ],
+    "type": "object"
   }
 }
