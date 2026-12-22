@@ -295,12 +295,16 @@ func TestTasksDoNotPromoteToolsOutsideActiveToolset(t *testing.T) {
 }
 
 func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
+	// The threshold leaves fast_read ample headroom on a loaded -race runner;
+	// slow_read blocks until released, so its promotion never depends on timing.
+	const adaptiveThreshold = 250 * time.Millisecond
 	store := newMemoryTaskStore(16, time.Now)
 	var detachedAlive atomic.Bool
 	releaseHeavy := make(chan struct{})
+	releaseSlow := make(chan struct{})
 	handler := newTasksTestHandler(t, tasksOptions{
 		Store:             store,
-		AdaptiveThreshold: 30 * time.Millisecond,
+		AdaptiveThreshold: adaptiveThreshold,
 		PollInterval:      10 * time.Millisecond,
 		HeavyTools:        map[string]struct{}{"get_logs": {}},
 		ReadOnlyTools: map[string]bool{
@@ -323,11 +327,11 @@ func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "fast-done"}}}, nil, nil
 		})
 		mcp.AddTool(s, &mcp.Tool{Name: "slow_read", Annotations: readOnlyTool("Slow Read")}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
-			time.Sleep(60 * time.Millisecond)
+			<-releaseSlow
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow-done"}}}, nil, nil
 		})
 		mcp.AddTool(s, &mcp.Tool{Name: "write_tool", Annotations: writeTool("Write Tool", false, false)}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
-			time.Sleep(60 * time.Millisecond)
+			time.Sleep(adaptiveThreshold + 50*time.Millisecond)
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "write-done"}}}, nil, nil
 		})
 	})
@@ -358,15 +362,7 @@ func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 	taskID := heavyRes["taskId"].(string)
 	close(releaseHeavy)
 
-	var final map[string]any
-	for range 30 {
-		_, _, pollRaw := (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
-		final = decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
-		if final["status"] == "completed" {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	final := awaitTaskCompleted(t, handler, sessionID, taskID)
 	if final["status"] != "completed" || !detachedAlive.Load() {
 		t.Fatalf("heavy task did not complete with detached lifetime: final=%v detached=%v", final, detachedAlive.Load())
 	}
@@ -376,17 +372,24 @@ func TestTasksHeavyAllowlistAdaptiveAndWriteExclusion(t *testing.T) {
 	if slowRes["resultType"] != "task" {
 		t.Fatalf("slow_read did not promote to task: %s", raw)
 	}
-	slowID := slowRes["taskId"].(string)
-	for range 30 {
-		_, _, pollRaw := (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+slowID+`"}}`)
-		final = decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
-		if final["status"] == "completed" {
-			break
+	close(releaseSlow)
+	if final = awaitTaskCompleted(t, handler, sessionID, slowRes["taskId"].(string)); final["status"] != "completed" {
+		t.Fatalf("slow_read task did not complete: %v", final)
+	}
+}
+
+// awaitTaskCompleted polls tasks/get until the task completes or a generous
+// deadline passes, returning the last observed task.
+func awaitTaskCompleted(t *testing.T, handler http.Handler, sessionID, taskID string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, _, raw := (tasksHTTPClient{handler}).postWithTasks(t, sessionID, `{"jsonrpc":"2.0","id":5,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+		task := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
+		if task["status"] == "completed" || time.Now().After(deadline) {
+			return task
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-	if final["status"] != "completed" {
-		t.Fatalf("slow_read task did not complete: %v", final)
 	}
 }
 
