@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -123,6 +124,9 @@ func isMessageOrBatch(line []byte) bool {
 		if err != nil {
 			return false
 		}
+		if _, err := exactID(decodeID(message)); err != nil {
+			return false
+		}
 		if request, ok := decoded.(*jsonrpc.Request); ok && request.IsCall() {
 			if calls[request.ID] {
 				return false
@@ -137,17 +141,39 @@ func isMessageOrBatch(line []byte) bool {
 // request whose ID can be echoed.
 func requestID(line []byte) jsonrpc.ID {
 	var request struct {
-		ID     any             `json:"id"`
 		Method json.RawMessage `json:"method"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(line))
-	decoder.UseNumber()
-	if err := decoder.Decode(&request); err != nil || request.Method == nil {
+	if err := json.Unmarshal(line, &request); err != nil || request.Method == nil {
 		return jsonrpc.ID{}
 	}
-	id, err := jsonrpc.MakeID(request.ID)
+	id, err := exactID(decodeID(line))
 	if err != nil {
 		return jsonrpc.ID{}
 	}
 	return id
+}
+
+// decodeID returns the "id" of message, keeping a number as its literal, or nil.
+func decodeID(message []byte) any {
+	var fields struct {
+		ID any `json:"id"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(message))
+	decoder.UseNumber()
+	if err := decoder.Decode(&fields); err != nil {
+		return nil
+	}
+	return fields.ID
+}
+
+// exactID converts id like [jsonrpc.MakeID], but rejects a number that is not an
+// int64 literal: MakeID truncates it (0.1 becomes 0), so the reply would answer
+// a different request.
+func exactID(id any) (jsonrpc.ID, error) {
+	if number, ok := id.(json.Number); ok {
+		if _, err := strconv.ParseInt(number.String(), 10, 64); err != nil {
+			return jsonrpc.ID{}, fmt.Errorf("request ID %s is not an integer", number)
+		}
+	}
+	return jsonrpc.MakeID(id)
 }
