@@ -77,6 +77,63 @@ func TestGetLoopsStatus_Enabled(t *testing.T) {
 	}
 }
 
+// An agent must be able to tell "nothing connected" from "lookup failed": the
+// first serves an empty list, the second omits the field and names it in
+// readiness_unavailable.
+func TestGetLoopsStatus_ReadinessEmptyVersusFailed(t *testing.T) {
+	cases := []struct {
+		name            string
+		connectorsCode  int
+		connectorsBody  string
+		wantConnectors  string
+		wantUnavailable string
+	}{
+		{name: "none connected", connectorsCode: http.StatusOK, connectorsBody: `{"connectors":[{"slug":"slack","connected":false}]}`, wantConnectors: `"connected_connectors":[]`},
+		{name: "lookup failed", connectorsCode: http.StatusInternalServerError, connectorsBody: `{"error":"boom"}`, wantUnavailable: `"readiness_unavailable":["connected_connectors"]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case orgPrefix + "/loops/loops":
+					_, _ = io.WriteString(w, `[]`)
+				case orgPrefix + "/loops/connectors":
+					w.WriteHeader(tc.connectorsCode)
+					_, _ = io.WriteString(w, tc.connectorsBody)
+				case orgPrefix + "/slack/channels":
+					_, _ = io.WriteString(w, `{"channels":[]}`)
+				case orgPrefix + "/github/installation/repositories":
+					_, _ = io.WriteString(w, `{"repositories":[]}`)
+				default:
+					t.Errorf("path = %q", r.URL.Path)
+					http.Error(w, "unexpected path", http.StatusBadRequest)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			result, _, err := NewGetLoopsStatusHandler(srv.Client(), testCfg(srv.URL+orgPrefix))(context.Background(), nil, emptyArgs{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := result.Content[0].(*mcp.TextContent).Text
+			if tc.wantConnectors != "" && !strings.Contains(text, tc.wantConnectors) {
+				t.Fatalf("want %s in %s", tc.wantConnectors, text)
+			}
+			if tc.wantUnavailable == "" && strings.Contains(text, "readiness_unavailable") {
+				t.Fatalf("unexpected readiness_unavailable in %s", text)
+			}
+			if tc.wantUnavailable != "" {
+				if strings.Contains(text, "connected_connectors\":") {
+					t.Fatalf("failed lookup must omit connected_connectors: %s", text)
+				}
+				if !strings.Contains(text, tc.wantUnavailable) {
+					t.Fatalf("want %s in %s", tc.wantUnavailable, text)
+				}
+			}
+		})
+	}
+}
+
 func TestGetLoopsStatus_NotEnabled(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
