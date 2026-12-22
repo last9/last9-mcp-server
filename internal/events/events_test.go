@@ -2298,9 +2298,25 @@ func TestManagerCursorRejectionsCarryRecoveryHint(t *testing.T) {
 		if err := json.Unmarshal(rpcErr.Data, &data); err != nil {
 			t.Fatalf("%s: unmarshal error data %q: %v", name, rpcErr.Data, err)
 		}
-		if hint, _ := data["hint"].(string); !strings.Contains(hint, "Omit cursor") {
-			t.Fatalf("%s: hint = %q, want omit cursor guidance", name, hint)
+		if hint, _ := data["hint"].(string); !strings.Contains(hint, "Omit cursor") || !strings.Contains(hint, "get_change_events") {
+			t.Fatalf("%s: hint = %q, want omit cursor guidance naming get_change_events", name, hint)
 		}
+		if data["backfillTool"] != "get_change_events" {
+			t.Fatalf("%s: backfillTool = %v, want get_change_events", name, data["backfillTool"])
+		}
+	}
+
+	_, err = mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &badContinuation})
+	var mismatch *jsonrpc.Error
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("mismatched event: err = %v, want jsonrpc error", err)
+	}
+	var mismatchData map[string]any
+	if err := json.Unmarshal(mismatch.Data, &mismatchData); err != nil {
+		t.Fatalf("mismatched event: unmarshal error data %q: %v", mismatch.Data, err)
+	}
+	if mismatchData["backfillTool"] != "get_alerts" {
+		t.Fatalf("mismatched event: backfillTool = %v, want get_alerts (the polled event's tool)", mismatchData["backfillTool"])
 	}
 }
 
