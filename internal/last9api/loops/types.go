@@ -3,31 +3,60 @@ package loops
 
 import "encoding/json"
 
-// Status is the agent-facing enablement probe for Loops.
+// Status is the agent-facing enablement and connector-readiness probe for Loops.
 type Status struct {
-	Enabled bool   `json:"enabled"`
-	Reason  string `json:"reason,omitempty"`
-	Message string `json:"message,omitempty"`
+	Enabled             bool              `json:"enabled"`
+	Reason              string            `json:"reason,omitempty"`
+	Message             string            `json:"message,omitempty"`
+	ConnectedConnectors []string          `json:"connected_connectors,omitzero"`
+	SlackChannelsCount  *int              `json:"slack_channels_count,omitempty"`
+	GitHubReposCount    *int              `json:"github_repos_count,omitempty"`
+	ConnectURLs         map[string]string `json:"connect_urls,omitempty"`
+	// ReadinessUnavailable names readiness fields whose lookup failed, so an
+	// omitted field is never mistaken for "nothing connected".
+	ReadinessUnavailable []string `json:"readiness_unavailable,omitempty"`
+}
+
+// Readiness captures best-effort connector onboarding state for get_loops_status.
+// A failed lookup leaves its field nil and appends the field's JSON name to
+// Unavailable; a successful empty lookup is a non-nil empty slice or zero.
+type Readiness struct {
+	ConnectedConnectors []string
+	SlackChannelsCount  *int
+	GitHubReposCount    *int
+	Unavailable         []string
+}
+
+// TemplateParam describes a single template input parameter.
+type TemplateParam struct {
+	Name    string   `json:"name"`
+	Type    string   `json:"type,omitempty"`
+	Default string   `json:"default,omitempty"`
+	Options []string `json:"options,omitempty"`
+	Example string   `json:"example,omitempty"`
 }
 
 // Template summarizes a create-from-template option.
 type Template struct {
-	Slug           string   `json:"slug"`
-	Name           string   `json:"name,omitempty"`
-	Description    string   `json:"description,omitempty"`
-	RequiredParams []string `json:"required_params,omitempty"`
-	OptionalParams []string `json:"optional_params,omitempty"`
-	Connectors     []string `json:"connectors,omitempty"`
-	Capability     string   `json:"capability,omitempty"`
-	Available      *bool    `json:"available,omitempty"`
-	Reason         string   `json:"reason,omitempty"`
+	Slug           string          `json:"slug"`
+	Name           string          `json:"name,omitempty"`
+	Description    string          `json:"description,omitempty"`
+	RequiredParams []TemplateParam `json:"required_params,omitempty"`
+	OptionalParams []TemplateParam `json:"optional_params,omitempty"`
+	Connectors     []string        `json:"connectors,omitempty"`
+	Capability     string          `json:"capability,omitempty"`
+	Available      *bool           `json:"available,omitempty"`
+	Reason         string          `json:"reason,omitempty"`
 }
 
 // LastRun is a compact run pointer on a loop summary.
 type LastRun struct {
-	ID        string `json:"id,omitempty"`
-	Status    string `json:"status,omitempty"`
-	StartedAt string `json:"started_at,omitempty"`
+	ID         string `json:"id,omitempty"`
+	Status     string `json:"status,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
+	Throttled  bool   `json:"throttled,omitempty"`
+	Skipped    bool   `json:"skipped,omitempty"`
+	SkipReason string `json:"skip_reason,omitempty"`
 }
 
 // Summary is the list/get projection agents need before create or lifecycle tools.
