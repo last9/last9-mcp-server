@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- `get_logs` scan-error guidance now recommends `$containsWords` (for full IDs/tokens, using the token index) instead of `$contains`, and `get_logs` and `get_log_patterns` classify HTTP 429 responses as `rate_limited` with narrowing guidance instead of a plain error; the `Retry-After` header is not surfaced (#958).
 - `list_loop_templates` returns typed `required_params` and `optional_params` (`name`, `type`, `default`, `options`, `example`), derives `connectors` from template graphs when omitted, and excludes unavailable templates by default (`include_unavailable: true` to include them) (#957).
 - `get_loops_status` reports best-effort connector readiness (`connected_connectors`, `slack_channels_count`, `github_repos_count`, and environment-scoped `connect_urls`) when Loops is enabled; an empty lookup serves `[]` or `0`, a failed one is logged and named in `readiness_unavailable` (#957).
 - `get_loop` reports richer `setup_gaps` (empty graphs, missing triggers, `replace-with-*` placeholders, and unset Slack/email/GitHub delivery fields) and preserves non-empty redacted `nodes`/`edges` in `graph_summary` by falling back to a compact skeleton for graphs over 8 KiB (#957).
@@ -103,7 +104,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `prometheus_instant_query` accepts the Prometheus `time` argument as RFC3339 or positive Unix seconds and rejects non-positive or conflicting evaluation times (#625).
 
 ### Changed
-- `get_logs` scan-error guidance now recommends `$containsWords` (for full IDs/tokens, using the token index) instead of `$contains`, and `get_logs` and `get_log_patterns` classify HTTP 429 responses as `rate_limited` with narrowing guidance instead of a plain error (#958).
 - `list_loop_templates` now decodes optional template parameters (`optional_params`), availability status (`available`, `reason`), and `category` fallback for `capability` when templates declare structured `inputs` (#936).
 - Deep links across all tools now emit absolute `https://<host>/v2/organizations/{org}/...` URLs derived from the configured `APIHost` / JWT `aud` host (defaulting to `https://app.last9.io`) so standalone MCP clients receive directly clickable links (#885).
 - `execute_code` no longer copies successful inner calls' raw `evidence` into its text content block, which clients such as Claude Code pass to the model; the text keeps the script output and each call's tool, arguments, timing and error state, failed calls keep their error evidence, and `structuredContent` still carries the full evidence for audit logs and evals (#891).
