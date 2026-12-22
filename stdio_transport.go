@@ -98,9 +98,18 @@ func isMessageOrBatch(line []byte) bool {
 	if err := json.Unmarshal(line, &batch); err != nil {
 		batch = []json.RawMessage{line}
 	}
+	// The SDK also ends the session on a batch that repeats a request ID.
+	calls := make(map[jsonrpc.ID]bool)
 	for _, message := range batch {
-		if _, err := jsonrpc.DecodeMessage(message); err != nil {
+		decoded, err := jsonrpc.DecodeMessage(message)
+		if err != nil {
 			return false
+		}
+		if request, ok := decoded.(*jsonrpc.Request); ok && request.IsCall() {
+			if calls[request.ID] {
+				return false
+			}
+			calls[request.ID] = true
 		}
 	}
 	return len(batch) > 0

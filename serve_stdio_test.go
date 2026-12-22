@@ -120,6 +120,7 @@ func TestServeStdioSurvivesInvalidLines(t *testing.T) {
 		{"null", `null`, invalidRequest},
 		{"empty batch", `[]`, invalidRequest},
 		{"batch with a bad message", `[{"jsonrpc":"2.0","id":7,"method":"ping"},1]`, invalidRequest},
+		{"batch repeating a request ID", `[{"jsonrpc":"2.0","id":7,"method":"ping"},{"jsonrpc":"2.0","id":7,"method":"ping"}]`, invalidRequest},
 		{"unusable request ID", `{"jsonrpc":"2.0","id":{},"method":"ping"}`, invalidRequest},
 		{"response ID is not echoed", `{"id":7,"result":{}}`, invalidRequest},
 		{"request ID is echoed", `{"id":9007199254740993,"method":"ping"}`, strings.Replace(invalidRequest, `"error"`, `"id":9007199254740993,"error"`, 1)},
