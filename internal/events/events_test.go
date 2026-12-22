@@ -2249,3 +2249,35 @@ func TestAXErrorHintsOnCursorArgsAndWebhookUnavailable(t *testing.T) {
 		t.Fatalf("fallbackDelivery = %v, want poll and push", fallbacks)
 	}
 }
+
+func TestManagerCursorRejectionsCarryRecoveryHint(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, testConfig("http://unused.test"), nil)
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	badContinuation, err := encodeCursor(cursorState{
+		Event: EventChangeEventRecorded, SinceMs: now.Add(-time.Minute).UnixMilli(), Continuation: "not-a-continuation",
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCaller, err := encodeCursor(cursorState{
+		Event: EventChangeEventRecorded, Owner: "caller-a", SinceMs: now.Add(-time.Minute).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, cursor := range map[string]string{"bad_continuation": badContinuation, "different_caller": otherCaller} {
+		_, _, err := mgr.decodeCursorForOwner(cursor, EventChangeEventRecorded, now, "caller-b")
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeInvalidParams {
+			t.Fatalf("%s: err = %v, want CodeInvalidParams", name, err)
+		}
+		var data map[string]any
+		if err := json.Unmarshal(rpcErr.Data, &data); err != nil {
+			t.Fatalf("%s: unmarshal error data %q: %v", name, rpcErr.Data, err)
+		}
+		if hint, _ := data["hint"].(string); !strings.Contains(hint, "Omit cursor") {
+			t.Fatalf("%s: hint = %q, want omit cursor guidance", name, hint)
+		}
+	}
+}
