@@ -238,10 +238,14 @@ func decodeLastRun(raw json.RawMessage) *LastRun {
 		return nil
 	}
 	var wire struct {
-		ID             string `json:"id"`
-		Status         string `json:"status"`
-		StartedAt      string `json:"started_at"`
-		StartedAtCamel string `json:"startedAt"`
+		ID              string `json:"id"`
+		Status          string `json:"status"`
+		StartedAt       string `json:"started_at"`
+		StartedAtCamel  string `json:"startedAt"`
+		Throttled       bool   `json:"throttled"`
+		Skipped         bool   `json:"skipped"`
+		SkipReason      string `json:"skip_reason"`
+		SkipReasonCamel string `json:"skipReason"`
 	}
 	if json.Unmarshal(raw, &wire) != nil {
 		return nil
@@ -250,10 +254,26 @@ func decodeLastRun(raw json.RawMessage) *LastRun {
 	if started == "" {
 		started = wire.StartedAtCamel
 	}
-	if wire.ID == "" && wire.Status == "" && started == "" {
+	reason := wire.SkipReason
+	if reason == "" {
+		reason = wire.SkipReasonCamel
+	}
+	if reason != "" {
+		reason = utils.SanitizeUpstreamBody(reason)
+	}
+	throttled := wire.Throttled || strings.EqualFold(wire.Status, "throttled")
+	skipped := wire.Skipped || throttled || strings.EqualFold(wire.Status, "skipped")
+	if wire.ID == "" && wire.Status == "" && started == "" && !throttled && !skipped && reason == "" {
 		return nil
 	}
-	return &LastRun{ID: wire.ID, Status: wire.Status, StartedAt: started}
+	return &LastRun{
+		ID:         wire.ID,
+		Status:     wire.Status,
+		StartedAt:  started,
+		Throttled:  throttled,
+		Skipped:    skipped,
+		SkipReason: reason,
+	}
 }
 
 type wireTemplateInput struct {

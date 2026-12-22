@@ -25,9 +25,12 @@ type Template struct {
 
 // LastRun is a compact run pointer on a loop summary.
 type LastRun struct {
-	ID        string `json:"id,omitempty"`
-	Status    string `json:"status,omitempty"`
-	StartedAt string `json:"started_at,omitempty"`
+	ID         string `json:"id,omitempty"`
+	Status     string `json:"status,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
+	Throttled  bool   `json:"throttled,omitempty"`
+	Skipped    bool   `json:"skipped,omitempty"`
+	SkipReason string `json:"skip_reason,omitempty"`
 }
 
 // Summary is the list/get projection agents need before create or lifecycle tools.
