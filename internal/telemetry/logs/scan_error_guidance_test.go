@@ -127,7 +127,7 @@ func TestGetLogsHandler_ScanFailureCarriesGuidance(t *testing.T) {
 				StartTimeISO: "2026-10-09T00:00:00Z",
 				EndTimeISO:   "2026-10-16T00:00:00Z",
 			})
-			assertScanGuidance(t, result, err, "scan_failed", "`$contains`", "before", "`parse`", "shorten the window")
+			assertScanGuidance(t, result, err, "scan_failed", "`$containsWords`", "before", "`parse`", "shorten the window")
 		})
 	}
 }
@@ -142,7 +142,7 @@ func TestGetLogsHandler_ScanTimeoutCarriesGuidance(t *testing.T) {
 		StartTimeISO: "2026-10-09T00:00:00Z",
 		EndTimeISO:   "2026-10-16T00:00:00Z",
 	})
-	assertScanGuidance(t, result, err, "timeout", "`$contains`", "`parse`", "shorten the window")
+	assertScanGuidance(t, result, err, "timeout", "`$containsWords`", "`parse`", "shorten the window")
 }
 
 func TestGetLogsHandler_GatewayTimeoutCarriesTimeoutGuidance(t *testing.T) {
@@ -151,6 +151,36 @@ func TestGetLogsHandler_GatewayTimeoutCarriesTimeoutGuidance(t *testing.T) {
 		LogjsonQuery: wideParsePipeline, LookbackMinutes: 60,
 	})
 	assertScanGuidance(t, result, err, "timeout", "shorten the window")
+}
+
+func TestGetLogsHandler_RateLimitCarriesGuidance(t *testing.T) {
+	srv := statusLogServer(t, http.StatusTooManyRequests)
+	result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+		LogjsonQuery: wideParsePipeline, LookbackMinutes: 60,
+	})
+	if err != nil {
+		t.Fatalf("handler returned a bare error, want a result with l9_guidance: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("result must be an error result")
+	}
+	if result.Meta[utils.GuidanceCauseMetaKey] != scanCauseRateLimited {
+		t.Errorf("meta = %v, want l9_guidance_cause=%s", result.Meta, scanCauseRateLimited)
+	}
+	payload := parseToolJSONResult(t, result)
+	guidance, ok := payload["l9_guidance"].(map[string]any)
+	if !ok {
+		t.Fatalf("payload %v has no l9_guidance", payload)
+	}
+	if guidance["cause"] != scanCauseRateLimited {
+		t.Errorf("cause = %v, want %s", guidance["cause"], scanCauseRateLimited)
+	}
+	text := guidanceText(guidance)
+	for _, want := range []string{"`$containsWords`", "shorten the window", "unchanged"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("guidance %q missing %q", text, want)
+		}
+	}
 }
 
 func TestGetLogsHandler_BadRequestStaysAPlainError(t *testing.T) {
