@@ -28,6 +28,7 @@ func NewGetLoopsStatusHandler(client *http.Client, cfg models.Config) func(conte
 			status.ConnectedConnectors = readiness.ConnectedConnectors
 			status.SlackChannelsCount = readiness.SlackChannelsCount
 			status.GitHubReposCount = readiness.GitHubReposCount
+			status.ReadinessUnavailable = readiness.Unavailable
 			status.ConnectURLs = map[string]string{
 				"connectors": links.BuildLoopsConnectorsLink(""),
 				"slack":      links.BuildLoopsConnectorsLink("slack"),

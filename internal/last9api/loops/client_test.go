@@ -438,4 +438,45 @@ func TestFetchReadiness_BestEffort(t *testing.T) {
 	if r.GitHubReposCount == nil || *r.GitHubReposCount != 0 {
 		t.Fatalf("github_repos_count = %v", r.GitHubReposCount)
 	}
+	if len(r.Unavailable) != 0 {
+		t.Fatalf("unavailable = %v", r.Unavailable)
+	}
+}
+
+func TestFetchReadiness_FailedLookupsAreNamed(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case orgPrefix + "/loops/connectors":
+			w.WriteHeader(http.StatusInternalServerError)
+		case orgPrefix + "/slack/channels":
+			w.WriteHeader(http.StatusBadGateway)
+		case orgPrefix + "/github/installation/repositories":
+			_, _ = io.WriteString(w, `{"repositories":[]}`)
+		default:
+			t.Errorf("unexpected path = %q", r.URL.Path)
+			http.Error(w, "unexpected path", http.StatusBadRequest)
+		}
+	})
+	r := FetchReadiness(context.Background(), c)
+	if r.ConnectedConnectors != nil || r.SlackChannelsCount != nil {
+		t.Fatalf("failed lookups must stay nil: %+v", r)
+	}
+	if got := strings.Join(r.Unavailable, ","); got != "connected_connectors,slack_channels_count" {
+		t.Fatalf("unavailable = %q", got)
+	}
+}
+
+func TestFetchReadiness_NoConnectorsIsEmptyNotNil(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case orgPrefix + "/loops/connectors":
+			_, _ = io.WriteString(w, `{"connectors":[]}`)
+		default:
+			_, _ = io.WriteString(w, `{}`)
+		}
+	})
+	r := FetchReadiness(context.Background(), c)
+	if r.ConnectedConnectors == nil || len(r.ConnectedConnectors) != 0 {
+		t.Fatalf("connected = %#v", r.ConnectedConnectors)
+	}
 }

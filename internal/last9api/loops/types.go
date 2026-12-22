@@ -8,17 +8,23 @@ type Status struct {
 	Enabled             bool              `json:"enabled"`
 	Reason              string            `json:"reason,omitempty"`
 	Message             string            `json:"message,omitempty"`
-	ConnectedConnectors []string          `json:"connected_connectors,omitempty"`
+	ConnectedConnectors []string          `json:"connected_connectors,omitzero"`
 	SlackChannelsCount  *int              `json:"slack_channels_count,omitempty"`
 	GitHubReposCount    *int              `json:"github_repos_count,omitempty"`
 	ConnectURLs         map[string]string `json:"connect_urls,omitempty"`
+	// ReadinessUnavailable names readiness fields whose lookup failed, so an
+	// omitted field is never mistaken for "nothing connected".
+	ReadinessUnavailable []string `json:"readiness_unavailable,omitempty"`
 }
 
 // Readiness captures best-effort connector onboarding state for get_loops_status.
+// A failed lookup leaves its field nil and appends the field's JSON name to
+// Unavailable; a successful empty lookup is a non-nil empty slice or zero.
 type Readiness struct {
 	ConnectedConnectors []string
 	SlackChannelsCount  *int
 	GitHubReposCount    *int
+	Unavailable         []string
 }
 
 // TemplateParam describes a single template input parameter.

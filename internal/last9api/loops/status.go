@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sort"
 
@@ -30,17 +31,29 @@ func ProbeEnabled(ctx context.Context, c *last9api.Client) (bool, error) {
 	return false, mapError(err)
 }
 
-// FetchReadiness calls GET /loops/connectors, GET /slack/channels, and
-// GET /github/installation/repositories on a best-effort basis.
+// FetchReadiness calls GET /loops/connectors, GET /slack/channels and
+// GET /github/installation/repositories on a best-effort basis: a failed
+// lookup is logged and named in Readiness.Unavailable, never fatal.
 func FetchReadiness(ctx context.Context, c *last9api.Client) Readiness {
 	var r Readiness
-	r.ConnectedConnectors = fetchConnectedConnectors(ctx, c)
-	r.SlackChannelsCount = fetchSlackChannelsCount(ctx, c)
-	r.GitHubReposCount = fetchGitHubReposCount(ctx, c)
+	unavailable := func(field string, err error) {
+		slog.WarnContext(ctx, "loops readiness lookup failed", "field", field, "error", err)
+		r.Unavailable = append(r.Unavailable, field)
+	}
+	var err error
+	if r.ConnectedConnectors, err = fetchConnectedConnectors(ctx, c); err != nil {
+		unavailable("connected_connectors", err)
+	}
+	if r.SlackChannelsCount, err = fetchSlackChannelsCount(ctx, c); err != nil {
+		unavailable("slack_channels_count", err)
+	}
+	if r.GitHubReposCount, err = fetchGitHubReposCount(ctx, c); err != nil {
+		unavailable("github_repos_count", err)
+	}
 	return r
 }
 
-func fetchConnectedConnectors(ctx context.Context, c *last9api.Client) []string {
+func fetchConnectedConnectors(ctx context.Context, c *last9api.Client) ([]string, error) {
 	var payload struct {
 		Connectors []struct {
 			Slug      string `json:"slug"`
@@ -48,7 +61,7 @@ func fetchConnectedConnectors(ctx context.Context, c *last9api.Client) []string 
 		} `json:"connectors"`
 	}
 	if err := c.Do(ctx, "list loop connectors", last9api.Request{Method: http.MethodGet, Path: pathLoopConnectors}, &payload, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(maxResponseBytes)); err != nil {
-		return nil
+		return nil, err
 	}
 	out := make([]string, 0, len(payload.Connectors))
 	for _, conn := range payload.Connectors {
@@ -57,10 +70,10 @@ func fetchConnectedConnectors(ctx context.Context, c *last9api.Client) []string 
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
-func fetchSlackChannelsCount(ctx context.Context, c *last9api.Client) *int {
+func fetchSlackChannelsCount(ctx context.Context, c *last9api.Client) (*int, error) {
 	var payload struct {
 		Channels []json.RawMessage `json:"channels"`
 	}
@@ -69,10 +82,10 @@ func fetchSlackChannelsCount(ctx context.Context, c *last9api.Client) *int {
 		return zeroIfNotFound(err)
 	}
 	n := len(payload.Channels)
-	return &n
+	return &n, nil
 }
 
-func fetchGitHubReposCount(ctx context.Context, c *last9api.Client) *int {
+func fetchGitHubReposCount(ctx context.Context, c *last9api.Client) (*int, error) {
 	var payload struct {
 		Repositories []json.RawMessage `json:"repositories"`
 		TotalCount   int               `json:"total_count"`
@@ -85,14 +98,16 @@ func fetchGitHubReposCount(ctx context.Context, c *last9api.Client) *int {
 	if n == 0 {
 		n = len(payload.Repositories)
 	}
-	return &n
+	return &n, nil
 }
 
-func zeroIfNotFound(err error) *int {
+// zeroIfNotFound treats a 404 as "no integration installed" (count 0) and
+// returns every other error.
+func zeroIfNotFound(err error) (*int, error) {
 	var upstream *utils.UpstreamHTTPError
 	if errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound {
 		zero := 0
-		return &zero
+		return &zero, nil
 	}
-	return nil
+	return nil, err
 }

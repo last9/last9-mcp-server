@@ -43,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `list_loop_templates` returns typed `required_params` and `optional_params` (`name`, `type`, `default`, `options`, `example`), derives `connectors` from template graphs when omitted, and excludes unavailable templates by default (`include_unavailable: true` to include them) (#957).
-- `get_loops_status` reports best-effort connector readiness (`connected_connectors`, `slack_channels_count`, `github_repos_count`, and environment-scoped `connect_urls`) when Loops is enabled (#957).
+- `get_loops_status` reports best-effort connector readiness (`connected_connectors`, `slack_channels_count`, `github_repos_count`, and environment-scoped `connect_urls`) when Loops is enabled; an empty lookup serves `[]` or `0`, a failed one is logged and named in `readiness_unavailable` (#957).
 - `get_loop` reports richer `setup_gaps` (empty graphs, missing triggers, `replace-with-*` placeholders, and unset Slack/email/GitHub delivery fields) and preserves non-empty redacted `nodes`/`edges` in `graph_summary` by falling back to a compact skeleton for graphs over 8 KiB (#957).
 - `execute_code` no longer duplicates inner calls' `reference_url` and `links` in its model-facing text content block; `structuredContent` keeps the per-call metadata and the result's `_meta` keeps its deduplicated links (#932).
 - Added a crisp opening lede to `get_trace_attribute_deviations` describing which trace attributes explain a latency spike or error surge, and expanded `delete_dashboard_snapshot` to explain that deletion is permanent and affects only the snapshot (#942).
