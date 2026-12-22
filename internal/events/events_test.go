@@ -2243,6 +2243,28 @@ func TestAXErrorHintsOnCursorArgsAndWebhookUnavailable(t *testing.T) {
 		t.Fatalf("arg validation hint = %q, want get_log_services", hint)
 	}
 
+	// These toolsets serve the event but none of its discovery tools.
+	for toolset, name := range map[string]string{"traces": EventExceptionDetected, "alerts": EventChangeEventRecorded} {
+		served, err := toolsets.Parse(toolset)
+		if err != nil {
+			t.Fatalf("toolsets.Parse(%s): %v", toolset, err)
+		}
+		filtered, ok := LookupDescriptor(served, false, name)
+		if !ok {
+			t.Fatalf("missing %s under %s toolset", name, toolset)
+		}
+		if len(filtered.DiscoveryTools) != 0 {
+			t.Fatalf("%s discoveryTools under %s = %v, want none for this case", name, toolset, filtered.DiscoveryTools)
+		}
+		data := argumentValidationErrorData(filtered)
+		if hint, _ := data["hint"].(string); !strings.Contains(hint, "inputSchema") {
+			t.Fatalf("%s arg validation hint without discovery tools = %q, want inputSchema guidance", name, hint)
+		}
+		if _, ok := data["discoveryTools"]; ok {
+			t.Fatalf("%s: discoveryTools = %v, want omitted when none are served", name, data["discoveryTools"])
+		}
+	}
+
 	whData := webhookUnavailableErrorData()
 	fallbacks, _ := whData["fallbackDelivery"].([]string)
 	if !slices.Contains(fallbacks, DeliveryModePoll) || !slices.Contains(fallbacks, DeliveryModePush) {

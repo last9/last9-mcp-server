@@ -317,12 +317,14 @@ func refetchesHistoricalOccurrences(eventName string) bool {
 }
 
 func argumentValidationErrorData(descriptor EventDescriptor) map[string]any {
-	data := map[string]any{}
-	if len(descriptor.DiscoveryTools) > 0 {
-		data["discoveryTools"] = descriptor.DiscoveryTools
-		data["hint"] = fmt.Sprintf("Call %s to discover valid filter values.", strings.Join(descriptor.DiscoveryTools, " or "))
+	if len(descriptor.DiscoveryTools) == 0 {
+		// The served toolset may filter out every discovery tool; still tell the agent how to recover.
+		return map[string]any{"hint": "Match the arguments to the event's inputSchema from events/list."}
 	}
-	return data
+	return map[string]any{
+		"discoveryTools": descriptor.DiscoveryTools,
+		"hint":           fmt.Sprintf("Call %s to discover valid filter values.", strings.Join(descriptor.DiscoveryTools, " or ")),
+	}
 }
 
 func firstNonEmptyString(data map[string]any, keys ...string) string {
