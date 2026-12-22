@@ -263,6 +263,9 @@ var CreateAlertHealthLoopDescription string
 //go:embed descriptions/set_loop_lifecycle.md
 var SetLoopLifecycleDescription string
 
+//go:embed descriptions/update_loop.md
+var UpdateLoopDescription string
+
 //go:embed descriptions/run_loop.md
 var RunLoopDescription string
 

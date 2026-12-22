@@ -1309,6 +1309,13 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		loops.NewCreateAlertHealthLoopHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "update_loop",
+		Annotations: writeTool("Update Loop", false, true),
+		Description: prompts.UpdateLoopDescription,
+	}, "get_loop for loop_id; its name, description, throttle and version show whether the change landed",
+		loops.NewUpdateLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "set_loop_lifecycle",
 		Annotations: writeTool("Set Loop Lifecycle", false, true),
 		Description: prompts.SetLoopLifecycleDescription,
