@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,5 +103,66 @@ func TestServeStdioCancelAbortsInFlightToolCall(t *testing.T) {
 	case <-cancelled:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the in-flight API request was never cancelled")
+	}
+}
+
+func TestServeStdioSurvivesInvalidLines(t *testing.T) {
+	const (
+		parseError     = `{"jsonrpc":"2.0","error":{"code":-32700,"message":"parse error: expected one JSON message per line"}}`
+		invalidRequest = `{"jsonrpc":"2.0","error":{"code":-32600,"message":"invalid request: not a JSON-RPC 2.0 message"}}`
+	)
+	tests := []struct{ name, line, want string }{
+		{"not JSON", `{not valid json`, parseError},
+		{"truncated", `{"jsonrpc":"2.0","id":7,"method":`, parseError},
+		{"two messages", `{"jsonrpc":"2.0","id":7,"method":"ping"}{"jsonrpc":"2.0","id":8,"method":"ping"}`, parseError},
+		{"longer than the read buffer", `{"` + strings.Repeat("x", 10_000), parseError},
+		{"empty object", `{}`, invalidRequest},
+		{"null", `null`, invalidRequest},
+		{"empty batch", `[]`, invalidRequest},
+		{"batch with a bad message", `[{"jsonrpc":"2.0","id":7,"method":"ping"},1]`, invalidRequest},
+		{"unusable request ID", `{"jsonrpc":"2.0","id":{},"method":"ping"}`, invalidRequest},
+		{"response ID is not echoed", `{"id":7,"result":{}}`, invalidRequest},
+		{"request ID is echoed", `{"id":9007199254740993,"method":"ping"}`, strings.Replace(invalidRequest, `"error"`, `"id":9007199254740993,"error"`, 1)},
+		{"blank", ``, ""},
+		{"CRLF", `{"jsonrpc":"2.0","id":7,"method":"ping"}` + "\r", `{"jsonrpc":"2.0","id":7,"result":{}}`},
+		{"valid batch", `[{"jsonrpc":"2.0","id":7,"method":"ping"}]`, `[{"jsonrpc":"2.0","id":7,"result":{}}]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stdin, in := io.Pipe()
+			out, stdout := io.Pipe()
+			t.Cleanup(func() { in.Close(); out.Close() })
+			server := newTestServer(t)
+			done := make(chan error, 1)
+			go func() {
+				done <- serveStdio(context.Background(), server, newStdioTransport(stdin, stdout))
+				stdout.Close()
+			}()
+
+			replies := bufio.NewScanner(out)
+			exchange := func(line string) string {
+				t.Helper()
+				defer time.AfterFunc(5*time.Second, func() { out.Close() }).Stop()
+				go io.WriteString(in, line+"\n")
+				if !replies.Scan() {
+					t.Fatalf("no reply after %q", line)
+				}
+				return replies.Text()
+			}
+			exchange(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}`)
+			if tt.want == "" {
+				io.WriteString(in, tt.line+"\n")
+			} else if got := exchange(tt.line); got != tt.want {
+				t.Errorf("reply = %s, want %s", got, tt.want)
+			}
+			for id := 98; id < 100; id++ {
+				want := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{}}`, id)
+				if got := exchange(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"ping"}`, id)); got != want {
+					t.Errorf("next reply = %s, want %s", got, want)
+				}
+			}
+			in.Close()
+			waitServe(t, done)
+		})
 	}
 }
