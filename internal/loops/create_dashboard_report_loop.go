@@ -25,6 +25,8 @@ type CreateDashboardReportLoopArgs struct {
 
 func NewCreateDashboardReportLoopHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, CreateDashboardReportLoopArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args CreateDashboardReportLoopArgs) (*mcp.CallToolResult, any, error) {
+		// Block only on a definitive 400/404 so a draft never points at a missing
+		// dashboard; other read failures (403, 5xx) leave validation to the Loops API.
 		if dashID := dashboardIDFromParams(args.Params); dashID != "" && strings.TrimSpace(cfg.Region) != "" {
 			if _, err := apidashboards.GetDashboard(ctx, last9api.NewClient(client, cfg), dashID); err != nil {
 				var upstream *utils.UpstreamHTTPError
