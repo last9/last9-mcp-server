@@ -2,9 +2,15 @@ package loops
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 
+	"last9-mcp/internal/last9api"
+	apidashboards "last9-mcp/internal/last9api/dashboards"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -19,6 +25,14 @@ type CreateDashboardReportLoopArgs struct {
 
 func NewCreateDashboardReportLoopHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, CreateDashboardReportLoopArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args CreateDashboardReportLoopArgs) (*mcp.CallToolResult, any, error) {
+		if dashID := dashboardIDFromParams(args.Params); dashID != "" && strings.TrimSpace(cfg.Region) != "" {
+			if _, err := apidashboards.GetDashboard(ctx, last9api.NewClient(client, cfg), dashID); err != nil {
+				var upstream *utils.UpstreamHTTPError
+				if errors.As(err, &upstream) && (upstream.StatusCode == http.StatusNotFound || upstream.StatusCode == http.StatusBadRequest) {
+					return utils.ToolErrorResult(fmt.Sprintf("dashboard %q not found or invalid; call list_dashboards to find a valid dashboard ID", dashID)), nil, nil
+				}
+			}
+		}
 		return createLoop(ctx, client, cfg, CreateLoopArgs{
 			TemplateSlug:    dashboardReportTemplate,
 			Params:          args.Params,
@@ -26,4 +40,15 @@ func NewCreateDashboardReportLoopHandler(client *http.Client, cfg models.Config)
 			ClientRequestID: args.ClientRequestID,
 		})
 	}
+}
+
+func dashboardIDFromParams(params map[string]any) string {
+	for _, key := range []string{"dashboardId", "dashboard_id"} {
+		if raw, ok := params[key].(string); ok {
+			if trimmed := strings.TrimSpace(raw); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }

@@ -257,3 +257,81 @@ func TestJobWrappers_PinTemplateSlugs(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateDashboardReportLoop_RejectsMissingOrInvalidDashboardBeforeCreate(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "not found", status: http.StatusNotFound, body: `{"error":"not found"}`},
+		{name: "invalid id", status: http.StatusBadRequest, body: `{"error":"invalid dashboard id","status":400}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var postCount int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == orgPrefix+"/dashboards/missing-dash":
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				case r.Method == http.MethodPost && r.URL.Path == orgPrefix+"/loops/loops":
+					postCount++
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(createdLoopBody))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			cfg := testCfg(srv.URL + orgPrefix)
+			cfg.Region = "us-east-1"
+			result, _, err := NewCreateDashboardReportLoopHandler(srv.Client(), cfg)(context.Background(), nil, CreateDashboardReportLoopArgs{
+				Params: map[string]any{"dashboardId": "missing-dash", "email": "ops@acme.io"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := resultText(t, result)
+			if !result.IsError || !strings.Contains(text, `dashboard "missing-dash" not found or invalid`) || !strings.Contains(text, "list_dashboards") {
+				t.Fatalf("unexpected result: %s", text)
+			}
+			if postCount != 0 {
+				t.Fatalf("expected 0 POST /loops/loops calls, got %d", postCount)
+			}
+		})
+	}
+}
+
+func TestCreateDashboardReportLoop_AllowsExistingDashboard(t *testing.T) {
+	var postCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == orgPrefix+"/dashboards/dash-1":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == orgPrefix+"/loops/loops":
+			postCount++
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(createdLoopBody))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := testCfg(srv.URL + orgPrefix)
+	cfg.Region = "us-east-1"
+	result, _, err := NewCreateDashboardReportLoopHandler(srv.Client(), cfg)(context.Background(), nil, CreateDashboardReportLoopArgs{
+		Params: map[string]any{"dashboardId": "dash-1", "email": "ops@acme.io"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", resultText(t, result))
+	}
+	if postCount != 1 {
+		t.Fatalf("expected 1 POST /loops/loops call, got %d", postCount)
+	}
+}
