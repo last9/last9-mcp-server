@@ -118,6 +118,7 @@ var named = map[string][]string{
 		"create_alert_investigation_loop",
 		"create_dashboard_report_loop",
 		"create_alert_health_loop",
+		"update_loop",
 		"set_loop_lifecycle",
 		"run_loop",
 		"delete_loop",
