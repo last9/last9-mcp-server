@@ -2148,7 +2148,7 @@
         "description": "Set or replace loop throttling; omit to keep current",
         "properties": {
           "key": {
-            "description": "(Required) Dedup key template, e.g. {{ event.service }}",
+            "description": "(Required) Dedup key template, e.g. the event service field",
             "type": "string"
           },
           "window_minutes": {

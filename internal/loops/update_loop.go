@@ -19,7 +19,7 @@ const maxThrottleWindowMinutes = 525600
 
 // ThrottleArg configures run deduplication/throttling for a loop.
 type ThrottleArg struct {
-	Key           string `json:"key" jsonschema:"(Required) Dedup key template, e.g. {{ event.service }}"`
+	Key           string `json:"key" jsonschema:"(Required) Dedup key template, e.g. the event service field"`
 	WindowMinutes int    `json:"window_minutes" jsonschema:"(Required) Throttle window in minutes (1-525600)"`
 }
 
