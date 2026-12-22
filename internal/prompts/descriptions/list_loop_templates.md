@@ -1,1 +1,1 @@
-Prefer a template over a blank Loop. Filter by `capability`. Returns slugs, required parameters and connectors. Never invent recipients.
+Prefer a template over a blank Loop. Filter by `capability`. Unavailable templates are excluded unless `include_unavailable` is true. Returns slugs, typed `required_params`/`optional_params` (type, default, options), and connectors. Never invent recipients.

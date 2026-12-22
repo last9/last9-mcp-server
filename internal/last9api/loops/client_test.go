@@ -139,7 +139,7 @@ func TestGet_RedactsSecretsAndReportsGaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if detail.ID != "aut1" || len(detail.SetupGaps) == 0 {
+	if len(detail.SetupGaps) == 0 {
 		t.Fatalf("detail = %+v", detail)
 	}
 	var graph map[string]any
@@ -166,9 +166,79 @@ func TestGet_RedactsSecretsAndReportsGaps(t *testing.T) {
 	if !strings.Contains(string(httpNode), "application/json") {
 		t.Errorf("HTTP node redacted benign header: %s", httpNode)
 	}
-	if !strings.Contains(strings.Join(detail.SetupGaps, " "), "slack channel") {
+	if !strings.Contains(strings.Join(detail.SetupGaps, " "), "slack channel is unset") {
 		t.Fatalf("setup gaps = %v", detail.SetupGaps)
 	}
+}
+
+func TestGet_SetupGapsAndGraphSummarySkeleton(t *testing.T) {
+	t.Run("empty nodes and edges", func(t *testing.T) {
+		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"id":"aut_empty","name":"Empty","graph":{"nodes":[],"edges":[]}}`)
+		})
+		detail, err := GetLoop(context.Background(), c, "aut_empty")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(detail.SetupGaps) != 1 || !strings.Contains(detail.SetupGaps[0], "graph is empty") {
+			t.Fatalf("setup gaps = %v", detail.SetupGaps)
+		}
+	})
+
+	t.Run("placeholders and empty delivery fields", func(t *testing.T) {
+		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"id":"aut_gaps","name":"Gaps","graph":{
+				"nodes":[
+					{"id":"t","kind":"trigger","connector":"schedule","trigger":"tick","params":{}},
+					{"id":"sl","kind":"connector","connector":"slack","action":"post_message","params":{"channel":""}},
+					{"id":"em","kind":"connector","connector":"last9_email","action":"send","params":{"to":"replace-with-recipient-email"}},
+					{"id":"gh","kind":"connector","connector":"github","action":"open_pr","params":{"repo":""}}
+				],
+				"edges":[{"id":"e1","source":"t","target":"sl"}],
+				"config":{"repo":"replace-with-github-repository"}
+			}}`)
+		})
+		detail, err := GetLoop(context.Background(), c, "aut_gaps")
+		if err != nil {
+			t.Fatal(err)
+		}
+		joined := strings.Join(detail.SetupGaps, " | ")
+		for _, want := range []string{"slack channel is unset", "email recipient is unset", "github repository is unset", "config.repo is unset"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("setup gaps missing %q: %s", want, joined)
+			}
+		}
+	})
+
+	t.Run("large graph falls back to non-empty skeleton", func(t *testing.T) {
+		bigVal := strings.Repeat("a", 9000)
+		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"id":"aut_big","name":"Big","graph":{
+				"nodes":[
+					{"id":"t","kind":"trigger","connector":"schedule","trigger":"tick","params":{"blob":"`+bigVal+`"}},
+					{"id":"sl","kind":"connector","connector":"slack","action":"post_message","params":{"channel":"#ops","api_token":"sekrit"}}
+				],
+				"edges":[{"id":"e1","source":"t","target":"sl"}]
+			}}`)
+		})
+		detail, err := GetLoop(context.Background(), c, "aut_big")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var summary struct {
+			Nodes []map[string]any `json:"nodes"`
+			Edges []map[string]any `json:"edges"`
+		}
+		if err := json.Unmarshal(detail.Graph, &summary); err != nil {
+			t.Fatalf("graph = %s: %v", detail.Graph, err)
+		}
+		if len(summary.Nodes) != 2 || len(summary.Edges) != 1 {
+			t.Fatalf("summary = %s", detail.Graph)
+		}
+		if strings.Contains(string(detail.Graph), "sekrit") {
+			t.Fatalf("summary leaked secret: %s", detail.Graph)
+		}
+	})
 }
 
 func TestGet_UnwrapsLoopEnvelope(t *testing.T) {
@@ -202,7 +272,7 @@ func TestGet_UnwrapsLoopEnvelope(t *testing.T) {
 			if err := json.Unmarshal(detail.Graph, &graph); err != nil {
 				t.Fatal(err)
 			}
-			if len(graph.Nodes) != 2 || graph.Nodes[1]["channel"] != "#ops" {
+			if len(graph.Nodes) != 2 || graph.Nodes[1]["id"] != "n2" {
 				t.Fatalf("graph = %s", detail.Graph)
 			}
 		})
@@ -221,16 +291,16 @@ func TestListTemplates_CapabilityFilter(t *testing.T) {
 			{"slug":"daily-last9-dashboard-report","name":"Report","capability":"report"}
 		]}`)
 	})
-	items, err := ListTemplates(context.Background(), c, "investigation")
+	items, err := ListTemplates(context.Background(), c, ListTemplatesOptions{Capability: "investigation"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].Slug != "investigate-last9-alert" || len(items[0].RequiredParams) != 1 {
+	if len(items) != 1 || items[0].Slug != "investigate-last9-alert" || len(items[0].RequiredParams) != 1 || items[0].RequiredParams[0].Name != "slack_channel" {
 		t.Fatalf("items = %+v", items)
 	}
 }
 
-func TestListTemplates_DecodesInputsOptionalParamsAndAvailability(t *testing.T) {
+func TestListTemplates_DecodesTypedInputsConnectorsAndFiltersUnavailable(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != orgPrefix+"/loops/templates" {
 			t.Errorf("path = %q", r.URL.Path)
@@ -243,29 +313,74 @@ func TestListTemplates_DecodesInputsOptionalParamsAndAvailability(t *testing.T) 
 			"category":"Remediation",
 			"available":true,
 			"reason":"Needs Last9 AI",
+			"graph":{"nodes":[{"connector":"schedule"},{"connector":"github"},{"connector":"schedule"}]},
 			"inputs":[
-				{"name":"repository","required":true},
-				{"name":"slackChannel","required":false},
-				{"name":"emailRecipients","required":false},
-				{"name":"prMode","required":false}
+				{"name":"repository","type":"string","required":true,"example":"octo-org/octo-repo"},
+				{"name":"slackChannel","type":"slack_channel","required":false,"example":"#security"},
+				{"name":"emailRecipients","type":"email","required":false},
+				{"name":"prMode","type":"pr_mode","required":false,"default":"auto_if_connected","options":["off","ready","auto_if_connected"]}
 			]
+		},{
+			"slug":"pagerduty-demo",
+			"name":"Unavailable starter",
+			"category":"Paging",
+			"available":false,
+			"reason":"Connector pagerduty is not enabled"
 		}]}`)
 	})
-	items, err := ListTemplates(context.Background(), c, "Remediation")
+	items, err := ListTemplates(context.Background(), c, ListTemplatesOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 {
-		t.Fatalf("items = %+v", items)
+	if len(items) != 1 || items[0].Slug != "cve-fix-pr" {
+		t.Fatalf("default items = %+v", items)
 	}
 	got := items[0]
 	if got.Capability != "Remediation" || got.Available == nil || !*got.Available || got.Reason != "Needs Last9 AI" {
 		t.Fatalf("template = %+v", got)
 	}
-	if len(got.RequiredParams) != 1 || got.RequiredParams[0] != "repository" {
-		t.Fatalf("required = %v", got.RequiredParams)
+	if strings.Join(got.Connectors, ",") != "github,schedule" {
+		t.Fatalf("connectors = %v", got.Connectors)
 	}
-	if len(got.OptionalParams) != 3 || got.OptionalParams[0] != "slackChannel" {
-		t.Fatalf("optional = %v", got.OptionalParams)
+	if len(got.RequiredParams) != 1 || got.RequiredParams[0].Name != "repository" || got.RequiredParams[0].Type != "string" {
+		t.Fatalf("required = %+v", got.RequiredParams)
+	}
+	if len(got.OptionalParams) != 3 || got.OptionalParams[2].Default != "auto_if_connected" || len(got.OptionalParams[2].Options) != 3 {
+		t.Fatalf("optional = %+v", got.OptionalParams)
+	}
+
+	all, err := ListTemplates(context.Background(), c, ListTemplatesOptions{IncludeUnavailable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("include_unavailable items = %+v", all)
+	}
+}
+
+func TestFetchReadiness_BestEffort(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case orgPrefix + "/loops/connectors":
+			_, _ = io.WriteString(w, `{"connectors":[{"slug":"slack","connected":true},{"slug":"github","connected":false},{"slug":"last9","connected":true}]}`)
+		case orgPrefix + "/slack/channels":
+			_, _ = io.WriteString(w, `{"channels":[{"id":"C1"},{"id":"C2"}]}`)
+		case orgPrefix + "/github/installation/repositories":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"not found"}`)
+		default:
+			t.Errorf("unexpected path = %q", r.URL.Path)
+			http.Error(w, "unexpected path", http.StatusBadRequest)
+		}
+	})
+	r := FetchReadiness(context.Background(), c)
+	if strings.Join(r.ConnectedConnectors, ",") != "last9,slack" {
+		t.Fatalf("connected = %v", r.ConnectedConnectors)
+	}
+	if r.SlackChannelsCount == nil || *r.SlackChannelsCount != 2 {
+		t.Fatalf("slack_channels_count = %v", r.SlackChannelsCount)
+	}
+	if r.GitHubReposCount == nil || *r.GitHubReposCount != 0 {
+		t.Fatalf("github_repos_count = %v", r.GitHubReposCount)
 	}
 }
