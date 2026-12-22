@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -17,6 +18,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+const jsonrpcCodeUnauthorized int64 = -32001
+
 func userTokenFallbackFromEnv() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("LAST9_MCP_USER_TOKEN_FALLBACK"))) {
 	case "false", "0", "no":
@@ -27,53 +30,54 @@ func userTokenFallbackFromEnv() bool {
 }
 
 func userTokenMiddleware(cfg models.Config, verifier *userTokenVerifier) mcp.Middleware {
-	expectedHost := tokenHost(cfg.APIBaseURL)
-	if expectedHost == "" {
-		expectedHost = tokenHost(cfg.APIHost)
-	}
+	expectedHost := expectedTokenHost(cfg)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			taskMethod := isTaskMethod(method)
-			if method != "tools/call" && !taskMethod {
+			isToolCall := method == "tools/call"
+			isEventsMethod := strings.HasPrefix(method, "events/")
+			isTask := isTaskMethod(method)
+			if !isToolCall && !isEventsMethod && !isTask {
 				return next(ctx, method, req)
 			}
-			target := method
-			if !taskMethod {
+
+			var tool = method
+			if isToolCall {
 				call, ok := req.(*mcp.CallToolRequest)
 				if !ok || call.Params == nil {
 					return nil, errors.New("malformed user token request")
 				}
-				target = safeToolName(call.Params.Name)
+				tool = safeToolName(call.Params.Name)
 			}
-			token, present, malformed := requestUserTokenFromRequest(req)
-			result := "missing"
-			var exp time.Time
-			switch {
-			case malformed:
-				result = "malformed"
-			case present:
-				result, exp = validateUserToken(token, expectedHost)
-			}
-			if cfg.UserTokenFallback {
-				log.Printf("user_token_shadow result=%s method=%s tool=%s", result, method, target)
+			meta, header := requestTokenInputs(req)
+
+			enforce := !cfg.UserTokenFallback || isEventsMethod
+			token, result := evaluateUserToken(ctx, userTokenInput{
+				meta: meta, header: header, expectedHost: expectedHost,
+				fallback: !enforce, verifier: verifier,
+			})
+			if !enforce {
+				if isToolCall {
+					log.Printf("user_token_shadow result=%s method=tools/call tool=%s", result, tool)
+				} else {
+					log.Printf("user_token_shadow result=%s method=%s", result, method)
+				}
 				if result == "ok" {
-					ctx = auth.WithCallerIdentity(ctx, token)
+					ctx = callerContext(ctx, token, false)
 				}
 				return next(ctx, method, req)
 			}
-			// Claims are unsigned: only the API can prove the token is genuine.
-			if result == "ok" {
-				result = verifier.verify(ctx, token, exp)
-			}
 			if result != "ok" {
-				log.Printf("user_token_rejected result=%s method=%s tool=%s", result, method, target)
-				if taskMethod {
-					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: userTokenRejectionMessage(result)}
+				if isToolCall {
+					log.Printf("user_token_rejected result=%s method=tools/call tool=%s", result, tool)
+					return userTokenRejection(result), nil
 				}
-				return userTokenRejection(result), nil
+				log.Printf("user_token_rejected result=%s method=%s", result, method)
+				if isTask {
+					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: userTokenErrorMessage(result)}
+				}
+				return nil, &jsonrpc.Error{Code: jsonrpcCodeUnauthorized, Message: userTokenErrorMessage(result)}
 			}
-			ctx = auth.WithCallerIdentity(ctx, token)
-			return next(auth.WithRequestToken(ctx, token), method, req)
+			return next(callerContext(ctx, token, true), method, req)
 		}
 	}
 }
@@ -82,7 +86,66 @@ func isTaskMethod(method string) bool {
 	return method == "tasks/get" || method == "tasks/update" || method == "tasks/cancel"
 }
 
-func userTokenRejectionMessage(result string) string {
+func requestTokenInputs(req mcp.Request) (mcp.Meta, http.Header) {
+	if req == nil {
+		return nil, nil
+	}
+	var meta mcp.Meta
+	if params := req.GetParams(); params != nil {
+		meta = params.GetMeta()
+	}
+	var header http.Header
+	if extra := req.GetExtra(); extra != nil {
+		header = extra.Header
+	}
+	return meta, header
+}
+
+func callerContext(ctx context.Context, token string, authenticated bool) context.Context {
+	ctx = auth.WithCallerIdentity(ctx, token)
+	if authenticated {
+		ctx = auth.WithRequestToken(ctx, token)
+	}
+	return ctx
+}
+
+type userTokenInput struct {
+	meta         map[string]any
+	header       http.Header
+	expectedHost string
+	fallback     bool
+	verifier     *userTokenVerifier
+}
+
+func evaluateUserToken(ctx context.Context, in userTokenInput) (string, string) {
+	token, present, malformed := extractUserToken(in.meta, in.header)
+	result := "missing"
+	var exp time.Time
+	switch {
+	case malformed:
+		result = "malformed"
+	case present:
+		result, exp = validateUserToken(token, in.expectedHost)
+	}
+	if in.fallback {
+		return token, result
+	}
+	// Claims are unsigned: only the API can prove the token is genuine.
+	if result == "ok" && in.verifier != nil {
+		result = in.verifier.verify(ctx, token, exp)
+	}
+	return token, result
+}
+
+func expectedTokenHost(cfg models.Config) string {
+	expectedHost := tokenHost(cfg.APIBaseURL)
+	if expectedHost == "" {
+		expectedHost = tokenHost(cfg.APIHost)
+	}
+	return expectedHost
+}
+
+func userTokenErrorMessage(result string) string {
 	if result == "missing" {
 		return "user token required: send a Last9 access token in _meta.last9_user_token or an Authorization: Bearer header"
 	}
@@ -92,7 +155,7 @@ func userTokenRejectionMessage(result string) string {
 // userTokenRejection is a tool error rather than a JSON-RPC error, so the
 // agent reads why the call was refused instead of a bare code 0.
 func userTokenRejection(result string) *mcp.CallToolResult {
-	return utils.ToolErrorResult(userTokenRejectionMessage(result))
+	return utils.ToolErrorResult(userTokenErrorMessage(result))
 }
 
 func safeToolName(name string) string {
@@ -107,23 +170,17 @@ func safeToolName(name string) string {
 	return name
 }
 
-func requestUserTokenFromRequest(req mcp.Request) (string, bool, bool) {
-	if req == nil {
-		return "", false, false
-	}
-	if params := req.GetParams(); params != nil {
-		if meta := params.GetMeta(); meta != nil {
-			if value, ok := meta["last9_user_token"]; ok {
-				token, ok := value.(string)
-				return token, true, !ok || token == ""
-			}
+func extractUserToken(meta map[string]any, headerMap http.Header) (string, bool, bool) {
+	if meta != nil {
+		if value, ok := meta["last9_user_token"]; ok {
+			token, ok := value.(string)
+			return token, true, !ok || token == ""
 		}
 	}
-	extra := req.GetExtra()
-	if extra == nil {
+	if headerMap == nil {
 		return "", false, false
 	}
-	header := extra.Header.Get("Authorization")
+	header := headerMap.Get("Authorization")
 	if header == "" {
 		return "", false, false
 	}
@@ -135,7 +192,14 @@ func requestUserTokenFromRequest(req mcp.Request) (string, bool, bool) {
 }
 
 func requestUserToken(req *mcp.CallToolRequest) (string, bool, bool) {
-	return requestUserTokenFromRequest(req)
+	if req == nil || req.Params == nil {
+		return "", false, false
+	}
+	var header http.Header
+	if req.Extra != nil {
+		header = req.Extra.Header
+	}
+	return extractUserToken(req.Params.Meta, header)
 }
 
 // validateUserToken checks the token's claims (shape, exp, aud host) and
