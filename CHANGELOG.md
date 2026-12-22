@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `get_loop` and `list_loops` now surface `throttled`, `skipped`, and sanitized `skip_reason` inside `last_run`, and `loop.run.completed` events carry the same three fields, so agents can distinguish throttled/skipped runs from failed or acted runs (#954).
 - In `user_token_fallback` mode, Loops write tools (`create_loop`, `create_alert_investigation_loop`, `create_dashboard_report_loop`, `create_alert_health_loop`, `set_loop_lifecycle`, `run_loop`, `delete_loop`) still require a verified caller token and never fall back to the org token (#846).
 - Added the `io.modelcontextprotocol/events` (SEP-3415) MCP extension supporting `events/list`, `events/poll`, `events/stream` (live stdio/SSE notifications), and `events/subscribe` / `events/unsubscribe` (Standard Webhooks HMAC-SHA256) across alerts, change events, exceptions, APM service deviations, emerging log patterns, and Loop runs, gated by active toolsets and user-token middleware (#929).
 - `create_loop` and launch job wrappers (`create_alert_investigation_loop`, `create_dashboard_report_loop`, `create_alert_health_loop`) in the `loops` toolset create disabled, simulated drafts via `POST /loops/loops`, map MCP `params` to API `inputs`, return `loop_id` plus `setup_gaps`/`next_steps` without graph or secret material, and verify via `get_loop` (#849).

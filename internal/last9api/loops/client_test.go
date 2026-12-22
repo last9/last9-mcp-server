@@ -512,3 +512,28 @@ func TestFetchReadiness_NoConnectorsIsEmptyNotNil(t *testing.T) {
 		t.Fatalf("connected = %#v", r.ConnectedConnectors)
 	}
 }
+
+func TestDecodeLastRunThrottledAndSkipped(t *testing.T) {
+	throttled := decodeLastRun(json.RawMessage(`{"id":"r1","status":"completed","startedAt":"2026-12-22T01:00:00Z","throttled":true,"skipped":true,"skipReason":"Throttled — checkout already ran inside the last 15 minutes."}`))
+	if throttled == nil || !throttled.Throttled || !throttled.Skipped || throttled.SkipReason == "" || throttled.StartedAt != "2026-12-22T01:00:00Z" {
+		t.Fatalf("throttled last_run = %+v", throttled)
+	}
+
+	legacyThrottled := decodeLastRun(json.RawMessage(`{"id":"r2","status":"throttled","skip_reason":"rate limited"}`))
+	if legacyThrottled == nil || !legacyThrottled.Throttled || !legacyThrottled.Skipped || legacyThrottled.SkipReason != "rate limited" {
+		t.Fatalf("legacyThrottled last_run = %+v", legacyThrottled)
+	}
+
+	skipped := decodeLastRun(json.RawMessage(`{"id":"r3","status":"skipped","skip_reason":"no matching alerts"}`))
+	if skipped == nil || skipped.Throttled || !skipped.Skipped || skipped.SkipReason != "no matching alerts" {
+		t.Fatalf("skipped last_run = %+v", skipped)
+	}
+}
+
+func TestDecodeLastRunKeepsRunWhenNewFieldsAreMistyped(t *testing.T) {
+	got := decodeLastRun(json.RawMessage(`{"id":"r4","status":"completed","started_at":"2026-12-22T01:00:00Z","throttled":"yes","skipped":1,"skip_reason":123}`))
+	want := &LastRun{ID: "r4", Status: "completed", StartedAt: "2026-12-22T01:00:00Z"}
+	if got == nil || *got != *want {
+		t.Fatalf("mistyped last_run = %+v, want %+v", got, want)
+	}
+}
