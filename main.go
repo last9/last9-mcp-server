@@ -34,6 +34,7 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/codemode"
+	"last9-mcp/internal/events"
 	"last9-mcp/internal/last9api"
 	apisignals "last9-mcp/internal/last9api/sessionsignals"
 	"last9-mcp/internal/models"
@@ -153,7 +154,7 @@ func bindToolFilterFlags(fs *flag.FlagSet) (*toolFilterFlags, error) {
 		return nil, err
 	}
 	f := &toolFilterFlags{}
-	fs.StringVar(&f.toolsets, "toolsets", toolsets.SpecFromEnv(), "Comma-separated MCP toolsets to expose (logs,traces,replay,metrics,alerts,dashboards,loops,profiles,rum,grafana,investigate,all). Empty or all = full surface")
+	fs.StringVar(&f.toolsets, "toolsets", toolsets.SpecFromEnv(), "Comma-separated MCP toolsets to expose ("+strings.Join(toolsets.ValidNames(), ",")+"). Empty or all = full surface")
 	fs.BoolVar(&f.readOnly, "read-only", readOnly, "Serve only read-only tools (env LAST9_MCP_READ_ONLY)")
 	fs.StringVar(&f.allowWrite, "allow-write-tools", toolsets.AllowWriteSpecFromEnv(), "Comma-separated write tools still served with --read-only (env LAST9_MCP_ALLOW_WRITE_TOOLS)")
 	fs.BoolVar(&f.codeMode, "code-mode", codeMode, "Serve search_tools and execute_code for read-only tools instead of individual read tools; Linux only (env LAST9_MCP_CODE_MODE)")
@@ -186,10 +187,26 @@ func parseDumpArgs(args []string) (toolsets.Filter, bool, toolsets.Set, error) {
 	return filter, flags.codeMode, toolsets.ParseToolNames(flags.codeModeDirect), err
 }
 
+// toolsetServerBuilder builds servers on a plain session registry: it starts
+// no webhook dispatcher, so callers own nothing that needs closing. Only
+// run() starts the process-level dispatcher, via toolsetServerBuilderWithRegistry.
+func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+	return toolsetServerBuilderWithSharedRegistry(cfg, newSessionRegistry())
+}
+
+// toolsetServerBuilderWithRegistry starts the webhook recovery dispatcher; the
+// caller must close the returned registry's event managers to stop it.
+func toolsetServerBuilderWithRegistry(cfg models.Config) (func(toolsets.Set) (*last9mcp.Last9MCPServer, error), *sessionRegistry) {
+	recovery := events.NewManager(http.DefaultClient, cfg, cfg.ToolFilter.Tools)
+	recovery.StartWebhookDispatcher()
+	eventRegistry := newSessionRegistryForEvents(recovery)
+	return toolsetServerBuilderWithSharedRegistry(cfg, eventRegistry), eventRegistry
+}
+
 // Startup and narrowed HTTP servers share one user token middleware so
 // narrowing toolsets cannot bypass token enforcement. The builder changes
 // only the configured toolsets.
-func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+func toolsetServerBuilderWithSharedRegistry(cfg models.Config, eventRegistry *sessionRegistry) func(toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 	var middleware []mcp.Middleware
 	var signalTracker *sessionsignals.Tracker
 	if cfg.HTTPMode {
@@ -202,14 +219,18 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 			})
 		}
 	}
-	return func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+	build := func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
 		c := cfg
 		c.ToolFilter.Tools = allowed
-		return buildServerWithSignalTracker(c, signalTracker, middleware...)
+		return buildServerWithState(c, signalTracker, eventRegistry, middleware...)
 	}
+	return build
 }
 
-func servingHTTPServer(cfg models.Config, startup *last9mcp.Last9MCPServer, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error)) *HTTPServer {
+// servingHTTPServer wires the startup server and its alternate-mode and
+// read-only builders onto one event registry, so every served surface shares
+// the same event managers.
+func servingHTTPServer(cfg models.Config, startup *last9mcp.Last9MCPServer, build func(toolsets.Set) (*last9mcp.Last9MCPServer, error), eventRegistry *sessionRegistry) *HTTPServer {
 	altCfg := cfg
 	altCfg.CodeMode = !cfg.CodeMode
 	readCfg := cfg
@@ -219,18 +240,29 @@ func servingHTTPServer(cfg models.Config, startup *last9mcp.Last9MCPServer, buil
 	readCodeCfg := readCfg
 	readCodeCfg.CodeMode = true
 	return NewHTTPServer(startup, cfg, build).
-		WithAlternateModeBuilder(toolsetServerBuilder(altCfg)).
-		WithReadOnlyBuilders(toolsetServerBuilder(readCfg), toolsetServerBuilder(readCodeCfg))
+		WithAlternateModeBuilder(toolsetServerBuilderWithSharedRegistry(altCfg, eventRegistry)).
+		WithReadOnlyBuilders(
+			toolsetServerBuilderWithSharedRegistry(readCfg, eventRegistry),
+			toolsetServerBuilderWithSharedRegistry(readCodeCfg, eventRegistry),
+		)
 }
 
 // buildServer creates the served MCP server for cfg.ToolFilter: resources,
 // prompts, tools and the instructions that name them, behind middleware.
 // middleware is added last so it runs before the per-tool argument middleware.
 func buildServer(cfg models.Config, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
-	return buildServerWithSignalTracker(cfg, nil, middleware...)
+	return buildServerWithRegistry(cfg, newSessionRegistry(), middleware...)
+}
+
+func buildServerWithRegistry(cfg models.Config, reg *sessionRegistry, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
+	return buildServerWithState(cfg, nil, reg, middleware...)
 }
 
 func buildServerWithSignalTracker(cfg models.Config, tracker *sessionsignals.Tracker, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
+	return buildServerWithState(cfg, tracker, newSessionRegistry(), middleware...)
+}
+
+func buildServerWithState(cfg models.Config, tracker *sessionsignals.Tracker, reg *sessionRegistry, middleware ...mcp.Middleware) (*last9mcp.Last9MCPServer, error) {
 	if cfg.CodeMode {
 		if err := codemode.ValidatePlatform(); err != nil {
 			return nil, err
@@ -252,6 +284,9 @@ func buildServerWithSignalTracker(cfg models.Config, tracker *sessionsignals.Tra
 	registry := skillCatalogContext{served: surface.available, known: surface.known}
 	if err := registerSkills(server, cfg.ToolFilter, registry); err != nil {
 		return nil, fmt.Errorf("failed to register skills: %w", err)
+	}
+	if _, err := registerEvents(eventRegistration{server: server, cfg: cfg, served: surface.available, registry: reg}); err != nil {
+		return nil, fmt.Errorf("failed to register events: %w", err)
 	}
 	if err := registerTasks(server, tasksOptions{ReadOnlyTools: surface.readOnly}); err != nil {
 		return nil, fmt.Errorf("failed to register tasks: %w", err)
@@ -401,7 +436,30 @@ func run() int {
 	)
 
 	// From here on, return instead of log.Fatal: os.Exit would skip the deferred telemetry flush.
-	build := toolsetServerBuilder(cfg)
+	if !cfg.HTTPMode {
+		recovery := events.NewManager(http.DefaultClient, cfg, cfg.ToolFilter.Tools)
+		recovery.StartWebhookDispatcher()
+		reg := newSessionRegistryForEvents(recovery)
+		defer reg.closeEventManagers()
+		server, err := buildServerWithRegistry(cfg, reg)
+		if err != nil {
+			slog.Error("failed to build server", "error", err)
+			return 1
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		// Restore default signal handling once shutdown starts, so a second signal
+		// still kills a process stuck in shutdown.
+		context.AfterFunc(ctx, stop)
+		if err := serveStdio(ctx, server, wrapNotifyTransport(&mcp.StdioTransport{}, reg)); err != nil {
+			slog.Error("stdio server error", "error", err)
+			return 1
+		}
+		return 0
+	}
+
+	build, eventRegistry := toolsetServerBuilderWithRegistry(cfg)
+	defer eventRegistry.closeEventManagers()
 	server, err := build(cfg.ToolFilter.Tools)
 	if err != nil {
 		slog.Error("failed to build server", "error", err)
@@ -432,22 +490,12 @@ func run() int {
 	}
 
 	if cfg.HTTPMode {
-		httpServer := servingHTTPServer(cfg, server, build)
+		httpServer := servingHTTPServer(cfg, server, build, eventRegistry)
 		if err := httpServer.Start(); err != nil {
 			slog.Error("HTTP server error", "error", err)
 			return 1
 		}
 		return 0
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	// Restore default signal handling once shutdown starts, so a second signal
-	// still kills a process stuck in shutdown.
-	context.AfterFunc(ctx, stop)
-	if err := serveStdio(ctx, server, &mcp.StdioTransport{}); err != nil {
-		slog.Error("stdio server error", "error", err)
-		return 1
 	}
 	return 0
 }
