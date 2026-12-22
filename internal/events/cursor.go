@@ -172,30 +172,36 @@ func encodeCursor(state cursorState, key []byte) (string, error) {
 	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
+func invalidCursorError(message string) error {
+	return NewEventsError(CodeInvalidParams, message, map[string]any{
+		"hint": "Omit cursor to establish a fresh watermark, and use the event's dedicated read tool to backfill missed events.",
+	})
+}
+
 func decodeCursor(raw string, expectedEvent string, now time.Time, key []byte) (cursorState, bool, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 2 {
-		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
+		return cursorState{}, false, invalidCursorError("invalid event cursor")
 	}
 	signature, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
+		return cursorState{}, false, invalidCursorError("invalid event cursor")
 	}
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(parts[0]))
 	if !hmac.Equal(signature, mac.Sum(nil)) {
-		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
+		return cursorState{}, false, invalidCursorError("invalid event cursor")
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
+		return cursorState{}, false, invalidCursorError("invalid event cursor")
 	}
 	var state cursorState
 	if err := json.Unmarshal(decoded, &state); err != nil {
-		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
+		return cursorState{}, false, invalidCursorError("invalid event cursor")
 	}
 	if state.Version != cursorVersion || state.Event != expectedEvent || state.SinceMs <= 0 {
-		return cursorState{}, false, NewEventsError(CodeInvalidParams, fmt.Sprintf("cursor does not match event %q", expectedEvent))
+		return cursorState{}, false, invalidCursorError(fmt.Sprintf("cursor does not match event %q", expectedEvent))
 	}
 	issuedAt := time.UnixMilli(state.SinceMs)
 	if now.Sub(issuedAt) > cursorRetention {

@@ -20,6 +20,7 @@ import (
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/change_events"
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	apiloops "last9-mcp/internal/last9api/loops"
 	"last9-mcp/internal/models"
@@ -167,7 +168,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 	argsMap, err := ValidateEventArguments(descriptor, params.Arguments)
 	if err != nil {
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
+		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
 	}
 
 	rawCursor := ""
@@ -179,6 +180,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	var prev cursorState
 	isBootstrap := rawCursor == ""
 	truncated := false
+	truncationReason := ""
 	if isBootstrap {
 		prev = cursorState{
 			Version: cursorVersion,
@@ -196,6 +198,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		if expired {
 			isBootstrap = true
 			truncated = true
+			truncationReason = "cursor_expired"
 			prev = cursorState{
 				Version: cursorVersion,
 				Event:   params.Name,
@@ -230,11 +233,17 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 	if prev.Overflow || nextState.Overflow {
 		truncated = true
+		if truncationReason == "" {
+			truncationReason = "state_overflow"
+		}
 	}
 	occurrences, nextCursorStr, capped, err := m.finalizePollBatch(occurrences, prev, nextState)
 	if err != nil {
 		call.err = err
 		return nil, err
+	}
+	if capped && truncationReason == "" {
+		truncationReason = "batch_capped"
 	}
 	truncated = truncated || capped
 	res := &PollEventsResult{
@@ -243,6 +252,16 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		Cursor:     &nextCursorStr,
 		Truncated:  truncated,
 		NextPollMs: m.defaultPollMs,
+	}
+	if truncated {
+		res.Meta = map[string]any{
+			"truncationReason": truncationReason,
+			"backfillTool":     descriptor.RequiredTool,
+			"hint": fmt.Sprintf(
+				"Events may have been omitted (%s); call %s to backfill the gap and continue polling with the returned cursor.",
+				truncationReason, descriptor.RequiredTool,
+			),
+		}
 	}
 	if isBootstrap {
 		res.acceptedCursor = res.Cursor
@@ -271,6 +290,9 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	if capped {
 		occurrences = occurrences[:maxPollOccurrences]
 	}
+	for i := range occurrences {
+		enrichOccurrence(&occurrences[i], m.cfg)
+	}
 	_, err := m.assignOccurrenceCursorsWithDeltas(occurrences, previous, deltas)
 	if err != nil {
 		return nil, "", false, err
@@ -292,6 +314,106 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 
 func refetchesHistoricalOccurrences(eventName string) bool {
 	return eventName == EventChangeEventRecorded
+}
+
+func argumentValidationErrorData(descriptor EventDescriptor) map[string]any {
+	data := map[string]any{}
+	if len(descriptor.DiscoveryTools) > 0 {
+		data["discoveryTools"] = descriptor.DiscoveryTools
+		data["hint"] = fmt.Sprintf("Call %s to discover valid filter values.", strings.Join(descriptor.DiscoveryTools, " or "))
+	}
+	return data
+}
+
+func firstNonEmptyString(data map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if raw, ok := data[key].(string); ok {
+			if s := strings.TrimSpace(raw); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func enrichOccurrence(occ *EventOccurrence, cfg models.Config) {
+	if occ == nil {
+		return
+	}
+	if occ.Data == nil {
+		occ.Data = map[string]any{}
+	}
+	if occ.Meta == nil {
+		occ.Meta = map[string]any{}
+	}
+
+	var start, end time.Time
+	hasWindow := false
+	if ts, err := time.Parse(time.RFC3339Nano, occ.Timestamp); err == nil {
+		start = ts.Add(-15 * time.Minute).UTC()
+		end = ts.Add(5 * time.Minute).UTC()
+		hasWindow = true
+	} else if ts, err := time.Parse(time.RFC3339, occ.Timestamp); err == nil {
+		start = ts.Add(-15 * time.Minute).UTC()
+		end = ts.Add(5 * time.Minute).UTC()
+		hasWindow = true
+	}
+	if hasWindow {
+		occ.Meta["suggestedWindow"] = map[string]string{
+			"start_time_iso": start.Format(time.RFC3339),
+			"end_time_iso":   end.Format(time.RFC3339),
+		}
+	}
+
+	svc := firstNonEmptyString(occ.Data, "service_name", "service")
+	env := firstNonEmptyString(occ.Data, "env", "deployment_environment")
+	groupID := firstNonEmptyString(occ.Data, "alert_group_id")
+	loopID := firstNonEmptyString(occ.Data, "loop_id")
+	switch {
+	case svc != "" && env != "":
+		occ.Meta["correlationKey"] = "service:" + svc + ":" + env
+	case svc != "":
+		occ.Meta["correlationKey"] = "service:" + svc
+	case groupID != "":
+		occ.Meta["correlationKey"] = "alert_group:" + groupID
+	case loopID != "":
+		occ.Meta["correlationKey"] = "loop:" + loopID
+	}
+
+	if occ.Name == EventLogEmergingPattern || occ.Name == EventExceptionDetected || occ.Name == EventChangeEventRecorded {
+		occ.Meta["contentTrust"] = "untrusted"
+	}
+
+	if strings.TrimSpace(cfg.OrgSlug) == "" || firstNonEmptyString(occ.Data, "url") != "" {
+		return
+	}
+	b := deeplink.NewBuilderForConfig(cfg)
+	fromMs, toMs := start.UnixMilli(), end.UnixMilli()
+	var link string
+	switch occ.Name {
+	case EventAlertStateChanged:
+		ruleID := firstNonEmptyString(occ.Data, "rule_id")
+		if ruleID != "" && groupID != "" {
+			link = b.BuildAlertRuleLink(ruleID, groupID)
+		} else if hasWindow {
+			link = b.BuildAlertingLink(fromMs, toMs, firstNonEmptyString(occ.Data, "severity"), ruleID)
+		}
+	case EventChangeEventRecorded, EventServiceDeviation:
+		if svc != "" && hasWindow {
+			link = b.BuildAPMServiceLink(fromMs, toMs, svc, env, "")
+		}
+	case EventLogEmergingPattern:
+		if hasWindow {
+			link = b.BuildLogsLink(fromMs, toMs, nil, "")
+		}
+	case EventLoopRunCompleted:
+		if loopID != "" {
+			link = b.BuildLoopLink(loopID)
+		}
+	}
+	if link != "" {
+		occ.Data["url"] = link
+	}
 }
 
 func occurrencesAfter(occurrences []EventOccurrence, previous cursorState) ([]EventOccurrence, cursorState) {
