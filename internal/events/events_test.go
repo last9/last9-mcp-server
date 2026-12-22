@@ -2281,3 +2281,64 @@ func TestManagerCursorRejectionsCarryRecoveryHint(t *testing.T) {
 		}
 	}
 }
+
+func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
+	start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	series := make([]map[string]any, maxPollOccurrences+1)
+	for i := range series {
+		series[i] = map[string]any{
+			"metric": map[string]any{
+				"event_name": fmt.Sprintf("deploy-%03d", i), "event_state": "start", "service_name": "checkout", "env": "prod",
+			},
+			"values": [][]any{{float64(start.Unix()), "1"}},
+		}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(series)
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return start.Add(time.Hour) })
+	cursor, err := encodeCursor(cursorState{
+		Event: EventChangeEventRecorded, SinceMs: start.Add(-time.Second).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Truncated {
+		t.Fatal("expected truncated result for a batch over maxPollOccurrences")
+	}
+	if got := result.Meta["truncationReason"]; got != "batch_capped" {
+		t.Fatalf("truncationReason = %v, want batch_capped", got)
+	}
+	if got := result.Meta["backfillTool"]; got != "get_change_events" {
+		t.Fatalf("backfillTool = %v, want get_change_events", got)
+	}
+	if hint, _ := result.Meta["hint"].(string); !strings.Contains(hint, "get_change_events") {
+		t.Fatalf("hint = %q, want backfill tool named", hint)
+	}
+
+	if len(result.Events) != maxPollOccurrences {
+		t.Fatalf("events = %d, want %d", len(result.Events), maxPollOccurrences)
+	}
+	for _, occ := range result.Events {
+		if got := occ.Meta["correlationKey"]; got != "service:checkout:prod" {
+			t.Fatalf("%s correlationKey = %v, want service:checkout:prod", occ.EventID, got)
+		}
+		if got := occ.Meta["contentTrust"]; got != "untrusted" {
+			t.Fatalf("%s contentTrust = %v, want untrusted", occ.EventID, got)
+		}
+		if _, ok := occ.Meta["suggestedWindow"]; !ok {
+			t.Fatalf("%s missing suggestedWindow in %v", occ.EventID, occ.Meta)
+		}
+		if url, _ := occ.Data["url"].(string); !strings.Contains(url, "/organizations/test-org/") {
+			t.Fatalf("%s url = %q, want deep link for test-org", occ.EventID, url)
+		}
+	}
+}
