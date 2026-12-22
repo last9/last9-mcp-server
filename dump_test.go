@@ -1381,7 +1381,7 @@ func TestDumpToolsSearchReplaysToolsetAndReadOnly(t *testing.T) {
 						t.Fatal("search_replays must be annotated read-only")
 					}
 				}
-				want := spec == "all" || spec == "replay"
+				want := spec == "all" || spec == "replay" || spec == "rum"
 				if found != want {
 					t.Fatalf("search_replays served=%t want %t", found, want)
 				}

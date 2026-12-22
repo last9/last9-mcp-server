@@ -39,6 +39,7 @@
       "get_service_profile",
       "get_service_summary",
       "get_service_traces",
+      "get_session_replay",
       "get_trace_attributes",
       "get_trace_attributes_for_pipeline",
       "get_trace_waterfall",

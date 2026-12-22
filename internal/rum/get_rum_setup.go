@@ -156,6 +156,7 @@ func setupSteps(platform string) []string {
 			"Set appVersion from a build-time variable (git SHA or package version), never a constant; release comparisons depend on it.",
 			"To join browser and backend traces, set network.backendCorrelation.enabled and list cross-origin API origins in corsAllowedOrigins; those APIs must allow the traceparent header.",
 			"Call L9RUM.identify({ id, email }) after login and L9RUM.clearUser() on logout.",
+			"To enable Session Replay, add sessionReplay: { enabled: true, privacyLevel: \"mask\", sampleRate: 100 } (or remoteConfig: true to manage policy from Last9 Replay Settings) and run L9RUM.previewSessionReplayPrivacy() on a test page before lowering sampleRate.",
 		}
 	}
 	return []string{
@@ -172,6 +173,7 @@ func verifySteps(platform string) []string {
 			"Keep sampleRate: 100 while verifying; the SDK default is 40, so a test session may not be sampled.",
 			"In the browser console run: await L9RUM.sendTestEvent(). ok: true means Last9 accepted it; an error such as \"token origin not allowed\" names the fix, and \"session_not_sampled\" means sampling dropped the session.",
 			"Then call list_rum_applications: the app should show setup_state active within a few minutes.",
+			"If Session Replay is enabled, call get_session_replay (omit session_id) to confirm recordings arrive; 403 means missing replay viewer access, and 503 means replay storage is not enabled for this workspace.",
 		}
 	}
 	return []string{

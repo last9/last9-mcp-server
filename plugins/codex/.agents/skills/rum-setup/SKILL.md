@@ -24,6 +24,7 @@ Steps:
    - `beforeSend` -> `errors.beforeSend` (warn that Last9 error shapes differ and `beforeSend` runs on errors only)
    - `setUser` -> `L9RUM.identify`, and drop `applicationId`
 6. Set `sampleRate: 100` while verifying, run `await L9RUM.sendTestEvent()` in the browser (or `L9Rum.sendTestEvent` on mobile), and confirm with `list_rum_applications` and `get_rum_summary` that data arrives; call out any origin-allowlist or sampling drops explicitly.
+7. On web apps, if Session Replay is requested, configure `sessionReplay: { enabled: true, privacyLevel: "mask", sampleRate: 100 }` (or `remoteConfig: true` to manage policy from Last9 Replay Settings), run `L9RUM.previewSessionReplayPrivacy()` on a test page, and verify recordings via `get_session_replay` (omitting `session_id`). Explain `403` as missing replay viewer access and `503` as replay storage not enabled for the workspace.
 
 Additional rendered branches:
 Workflow: set up Last9 Real User Monitoring (<framework>) in env "<env>".
