@@ -904,6 +904,10 @@ func TestPostMCPTestRequestConcurrentFailure(t *testing.T) {
 func TestHTTPSendFeedbackClientIdentityComesFromRequestMeta(t *testing.T) {
 	bodies := make(chan map[string]any, 2)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp_event_subscriptions" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []any{}})
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		bodies <- body
@@ -939,6 +943,10 @@ func TestHTTPSendFeedbackClientIdentityComesFromRequestMeta(t *testing.T) {
 func TestHTTPSendFeedbackClientIdentityComesFromInitializeSession(t *testing.T) {
 	bodies := make(chan map[string]any, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp_event_subscriptions" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []any{}})
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		bodies <- body
