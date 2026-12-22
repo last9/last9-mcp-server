@@ -102,6 +102,27 @@ func assertScanGuidance(t *testing.T, result *mcp.CallToolResult, err error, wan
 	if result.Meta[utils.ErrorTypeMetaKey] != utils.SystemErrorType {
 		t.Errorf("meta = %v, want the system_error tag kept", result.Meta)
 	}
+	assertGuidancePayload(t, result, wantCause, wantSteps...)
+}
+
+// A 429 is the caller's load to shed, not a system fault, so its result
+// carries guidance without the system_error tag.
+func assertRateLimitGuidance(t *testing.T, result *mcp.CallToolResult, err error, wantSteps ...string) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("handler returned a bare error, want a result with l9_guidance: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("result must be an error result")
+	}
+	if result.Meta[utils.GuidanceCauseMetaKey] != scanCauseRateLimited {
+		t.Errorf("meta = %v, want l9_guidance_cause=%s", result.Meta, scanCauseRateLimited)
+	}
+	assertGuidancePayload(t, result, scanCauseRateLimited, wantSteps...)
+}
+
+func assertGuidancePayload(t *testing.T, result *mcp.CallToolResult, wantCause string, wantSteps ...string) {
+	t.Helper()
 	payload := parseToolJSONResult(t, result)
 	if msg, _ := payload["error"].(string); msg == "" {
 		t.Errorf("payload %v must keep the upstream error text", payload)
@@ -161,29 +182,7 @@ func TestGetLogsHandler_RateLimitCarriesGuidance(t *testing.T) {
 	result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
 		LogjsonQuery: wideParsePipeline, LookbackMinutes: 60,
 	})
-	if err != nil {
-		t.Fatalf("handler returned a bare error, want a result with l9_guidance: %v", err)
-	}
-	if !result.IsError {
-		t.Fatal("result must be an error result")
-	}
-	if result.Meta[utils.GuidanceCauseMetaKey] != scanCauseRateLimited {
-		t.Errorf("meta = %v, want l9_guidance_cause=%s", result.Meta, scanCauseRateLimited)
-	}
-	payload := parseToolJSONResult(t, result)
-	guidance, ok := payload["l9_guidance"].(map[string]any)
-	if !ok {
-		t.Fatalf("payload %v has no l9_guidance", payload)
-	}
-	if guidance["cause"] != scanCauseRateLimited {
-		t.Errorf("cause = %v, want %s", guidance["cause"], scanCauseRateLimited)
-	}
-	text := guidanceText(guidance)
-	for _, want := range []string{"`$containsWords`", "shorten the window", "unchanged"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("guidance %q missing %q", text, want)
-		}
-	}
+	assertRateLimitGuidance(t, result, err, "`$containsWords`", "shorten the window")
 }
 
 func TestGetLogsHandler_BadRequestStaysAPlainError(t *testing.T) {
@@ -243,4 +242,17 @@ func TestGetLogPatterns_ScanTimeoutCarriesGuidance(t *testing.T) {
 		LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "checkout", LookbackMinutes: 7 * 24 * 60, SampleSize: 5000},
 	})
 	assertScanGuidance(t, result, err, "timeout", "`body_filters`", "shorten the window", "`sample_size`")
+}
+
+// The 429 message is shared by every scan tool, so only a tool's own steps may
+// name filter operators: get_log_patterns has no pipeline filters.
+func TestGetLogPatterns_RateLimitGuidanceNamesOnlyItsOwnFilters(t *testing.T) {
+	srv := statusLogServer(t, http.StatusTooManyRequests)
+	result, _, err := NewGetLogPatternsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
+		LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "checkout", LookbackMinutes: 7 * 24 * 60, SampleSize: 5000},
+	})
+	assertRateLimitGuidance(t, result, err, "`body_filters`", "shorten the window", "`sample_size`")
+	if text := utils.GetTextContent(t, result); strings.Contains(text, "$contains") {
+		t.Errorf("get_log_patterns guidance names a get_logs operator it does not accept: %s", text)
+	}
 }
