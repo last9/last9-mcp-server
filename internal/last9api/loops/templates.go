@@ -11,8 +11,14 @@ import (
 
 const pathLoopTemplates = "/loops/templates"
 
+// ListTemplatesOptions controls filtering for ListTemplates.
+type ListTemplatesOptions struct {
+	Capability         string
+	IncludeUnavailable bool
+}
+
 // ListTemplates calls GET /loops/templates.
-func ListTemplates(ctx context.Context, c *last9api.Client, capability string) ([]Template, error) {
+func ListTemplates(ctx context.Context, c *last9api.Client, opts ListTemplatesOptions) ([]Template, error) {
 	const op = "list loop templates"
 	var raw json.RawMessage
 	if err := c.Do(ctx, op, last9api.Request{Method: http.MethodGet, Path: pathLoopTemplates}, &raw, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(maxResponseBytes)); err != nil {
@@ -22,5 +28,5 @@ func ListTemplates(ctx context.Context, c *last9api.Client, capability string) (
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
-	return filterTemplates(items, capability), nil
+	return filterTemplates(items, opts), nil
 }
