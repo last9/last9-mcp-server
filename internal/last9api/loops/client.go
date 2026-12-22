@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"last9-mcp/internal/utils"
 )
@@ -106,16 +110,17 @@ func filterSummaries(items []Summary, query string) []Summary {
 	return out
 }
 
-func filterTemplates(items []Template, capability string) []Template {
-	c := strings.ToLower(strings.TrimSpace(capability))
-	if c == "" {
-		return items
-	}
+func filterTemplates(items []Template, opts ListTemplatesOptions) []Template {
+	c := strings.ToLower(strings.TrimSpace(opts.Capability))
 	out := make([]Template, 0, len(items))
 	for _, item := range items {
-		if strings.EqualFold(item.Capability, c) || strings.Contains(strings.ToLower(item.Slug), c) {
-			out = append(out, item)
+		if !opts.IncludeUnavailable && item.Available != nil && !*item.Available {
+			continue
 		}
+		if c != "" && !strings.EqualFold(item.Capability, c) && !strings.Contains(strings.ToLower(item.Slug), c) {
+			continue
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -201,8 +206,11 @@ type wireLoop struct {
 	ActionModeCamel string          `json:"actionMode"`
 	LastRun         json.RawMessage `json:"last_run"`
 	LastRunCamel    json.RawMessage `json:"lastRun"`
+	LastRunAt       string          `json:"last_run_at"`
+	LastRunAtCamel  string          `json:"lastRunAt"`
 	Graph           json.RawMessage `json:"graph"`
 	SetupGaps       []string        `json:"setup_gaps"`
+	SetupGapsCamel  []string        `json:"setupGaps"`
 	Version         *int64          `json:"version"`
 }
 
@@ -215,13 +223,23 @@ func (w wireLoop) toSummary() Summary {
 	if mode == "" {
 		mode = w.ActionModeCamel
 	}
+	lastRun := decodeLastRun(firstRaw(w.LastRun, w.LastRunCamel))
+	if lastRun == nil {
+		started := w.LastRunAt
+		if started == "" {
+			started = w.LastRunAtCamel
+		}
+		if started != "" {
+			lastRun = &LastRun{StartedAt: started}
+		}
+	}
 	return Summary{
 		ID:         w.ID,
 		Name:       w.Name,
 		Status:     w.Status,
 		Enabled:    enabled,
 		ActionMode: mode,
-		LastRun:    decodeLastRun(firstRaw(w.LastRun, w.LastRunCamel)),
+		LastRun:    lastRun,
 		Version:    w.Version,
 	}
 }
@@ -238,59 +256,128 @@ func decodeLastRun(raw json.RawMessage) *LastRun {
 		return nil
 	}
 	var wire struct {
-		ID             string `json:"id"`
-		Status         string `json:"status"`
-		StartedAt      string `json:"started_at"`
-		StartedAtCamel string `json:"startedAt"`
+		ID              string `json:"id"`
+		Status          string `json:"status"`
+		StartedAt       string `json:"started_at"`
+		StartedAtCamel  string `json:"startedAt"`
+		Throttled       bool   `json:"throttled"`
+		Skipped         bool   `json:"skipped"`
+		SkipReason      string `json:"skip_reason"`
+		SkipReasonCamel string `json:"skipReason"`
 	}
-	if json.Unmarshal(raw, &wire) != nil {
+	// A mistyped field is left zero while the rest still decode, so one bad
+	// optional flag from upstream does not erase the whole run.
+	var typeErr *json.UnmarshalTypeError
+	if err := json.Unmarshal(raw, &wire); err != nil && !errors.As(err, &typeErr) {
 		return nil
 	}
 	started := wire.StartedAt
 	if started == "" {
 		started = wire.StartedAtCamel
 	}
-	if wire.ID == "" && wire.Status == "" && started == "" {
+	reason := wire.SkipReason
+	if reason == "" {
+		reason = wire.SkipReasonCamel
+	}
+	if reason != "" {
+		reason = utils.SanitizeUpstreamBody(reason)
+	}
+	throttled := wire.Throttled || strings.EqualFold(wire.Status, "throttled")
+	skipped := wire.Skipped || throttled || strings.EqualFold(wire.Status, "skipped")
+	if wire.ID == "" && wire.Status == "" && started == "" && !throttled && !skipped && reason == "" {
 		return nil
 	}
-	return &LastRun{ID: wire.ID, Status: wire.Status, StartedAt: started}
+	return &LastRun{
+		ID:         wire.ID,
+		Status:     wire.Status,
+		StartedAt:  started,
+		Throttled:  throttled,
+		Skipped:    skipped,
+		SkipReason: reason,
+	}
 }
 
 type wireTemplateInput struct {
-	Name     string `json:"name"`
-	Required bool   `json:"required"`
+	Name     string   `json:"name"`
+	Type     string   `json:"type"`
+	Default  string   `json:"default"`
+	Options  []string `json:"options"`
+	Example  string   `json:"example"`
+	Required bool     `json:"required"`
+}
+
+type wireTemplateParamList []TemplateParam
+
+func (p *wireTemplateParamList) UnmarshalJSON(data []byte) error {
+	var params []TemplateParam
+	if err := json.Unmarshal(data, &params); err == nil {
+		*p = params
+		return nil
+	}
+	var names []string
+	if err := json.Unmarshal(data, &names); err != nil {
+		return err
+	}
+	out := make([]TemplateParam, 0, len(names))
+	for _, name := range names {
+		if name != "" {
+			out = append(out, TemplateParam{Name: name})
+		}
+	}
+	*p = out
+	return nil
+}
+
+type wireTemplateGraph struct {
+	Nodes []struct {
+		Connector string `json:"connector"`
+	} `json:"nodes"`
 }
 
 type wireTemplate struct {
-	Slug                string              `json:"slug"`
-	Name                string              `json:"name"`
-	Description         string              `json:"description"`
-	RequiredParams      []string            `json:"required_params"`
-	RequiredParamsCamel []string            `json:"requiredParams"`
-	OptionalParams      []string            `json:"optional_params"`
-	OptionalParamsCamel []string            `json:"optionalParams"`
-	Inputs              []wireTemplateInput `json:"inputs"`
-	Connectors          []string            `json:"connectors"`
-	Capability          string              `json:"capability"`
-	Category            string              `json:"category"`
-	Available           *bool               `json:"available"`
-	Reason              string              `json:"reason"`
+	Slug                string                `json:"slug"`
+	Name                string                `json:"name"`
+	Description         string                `json:"description"`
+	RequiredParams      wireTemplateParamList `json:"required_params"`
+	RequiredParamsCamel wireTemplateParamList `json:"requiredParams"`
+	OptionalParams      wireTemplateParamList `json:"optional_params"`
+	OptionalParamsCamel wireTemplateParamList `json:"optionalParams"`
+	Inputs              []wireTemplateInput   `json:"inputs"`
+	Graph               *wireTemplateGraph    `json:"graph"`
+	Connectors          []string              `json:"connectors"`
+	Capability          string                `json:"capability"`
+	Category            string                `json:"category"`
+	Available           *bool                 `json:"available"`
+	Reason              string                `json:"reason"`
 }
 
 func (w wireTemplate) toTemplate() Template {
-	required := firstNonEmpty(w.RequiredParams, w.RequiredParamsCamel)
-	optional := firstNonEmpty(w.OptionalParams, w.OptionalParamsCamel)
-	if len(required) == 0 && len(optional) == 0 && len(w.Inputs) > 0 {
+	var required, optional []TemplateParam
+	if len(w.Inputs) > 0 {
 		for _, in := range w.Inputs {
 			if in.Name == "" {
 				continue
 			}
+			param := TemplateParam{
+				Name:    in.Name,
+				Type:    in.Type,
+				Default: in.Default,
+				Options: in.Options,
+				Example: in.Example,
+			}
 			if in.Required {
-				required = append(required, in.Name)
+				required = append(required, param)
 			} else {
-				optional = append(optional, in.Name)
+				optional = append(optional, param)
 			}
 		}
+	} else {
+		required = firstNonEmptyParams(w.RequiredParams, w.RequiredParamsCamel)
+		optional = firstNonEmptyParams(w.OptionalParams, w.OptionalParamsCamel)
+	}
+	connectors := w.Connectors
+	if len(connectors) == 0 && w.Graph != nil {
+		connectors = graphConnectors(w.Graph)
 	}
 	capability := w.Capability
 	if capability == "" {
@@ -302,49 +389,243 @@ func (w wireTemplate) toTemplate() Template {
 		Description:    w.Description,
 		RequiredParams: required,
 		OptionalParams: optional,
-		Connectors:     w.Connectors,
+		Connectors:     connectors,
 		Capability:     capability,
 		Available:      w.Available,
 		Reason:         w.Reason,
 	}
 }
 
-func firstNonEmpty(a, b []string) []string {
+func firstNonEmptyParams(a, b []TemplateParam) []TemplateParam {
 	if len(a) > 0 {
 		return a
 	}
 	return b
 }
 
+func graphConnectors(g *wireTemplateGraph) []string {
+	seen := make(map[string]struct{}, len(g.Nodes))
+	out := make([]string, 0, len(g.Nodes))
+	for _, n := range g.Nodes {
+		c := strings.TrimSpace(n.Connector)
+		if c == "" {
+			continue
+		}
+		if _, ok := seen[c]; !ok {
+			seen[c] = struct{}{}
+			out = append(out, c)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+type wireGraph struct {
+	Nodes  []map[string]any `json:"nodes"`
+	Edges  []map[string]any `json:"edges"`
+	Config map[string]any   `json:"config"`
+}
+
 func setupGaps(w wireLoop) []string {
-	if len(w.SetupGaps) > 0 {
-		return append([]string(nil), w.SetupGaps...)
-	}
+	seen := map[string]struct{}{}
 	gaps := []string{}
-	if len(w.Graph) == 0 || string(w.Graph) == "null" || string(w.Graph) == "{}" || string(w.Graph) == "[]" {
-		gaps = append(gaps, "graph is empty; create from a template or edit in the Loops UI")
+	add := func(msg string) {
+		msg = strings.TrimSpace(msg)
+		if msg == "" {
+			return
+		}
+		if _, ok := seen[msg]; ok {
+			return
+		}
+		seen[msg] = struct{}{}
+		gaps = append(gaps, msg)
 	}
-	lower := strings.ToLower(string(w.Graph))
-	if strings.Contains(lower, "slack") && (strings.Contains(lower, `"channel":""`) || strings.Contains(lower, `"channel": null`)) {
-		gaps = append(gaps, "slack channel is unset")
+	for _, g := range w.SetupGaps {
+		add(g)
+	}
+	for _, g := range w.SetupGapsCamel {
+		add(g)
+	}
+	trimmed := strings.TrimSpace(string(w.Graph))
+	if trimmed == "" || trimmed == "null" || trimmed == "{}" || trimmed == "[]" {
+		add("graph is empty; create from a template or edit in the Loops UI")
+		return gaps
+	}
+	var graph wireGraph
+	if json.Unmarshal(w.Graph, &graph) != nil {
+		return gaps
+	}
+	if len(graph.Nodes) == 0 {
+		add("graph is empty; create from a template or edit in the Loops UI")
+		return gaps
+	}
+	hasTrigger := false
+	hasKind := false
+	for _, node := range graph.Nodes {
+		kind, _ := node["kind"].(string)
+		typ, _ := node["type"].(string)
+		if kind != "" {
+			hasKind = true
+		}
+		if kind == "trigger" || typ == "trigger" {
+			hasTrigger = true
+		}
+		collectNodeGaps(node, add)
+	}
+	if hasKind && !hasTrigger {
+		add("no trigger node configured")
+	}
+	for _, key := range slices.Sorted(maps.Keys(graph.Config)) {
+		if s, ok := graph.Config[key].(string); ok && strings.HasPrefix(s, "replace-with-") {
+			add(fmt.Sprintf("config.%s is unset (%s)", key, s))
+		}
 	}
 	return gaps
+}
+
+func collectNodeGaps(node map[string]any, add func(string)) {
+	id, _ := node["id"].(string)
+	connector, _ := node["connector"].(string)
+	if connector == "" {
+		connector, _ = node["type"].(string)
+	}
+	action, _ := node["action"].(string)
+	for _, mapKey := range []string{"params", "config"} {
+		params, _ := node[mapKey].(map[string]any)
+		for _, key := range slices.Sorted(maps.Keys(params)) {
+			s, ok := params[key].(string)
+			if !ok {
+				continue
+			}
+			if strings.HasPrefix(s, "replace-with-") {
+				if msg := knownGapMessage(connector, key); msg != "" {
+					add(msg)
+				} else {
+					add(fmt.Sprintf("node %s %s is unset (%s)", id, key, s))
+				}
+				continue
+			}
+			if strings.TrimSpace(s) == "" && isRequiredDeliveryField(connector, action, key) {
+				add(knownGapMessage(connector, key))
+			}
+		}
+	}
+	if ch, ok := node["channel"].(string); ok && strings.EqualFold(connector, "slack") && strings.TrimSpace(ch) == "" {
+		add("slack channel is unset")
+	}
+}
+
+func isRequiredDeliveryField(connector, action, key string) bool {
+	c := strings.ToLower(connector)
+	switch {
+	case c == "slack" && key == "channel":
+		return true
+	case (c == "email" || c == "last9_email") && key == "to":
+		return true
+	case c == "github" && action != "" && key == "repo":
+		return true
+	default:
+		return false
+	}
+}
+
+func knownGapMessage(connector, key string) string {
+	c := strings.ToLower(connector)
+	switch {
+	case c == "slack" && key == "channel":
+		return "slack channel is unset"
+	case (c == "email" || c == "last9_email") && key == "to":
+		return "email recipient is unset"
+	case c == "github" && key == "repo":
+		return "github repository is unset"
+	default:
+		return ""
+	}
 }
 
 func graphSummary(raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
 	}
+	var graph wireGraph
+	if json.Unmarshal(raw, &graph) == nil && (graph.Nodes != nil || graph.Edges != nil) {
+		if out := encodeGraphSummary(graph, true); len(out) <= 8<<10 {
+			return out
+		}
+		if out := encodeGraphSummary(graph, false); len(out) <= 8<<10 {
+			return out
+		}
+		return json.RawMessage(`{"truncated":true}`)
+	}
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
 		return nil
 	}
-	redacted := redactValue(v)
-	out, err := json.Marshal(redacted)
+	out, err := json.Marshal(redactValue(v))
 	if err != nil || len(out) > 8<<10 {
 		return json.RawMessage(`{"truncated":true}`)
 	}
 	return out
+}
+
+func encodeGraphSummary(graph wireGraph, includeDetails bool) json.RawMessage {
+	nodes := make([]map[string]any, 0, len(graph.Nodes))
+	for _, node := range graph.Nodes {
+		if kind, _ := node["kind"].(string); kind == "" {
+			if includeDetails {
+				if redacted, ok := redactValue(node).(map[string]any); ok {
+					delete(redacted, "position")
+					nodes = append(nodes, redacted)
+					continue
+				}
+			}
+		}
+		item := map[string]any{}
+		for _, field := range []string{"id", "kind", "type", "label", "connector", "trigger", "action"} {
+			if v, ok := node[field]; ok && v != nil && v != "" {
+				item[field] = v
+			}
+		}
+		if includeDetails {
+			if params, ok := node["params"].(map[string]any); ok && len(params) > 0 {
+				item["params"] = redactValue(params)
+			}
+			if prompt, ok := node["prompt"].(string); ok && prompt != "" {
+				item["prompt"] = truncatePrompt(prompt, 240)
+			}
+		}
+		nodes = append(nodes, item)
+	}
+	edges := make([]map[string]any, 0, len(graph.Edges))
+	for _, edge := range graph.Edges {
+		item := map[string]any{}
+		for _, field := range []string{"id", "source", "target", "delaySeconds"} {
+			if v, ok := edge[field]; ok && v != nil && v != "" {
+				item[field] = v
+			}
+		}
+		edges = append(edges, item)
+	}
+	summary := map[string]any{"nodes": nodes, "edges": edges}
+	if includeDetails && len(graph.Config) > 0 {
+		summary["config"] = redactValue(graph.Config)
+	}
+	out, err := json.Marshal(summary)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+func truncatePrompt(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 func redactValue(v any) any {
