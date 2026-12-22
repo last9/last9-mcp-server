@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `search_replays` searches recorded web browser sessions matching an ordered journey of 1–5 steps (`click`, `navigation`, `error`, `request`) within a 30-day window, returning scoped session metadata, matched step offsets, pagination state, and UI replay deeplinks without raw rrweb payloads or DOM text; served under the `replay` toolset (#945).
 - `get_session_replay` lists authorized browser recording bounds and counts and links to a selected recording offset without returning page content; it is served under its own `replay` toolset, not `traces` or `investigate` (#911).
 - `get_session_replay` returns a paginated list of recorded sessions, at most 50 per page, when you omit `session_id`. Pass `next_cursor` as `cursor` to continue, even after an empty page (#912).
 - `create_loop` and launch job wrappers (`create_alert_investigation_loop`, `create_dashboard_report_loop`, `create_alert_health_loop`) in the `loops` toolset create disabled, simulated drafts via `POST /loops/loops`, map MCP `params` to API `inputs`, return `loop_id` plus `setup_gaps`/`next_steps` without graph or secret material, and verify via `get_loop` (#849).

@@ -1051,6 +1051,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetSessionReplayDescription,
 	}, apm.NewGetSessionReplayHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "search_replays",
+		Annotations: readOnlyTool("Search Replays"),
+		Description: prompts.SearchReplaysDescription,
+	}, apm.NewSearchReplaysHandler(client, cfg)))
+
 	// Register database discovery tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_databases",

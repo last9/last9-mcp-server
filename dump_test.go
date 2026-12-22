@@ -1358,3 +1358,33 @@ func TestDumpToolsPreviewDashboardReadOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestDumpToolsSearchReplaysToolsetAndReadOnly(t *testing.T) {
+	for _, spec := range toolsets.ValidNames() {
+		for _, readOnly := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/read_only=%t", spec, readOnly), func(t *testing.T) {
+				allowed, err := toolsets.Parse(spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, tool := range dumpServedTools(t, toolsets.Filter{Tools: allowed, ReadOnly: readOnly}) {
+					if tool.Name != "search_replays" {
+						continue
+					}
+					found = true
+					if tool.Description != prompts.SearchReplaysDescription {
+						t.Error("search_replays description differs from embedded Markdown")
+					}
+					if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+						t.Fatal("search_replays must be annotated read-only")
+					}
+				}
+				want := spec == "all" || spec == "replay"
+				if found != want {
+					t.Fatalf("search_replays served=%t want %t", found, want)
+				}
+			})
+		}
+	}
+}

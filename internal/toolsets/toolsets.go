@@ -27,6 +27,7 @@ var named = map[string][]string{
 	},
 	"replay": {
 		"get_session_replay",
+		"search_replays",
 	},
 	"traces": {
 		"did_you_mean",
