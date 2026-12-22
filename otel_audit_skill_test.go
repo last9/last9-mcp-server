@@ -116,14 +116,18 @@ func TestOTelAuditStepsPassOnlyArgumentsTheToolAccepts(t *testing.T) {
 	}
 }
 
-// A tool called without env may read one environment of a multi-environment
-// service and say nothing about it, so the audit would judge the wrong one.
+// A tool called without its environment argument reads every environment
+// mixed together, so the audit would judge the wrong one. Most tools name it
+// env; get_trace_waterfall names it environment.
 func TestOTelAuditStepsPassEnvWhereTheToolAcceptsIt(t *testing.T) {
 	served := servedToolArguments(t)
 	for _, step := range otelAuditLiveSteps(t) {
 		for tool, args := range stepToolArguments(step, served) {
-			if served[tool]["env"] && !strings.Contains(" "+strings.Join(args, " ")+" ", " env ") {
-				t.Errorf("step calls %s, which accepts env, without passing it: %s", tool, step)
+			passed := " " + strings.Join(args, " ") + " "
+			for _, name := range []string{"env", "environment"} {
+				if served[tool][name] && !strings.Contains(passed, " "+name+" ") {
+					t.Errorf("step calls %s, which accepts %s, without passing it: %s", tool, name, step)
+				}
 			}
 		}
 	}

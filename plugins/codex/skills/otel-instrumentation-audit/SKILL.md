@@ -106,12 +106,12 @@ A trace that starts mid-request, or a service that only ever appears as a trace 
 
 ## 3. Check what Last9 received
 
-Use a window when the service had traffic. If a tool is not available in this session, say which check you skipped. Audit one environment: the one requested, or one from step 2 when none was. Pass it as `env` wherever a step names it; a tool called without `env` may read a single environment without saying which.
+Use a window when the service had traffic. If a tool is not available in this session, say which check you skipped. Audit one environment: the one requested, or one from step 2 when none was. Pass it as `env` wherever a step names it (`environment` for `get_trace_waterfall`); a tool called without it reads every environment mixed together.
 
 1. `get_service_profile` with `service_name`: confirms Last9 knows the service and which signals it sends. An absent signal with code that exports it points at the exporter or auth.
 2. `get_service_environments` with `service_name`: an empty list means the environment attribute is missing or uses a key Last9 does not read there.
 3. `get_service_summary` with `env`: the service must appear. Missing while traces exist means it has no `SERVER` spans.
-4. `get_service_traces` with `service_name` and `env`, then `get_trace_waterfall` with one `trace_id` and `max_spans` set to 100 (an unbounded busy trace runs past 100 KB): check parent links, span kinds, span names, and that downstream services join the same trace. Pass `selected_span_id` to read one span's attributes and events, including `exception` events on failed spans.
+4. `get_service_traces` with `service_name` and `env`, then `get_trace_waterfall` with one `trace_id`, the same environment as `environment`, and `max_spans` set to 100 (an unbounded busy trace runs past 100 KB): check parent links, span kinds, span names, and that downstream services join the same trace. Pass `selected_span_id` to read one span's attributes and events, including `exception` events on failed spans.
 5. `get_trace_attribute_values` with `tag_name` set to each name of a pair, such as `db.system` and `db.system.name`, and a `pipeline` filtering `ServiceName` to the service: shows which convention names actually arrive. Check the environment keys with step 2 instead; these values may omit resource-level environment attributes. Skip the org-wide attribute catalog; it is too large to read.
 6. `get_databases` with `env` (it lists databases for every service, so look for the ones this service calls) and `get_service_dependency_graph` with `service_name` and `env`: a database or downstream service the code calls but these omit points at missing client instrumentation, a missing `CLIENT` kind, or newer-only attribute names.
 7. `get_exceptions` with `service_name` and `env`: failures visible in traces but absent here mean errors set the status without recording the exception.
