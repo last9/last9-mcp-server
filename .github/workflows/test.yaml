@@ -101,6 +101,55 @@ jobs:
         with:
           data: ${{ needs.tare.outputs.data }}
 
+  tool-contract:
+    name: MCP tool contract
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out the PR base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .contract-base
+          persist-credentials: false
+
+      # Node does not strip types under node_modules, so npx cannot run this CLI.
+      - name: Check out mcp-contract-check
+        uses: actions/checkout@v4
+        with:
+          repository: gorikfr/mcp-contract-check
+          ref: c6ab721d76f9ee873cad9217757183cc13a37bb0 # v0.1.0
+          path: .contract-check
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: "go.mod"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+
+      - name: Build credential-free servers for the PR and its base
+        run: |
+          go test -c -o "$RUNNER_TEMP/head.test" .
+          go -C .contract-base test -c -o "$RUNNER_TEMP/base.test" .
+
+      - name: Fail on breaking tool contract changes
+        env:
+          LAST9_TARE_STDIO: "1"
+        run: |
+          check() { node .contract-check/src/cli.ts "$@"; }
+          serve="-test.run=^TestTareStdioServer$"
+          check snapshot --cmd "$RUNNER_TEMP/base.test $serve" --out "$RUNNER_TEMP/base.json"
+          # Exit 2 means advisory changes only, such as a new tool or optional parameter.
+          check diff --baseline "$RUNNER_TEMP/base.json" --cmd "$RUNNER_TEMP/head.test $serve" || [ $? -eq 2 ]
+
   skill-validation:
     name: Validate Agent Skills
     runs-on: ubuntu-latest
