@@ -140,6 +140,7 @@ var promptDescriptionFiles = map[string]string{
 	"list_loops.md":                        prompts.ListLoopsDescription,
 	"run_loop.md":                          prompts.RunLoopDescription,
 	"set_loop_lifecycle.md":                prompts.SetLoopLifecycleDescription,
+	"update_loop.md":                       prompts.UpdateLoopDescription,
 	"list_dashboards.md":                   prompts.ListDashboardsDescription,
 	"list_datasources.md":                  prompts.ListDatasourcesDescription,
 	"mute_alert_group.md":                  prompts.MuteAlertGroupDescription,
@@ -1349,10 +1350,10 @@ func createRetrySentence(readCall string) string {
 // A create whose response was lost may still have landed; a blind retry duplicates it.
 func TestCreateToolDescriptionsExplainUnknownOutcome(t *testing.T) {
 	for name, c := range map[string]struct{ desc, readCall string }{
-		"add_drop_rule":               {prompts.AddDropRuleDescription, "get_drop_rules"},
-		"add_remapping_rule":          {prompts.AddRemappingRuleDescription, "get_remapping_rules"},
-		"create_alert":                {prompts.CreateAlertDescription, "get_alert_config (rule_name)"},
-		"create_alert_from_chart":     {prompts.CreateAlertFromChartDescription, "get_alert_config (rule_name)"},
+		"add_drop_rule":                   {prompts.AddDropRuleDescription, "get_drop_rules"},
+		"add_remapping_rule":              {prompts.AddRemappingRuleDescription, "get_remapping_rules"},
+		"create_alert":                    {prompts.CreateAlertDescription, "get_alert_config (rule_name)"},
+		"create_alert_from_chart":         {prompts.CreateAlertFromChartDescription, "get_alert_config (rule_name)"},
 		"create_dashboard":                {prompts.CreateDashboardDescription, "list_dashboards"},
 		"create_kpi":                      {prompts.CreateKPIDescription, "get_entity_kpis"},
 		"create_alert_group":              {prompts.CreateAlertGroupDescription, "get_alert_groups (alert_group_name)"},

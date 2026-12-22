@@ -157,7 +157,13 @@ func decodeDetail(raw json.RawMessage) (*Detail, error) {
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return nil, fmt.Errorf("decode loop: %w", err)
 	}
-	detail := &Detail{Summary: w.toSummary(), SetupGaps: setupGaps(w), Graph: graphSummary(w.Graph)}
+	detail := &Detail{
+		Summary:     w.toSummary(),
+		Description: w.Description,
+		Throttle:    decodeThrottle(w.Throttle),
+		SetupGaps:   setupGaps(w),
+		Graph:       graphSummary(w.Graph),
+	}
 	return detail, nil
 }
 
@@ -200,12 +206,14 @@ func unwrapObject(raw json.RawMessage, keys ...string) json.RawMessage {
 type wireLoop struct {
 	ID              string          `json:"id"`
 	Name            string          `json:"name"`
+	Description     string          `json:"description"`
 	Status          string          `json:"status"`
 	Enabled         *bool           `json:"enabled"`
 	ActionMode      string          `json:"action_mode"`
 	ActionModeCamel string          `json:"actionMode"`
 	LastRun         json.RawMessage `json:"last_run"`
 	LastRunCamel    json.RawMessage `json:"lastRun"`
+	Throttle        json.RawMessage `json:"throttle"`
 	LastRunAt       string          `json:"last_run_at"`
 	LastRunAtCamel  string          `json:"lastRunAt"`
 	Graph           json.RawMessage `json:"graph"`
@@ -295,6 +303,28 @@ func decodeLastRun(raw json.RawMessage) *LastRun {
 		Skipped:    skipped,
 		SkipReason: reason,
 	}
+}
+
+func decodeThrottle(raw json.RawMessage) *Throttle {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var wire struct {
+		Key                string `json:"key"`
+		WindowMinutes      int    `json:"window_minutes"`
+		WindowMinutesCamel int    `json:"windowMinutes"`
+	}
+	if json.Unmarshal(raw, &wire) != nil {
+		return nil
+	}
+	window := wire.WindowMinutes
+	if window == 0 {
+		window = wire.WindowMinutesCamel
+	}
+	if wire.Key == "" && window == 0 {
+		return nil
+	}
+	return &Throttle{Key: wire.Key, WindowMinutes: window}
 }
 
 type wireTemplateInput struct {
