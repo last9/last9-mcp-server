@@ -246,8 +246,7 @@ func applyNodeParam(graph map[string]any, origKey, nodeID, paramName string, val
 			params[matched] = val
 			return []string{nodeID + "." + matched}, nil
 		}
-		params[paramName] = val
-		return []string{nodeID + "." + paramName}, nil
+		return nil, fmt.Errorf("parameter %q did not match any field; editable fields: %s", origKey, formatEditableFields(graph))
 	}
 	return nil, fmt.Errorf("parameter %q did not match any node; editable fields: %s", origKey, formatEditableFields(graph))
 }
