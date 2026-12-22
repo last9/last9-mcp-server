@@ -13,7 +13,8 @@ import (
 )
 
 // strictGaps lists what OpenAI/Gemini-style function calling rejects: objects
-// without properties, and properties or array items without a type.
+// without properties, arrays without items, and properties or array items
+// without a type.
 func strictGaps(s map[string]any, path string, needsType bool) []string {
 	var gaps []string
 	if needsType && s["type"] == nil && !hasKey(s, typeSubstitutes) {
@@ -21,6 +22,9 @@ func strictGaps(s map[string]any, path string, needsType bool) []string {
 	}
 	if s["type"] == "object" && s["properties"] == nil {
 		gaps = append(gaps, path+": object without properties")
+	}
+	if s["type"] == "array" && s["items"] == nil {
+		gaps = append(gaps, path+": array without items")
 	}
 	if props, ok := s["properties"].(map[string]any); ok {
 		for k, v := range props {
