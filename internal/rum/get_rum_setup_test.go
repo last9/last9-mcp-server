@@ -73,3 +73,40 @@ func TestGetRUMSetupInitializesNextJSBeforeFirstRender(t *testing.T) {
 		t.Fatalf("SDK and init scripts must both be beforeInteractive:\n%s", code)
 	}
 }
+
+func TestGetRUMSetupIncludesSessionReplayForWebOnly(t *testing.T) {
+	h := NewGetRUMSetupHandler(nil, models.Config{Region: "ap-south-1", OrgSlug: "acme"})
+
+	webRes, _, err := h(context.Background(), nil, GetRUMSetupArgs{Framework: "react", App: "web-store"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var webGuide setupGuide
+	if err := json.Unmarshal([]byte(webRes.Content[0].(*mcp.TextContent).Text), &webGuide); err != nil {
+		t.Fatal(err)
+	}
+	webSteps := strings.Join(webGuide.Steps, "\n")
+	webVerify := strings.Join(webGuide.Verify, "\n")
+	for _, want := range []string{"sessionReplay", "previewSessionReplayPrivacy"} {
+		if !strings.Contains(webSteps, want) {
+			t.Errorf("web setup steps missing %q:\n%s", want, webSteps)
+		}
+	}
+	for _, want := range []string{"get_session_replay", "403", "503"} {
+		if !strings.Contains(webVerify, want) {
+			t.Errorf("web verify steps missing %q:\n%s", want, webVerify)
+		}
+	}
+
+	mobileRes, _, err := h(context.Background(), nil, GetRUMSetupArgs{Framework: "ios", App: "ios-store"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mobileGuide setupGuide
+	if err := json.Unmarshal([]byte(mobileRes.Content[0].(*mcp.TextContent).Text), &mobileGuide); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(mobileGuide.Steps, "\n"), "sessionReplay") {
+		t.Errorf("mobile setup should not mention web sessionReplay: %v", mobileGuide.Steps)
+	}
+}

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `rum` toolset now also serves `get_session_replay` and `search_replays` (alongside the dedicated `replay` toolset), `get_rum_setup` and `rum-setup` cover web `sessionReplay` setup/verification (`L9RUM.previewSessionReplayPrivacy()`, `get_session_replay`, `403`/`503`), and replay descriptions cross-route to `search_replays` and RUM discovery tools (ENG-3397).
 - `get_session_replay` lists authorized browser recording bounds and counts and links to a selected recording offset without returning page content; it is served under its own `replay` toolset, not `traces` or `investigate` (#911).
 - `search_replays` searches recorded web browser sessions matching an ordered journey of 1–5 steps (`click`, `navigation`, `error`, `request`) within a 30-day window, returning scoped session metadata, matched step offsets, pagination state, and UI replay deeplinks without raw rrweb payloads or DOM text; served under the `replay` toolset (#945).
 - `get_session_replay` returns a paginated list of recorded sessions, at most 50 per page, when you omit `session_id`. Pass `next_cursor` as `cursor` to continue, even after an empty page (#912).
