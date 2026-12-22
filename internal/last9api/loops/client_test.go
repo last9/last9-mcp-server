@@ -286,3 +286,11 @@ func TestDecodeLastRunThrottledAndSkipped(t *testing.T) {
 		t.Fatalf("skipped last_run = %+v", skipped)
 	}
 }
+
+func TestDecodeLastRunKeepsRunWhenNewFieldsAreMistyped(t *testing.T) {
+	got := decodeLastRun(json.RawMessage(`{"id":"r4","status":"completed","started_at":"2026-12-22T01:00:00Z","throttled":"yes","skipped":1,"skip_reason":123}`))
+	want := &LastRun{ID: "r4", Status: "completed", StartedAt: "2026-12-22T01:00:00Z"}
+	if got == nil || *got != *want {
+		t.Fatalf("mistyped last_run = %+v, want %+v", got, want)
+	}
+}
