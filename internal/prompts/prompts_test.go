@@ -119,6 +119,8 @@ var promptDescriptionFiles = map[string]string{
 	"get_service_profile.md":               prompts.GetServiceProfileDescription,
 	"get_service_summary.md":               prompts.GetServiceSummaryDescription,
 	"get_service_traces.md":                prompts.GetServiceTracesDescription,
+	"get_session_replay.md":                prompts.GetSessionReplayDescription,
+	"search_replays.md":                    prompts.SearchReplaysDescription,
 	"get_top_functions.md":                 prompts.GetTopFunctionsDescription,
 	"get_trace_attribute_deviations.md":    prompts.GetTraceAttributeDeviationsDescription,
 	"get_trace_attribute_values.md":        prompts.GetTraceAttributeValuesDescription,
@@ -177,6 +179,7 @@ var promptDescriptionFiles = map[string]string{
 var simplePromptDescriptionFiles = map[string]bool{
 	"create_alert.md":              true,
 	"delete_alert.md":              true,
+	"get_session_replay.md":        true,
 	"patch_alert.md":               true,
 	"patch_dashboard.md":           true,
 	"recommend_alert_config.md":    true,
@@ -218,6 +221,25 @@ func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
 				t.Fatalf("embedded description length %d must be greater than generic base length %d", len(description), len(base))
 			}
 		})
+	}
+}
+
+func TestGetSessionReplayDescriptionDocumentsBothModes(t *testing.T) {
+	for _, want := range []string{
+		"omit `session_id`",
+		"50",
+		"next_cursor",
+		"as `cursor`",
+		"`to` exclusive",
+		"availability + stream bounds",
+		"returned `stream_id`",
+		"Link:",
+		"`offset_ms` = ms from stream start (default 0)",
+		"Logs cannot prove capture",
+	} {
+		if !strings.Contains(prompts.GetSessionReplayDescription, want) {
+			t.Errorf("GetSessionReplayDescription missing %q", want)
+		}
 	}
 }
 

@@ -1,0 +1,1 @@
+List: omit `session_id`; max 50; pass `next_cursor` as `cursor`; `to` exclusive. Detail: `session_id` returns availability + stream bounds. Link: add returned `stream_id`; `offset_ms` = ms from stream start (default 0). Logs cannot prove capture.

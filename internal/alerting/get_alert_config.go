@@ -17,21 +17,21 @@ import (
 )
 
 type GetAlertConfigArgs struct {
-	RuleID                         string   `json:"rule_id,omitempty" jsonschema:"Preferred exact rule ID, case-insensitive. Ignores surrounding spaces."`
-	AlertRuleID                    string   `json:"alert_rule_id,omitempty" jsonschema:"Alias, must agree with rule_id"`
-	SearchTerm                     string   `json:"search_term,omitempty" jsonschema:"Rule/group metadata substring, case-insensitive"`
-	RuleName                       string   `json:"rule_name,omitempty" jsonschema:"Rule substring, case-insensitive"`
-	Severity                       string   `json:"severity,omitempty" jsonschema:"Exact severity, case-insensitive"`
-	RuleType                       string   `json:"rule_type,omitempty" jsonschema:"Derived rule type filter (optional, allowed values: static, anomaly, or adaptive)"`
-	AlertGroupID                   string   `json:"alert_group_id,omitempty" jsonschema:"Exact alert group ID from get_alert_groups (optional; omit to include all groups)"`
-	AlertGroupName                 string   `json:"alert_group_name,omitempty" jsonschema:"Group name substring, case-insensitive"`
-	AlertGroupType                 string   `json:"alert_group_type,omitempty" jsonschema:"Group type substring, case-insensitive"`
-	DataSourceName                 string   `json:"data_source_name,omitempty" jsonschema:"Datasource substring, case-insensitive"`
-	Tags                           []string `json:"tags,omitempty" jsonschema:"All group tags must match"`
-	OnlyWithoutNotificationChannel bool     `json:"only_without_notification_channel,omitempty" jsonschema:"Include groups without per-entity bindings, OR with notification_channel_types. Ignore global channels."`
-	NotificationChannelTypes       []string `json:"notification_channel_types,omitempty" jsonschema:"Any per-entity channel type (case-insensitive), OR with only_without_notification_channel."`
-	NotificationChannelNames       []string `json:"notification_channel_names,omitempty" jsonschema:"Any exact channel name, case-insensitive. Match the same binding as other channel filters."`
-	NotificationChannelSeverities  []string `json:"notification_channel_severities,omitempty" jsonschema:"Any binding severity (breach or threat, case-insensitive). Match the same row as other channel filters."`
+	RuleID                         string   `json:"rule_id,omitempty" jsonschema:"Exact rule ID, case-insensitive, spaces ignored"`
+	AlertRuleID                    string   `json:"alert_rule_id,omitempty" jsonschema:"rule_id alias"`
+	SearchTerm                     string   `json:"search_term,omitempty" jsonschema:"Metadata substring"`
+	RuleName                       string   `json:"rule_name,omitempty" jsonschema:"Rule substring"`
+	Severity                       string   `json:"severity,omitempty" jsonschema:"Severity"`
+	RuleType                       string   `json:"rule_type,omitempty" jsonschema:"Rule type"`
+	AlertGroupID                   string   `json:"alert_group_id,omitempty" jsonschema:"Alert group ID"`
+	AlertGroupName                 string   `json:"alert_group_name,omitempty" jsonschema:"Group substring"`
+	AlertGroupType                 string   `json:"alert_group_type,omitempty" jsonschema:"Group type substring"`
+	DataSourceName                 string   `json:"data_source_name,omitempty" jsonschema:"Datasource substring"`
+	Tags                           []string `json:"tags,omitempty" jsonschema:"All tags match"`
+	OnlyWithoutNotificationChannel bool     `json:"only_without_notification_channel,omitempty" jsonschema:"Missing per-entity bindings"`
+	NotificationChannelTypes       []string `json:"notification_channel_types,omitempty" jsonschema:"Per-entity channel types"`
+	NotificationChannelNames       []string `json:"notification_channel_names,omitempty" jsonschema:"Channel names"`
+	NotificationChannelSeverities  []string `json:"notification_channel_severities,omitempty" jsonschema:"Binding severities: breach or threat"`
 }
 
 func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetAlertConfigArgs) (*mcp.CallToolResult, any, error) {

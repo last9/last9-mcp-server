@@ -199,14 +199,18 @@ func requestableToolsets(t *testing.T) map[string]toolsets.Set {
 			tokens = append(tokens, name)
 		}
 	}
-	sets := map[string]toolsets.Set{"all": nil}
-	for mask := 1; mask < 1<<len(tokens); mask++ {
-		var spec []string
-		for i, name := range tokens {
-			if mask&(1<<i) != 0 {
-				spec = append(spec, name)
-			}
+	// Every single toolset, every pair and the union of all of them. Order is
+	// decided per tool, so pairs already cover interleaving between toolsets;
+	// the full powerset doubled with each new toolset and outgrew CI's timeout.
+	specs := [][]string{tokens}
+	for i, first := range tokens {
+		specs = append(specs, []string{first})
+		for _, second := range tokens[i+1:] {
+			specs = append(specs, []string{first, second})
 		}
+	}
+	sets := map[string]toolsets.Set{"all": nil}
+	for _, spec := range specs {
 		allowed, err := toolsets.Parse(strings.Join(spec, ","))
 		if err != nil {
 			t.Fatal(err)
