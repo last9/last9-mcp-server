@@ -66,8 +66,9 @@ func classifyScanError(err error) (cause, message string) {
 	var upstream *utils.UpstreamHTTPError
 	if errors.As(err, &upstream) {
 		switch status := upstream.StatusCode; {
+		// Messages are shared by every scan tool; operator names belong in each tool's steps.
 		case status == http.StatusTooManyRequests:
-			return scanCauseRateLimited, "The log backend is busy handling heavy scans (HTTP 429). Narrow the time window or use `$containsWords` / indexed attributes before retrying."
+			return scanCauseRateLimited, "The log backend is busy handling heavy scans (HTTP 429). Narrow the time window or add a more selective filter before retrying."
 		case status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout:
 			return utils.GuidanceCauseTimeout, scanTimeoutMessage
 		case status >= http.StatusInternalServerError:
