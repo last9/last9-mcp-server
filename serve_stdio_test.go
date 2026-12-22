@@ -125,6 +125,7 @@ func TestServeStdioSurvivesInvalidLines(t *testing.T) {
 		{"request ID is echoed", `{"id":9007199254740993,"method":"ping"}`, strings.Replace(invalidRequest, `"error"`, `"id":9007199254740993,"error"`, 1)},
 		{"blank", ``, ""},
 		{"CRLF", `{"jsonrpc":"2.0","id":7,"method":"ping"}` + "\r", `{"jsonrpc":"2.0","id":7,"result":{}}`},
+		{"surrounding whitespace", " \t" + `{"jsonrpc":"2.0","id":7,"method":"ping"}` + " \t", `{"jsonrpc":"2.0","id":7,"result":{}}`},
 		{"valid batch", `[{"jsonrpc":"2.0","id":7,"method":"ping"}]`, `[{"jsonrpc":"2.0","id":7,"result":{}}]`},
 	}
 	for _, tt := range tests {

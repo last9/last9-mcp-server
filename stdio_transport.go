@@ -41,7 +41,10 @@ func (f *messageFilter) Read(p []byte) (int, error) {
 		}
 		var line []byte
 		line, f.err = f.readLine()
-		if len(bytes.TrimSpace(line)) == 0 {
+		// The SDK rejects any byte but a line ending after a message, so forward
+		// the message alone.
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
 			continue
 		}
 		if rejection := rejectLine(line); rejection != nil {
@@ -55,7 +58,7 @@ func (f *messageFilter) Read(p []byte) (int, error) {
 			}
 			continue
 		}
-		f.pending = line
+		f.pending = append(line, '\n')
 	}
 	n := copy(p, f.pending)
 	f.pending = f.pending[n:]
