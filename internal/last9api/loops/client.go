@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -437,8 +439,8 @@ func setupGaps(w wireLoop) []string {
 	if hasKind && !hasTrigger {
 		add("no trigger node configured")
 	}
-	for key, val := range graph.Config {
-		if s, ok := val.(string); ok && strings.HasPrefix(s, "replace-with-") {
+	for _, key := range slices.Sorted(maps.Keys(graph.Config)) {
+		if s, ok := graph.Config[key].(string); ok && strings.HasPrefix(s, "replace-with-") {
 			add(fmt.Sprintf("config.%s is unset (%s)", key, s))
 		}
 	}
@@ -454,8 +456,8 @@ func collectNodeGaps(node map[string]any, add func(string)) {
 	action, _ := node["action"].(string)
 	for _, mapKey := range []string{"params", "config"} {
 		params, _ := node[mapKey].(map[string]any)
-		for key, val := range params {
-			s, ok := val.(string)
+		for _, key := range slices.Sorted(maps.Keys(params)) {
+			s, ok := params[key].(string)
 			if !ok {
 				continue
 			}

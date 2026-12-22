@@ -210,6 +210,36 @@ func TestGet_SetupGapsAndGraphSummarySkeleton(t *testing.T) {
 		}
 	})
 
+	t.Run("placeholder gaps are in key order", func(t *testing.T) {
+		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"id":"aut_order","name":"Order","graph":{
+				"nodes":[
+					{"id":"t","kind":"trigger","connector":"webhook","params":{"d":"replace-with-d","b":"replace-with-b","c":"replace-with-c","a":"replace-with-a"}}
+				],
+				"config":{"z":"replace-with-z","x":"replace-with-x","y":"replace-with-y","w":"replace-with-w"}
+			}}`)
+		})
+		want := strings.Join([]string{
+			"node t a is unset (replace-with-a)",
+			"node t b is unset (replace-with-b)",
+			"node t c is unset (replace-with-c)",
+			"node t d is unset (replace-with-d)",
+			"config.w is unset (replace-with-w)",
+			"config.x is unset (replace-with-x)",
+			"config.y is unset (replace-with-y)",
+			"config.z is unset (replace-with-z)",
+		}, " | ")
+		for i := 0; i < 20; i++ {
+			detail, err := GetLoop(context.Background(), c, "aut_order")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(detail.SetupGaps, " | "); got != want {
+				t.Fatalf("setup gaps =\n%s\nwant\n%s", got, want)
+			}
+		}
+	})
+
 	t.Run("large graph falls back to non-empty skeleton", func(t *testing.T) {
 		bigVal := strings.Repeat("a", 9000)
 		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
