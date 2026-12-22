@@ -164,6 +164,7 @@ func windowAggregateStageSchema() map[string]interface{} {
 			},
 			"window": map[string]interface{}{
 				"type":        "array",
+				"items":       map[string]interface{}{"type": "string"},
 				"description": "Duration e.g. [\"5\",\"minutes\"]. Units: seconds, minutes, hours, days.",
 			},
 			"groupby": map[string]interface{}{
