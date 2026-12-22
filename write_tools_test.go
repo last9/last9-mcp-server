@@ -92,14 +92,14 @@ var writeToolFixtures = map[string]writeToolFixture{
 		args:  `{"channel_id":7}`,
 		reads: map[string]string{"/notification_settings/": `[{"id":7,"name":"oncall","type":"slack"}]`},
 	},
-	"create_alert_from_chart": {args: `{"surface":"discover-service","chart_key":"error_rate","service_name":"checkout","signal_key":"error_rate","name":"checkout errors"}`},
+	"create_alert_from_chart":         {args: `{"surface":"discover-service","chart_key":"error_rate","service_name":"checkout","signal_key":"error_rate","name":"checkout errors"}`},
 	"create_loop":                     {args: `{"template_slug":"investigate-last9-alert","params":{"channel":"#ops"}}`},
 	"create_alert_investigation_loop": {args: `{"params":{"channel":"#ops"}}`},
 	"create_dashboard_report_loop": {
 		args:  `{"params":{"dashboardId":"dash-1"}}`,
 		reads: map[string]string{"/dashboards/dash-1": `{"dashboard":{"id":"dash-1"}}`},
 	},
-	"create_alert_health_loop":        {args: `{"params":{"channel":"#ops"}}`},
+	"create_alert_health_loop": {args: `{"params":{"channel":"#ops"}}`},
 	"set_loop_lifecycle": {
 		args:  `{"loop_id":"loop-1","status":"published"}`,
 		reads: map[string]string{"/loops/loops/loop-1": `{"id":"loop-1","name":"triage","version":3}`},
