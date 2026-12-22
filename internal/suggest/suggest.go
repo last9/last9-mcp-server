@@ -14,6 +14,7 @@ import (
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/namematch"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,11 +26,11 @@ const (
 
 // DidYouMeanArgs are the input parameters for the did_you_mean tool.
 type DidYouMeanArgs struct {
-	Query           string `json:"query" jsonschema:"(Required) The misspelled or uncertain entity name to find suggestions for"`
+	Query           string `json:"query" jsonschema:"(Required) Uncertain entity name"`
 	Type            string `json:"type,omitempty" jsonschema:"Optional entity type filter: service, environment, host, database, k8s_deployment, k8s_namespace, job, or log_attribute for log attribute names"`
-	Service         string `json:"service,omitempty" jsonschema:"type log_attribute only: service whose log attributes to search, indexed and body-derived (default: the workspace's indexed attributes)"`
-	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"type log_attribute only: minutes to look back from now (default: 15, minimum: 1)"`
-	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"type log_attribute only: start time in RFC3339 (e.g. 2026-02-09T15:04:05Z); overrides lookback_minutes"`
+	Service         string `json:"service,omitempty" jsonschema:"log_attribute service includes body fields. Default workspace indexed keys."`
+	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"log_attribute minutes (min 1, default 15)"`
+	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"log_attribute RFC3339 start overrides lookback_minutes"`
 	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"type log_attribute only: end time in RFC3339 (default: now)"`
 }
 
@@ -44,6 +45,11 @@ type suggestAPIResponse struct {
 	Query       string           `json:"query"`
 }
 
+type suggestionSource struct {
+	client *http.Client
+	cfg    models.Config
+}
+
 // suggestRequest is the POST body sent to the API's /suggest endpoint.
 type suggestRequest struct {
 	Query    string `json:"q"`
@@ -55,6 +61,7 @@ type suggestRequest struct {
 
 // NewDidYouMeanHandler returns the handler for the did_you_mean MCP tool.
 func NewDidYouMeanHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, DidYouMeanArgs) (*mcp.CallToolResult, any, error) {
+	source := suggestionSource{client: client, cfg: cfg}
 	return func(ctx context.Context, req *mcp.CallToolRequest, args DidYouMeanArgs) (*mcp.CallToolResult, any, error) {
 		query := strings.TrimSpace(args.Query)
 		if query == "" {
@@ -72,52 +79,12 @@ func NewDidYouMeanHandler(client *http.Client, cfg models.Config) func(context.C
 			return result, nil, err
 		}
 
-		payload := suggestRequest{
-			Query:    query,
-			ReadURL:  cfg.PrometheusReadURL,
-			Username: cfg.PrometheusUsername,
-			Password: cfg.PrometheusPassword,
-		}
-		if t := strings.TrimSpace(args.Type); t != "" {
-			payload.Type = t
-		}
-
-		bodyBytes, err := json.Marshal(payload)
+		suggestions, err := source.fetch(ctx, query, strings.TrimSpace(args.Type))
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to marshal request: %w", err)
+			return nil, nil, err
 		}
 
-		apiURL := fmt.Sprintf("%s%s", cfg.APIBaseURL, constants.EndpointSuggest)
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to create request: %w", err)
-		}
-
-		httpReq.Header.Set(constants.HeaderAccept, constants.HeaderAcceptJSON)
-		httpReq.Header.Set(constants.HeaderContentType, constants.HeaderContentTypeJSON)
-		httpReq.Header.Set(constants.HeaderXLast9APIToken, constants.BearerPrefix+cfg.TokenManager.GetAccessToken(ctx))
-
-		resp, err := client.Do(httpReq)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to fetch suggestions: %w", err)
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			return nil, nil, utils.NewUpstreamHTTPError(resp, "suggest API")
-		}
-
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read response: %w", err)
-		}
-
-		var apiResp suggestAPIResponse
-		if err := json.Unmarshal(body, &apiResp); err != nil {
-			return nil, nil, fmt.Errorf("failed to parse response: %w", err)
-		}
-
-		if len(apiResp.Suggestions) == 0 {
+		if len(suggestions) == 0 {
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{
 					&mcp.TextContent{
@@ -127,7 +94,6 @@ func NewDidYouMeanHandler(client *http.Client, cfg models.Config) func(context.C
 			}, nil, nil
 		}
 
-		suggestions := rankSuggestions(query, apiResp.Suggestions)
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "Did you mean one of these for %q?\n\n", query)
 		for _, s := range suggestions[:min(len(suggestions), maxDidYouMeanSuggestions)] {
@@ -142,6 +108,80 @@ func NewDidYouMeanHandler(client *http.Client, cfg models.Config) func(context.C
 			},
 		}, nil, nil
 	}
+}
+
+func NewServiceNameResolver(client *http.Client, cfg models.Config) func(context.Context, string) ([]string, error) {
+	source := suggestionSource{client: client, cfg: cfg}
+	return source.serviceNameCandidates
+}
+
+func (s suggestionSource) serviceNameCandidates(ctx context.Context, query string) ([]string, error) {
+	if s.cfg.TokenManager == nil {
+		return nil, fmt.Errorf("token manager is not configured")
+	}
+	items, err := s.fetch(ctx, strings.TrimSpace(query), "service")
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		if !slices.Contains(names, item.Name) {
+			names = append(names, item.Name)
+		}
+	}
+	match := namematch.Resolve(query, names)
+	if match.Kind != namematch.Ambiguous || len(match.Candidates) > maxDidYouMeanSuggestions {
+		return nil, nil
+	}
+	return match.Candidates, nil
+}
+
+func (s suggestionSource) fetch(ctx context.Context, query, entityType string) ([]suggestionItem, error) {
+	payload := suggestRequest{
+		Query:    query,
+		ReadURL:  s.cfg.PrometheusReadURL,
+		Username: s.cfg.PrometheusUsername,
+		Password: s.cfg.PrometheusPassword,
+	}
+	if entityType != "" {
+		payload.Type = entityType
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	apiURL := fmt.Sprintf("%s%s", s.cfg.APIBaseURL, constants.EndpointSuggest)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	httpReq.Header.Set(constants.HeaderAccept, constants.HeaderAcceptJSON)
+	httpReq.Header.Set(constants.HeaderContentType, constants.HeaderContentTypeJSON)
+	httpReq.Header.Set(constants.HeaderXLast9APIToken, constants.BearerPrefix+s.cfg.TokenManager.GetAccessToken(ctx))
+
+	resp, err := s.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch suggestions: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, utils.NewUpstreamHTTPError(resp, "suggest API")
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	var apiResp suggestAPIResponse
+	if err := json.Unmarshal(body, &apiResp); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+	return rankSuggestions(query, apiResp.Suggestions), nil
 }
 
 // rankSuggestions scores a name made of the query's words in another order

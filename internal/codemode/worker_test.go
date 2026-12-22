@@ -390,6 +390,43 @@ func TestCappedBufferBoundsWorkerStderr(t *testing.T) {
 	}
 }
 
+// The model shrinks a script it is told used too much memory, so the error
+// must say whether the script's heap actually crossed its budget (#895).
+func TestUnexpectedWorkerExitSaysWhetherScriptExceededMemoryBudget(t *testing.T) {
+	const budget = 64 << 20
+	oom := func(request, inUse int64) string {
+		return fmt.Sprintf("runtime: out of memory: cannot allocate %d-byte block (%d in use)\nfatal error: out of memory\n", request, inUse)
+	}
+	tests := []struct {
+		name   string
+		stderr string
+		want   string
+		reject string
+	}{
+		{"far inside budget", oom(4<<20, 7766016), "inside its 64 MiB memory budget", "exceeded"},
+		{"half the budget", oom(4<<20, budget/2-(4<<20)), "inside its 64 MiB memory budget", "exceeded"},
+		{"one byte past half the budget", oom(4<<20, budget/2-(4<<20)+1), "script neared its 64 MiB memory budget", "unchanged"},
+		{"near budget", oom(4<<20, 58359808), "script neared its 64 MiB memory budget", "unchanged"},
+		{"exactly at budget", oom(4<<20, budget-(4<<20)), "script neared its 64 MiB memory budget", "unchanged"},
+		{"one byte over budget", oom(4<<20, budget-(4<<20)+1), "script exceeded its 64 MiB memory budget", "inside"},
+		{"huge allocation", oom(8_000_000_000, 2301952), "script exceeded its 64 MiB memory budget", "inside"},
+		{"thread start failed", "runtime/cgo: pthread_create failed: Resource temporarily unavailable\n", "script worker ran out of address space starting a thread", "unchanged"},
+		{"not a memory failure", "panic: boom\n", "script worker exited unexpectedly", "memory"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := unexpectedWorkerExit(errors.New("exit status 2"), tt.stderr, budget)
+			message, _, _ := strings.Cut(err.Error(), "; stderr: ")
+			if !strings.Contains(message, tt.want) || strings.Contains(message, tt.reject) {
+				t.Fatalf("error = %q, want %q and not %q", message, tt.want, tt.reject)
+			}
+			if !strings.Contains(err.Error(), "; stderr: ") {
+				t.Fatalf("error = %q, want stderr", err)
+			}
+		})
+	}
+}
+
 func TestWorkerStderrHelper(t *testing.T) {
 	switch os.Args[len(os.Args)-1] {
 	case "worker-stderr-helper":

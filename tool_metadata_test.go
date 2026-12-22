@@ -19,8 +19,8 @@ const defaultDescriptionBudget = 2500
 
 const (
 	defaultServedSizeBudget     = 5600
-	catalogSubtotalSizeBudget   = 241166
-	serializedCatalogSizeBudget = 273277
+	catalogSubtotalSizeBudget   = 180000
+	serializedCatalogSizeBudget = 217000
 )
 
 // descriptionBudgetOverrides lists the tools allowed past the default, each
@@ -28,21 +28,14 @@ const (
 // the PR that grows the description, and say why. These and servedSizeBudgets
 // are the only description size budgets; add none elsewhere.
 var descriptionBudgetOverrides = map[string]int{
-	"get_logs":                        3844,
-	"prometheus_range_query":          3150,
-	"get_log_attributes_for_pipeline": 2800,
-	"get_trace_waterfall":             2700,
-	"get_traces":                      3156,
-	"get_service_logs":                2836,
-	"get_service_performance_details": 2800,
-	"get_alerts":                      2600,
+	"get_logs":   3844,
+	"get_traces": 3156,
 }
 
 // servedSizeBudgets allow exceptional definitions above the catalog default.
 var servedSizeBudgets = map[string]int{
-	"get_logs":         8214,
-	"get_service_logs": 5800,
-	"get_traces":       9910,
+	"get_logs":   8214,
+	"get_traces": 9910,
 }
 
 // maxSchemaDepth bounds input schema nesting (root = 1). The dashboard write
@@ -53,7 +46,7 @@ var toolNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 var toolNameVerbs = []string{
 	"get", "list", "create", "update", "patch", "delete", "add", "validate", "search",
-	"describe", "recommend", "acknowledge", "reassign", "mute", "attach", "detach", "analyze", "send", "preview", "set",
+	"describe", "recommend", "acknowledge", "reassign", "mute", "attach", "detach", "analyze", "send", "preview", "set", "run",
 }
 
 // toolNamespaces prefix a verb-first name with the product it reads.

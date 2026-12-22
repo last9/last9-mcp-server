@@ -61,8 +61,8 @@ func TestAgentSkillsStructure(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if found != 9 {
-		t.Errorf("found %d skills, want 9", found)
+	if found != 11 {
+		t.Errorf("found %d skills, want 11", found)
 	}
 }
 
@@ -138,19 +138,19 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		"diagnose-error-rate/SKILL.md":                          "de7c6443c474af8119349e21e80b396a7ad9fd496be6479598c2d1135825c4a3",
 		"exception-root-cause-investigation/SKILL.md":           "8c570d11ed6baa5bb6321f84eeda44b78438942f75a0fd929ff903386d22f94a",
 		"investigate-latency-spike/SKILL.md":                    "5dad5bfb71b6391f4b75da6335abf0f8df07a379304f93c3efd0af21f265e15d",
-		"last9-dashboards/SKILL.md":                             "b51ac641f46a4ebcb0c4c7d38ba399fee46978176d37bd8a74b407d62fae6bde",
-		"last9-dashboards/references/dashboard_examples.md":     "954417ea9f92519a9ae1081998321ccdd7d07132288cfa97a85ab425539a3c4a",
+		"last9-dashboards/SKILL.md":                             "42e43c2e0d1c27d0dad11aa5a156c1b726ca0d887cd56b82e8c2f02030be67e0",
+		"last9-dashboards/references/dashboard_examples.md":     "4f08f4cf5cb4bd60407a07f174b566ddd876fc49b1d4b3b585aa47d2ae412ec1",
 		"last9-query-languages/SKILL.md":                        "9ff863b3d2c12a626eb6cdc576b2cd030e61babb9d4e217cbfd367dc322bc704",
-		"last9-query-languages/references/logjson.md":           "7dd248d44fc50d0ae225a6841fc397bee5900f12a17bd8f00a2934546d19849f",
+		"last9-query-languages/references/logjson.md":           "010e073fac83e5042441639f3c18ad1b9e72027d34043ed3f0bbedccea9cac18",
 		"last9-query-languages/references/metrics.md":           "d07e4f4c260d7e5c769a17edf08532cd9869a54e140ef8196b0a237d30d3fd75",
 		"last9-query-languages/references/service_logs.md":      "39f1fcc4a1f087ea5863eb6c8942fc987c3a45a8a43e57275258c452abb2f776",
-		"last9-query-languages/references/tracejson.md":         "762bf166227352dedf54273b31cb4a42ef1e1d97931f72f259760401e06254b0",
+		"last9-query-languages/references/tracejson.md":         "a93bc99204a922871776314ee433271503305dee71229f541e765cc931f1f233",
 		"on-call-runbook/SKILL.md":                              "8bd1f9c0d3ce9717759f5b8012c42bb33b47b3de7e08e4926097ddf9ea870e9c",
 		"on-call-runbook/references/tool_recipes.md":            "fa46d56d2485945461e81000f2053872158cbd0a626ed36ce0641412b584b100",
 		"scoped-log-attribute-discovery/SKILL.md":               "6470c0e42bc841585981db575252f61a097cc0aeb3710b3d5197129311df603d",
 		"scoped-log-attribute-discovery/references/partials.md": "f69fa92e593dd01f745c71d6a21ca0b53cf9baf775e9b6f16f0a5cfd8057cfd3",
 		"investigate-latency-spike/references/investigation.md": "91ea9857afee1fcb75a2a0b4f6bac76bcb5243168be6f11ad313e0e90e87ec87",
-		"author-alert/references/alerting.md":                   "97e4ae8cce95c3f4797703c2d7019642060d7b5aad5bd7887647fb6afa22eeb0",
+		"author-alert/references/alerting.md":                   "1cc4497211d307be900dddaac88a7548fdc570e9b5c11ef7de8018de3fde9b1c",
 	}
 	for path, digest := range want {
 		body, err := agentskills.Body(path)
@@ -161,6 +161,36 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(body))); got != digest {
 			t.Errorf("%s content digest = %s, want %s", path, got, digest)
 		}
+	}
+}
+
+func TestTraceJSONExceptionCountingGuidance(t *testing.T) {
+	body, err := agentskills.Body("last9-query-languages/references/tracejson.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{
+		"trace-derived exception counter occurrences, not spans containing exceptions",
+		"service, span name, span kind, and environment",
+		"defaults to 20 ranked rows",
+		"check the result for truncation before summing rows",
+	} {
+		if !strings.Contains(body, required) {
+			t.Errorf("tracejson exception guidance missing %q", required)
+		}
+	}
+}
+
+// The served manual must state the same regexp label-key grammar that
+// validateRegexpParseLabels enforces, or models keep generating rejected keys.
+func TestLogJSONRegexpLabelKeyGuidance(t *testing.T) {
+	body, err := agentskills.Body("last9-query-languages/references/logjson.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const required = `regexp keys must be 1-based capture group numbers ("$1", "$2", …; not "$0" or "$name")`
+	if !strings.Contains(body, required) {
+		t.Errorf("logjson regexp labels guidance missing %q", required)
 	}
 }
 

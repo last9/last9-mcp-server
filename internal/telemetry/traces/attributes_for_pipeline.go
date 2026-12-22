@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -20,10 +21,10 @@ import (
 // get_trace_attributes_for_pipeline tool.
 type GetTraceAttributesForPipelineArgs struct {
 	Pipeline        []map[string]interface{} `json:"pipeline,omitempty" jsonschema:"(Required) Pipeline of prior filter stages to scope discovery, e.g. [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"<service>\"]}]}}]"`
-	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 15, minimum: 1)"`
-	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
-	Region          string                   `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
+	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 15)"`
+	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Region override, default configured region"`
 }
 
 // traceAttributesResponse represents the traces series API response structure.
@@ -141,7 +142,11 @@ func NewGetTraceAttributesForPipelineHandler(client *http.Client, cfg models.Con
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal trace attributes: %v", err)
 		}
+		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildTracesLink(
+			startTimeValue.UnixMilli(), endTimeValue.UnixMilli(), args.Pipeline, "", "",
+		)
 		return &mcp.CallToolResult{
+			Meta:    deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{&mcp.TextContent{Text: string(out)}},
 		}, nil, nil
 	}

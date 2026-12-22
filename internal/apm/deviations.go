@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	deviationResultCap             = 10
+	// DeviationResultCap bounds max_services and max_operations for every deviation caller.
+	DeviationResultCap             = 10
 	deviationQueryStep             = time.Minute
 	operationCorrelationDisclaimer = "Correlated operation movement is supporting evidence only; it does not establish contribution, attribution, cause, or root cause."
 	operationApdexDisclaimer       = "Request-weighted operation deltas explain only the reported coverage; unexplained_delta includes unreported operations and metric-population differences and is not causal attribution."
@@ -227,6 +228,9 @@ func runAPMServiceDeviations(ctx context.Context, client *http.Client, baseCfg m
 		}
 	}
 	result.RecommendedFollowups = recommendedDeviationFollowups(result, args)
+	if result.Outcome == "stable" && result.Windows.BaselineMode == "previous_period" {
+		result.Warnings = append(result.Warnings, "The baseline is the immediately preceding window. It may include the incident. Stability across these windows does not establish a return to pre-incident levels.")
+	}
 	result.Warnings = uniqueSorted(result.Warnings)
 	result.PartialErrors = sortedPartialErrors(result.PartialErrors)
 	if len(result.PartialErrors) > 0 {
@@ -235,7 +239,7 @@ func runAPMServiceDeviations(ctx context.Context, client *http.Client, baseCfg m
 	if hasRejectedDeviationErrors(result.PartialErrors) {
 		result.Warnings = uniqueSorted(append(result.Warnings, "The datasource rejected or timed out on some queries; the unnarrowed scope may be too large. Narrow with env or service_name and retry."))
 	}
-	builder := deeplink.NewBuilder(queryCfg.OrgSlug, queryCfg.ClusterID)
+	builder := deeplink.NewBuilderForConfig(queryCfg)
 	result.DashboardURL = builder.BuildAPMServiceLink(
 		windows.RequestedCurrentStart.UnixMilli(), windows.RequestedCurrentEnd.UnixMilli(), args.ServiceName, deeplink.APMCatalogEnvExact(args.Env), "",
 	)
@@ -244,10 +248,10 @@ func runAPMServiceDeviations(ctx context.Context, client *http.Client, baseCfg m
 
 func deviationLimit(name string, value int) (int, error) {
 	if value == 0 {
-		return deviationResultCap, nil
+		return DeviationResultCap, nil
 	}
-	if value < 1 || value > deviationResultCap {
-		return 0, fmt.Errorf("%s must be between 1 and %d", name, deviationResultCap)
+	if value < 1 || value > DeviationResultCap {
+		return 0, fmt.Errorf("%s must be between 1 and %d", name, DeviationResultCap)
 	}
 	return value, nil
 }
@@ -764,7 +768,7 @@ func recommendedDeviationFollowups(result apmDeviationResult, args DeviationArgs
 		base["env"] = identity.Env
 		maxOperations := args.MaxOperations
 		if maxOperations == 0 {
-			maxOperations = deviationResultCap
+			maxOperations = DeviationResultCap
 		}
 		base["max_operations"] = fmt.Sprintf("%d", maxOperations)
 		return []deviationFollowup{{Tool: "get_apm_service_deviations", Reason: "Continue from the leading fleet deviation into a bounded service and operation comparison.", Arguments: base}}

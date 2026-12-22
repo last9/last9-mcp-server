@@ -30,9 +30,16 @@ var writeTools = map[string]struct{ destructive, idempotent bool }{
 	"attach_notification_channel": {destructive: false, idempotent: true},
 	"detach_notification_channel": {destructive: true, idempotent: true},
 	"delete_notification_channel": {destructive: true, idempotent: false},
-	"create_alert_from_chart":     {destructive: false, idempotent: false},
-	"create_kpi":                  {destructive: false, idempotent: false},
-	"create_alert_group":          {destructive: false, idempotent: false},
+	"create_alert_from_chart":         {destructive: false, idempotent: false},
+	"create_kpi":                      {destructive: false, idempotent: false},
+	"create_alert_group":              {destructive: false, idempotent: false},
+	"create_loop":                     {destructive: false, idempotent: false},
+	"create_alert_investigation_loop": {destructive: false, idempotent: false},
+	"create_dashboard_report_loop":    {destructive: false, idempotent: false},
+	"create_alert_health_loop":        {destructive: false, idempotent: false},
+	"set_loop_lifecycle":              {destructive: false, idempotent: true},
+	"run_loop":                        {destructive: false, idempotent: false},
+	"delete_loop":                     {destructive: true, idempotent: true},
 }
 
 func TestDumpToolsServesAnnotations(t *testing.T) {
@@ -68,6 +75,13 @@ func TestDumpToolsServesAnnotations(t *testing.T) {
 		if a.Title == "" || tool.Title != a.Title {
 			t.Errorf("%s: title %q and annotations.title %q must both be set and equal", tool.Name, tool.Title, a.Title)
 		}
+		if tool.Name == "send_feedback" {
+			// A report leaves the caller's organization for the Last9 team.
+			if a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint || a.IdempotentHint || a.OpenWorldHint == nil || !*a.OpenWorldHint {
+				t.Errorf("send_feedback: annotations %+v, want a non-destructive, non-idempotent, open-world write", *a)
+			}
+			continue
+		}
 		if a.OpenWorldHint == nil || *a.OpenWorldHint {
 			t.Errorf("%s: openWorldHint must be served as false", tool.Name)
 		}
@@ -75,6 +89,10 @@ func TestDumpToolsServesAnnotations(t *testing.T) {
 		if !isWrite {
 			if !a.ReadOnlyHint {
 				t.Errorf("%s: read tool must be served with readOnlyHint: true", tool.Name)
+			}
+			// Directories check every hint as an explicit boolean; unset destructiveHint means true.
+			if a.DestructiveHint == nil || *a.DestructiveHint {
+				t.Errorf("%s: read tool must be served with destructiveHint: false", tool.Name)
 			}
 			continue
 		}
