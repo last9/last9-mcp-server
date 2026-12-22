@@ -36,6 +36,7 @@
 {{- $addDropRule := tools "add_drop_rule" -}}
 {{- $addRemappingRule := tools "add_remapping_rule" -}}
 {{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
+{{- $updateLoop := tools "update_loop" -}}
 {{- $loopLifecycle := tools "set_loop_lifecycle" -}}
 {{- $runLoop := tools "run_loop" -}}
 {{- $deleteLoop := tools "delete_loop" -}}
@@ -203,7 +204,7 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 - List existing remapping rules of the same type with {{.}} before adding one.
 {{- end}}
 {{- end}}
-{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule $loopLifecycle $runLoop $deleteLoop}}
+{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule $updateLoop $loopLifecycle $runLoop $deleteLoop}}
 
 ## Write tools
 {{- with $create}}
@@ -238,6 +239,9 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 {{- end}}
 {{- with $addRemappingRule}}
 - {{.}} rewrites attributes on future logs or traces: confirm with the user first.
+{{- end}}
+{{- with $updateLoop}}
+- Edit an existing loop's name, description, parameters or throttle with {{.}} instead of deleting and recreating it.
 {{- end}}
 {{- with $loopLifecycle}}
 - Publish, enable or switch a loop to live with {{.}}; {{with $runLoop}}dry-run it with {{.}} first, and {{end}}pass confirm_live only after the user agrees to live actions.
