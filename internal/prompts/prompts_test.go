@@ -20,6 +20,14 @@ func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
 	}
 }
 
+func TestListLoopTemplatesDescriptionEvalGatedCopy(t *testing.T) {
+	const want = "06e8847f5817a69e82080bd36772f2f1d78f03c1adaded9f30ddf26420e2bf49"
+	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.ListLoopTemplatesDescription)))
+	if got != want {
+		t.Fatalf("list_loop_templates description changed without a slad-003 gate run: got sha256 %s, want %s", got, want)
+	}
+}
+
 func TestGetLogsDescriptionKeepsArgumentRoutingConcise(t *testing.T) {
 	const want = "Pass JSON stages in `logjson_query`, never `pipeline`.\n\n"
 	if !strings.HasPrefix(prompts.GetLogsDescription, want) {
@@ -52,11 +60,16 @@ var promptDescriptionFiles = map[string]string{
 	"create_alert.md":                      prompts.CreateAlertDescription,
 	"create_alert_from_chart.md":           prompts.CreateAlertFromChartDescription,
 	"create_alert_group.md":                prompts.CreateAlertGroupDescription,
+	"create_alert_health_loop.md":          prompts.CreateAlertHealthLoopDescription,
+	"create_alert_investigation_loop.md":   prompts.CreateAlertInvestigationLoopDescription,
 	"create_dashboard.md":                  prompts.CreateDashboardDescription,
+	"create_dashboard_report_loop.md":      prompts.CreateDashboardReportLoopDescription,
 	"create_kpi.md":                        prompts.CreateKPIDescription,
+	"create_loop.md":                       prompts.CreateLoopDescription,
 	"delete_alert.md":                      prompts.DeleteAlertDescription,
 	"delete_dashboard.md":                  prompts.DeleteDashboardDescription,
 	"delete_dashboard_snapshot.md":         prompts.DeleteDashboardSnapshotDescription,
+	"delete_loop.md":                       prompts.DeleteLoopDescription,
 	"describe_alert_chart.md":              prompts.DescribeAlertChartDescription,
 	"did_you_mean.md":                      prompts.DidYouMeanDescription,
 	"execute_code.md":                      prompts.ExecuteCodeDescription,
@@ -125,6 +138,8 @@ var promptDescriptionFiles = map[string]string{
 	"get_loops_status.md":                  prompts.GetLoopsStatusDescription,
 	"list_loop_templates.md":               prompts.ListLoopTemplatesDescription,
 	"list_loops.md":                        prompts.ListLoopsDescription,
+	"run_loop.md":                          prompts.RunLoopDescription,
+	"set_loop_lifecycle.md":                prompts.SetLoopLifecycleDescription,
 	"list_dashboards.md":                   prompts.ListDashboardsDescription,
 	"list_datasources.md":                  prompts.ListDatasourcesDescription,
 	"mute_alert_group.md":                  prompts.MuteAlertGroupDescription,
@@ -208,6 +223,37 @@ func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
 func TestPatchAlertDescriptionPreservesEOF(t *testing.T) {
 	if strings.HasSuffix(prompts.PatchAlertDescription, "\n") {
 		t.Fatal("patch_alert description gained a trailing newline")
+	}
+}
+
+func TestRegionDescriptionFilesPreserveEOF(t *testing.T) {
+	tests := map[string]bool{
+		"get_log_patterns.md":               true,
+		"get_service_traces.md":             true,
+		"get_trace_attribute_deviations.md": true,
+		"get_trace_waterfall.md":            true,
+		"get_workspace_overview.md":         false,
+		"validate_dashboard.md":             true,
+	}
+	for name, wantNewline := range tests {
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile("descriptions/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.HasSuffix(string(raw), "\n"); got != wantNewline {
+				t.Fatalf("trailing newline = %t, want %t", got, wantNewline)
+			}
+		})
+	}
+}
+
+func TestGetLogPatternsDescriptionDoesNotCompeteWithGetLogs(t *testing.T) {
+	if strings.Contains(prompts.GetLogPatternsDescription, "call this first") {
+		t.Fatal("get_log_patterns description routes general log investigations away from get_logs")
+	}
+	if !strings.Contains(prompts.GetLogPatternsDescription, "Set `region` to match log discovery") {
+		t.Fatal("get_log_patterns description must preserve cross-region discovery guidance")
 	}
 }
 
@@ -674,7 +720,6 @@ func TestLogPatternDescriptionsCriticalRules(t *testing.T) {
 	}{
 		{"empty", "must say an empty result is a valid answer"},
 		{"Do not invent", "must forbid manufacturing findings"},
-		{"instead of paging raw lines", "must be preferred over raw log paging during triage"},
 		{"sample_size", "must say counts are within a bounded sample"},
 		{"logs_truncated", "must say a truncated search's total is not complete"},
 		{"Failed search chunks return a tool error", "must say an incomplete search fails rather than reading as fewer patterns"},
@@ -1285,10 +1330,14 @@ func TestCreateToolDescriptionsExplainUnknownOutcome(t *testing.T) {
 		"add_remapping_rule":          {prompts.AddRemappingRuleDescription, "get_remapping_rules"},
 		"create_alert":                {prompts.CreateAlertDescription, "get_alert_config (rule_name)"},
 		"create_alert_from_chart":     {prompts.CreateAlertFromChartDescription, "get_alert_config (rule_name)"},
-		"create_dashboard":            {prompts.CreateDashboardDescription, "list_dashboards"},
-		"create_kpi":                  {prompts.CreateKPIDescription, "get_entity_kpis"},
-		"create_alert_group":          {prompts.CreateAlertGroupDescription, "get_alert_groups (alert_group_name)"},
-		"create_notification_channel": {prompts.CreateNotificationChannelDescription, "get_notification_channels (scope=channels)"},
+		"create_dashboard":                {prompts.CreateDashboardDescription, "list_dashboards"},
+		"create_kpi":                      {prompts.CreateKPIDescription, "get_entity_kpis"},
+		"create_alert_group":              {prompts.CreateAlertGroupDescription, "get_alert_groups (alert_group_name)"},
+		"create_notification_channel":     {prompts.CreateNotificationChannelDescription, "get_notification_channels (scope=channels)"},
+		"create_loop":                     {prompts.CreateLoopDescription, "get_loop"},
+		"create_alert_investigation_loop": {prompts.CreateAlertInvestigationLoopDescription, "get_loop"},
+		"create_dashboard_report_loop":    {prompts.CreateDashboardReportLoopDescription, "get_loop"},
+		"create_alert_health_loop":        {prompts.CreateAlertHealthLoopDescription, "get_loop"},
 	} {
 		if !strings.Contains(c.desc, createRetrySentence(c.readCall)) {
 			t.Errorf("%s description does not say how to check a create after a timeout: want %q", name, createRetrySentence(c.readCall))

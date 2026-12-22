@@ -38,6 +38,9 @@ func GetTraceWaterfallInputSchema() map[string]interface{} {
 				"type":        []string{"integer", "null"},
 				"description": "Maximum spans; default 500, maximum 1000",
 			},
+			"region": map[string]interface{}{
+				"type": []string{"string", "null"}, "description": "Region to query. Defaults to the configured region.",
+			},
 		},
 	}
 }

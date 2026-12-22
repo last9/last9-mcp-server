@@ -1,7 +1,7 @@
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { execSync, execFileSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const os = require('os');
 
 // Get version from package.json
@@ -37,8 +37,9 @@ const downloadUrl = `https://github.com/last9/last9-mcp-server/releases/download
 console.log(`Downloading from: ${downloadUrl}`);
 console.log(`Extracting to: ${binaryPath}`);
 
-// Create temporary file for the archive
-const tempArchivePath = path.join(os.tmpdir(), `last9-mcp-server-${Date.now()}${platform === 'win32' ? '.zip' : '.tar.gz'}`);
+// Create temporary file for the archive. The path is absolute because unzip
+// runs from distDir, and a relative tmpdir starting with "-" would read as an option.
+const tempArchivePath = path.resolve(os.tmpdir(), `last9-mcp-server-${Date.now()}${platform === 'win32' ? '.zip' : '.tar.gz'}`);
 const file = fs.createWriteStream(tempArchivePath);
 
 const download = (url) => {
@@ -67,10 +68,10 @@ const download = (url) => {
         try {
           if (platform === 'win32') {
             // Extract zip file (requires unzip or similar)
-            execSync(`cd "${distDir}" && unzip -o "${tempArchivePath}"`);
+            execFileSync('unzip', ['-o', tempArchivePath], { cwd: distDir });
           } else {
             // Extract tar.gz file
-            execSync(`tar -xzf "${tempArchivePath}" -C "${distDir}"`);
+            execFileSync('tar', ['-xzf', tempArchivePath, '-C', distDir]);
           }
           console.log('Archive extracted');
 

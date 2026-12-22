@@ -63,11 +63,15 @@ func buildCodeModeEntry[In, Out any](
 	}
 	wrapped := tagSystemErrors(tool.Name, handler)
 	exclusions := integerCoercionExclusions[tool.Name]
+	envCanonical, envAlias, hasEnvAlias := envAliasPair(schema)
 
 	prepare := func(args map[string]any) (map[string]any, error) {
 		raw, err := json.Marshal(args)
 		if err != nil {
 			return nil, fmt.Errorf("invalid arguments: %v", err)
+		}
+		if hasEnvAlias {
+			raw = normalizeEnvAlias(envCanonical, envAlias, raw)
 		}
 		raw = coerceIntegerArgumentsExcept(schema, raw, exclusions)
 		if check != nil {
