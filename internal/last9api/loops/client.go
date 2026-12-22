@@ -247,7 +247,10 @@ func decodeLastRun(raw json.RawMessage) *LastRun {
 		SkipReason      string `json:"skip_reason"`
 		SkipReasonCamel string `json:"skipReason"`
 	}
-	if json.Unmarshal(raw, &wire) != nil {
+	// A mistyped field is left zero while the rest still decode, so one bad
+	// optional flag from upstream does not erase the whole run.
+	var typeErr *json.UnmarshalTypeError
+	if err := json.Unmarshal(raw, &wire); err != nil && !errors.As(err, &typeErr) {
 		return nil
 	}
 	started := wire.StartedAt
