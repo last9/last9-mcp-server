@@ -240,6 +240,31 @@ func TestGet_SetupGapsAndGraphSummarySkeleton(t *testing.T) {
 		}
 	})
 
+	t.Run("long prompt is cut on a rune boundary", func(t *testing.T) {
+		prompt := "a" + strings.Repeat("€", 100)
+		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"id":"aut_prompt","name":"Prompt","graph":{
+				"nodes":[{"id":"ai","kind":"connector","connector":"llm","prompt":"`+prompt+`"}]
+			}}`)
+		})
+		detail, err := GetLoop(context.Background(), c, "aut_prompt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var summary struct {
+			Nodes []struct {
+				Prompt string `json:"prompt"`
+			} `json:"nodes"`
+		}
+		if err := json.Unmarshal(detail.Graph, &summary); err != nil {
+			t.Fatalf("graph = %s: %v", detail.Graph, err)
+		}
+		want := "a" + strings.Repeat("€", 79) + "…"
+		if len(summary.Nodes) != 1 || summary.Nodes[0].Prompt != want {
+			t.Fatalf("prompt = %q, want %q", summary.Nodes[0].Prompt, want)
+		}
+	})
+
 	t.Run("large graph falls back to non-empty skeleton", func(t *testing.T) {
 		bigVal := strings.Repeat("a", 9000)
 		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {

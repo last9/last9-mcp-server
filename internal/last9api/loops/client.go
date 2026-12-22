@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"last9-mcp/internal/utils"
 )
@@ -555,10 +556,7 @@ func encodeGraphSummary(graph wireGraph, includeDetails bool) json.RawMessage {
 				item["params"] = redactValue(params)
 			}
 			if prompt, ok := node["prompt"].(string); ok && prompt != "" {
-				if len(prompt) > 240 {
-					prompt = prompt[:240] + "…"
-				}
-				item["prompt"] = prompt
+				item["prompt"] = truncatePrompt(prompt, 240)
 			}
 		}
 		nodes = append(nodes, item)
@@ -582,6 +580,17 @@ func encodeGraphSummary(graph wireGraph, includeDetails bool) json.RawMessage {
 		return nil
 	}
 	return out
+}
+
+func truncatePrompt(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 func redactValue(v any) any {
