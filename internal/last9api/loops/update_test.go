@@ -142,6 +142,10 @@ func TestApplyGraphParams(t *testing.T) {
 	if _, _, err := ApplyGraphParams(baseGraph, map[string]any{"nonexistent_field": "x"}); err == nil || !strings.Contains(err.Error(), "editable fields") {
 		t.Fatalf("expected unknown key error listing editable fields, got %v", err)
 	}
+	// A misspelled node param must be refused, not added beside the real one.
+	if _, _, err := ApplyGraphParams(baseGraph, map[string]any{"notify.chanel": "#ops"}); err == nil || !strings.Contains(err.Error(), "editable fields") {
+		t.Fatalf("expected unknown node param error listing editable fields, got %v", err)
+	}
 }
 
 func TestUpdateLoopRoundTripAndErrors(t *testing.T) {
