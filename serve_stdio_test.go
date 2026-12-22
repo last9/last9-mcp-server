@@ -110,12 +110,21 @@ func TestServeStdioSurvivesInvalidLines(t *testing.T) {
 	const (
 		parseError     = `{"jsonrpc":"2.0","error":{"code":-32700,"message":"parse error: expected one JSON message per line"}}`
 		invalidRequest = `{"jsonrpc":"2.0","error":{"code":-32600,"message":"invalid request: not a JSON-RPC 2.0 message"}}`
+		tooLong        = `{"jsonrpc":"2.0","error":{"code":-32600,"message":"invalid request: message longer than 16777215 bytes"}}`
 	)
+	// paddedPing is a ping request of exactly n bytes.
+	paddedPing := func(n int) string {
+		const head, tail = `{"jsonrpc":"2.0","id":7,"method":"ping","params":{"_meta":{"pad":"`, `"}}}`
+		return head + strings.Repeat("x", n-len(head)-len(tail)) + tail
+	}
 	tests := []struct{ name, line, want string }{
 		{"not JSON", `{not valid json`, parseError},
 		{"truncated", `{"jsonrpc":"2.0","id":7,"method":`, parseError},
 		{"two messages", `{"jsonrpc":"2.0","id":7,"method":"ping"}{"jsonrpc":"2.0","id":8,"method":"ping"}`, parseError},
 		{"longer than the read buffer", `{"` + strings.Repeat("x", 10_000), parseError},
+		{"one byte under the SDK's limit", paddedPing(mcp.DefaultMaxLineLength - 1), `{"jsonrpc":"2.0","id":7,"result":{}}`},
+		{"at the SDK's limit", paddedPing(mcp.DefaultMaxLineLength), tooLong},
+		{"far over the SDK's limit", `{"` + strings.Repeat("x", 2*mcp.DefaultMaxLineLength), tooLong},
 		{"empty object", `{}`, invalidRequest},
 		{"null", `null`, invalidRequest},
 		{"empty batch", `[]`, invalidRequest},
@@ -144,10 +153,10 @@ func TestServeStdioSurvivesInvalidLines(t *testing.T) {
 			replies := bufio.NewScanner(out)
 			exchange := func(line string) string {
 				t.Helper()
-				defer time.AfterFunc(5*time.Second, func() { out.Close() }).Stop()
+				defer time.AfterFunc(time.Minute, func() { out.Close() }).Stop()
 				go io.WriteString(in, line+"\n")
 				if !replies.Scan() {
-					t.Fatalf("no reply after %q", line)
+					t.Fatalf("no reply after %.80q", line)
 				}
 				return replies.Text()
 			}
