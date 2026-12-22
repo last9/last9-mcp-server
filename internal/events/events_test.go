@@ -809,6 +809,38 @@ func TestOlderStateTransitionsReachEveryDeliveryMode(t *testing.T) {
 	}
 }
 
+func TestPollLoopRunsCarriesThrottledAndSkipReason(t *testing.T) {
+	now := time.Unix(1765965600, 0).UTC()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `[{"id":"loop-1","name":"Triage","enabled":true,"lastRun":{"id":"run-new","status":"completed","startedAt":"2025-12-17T09:00:00Z","throttled":true,"skipped":true,"skipReason":"Throttled — \"checkout\" already ran inside the last 15 minutes."}}]`)
+	}))
+	defer upstream.Close()
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+	cursor, err := encodeCursor(cursorState{
+		Event: EventLoopRunCompleted, SinceMs: now.Add(-time.Minute).UnixMilli(),
+		State: map[string]string{"loop-1": "run-old:completed"},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventLoopRunCompleted, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Events) != 1 {
+		t.Fatalf("events = %d, want 1", len(result.Events))
+	}
+	data := result.Events[0].Data
+	if data["run_status"] != "completed" || data["throttled"] != true || data["skipped"] != true {
+		t.Fatalf("loop run data = %+v, want completed, throttled and skipped", data)
+	}
+	if reason, _ := data["skip_reason"].(string); !strings.Contains(reason, "already ran inside the last 15 minutes") {
+		t.Fatalf("skip_reason = %q", data["skip_reason"])
+	}
+}
+
 func TestChangeEventContinuationKeepsLateVisibleSampleAtExactTimestamp(t *testing.T) {
 	baseTime := time.Date(2026, 12, 20, 10, 0, 1, 0, time.UTC)
 	lateTime := baseTime
