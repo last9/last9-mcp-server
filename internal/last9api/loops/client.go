@@ -201,6 +201,8 @@ type wireLoop struct {
 	ActionModeCamel string          `json:"actionMode"`
 	LastRun         json.RawMessage `json:"last_run"`
 	LastRunCamel    json.RawMessage `json:"lastRun"`
+	LastRunAt       string          `json:"last_run_at"`
+	LastRunAtCamel  string          `json:"lastRunAt"`
 	Graph           json.RawMessage `json:"graph"`
 	SetupGaps       []string        `json:"setup_gaps"`
 	Version         *int64          `json:"version"`
@@ -215,13 +217,23 @@ func (w wireLoop) toSummary() Summary {
 	if mode == "" {
 		mode = w.ActionModeCamel
 	}
+	lastRun := decodeLastRun(firstRaw(w.LastRun, w.LastRunCamel))
+	if lastRun == nil {
+		started := w.LastRunAt
+		if started == "" {
+			started = w.LastRunAtCamel
+		}
+		if started != "" {
+			lastRun = &LastRun{StartedAt: started}
+		}
+	}
 	return Summary{
 		ID:         w.ID,
 		Name:       w.Name,
 		Status:     w.Status,
 		Enabled:    enabled,
 		ActionMode: mode,
-		LastRun:    decodeLastRun(firstRaw(w.LastRun, w.LastRunCamel)),
+		LastRun:    lastRun,
 		Version:    w.Version,
 	}
 }
