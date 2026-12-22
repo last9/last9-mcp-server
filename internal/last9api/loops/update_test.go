@@ -164,8 +164,8 @@ func TestUpdateLoopRoundTripAndErrors(t *testing.T) {
 		defer srv.Close()
 
 		c := last9api.NewClient(srv.Client(), models.Config{
-			APIBaseURL: srv.URL,
-			OrgSlug:    "acme",
+			APIBaseURL:   srv.URL,
+			OrgSlug:      "acme",
 			TokenManager: testTokenManager(),
 		})
 		name := "New Name"
