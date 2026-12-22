@@ -591,7 +591,7 @@ func (m *Manager) decodeCursor(raw, expectedEvent string, now time.Time) (cursor
 	}
 	resolved, err := decodeCursorContinuation(state.Continuation)
 	if err != nil || resolved.Event != expectedEvent || resolved.SinceMs != state.SinceMs {
-		return cursorState{}, false, NewEventsError(CodeInvalidParams, "invalid event cursor")
+		return cursorState{}, false, invalidCursorError("invalid event cursor")
 	}
 	return resolved, false, nil
 }
@@ -602,7 +602,7 @@ func (m *Manager) decodeCursorForOwner(raw, expectedEvent string, now time.Time,
 		return state, expired, err
 	}
 	if state.Owner != owner {
-		return cursorState{}, false, NewEventsError(CodeInvalidParams, "event cursor belongs to a different caller")
+		return cursorState{}, false, invalidCursorError("event cursor belongs to a different caller")
 	}
 	return state, false, nil
 }
