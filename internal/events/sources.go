@@ -913,6 +913,9 @@ func (m *Manager) pollLoopRuns(ctx context.Context, in pollSourceInput) ([]Event
 				"run_id":      item.LastRun.ID,
 				"run_status":  item.LastRun.Status,
 				"started_at":  item.LastRun.StartedAt,
+				"throttled":   item.LastRun.Throttled,
+				"skipped":     item.LastRun.Skipped,
+				"skip_reason": sanitizeText(item.LastRun.SkipReason, maxSanitizedTextLen),
 			},
 		})
 	}
