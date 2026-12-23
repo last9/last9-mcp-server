@@ -2141,3 +2141,242 @@ func TestServiceDeviationMaxServicesMatchesAPMLimit(t *testing.T) {
 		t.Fatalf("max_services=10 rejected by schema validation: %v", err)
 	}
 }
+
+func TestCatalogDescriptorAXMetadataAndToolsetFiltering(t *testing.T) {
+	catalog := CatalogFor(nil, false)
+	if len(catalog) != 6 {
+		t.Fatalf("len(catalog) = %d, want 6", len(catalog))
+	}
+	for _, d := range catalog {
+		if got, _ := d.Meta["referenceUri"].(string); got != "last9://reference/events" {
+			t.Fatalf("%s referenceUri = %q, want last9://reference/events", d.Name, got)
+		}
+		if got, _ := d.Meta["bootstrapBehavior"].(string); !strings.Contains(got, "events: []") {
+			t.Fatalf("%s missing bootstrapBehavior hint: %q", d.Name, got)
+		}
+		if _, ok := d.PayloadSchema["properties"].(map[string]any)["url"]; !ok {
+			t.Fatalf("%s payloadSchema missing url property", d.Name)
+		}
+	}
+
+	logsOnly, err := toolsets.Parse("logs")
+	if err != nil {
+		t.Fatalf("toolsets.Parse(logs): %v", err)
+	}
+	filtered := CatalogFor(logsOnly, false)
+	var logPattern EventDescriptor
+	for _, d := range filtered {
+		if d.Name == EventLogEmergingPattern {
+			logPattern = d
+			break
+		}
+	}
+	if logPattern.Name == "" {
+		t.Fatal("expected last9.log.emerging_pattern in logs toolset")
+	}
+	discovery, _ := logPattern.Meta["discoveryTools"].([]string)
+	if !slices.Contains(discovery, "get_log_services") || slices.Contains(discovery, "get_service_environments") {
+		t.Fatalf("discoveryTools under logs toolset = %v, want get_log_services only", discovery)
+	}
+}
+
+func TestEnrichOccurrenceAddsDeepLinkAndAXMeta(t *testing.T) {
+	cfg := models.Config{OrgSlug: "acme", APIHost: "app.example.test"}
+	occ := EventOccurrence{
+		EventID:   "chg-1",
+		Name:      EventChangeEventRecorded,
+		Timestamp: "2026-12-22T10:00:00Z",
+		Data:      map[string]any{"service_name": "checkout-api", "env": "prod"},
+	}
+	enrichOccurrence(&occ, cfg)
+
+	urlVal, _ := occ.Data["url"].(string)
+	if !strings.HasPrefix(urlVal, "https://app.example.test/v2/organizations/acme/") {
+		t.Fatalf("unexpected deep link url: %q", urlVal)
+	}
+	if got := occ.Meta["correlationKey"]; got != "service:checkout-api:prod" {
+		t.Fatalf("correlationKey = %v, want service:checkout-api:prod", got)
+	}
+	if got := occ.Meta["contentTrust"]; got != "untrusted" {
+		t.Fatalf("contentTrust = %v, want untrusted", got)
+	}
+	window, _ := occ.Meta["suggestedWindow"].(map[string]string)
+	if window["start_time_iso"] != "2026-12-22T09:45:00Z" || window["end_time_iso"] != "2026-12-22T10:05:00Z" {
+		t.Fatalf("suggestedWindow = %v, want 09:45Z..10:05Z", window)
+	}
+}
+
+func TestMergeOccurrenceMetaPreservesAXFields(t *testing.T) {
+	existing := map[string]any{"correlationKey": "service:checkout-api:prod", "contentTrust": "untrusted"}
+	merged := mergeOccurrenceMeta(existing, "sub-123")
+	if merged[SubscriptionIDMetaKey] != "sub-123" {
+		t.Fatalf("missing subscriptionId: %v", merged)
+	}
+	if merged["correlationKey"] != "service:checkout-api:prod" || merged["contentTrust"] != "untrusted" {
+		t.Fatalf("existing _meta overwritten: %v", merged)
+	}
+	if _, leaked := existing[SubscriptionIDMetaKey]; leaked {
+		t.Fatalf("existing map mutated: %v", existing)
+	}
+}
+
+func TestAXErrorHintsOnCursorArgsAndWebhookUnavailable(t *testing.T) {
+	_, _, err := decodeCursor("bad-cursor", EventChangeEventRecorded, time.Now(), []byte("secret"))
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != CodeInvalidParams {
+		t.Fatalf("decodeCursor err = %v, want CodeInvalidParams", err)
+	}
+	var cursorData map[string]any
+	if err := json.Unmarshal(rpcErr.Data, &cursorData); err != nil {
+		t.Fatalf("unmarshal cursor error data: %v", err)
+	}
+	if hint, _ := cursorData["hint"].(string); !strings.Contains(hint, "Omit cursor") {
+		t.Fatalf("cursor hint = %q, want omit cursor guidance", hint)
+	}
+
+	desc, ok := LookupDescriptor(nil, false, EventLogEmergingPattern)
+	if !ok {
+		t.Fatal("missing EventLogEmergingPattern descriptor")
+	}
+	argData := argumentValidationErrorData(desc)
+	if hint, _ := argData["hint"].(string); !strings.Contains(hint, "get_log_services") {
+		t.Fatalf("arg validation hint = %q, want get_log_services", hint)
+	}
+
+	// These toolsets serve the event but none of its discovery tools.
+	for toolset, name := range map[string]string{"traces": EventExceptionDetected, "alerts": EventChangeEventRecorded} {
+		served, err := toolsets.Parse(toolset)
+		if err != nil {
+			t.Fatalf("toolsets.Parse(%s): %v", toolset, err)
+		}
+		filtered, ok := LookupDescriptor(served, false, name)
+		if !ok {
+			t.Fatalf("missing %s under %s toolset", name, toolset)
+		}
+		if len(filtered.DiscoveryTools) != 0 {
+			t.Fatalf("%s discoveryTools under %s = %v, want none for this case", name, toolset, filtered.DiscoveryTools)
+		}
+		data := argumentValidationErrorData(filtered)
+		if hint, _ := data["hint"].(string); !strings.Contains(hint, "inputSchema") {
+			t.Fatalf("%s arg validation hint without discovery tools = %q, want inputSchema guidance", name, hint)
+		}
+		if _, ok := data["discoveryTools"]; ok {
+			t.Fatalf("%s: discoveryTools = %v, want omitted when none are served", name, data["discoveryTools"])
+		}
+	}
+
+	whData := webhookUnavailableErrorData()
+	fallbacks, _ := whData["fallbackDelivery"].([]string)
+	if !slices.Contains(fallbacks, DeliveryModePoll) || !slices.Contains(fallbacks, DeliveryModePush) {
+		t.Fatalf("fallbackDelivery = %v, want poll and push", fallbacks)
+	}
+}
+
+func TestManagerCursorRejectionsCarryRecoveryHint(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, testConfig("http://unused.test"), nil)
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	badContinuation, err := encodeCursor(cursorState{
+		Event: EventChangeEventRecorded, SinceMs: now.Add(-time.Minute).UnixMilli(), Continuation: "not-a-continuation",
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCaller, err := encodeCursor(cursorState{
+		Event: EventChangeEventRecorded, Owner: "caller-a", SinceMs: now.Add(-time.Minute).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, cursor := range map[string]string{"bad_continuation": badContinuation, "different_caller": otherCaller} {
+		_, _, err := mgr.decodeCursorForOwner(cursor, EventChangeEventRecorded, now, "caller-b")
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeInvalidParams {
+			t.Fatalf("%s: err = %v, want CodeInvalidParams", name, err)
+		}
+		var data map[string]any
+		if err := json.Unmarshal(rpcErr.Data, &data); err != nil {
+			t.Fatalf("%s: unmarshal error data %q: %v", name, rpcErr.Data, err)
+		}
+		if hint, _ := data["hint"].(string); !strings.Contains(hint, "Omit cursor") || !strings.Contains(hint, "get_change_events") {
+			t.Fatalf("%s: hint = %q, want omit cursor guidance naming get_change_events", name, hint)
+		}
+		if data["backfillTool"] != "get_change_events" {
+			t.Fatalf("%s: backfillTool = %v, want get_change_events", name, data["backfillTool"])
+		}
+	}
+
+	_, err = mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &badContinuation})
+	var mismatch *jsonrpc.Error
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("mismatched event: err = %v, want jsonrpc error", err)
+	}
+	var mismatchData map[string]any
+	if err := json.Unmarshal(mismatch.Data, &mismatchData); err != nil {
+		t.Fatalf("mismatched event: unmarshal error data %q: %v", mismatch.Data, err)
+	}
+	if mismatchData["backfillTool"] != "get_alerts" {
+		t.Fatalf("mismatched event: backfillTool = %v, want get_alerts (the polled event's tool)", mismatchData["backfillTool"])
+	}
+}
+
+func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
+	start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	series := make([]map[string]any, maxPollOccurrences+1)
+	for i := range series {
+		series[i] = map[string]any{
+			"metric": map[string]any{
+				"event_name": fmt.Sprintf("deploy-%03d", i), "event_state": "start", "service_name": "checkout", "env": "prod",
+			},
+			"values": [][]any{{float64(start.Unix()), "1"}},
+		}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(series)
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return start.Add(time.Hour) })
+	cursor, err := encodeCursor(cursorState{
+		Event: EventChangeEventRecorded, SinceMs: start.Add(-time.Second).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Truncated {
+		t.Fatal("expected truncated result for a batch over maxPollOccurrences")
+	}
+	if got := result.Meta["truncationReason"]; got != "batch_capped" {
+		t.Fatalf("truncationReason = %v, want batch_capped", got)
+	}
+	if got := result.Meta["backfillTool"]; got != "get_change_events" {
+		t.Fatalf("backfillTool = %v, want get_change_events", got)
+	}
+	if hint, _ := result.Meta["hint"].(string); !strings.Contains(hint, "get_change_events") {
+		t.Fatalf("hint = %q, want backfill tool named", hint)
+	}
+
+	if len(result.Events) != maxPollOccurrences {
+		t.Fatalf("events = %d, want %d", len(result.Events), maxPollOccurrences)
+	}
+	for _, occ := range result.Events {
+		if got := occ.Meta["correlationKey"]; got != "service:checkout:prod" {
+			t.Fatalf("%s correlationKey = %v, want service:checkout:prod", occ.EventID, got)
+		}
+		if got := occ.Meta["contentTrust"]; got != "untrusted" {
+			t.Fatalf("%s contentTrust = %v, want untrusted", occ.EventID, got)
+		}
+		if _, ok := occ.Meta["suggestedWindow"]; !ok {
+			t.Fatalf("%s missing suggestedWindow in %v", occ.EventID, occ.Meta)
+		}
+		if url, _ := occ.Data["url"].(string); !strings.Contains(url, "/organizations/test-org/") {
+			t.Fatalf("%s url = %q, want deep link for test-org", occ.EventID, url)
+		}
+	}
+}

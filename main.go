@@ -453,7 +453,7 @@ func run() int {
 		// Restore default signal handling once shutdown starts, so a second signal
 		// still kills a process stuck in shutdown.
 		context.AfterFunc(ctx, stop)
-		if err := serveStdio(ctx, server, wrapNotifyTransport(&mcp.StdioTransport{}, reg)); err != nil {
+		if err := serveStdio(ctx, server, wrapNotifyTransport(newStdioTransport(os.Stdin, os.Stdout), reg)); err != nil {
 			slog.Error("stdio server error", "error", err)
 			return 1
 		}

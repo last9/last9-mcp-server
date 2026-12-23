@@ -40,6 +40,7 @@ var MetricsReference = agentskills.MustBody("last9-query-languages/references/me
 var InvestigationReference = agentskills.MustBody("investigate-latency-spike/references/investigation.md")
 var AlertingReference = agentskills.MustBody("author-alert/references/alerting.md")
 var ToolRecipesReference = agentskills.MustBody("on-call-runbook/references/tool_recipes.md")
+var EventsReference = agentskills.MustBody("on-call-runbook/references/events.md")
 
 //go:embed descriptions/get_service_summary.md
 var GetServiceSummaryDescription string
