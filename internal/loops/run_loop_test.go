@@ -134,3 +134,38 @@ func TestRunLoop_RedactsBareTokensInStepMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestRunLoop_ConflictSaysWhyNothingRan(t *testing.T) {
+	cases := []struct {
+		name, body string
+		want       []string
+	}{
+		{"draft", `{"error":{"code":"draft","message":"\"checkout\" is a draft. Publish it before it can be triggered."}}`,
+			[]string{"Not run", `loop "loop-1" is a draft`, "set_loop_lifecycle", "status=published", "dry_run=true"}},
+		{"other reason", `{"error":{"code":"paused","message":"Runs are paused here."}}`, []string{"Not run", "Runs are paused here."}},
+		{"no envelope", ``, []string{"Not run", "Conflict"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+				"POST /loops/loops/loop-1/runs": {status: http.StatusConflict, body: tc.body},
+			})
+			result, _, err := NewRunLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, RunLoopArgs{LoopID: "loop-1", DryRun: boolPtr(false)})
+			if err != nil {
+				t.Fatalf("err = %v, want an isError result", err)
+			}
+			text := resultText(t, result)
+			if !result.IsError {
+				t.Fatalf("not isError: %s", text)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(text, w) {
+					t.Fatalf("result %q missing %q", text, w)
+				}
+			}
+			if n := len(api.seen()); n != 1 {
+				t.Fatalf("sent %d requests, want exactly 1", n)
+			}
+		})
+	}
+}
