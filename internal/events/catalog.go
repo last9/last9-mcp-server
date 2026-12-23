@@ -33,10 +33,12 @@ func allDeliveryModes() []string {
 func fullCatalog() []EventDescriptor {
 	return []EventDescriptor{
 		{
-			Name:         EventAlertStateChanged,
-			Description:  "Emits occurrences when Last9 alert rules or instances enter or exit firing state.",
-			Delivery:     allDeliveryModes(),
-			RequiredTool: "get_alerts",
+			Name:            EventAlertStateChanged,
+			Description:     "Emits occurrences when Last9 alert rules or instances enter or exit firing state.",
+			Delivery:        allDeliveryModes(),
+			RequiredTool:    "get_alerts",
+			DiscoveryTools:  []string{"get_alert_groups"},
+			InvestigateWith: []string{"get_alert_evidence", "get_alert_rule_state", "get_alerts"},
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
@@ -58,14 +60,17 @@ func fullCatalog() []EventDescriptor {
 					"previous_state":   map[string]any{"type": "string"},
 					"severity":         map[string]any{"type": "string"},
 					"last_fired_at":    map[string]any{"type": "integer"},
+					"url":              map[string]any{"type": "string"},
 				},
 			},
 		},
 		{
-			Name:         EventChangeEventRecorded,
-			Description:  "Emits occurrences when deployments, rollbacks, or config change events are recorded.",
-			Delivery:     allDeliveryModes(),
-			RequiredTool: "get_change_events",
+			Name:            EventChangeEventRecorded,
+			Description:     "Emits occurrences when deployments, rollbacks, or config change events are recorded.",
+			Delivery:        allDeliveryModes(),
+			RequiredTool:    "get_change_events",
+			DiscoveryTools:  []string{"get_service_summary", "get_service_environments"},
+			InvestigateWith: []string{"analyze_change_impact", "get_change_events"},
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
@@ -85,14 +90,17 @@ func fullCatalog() []EventDescriptor {
 					"env":          map[string]any{"type": "string"},
 					"attributes":   map[string]any{"type": "object"},
 					"value":        map[string]any{"type": "number"},
+					"url":          map[string]any{"type": "string"},
 				},
 			},
 		},
 		{
-			Name:         EventExceptionDetected,
-			Description:  "Emits occurrences when new exception fingerprints appear or increase in count.",
-			Delivery:     allDeliveryModes(),
-			RequiredTool: "get_exceptions",
+			Name:            EventExceptionDetected,
+			Description:     "Emits occurrences when new exception fingerprints appear or increase in count.",
+			Delivery:        allDeliveryModes(),
+			RequiredTool:    "get_exceptions",
+			DiscoveryTools:  []string{"get_service_summary", "get_service_environments"},
+			InvestigateWith: []string{"get_exceptions", "get_service_logs", "get_service_traces"},
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
@@ -118,10 +126,12 @@ func fullCatalog() []EventDescriptor {
 			},
 		},
 		{
-			Name:         EventServiceDeviation,
-			Description:  "Emits occurrences when an APM service deviates significantly from its baseline window.",
-			Delivery:     allDeliveryModes(),
-			RequiredTool: "get_apm_service_deviations",
+			Name:            EventServiceDeviation,
+			Description:     "Emits occurrences when an APM service deviates significantly from its baseline window.",
+			Delivery:        allDeliveryModes(),
+			RequiredTool:    "get_apm_service_deviations",
+			DiscoveryTools:  []string{"get_service_summary", "get_service_environments"},
+			InvestigateWith: []string{"get_service_profile", "get_service_performance_details", "get_apm_service_deviations"},
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
@@ -140,14 +150,17 @@ func fullCatalog() []EventDescriptor {
 					"baseline":        map[string]any{"type": "number"},
 					"current":         map[string]any{"type": "number"},
 					"delta_percent":   map[string]any{"type": "number"},
+					"url":             map[string]any{"type": "string"},
 				},
 			},
 		},
 		{
-			Name:         EventLogEmergingPattern,
-			Description:  "Emits occurrences when new or spiking log templates are detected for a service.",
-			Delivery:     allDeliveryModes(),
-			RequiredTool: "get_emerging_log_patterns",
+			Name:            EventLogEmergingPattern,
+			Description:     "Emits occurrences when new or spiking log templates are detected for a service.",
+			Delivery:        allDeliveryModes(),
+			RequiredTool:    "get_emerging_log_patterns",
+			DiscoveryTools:  []string{"get_log_services", "get_service_environments"},
+			InvestigateWith: []string{"get_emerging_log_patterns", "get_log_patterns", "get_service_logs"},
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
@@ -171,14 +184,17 @@ func fullCatalog() []EventDescriptor {
 					"current_count":  map[string]any{"type": "integer"},
 					"baseline_count": map[string]any{"type": "integer"},
 					"sample":         map[string]any{"type": "string"},
+					"url":            map[string]any{"type": "string"},
 				},
 			},
 		},
 		{
-			Name:         EventLoopRunCompleted,
-			Description:  "Emits occurrences when a Last9 Loop finishes a run or transitions run status.",
-			Delivery:     allDeliveryModes(),
-			RequiredTool: "list_loops",
+			Name:            EventLoopRunCompleted,
+			Description:     "Emits occurrences when a Last9 Loop finishes a run or transitions run status.",
+			Delivery:        allDeliveryModes(),
+			RequiredTool:    "list_loops",
+			DiscoveryTools:  []string{"list_loops"},
+			InvestigateWith: []string{"get_loop", "list_loops"},
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
@@ -200,10 +216,24 @@ func fullCatalog() []EventDescriptor {
 					"throttled":   map[string]any{"type": "boolean", "description": "The run was rate-limited and correctly did nothing; run_status stays completed."},
 					"skipped":     map[string]any{"type": "boolean", "description": "The run did nothing; true whenever throttled is."},
 					"skip_reason": map[string]any{"type": "string", "description": "Why the run did nothing; empty when it acted."},
+					"url":         map[string]any{"type": "string"},
 				},
 			},
 		},
 	}
+}
+
+func filterAllowedTools(tools []string, served toolsets.Set) []string {
+	if served == nil {
+		return slices.Clone(tools)
+	}
+	allowed := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		if served.Allows(tool) {
+			allowed = append(allowed, tool)
+		}
+	}
+	return allowed
 }
 
 // CatalogFor returns all event descriptors allowed under the served toolset.
@@ -219,11 +249,22 @@ func CatalogFor(served toolsets.Set, readOnly bool) []EventDescriptor {
 					return mode == DeliveryModeWebhook
 				})
 			}
-			descriptor.Meta = map[string]any{
+			descriptor.DiscoveryTools = filterAllowedTools(descriptor.DiscoveryTools, served)
+			descriptor.InvestigateWith = filterAllowedTools(descriptor.InvestigateWith, served)
+			meta := map[string]any{
 				"deliveryGuarantee": "at-least-once",
 				"deduplicateBy":     "eventId",
 				"ordering":          "timestamp,eventId",
+				"bootstrapBehavior": "First events/poll without a cursor establishes a watermark and returns events: []; pass the returned cursor on subsequent polls.",
+				"referenceUri":      "last9://reference/events",
 			}
+			if len(descriptor.DiscoveryTools) > 0 {
+				meta["discoveryTools"] = descriptor.DiscoveryTools
+			}
+			if len(descriptor.InvestigateWith) > 0 {
+				meta["investigateWith"] = descriptor.InvestigateWith
+			}
+			descriptor.Meta = meta
 			allowed = append(allowed, descriptor)
 		}
 	}
