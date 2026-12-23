@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `last9.changelog.published` MCP event announces new Last9 product changelog entries (`title`, `url`, `excerpt`) over `poll`, `push`, and `webhook`, under every toolset. It reads the public last9.io feed without credentials, at most once every 15 minutes per server, and its cursors stay valid for 30 days so daily or weekly pollers miss nothing.
 - MCP Events (`io.modelcontextprotocol/events`) AX improvements: enriched descriptor `_meta` (`discoveryTools`, `investigateWith`, `bootstrapBehavior`, `referenceUri`), occurrence `url` deep links and `_meta` (`correlationKey`, `suggestedWindow`, `contentTrust`), actionable recovery hints on cursor/argument/webhook errors and `truncated` poll responses, preserved occurrence `_meta` during `events/stream`, and added the `last9://reference/events` reference resource (#962).
 - `update_loop` (`loops` toolset) edits an existing Loop's `name`, `description`, graph `params`, and `throttle` via `PATCH /loops/loops/{id}` with optimistic concurrency (`version` / `expectedVersion`) while preserving run history and refusing lifecycle changes (use `set_loop_lifecycle`). `get_loop` now includes `description` and `throttle` when present (#953).
 - `get_loop` and `list_loops` now surface `throttled`, `skipped`, and sanitized `skip_reason` inside `last_run`, and `loop.run.completed` events carry the same three fields, so agents can distinguish throttled/skipped runs from failed or acted runs (#954).
