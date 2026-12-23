@@ -37,6 +37,9 @@ func NewRunLoopHandler(client *http.Client, cfg models.Config) func(context.Cont
 			if isUpstreamStatus(err, http.StatusNotFound) {
 				return loopNotFoundResult(id), nil, nil
 			}
+			if rejection, ok := apiloops.RejectionOf(err); ok && rejection.StatusCode == http.StatusForbidden {
+				return roleRefusedResult("run", "run", rejection.Message), nil, nil
+			}
 			return nil, nil, err
 		}
 		return jsonResult(run, loopsDetailLink(cfg, id)), nil, nil
