@@ -38,11 +38,13 @@ func NewRunLoopHandler(client *http.Client, cfg models.Config) func(context.Cont
 			if isUpstreamStatus(err, http.StatusNotFound) {
 				return loopNotFoundResult(id), nil, nil
 			}
-			if rejection, ok := apiloops.RejectionOf(err); ok && rejection.StatusCode == http.StatusForbidden {
-				return roleRefusedResult("run", "run", rejection.Message), nil, nil
-			}
-			if rejection, ok := apiloops.RejectionOf(err); ok && rejection.StatusCode == http.StatusConflict {
-				return runConflictResult(id, rejection), nil, nil
+			if rejection, ok := apiloops.RejectionOf(err); ok {
+				switch rejection.StatusCode {
+				case http.StatusForbidden:
+					return roleRefusedResult("run", "run", rejection.Message), nil, nil
+				case http.StatusConflict:
+					return runConflictResult(id, rejection), nil, nil
+				}
 			}
 			return nil, nil, err
 		}
