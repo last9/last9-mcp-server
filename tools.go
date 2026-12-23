@@ -820,7 +820,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "create_alert",
 		Annotations: writeTool("Create Alert", false, false),
 		Description: prompts.CreateAlertDescription,
-	}, "get_alert_config with rule_name set to the rule_name you passed (if you passed none, get_entity_alert_rules for entity_id)",
+	}, "get_alert_config with rule_name set to the rule_name you passed, following any cursor to the last page (if you passed none, get_entity_alert_rules for entity_id)",
 		alerting.NewCreateAlertHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
@@ -963,7 +963,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "create_alert_from_chart",
 		Annotations: writeTool("Create Alert From Chart", false, false),
 		Description: prompts.CreateAlertFromChartDescription,
-	}, "get_alert_config with rule_name set to the name you passed; if it finds the rule, it was not disabled and can fire: run patch_alert with its Entity ID, id and is_disabled=true",
+	}, "get_alert_config with rule_name set to the name you passed, following any cursor to the last page; if it finds the rule, it was not disabled and can fire: run patch_alert with its Entity ID, id and is_disabled=true",
 		alerting.NewCreateAlertFromChartHandler(client, cfg)))
 
 	// Register alerts tool

@@ -2,10 +2,14 @@ package alerting
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 
 	"last9-mcp/internal/deeplink"
@@ -14,6 +18,15 @@ import (
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	// maxAlertConfigPageRules bounds the KPI lookups and evaluation history of one call.
+	maxAlertConfigPageRules = 25
+	// alertConfigResponseBound is the response size agents work within.
+	alertConfigResponseBound = 32 * 1024
+	// alertConfigPagingNoteReserve covers the note that carries the cursor.
+	alertConfigPagingNoteReserve = 256
 )
 
 type GetAlertConfigArgs struct {
@@ -32,11 +45,22 @@ type GetAlertConfigArgs struct {
 	NotificationChannelTypes       []string `json:"notification_channel_types,omitempty" jsonschema:"Any per-entity channel type (case-insensitive), OR with only_without_notification_channel."`
 	NotificationChannelNames       []string `json:"notification_channel_names,omitempty" jsonschema:"Any exact channel name, case-insensitive. Match the same binding as other channel filters."`
 	NotificationChannelSeverities  []string `json:"notification_channel_severities,omitempty" jsonschema:"Any binding severity (breach or threat, case-insensitive). Match the same row as other channel filters."`
+	Limit                          *int     `json:"limit,omitempty" jsonschema:"Rules per page (1–25, default 25). 32 KB cap."`
+	Cursor                         string   `json:"cursor,omitempty" jsonschema:"Cursor from the previous page, with the same filters. Omit initially."`
 }
 
 func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetAlertConfigArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetAlertConfigArgs) (*mcp.CallToolResult, any, error) {
 		if err := validateGetAlertConfigArgs(args); err != nil {
+			return nil, nil, err
+		}
+		limit, err := alertConfigLimit(args.Limit)
+		if err != nil {
+			return nil, nil, err
+		}
+		filterKey := alertConfigFilterKey(args)
+		afterID, err := decodeAlertConfigCursor(args.Cursor, filterKey)
+		if err != nil {
 			return nil, nil, err
 		}
 
@@ -99,23 +123,30 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 			)
 		}
 
-		if !unconfiguredOnly {
-			resolveAlertConfigKPIs(ctx, client, cfg, filteredAlertConfig)
-		}
-
-		evaluationNote := attachRecentEvaluations(ctx, last9api.NewClient(client, cfg), filteredAlertConfig, utils.Now())
-
-		formattedResponse := formatAlertConfigResponse(
-			filteredAlertConfig,
-			entitiesByID,
-			entityChannelsByID,
-			notificationChannelsErr,
-			unconfiguredOnly,
-		)
+		page := paginateAlertConfig(filteredAlertConfig, afterID, limit)
+		heading := attachRecentEvaluations(ctx, last9api.NewClient(client, cfg), page.rules, utils.Now())
 		if unconfiguredOnly {
-			formattedResponse = globalChannelAdvisory + "\n" + formattedResponse
+			heading += globalChannelAdvisory + "\n"
 		}
-		formattedResponse = evaluationNote + formattedResponse
+		heading += formatAlertConfigCount(page.total, unconfiguredOnly)
+
+		// Rules join one at a time, so a page the byte cap cuts short looks up KPIs for one
+		// dropped rule at most. The first always joins so paging advances.
+		details := alertConfigRuleDetails{entitiesByID: entitiesByID, channelsByID: entityChannelsByID, channelsErr: notificationChannelsErr}
+		kpis := newKPIResolver(client, cfg)
+		budget := alertConfigResponseBound - alertConfigPagingNoteReserve - len(heading)
+		entries := make([]string, 0, len(page.rules))
+		for i := range page.rules {
+			if !unconfiguredOnly {
+				kpis.resolve(ctx, &page.rules[i])
+			}
+			entry := formatAlertConfigRule(page.start+i+1, page.rules[i], details)
+			if budget -= len(entry); budget < 0 && i > 0 {
+				break
+			}
+			entries = append(entries, entry)
+		}
+		formattedResponse := heading + formatAlertConfigPagingNote(page, len(entries), filterKey) + strings.Join(entries, "")
 
 		// Build deep link URL to alerting groups page
 		dlBuilder := deeplink.NewBuilderForConfig(cfg)
@@ -130,6 +161,87 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 			},
 		}, nil, nil
 	}
+}
+
+// alertConfigPage is the run of matching rules one call returns, in rule ID order.
+type alertConfigPage struct {
+	rules AlertConfigResponse
+	start int
+	total int
+}
+
+func alertConfigLimit(limit *int) (int, error) {
+	if limit == nil {
+		return maxAlertConfigPageRules, nil
+	}
+	if *limit < 1 || *limit > maxAlertConfigPageRules {
+		return 0, fmt.Errorf("limit must be between 1 and %d, got %d", maxAlertConfigPageRules, *limit)
+	}
+	return *limit, nil
+}
+
+// Pages continue after a rule ID, not an offset: agents patch and delete the rules they
+// list, and an offset would then skip the rules that moved up.
+func paginateAlertConfig(matched AlertConfigResponse, afterID string, limit int) alertConfigPage {
+	sort.SliceStable(matched, func(i, j int) bool { return matched[i].ID < matched[j].ID })
+	start := 0
+	if afterID != "" {
+		start = sort.Search(len(matched), func(i int) bool { return matched[i].ID > afterID })
+	}
+	end := min(start+limit, len(matched))
+	return alertConfigPage{rules: matched[start:end], start: start, total: len(matched)}
+}
+
+func formatAlertConfigPagingNote(page alertConfigPage, shown int, filterKey string) string {
+	end := page.start + shown
+	switch {
+	case page.start == 0 && end == page.total:
+		return ""
+	case shown == 0:
+		return "No rules follow this cursor.\n\n"
+	case end == page.total:
+		return fmt.Sprintf("Showing rules %d-%d in rule ID order, the last page.\n\n", page.start+1, end)
+	}
+	return fmt.Sprintf(
+		"Showing rules %d-%d in rule ID order. For the next page, repeat the same filters with cursor=%q, or narrow the filters.\n\n",
+		page.start+1, end, encodeAlertConfigCursor(page.rules[shown-1].ID, filterKey),
+	)
+}
+
+var (
+	errMalformedAlertConfigCursor = errors.New("cursor is malformed: pass the cursor from the previous get_alert_config page unchanged, or omit cursor to start from the first page")
+	errForeignAlertConfigCursor   = errors.New("cursor was issued for different filters: repeat the filters used on the page that returned it, or omit cursor to start from the first page")
+)
+
+func encodeAlertConfigCursor(lastID, filterKey string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(filterKey + ":" + lastID))
+}
+
+func decodeAlertConfigCursor(cursor, filterKey string) (string, error) {
+	if cursor == "" {
+		return "", nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return "", errMalformedAlertConfigCursor
+	}
+	key, lastID, ok := strings.Cut(string(raw), ":")
+	if !ok || lastID == "" {
+		return "", errMalformedAlertConfigCursor
+	}
+	if key != filterKey {
+		return "", errForeignAlertConfigCursor
+	}
+	return lastID, nil
+}
+
+// alertConfigFilterKey folds case because every filter matches case-insensitively.
+func alertConfigFilterKey(args GetAlertConfigArgs) string {
+	args.Limit, args.Cursor = nil, ""
+	filters, _ := json.Marshal(args)
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strings.ToLower(string(filters))))
+	return strconv.FormatUint(uint64(h.Sum32()), 36)
 }
 
 func PrepareAlertConfigArguments(raw json.RawMessage) (json.RawMessage, error) {
