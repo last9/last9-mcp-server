@@ -41,7 +41,7 @@ func RunStream(
 		return nil, NewEventsError(CodeUnsupported, fmt.Sprintf("event %q does not support push delivery", params.Name), map[string]string{"feature": "deliveryMode", "value": DeliveryModePush})
 	}
 	if _, err := ValidateEventArguments(descriptor, params.Arguments); err != nil {
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
+		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
 	}
 
 	subID := manager.nextSubscriptionID()
@@ -66,7 +66,7 @@ func RunStream(
 
 	cursor := initialPoll.Cursor
 	for _, occurrence := range initialPoll.Events {
-		occurrence.Meta = meta
+		occurrence.Meta = mergeOccurrenceMeta(occurrence.Meta, subID)
 		if err := sender.SendNotification(ctx, NotifyEvent, occurrence); err != nil {
 			return nil, err
 		}
@@ -107,7 +107,7 @@ func RunStream(
 
 			if len(polled.Events) > 0 {
 				for _, occurrence := range polled.Events {
-					occurrence.Meta = meta
+					occurrence.Meta = mergeOccurrenceMeta(occurrence.Meta, subID)
 					if sendErr := sender.SendNotification(ctx, NotifyEvent, occurrence); sendErr != nil {
 						return nil, sendErr
 					}
@@ -128,6 +128,15 @@ func RunStream(
 			pollTimer.Reset(streamPollInterval(polled.NextPollMs, manager.defaultPollMs))
 		}
 	}
+}
+
+func mergeOccurrenceMeta(existing map[string]any, subID string) map[string]any {
+	merged := make(map[string]any, len(existing)+1)
+	for key, value := range existing {
+		merged[key] = value
+	}
+	merged[SubscriptionIDMetaKey] = subID
+	return merged
 }
 
 func (m *Manager) nextSubscriptionID() string {

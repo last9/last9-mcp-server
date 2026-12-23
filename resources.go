@@ -21,6 +21,7 @@ const (
 	resourceURIInvestigation = "last9://reference/investigation"
 	resourceURIAlerting      = "last9://reference/alerting"
 	resourceURIToolRecipes   = "last9://reference/tool_recipes"
+	resourceURIEvents        = "last9://reference/events"
 	resourceURIMetricChart   = "ui://last9/metric-chart"
 	mcpAppsExtension         = "io.modelcontextprotocol/ui"
 	mcpAppsMIMEType          = "text/html;profile=mcp-app"
@@ -52,6 +53,7 @@ func registerReferenceResources(server *last9mcp.Last9MCPServer) {
 		{resourceURIInvestigation, "investigation", "Service-scoped investigation orchestration: tri-state semantics, severity routing, profile bootstrap", prompts.InvestigationReference},
 		{resourceURIAlerting, "alerting", "Alert authoring: expression grammar, static vs adaptive fields, units, validate_alert_expression behaviour, rule templates, dashboard-panel flow", prompts.AlertingReference},
 		{resourceURIToolRecipes, "tool_recipes", "Worked investigation, interpretation, dashboard and alert-authoring recipes", prompts.ToolRecipesReference},
+		{resourceURIEvents, "events", "SEP-3415 MCP Events guide: discovery, delivery modes, cursor bootstrap/backfill, routing, and untrusted payload isolation", prompts.EventsReference},
 	}
 
 	handler := func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {

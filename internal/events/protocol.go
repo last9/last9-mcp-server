@@ -49,13 +49,15 @@ func NewEventsError(code int64, message string, data ...any) *jsonrpc.Error {
 
 // EventDescriptor describes one server-advertised event type.
 type EventDescriptor struct {
-	Name          string         `json:"name"`
-	Description   string         `json:"description,omitempty"`
-	Delivery      []string       `json:"delivery"`
-	InputSchema   map[string]any `json:"inputSchema"`
-	PayloadSchema map[string]any `json:"payloadSchema"`
-	Meta          map[string]any `json:"_meta,omitempty"`
-	RequiredTool  string         `json:"-"`
+	Name            string         `json:"name"`
+	Description     string         `json:"description,omitempty"`
+	Delivery        []string       `json:"delivery"`
+	InputSchema     map[string]any `json:"inputSchema"`
+	PayloadSchema   map[string]any `json:"payloadSchema"`
+	Meta            map[string]any `json:"_meta,omitempty"`
+	RequiredTool    string         `json:"-"`
+	DiscoveryTools  []string       `json:"-"`
+	InvestigateWith []string       `json:"-"`
 }
 
 // EventOccurrence represents one delivered event occurrence.
@@ -100,6 +102,7 @@ type PollEventsResult struct {
 	Truncated      bool              `json:"truncated,omitempty"`
 	HasMore        bool              `json:"hasMore,omitempty"`
 	NextPollMs     int64             `json:"nextPollMs,omitempty"`
+	Meta           map[string]any    `json:"_meta,omitempty"`
 	acceptedCursor *string
 }
 
