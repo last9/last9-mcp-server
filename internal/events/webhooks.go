@@ -93,7 +93,7 @@ func (s *APISubscriptionStore) CreateOrRefresh(ctx context.Context, record Subsc
 	if err != nil {
 		var upstreamErr *utils.UpstreamHTTPError
 		if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
-			return SubscriptionRecord{}, NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", map[string]string{"feature": DeliveryModeWebhook})
+			return SubscriptionRecord{}, NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", webhookUnavailableErrorData())
 		}
 		if cause, ok := unknownWriteOutcome(err); ok {
 			// Retrying with the same id refreshes rather than duplicates, so
@@ -127,7 +127,7 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 		_, probeErr := apievents.ListSubscriptions(ctx, s.client())
 		var probeUpstreamErr *utils.UpstreamHTTPError
 		if errors.As(probeErr, &probeUpstreamErr) && probeUpstreamErr.StatusCode == http.StatusNotFound {
-			return NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", map[string]string{"feature": DeliveryModeWebhook})
+			return NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", webhookUnavailableErrorData())
 		}
 		if probeErr != nil {
 			return probeErr
@@ -139,6 +139,14 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 		return uncertainWriteError("events/unsubscribe", cause, recovery)
 	}
 	return err
+}
+
+func webhookUnavailableErrorData() map[string]any {
+	return map[string]any{
+		"feature":          DeliveryModeWebhook,
+		"fallbackDelivery": []string{DeliveryModePoll, DeliveryModePush},
+		"hint":             "Webhook delivery requires write access and backend support; use poll or push delivery instead.",
+	}
 }
 
 func unknownWriteOutcome(err error) (string, bool) {
@@ -386,13 +394,18 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		return nil, NewEventsError(CodeNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name), map[string]string{"kind": "event"})
 	}
 	if params.Delivery.Mode != DeliveryModeWebhook || !SupportsDelivery(descriptor, params.Delivery.Mode) {
-		return nil, NewEventsError(CodeUnsupported, fmt.Sprintf("delivery mode %q is not supported", params.Delivery.Mode), map[string]string{"feature": "deliveryMode", "value": params.Delivery.Mode})
+		return nil, NewEventsError(CodeUnsupported, fmt.Sprintf("delivery mode %q is not supported", params.Delivery.Mode), map[string]any{
+			"feature":          "deliveryMode",
+			"value":            params.Delivery.Mode,
+			"fallbackDelivery": []string{DeliveryModePoll, DeliveryModePush},
+			"hint":             "Webhook delivery requires write access and backend support; use poll or push delivery instead.",
+		})
 	}
 	if err := validateHTTPSCallbackURL(params.Delivery.URL); err != nil {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
 	}
 	if _, err := ValidateEventArguments(descriptor, params.Arguments); err != nil {
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
+		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
 	}
 
 	initialCursor := ""
