@@ -203,6 +203,20 @@ func TestPatchDashboard_UpdatePanel(t *testing.T) {
 	}
 }
 
+func TestPatchDashboard_StringifiesPipelineArrays(t *testing.T) {
+	const queries = `"queries":[{"name":"A","query_type":"log_json","telemetry":"logs","type":"range","legend":{"type":"auto","value":""},"expr":[{"type":"filter"}]}]`
+	ps := newPatchServer(t)
+	if _, err := ps.patch(t, `[{"op":"update_panel","panel_id":"p1","fields":{`+queries+`}},{"op":"add_panel","index":1,"panel":{"id":"p3","name":"New",`+queries+`}}]`); err != nil {
+		t.Fatal(err)
+	}
+	for _, panel := range ps.sentDashboard(t)["panels"].([]any)[:2] {
+		query := panel.(map[string]any)["queries"].([]any)[0].(map[string]any)
+		if query["expr"] != `[{"type":"filter"}]` {
+			t.Errorf("expr = %v, want a string", query["expr"])
+		}
+	}
+}
+
 func TestPatchDashboard_UpdatePanelNullRemovesField(t *testing.T) {
 	ps := newPatchServer(t)
 	if _, err := ps.patch(t, `[{"op":"update_panel","panel_id":"p1","fields":{"queries":null}}]`); err != nil {

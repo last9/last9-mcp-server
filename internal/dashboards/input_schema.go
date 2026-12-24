@@ -117,9 +117,9 @@ func queriesArraySchema() map[string]interface{} {
 					"description": "Query language; match telemetry.",
 				},
 				"telemetry":  map[string]interface{}{"type": "string"},
-				"index_type": map[string]any{"type": []string{"string", "null"}, "description": "Logs: physical/rehydration."},
+				"index_type": map[string]any{"type": []string{"string", "null"}, "description": "Only with index_name: physical/rehydration."},
 				"index_name": map[string]any{"type": []string{"string", "null"}, "description": "Omit both index fields for the default."},
-				"expr":       map[string]interface{}{"type": "string", "description": "Query expression."},
+				"expr":       map[string]interface{}{"type": []string{"string", "array"}, "items": map[string]any{"type": "object"}, "description": "Query expression. JSON types: array of stages."},
 				"legend": map[string]interface{}{
 					"type": "object", "required": []string{"type", "value"},
 					"properties": map[string]interface{}{

@@ -16,6 +16,7 @@ import (
 const (
 	plainAggregate   = `[{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}]`
 	windowAggregate  = `[{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["5","minutes"]}]`
+	twoTotals        = `[{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"n"},{"function":{"$avg":["Duration"]},"as":"avg"}]}]`
 	filterOnlyStages = `[{"type":"filter","query":{"$and":[]}}]`
 )
 
@@ -135,9 +136,9 @@ func TestDashboardWritesRejectPanelsTheAPIRefuses(t *testing.T) {
 		panel map[string]any
 		want  string
 	}{
-		"timeseries log_json aggregate": {rulePanel("Errors", "timeseries", "log_json", "logs", plainAggregate), needsWindow("timeseries")},
-		"line trace_json aggregate":     {rulePanel("Errors", "line", "trace_json", "traces", plainAggregate), needsWindow("line")},
-		"bar no aggregate":              {rulePanel("Errors", "bar", "log_json", "logs", filterOnlyStages), needsWindow("bar")},
+		"timeseries log_json two totals": {rulePanel("Errors", "timeseries", "log_json", "logs", twoTotals), needsWindow("timeseries")},
+		"line trace_json two totals":     {rulePanel("Errors", "line", "trace_json", "traces", twoTotals), needsWindow("line")},
+		"bar no aggregate":               {rulePanel("Errors", "bar", "log_json", "logs", filterOnlyStages), needsWindow("bar")},
 		"table no aggregate": {rulePanel("Errors", "table", "log_json", "logs", filterOnlyStages),
 			`table needs an aggregate stage, e.g. {"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}`},
 		"logs log_json": {rulePanel("Errors", "logs", "log_json", "logs", filterOnlyStages),
@@ -163,7 +164,7 @@ func TestDashboardWritesRejectPanelsTheAPIRefuses(t *testing.T) {
 
 func TestDashboardPanelRulesReportEveryBadPanel(t *testing.T) {
 	dashboard, _ := json.Marshal(map[string]any{"panels": []any{
-		rulePanel("first", "line", "log_json", "logs", plainAggregate),
+		rulePanel("first", "line", "log_json", "logs", filterOnlyStages),
 		rulePanel("second", "table", "log_json", "logs", filterOnlyStages),
 	}})
 	err := validateDashboardRequest(dashboard)
@@ -211,5 +212,46 @@ func TestCreateDashboardPassesValidPanelsThroughUnchanged(t *testing.T) {
 	_ = json.Unmarshal(sent["dashboard"], &stored)
 	if !reflect.DeepEqual(stored, before["dashboard"]) {
 		t.Errorf("sent dashboard changed:\n%s", sent["dashboard"])
+	}
+}
+
+func TestPrepareDashboardArgumentsSplitsPrefixedIndexName(t *testing.T) {
+	for _, tc := range []struct{ givenType, givenName, wantType, wantName any }{
+		{"physical", "physical_index:default", "physical", "default"},
+		{nil, "rehydration_index:block-1", "rehydration", "block-1"},
+		{"rehydration", "physical_index:default", "rehydration", "physical_index:default"},
+		{"physical", "physical_index:", "physical", "physical_index:"},
+		{"physical", "default", "physical", "default"},
+	} {
+		panel := rulePanel("Errors", "table", "log_json", "logs", plainAggregate)
+		query := panel["queries"].([]any)[0].(map[string]any)
+		query["index_type"], query["index_name"] = tc.givenType, tc.givenName
+		_, got := preparedPanel(t, panel)
+		if got["index_type"] != tc.wantType || got["index_name"] != tc.wantName {
+			t.Errorf("%v/%v: got %v/%v, want %v/%v", tc.givenType, tc.givenName, got["index_type"], got["index_name"], tc.wantType, tc.wantName)
+		}
+	}
+}
+
+func TestPrepareDashboardArgumentsStringifiesPipelineArrays(t *testing.T) {
+	const stages = `[{"query":{"$and":[{"$gt":["attributes['id']",9007199254740993]}]},"type":"filter"}]`
+	panel := rulePanel("Errors", "logs", "log_raw", "logs", "")
+	panel["queries"].([]any)[0].(map[string]any)["expr"] = json.RawMessage(stages)
+	_, query := preparedPanel(t, panel)
+	if query["expr"] != stages {
+		t.Errorf("expr = %v, want the string %s", query["expr"], stages)
+	}
+}
+
+func TestPrepareDashboardArgumentsListsFilteredLogs(t *testing.T) {
+	for _, tc := range []struct{ viz, expr, want string }{
+		{"logs", filterOnlyStages, "log_raw"},
+		{"logs", plainAggregate, "log_json"},
+		{"logs", "[]", "log_json"},
+		{"table", filterOnlyStages, "log_json"},
+	} {
+		if _, query := preparedPanel(t, rulePanel("Errors", tc.viz, "log_json", "logs", tc.expr)); query["query_type"] != tc.want {
+			t.Errorf("%s %s: query_type = %v, want %s", tc.viz, tc.expr, query["query_type"], tc.want)
+		}
 	}
 }

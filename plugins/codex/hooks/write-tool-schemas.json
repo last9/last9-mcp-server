@@ -651,8 +651,15 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Query expression.",
-                        "type": "string"
+                        "description": "Query expression. JSON types: array of stages.",
+                        "items": {
+                          "properties": {},
+                          "type": "object"
+                        },
+                        "type": [
+                          "string",
+                          "array"
+                        ]
                       },
                       "index_name": {
                         "description": "Omit both index fields for the default.",
@@ -662,7 +669,7 @@
                         ]
                       },
                       "index_type": {
-                        "description": "Logs: physical/rehydration.",
+                        "description": "Only with index_name: physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -1840,8 +1847,15 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Query expression.",
-                        "type": "string"
+                        "description": "Query expression. JSON types: array of stages.",
+                        "items": {
+                          "properties": {},
+                          "type": "object"
+                        },
+                        "type": [
+                          "string",
+                          "array"
+                        ]
                       },
                       "index_name": {
                         "description": "Omit both index fields for the default.",
@@ -1851,7 +1865,7 @@
                         ]
                       },
                       "index_type": {
-                        "description": "Logs: physical/rehydration.",
+                        "description": "Only with index_name: physical/rehydration.",
                         "type": [
                           "string",
                           "null"

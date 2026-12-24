@@ -156,6 +156,7 @@ func validatePatchOps(ops []PatchDashboardOp) error {
 		return errors.New("ops must contain at least one op")
 	}
 	for i, op := range ops {
+		stringifyPipelines(map[string]any{"panels": []any{op.Panel, op.Fields}})
 		if err := validatePatchOp(op); err != nil {
 			return opError(i, op, err)
 		}
