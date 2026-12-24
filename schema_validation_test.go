@@ -122,6 +122,18 @@ func TestSchemaValidationSurfacesAsToolError(t *testing.T) {
 			wantText:  `To look up a service name, pass it as query with type "service". To find a log attribute within a service, pass the attribute as query with type "log_attribute" and the service name as service.`,
 		},
 		{
+			name:      "trace discovery pipeline correction",
+			tool:      "get_trace_attributes_for_pipeline",
+			arguments: map[string]any{"tracejson_query": []any{}},
+			wantText:  "Use pipeline for the filter stages that scope attribute discovery.",
+		},
+		{
+			name:      "trace discovery reports every unknown parameter",
+			tool:      "get_trace_attributes_for_pipeline",
+			arguments: map[string]any{"tracejson_query": []any{}, "unknown": true},
+			wantText:  `["tracejson_query","unknown"]`,
+		},
+		{
 			name:      "unknown parameter name",
 			tool:      "prometheus_labels",
 			arguments: map[string]any{"selector": "up"},
