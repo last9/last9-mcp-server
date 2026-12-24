@@ -606,6 +606,30 @@ func TestServiceSummaryScopedRetryKeepsTheWindowAndEnv(t *testing.T) {
 	}
 }
 
+func TestServiceSummaryScopedRetryIsNotNamedWhenTheTargetWouldRejectIt(t *testing.T) {
+	for _, tc := range []struct{ args, reason string }{
+		{`"service":"example-checkout","lookback_minutes":"abc"`, "lookback_minutes"},
+		{`"service":"example-checkout","lookback_minutes":-5`, "lookback_minutes must be at least 1"},
+		{`"service":"example-checkout","lookback_minutes":99999999`, "time range too wide"},
+		{`"service":42`, "service_name"},
+		{`"service":""`, "service_name is required"},
+		{`"service":"example-checkout","env":"prod|staging"`, "looks like a regular expression"},
+		{`"service":"example-checkout","start_time_iso":"yesterday"`, "start_time_iso"},
+	} {
+		_, err := checkServiceSummaryArguments(json.RawMessage("{" + tc.args + "}"))
+		if err == nil {
+			t.Fatalf("%s was accepted by the fleet-wide tool", tc.args)
+		}
+		if strings.Contains(err.Error(), "Retry now") || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%s: want the reason %q and no verbatim retry, got %q", tc.args, tc.reason, err)
+		}
+	}
+	_, err := checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","lookback_minutes":1.5,"env":"(prod)"}`))
+	if want := `Retry now with get_service_performance_details {"service_name": "example-checkout", "lookback_minutes": 1.5, "env": "(prod)"}`; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("accepted values must still name the retry, want %q in %v", want, err)
+	}
+}
+
 func TestServiceSummaryConflictingServiceArgumentsNameNoRetry(t *testing.T) {
 	_, err := checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","service_name":"example-payments"}`))
 	if err == nil {

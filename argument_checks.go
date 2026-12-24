@@ -198,7 +198,24 @@ func scopedServiceRetry(fields map[string]json.RawMessage, serviceArgs []string)
 			args = append(args, fmt.Sprintf("%q: %s", name, compactJSON(fields[name])))
 		}
 	}
-	return "{" + strings.Join(args, ", ") + "}", nil
+	retry := "{" + strings.Join(args, ", ") + "}"
+	// A retry the target rejects is a second failure, so name the bad value instead.
+	var details apm.ServicePerformanceDetailsArgs
+	err := json.Unmarshal([]byte(retry), &details)
+	if typeErr := (*json.UnmarshalTypeError)(nil); errors.As(err, &typeErr) {
+		want := "number"
+		if typeErr.Type.Kind() == reflect.String {
+			want = "string"
+		}
+		err = fmt.Errorf("%s must be a %s, not a JSON %s", typeErr.Field, want, typeErr.Value)
+	}
+	if err == nil {
+		err = apm.CheckServicePerformanceDetailsArgs(details)
+	}
+	if err != nil {
+		return "", fmt.Errorf("Fix this before calling get_service_performance_details, which would reject %s: %w.", retry, err)
+	}
+	return retry, nil
 }
 
 func compactJSON(raw json.RawMessage) string {
