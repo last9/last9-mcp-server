@@ -135,7 +135,7 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 	want := map[string]string{
 		"analyze-slow-queries/SKILL.md":                         "b521510578715154d3a789013085caf5dc749cc4f8eedb1072fc9621df5e6c99",
 		"author-alert/SKILL.md":                                 "f71eb37a4030360a3b7695d56223d9501a8ea38a232a49b089f3d8f4395d7f4e",
-		"diagnose-error-rate/SKILL.md":                          "de7c6443c474af8119349e21e80b396a7ad9fd496be6479598c2d1135825c4a3",
+		"diagnose-error-rate/SKILL.md":                          "454c2358e73616b8a03ab49693a2739e55f76a00a1071467777fff1471b8927a",
 		"exception-root-cause-investigation/SKILL.md":           "8c570d11ed6baa5bb6321f84eeda44b78438942f75a0fd929ff903386d22f94a",
 		"investigate-latency-spike/SKILL.md":                    "5dad5bfb71b6391f4b75da6335abf0f8df07a379304f93c3efd0af21f265e15d",
 		"last9-dashboards/SKILL.md":                             "42e43c2e0d1c27d0dad11aa5a156c1b726ca0d887cd56b82e8c2f02030be67e0",
@@ -145,10 +145,10 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		"last9-query-languages/references/metrics.md":           "d07e4f4c260d7e5c769a17edf08532cd9869a54e140ef8196b0a237d30d3fd75",
 		"last9-query-languages/references/service_logs.md":      "39f1fcc4a1f087ea5863eb6c8942fc987c3a45a8a43e57275258c452abb2f776",
 		"last9-query-languages/references/tracejson.md":         "a93bc99204a922871776314ee433271503305dee71229f541e765cc931f1f233",
-		"on-call-runbook/SKILL.md":                              "8bd1f9c0d3ce9717759f5b8012c42bb33b47b3de7e08e4926097ddf9ea870e9c",
+		"on-call-runbook/SKILL.md":                              "79c163d0b1ec6e9a228f240c533d54b381fbb63d2730e9d362b69739a21c0408",
 		"on-call-runbook/references/tool_recipes.md":            "fa46d56d2485945461e81000f2053872158cbd0a626ed36ce0641412b584b100",
 		"scoped-log-attribute-discovery/SKILL.md":               "6470c0e42bc841585981db575252f61a097cc0aeb3710b3d5197129311df603d",
-		"scoped-log-attribute-discovery/references/partials.md": "f69fa92e593dd01f745c71d6a21ca0b53cf9baf775e9b6f16f0a5cfd8057cfd3",
+		"scoped-log-attribute-discovery/references/partials.md": "77240557c29d99661a008344005abfdb4db9e400238e18a209df61152423c844",
 		"investigate-latency-spike/references/investigation.md": "91ea9857afee1fcb75a2a0b4f6bac76bcb5243168be6f11ad313e0e90e87ec87",
 		"author-alert/references/alerting.md":                   "1cc4497211d307be900dddaac88a7548fdc570e9b5c11ef7de8018de3fde9b1c",
 	}
