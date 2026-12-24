@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -312,6 +313,74 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 		if !strings.Contains(joined, field) {
 			t.Fatalf("active SSE frame missing %s: %s", field, joined)
 		}
+	}
+}
+
+func TestEventsPollRequestStaysUnderResponseBound(t *testing.T) {
+	start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	series := make([]map[string]any, 60)
+	for i := range series {
+		series[i] = map[string]any{
+			"metric": map[string]any{
+				"event_name": fmt.Sprintf("deploy-%03d", i), "event_state": "start", "service_name": "checkout", "env": "prod",
+			},
+			"values": [][]any{{float64(start.Unix()), "1"}},
+		}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(series)
+	}))
+	defer upstream.Close()
+
+	mgr := events.NewManager(upstream.Client(), models.Config{
+		APIBaseURL:        upstream.URL,
+		PrometheusReadURL: upstream.URL + "/prom",
+		TokenManager:      &auth.TokenManager{AccessToken: "api-tok", ExpiresAt: time.Now().Add(time.Hour)},
+	}, nil)
+	now := start.Add(-time.Second)
+	mgr.SetClockForTests(func() time.Time { return now })
+	bootstrap, err := mgr.Poll(context.Background(), &events.PollEventsParams{Name: events.EventChangeEventRecorded})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = start.Add(time.Hour)
+
+	server := mcp.NewServer(&mcp.Implementation{Name: "events-test", Version: "1"}, nil)
+	if err := registerEventsMethods(eventMethodRegistration{server: server, manager: mgr, registry: newSessionRegistry()}); err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.PollEventsParams, *events.PollEventsResult](client, "events/poll"); err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	result, err := mcp.CallCustomMethod[*events.PollEventsParams, *events.PollEventsResult](
+		context.Background(), cs, "events/poll",
+		&events.PollEventsParams{Name: events.EventChangeEventRecorded, Cursor: bootstrap.Cursor},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) > 32*1024 {
+		t.Fatalf("events/poll result = %d bytes, want at most 32 KiB", len(body))
+	}
+	if !result.Truncated || len(result.Events) == 0 || len(result.Events) >= len(series) {
+		t.Fatalf("events = %d, truncated = %v, want a byte-capped batch", len(result.Events), result.Truncated)
 	}
 }
 
