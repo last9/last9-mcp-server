@@ -70,7 +70,7 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		if params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing params"}
 		}
-		return in.manager.Poll(ctx, params)
+		return in.manager.PollBounded(ctx, params)
 	}); err != nil {
 		return err
 	}

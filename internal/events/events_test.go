@@ -2380,3 +2380,222 @@ func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
 		}
 	}
 }
+
+func changeEventBatchManager(t *testing.T, count int, spacing time.Duration, extraAttribute string) (*Manager, string) {
+	t.Helper()
+	start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	series := make([]map[string]any, count)
+	for i := range series {
+		series[i] = map[string]any{
+			"metric": map[string]any{
+				"event_name": fmt.Sprintf("deploy-%03d", i), "event_state": "start", "service_name": "checkout", "env": "prod",
+				"note": extraAttribute,
+			},
+			"values": [][]any{{float64(start.Add(time.Duration(i) * spacing).Unix()), "1"}},
+		}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(series)
+	}))
+	t.Cleanup(upstream.Close)
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return start.Add(time.Hour) })
+	cursor, err := encodeCursor(cursorState{
+		Event: EventChangeEventRecorded, SinceMs: start.Add(-time.Second).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mgr, cursor
+}
+
+// pollAllPages follows returned cursors until a result is not truncated and
+// returns every delivered occurrence in order.
+func pollAllPages(t *testing.T, mgr *Manager, name, cursor string, maxPolls int) []EventOccurrence {
+	t.Helper()
+	var delivered []EventOccurrence
+	largest := 0
+	for page := range maxPolls {
+		result, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: name, Cursor: &cursor})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		largest = max(largest, len(body))
+		if len(body) > 32*1024 {
+			t.Fatalf("page %d = %d bytes, want at most 32 KiB", page, len(body))
+		}
+		delivered = append(delivered, result.Events...)
+		if !result.Truncated {
+			t.Logf("%d events in %d polls, largest page %d bytes", len(delivered), page+1, largest)
+			return delivered
+		}
+		cursor = *result.Cursor
+	}
+	t.Fatalf("still truncated after %d polls", maxPolls)
+	return nil
+}
+
+func TestPollResultStaysUnderResponseBound(t *testing.T) {
+	mgr, cursor := changeEventBatchManager(t, 60, 0, "")
+	result, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) > 32*1024 {
+		t.Fatalf("result = %d bytes, want at most 32 KiB", len(body))
+	}
+	if !result.Truncated || result.Meta["truncationReason"] != "batch_capped" {
+		t.Fatalf("truncated = %v, meta = %v, want batch_capped", result.Truncated, result.Meta)
+	}
+	if len(result.Events) < 1 || len(result.Events) >= 60 {
+		t.Fatalf("events = %d, want 1..59", len(result.Events))
+	}
+	if *result.Cursor != *result.Events[len(result.Events)-1].Cursor {
+		t.Fatal("result cursor is not the last returned event's cursor")
+	}
+}
+
+func TestPollPagesThroughByteCappedBatchesWithoutLossOrRepeat(t *testing.T) {
+	mgr, cursor := changeEventBatchManager(t, 60, 0, "")
+	delivered := pollAllPages(t, mgr, EventChangeEventRecorded, cursor, 20)
+
+	seen := map[string]bool{}
+	names := map[any]bool{}
+	for i, event := range delivered {
+		if seen[event.EventID] {
+			t.Fatalf("event %s delivered twice", event.EventID)
+		}
+		seen[event.EventID] = true
+		names[event.Data["event_name"]] = true
+		if i > 0 && compareOccurrencePosition(delivered[i-1].Timestamp, delivered[i-1].EventID, event.Timestamp, event.EventID) > 0 {
+			t.Fatalf("event %d is out of position order", i)
+		}
+	}
+	for i := range 60 {
+		if name := fmt.Sprintf("deploy-%03d", i); !names[name] {
+			t.Fatalf("%s never delivered", name)
+		}
+	}
+	if len(delivered) != 60 {
+		t.Fatalf("delivered = %d, want 60", len(delivered))
+	}
+}
+
+func TestPollPagesThroughByteCappedAlertBatchesWithoutLossOrRepeat(t *testing.T) {
+	rules := make([]map[string]any, 60)
+	state := make(map[string]string, len(rules))
+	for i := range rules {
+		id := fmt.Sprintf("rule-%03d", i)
+		state[id] = "normal"
+		rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": "firing", "alerts": []any{}}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": rules})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().Add(-time.Minute).UnixMilli(), State: state}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivered := pollAllPages(t, mgr, EventAlertStateChanged, cursor, 20)
+
+	seen := map[any]bool{}
+	for _, event := range delivered {
+		if seen[event.Data["rule_id"]] {
+			t.Fatalf("%v delivered twice", event.Data["rule_id"])
+		}
+		seen[event.Data["rule_id"]] = true
+	}
+	if len(seen) != len(rules) {
+		t.Fatalf("delivered rules = %d, want %d", len(seen), len(rules))
+	}
+}
+
+func TestPollReturnsSingleOversizedOccurrence(t *testing.T) {
+	mgr, cursor := changeEventBatchManager(t, 2, 0, strings.Repeat("x", 40*1024))
+	result, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Events) != 1 || !result.Truncated {
+		t.Fatalf("events = %d, truncated = %v, want 1 event and truncated", len(result.Events), result.Truncated)
+	}
+}
+
+func TestPollBoundedDrainsLongHistoryWithinResponseBound(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		count   int
+		spacing time.Duration
+	}{
+		{"100 distinct timestamps", 100, time.Second},
+		{"501 distinct timestamps", 501, time.Second},
+		{"501 identical timestamps", 501, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, cursor := changeEventBatchManager(t, tc.count, tc.spacing, "")
+			delivered := pollAllPages(t, mgr, EventChangeEventRecorded, cursor, 600)
+			seen := map[string]bool{}
+			for _, event := range delivered {
+				seen[event.EventID] = true
+			}
+			if len(delivered) != tc.count || len(seen) != tc.count {
+				t.Fatalf("delivered = %d, unique = %d, want %d", len(delivered), len(seen), tc.count)
+			}
+		})
+	}
+}
+
+func TestPollBoundedDoesNotMutateSharedPollResult(t *testing.T) {
+	mgr, cursor := changeEventBatchManager(t, 60, 0, "")
+	params := &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor}
+	marshal := func(result *PollEventsResult) string {
+		t.Helper()
+		body, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	shared, err := mgr.Poll(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := marshal(shared)
+
+	// Hand PollBounded the very result a concurrent Poll caller would hold.
+	done := make(chan struct{})
+	close(done)
+	key := pollFlightKey(pollFlightInput{name: params.Name, args: map[string]any{}, cursor: cursor})
+	mgr.inflight[key] = &inflightPoll{done: done, result: shared}
+	bounded, err := mgr.PollBounded(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(mgr.inflight, key)
+	if len(bounded.Events) >= len(shared.Events) || !bounded.Truncated {
+		t.Fatalf("bounded events = %d of %d, truncated = %v", len(bounded.Events), len(shared.Events), bounded.Truncated)
+	}
+	if marshal(shared) != full {
+		t.Fatal("PollBounded changed the shared Poll result")
+	}
+
+	again, err := mgr.Poll(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Truncated || len(again.Events) != 60 || marshal(again) != full {
+		t.Fatalf("Poll after PollBounded: events = %d, truncated = %v", len(again.Events), again.Truncated)
+	}
+}
