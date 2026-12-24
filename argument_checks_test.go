@@ -493,10 +493,11 @@ func TestRegisteredPatchDashboardKeepsLargeNumbersInPipelineArrays(t *testing.T)
 	t.Cleanup(api.Close)
 	session := connectTestSession(t, writeToolTestConfig(api.URL), api.Client())
 
-	queries := `"queries":[{"name":"A","type":"range","query_type":"log_json","telemetry":"logs","legend":{"type":"auto","value":""},"expr":` + stages + `}]`
 	for name, op := range map[string]string{
-		"update_panel": `{"op":"update_panel","panel_id":"p1","fields":{` + queries + `}}`,
-		"add_panel":    `{"op":"add_panel","panel":{"id":"p2","name":"New","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"table"},` + queries + `}}`,
+		"update_panel expr":   `{"op":"update_panel","panel_id":"p1","fields":{` + patchQueries("expr", stages) + `}}`,
+		"update_panel stages": `{"op":"update_panel","panel_id":"p1","fields":{` + patchQueries("stages", stages) + `}}`,
+		"add_panel expr":      `{"op":"add_panel","panel":{"id":"p2","name":"New","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"table"},` + patchQueries("expr", stages) + `}}`,
+		"add_panel stages":    `{"op":"add_panel","panel":{"id":"p3","name":"New","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"table"},` + patchQueries("stages", stages) + `}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			args := `{"id":"dash-1","ops":[` + op + `]}`
@@ -522,6 +523,10 @@ func TestRegisteredPatchDashboardKeepsLargeNumbersInPipelineArrays(t *testing.T)
 			}
 		})
 	}
+}
+
+func patchQueries(field, pipeline string) string {
+	return `"queries":[{"name":"A","type":"range","query_type":"log_json","telemetry":"logs","legend":{"type":"auto","value":""},"` + field + `":` + pipeline + `}]`
 }
 
 // Query-free panels ignore targets, so it is flagged only where queries are required.
