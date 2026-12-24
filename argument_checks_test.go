@@ -597,3 +597,11 @@ func TestServiceSummaryServiceArgumentNamesTheScopedRetry(t *testing.T) {
 		t.Errorf("valid fleet call rejected: %v", err)
 	}
 }
+
+func TestServiceSummaryScopedRetryKeepsTheWindowAndEnv(t *testing.T) {
+	_, err := checkServiceSummaryArguments(json.RawMessage(`{"sort_by":"error_rate","service":"example-checkout","env":"^prod$","lookback_minutes":30,"start_time_iso":"2026-12-01T00:00:00Z","end_time_iso":"2026-12-01T01:00:00Z"}`))
+	want := `Retry now with get_service_performance_details {"service_name": "example-checkout", "start_time_iso": "2026-12-01T00:00:00Z", "end_time_iso": "2026-12-01T01:00:00Z", "lookback_minutes": 30, "env": "^prod$"}.`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("retry must carry the window and env, want %q in %v", want, err)
+	}
+}
