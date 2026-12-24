@@ -13,6 +13,7 @@ Unknown symptom: call get_alerts first to see what is actually firing, then foll
    - Read severity_set from the profile, then choose FILTER. When severity_set is none or partial, FILTER is body_filters=["error", "exception", "fatal"]: severity lives in the body, so severity_filters would drop every error line and must not be passed. Only when severity_set is "all", FILTER is severity_filters=["error", "fatal", "critical"]. If the service's error lines carry none of the body words, omit body_filters, raise top_n (maximum 100) and sample_size (maximum 5000).
    - Call 1: get_emerging_log_patterns(service_name=<service>, env=<env>, FILTER) for log templates that are new or changed against the preceding window.
    - Call 2: get_log_patterns(service_name=<service>, env=<env>, FILTER) for the window's dominant templates.
+   - If both calls return sampled_lines 0, repeat them once without env: the service's log env label can differ from its trace env.
    - An empty patterns list from call 1 means no log novelty above min_count and change_factor, not unchanged logs: your report must say "no new or changed log templates". Mention below_min_count_patterns when it is non-zero and any window with sample_limit_reached. Do not manufacture a log finding, and quote templates exactly as returned.
 
 Report the single most likely root cause and the one signal that supports it. Map <time> to each tool's own time window.
