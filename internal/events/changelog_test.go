@@ -111,6 +111,39 @@ func TestChangelogPollAnnouncesOnlyNewEntriesAcrossSlowPolls(t *testing.T) {
 	}
 }
 
+func TestFetchChangelogSkipsLinksThatLeaveTheChangelog(t *testing.T) {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	f := newChangelogFixture(t, start)
+	for _, path := range []string{
+		"changelog/real-entry",
+		"changelog/a/../b",
+		"changelog/../blog",
+		"changelog/%2e%2e/blog",
+		"changelog/x/../../blog/post",
+		`changelog/..\blog`,
+	} {
+		// The helper appends a slash; only the two entries that must be kept have one here.
+		item := changelogItem(path, "Entry", start)
+		if path != "changelog/real-entry" && path != "changelog/a/../b" {
+			item = strings.Replace(item, "/</link>", "</link>", 1)
+		}
+		f.items = append(f.items, item)
+	}
+
+	entries, err := fetchChangelog(context.Background(), http.DefaultClient, f.mgr.changelog.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var urls []string
+	for _, entry := range entries {
+		urls = append(urls, entry.url)
+	}
+	want := "https://last9.io/changelog/real-entry/ https://last9.io/changelog/a/../b/"
+	if got := strings.Join(urls, " "); got != want {
+		t.Fatalf("entry urls = %q, want %q", got, want)
+	}
+}
+
 func TestChangelogBootstrapHintSaysPublishedEntriesAreNotAnnounced(t *testing.T) {
 	changelog, ok := LookupDescriptor(nil, false, EventChangelogPublished)
 	if !ok {

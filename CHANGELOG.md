@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `last9.changelog.published` skips feed links whose path leaves `/changelog/` through `..` segments or contains a backslash.
 - In stdio mode, a batch that reuses the ID of a batched call still running no longer ends the session and loses that call's reply: the server rejects the whole batch with one `-32600` error naming the ID, and the running call finishes normally (#971).
 - `get_trace_attributes_for_pipeline` now tells callers who pass `tracejson_query` to use `pipeline` for discovery filter stages before running the lookup (#647).
 - `get_traces` is told that "count X by Y" questions must end with an aggregate stage, so agents no longer answer them with a filter that only lists spans. `get_alerts` states that `window` allows up to an hour (3600 seconds), so agents no longer refuse a 30-minute range as too long (#969).
