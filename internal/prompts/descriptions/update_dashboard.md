@@ -1,12 +1,12 @@
 Use only to restructure most of a dashboard: full replacement by existing dashboard id, same panel/query shape as create_dashboard. Omitted panels are removed; do not call create_dashboard to refine it.
 
-For `log_json` line, timeseries, or bar panels, use `window_aggregate` with a `window`, not a plain `aggregate`.
+On line, timeseries and bar panels `log_json` needs `window_aggregate`, not a plain `aggregate`.
 
 ## When not to use
 - Add, edit, remove or move individual panels: `patch_dashboard`
 
 ## Output shape
-The fully replaced dashboard.
+The replaced dashboard.
 
 Validate first. Shapes: `last9://reference/create_dashboard_guide`, `last9://reference/dashboard_examples`, and `last9://reference/query_guide`.
 
