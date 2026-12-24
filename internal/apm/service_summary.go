@@ -110,6 +110,11 @@ var serviceSummarySortSpecs = []serviceSummarySortSpec{
 
 func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ServiceSummaryArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args ServiceSummaryArgs) (*mcp.CallToolResult, any, error) {
+		serviceName, err := resolveServiceSummaryServiceName(args.ServiceName)
+		if err != nil {
+			return nil, nil, err
+		}
+		args.ServiceName = serviceName
 		sortSpec, err := resolveServiceSummarySortBy(args.SortBy)
 		if err != nil {
 			return nil, nil, err
@@ -247,6 +252,16 @@ func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models
 
 func (c serviceSummaryClass) query(envMatcher string, windowMin int) string {
 	return serviceSummaryCountQuery(envMatcher, windowMin, c.extraMatcher)
+}
+
+// resolveServiceSummaryServiceName trims a pasted service name. A blank one is
+// refused rather than read as "all services", so a scoped call never ranks the fleet.
+func resolveServiceSummaryServiceName(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" && name != "" {
+		return "", fmt.Errorf("service_name is blank; omit it to rank all services")
+	}
+	return trimmed, nil
 }
 
 func resolveServiceSummarySortBy(sortBy string) (serviceSummarySortSpec, error) {

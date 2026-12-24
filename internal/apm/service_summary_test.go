@@ -467,6 +467,30 @@ func TestNewServiceSummaryHandler_ServiceNameScopesEveryQuery(t *testing.T) {
 	}
 }
 
+func TestNewServiceSummaryHandler_TrimsServiceName(t *testing.T) {
+	fx := summaryPromFixture{request: []summaryPromSample{{service: "checkout", env: "prod", value: "60"}}}
+	queries, result := runServiceSummaryHandler(t, fx, ServiceSummaryArgs{ServiceName: " checkout\t", LookbackMinutes: 30})
+	for _, q := range queries {
+		if !strings.Contains(q, `service_name="checkout"}`) && !strings.Contains(q, `service_name="checkout",`) {
+			t.Errorf("query is not scoped to the trimmed service: %s", q)
+		}
+	}
+	if result.RowCount != 1 {
+		t.Errorf("padded service name returned %d rows, want 1", result.RowCount)
+	}
+
+	server, blankQueries := newServiceSummaryPromServer(t, fx)
+	defer server.Close()
+	handler := NewServiceSummaryHandler(server.Client(), testSummaryConfig(server.URL))
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ServiceSummaryArgs{ServiceName: "   "})
+	if err == nil || !strings.Contains(err.Error(), "service_name") {
+		t.Fatalf("blank service_name error = %v, want a service_name error", err)
+	}
+	if len(*blankQueries) != 0 {
+		t.Errorf("blank service_name issued %d queries, want 0", len(*blankQueries))
+	}
+}
+
 func TestAPMCatalogEnvFromRegexViaSummary(t *testing.T) {
 	cases := map[string]string{
 		"":             "",
