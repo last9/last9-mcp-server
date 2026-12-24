@@ -27,10 +27,10 @@ Find, with file and line:
 **Endpoint and auth.** Endpoints are region specific. The exact values are under **Integrations > OpenTelemetry** in Last9; the standard ones are:
 
 ```text
-https://otlp.last9.io          # HTTP, us-east-1
-https://otlp-aps1.last9.io     # HTTP, ap-south-1
-otlp.last9.io:443              # gRPC, us-east-1
-otlp-aps1.last9.io:443         # gRPC, ap-south-1
+https://otlp.last9.io           # HTTP, us-east-1
+https://otlp-aps1.last9.io      # HTTP, ap-south-1
+https://otlp.last9.io:443       # gRPC, us-east-1
+https://otlp-aps1.last9.io:443  # gRPC, ap-south-1
 ```
 
 ```bash
@@ -41,8 +41,8 @@ export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic <base64-credentials>"
 export OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf"
 ```
 
-- The header uses the `Basic` scheme. Last9 rejects `Bearer`, and a value without the `Basic ` prefix returns 401. Older Java agents need the space written as `%20`.
-- Last9 accepts OTLP over HTTP and gRPC. The protocol must match the endpoint form: an `https://` URL with `http/protobuf`, a `host:443` address with `grpc`. A mismatch fails without a clear error in several SDKs.
+- The header uses the `Basic` scheme. Last9 rejects `Bearer`, and a value without the `Basic ` prefix returns 401. Write a plain space after `Basic`.
+- Last9 accepts OTLP over HTTP and gRPC. The protocol must match the endpoint: the base URL with `http/protobuf`, the `:443` URL with `grpc`. A mismatch fails without a clear error in several SDKs. Keep the `https://` scheme on gRPC endpoints too: Java agent 2.x rejects a bare `host:port` as an invalid URL and sends nothing.
 - `OTEL_EXPORTER_OTLP_ENDPOINT` takes the base URL; the SDK appends `/v1/traces`, `/v1/logs`, and `/v1/metrics` over HTTP. The per-signal variables, such as `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, take the full path.
 - The auth header is a secret. Flag it when it is committed to the repository, baked into an image, or logged at startup; it belongs in the platform's secret store.
 
@@ -60,7 +60,7 @@ export OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf"
 | `rpc.system`       | `rpc.system` (unchanged)            |
 | `messaging.system` | `messaging.system` (unchanged)      |
 
-Spans with only the newer names still arrive and can be queried, but the databases list, dependency graph, and per-operation breakdowns can miss them. Confirm with step 3. When they are missing, emit both names: set `OTEL_SEMCONV_STABILITY_OPT_IN=http/dup,database/dup` where the instrumentation supports it (see [languages.md](references/languages.md)), or copy the attributes in a Collector:
+Spans with only the newer names still arrive and can be queried, but the databases list, dependency graph, and per-operation breakdowns can miss them. Confirm with step 3. When they are missing, emit both names by copying the attributes in a Collector. This is the fix for HTTP attributes on the current Java agent and Node instrumentation, which ignore `http/dup`; `OTEL_SEMCONV_STABILITY_OPT_IN=http/dup,database/dup` works only where [languages.md](references/languages.md) says the instrumentation still reads it.
 
 ```yaml
 processors:

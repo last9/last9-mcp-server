@@ -6,8 +6,8 @@ Each section lists what to look for in that language beyond the rules in the ski
 
 - **Setup**: the Java agent (`-javaagent:opentelemetry-javaagent.jar`, or `JAVA_TOOL_OPTIONS`) instruments frameworks, HTTP clients, JDBC, and messaging. A service that also builds an `OpenTelemetrySdk` in code exports twice; use `GlobalOpenTelemetry` from the agent instead.
 - **Protocol**: agent 2.x defaults to `http/protobuf`; agent 1.x defaulted to `grpc`.
-- **Auth**: older agents mis-parse the space after `Basic`; write `Authorization=Basic%20<base64-credentials>` when the exporter gets 401 with a correct token.
-- **Conventions**: agent 2.x emits the stable HTTP names (`http.request.method`, `http.response.status_code`). `OTEL_SEMCONV_STABILITY_OPT_IN=http/dup,database/dup` emits both old and new.
+- **Endpoint**: agent 2.x rejects an endpoint without a scheme and exports nothing; with `grpc` use `https://otlp.last9.io:443`, not `otlp.last9.io:443`.
+- **Conventions**: agent 2.x emits only the new HTTP names (`http.request.method`, `http.response.status_code`) and ignores `http/dup`; copy the old names with the Collector snippet in the skill. Agent 1.x emits both with `OTEL_SEMCONV_STABILITY_OPT_IN=http/dup`.
 - **Errors**: `span.recordException(e)` and `span.setStatus(StatusCode.ERROR)`.
 - **Logs**: the agent bridges Logback and Log4j to OTLP logs when `OTEL_LOGS_EXPORTER=otlp`; MDC capture adds request context.
 
@@ -18,12 +18,12 @@ Each section lists what to look for in that language beyond the rules in the ski
 - **Forking servers**: gunicorn and uWSGI workers fork after the SDK starts, and the batch processor thread does not survive the fork. Start the SDK in gunicorn's `post_fork` hook, or run without preload.
 - **Conventions**: HTTP and database instrumentations read `OTEL_SEMCONV_STABILITY_OPT_IN` (`http/dup`, `database/dup`) in recent releases; check each package's changelog.
 - **Errors**: `span.record_exception(e)`, then mark the span status `Status(StatusCode.ERROR)`. `start_as_current_span` records and marks exceptions that escape its block by default.
-- **Logs**: `OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED=true` exports `logging` records over OTLP with trace and span IDs.
+- **Logs**: `opentelemetry-instrumentation-logging` exports `logging` records over OTLP with trace and span IDs by default. On SDK 1.46 and later, `OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED` must be unset: setting it to `true` skips the instrumentation's log handler and stops log export.
 
 ## Node.js
 
-- **Setup**: `node --require @opentelemetry/auto-instrumentations-node/register app.js`, or `--import` for ESM. The SDK must load before `express`, `http`, or database clients are imported; a `tracing.js` imported halfway down `app.js` instruments nothing loaded before it.
-- **Conventions**: `@opentelemetry/instrumentation-http` reads `OTEL_SEMCONV_STABILITY_OPT_IN=http/dup` in recent releases.
+- **Setup**: `node --require @opentelemetry/auto-instrumentations-node/register app.js` for CommonJS. ESM also needs the loader hook, or frameworks such as Express produce no spans: `node --experimental-loader=@opentelemetry/instrumentation/hook.mjs --import @opentelemetry/auto-instrumentations-node/register app.mjs`. The SDK must load before `express`, `http`, or database clients are imported; a `tracing.js` imported halfway down `app.js` instruments nothing loaded before it.
+- **Conventions**: current `@opentelemetry/instrumentation-http` emits only the new HTTP names and ignores `http/dup`; copy the old names with the Collector snippet in the skill.
 - **Errors**: `span.recordException(err)` and `span.setStatus({ code: SpanStatusCode.ERROR })`.
 - **Logs**: the Pino, Winston, and Bunyan instrumentations inject trace IDs and can send records to the OTel logs SDK.
 
