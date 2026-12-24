@@ -10,15 +10,17 @@ import (
 	"log/slog"
 	"strconv"
 
+	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func newStdioTransport(in io.ReadCloser, out io.Writer) mcp.Transport {
-	return &mcp.IOTransport{
+	// Serve applies this itself, but cannot see through wrapNotifyTransport.
+	return last9mcp.RejectReusedBatchIDs(&mcp.IOTransport{
 		Reader: &messageFilter{Closer: in, in: bufio.NewReader(in), out: out},
 		Writer: nopWriteCloser{out},
-	}
+	})
 }
 
 // maxMessageLength is the longest message the SDK accepts: it counts the
