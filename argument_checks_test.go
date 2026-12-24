@@ -578,7 +578,7 @@ func TestDashboardWritesNameEveryMistypedAlternativeField(t *testing.T) {
 }
 
 func TestServiceSummaryServiceArgumentNamesTheScopedRetry(t *testing.T) {
-	for _, name := range []string{"service_name", "service", "servicename"} {
+	for _, name := range []string{"service_name", "service", "servicename", "Service", "service-name", "serviceName"} {
 		_, err := checkServiceSummaryArguments(json.RawMessage(fmt.Sprintf(`{%q:"example-checkout"}`, name)))
 		if err == nil {
 			t.Fatalf("%s was accepted by the fleet-wide tool", name)

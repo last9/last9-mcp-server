@@ -150,19 +150,27 @@ func checkServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) 
 		return raw, nil
 	}
 	properties := apm.GetServiceSummaryInputSchema()["properties"].(map[string]any)
-	var unknown []string
+	var unknown, serviceArgs []string
 	for name := range fields {
 		if _, ok := properties[name]; !ok {
 			unknown = append(unknown, name)
+			if isServiceArgument(name) {
+				serviceArgs = append(serviceArgs, name)
+			}
 		}
+	}
+	if len(serviceArgs) == 0 {
+		return raw, nil
 	}
 	slices.Sort(unknown)
-	for _, name := range []string{"service_name", "service", "servicename"} {
-		if fields[name] != nil {
-			return nil, fmt.Errorf(`unexpected additional properties %q. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name. Retry now with get_service_performance_details %s.`, unknown, scopedServiceRetry(fields, fields[name]))
-		}
-	}
-	return raw, nil
+	slices.Sort(serviceArgs)
+	return nil, fmt.Errorf(`unexpected additional properties %q. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name. Retry now with get_service_performance_details %s.`, unknown, scopedServiceRetry(fields, fields[serviceArgs[0]]))
+}
+
+// isServiceArgument matches the spellings models use for a service filter: service, service_name, serviceName, Service-Name, ...
+func isServiceArgument(name string) bool {
+	folded := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(name))
+	return folded == "service" || folded == "servicename"
 }
 
 // The window and env carry over: a retry without them silently answers for the last hour across every env.
