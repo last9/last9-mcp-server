@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `otel-instrumentation-audit` skill and MCP workflow prompt (optional `service` and `env` arguments): audits a backend service's OpenTelemetry setup against what Last9 reads (region endpoints and `Basic` auth, `service.name`, both `deployment.environment` keys, older semantic convention names, span kinds, exception events, propagation, sampling, and trace IDs on logs), with per-language traps, then confirms each finding against received telemetry with trace, metrics and log tools. Served through the skills extension and plugin bundles under the `traces`, `metrics` and `logs` toolsets together, and under `investigate` (#952).
 - `last9.changelog.published` MCP event announces new Last9 product changelog entries (`title`, `url`, `excerpt`) over `poll`, `push`, and `webhook`, under every toolset. It reads the public last9.io feed without credentials, at most once every 15 minutes per server, and its cursors stay valid for 30 days so daily or weekly pollers miss nothing (#964).
 - QA-only `LAST9_CHANGELOG_FEED_URL` overrides the changelog feed URL; unset keeps `https://last9.io/rss.xml`.
 - MCP Events (`io.modelcontextprotocol/events`) AX improvements: enriched descriptor `_meta` (`discoveryTools`, `investigateWith`, `bootstrapBehavior`, `referenceUri`), occurrence `url` deep links and `_meta` (`correlationKey`, `suggestedWindow`, `contentTrust`), actionable recovery hints on cursor/argument/webhook errors and `truncated` poll responses, preserved occurrence `_meta` during `events/stream`, and added the `last9://reference/events` reference resource (#962).
@@ -31,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - The `diagnose-error-rate` and `on-call-runbook` workflows make both log pattern calls before any raw log read. The calls and their filter rule sat in one long sentence, so agents often stopped once exceptions explained the errors, or left the severity filter off. The filter is now chosen from `severity_set` first, both calls are numbered, and the report must say when there are no new or changed log templates (#976).
+- In stdio mode, a batch that reuses the ID of a batched call still running no longer ends the session and loses that call's reply: the server rejects the whole batch with one `-32600` error naming the ID, and the running call finishes normally (#971).
 - `get_trace_attributes_for_pipeline` now tells callers who pass `tracejson_query` to use `pipeline` for discovery filter stages before running the lookup (#647).
 - `get_traces` is told that "count X by Y" questions must end with an aggregate stage, so agents no longer answer them with a filter that only lists spans. `get_alerts` states that `window` allows up to an hour (3600 seconds), so agents no longer refuse a 30-minute range as too long (#969).
 - Questions about what a service is logging, or what is new in its logs, reach `get_log_patterns` and `get_emerging_log_patterns` with fewer raw log reads first. The `get_service_logs` and `get_log_patterns` descriptions now route requests that give nothing to search for to the pattern tools; text, severity, status and field searches still use `get_service_logs` (#967).
@@ -58,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- Bumped `github.com/last9/mcp-go-sdk` 0.1.9 → 0.1.10 (#971).
 - `get_logs` scan-error guidance now recommends `$containsWords` (for full IDs/tokens, using the token index) instead of `$contains`, and `get_logs` and `get_log_patterns` classify HTTP 429 responses as `rate_limited` with narrowing guidance instead of a plain error; the `Retry-After` header is not surfaced (#958).
 - `list_loop_templates` returns typed `required_params` and `optional_params` (`name`, `type`, `default`, `options`, `example`), derives `connectors` from template graphs when omitted, and excludes unavailable templates by default (`include_unavailable: true` to include them) (#957).
 - `get_loops_status` reports best-effort connector readiness (`connected_connectors`, `slack_channels_count`, `github_repos_count`, and environment-scoped `connect_urls`) when Loops is enabled; an empty lookup serves `[]` or `0`, a failed one is logged and named in `readiness_unavailable` (#957).
