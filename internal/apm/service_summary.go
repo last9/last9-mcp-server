@@ -187,10 +187,10 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 			Coverage:         serviceSummaryCoverage,
 		}
 		if len(rows) == 0 {
+			// envScope is never empty, so the shared advice already asks to verify env.
 			result.Hint = apmEmptyAdvice(
 				"APM services",
 				apmGuidanceArgs{serviceName: args.ServiceName, env: envScope, startUnix: queriedStart, endUnix: endTimeParam},
-				"verify the environment param",
 				"confirm services emit APM server spans",
 			)
 		} else if truncated {

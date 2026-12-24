@@ -462,6 +462,9 @@ func TestNewServiceSummaryHandler_ServiceNameScopesEveryQuery(t *testing.T) {
 	if !strings.Contains(empty.Hint, "checkout") {
 		t.Errorf("empty hint must name the service, got %q", empty.Hint)
 	}
+	if n := strings.Count(empty.Hint, "verify the environment param"); n != 1 {
+		t.Errorf("empty hint lists the env check %d times, want once: %q", n, empty.Hint)
+	}
 }
 
 func TestAPMCatalogEnvFromRegexViaSummary(t *testing.T) {
