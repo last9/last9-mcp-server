@@ -111,6 +111,11 @@ func NewPatchDashboardHandler(client *http.Client, cfg models.Config) func(conte
 			return patchResult(dlBuilder, patchDiff{DashboardID: args.ID, Changes: changes,
 				Note: "the dashboard already matches every op; nothing was written"}), nil, nil
 		}
+		touched := touchedPanels(current.Dashboard, changes)
+		changeNote := bucketDashboardTimeCharts(current.Dashboard, touched)
+		if err := checkPanelRules(current.Dashboard, touched); err != nil {
+			return nil, nil, err
+		}
 
 		dashboard, err := json.Marshal(current.Dashboard)
 		if err != nil {
@@ -139,6 +144,7 @@ func NewPatchDashboardHandler(client *http.Client, cfg models.Config) func(conte
 		} else {
 			diff.Note = reconcileStored(changes, current.Dashboard, stored.Dashboard)
 		}
+		diff.Note = strings.TrimSpace(diff.Note + " " + changeNote)
 		return patchResult(dlBuilder, diff), nil, nil
 	}
 }
@@ -150,12 +156,28 @@ func patchResult(dlBuilder *deeplink.Builder, diff patchDiff) *mcp.CallToolResul
 	}
 }
 
+// PreparePatchDashboardArguments turns each op's expr arrays into their strings before
+// the SDK decodes ops into float64 maps, which would round large numbers in filters.
+func PreparePatchDashboardArguments(args json.RawMessage) (json.RawMessage, error) {
+	var doc map[string]any
+	if decodeJSON(args, &doc) != nil {
+		return args, nil
+	}
+	ops, _ := doc["ops"].([]any)
+	for _, raw := range ops {
+		op, _ := raw.(map[string]any)
+		stringifyPipelines(map[string]any{"panels": []any{op["panel"], op["fields"]}})
+	}
+	return encodeJSON(doc), nil
+}
+
 // validatePatchOps checks what needs no dashboard, so a malformed op costs no API call.
 func validatePatchOps(ops []PatchDashboardOp) error {
 	if len(ops) == 0 {
 		return errors.New("ops must contain at least one op")
 	}
 	for i, op := range ops {
+		stringifyPipelines(map[string]any{"panels": []any{op.Panel, op.Fields}})
 		if err := validatePatchOp(op); err != nil {
 			return opError(i, op, err)
 		}
@@ -285,6 +307,27 @@ func applyPatchOp(doc map[string]any, op PatchDashboardOp) (change patchChange, 
 		return change, change.Action != "unchanged", nil
 	}
 	return change, true, nil
+}
+
+// touchedPanels selects the panels the ops added or updated, so a stored panel the
+// API once accepted never blocks an op that leaves it alone.
+func touchedPanels(doc map[string]any, changes []patchChange) func(int) bool {
+	updated := map[string]bool{}
+	var added []uintptr
+	for _, c := range changes {
+		switch c.Op {
+		case "update_panel":
+			updated[c.PanelID] = true
+		case "add_panel":
+			added = append(added, reflect.ValueOf(c.added).Pointer())
+		}
+	}
+	panels, _ := doc["panels"].([]any)
+	return func(i int) bool {
+		panel, _ := panels[i].(map[string]any)
+		id, _ := panel["id"].(string)
+		return id != "" && updated[id] || slices.Contains(added, reflect.ValueOf(panel).Pointer())
+	}
 }
 
 func findPanel(panels []any, id string) int {
