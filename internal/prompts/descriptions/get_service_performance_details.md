@@ -2,7 +2,7 @@ Summarize one service, including p99 and latency changes between halves of one w
 
 Follow signal_shape and telemetry (`last9://reference/investigation`). Rediscover on conflict (15 min TTL).
 
-Verify names with `did_you_mean` or `get_service_environments`. `get_service_summary` ranks all services. One RFC3339 bound anchors lookback_minutes, both define an exact interval.
+Verify names with `did_you_mean` or `get_service_environments`. `get_service_summary` ranks the fleet. One RFC3339 bound anchors lookback_minutes, both define an exact interval.
 
 Returns throughput and HTTP errors per minute, error %, latency quantiles in seconds, apdex and availability %. Idle periods lack latency samples.
 
