@@ -12,13 +12,23 @@ const (
 	needsRawLogsQuery    = `logs needs one log_raw or log_ql query, not log_json; use log_raw, or a table panel to aggregate`
 )
 
+func everyPanel(int) bool { return true }
+
 // checkDashboardPanelRules refuses only panels the dashboard API itself rejects; the
 // other lint findings are advice and must not block a write.
 func checkDashboardPanelRules(dashboard map[string]any) error {
+	return checkPanelRules(dashboard, everyPanel)
+}
+
+// checkPanelRules checks the panels include selects by index.
+func checkPanelRules(dashboard map[string]any, include func(int) bool) error {
 	panels, _ := dashboard["panels"].([]any)
 	var problems []string
 	for i, raw := range panels {
 		panel, _ := raw.(map[string]any)
+		if !include(i) {
+			continue
+		}
 		if problem := panelRuleProblem(panel); problem != "" {
 			name, _ := panel["name"].(string)
 			problems = append(problems, fmt.Sprintf("panels[%d] %q: %s", i, name, problem))

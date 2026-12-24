@@ -204,16 +204,67 @@ func TestPatchDashboard_UpdatePanel(t *testing.T) {
 }
 
 func TestPatchDashboard_StringifiesPipelineArrays(t *testing.T) {
-	const queries = `"queries":[{"name":"A","query_type":"log_json","telemetry":"logs","type":"range","legend":{"type":"auto","value":""},"expr":[{"type":"filter"}]}]`
+	const queries = `"queries":[{"name":"A","query_type":"log_json","telemetry":"logs","type":"range","legend":{"type":"auto","value":""},"expr":` + windowAggregate + `}]`
 	ps := newPatchServer(t)
 	if _, err := ps.patch(t, `[{"op":"update_panel","panel_id":"p1","fields":{`+queries+`}},{"op":"add_panel","index":1,"panel":{"id":"p3","name":"New",`+queries+`}}]`); err != nil {
 		t.Fatal(err)
 	}
 	for _, panel := range ps.sentDashboard(t)["panels"].([]any)[:2] {
 		query := panel.(map[string]any)["queries"].([]any)[0].(map[string]any)
-		if query["expr"] != `[{"type":"filter"}]` {
-			t.Errorf("expr = %v, want a string", query["expr"])
+		var got, want any
+		expr, isString := query["expr"].(string)
+		_, _ = json.Unmarshal([]byte(expr), &got), json.Unmarshal([]byte(windowAggregate), &want)
+		if !isString || !reflect.DeepEqual(got, want) {
+			t.Errorf("expr = %v, want the pipeline as a string", query["expr"])
 		}
+	}
+}
+
+func TestPatchDashboard_BucketsTimeChartTotals(t *testing.T) {
+	queries := `"queries":[{"name":"A","query_type":"log_json","telemetry":"logs","type":"range","legend":{"type":"auto","value":""},"expr":` + string(encodeJSON(plainAggregate)) + `}]`
+	ps := newPatchServer(t)
+	result, err := ps.patch(t, `[{"op":"update_panel","panel_id":"p2","fields":{`+queries+`}},{"op":"add_panel","panel":{"id":"p3","name":"New","visualization":{"type":"bar"},`+queries+`}}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := bucketTotal(plainAggregate)
+	for _, i := range []int{1, 3} {
+		query := ps.sentDashboard(t)["panels"].([]any)[i].(map[string]any)["queries"].([]any)[0].(map[string]any)
+		if query["expr"] != want {
+			t.Errorf("panels[%d] expr = %v, want %s", i, query["expr"], want)
+		}
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{`panels[1] \"Errors\"`, `panels[3] \"New\"`, "value per 5 minutes"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q: %s", want, text)
+		}
+	}
+}
+
+func TestPatchDashboard_RejectsPanelsTheAPIRefusesWithoutWriting(t *testing.T) {
+	ps := newPatchServer(t)
+	queries := `"queries":[{"name":"A","query_type":"log_json","telemetry":"logs","type":"range","legend":{"type":"auto","value":""},"expr":"[]"}]`
+	_, err := ps.patch(t, `[{"op":"update_panel","panel_id":"p1","fields":{"visualization":{"type":"table"},`+queries+`}},{"op":"add_panel","panel":{"name":"New","visualization":{"type":"line"},`+queries+`}}]`)
+	for _, want := range []string{`panels[0] "Latency": expr has no stages`, `panels[3] "New": expr has no stages`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want %q", err, want)
+		}
+	}
+	if len(ps.puts) != 0 {
+		t.Fatalf("PUT count = %d, want 0", len(ps.puts))
+	}
+}
+
+func TestPatchDashboard_StoredPanelTheRulesRefuseDoesNotBlockOtherOps(t *testing.T) {
+	stored := strings.Replace(patchFixture, `"queries":[{"name":"A","expr":"rate(x[1m])"}]`,
+		`"queries":[{"name":"A","query_type":"log_json","expr":"[]"}]`, 1)
+	ps := newPatchServerServing(t, stored)
+	if _, err := ps.patch(t, `[{"op":"set_title","title":"Renamed"},{"op":"update_panel","panel_id":"p2","fields":{"name":"Faults"}}]`); err != nil {
+		t.Fatal(err)
+	}
+	if ps.sentDashboard(t)["name"] != "Renamed" {
+		t.Error("title not written")
 	}
 }
 

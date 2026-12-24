@@ -13,12 +13,21 @@ func bucketTimeCharts(dashboard json.RawMessage) (json.RawMessage, string) {
 	if decodeJSON(dashboard, &doc) != nil {
 		return dashboard, ""
 	}
+	note := bucketDashboardTimeCharts(doc, everyPanel)
+	if note == "" {
+		return dashboard, ""
+	}
+	return encodeJSON(doc), note
+}
+
+// bucketDashboardTimeCharts converts, in place, the panels include selects by index.
+func bucketDashboardTimeCharts(doc map[string]any, include func(int) bool) string {
 	panels, _ := doc["panels"].([]any)
 	var changed []string
 	for i, raw := range panels {
 		panel, _ := raw.(map[string]any)
 		visualization, _ := panel["visualization"].(map[string]any)
-		if viz, _ := visualization["type"].(string); viz != "line" && viz != "timeseries" && viz != "bar" {
+		if viz, _ := visualization["type"].(string); !include(i) || viz != "line" && viz != "timeseries" && viz != "bar" {
 			continue
 		}
 		if bucketPanelQueries(panel) {
@@ -27,9 +36,9 @@ func bucketTimeCharts(dashboard json.RawMessage) (json.RawMessage, string) {
 		}
 	}
 	if len(changed) == 0 {
-		return dashboard, ""
+		return ""
 	}
-	return encodeJSON(doc), "Changed before saving: " + strings.Join(changed, ", ") +
+	return "Changed before saving: " + strings.Join(changed, ", ") +
 		" had a single total, which a time chart cannot show, so each now shows a value per 5 minutes. Tell the user, and offer another interval or a table for the total."
 }
 

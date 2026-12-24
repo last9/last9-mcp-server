@@ -496,8 +496,8 @@ func TestRegisteredPatchDashboardKeepsLargeNumbersInPipelineArrays(t *testing.T)
 	for name, op := range map[string]string{
 		"update_panel expr":   `{"op":"update_panel","panel_id":"p1","fields":{` + patchQueries("expr", stages) + `}}`,
 		"update_panel stages": `{"op":"update_panel","panel_id":"p1","fields":{` + patchQueries("stages", stages) + `}}`,
-		"add_panel expr":      `{"op":"add_panel","panel":{"id":"p2","name":"New","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"table"},` + patchQueries("expr", stages) + `}}`,
-		"add_panel stages":    `{"op":"add_panel","panel":{"id":"p3","name":"New","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"table"},` + patchQueries("stages", stages) + `}}`,
+		"add_panel expr":      `{"op":"add_panel","panel":{"id":"p2","name":"New","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"stat"},` + patchQueries("expr", stages) + `}}`,
+		"add_panel stages":    `{"op":"add_panel","panel":{"id":"p3","name":"New","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"stat"},` + patchQueries("stages", stages) + `}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			args := `{"id":"dash-1","ops":[` + op + `]}`
