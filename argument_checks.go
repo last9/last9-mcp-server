@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -158,10 +159,29 @@ func checkServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) 
 	slices.Sort(unknown)
 	for _, name := range []string{"service_name", "service", "servicename"} {
 		if fields[name] != nil {
-			return nil, fmt.Errorf(`unexpected additional properties %q. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name. Retry now with get_service_performance_details {"service_name": %s}.`, unknown, fields[name])
+			return nil, fmt.Errorf(`unexpected additional properties %q. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name. Retry now with get_service_performance_details %s.`, unknown, scopedServiceRetry(fields, fields[name]))
 		}
 	}
 	return raw, nil
+}
+
+// The window and env carry over: a retry without them silently answers for the last hour across every env.
+func scopedServiceRetry(fields map[string]json.RawMessage, service json.RawMessage) string {
+	args := []string{fmt.Sprintf(`"service_name": %s`, compactJSON(service))}
+	for _, name := range []string{"start_time_iso", "end_time_iso", "lookback_minutes", "env"} {
+		if fields[name] != nil {
+			args = append(args, fmt.Sprintf("%q: %s", name, compactJSON(fields[name])))
+		}
+	}
+	return "{" + strings.Join(args, ", ") + "}"
+}
+
+func compactJSON(raw json.RawMessage) string {
+	var out bytes.Buffer
+	if json.Compact(&out, raw) != nil {
+		return string(raw)
+	}
+	return out.String()
 }
 
 func alertsRangeGuidance(maxWindowSeconds int64, historyToolServed bool) string {
