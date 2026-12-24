@@ -204,3 +204,29 @@ func TestErrorWorkflowsRenderTheSharedLogNoveltyText(t *testing.T) {
 		}
 	}
 }
+
+// Splicing a multi-line define into a sentence leaks template whitespace into
+// the served text: a line that starts mid-sentence with a space, or a doubled
+// blank line where the define's trailing newline meets the template's own.
+func TestErrorWorkflowsRenderCleanLayout(t *testing.T) {
+	args := map[string]string{"service": "checkout", "env": "prod", "time": "1h"}
+	diagnose, err := DiagnoseErrorRate.Handler(context.Background(), &mcp.GetPromptRequest{Params: &mcp.GetPromptParams{Arguments: args}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]string{
+		"diagnose-error-rate":    diagnose.Messages[0].Content.(*mcp.TextContent).Text,
+		"on-call-runbook errors": renderOnCallRunbook(t, map[string]string{"symptom": "errors", "service": "checkout", "env": "prod", "time": "1h"}),
+		"on-call-runbook weird":  renderOnCallRunbook(t, map[string]string{"symptom": "weird", "service": "checkout", "env": "prod", "time": "1h"}),
+	} {
+		if strings.Contains(got, "\n\n\n") {
+			t.Errorf("%s renders a doubled blank line:\n%s", name, got)
+		}
+		for _, ln := range strings.Split(got, "\n") {
+			// Indented lines are list items or step continuations: three spaces.
+			if strings.HasPrefix(ln, " ") && !strings.HasPrefix(ln, "   ") {
+				t.Errorf("%s renders a line with a stray leading space: %.60q", name, ln)
+			}
+		}
+	}
+}
