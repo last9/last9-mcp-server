@@ -144,6 +144,32 @@ func TestFetchChangelogSkipsLinksThatLeaveTheChangelog(t *testing.T) {
 	}
 }
 
+func TestIsChangelogLinkEdgeCases(t *testing.T) {
+	for _, tc := range []struct {
+		link string
+		want bool
+	}{
+		{"https://last9.io/changelog/%2E%2E/blog", false},
+		{"https://last9.io/changelog/.%2e/blog", false},
+		{"https://last9.io/changelog/%2e%2e%2fblog", false},
+		{"https://last9.io/changelog/..", false},
+		// Kept: the path decodes to a literal "%2e%2e" segment, not a dot segment.
+		{"https://last9.io/changelog/%252e%252e/blog", true},
+		{"https://last9.io/changelog/entry/?next=../../blog", true},
+		{"https://last9.io/changelog/entry/#../../blog", true},
+		{"https://last9.io/changelog/@x", true},
+		{"https://last9.io/changelog/./", true},
+		// The prefix check is literal, so these spellings of the changelog are skipped.
+		{"https://last9.io/changelog", false},
+		{"https://last9.io:443/changelog/entry/", false},
+		{"https://LAST9.io/changelog/entry/", false},
+	} {
+		if got := isChangelogLink(tc.link); got != tc.want {
+			t.Errorf("isChangelogLink(%q) = %v, want %v", tc.link, got, tc.want)
+		}
+	}
+}
+
 func TestChangelogBootstrapHintSaysPublishedEntriesAreNotAnnounced(t *testing.T) {
 	changelog, ok := LookupDescriptor(nil, false, EventChangelogPublished)
 	if !ok {
