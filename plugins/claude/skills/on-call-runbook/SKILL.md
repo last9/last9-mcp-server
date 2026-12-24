@@ -15,7 +15,6 @@ Unknown symptom: call get_alerts first to see what is actually firing, then foll
    - Call 2: get_log_patterns(service_name=<service>, env=<env>, FILTER) for the window's dominant templates.
    - An empty patterns list from call 1 means no log novelty above min_count and change_factor, not unchanged logs: your report must say "no new or changed log templates". Mention below_min_count_patterns when it is non-zero and any window with sample_limit_reached. Do not manufacture a log finding, and quote templates exactly as returned.
 
-
 Report the single most likely root cause and the one signal that supports it. Map <time> to each tool's own time window.
 
 Additional rendered branches:
@@ -29,7 +28,7 @@ Workflow: on-call triage for symptom "latency" on <service> (env "<env>") over <
 Latency: get_service_performance_details, then get_change_events (service_name=<service>) over <time>; if a change precedes the slowdown, call analyze_change_impact with that event as change_event (`no significant change` rules the change out, so move on; `insufficient data` does not, so keep the change a suspect), then get_apm_service_deviations, then get_service_traces only if telemetry.traces != "absent", then get_service_dependency_graph. Decide whether the slowness is local or downstream.
 Workflow: on-call triage for symptom "errors" on <service> (env "<env>") over <time>.
 Errors: get_service_performance_details, then get_change_events (service_name=<service>) over <time>; if a change precedes the errors, call analyze_change_impact with that event as change_event (`no significant change` rules the change out, so move on; `insufficient data` does not, so keep the change a suspect), then get_exceptions, then get_service_traces only if telemetry.traces != "absent". Only when telemetry.logs != "absent", make both calls below over <time>, in order, before any get_logs or get_service_logs call, even when exceptions or traces already explain the errors.
- For HTTP 5xx/4xx log search use get_service_logs (http_status_class or http_status_code)—do not write logjson. For severity-less logger counts, aggregate get_logs only if telemetry.logs != "absent" (count by logger; use signal_shape.level_field when the profile reports one, else discover it with get_log_attributes_for_pipeline instead of guessing a name (never SeverityText when severity_set is none or partial); gate on ERROR/FATAL) before reading raw lines.
+For HTTP 5xx/4xx log search use get_service_logs (http_status_class or http_status_code)—do not write logjson. For severity-less logger counts, aggregate get_logs only if telemetry.logs != "absent" (count by logger; use signal_shape.level_field when the profile reports one, else discover it with get_log_attributes_for_pipeline instead of guessing a name (never SeverityText when severity_set is none or partial); gate on ERROR/FATAL) before reading raw lines.
 Report the single most likely root cause and the one signal that supports it, and whether the logs show new or changed templates. Map <time> to each tool's own time window.
 Workflow: on-call triage for symptom "database" on <service> (env "<env>") over <time>.
 Database: get_database_slow_queries, then get_database_server_metrics. Separate query-shape problems from server-resource pressure.
