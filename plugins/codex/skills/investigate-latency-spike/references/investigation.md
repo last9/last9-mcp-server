@@ -81,3 +81,11 @@ When `error_detection.recommended_ingest_fix` is present, **include it in the in
 | `dependencies` | Ignore in v1 (always null) |
 
 **Never compensate for a failed probe with a broad/unscoped query** — high-volume datasources time out on wide pulls. Use narrow time windows and small limits when sampling is required.
+
+## `get_service_operations_summary` latency ranking example
+
+For the slowest operations by p95, omit `limit` and `sort_by` so all operations are returned, then sort locally by `response_time["p95"]` descending:
+
+```json
+{"service_name": "<service>"}
+```

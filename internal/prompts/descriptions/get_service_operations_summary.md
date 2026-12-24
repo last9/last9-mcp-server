@@ -1,9 +1,5 @@
-Compare one service's HTTP endpoints, database queries, producers and HTTP client calls. For slowest by p95 fetch ALL operations, e.g. `{"service_name":"<service>"}`. Keep requested scope and time filters. Never pass limit or sort_by for latency ranking. Sort measured `response_time["0.95"]` descending locally, then take the requested count.
+One service's HTTP, DB, messaging, and client operations. For slowest by p95, fetch all (never pass `limit` or `sort_by`), keep requested scope/time filters, sort `response_time["p95"]` descending, then slice.
 
-Call `get_service_profile` first. Follow signal_shape and telemetry (`last9://reference/investigation`). Rediscover on conflict (15 min TTL).
+Call `get_service_profile` first; follow signal_shape and telemetry (`last9://reference/investigation`); rediscover on conflict (15m TTL). Verify names with `did_you_mean` or `get_service_environments`; use `get_service_summary` for regex. One RFC3339 bound anchors `lookback_minutes`; both set an exact interval.
 
-Verify names with `did_you_mean` or `get_service_environments`. Use `get_service_summary` for regex. One RFC3339 bound anchors lookback_minutes, both define an exact interval.
-
-Required: service_name. Optional limit ranks by requests per minute. total_operations counts all matches.
-
-Latency is in milliseconds. error_percent and error_rate are the same percentage. env_requested appears when it differs from the matched env.
+Units: latency ms; `error_percent` = `error_rate` (%). `total_operations` counts matches before `limit`; `env_requested` appears if different from matched `env`.
