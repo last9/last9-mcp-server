@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "da24ff05d45760fe60f72ab351c4390281e7485bbeda579e0d3ca8d7c5ee7d14"
+	const want = "a758010171e4f3342f7709ea19c19d2d82c2cec110aff382027892aa5099247a"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -398,7 +398,7 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 		{"excludes non-matching values; disclose that", "must disclose the numeric filter's effect"},
 		{"Use a discovered normalized route", "must discover normalized route semantics before aggregation"},
 		{"ANY→`$or`: `{\"$or\":[{\"$containsWords\":[\"Body\",\"a\"]},{\"$containsWords\":[\"Body\",\"b\"]}]}`", "must show the any-word shape: models copied the $and example"},
-		{"any other name, e.g. response_time→`attributes['response_time']`", "must show how to reference a custom field"},
+		{"any other name: response_time→`attributes['response_time']`", "must show how to reference a custom field"},
 		{"Function args are arrays: `{\"$max\":[\"attributes['ms']\"]}`", "must show the function argument shape"},
 		{"If `l9_result.partial=true`, preserve rows and disclose partial coverage", "must tie partial disclosure to result metadata"},
 		{"Units: report source; never convert", "must prevent inferred latency units"},

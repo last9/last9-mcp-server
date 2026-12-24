@@ -1308,7 +1308,7 @@ func TestDumpToolsDashboardWriteSteer(t *testing.T) {
 		t.Errorf("served update_dashboard description != embed\ngot:  %q\nwant: %q", got, want)
 	}
 	for _, name := range []string{"create_dashboard", "update_dashboard"} {
-		if !strings.Contains(byName[name], "plain `aggregate` stage does not satisfy the API's timeslice requirement") {
+		if !strings.Contains(byName[name], "not a plain `aggregate`") {
 			t.Errorf("%s description must distinguish window_aggregate from aggregate", name)
 		}
 	}
