@@ -150,6 +150,21 @@ func patchResult(dlBuilder *deeplink.Builder, diff patchDiff) *mcp.CallToolResul
 	}
 }
 
+// PreparePatchDashboardArguments turns each op's expr arrays into their strings before
+// the SDK decodes ops into float64 maps, which would round large numbers in filters.
+func PreparePatchDashboardArguments(args json.RawMessage) (json.RawMessage, error) {
+	var doc map[string]any
+	if decodeJSON(args, &doc) != nil {
+		return args, nil
+	}
+	ops, _ := doc["ops"].([]any)
+	for _, raw := range ops {
+		op, _ := raw.(map[string]any)
+		stringifyPipelines(map[string]any{"panels": []any{op["panel"], op["fields"]}})
+	}
+	return encodeJSON(doc), nil
+}
+
 // validatePatchOps checks what needs no dashboard, so a malformed op costs no API call.
 func validatePatchOps(ops []PatchDashboardOp) error {
 	if len(ops) == 0 {
