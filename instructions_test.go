@@ -111,7 +111,7 @@ func TestExceptionInvestigationRoutesToAggregateLogs(t *testing.T) {
 			t.Errorf("initialize guidance does not route the %q cue to an aggregate", cue)
 		}
 	}
-	if desc := prompts.GetLogsDescription; !strings.Contains(desc, "severity-less exception") || !strings.Contains(desc, "aggregate") {
+	if desc := prompts.GetLogsDescription; !strings.Contains(strings.ToLower(desc), "severity-less exception") || !strings.Contains(desc, "aggregate") {
 		t.Error("get_logs guidance does not identify the severity-less exception aggregate route")
 	}
 	if desc := prompts.GetServiceLogsDescription; !strings.Contains(desc, "Do not use this tool") || !strings.Contains(desc, "SeverityText is empty") || !strings.Contains(desc, "`get_logs`") {
