@@ -2,6 +2,7 @@ package loops
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -37,11 +38,24 @@ func NewRunLoopHandler(client *http.Client, cfg models.Config) func(context.Cont
 			if isUpstreamStatus(err, http.StatusNotFound) {
 				return loopNotFoundResult(id), nil, nil
 			}
-			if rejection, ok := apiloops.RejectionOf(err); ok && rejection.StatusCode == http.StatusForbidden {
-				return roleRefusedResult("run", "run", rejection.Message), nil, nil
+			if rejection, ok := apiloops.RejectionOf(err); ok {
+				switch rejection.StatusCode {
+				case http.StatusForbidden:
+					return roleRefusedResult("run", "run", rejection.Message), nil, nil
+				case http.StatusConflict:
+					return runConflictResult(id, rejection), nil, nil
+				}
 			}
 			return nil, nil, err
 		}
 		return jsonResult(run, loopsDetailLink(cfg, id)), nil, nil
 	}
+}
+
+func runConflictResult(id string, rejection apiloops.Rejection) *mcp.CallToolResult {
+	if rejection.Code == "draft" {
+		return utils.ToolErrorResult(fmt.Sprintf("Not run: loop %q is a draft, and only a published loop can do a real run. "+
+			"If the user agrees, publish it with set_loop_lifecycle (status=published) and retry, or use dry_run=true, which works on drafts.", id))
+	}
+	return utils.ToolErrorResult(fmt.Sprintf("Not run: %s", rejection.Message))
 }

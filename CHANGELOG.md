@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `run_loop` with `dry_run: false` on a draft loop now says the loop is a draft and to publish it with `set_loop_lifecycle`, and any other Loops 409 relays the API's reason, instead of "failed with HTTP 409. Review the tool arguments and retry." URLs and tokens written with JSON escapes are now redacted from the reasons Loops write tools relay (#963).
 - `set_loop_lifecycle` and `run_loop` report a Loops 403 (e.g. a viewer token) as a role refusal that says nothing was changed or run, instead of telling the agent to check its credentials; `create_loop`'s refusal now says nothing was created (#956).
 - In stdio mode, a line that is not JSON, not a JSON-RPC message, a batch repeating a request ID, or longer than 16 MiB no longer ends the session: the server answers with `-32700` or `-32600` and keeps serving. Whitespace around a message is ignored. A request whose numeric ID is not an integer within int64 now gets `-32600` instead of a reply under a truncated ID. Each message must now fit on one line, as the MCP stdio transport requires; JSON spread over several lines was accepted before (#961).
 - `get_logs` and `get_traces` now declare string `items` for the aggregate `window` array, which OpenAI and Gemini tool calling require (#960).
