@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -2537,6 +2538,29 @@ func TestPollReturnsSingleOversizedOccurrence(t *testing.T) {
 	}
 	if len(result.Events) != 1 || !result.Truncated {
 		t.Fatalf("events = %d, truncated = %v, want 1 event and truncated", len(result.Events), result.Truncated)
+	}
+}
+
+func TestPollBoundedKeepsBatchCappedReasonWhenAlsoSizeCut(t *testing.T) {
+	// A full 100-event batch never fits in 32 KB, so over events/poll the count cap always comes with a size cut.
+	mgr, cursor := changeEventBatchManager(t, maxPollOccurrences+20, time.Second, "")
+	params := &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor}
+	uncapped, err := mgr.Poll(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounded, err := mgr.PollBounded(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bounded.Events) >= maxPollOccurrences || !bounded.Truncated {
+		t.Fatalf("events = %d, truncated = %v, want a size-cut page", len(bounded.Events), bounded.Truncated)
+	}
+	if !reflect.DeepEqual(bounded.Meta, uncapped.Meta) || bounded.Meta["truncationReason"] != "batch_capped" {
+		t.Fatalf("meta = %v, want Poll's batch_capped meta %v", bounded.Meta, uncapped.Meta)
+	}
+	if *bounded.Cursor != *bounded.Events[len(bounded.Events)-1].Cursor {
+		t.Fatal("result cursor is not the last returned event's cursor")
 	}
 }
 
