@@ -87,6 +87,7 @@ func normalizeDashboardShape(dashboard map[string]any) {
 				listFilteredLogs(query)
 			}
 			splitPrefixedIndexName(query)
+			dropDefaultIndex(query)
 			dropUnusedIndex(query)
 			legend, _ := query["legend"].(map[string]any)
 			if legend["type"] == "" {
@@ -104,12 +105,19 @@ func stringifyPipelines(dashboard map[string]any) {
 		queries, _ := panel["queries"].([]any)
 		for _, rawQuery := range queries {
 			query, _ := rawQuery.(map[string]any)
-			if stages, ok := query["stages"].([]any); ok && len(stages) > 0 {
+			stages, _ := query["stages"].([]any)
+			delete(query, "stages")
+			// The API saves text queries unchecked, so an array must stay for validation to refuse.
+			queryType, _ := query["query_type"].(string)
+			switch queryType {
+			case "promql", "log_ql", "trace_ql":
+				continue
+			}
+			if len(stages) > 0 {
 				query["expr"] = stages
 			}
-			delete(query, "stages")
-			if stages, ok := query["expr"].([]any); ok {
-				query["expr"] = string(encodeJSON(stages))
+			if pipeline, ok := query["expr"].([]any); ok {
+				query["expr"] = string(encodeJSON(pipeline))
 			}
 		}
 	}
@@ -141,6 +149,14 @@ func splitPrefixedIndexName(query map[string]any) {
 	}
 	if given := query["index_type"]; given == nil || given == "" || given == prefix {
 		query["index_type"], query["index_name"] = prefix, bare
+	}
+}
+
+// The logs API rejects the default index by name; it is queried by sending no index.
+func dropDefaultIndex(query map[string]any) {
+	if query["index_type"] == "physical" && query["index_name"] == "default" {
+		delete(query, "index_type")
+		delete(query, "index_name")
 	}
 }
 

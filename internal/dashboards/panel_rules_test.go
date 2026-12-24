@@ -222,11 +222,14 @@ func TestCreateDashboardPassesValidPanelsThroughUnchanged(t *testing.T) {
 
 func TestPrepareDashboardArgumentsSplitsPrefixedIndexName(t *testing.T) {
 	for _, tc := range []struct{ givenType, givenName, wantType, wantName any }{
-		{"physical", "physical_index:default", "physical", "default"},
+		{"physical", "physical_index:default", nil, nil},
+		{nil, "physical_index:default", nil, nil},
+		{nil, "physical_index:example", "physical", "example"},
 		{nil, "rehydration_index:block-1", "rehydration", "block-1"},
 		{"rehydration", "physical_index:default", "rehydration", "physical_index:default"},
 		{"physical", "physical_index:", "physical", "physical_index:"},
-		{"physical", "default", "physical", "default"},
+		{"physical", "default", nil, nil},
+		{"rehydration", "default", "rehydration", "default"},
 	} {
 		panel := rulePanel("Errors", "table", "log_json", "logs", plainAggregate)
 		query := panel["queries"].([]any)[0].(map[string]any)
@@ -270,5 +273,27 @@ func TestPrepareDashboardArgumentsListsFilteredLogs(t *testing.T) {
 		if _, query := preparedPanel(t, rulePanel("Errors", tc.viz, "log_json", "logs", tc.expr)); query["query_type"] != tc.want {
 			t.Errorf("%s %s: query_type = %v, want %s", tc.viz, tc.expr, query["query_type"], tc.want)
 		}
+	}
+}
+
+func TestPrepareDashboardArgumentsRefusesTextQueriesSentAsArrays(t *testing.T) {
+	for _, tc := range []struct{ queryType, telemetry string }{
+		{"promql", "metrics"}, {"log_ql", "logs"}, {"trace_ql", "traces"},
+	} {
+		panel := rulePanel("p", "stat", tc.queryType, tc.telemetry, "")
+		panel["queries"].([]any)[0].(map[string]any)["expr"] = []any{"up"}
+		_, err := PrepareDashboardArguments(ruleArgs(t, panel))
+		if err == nil || !strings.Contains(err.Error(), "queries[0].expr: got array, want string") {
+			t.Errorf("%s: err = %v", tc.queryType, err)
+		}
+	}
+}
+
+func TestPrepareDashboardArgumentsKeepsTextQueryWhenStagesSent(t *testing.T) {
+	panel := rulePanel("p", "stat", "promql", "metrics", "up")
+	panel["queries"].([]any)[0].(map[string]any)["stages"] = []any{map[string]any{"type": "filter", "query": map[string]any{"$and": []any{}}}}
+	_, query := preparedPanel(t, panel)
+	if _, kept := query["stages"]; kept || query["expr"] != "up" {
+		t.Errorf("query = %v, want expr up and no stages", query)
 	}
 }

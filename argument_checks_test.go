@@ -525,6 +525,36 @@ func TestRegisteredPatchDashboardKeepsLargeNumbersInPipelineArrays(t *testing.T)
 	}
 }
 
+func TestRegisteredDashboardWritesRefusePromQLArrays(t *testing.T) {
+	var writes atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example","panels":[]},"metadata":{}}`))
+	}))
+	t.Cleanup(api.Close)
+	session := connectTestSession(t, writeToolTestConfig(api.URL), api.Client())
+
+	const panel = `{"id":"p1","name":"Chart","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"stat"},"queries":[{"name":"A","type":"range","query_type":"promql","telemetry":"metrics","expr":["up"],"legend":{"type":"auto","value":""}}]}`
+	for tool, args := range map[string]string{
+		"create_dashboard": `{"dashboard":{"name":"Example","panels":[` + panel + `]}}`,
+		"update_dashboard": `{"id":"dash-1","dashboard":{"name":"Example","panels":[` + panel + `]}}`,
+		"patch_dashboard":  `{"id":"dash-1","ops":[{"op":"add_panel","panel":` + panel + `}]}`,
+	} {
+		t.Run(tool, func(t *testing.T) {
+			result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: tool, Arguments: json.RawMessage(args)})
+			if !result.IsError || !strings.Contains(toolResultText(result), "got array, want string") {
+				t.Errorf("isError = %v, text = %s", result.IsError, toolResultText(result))
+			}
+			if got := writes.Load(); got != 0 {
+				t.Errorf("upstream writes = %d, want 0", got)
+			}
+		})
+	}
+}
+
 func patchQueries(field, pipeline string) string {
 	return `"queries":[{"name":"A","type":"range","query_type":"log_json","telemetry":"logs","legend":{"type":"auto","value":""},"` + field + `":` + pipeline + `}]`
 }
