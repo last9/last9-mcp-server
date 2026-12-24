@@ -16,7 +16,7 @@ No id yet.
 - `patch_dashboard` (edit panels by the returned id)
 
 ## Output shape
-Dashboard with its id.
+Dashboard with id.
 
 ## Known traps
 On a timeout or connection error the create may or may not have been applied; check by name with list_dashboards before retrying.

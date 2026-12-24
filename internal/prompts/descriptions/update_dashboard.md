@@ -6,8 +6,8 @@ On line, timeseries and bar panels `log_json` needs `window_aggregate`, not a pl
 - Add, edit, remove or move individual panels: `patch_dashboard`
 
 ## Output shape
-The replaced dashboard.
+Replaced dashboard.
 
-Validate first. Shapes: `last9://reference/create_dashboard_guide`, `last9://reference/dashboard_examples`, and `last9://reference/query_guide`.
+Validate first. Shapes: `last9://reference/create_dashboard_guide`, `last9://reference/dashboard_examples`, `last9://reference/query_guide`.
 
 Readonly system dashboards return an error. A locked dashboard is refused with `dashboard is locked` and its `created_by`; ask that author or an org admin to unlock it with `set_dashboard_lock`, or copy it with `create_dashboard`.
