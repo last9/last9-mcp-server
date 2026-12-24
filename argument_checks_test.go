@@ -605,3 +605,22 @@ func TestServiceSummaryScopedRetryKeepsTheWindowAndEnv(t *testing.T) {
 		t.Errorf("retry must carry the window and env, want %q in %v", want, err)
 	}
 }
+
+func TestServiceSummaryConflictingServiceArgumentsNameNoRetry(t *testing.T) {
+	_, err := checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","service_name":"example-payments"}`))
+	if err == nil {
+		t.Fatal("conflicting service arguments were accepted")
+	}
+	for _, want := range []string{`service "example-checkout"`, `service_name "example-payments"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %q", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "Retry now") {
+		t.Errorf("a retry for one of two different services picks silently: %q", err)
+	}
+	_, err = checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","service_name":"example-checkout"}`))
+	if want := `Retry now with get_service_performance_details {"service_name": "example-checkout"}`; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("matching service arguments must name the retry, want %q in %v", want, err)
+	}
+}

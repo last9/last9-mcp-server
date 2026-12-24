@@ -164,7 +164,12 @@ func checkServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) 
 	}
 	slices.Sort(unknown)
 	slices.Sort(serviceArgs)
-	return nil, fmt.Errorf(`unexpected additional properties %q. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name. Retry now with get_service_performance_details %s.`, unknown, scopedServiceRetry(fields, fields[serviceArgs[0]]))
+	rejection := fmt.Sprintf(`unexpected additional properties %q. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name.`, unknown)
+	retry, err := scopedServiceRetry(fields, serviceArgs)
+	if err != nil {
+		return nil, fmt.Errorf("%s %w", rejection, err)
+	}
+	return nil, fmt.Errorf("%s Retry now with get_service_performance_details %s.", rejection, retry)
 }
 
 // isServiceArgument matches the spellings models use for a service filter: service, service_name, serviceName, Service-Name, ...
@@ -173,15 +178,27 @@ func isServiceArgument(name string) bool {
 	return folded == "service" || folded == "servicename"
 }
 
+// scopedServiceRetry builds the call agents run verbatim, or says why it cannot.
 // The window and env carry over: a retry without them silently answers for the last hour across every env.
-func scopedServiceRetry(fields map[string]json.RawMessage, service json.RawMessage) string {
-	args := []string{fmt.Sprintf(`"service_name": %s`, compactJSON(service))}
+func scopedServiceRetry(fields map[string]json.RawMessage, serviceArgs []string) (string, error) {
+	service := compactJSON(fields[serviceArgs[0]])
+	named := make([]string, len(serviceArgs))
+	conflict := false
+	for i, name := range serviceArgs {
+		value := compactJSON(fields[name])
+		named[i] = name + " " + value
+		conflict = conflict || value != service
+	}
+	if conflict {
+		return "", fmt.Errorf("The service arguments name different services (%s): call get_service_performance_details with service_name set to the one you meant.", strings.Join(named, ", "))
+	}
+	args := []string{`"service_name": ` + service}
 	for _, name := range []string{"start_time_iso", "end_time_iso", "lookback_minutes", "env"} {
 		if fields[name] != nil {
 			args = append(args, fmt.Sprintf("%q: %s", name, compactJSON(fields[name])))
 		}
 	}
-	return "{" + strings.Join(args, ", ") + "}"
+	return "{" + strings.Join(args, ", ") + "}", nil
 }
 
 func compactJSON(raw json.RawMessage) string {
