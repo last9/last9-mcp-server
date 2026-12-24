@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -469,6 +470,57 @@ func TestRegisteredDashboardWritesAcceptRoundTripDefaults(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The SDK decodes patch ops into float64 maps, so a pipeline array must become its
+// string before that, or a large number in a filter is saved rounded.
+func TestRegisteredPatchDashboardKeepsLargeNumbersInPipelineArrays(t *testing.T) {
+	const stages = `[{"query":{"$and":[{"$gt":["attributes['id']",9007199254740993]}]},"type":"filter"}]`
+	var stored atomic.Value
+	stored.Store(`{"dashboard":{"id":"dash-1","name":"Example","panels":[{"id":"p1","name":"Old","version":1,"visualization":{"type":"stat"},"queries":[]}]},"metadata":{}}`)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read PUT body: %v", err)
+			}
+			stored.Store(string(body))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(stored.Load().(string)))
+	}))
+	t.Cleanup(api.Close)
+	session := connectTestSession(t, writeToolTestConfig(api.URL), api.Client())
+
+	queries := `"queries":[{"name":"A","type":"range","query_type":"log_json","telemetry":"logs","legend":{"type":"auto","value":""},"expr":` + stages + `}]`
+	for name, op := range map[string]string{
+		"update_panel": `{"op":"update_panel","panel_id":"p1","fields":{` + queries + `}}`,
+		"add_panel":    `{"op":"add_panel","panel":{"id":"p2","name":"New","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"table"},` + queries + `}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := `{"id":"dash-1","ops":[` + op + `]}`
+			result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "patch_dashboard", Arguments: json.RawMessage(args)})
+			if result.IsError {
+				t.Fatalf("patch rejected: %s", toolResultText(result))
+			}
+			var sent struct {
+				Dashboard struct {
+					Panels []struct {
+						Queries []struct {
+							Expr any `json:"expr"`
+						} `json:"queries"`
+					} `json:"panels"`
+				} `json:"dashboard"`
+			}
+			if err := json.Unmarshal([]byte(stored.Load().(string)), &sent); err != nil {
+				t.Fatal(err)
+			}
+			last := sent.Dashboard.Panels[len(sent.Dashboard.Panels)-1]
+			if len(last.Queries) != 1 || last.Queries[0].Expr != stages {
+				t.Errorf("stored expr = %#v, want the string %s", last.Queries, stages)
+			}
+		})
 	}
 }
 
