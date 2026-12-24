@@ -39,6 +39,7 @@ var argumentChecks = map[string]argumentCheck{
 	"get_alert_groups":                  withoutToolContext(checkAlertGroupArguments),
 	"create_dashboard":                  withoutToolContext(dashboards.PrepareDashboardArguments),
 	"update_dashboard":                  withoutToolContext(dashboards.PrepareDashboardArguments),
+	"patch_dashboard":                   withoutToolContext(dashboards.PreparePatchDashboardArguments),
 	"get_service_summary":               withoutToolContext(prepareServiceSummaryArguments),
 	"get_entity_kpis":                   checkEntityNameArguments("get_entity_kpis"),
 	"get_entity_alert_rules":            checkEntityNameArguments("get_entity_alert_rules"),
