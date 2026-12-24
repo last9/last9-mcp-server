@@ -133,6 +133,35 @@ func TestOTelAuditStepsPassEnvWhereTheToolAcceptsIt(t *testing.T) {
 	}
 }
 
+// Each case is setup advice checked against a real app on current OTel
+// releases (#952 review): following the old text stopped export or did nothing.
+func TestOTelAuditSetupAdviceWorksOnCurrentReleases(t *testing.T) {
+	var docs strings.Builder
+	for _, path := range []string{"otel-instrumentation-audit/SKILL.md", "otel-instrumentation-audit/references/languages.md"} {
+		body, err := agentskills.Body(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs.WriteString(body)
+	}
+	text := docs.String()
+	for _, tc := range []struct{ why, absent, present string }{
+		{"Python: setting the variable to true turns log export off on SDK 1.46+", "OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED=true", "must be unset"},
+		{"Java agent 2.x ignores http/dup, so the Collector is the fix", "`http/dup,database/dup` emits both", "agent 2.x emits only the new HTTP names"},
+		{"Node instrumentation-http ignores http/dup", "reads `OTEL_SEMCONV_STABILITY_OPT_IN=http/dup`", "@opentelemetry/instrumentation-http"},
+		{"Java agent 2.x rejects a gRPC endpoint without a scheme", "a `host:443` address", "https://otlp.last9.io:443"},
+		{"Node ESM needs the loader hook", "", "--experimental-loader=@opentelemetry/instrumentation/hook.mjs"},
+		{"Java agents send %20 literally; a plain space works", "%20", ""},
+	} {
+		if tc.absent != "" && strings.Contains(text, tc.absent) {
+			t.Errorf("%s: skill still says %q", tc.why, tc.absent)
+		}
+		if tc.present != "" && !strings.Contains(text, tc.present) {
+			t.Errorf("%s: skill does not say %q", tc.why, tc.present)
+		}
+	}
+}
+
 func TestOTelAuditStepsBoundAndConvertTraceReads(t *testing.T) {
 	steps := strings.Join(otelAuditLiveSteps(t), "\n")
 	served := servedToolArguments(t)
