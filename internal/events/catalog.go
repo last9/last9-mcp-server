@@ -253,6 +253,17 @@ func (d EventDescriptor) backfillAction() string {
 	return "call " + d.RequiredTool
 }
 
+// bootstrapBehavior describes the first cursorless poll. Changelog entries are
+// published about weekly, so agents need to know the watermark skips the ones
+// already out and where to read them.
+func (d EventDescriptor) bootstrapBehavior() string {
+	const watermark = "First events/poll without a cursor establishes a watermark and returns events: []; pass the returned cursor on subsequent polls."
+	if d.RequiredTool == "" {
+		return watermark + " Entries already published are never announced; read " + changelogPageURL + " for them."
+	}
+	return watermark
+}
+
 func filterAllowedTools(tools []string, served toolsets.Set) []string {
 	if served == nil {
 		return slices.Clone(tools)
@@ -285,7 +296,7 @@ func CatalogFor(served toolsets.Set, readOnly bool) []EventDescriptor {
 				"deliveryGuarantee": "at-least-once",
 				"deduplicateBy":     "eventId",
 				"ordering":          "timestamp,eventId",
-				"bootstrapBehavior": "First events/poll without a cursor establishes a watermark and returns events: []; pass the returned cursor on subsequent polls.",
+				"bootstrapBehavior": descriptor.bootstrapBehavior(),
 				"referenceUri":      "last9://reference/events",
 			}
 			if len(descriptor.DiscoveryTools) > 0 {
