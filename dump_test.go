@@ -306,7 +306,7 @@ func TestDumpTools(t *testing.T) {
 	}
 
 	logsDesc := out.Tools[byName["get_logs"]].Description
-	if !strings.Contains(logsDesc, `[{"type":"filter","query":{"$and":[{"$eq":["SeverityText","ERROR"]}]}}]`) {
+	if !strings.Contains(logsDesc, `[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","svc"]},{"$eq":["SeverityText","ERROR"]}]}}]`) {
 		t.Fatal("get_logs served description missing canonical JSON stage-array example")
 	}
 	if strings.Contains(logsDesc, "window_minutes") {
