@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"last9-mcp/internal/models"
 )
 
 func changelogItem(path, title string, publishedAt time.Time) string {
@@ -169,4 +171,18 @@ func (h heartbeatWaiter) SendNotification(_ context.Context, method string, _ an
 		h.seen()
 	}
 	return nil
+}
+
+func TestNewManagerChangelogFeedURLOverride(t *testing.T) {
+	for name, tc := range map[string]struct{ env, want string }{
+		"unset": {"", changelogFeedURL},
+		"set":   {"  http://127.0.0.1:9/rss.xml  ", "http://127.0.0.1:9/rss.xml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(ChangelogFeedURLEnv, tc.env)
+			if got := NewManager(nil, models.Config{}, nil).changelog.url; got != tc.want {
+				t.Fatalf("changelog feed url = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

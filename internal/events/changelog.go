@@ -27,6 +27,10 @@ const (
 	changelogLookback = 30 * 24 * time.Hour
 )
 
+// ChangelogFeedURLEnv points the changelog event at another feed. It exists only so QA
+// can route the fetch through a local fault proxy. Never set it in production.
+const ChangelogFeedURLEnv = "LAST9_CHANGELOG_FEED_URL"
+
 type changelogEntry struct {
 	url         string
 	title       string

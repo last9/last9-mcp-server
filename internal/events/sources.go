@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -101,6 +102,10 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 			panic(fmt.Sprintf("generate event cursor key: %v", err))
 		}
 	}
+	feedURL := changelogFeedURL
+	if v := strings.TrimSpace(os.Getenv(ChangelogFeedURLEnv)); v != "" {
+		feedURL = v
+	}
 	return &Manager{
 		httpClient:         httpClient,
 		cfg:                cfg,
@@ -108,7 +113,7 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 		now:                func() time.Time { return utils.Now().UTC() },
 		store:              store,
 		cursorKey:          cursorKey[:],
-		changelog:          changelogFeed{url: changelogFeedURL},
+		changelog:          changelogFeed{url: feedURL},
 		defaultPollMs:      defaultNextPollMs,
 		defaultHeartbeatMs: defaultHeartbeatMs,
 		webhookPollMs:      defaultNextPollMs,
