@@ -1,0 +1,1134 @@
+package events
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"last9-mcp/internal/alerting"
+	"last9-mcp/internal/apm"
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/change_events"
+	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/last9api"
+	apiloops "last9-mcp/internal/last9api/loops"
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/telemetry/logs"
+	"last9-mcp/internal/telemetry/traces"
+	"last9-mcp/internal/toolsets"
+	"last9-mcp/internal/utils"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+)
+
+const (
+	eventsPageSize      = 20
+	defaultNextPollMs   = int64(10000)
+	maxPollOccurrences  = 100
+	minStreamPollMs     = int64(250)
+	defaultHeartbeatMs  = int64(30000)
+	maxSanitizedTextLen = 512
+)
+
+var (
+	scriptBlockPattern = regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
+	htmlTagPattern     = regexp.MustCompile(`<[^>]+>`)
+	whitespacePattern  = regexp.MustCompile(`\s+`)
+)
+
+// Manager serves event discovery, polling, streaming, and webhook subscriptions.
+type Manager struct {
+	httpClient *http.Client
+	cfg        models.Config
+	served     toolsets.Set
+	now        func() time.Time
+	store      SubscriptionStore
+	cursorKey  []byte
+
+	defaultPollMs      int64
+	defaultHeartbeatMs int64
+
+	inflightMu     sync.Mutex
+	inflight       map[string]*inflightPoll
+	subMu          sync.Mutex
+	subSeq         int64
+	dispatchOnce   sync.Once
+	dispatchCancel context.CancelFunc
+	dispatchDone   chan struct{}
+	webhookPollMs  int64
+}
+
+type inflightPoll struct {
+	done   chan struct{}
+	result *PollEventsResult
+	err    error
+}
+
+type pollSourceInput struct {
+	name      string
+	args      map[string]any
+	previous  cursorState
+	bootstrap bool
+	now       time.Time
+}
+
+// NewManager constructs an events Manager backed by Last9 read helpers and subscription storage.
+func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set) *Manager {
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	var store SubscriptionStore
+	if strings.TrimSpace(cfg.APIBaseURL) != "" && cfg.TokenManager != nil {
+		store = NewAPISubscriptionStore(httpClient, cfg)
+	} else {
+		store = NewMemorySubscriptionStore()
+	}
+	cursorKey := sha256.Sum256([]byte("last9-mcp-events-cursor\x00" + cfg.RefreshToken))
+	if cfg.RefreshToken == "" {
+		if _, err := rand.Read(cursorKey[:]); err != nil {
+			panic(fmt.Sprintf("generate event cursor key: %v", err))
+		}
+	}
+	return &Manager{
+		httpClient:         httpClient,
+		cfg:                cfg,
+		served:             served,
+		now:                func() time.Time { return utils.Now().UTC() },
+		store:              store,
+		cursorKey:          cursorKey[:],
+		defaultPollMs:      defaultNextPollMs,
+		defaultHeartbeatMs: defaultHeartbeatMs,
+		webhookPollMs:      defaultNextPollMs,
+		inflight:           map[string]*inflightPoll{},
+	}
+}
+
+// SetClockForTests overrides the manager clock for deterministic tests.
+func (m *Manager) SetClockForTests(now func() time.Time) {
+	m.now = now
+}
+
+// SetStreamTimingForTests overrides default poll and heartbeat intervals for fast stream tests.
+func (m *Manager) SetStreamTimingForTests(pollMs, heartbeatMs int64) {
+	m.defaultPollMs = pollMs
+	m.defaultHeartbeatMs = heartbeatMs
+}
+
+// SetWebhookTimingForTests overrides the webhook polling interval.
+func (m *Manager) SetWebhookTimingForTests(pollMs int64) {
+	m.webhookPollMs = pollMs
+}
+
+// SetSubscriptionStoreForTests replaces the webhook subscription store.
+func (m *Manager) SetSubscriptionStoreForTests(store SubscriptionStore) {
+	m.store = store
+}
+
+// List returns paginated event descriptors allowed by the active toolset.
+func (m *Manager) List(_ context.Context, cursor string) (*ListEventsResult, error) {
+	catalog := CatalogFor(m.served, m.cfg.ToolFilter.ReadOnly)
+	start, err := decodeListCursor(cursor)
+	if err != nil || start < 0 || start > len(catalog) {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid events cursor"}
+	}
+	end := min(start+eventsPageSize, len(catalog))
+	result := &ListEventsResult{
+		ResultType: "complete",
+		Events:     catalog[start:end],
+	}
+	if end < len(catalog) {
+		next := base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end)))
+		result.NextCursor = &next
+	}
+	return result, nil
+}
+
+// Poll returns new occurrences since cursor, or seeds a baseline cursor when cursor is nil/empty.
+func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEventsResult, error) {
+	if params == nil || strings.TrimSpace(params.Name) == "" {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing event name"}
+	}
+	descriptor, ok := LookupDescriptor(m.served, m.cfg.ToolFilter.ReadOnly, params.Name)
+	if !ok {
+		return nil, NewEventsError(CodeNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name), map[string]string{"kind": "event"})
+	}
+	if !SupportsDelivery(descriptor, DeliveryModePoll) {
+		return nil, NewEventsError(CodeUnsupported, fmt.Sprintf("event %q does not support poll delivery", params.Name), map[string]string{"feature": "deliveryMode", "value": DeliveryModePoll})
+	}
+	argsMap, err := ValidateEventArguments(descriptor, params.Arguments)
+	if err != nil {
+		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
+	}
+
+	rawCursor := ""
+	if params.Cursor != nil {
+		rawCursor = strings.TrimSpace(*params.Cursor)
+	}
+	now := m.now().UTC()
+	owner := m.cursorOwner(ctx)
+	var prev cursorState
+	isBootstrap := rawCursor == ""
+	truncated := false
+	truncationReason := ""
+	if isBootstrap {
+		prev = cursorState{
+			Version: cursorVersion,
+			Event:   params.Name,
+			Owner:   owner,
+			SinceMs: now.UnixMilli(),
+			State:   map[string]string{},
+		}
+	} else {
+		var expired bool
+		prev, expired, err = m.decodeCursorForOwner(rawCursor, params.Name, now, owner)
+		if err != nil {
+			return nil, err
+		}
+		if expired {
+			isBootstrap = true
+			truncated = true
+			truncationReason = "cursor_expired"
+			prev = cursorState{
+				Version: cursorVersion,
+				Event:   params.Name,
+				Owner:   owner,
+				SinceMs: now.UnixMilli(),
+				State:   map[string]string{},
+			}
+		}
+	}
+
+	identity, _ := auth.CallerIdentityFromContext(ctx)
+	flightKey := pollFlightKey(pollFlightInput{name: params.Name, args: argsMap, cursor: rawCursor, identity: identity})
+	call, leader := m.acquireFlight(flightKey)
+	if !leader {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-call.done:
+			return call.result, call.err
+		}
+	}
+	defer m.releaseFlight(flightKey, call)
+
+	input := pollSourceInput{name: params.Name, args: argsMap, previous: prev, bootstrap: isBootstrap, now: now}
+	occurrences, nextState, err := m.pollSource(ctx, input)
+	if err != nil {
+		call.err = err
+		return nil, err
+	}
+	if len(nextState.State) > maxStateEntries {
+		nextState.Overflow = true
+	}
+	if prev.Overflow || nextState.Overflow {
+		truncated = true
+		if truncationReason == "" {
+			truncationReason = "state_overflow"
+		}
+	}
+	occurrences, nextCursorStr, capped, err := m.finalizePollBatch(occurrences, prev, nextState)
+	if err != nil {
+		call.err = err
+		return nil, err
+	}
+	if capped && truncationReason == "" {
+		truncationReason = "batch_capped"
+	}
+	truncated = truncated || capped
+	res := &PollEventsResult{
+		ResultType: "complete",
+		Events:     occurrences,
+		Cursor:     &nextCursorStr,
+		Truncated:  truncated,
+		NextPollMs: m.defaultPollMs,
+	}
+	if truncated {
+		res.Meta = map[string]any{
+			"truncationReason": truncationReason,
+			"backfillTool":     descriptor.RequiredTool,
+			"hint": fmt.Sprintf(
+				"Events may have been omitted (%s); call %s to backfill the gap and continue polling with the returned cursor.",
+				truncationReason, descriptor.RequiredTool,
+			),
+		}
+	}
+	if isBootstrap {
+		res.acceptedCursor = res.Cursor
+	} else {
+		res.acceptedCursor = &rawCursor
+	}
+	call.result = res
+	return res, nil
+}
+
+func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, terminal cursorState) ([]EventOccurrence, string, bool, error) {
+	if occurrences == nil {
+		occurrences = []EventOccurrence{}
+	}
+	if refetchesHistoricalOccurrences(previous.Event) {
+		occurrences, previous = occurrencesAfter(occurrences, previous)
+	}
+	deltas := occurrenceStateDeltas(occurrences, previous)
+	sort.SliceStable(occurrences, func(i, j int) bool {
+		return compareOccurrencePosition(
+			occurrences[i].Timestamp, occurrences[i].EventID,
+			occurrences[j].Timestamp, occurrences[j].EventID,
+		) < 0
+	})
+	capped := len(occurrences) > maxPollOccurrences
+	if capped {
+		occurrences = occurrences[:maxPollOccurrences]
+	}
+	for i := range occurrences {
+		enrichOccurrence(&occurrences[i], m.cfg)
+	}
+	_, err := m.assignOccurrenceCursorsWithDeltas(occurrences, previous, deltas)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if capped {
+		return occurrences, *occurrences[len(occurrences)-1].Cursor, true, nil
+	}
+	if len(occurrences) > 0 {
+		terminal.LastTimestamp = occurrences[len(occurrences)-1].Timestamp
+		terminal.LastID = occurrences[len(occurrences)-1].EventID
+	}
+	if previous.BoundaryTarget != "" {
+		terminal.BoundaryHash = previous.BoundaryTarget
+		terminal.BoundaryTarget = ""
+	}
+	cursor, err := m.encodeOccurrenceCursor(terminal)
+	return occurrences, cursor, false, err
+}
+
+func refetchesHistoricalOccurrences(eventName string) bool {
+	return eventName == EventChangeEventRecorded
+}
+
+func argumentValidationErrorData(descriptor EventDescriptor) map[string]any {
+	if len(descriptor.DiscoveryTools) == 0 {
+		// The served toolset may filter out every discovery tool; still tell the agent how to recover.
+		return map[string]any{"hint": "Match the arguments to the event's inputSchema from events/list."}
+	}
+	return map[string]any{
+		"discoveryTools": descriptor.DiscoveryTools,
+		"hint":           fmt.Sprintf("Call %s to discover valid filter values.", strings.Join(descriptor.DiscoveryTools, " or ")),
+	}
+}
+
+func firstNonEmptyString(data map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if raw, ok := data[key].(string); ok {
+			if s := strings.TrimSpace(raw); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func enrichOccurrence(occ *EventOccurrence, cfg models.Config) {
+	if occ == nil {
+		return
+	}
+	if occ.Data == nil {
+		occ.Data = map[string]any{}
+	}
+	if occ.Meta == nil {
+		occ.Meta = map[string]any{}
+	}
+
+	var start, end time.Time
+	hasWindow := false
+	if ts, err := time.Parse(time.RFC3339Nano, occ.Timestamp); err == nil {
+		start = ts.Add(-15 * time.Minute).UTC()
+		end = ts.Add(5 * time.Minute).UTC()
+		hasWindow = true
+	} else if ts, err := time.Parse(time.RFC3339, occ.Timestamp); err == nil {
+		start = ts.Add(-15 * time.Minute).UTC()
+		end = ts.Add(5 * time.Minute).UTC()
+		hasWindow = true
+	}
+	if hasWindow {
+		occ.Meta["suggestedWindow"] = map[string]string{
+			"start_time_iso": start.Format(time.RFC3339),
+			"end_time_iso":   end.Format(time.RFC3339),
+		}
+	}
+
+	svc := firstNonEmptyString(occ.Data, "service_name", "service")
+	env := firstNonEmptyString(occ.Data, "env", "deployment_environment")
+	groupID := firstNonEmptyString(occ.Data, "alert_group_id")
+	loopID := firstNonEmptyString(occ.Data, "loop_id")
+	switch {
+	case svc != "" && env != "":
+		occ.Meta["correlationKey"] = "service:" + svc + ":" + env
+	case svc != "":
+		occ.Meta["correlationKey"] = "service:" + svc
+	case groupID != "":
+		occ.Meta["correlationKey"] = "alert_group:" + groupID
+	case loopID != "":
+		occ.Meta["correlationKey"] = "loop:" + loopID
+	}
+
+	if occ.Name == EventLogEmergingPattern || occ.Name == EventExceptionDetected || occ.Name == EventChangeEventRecorded {
+		occ.Meta["contentTrust"] = "untrusted"
+	}
+
+	if strings.TrimSpace(cfg.OrgSlug) == "" || firstNonEmptyString(occ.Data, "url") != "" {
+		return
+	}
+	b := deeplink.NewBuilderForConfig(cfg)
+	fromMs, toMs := start.UnixMilli(), end.UnixMilli()
+	var link string
+	switch occ.Name {
+	case EventAlertStateChanged:
+		ruleID := firstNonEmptyString(occ.Data, "rule_id")
+		if ruleID != "" && groupID != "" {
+			link = b.BuildAlertRuleLink(ruleID, groupID)
+		} else if hasWindow {
+			link = b.BuildAlertingLink(fromMs, toMs, firstNonEmptyString(occ.Data, "severity"), ruleID)
+		}
+	case EventChangeEventRecorded, EventServiceDeviation:
+		if svc != "" && hasWindow {
+			link = b.BuildAPMServiceLink(fromMs, toMs, svc, env, "")
+		}
+	case EventLogEmergingPattern:
+		if hasWindow {
+			link = b.BuildLogsLink(fromMs, toMs, nil, "")
+		}
+	case EventLoopRunCompleted:
+		if loopID != "" {
+			link = b.BuildLoopLink(loopID)
+		}
+	}
+	if link != "" {
+		occ.Data["url"] = link
+	}
+}
+
+func occurrencesAfter(occurrences []EventOccurrence, previous cursorState) ([]EventOccurrence, cursorState) {
+	if previous.LastTimestamp == "" {
+		if len(occurrences) > maxSeenIDs {
+			firstTimestamp := occurrences[0].Timestamp
+			for _, occurrence := range occurrences[1:] {
+				if compareOccurrencePosition(occurrence.Timestamp, "", firstTimestamp, "") < 0 {
+					firstTimestamp = occurrence.Timestamp
+				}
+			}
+			boundaryIDs := make([]string, 0)
+			for _, occurrence := range occurrences {
+				if compareOccurrencePosition(occurrence.Timestamp, "", firstTimestamp, "") == 0 {
+					boundaryIDs = append(boundaryIDs, occurrence.EventID)
+				}
+			}
+			if len(boundaryIDs) > maxSeenIDs {
+				previous.BoundaryTarget = hashEventIDs(boundaryIDs)
+			}
+		}
+		return occurrences, previous
+	}
+	boundaryIDs := make([]string, 0)
+	for _, occurrence := range occurrences {
+		if compareOccurrencePosition(occurrence.Timestamp, "", previous.LastTimestamp, "") == 0 {
+			boundaryIDs = append(boundaryIDs, occurrence.EventID)
+		}
+	}
+	boundaryHash := hashEventIDs(boundaryIDs)
+	if len(boundaryIDs) <= maxSeenIDs && previous.BoundaryTarget == "" {
+		boundarySeen := previous.BoundarySeen
+		if boundarySeen == nil {
+			boundarySeen = previous.Seen
+		}
+		filtered := occurrences[:0]
+		for _, occurrence := range occurrences {
+			timestampOrder := compareOccurrencePosition(occurrence.Timestamp, "", previous.LastTimestamp, "")
+			if timestampOrder > 0 || timestampOrder == 0 && !hasSeenID(boundarySeen, occurrence.EventID) {
+				filtered = append(filtered, occurrence)
+			}
+		}
+		return filtered, previous
+	}
+	if boundaryHash != previous.BoundaryHash {
+		if previous.BoundaryTarget != boundaryHash {
+			previous.LastID = ""
+		}
+		previous.BoundaryTarget = boundaryHash
+	} else {
+		previous.BoundaryTarget = ""
+	}
+	filtered := occurrences[:0]
+	for _, occurrence := range occurrences {
+		timestampOrder := compareOccurrencePosition(occurrence.Timestamp, "", previous.LastTimestamp, "")
+		if timestampOrder > 0 || timestampOrder == 0 && previous.BoundaryTarget != "" && occurrence.EventID > previous.LastID {
+			filtered = append(filtered, occurrence)
+		}
+	}
+	return filtered, previous
+}
+
+func hashEventIDs(ids []string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	ids = append([]string(nil), ids...)
+	sort.Strings(ids)
+	hasher := sha256.New()
+	for _, id := range ids {
+		_, _ = hasher.Write([]byte(id))
+		_, _ = hasher.Write([]byte{0})
+	}
+	return base64.RawURLEncoding.EncodeToString(hasher.Sum(nil))
+}
+
+func compareOccurrencePosition(timestamp, eventID, otherTimestamp, otherEventID string) int {
+	instant, instantErr := time.Parse(time.RFC3339Nano, timestamp)
+	otherInstant, otherErr := time.Parse(time.RFC3339Nano, otherTimestamp)
+	if instantErr == nil && otherErr == nil {
+		if instant.Before(otherInstant) {
+			return -1
+		}
+		if instant.After(otherInstant) {
+			return 1
+		}
+	} else if timestamp < otherTimestamp {
+		return -1
+	} else if timestamp > otherTimestamp {
+		return 1
+	}
+	return strings.Compare(eventID, otherEventID)
+}
+
+func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previous cursorState) (cursorState, error) {
+	deltas := occurrenceStateDeltas(occurrences, previous)
+	sort.SliceStable(occurrences, func(i, j int) bool {
+		return compareOccurrencePosition(
+			occurrences[i].Timestamp, occurrences[i].EventID,
+			occurrences[j].Timestamp, occurrences[j].EventID,
+		) < 0
+	})
+	return m.assignOccurrenceCursorsWithDeltas(occurrences, previous, deltas)
+}
+
+func occurrenceStateDeltas(occurrences []EventOccurrence, previous cursorState) map[string]map[string]string {
+	deltas := make(map[string]map[string]string, len(occurrences))
+	prior := previous
+	for i := range occurrences {
+		if occurrences[i].continuation == nil {
+			continue
+		}
+		delta := map[string]string{}
+		for key, value := range occurrences[i].continuation.State {
+			if prior.State[key] != value {
+				delta[key] = value
+			}
+		}
+		deltas[occurrences[i].EventID] = delta
+		prior = *occurrences[i].continuation
+	}
+	return deltas
+}
+
+func (m *Manager) assignOccurrenceCursorsWithDeltas(occurrences []EventOccurrence, previous cursorState, deltas map[string]map[string]string) (cursorState, error) {
+	progress := cloneCursorState(previous, time.UnixMilli(previous.SinceMs))
+	progress.SinceMs = previous.SinceMs
+	for i := range occurrences {
+		for key, value := range deltas[occurrences[i].EventID] {
+			progress.State[key] = value
+		}
+		progress.Seen = appendSeenID(progress.Seen, occurrences[i].EventID)
+		if occurrences[i].Timestamp != progress.LastTimestamp {
+			progress.BoundarySeen = nil
+		}
+		if progress.BoundaryTarget != "" {
+			progress.BoundarySeen = nil
+		} else if len(progress.BoundarySeen) < maxSeenIDs && !hasSeenID(progress.BoundarySeen, occurrences[i].EventID) {
+			progress.BoundarySeen = append(progress.BoundarySeen, occurrences[i].EventID)
+		} else if len(progress.BoundarySeen) >= maxSeenIDs {
+			progress.BoundarySeen = nil
+		}
+		progress.LastTimestamp = occurrences[i].Timestamp
+		progress.LastID = occurrences[i].EventID
+		cursor, err := m.encodeOccurrenceCursor(progress)
+		if err != nil {
+			return cursorState{}, err
+		}
+		occurrences[i].Cursor = &cursor
+	}
+	return progress, nil
+}
+
+func (m *Manager) encodeOccurrenceCursor(state cursorState) (string, error) {
+	stored := cloneCursorState(state, time.UnixMilli(state.SinceMs))
+	stored.SinceMs = state.SinceMs
+	if len(stored.BoundarySeen) > maxSeenIDs {
+		stored.BoundaryHash = hashEventIDs(stored.BoundarySeen)
+		stored.BoundarySeen = nil
+	}
+	stored.Continuation = ""
+	continuation, err := encodeCursorContinuation(stored)
+	if err != nil {
+		return "", err
+	}
+	return encodeCursor(cursorState{
+		Event: state.Event, Owner: state.Owner, SinceMs: state.SinceMs, Continuation: continuation,
+	}, m.cursorKey)
+}
+
+func (m *Manager) decodeCursor(raw, expectedEvent string, now time.Time) (cursorState, bool, error) {
+	state, expired, err := decodeCursor(raw, expectedEvent, now, m.cursorKey)
+	if err != nil || expired || state.Continuation == "" {
+		return state, expired, err
+	}
+	resolved, err := decodeCursorContinuation(state.Continuation)
+	if err != nil || resolved.Event != expectedEvent || resolved.SinceMs != state.SinceMs {
+		return cursorState{}, false, invalidCursorError(expectedEvent, "invalid event cursor")
+	}
+	return resolved, false, nil
+}
+
+func (m *Manager) decodeCursorForOwner(raw, expectedEvent string, now time.Time, owner string) (cursorState, bool, error) {
+	state, expired, err := m.decodeCursor(raw, expectedEvent, now)
+	if err != nil || expired {
+		return state, expired, err
+	}
+	if state.Owner != owner {
+		return cursorState{}, false, invalidCursorError(expectedEvent, "event cursor belongs to a different caller")
+	}
+	return state, false, nil
+}
+
+func (m *Manager) cursorOwner(ctx context.Context) string {
+	if token, ok := auth.RequestTokenFromContext(ctx); ok {
+		return cursorOwner(token, m.cursorKey)
+	}
+	return ""
+}
+
+func appendOccurrence(events []EventOccurrence, state cursorState, occurrence EventOccurrence) []EventOccurrence {
+	progress := cloneCursorState(state, time.UnixMilli(state.SinceMs))
+	progress.SinceMs = state.SinceMs
+	occurrence.continuation = &progress
+	return append(events, occurrence)
+}
+
+func (m *Manager) acquireFlight(key string) (*inflightPoll, bool) {
+	m.inflightMu.Lock()
+	defer m.inflightMu.Unlock()
+	if existing, ok := m.inflight[key]; ok {
+		return existing, false
+	}
+	call := &inflightPoll{done: make(chan struct{})}
+	m.inflight[key] = call
+	return call, true
+}
+
+func (m *Manager) releaseFlight(key string, call *inflightPoll) {
+	m.inflightMu.Lock()
+	delete(m.inflight, key)
+	m.inflightMu.Unlock()
+	close(call.done)
+}
+
+type pollFlightInput struct {
+	name     string
+	args     map[string]any
+	cursor   string
+	identity auth.CallerIdentity
+}
+
+func pollFlightKey(in pollFlightInput) string {
+	encoded, _ := json.Marshal(in.args)
+	return in.name + "|" + string(encoded) + "|" + in.cursor + "|" + hex.EncodeToString(in.identity[:])
+}
+
+func (m *Manager) pollSource(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	switch in.name {
+	case EventAlertStateChanged:
+		return m.pollAlerts(ctx, in)
+	case EventChangeEventRecorded:
+		return m.pollChangeEvents(ctx, in)
+	case EventExceptionDetected:
+		return m.pollExceptions(ctx, in)
+	case EventServiceDeviation:
+		return m.pollServiceDeviations(ctx, in)
+	case EventLogEmergingPattern:
+		return m.pollEmergingLogPatterns(ctx, in)
+	case EventLoopRunCompleted:
+		return m.pollLoopRuns(ctx, in)
+	default:
+		return nil, in.previous, NewEventsError(CodeNotFound, fmt.Sprintf("unknown event %q", in.name), map[string]string{"kind": "event"})
+	}
+}
+
+func (m *Manager) pollAlerts(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
+	query := alerting.AlertsMonitorQuery{
+		Timestamp:    now.Unix(),
+		Window:       900,
+		State:        stringArg(args, "state"),
+		RuleName:     stringArg(args, "rule_name"),
+		AlertGroupID: stringArg(args, "alert_group_id"),
+	}
+	resp, err := alerting.FetchAlertsMonitor(ctx, m.httpClient, m.cfg, query)
+	if err != nil {
+		return nil, prev, err
+	}
+
+	next := cloneCursorState(prev, now)
+	severityFilter := stringArg(args, "severity")
+	var events []EventOccurrence
+	for _, rule := range resp.AlertRules {
+		if severityFilter != "" && !strings.EqualFold(rule.Severity, severityFilter) {
+			continue
+		}
+		key := rule.RuleID
+		if key == "" {
+			key = rule.AlertGroupID + ":" + rule.RuleName
+		}
+		previousState, existed := prev.State[key]
+		next.State[key] = rule.State
+		if bootstrap {
+			continue
+		}
+		if prev.Overflow && !existed {
+			continue
+		}
+		if existed && previousState == rule.State {
+			continue
+		}
+		if !existed && !strings.EqualFold(rule.State, "firing") {
+			continue
+		}
+		eventTime := now
+		if rule.LastFiredAt > 0 {
+			eventTime = time.Unix(rule.LastFiredAt, 0).UTC()
+		}
+		eventID := deterministicID("alr", key, rule.State, strconv.FormatInt(rule.LastFiredAt, 10))
+		if hasSeenID(next.Seen, eventID) {
+			continue
+		}
+		next.Seen = appendSeenID(next.Seen, eventID)
+		events = appendOccurrence(events, next, EventOccurrence{
+			EventID:   eventID,
+			Name:      EventAlertStateChanged,
+			Timestamp: eventTime.Format(time.RFC3339),
+			Data: map[string]any{
+				"alert_group_id":   rule.AlertGroupID,
+				"alert_group_name": sanitizeText(rule.AlertGroupName, maxSanitizedTextLen),
+				"rule_id":          rule.RuleID,
+				"rule_name":        sanitizeText(rule.RuleName, maxSanitizedTextLen),
+				"state":            rule.State,
+				"previous_state":   previousState,
+				"severity":         rule.Severity,
+				"last_fired_at":    rule.LastFiredAt,
+			},
+		})
+	}
+	return events, next, nil
+}
+
+func (m *Manager) pollChangeEvents(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
+	start := time.UnixMilli(prev.SinceMs).UTC()
+	if sourcePosition, err := time.Parse(time.RFC3339Nano, prev.LastTimestamp); err == nil {
+		start = sourcePosition
+	}
+	if bootstrap || !start.Before(now) {
+		start = now.Add(-15 * time.Minute)
+	}
+	queryArgs := change_events.GetChangeEventsArgs{
+		StartTimeISO: start.Format(time.RFC3339Nano),
+		EndTimeISO:   now.Format(time.RFC3339Nano),
+		ServiceName:  stringArg(args, "service_name"),
+		Env:          stringArg(args, "env"),
+		EventName:    stringArg(args, "event_name"),
+	}
+	queried, err := change_events.QueryChangeEvents(ctx, m.httpClient, m.cfg, queryArgs)
+	if err != nil {
+		return nil, prev, err
+	}
+
+	next := cloneCursorState(prev, now)
+	eventStateFilter := stringArg(args, "event_state")
+	var events []EventOccurrence
+	observed := map[string]bool{}
+	for _, series := range queried.ChangeEvents {
+		eventName := series.Metric["event_name"]
+		eventState := series.Metric["event_state"]
+		if eventStateFilter != "" && !strings.EqualFold(eventState, eventStateFilter) {
+			continue
+		}
+		service := firstNonEmpty(series.Metric["service_name"], series.Metric["service"])
+		env := firstNonEmpty(series.Metric["deployment_environment"], series.Metric["env"])
+		for _, point := range series.Values {
+			sampleTime := time.UnixMilli(int64(point.Timestamp * 1000)).UTC()
+			eventID := deterministicID("chg", eventName, eventState, service, env, sampleTime.Format(time.RFC3339Nano))
+			if observed[eventID] {
+				continue
+			}
+			observed[eventID] = true
+			next.Seen = appendSeenID(next.Seen, eventID)
+			if bootstrap || sampleTime.Before(start) {
+				continue
+			}
+			events = appendOccurrence(events, next, EventOccurrence{
+				EventID:   eventID,
+				Name:      EventChangeEventRecorded,
+				Timestamp: sampleTime.Format(time.RFC3339Nano),
+				Data: map[string]any{
+					"event_name":   eventName,
+					"event_state":  eventState,
+					"service_name": service,
+					"env":          env,
+					"attributes":   series.Metric,
+					"value":        point.Value,
+				},
+			})
+		}
+	}
+	return events, next, nil
+}
+
+func (m *Manager) pollExceptions(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
+	start := time.UnixMilli(prev.SinceMs).UTC()
+	if bootstrap || now.Sub(start) < time.Minute {
+		start = now.Add(-15 * time.Minute)
+	}
+	startStr := start.Format(time.RFC3339)
+	spanFilter := stringArg(args, "span_name")
+	var spanPtr *string
+	if spanFilter != "" {
+		spanPtr = &spanFilter
+	}
+	limit := float64(intArg(args, "limit", 20))
+	queried, err := traces.QueryExceptions(ctx, m.httpClient, m.cfg, traces.GetExceptionsArgs{
+		Limit:        limit,
+		StartTimeISO: &startStr,
+		EndTimeISO:   now.Format(time.RFC3339),
+		ServiceName:  stringArg(args, "service_name"),
+		SpanName:     spanPtr,
+		Env:          stringArg(args, "env"),
+	})
+	if err != nil {
+		return nil, prev, err
+	}
+
+	next := cloneCursorState(prev, now)
+	var events []EventOccurrence
+	for _, row := range queried.Exceptions {
+		previousCount, existed := prev.State[row.Fingerprint]
+		prevCount, _ := strconv.ParseFloat(previousCount, 64)
+		next.State[row.Fingerprint] = strconv.FormatFloat(row.Count, 'f', 0, 64)
+		if bootstrap || (prev.Overflow && !existed) || row.Count <= prevCount {
+			continue
+		}
+		eventID := deterministicID("exc", row.Fingerprint, strconv.FormatFloat(row.Count, 'f', 0, 64))
+		if hasSeenID(next.Seen, eventID) {
+			continue
+		}
+		next.Seen = appendSeenID(next.Seen, eventID)
+		events = appendOccurrence(events, next, EventOccurrence{
+			EventID:   eventID,
+			Name:      EventExceptionDetected,
+			Timestamp: now.Format(time.RFC3339),
+			Data: map[string]any{
+				"fingerprint":            row.Fingerprint,
+				"exception_id":           row.ExceptionID,
+				"service_name":           row.ServiceName,
+				"span_name":              sanitizeText(row.SpanName, maxSanitizedTextLen),
+				"exception_type":         sanitizeText(row.ExceptionType, maxSanitizedTextLen),
+				"deployment_environment": row.DeploymentEnvironment,
+				"count":                  row.Count,
+				"url":                    row.URL,
+			},
+		})
+	}
+	return events, next, nil
+}
+
+func (m *Manager) pollServiceDeviations(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
+	maxServices := intArg(args, "max_services", apm.DeviationResultCap)
+	windowEnd := now.Truncate(time.Minute)
+	deviations, err := apm.QueryServiceDeviations(ctx, m.httpClient, m.cfg, apm.DeviationArgs{
+		ServiceName:  stringArg(args, "service_name"),
+		Env:          stringArg(args, "env"),
+		StartTimeISO: windowEnd.Add(-15 * time.Minute).Format(time.RFC3339),
+		EndTimeISO:   windowEnd.Format(time.RFC3339),
+		MaxServices:  maxServices,
+	})
+	if err != nil {
+		return nil, prev, err
+	}
+
+	next := cloneCursorState(prev, now)
+	events := serviceDeviationOccurrences(serviceDeviationTransitionInput{
+		entries:   deviations.Entries,
+		previous:  prev,
+		next:      next,
+		bootstrap: bootstrap,
+		now:       now,
+	})
+	return events, next, nil
+}
+
+type serviceDeviationTransitionInput struct {
+	entries   []apm.LeaderboardEntry
+	previous  cursorState
+	next      cursorState
+	bootstrap bool
+	now       time.Time
+}
+
+func serviceDeviationOccurrences(in serviceDeviationTransitionInput) []EventOccurrence {
+	var events []EventOccurrence
+	for _, entry := range in.entries {
+		key := entry.ServiceName + "|" + entry.Env + "|" + entry.SignalCategory
+		sig := entry.Comparison.Classification
+		prevSig, existed := in.previous.State[key]
+		in.next.State[key] = sig
+		if in.bootstrap || (in.previous.Overflow && !existed) || (existed && prevSig == sig) || (sig != "regression" && sig != "shift") {
+			continue
+		}
+		eventID := deterministicID("dev", key, sig,
+			strconv.FormatFloat(entry.Comparison.Baseline.Value, 'g', -1, 64),
+			strconv.FormatFloat(entry.Comparison.Current.Value, 'g', -1, 64))
+		if hasSeenID(in.next.Seen, eventID) {
+			continue
+		}
+		in.next.Seen = appendSeenID(in.next.Seen, eventID)
+		var rel float64
+		if entry.Comparison.RelativeDelta != nil {
+			rel = *entry.Comparison.RelativeDelta
+		}
+		events = appendOccurrence(events, in.next, EventOccurrence{
+			EventID:   eventID,
+			Name:      EventServiceDeviation,
+			Timestamp: in.now.Format(time.RFC3339),
+			Data: map[string]any{
+				"service_name":    entry.ServiceName,
+				"env":             entry.Env,
+				"signal_category": entry.SignalCategory,
+				"baseline":        entry.Comparison.Baseline.Value,
+				"current":         entry.Comparison.Current.Value,
+				"delta_percent":   rel,
+			},
+		})
+	}
+	return events
+}
+
+func (m *Manager) pollEmergingLogPatterns(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
+	serviceName := stringArg(args, "service_name")
+	start := now.Add(-15 * time.Minute)
+	var changeFactorPtr *float64
+	if rawFactor, ok := args["change_factor"].(float64); ok && rawFactor > 1 {
+		changeFactorPtr = &rawFactor
+	}
+	var severityFilters []string
+	if severity := stringArg(args, "severity_text"); severity != "" {
+		severityFilters = []string{severity}
+	}
+	queried, err := logs.QueryEmergingLogPatterns(ctx, m.httpClient, m.cfg, logs.GetEmergingLogPatternsArgs{
+		LogPatternScopeArgs: logs.LogPatternScopeArgs{
+			ServiceName:     serviceName,
+			Env:             stringArg(args, "env"),
+			SeverityFilters: severityFilters,
+			StartTimeISO:    start.Format(time.RFC3339),
+			EndTimeISO:      now.Format(time.RFC3339),
+		},
+		MinCount:     intArg(args, "min_count", 0),
+		ChangeFactor: changeFactorPtr,
+	})
+	if err != nil {
+		return nil, prev, err
+	}
+
+	next := cloneCursorState(prev, now)
+	var events []EventOccurrence
+	for _, pattern := range queried.Response.Patterns {
+		if pattern.Change != "new" && pattern.Change != "increased" {
+			continue
+		}
+		eventID := deterministicID("log", queried.Response.Service, queried.Response.Env, pattern.Template, pattern.Change)
+		if hasSeenID(next.Seen, eventID) {
+			continue
+		}
+		next.Seen = appendSeenID(next.Seen, eventID)
+		if bootstrap {
+			continue
+		}
+		data := map[string]any{
+			"service":        queried.Response.Service,
+			"env":            queried.Response.Env,
+			"template":       sanitizeText(pattern.Template, maxSanitizedTextLen),
+			"change":         pattern.Change,
+			"current_count":  pattern.Current.Count,
+			"baseline_count": pattern.Baseline.Count,
+			"sample":         sanitizeText(pattern.Sample, maxSanitizedTextLen),
+		}
+		if pattern.Ratio != nil {
+			data["ratio"] = *pattern.Ratio
+		}
+		events = appendOccurrence(events, next, EventOccurrence{
+			EventID:   eventID,
+			Name:      EventLogEmergingPattern,
+			Timestamp: now.Format(time.RFC3339),
+			Data:      data,
+		})
+	}
+	return events, next, nil
+}
+
+func (m *Manager) pollLoopRuns(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
+	args, prev, bootstrap, now := in.args, in.previous, in.bootstrap, in.now
+	items, err := apiloops.ListLoops(ctx, last9api.NewClient(m.httpClient, m.cfg), stringArg(args, "query"))
+	if err != nil {
+		return nil, prev, err
+	}
+
+	loopFilter := stringArg(args, "loop_id")
+	statusFilter := stringArg(args, "status")
+	next := cloneCursorState(prev, now)
+	var events []EventOccurrence
+	for _, item := range items {
+		if loopFilter != "" && item.ID != loopFilter {
+			continue
+		}
+		if item.LastRun == nil || item.LastRun.ID == "" {
+			continue
+		}
+		if statusFilter != "" && !strings.EqualFold(item.LastRun.Status, statusFilter) {
+			continue
+		}
+		runKey := item.LastRun.ID + ":" + item.LastRun.Status
+		prevKey, existed := prev.State[item.ID]
+		next.State[item.ID] = runKey
+		if bootstrap || (prev.Overflow && !existed) || (existed && prevKey == runKey) {
+			continue
+		}
+		eventID := deterministicID("loop", item.ID, item.LastRun.ID, item.LastRun.Status)
+		if hasSeenID(next.Seen, eventID) {
+			continue
+		}
+		next.Seen = appendSeenID(next.Seen, eventID)
+		events = appendOccurrence(events, next, EventOccurrence{
+			EventID:   eventID,
+			Name:      EventLoopRunCompleted,
+			Timestamp: firstNonEmpty(item.LastRun.StartedAt, now.Format(time.RFC3339)),
+			Data: map[string]any{
+				"loop_id":     item.ID,
+				"loop_name":   sanitizeText(item.Name, maxSanitizedTextLen),
+				"action_mode": item.ActionMode,
+				"run_id":      item.LastRun.ID,
+				"run_status":  item.LastRun.Status,
+				"started_at":  item.LastRun.StartedAt,
+				"throttled":   item.LastRun.Throttled,
+				"skipped":     item.LastRun.Skipped,
+				"skip_reason": sanitizeText(item.LastRun.SkipReason, maxSanitizedTextLen),
+			},
+		})
+	}
+	return events, next, nil
+}
+
+func cloneCursorState(prev cursorState, now time.Time) cursorState {
+	stateCopy := make(map[string]string, len(prev.State))
+	for k, v := range prev.State {
+		stateCopy[k] = v
+	}
+	return cursorState{
+		Version:        cursorVersion,
+		Event:          prev.Event,
+		Owner:          prev.Owner,
+		SinceMs:        now.UnixMilli(),
+		LastTimestamp:  prev.LastTimestamp,
+		LastID:         prev.LastID,
+		Seen:           append([]string(nil), prev.Seen...),
+		BoundarySeen:   append([]string(nil), prev.BoundarySeen...),
+		BoundaryHash:   prev.BoundaryHash,
+		BoundaryTarget: prev.BoundaryTarget,
+		State:          stateCopy,
+		Overflow:       prev.Overflow,
+	}
+}
+
+func decodeListCursor(cursor string) (int, error) {
+	if cursor == "" {
+		return 0, nil
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(string(decoded))
+}
+
+func deterministicID(prefix string, parts ...string) string {
+	sortKeys := make([]string, len(parts))
+	copy(sortKeys, parts)
+	hasher := sha256.New()
+	for _, part := range sortKeys {
+		hasher.Write([]byte(part))
+		hasher.Write([]byte{0})
+	}
+	return prefix + "-" + hex.EncodeToString(hasher.Sum(nil)[:10])
+}
+
+func sanitizeText(raw string, limit int) string {
+	cleaned := scriptBlockPattern.ReplaceAllString(raw, " ")
+	cleaned = htmlTagPattern.ReplaceAllString(cleaned, " ")
+	cleaned = whitespacePattern.ReplaceAllString(strings.TrimSpace(cleaned), " ")
+	if limit > 0 && len(cleaned) > limit {
+		return cleaned[:limit] + "…"
+	}
+	return cleaned
+}
+
+func stringArg(args map[string]any, key string) string {
+	value, _ := args[key].(string)
+	return strings.TrimSpace(value)
+}
+
+func intArg(args map[string]any, key string, fallback int) int {
+	switch value := args[key].(type) {
+	case float64:
+		return int(value)
+	case int:
+		return value
+	case json.Number:
+		if parsed, err := value.Int64(); err == nil {
+			return int(parsed)
+		}
+	}
+	return fallback
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func sortStringsCopy(values []string) []string {
+	out := append([]string(nil), values...)
+	sort.Strings(out)
+	return out
+}

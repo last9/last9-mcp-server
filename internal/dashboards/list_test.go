@@ -38,7 +38,7 @@ func TestListDashboardsHandler_ReturnsJSON(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected reference_url in meta, got %v", result.Meta)
 	}
-	if refURL != "/v2/organizations/test-org/dashboards" {
+	if refURL != "https://app.last9.io/v2/organizations/test-org/dashboards" {
 		t.Fatalf("reference_url %q", refURL)
 	}
 }
@@ -143,9 +143,12 @@ func TestListDashboardsDefaultPageStaysUnderResponseBound(t *testing.T) {
 		t.Fatalf("got %d dashboards, total %d, next_cursor %q", len(page.Dashboards), page.Total, page.NextCursor)
 	}
 	for key := range page.Dashboards[0] {
-		if key != "id" && key != "name" && key != "updated_at" && key != "created_by" && key != "locked" {
-			t.Errorf("listed field %q, want only summary and lock metadata", key)
+		if key != "id" && key != "name" && key != "updated_at" && key != "created_by" && key != "locked" && key != "url" {
+			t.Errorf("listed field %q, want only summary, url and lock metadata", key)
 		}
+	}
+	if u, _ := page.Dashboards[0]["url"].(string); !strings.HasPrefix(u, "https://app.last9.io/v2/organizations/") {
+		t.Errorf("listed url = %q, want absolute dashboard link", u)
 	}
 }
 

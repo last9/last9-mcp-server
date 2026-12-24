@@ -21,15 +21,18 @@ const (
 )
 
 var (
-	upstreamBodyURLPattern    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
-	upstreamBodyBearerPattern = regexp.MustCompile(`(?i)\bbearer\s+[^\s"',}]+`)
-	upstreamBodySecretPattern = regexp.MustCompile(`(?i)\b(` + CredentialKeyAlternation + `)\b"?\s*[:=]\s*"?[^"',}\s]+`)
+	upstreamBodyURLPattern           = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
+	upstreamBodyBearerPattern        = regexp.MustCompile(`(?i)\bbearer\s+[^\s"',}]+`)
+	upstreamBodySecretPattern        = regexp.MustCompile(`(?i)\b(` + CredentialKeyAlternation + `)\b"?\s*[:=]\s*"?[^"',}\s]+`)
+	upstreamBodyJWTPattern           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	upstreamBodyPrefixedTokenPattern = regexp.MustCompile(`\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b`)
+	upstreamConfigCodePattern        = regexp.MustCompile(`^ERR_[A-Z0-9_]{1,48}$`)
 )
 
-// CredentialKeyAlternation is shared with the log sample-body sanitizer, which
-// needs its own compiled pattern (capture groups preserve the key) but must
+// CredentialKeyAlternation is shared with the log sample-body sanitizer and the
+// Code Mode evidence redactor, which compile their own patterns but must
 // redact the same key names.
-const CredentialKeyAlternation = `token|api[_-]?key|secret|password|authorization`
+const CredentialKeyAlternation = `token|api[_.-]?key|secret|password|authorization`
 
 // SanitizeUpstreamBody redacts URLs/credentials, strips controls, and bounds size
 // so 400 bodies can be relayed to the model without leaking internals.
@@ -37,6 +40,8 @@ func SanitizeUpstreamBody(raw string) string {
 	cleaned := upstreamBodyURLPattern.ReplaceAllString(raw, "[redacted-url]")
 	cleaned = upstreamBodyBearerPattern.ReplaceAllString(cleaned, "[redacted-credential]")
 	cleaned = upstreamBodySecretPattern.ReplaceAllString(cleaned, "[redacted-credential]")
+	cleaned = upstreamBodyJWTPattern.ReplaceAllString(cleaned, "[redacted-credential]")
+	cleaned = upstreamBodyPrefixedTokenPattern.ReplaceAllString(cleaned, "[redacted-credential]")
 	cleaned = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' || r == '\t' {
 			return ' '
@@ -59,6 +64,7 @@ func SanitizeUpstreamBody(raw string) string {
 type UpstreamHTTPError struct {
 	StatusCode int
 	Body       string
+	ErrorCode  string
 	message    string
 }
 
@@ -114,13 +120,50 @@ func NewUpstreamHTTPError(resp *http.Response, op string, hint ...string) error 
 		}
 		return upstreamErr
 	}
-	var body string
+	var body, errorCode string
 	if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
 		body = ReadLimitedResponseBody(resp.Body, 4<<10)
+	} else if status >= http.StatusInternalServerError {
+		errorCode = ReadUpstreamConfigurationCode(resp.Body)
 	} else {
 		DrainResponseBody(resp.Body)
 	}
-	return &UpstreamHTTPError{StatusCode: status, Body: body, message: fmt.Sprintf("%s failed with HTTP %d. %s", op, status, upstreamStatusAdvice(status))}
+	message := fmt.Sprintf("%s failed with HTTP %d. %s", op, status, upstreamStatusAdvice(status))
+	if errorCode != "" {
+		message = fmt.Sprintf("%s failed with HTTP %d. The backend reported %s. This is a configuration error; retrying will not help.", op, status, errorCode)
+	}
+	return &UpstreamHTTPError{StatusCode: status, Body: body, ErrorCode: errorCode, message: message}
+}
+
+func ReadUpstreamConfigurationCode(body io.Reader) string {
+	raw := ReadLimitedResponseBody(body, 4<<10)
+	var envelope struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(raw), &envelope) != nil || !upstreamConfigCodePattern.MatchString(envelope.Error) {
+		return ""
+	}
+	return envelope.Error
+}
+
+func UpstreamConfigurationErrorMessage(code, region string) string {
+	location := ""
+	if region = strings.TrimSpace(region); region != "" {
+		location = " for region " + region
+	}
+	return fmt.Sprintf("The backend reported %s%s. This is a configuration error; retrying will not help. If this data is in another region, pass `region`.", code, location)
+}
+
+func UpstreamConfigurationError(err error, region string) (error, bool) {
+	var upstream *UpstreamHTTPError
+	if !errors.As(err, &upstream) || upstream.ErrorCode == "" {
+		return nil, false
+	}
+	return &UpstreamHTTPError{
+		StatusCode: upstream.StatusCode,
+		ErrorCode:  upstream.ErrorCode,
+		message:    UpstreamConfigurationErrorMessage(upstream.ErrorCode, region),
+	}, true
 }
 
 func upstreamErrorCode(body string) string {

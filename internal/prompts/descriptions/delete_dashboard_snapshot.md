@@ -1,1 +1,1 @@
-Delete a frozen dashboard snapshot by ID.
+Permanently delete a frozen dashboard snapshot by ID. Find IDs with list_dashboard_snapshots (requires dashboard_id). Deletes only the snapshot, not the live dashboard; cannot be undone.

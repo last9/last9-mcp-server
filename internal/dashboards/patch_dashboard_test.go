@@ -315,6 +315,30 @@ func TestPatchDashboard_SetVariable(t *testing.T) {
 	}
 }
 
+func TestPatchDashboard_RejectsIncompleteVariableWithoutWriting(t *testing.T) {
+	ps := newPatchServer(t)
+	_, err := ps.patch(t, `[{"op":"set_variable","variable":{"target":"zone","display_name":"Zone"}}]`)
+	want := `ops[0] (set_variable): variable.type is required; supported types are static, label and adhoc; for a metric label use type "label", source "zone", and optional matches ["metric_name"]; nothing was written`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	if len(ps.puts) != 0 {
+		t.Fatalf("PUT count = %d, want 0", len(ps.puts))
+	}
+}
+
+func TestPatchDashboard_RejectsVariableNameWithoutTargetBeforeWriting(t *testing.T) {
+	ps := newPatchServer(t)
+	_, err := ps.patch(t, `[{"op":"set_variable","variable":{"name":"zone","type":"static","values":["prod"]}}]`)
+	want := `ops[0] (set_variable): variable.target is required; nothing was written`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	if len(ps.puts) != 0 {
+		t.Fatalf("PUT count = %d, want 0", len(ps.puts))
+	}
+}
+
 func TestPatchDashboard_PreservesMetadataAndSendsRegion(t *testing.T) {
 	ps := newPatchServer(t)
 	result, err := ps.patch(t, `[{"op":"set_title","title":"x"}]`)
@@ -327,7 +351,7 @@ func TestPatchDashboard_PreservesMetadataAndSendsRegion(t *testing.T) {
 	if len(ps.gets) != 2 || ps.gets[0] != "region=us-east-1" || ps.gets[1] != "region=us-east-1" {
 		t.Fatalf("GET queries %v", ps.gets)
 	}
-	if ref, _ := result.Meta["reference_url"].(string); ref != "/v2/organizations/test-org/dashboards/dash-1" {
+	if ref, _ := result.Meta["reference_url"].(string); ref != "https://app.last9.io/v2/organizations/test-org/dashboards/dash-1" {
 		t.Fatalf("reference_url %q", ref)
 	}
 }
@@ -683,6 +707,8 @@ func TestPatchDashboard_InvalidOpNamesIndexAndSkipsWrite(t *testing.T) {
 		wantErr string
 		wantGet bool
 	}{
+		{name: "add_panel invalid mode", ops: `[{"op":"add_panel","panel":{"queries":[{"type":"metrics"}]}}]`, wantErr: "queries[0].type: got"},
+		{name: "update_panel invalid mode", ops: `[{"op":"update_panel","panel_id":"p1","fields":{"queries":[{"type":"metrics"}]}}]`, wantErr: "queries[0].type: got"},
 		{name: "no ops", ops: `[]`, wantErr: "ops must contain at least one op"},
 		{name: "unknown op", ops: `[{"op":"set_title","title":"x"},{"op":"rename"}]`, wantErr: `ops[1]: unknown op "rename"`},
 		{name: "add_panel without panel", ops: `[{"op":"add_panel"}]`, wantErr: "ops[0] (add_panel): panel is required"},

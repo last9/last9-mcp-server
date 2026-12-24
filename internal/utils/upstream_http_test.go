@@ -106,6 +106,42 @@ func TestNewUpstreamHTTPErrorDrains502Body(t *testing.T) {
 	}
 }
 
+func TestReadUpstreamConfigurationCodeAllowlistsMachineCodes(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "configuration code", body: `{"error":"ERR_S3_CONFIG_MISSING"}`, want: "ERR_S3_CONFIG_MISSING"},
+		{name: "free text", body: `{"error":"storage is missing"}`},
+		{name: "lowercase", body: `{"error":"ERR_s3_CONFIG_MISSING"}`},
+		{name: "too long", body: `{"error":"ERR_` + strings.Repeat("A", 49) + `"}`},
+		{name: "html", body: `<html>internal.example</html>`},
+		{name: "empty", body: ``},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := ReadUpstreamConfigurationCode(strings.NewReader(test.body)); got != test.want {
+				t.Fatalf("code = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestNewUpstreamHTTPErrorDoesNotRecommendUnsupportedRegionArgument(t *testing.T) {
+	err := NewUpstreamHTTPError(&http.Response{
+		StatusCode: http.StatusInternalServerError,
+		Body:       io.NopCloser(strings.NewReader(`{"error":"ERR_S3_CONFIG_MISSING"}`)),
+	}, "alerts")
+	got := err.Error()
+	if !strings.Contains(got, "ERR_S3_CONFIG_MISSING") {
+		t.Fatalf("configuration code missing from error: %s", got)
+	}
+	if strings.Contains(got, "region") {
+		t.Fatalf("generic upstream error recommends an unsupported argument: %s", got)
+	}
+}
+
 func TestNewUpstreamHTTPErrorTimeoutAndRateLimitGuideRetry(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -141,6 +177,30 @@ func TestSanitizeUpstreamBodyRedactsAndBounds(t *testing.T) {
 	}
 	if !utf8.ValidString(got) {
 		t.Fatalf("invalid utf8: %q", got)
+	}
+}
+
+func TestSanitizeUpstreamBodyRedactsBareTokensAndPreservesProse(t *testing.T) {
+	secrets := []string{
+		"sk-proj-AbCdEfGhIjKlMnOpQrSt",
+		"ghp_1234567890AbCdEfGhIj",
+		"xoxb-1234567890-abcdef",
+		"AKIAIOSFODNN7EXAMPLE",
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+	}
+	for _, secret := range secrets {
+		got := SanitizeUpstreamBody("invalid value " + secret + " rejected")
+		if strings.Contains(got, secret) {
+			t.Errorf("SanitizeUpstreamBody leaked bare secret %q: %s", secret, got)
+		}
+		if !strings.Contains(got, "[redacted-credential]") {
+			t.Errorf("SanitizeUpstreamBody did not replace %q with marker: %s", secret, got)
+		}
+	}
+	for _, prose := range []string{"invalid token is required", "token expired"} {
+		if got := SanitizeUpstreamBody(prose); got != prose {
+			t.Errorf("SanitizeUpstreamBody(%q) = %q, want unchanged", prose, got)
+		}
 	}
 }
 

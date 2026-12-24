@@ -17,12 +17,12 @@ import (
 )
 
 type ServiceOperationsSummaryArgs struct {
-	Limit           *int    `json:"limit,omitempty" jsonschema:"Maximum number of operations, ranked by descending requests per minute. Positive integer; omitted returns all operations."`
-	ServiceName     string  `json:"service_name" jsonschema:"(Required) Name of the service to get operations summary for"`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
-	Env             string  `json:"env,omitempty" jsonschema:"(Optional) Exact environment name, e.g. production. Default all environments (empty or .*). Anchored forms like ^production$ are accepted and matched exactly. Alternation (a|b) and wildcards (prod.*) are rejected; list names with get_service_environments, or use get_service_summary for regex matching."`
+	Limit           *int    `json:"limit,omitempty" jsonschema:"Top operations by descending requests/minute. Positive, default all."`
+	ServiceName     string  `json:"service_name" jsonschema:"(Required) Service name"`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Ignored with both bounds."`
+	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. For regex use get_service_summary."`
 }
 
 type ServiceOperationsSummaryResponse struct {
@@ -42,10 +42,10 @@ type ServiceOperationSummary struct {
 	MessagingSystem string             `json:"messaging_system,omitempty"`
 	NetPeerName     string             `json:"net_peer_name,omitempty"`
 	RPCSystem       string             `json:"rpc_system,omitempty"`
-	Throughput      float64            `json:"throughput"`
-	ErrorRate       float64            `json:"error_rate"`
-	ResponseTime    map[string]float64 `json:"response_time"`
-	ErrorPercent    float64            `json:"error_percent"`
+	Throughput      float64            `json:"throughput" jsonschema:"Requests per minute in the query window"`
+	ErrorRate       float64            `json:"error_rate" jsonschema:"Errors as a percentage of requests"`
+	ResponseTime    map[string]float64 `json:"response_time" jsonschema:"Latency values in milliseconds, keyed by percentile"`
+	ErrorPercent    float64            `json:"error_percent" jsonschema:"Errors as a percentage of requests"`
 }
 
 func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ServiceOperationsSummaryArgs) (*mcp.CallToolResult, any, error) {
@@ -378,13 +378,10 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 					if valStr, ok := er.Value[1].(string); ok {
 						if errorRateVal, err := strconv.ParseFloat(valStr, 64); err == nil {
 							operation.ErrorRate = errorRateVal
+							operation.ErrorPercent = errorRateVal
 						}
 					}
 				}
-			}
-			// Calculate error percentage
-			if operation.Throughput > 0 {
-				operation.ErrorPercent = (operation.ErrorRate / operation.Throughput) * 100
 			}
 			operationsSummary = append(operationsSummary, operation)
 		}
@@ -438,13 +435,10 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 					if valStr, ok := er.Value[1].(string); ok {
 						if errorRateVal, err := strconv.ParseFloat(valStr, 64); err == nil {
 							operation.ErrorRate = errorRateVal
+							operation.ErrorPercent = errorRateVal
 						}
 					}
 				}
-			}
-			// Calculate error percentage
-			if operation.Throughput > 0 {
-				operation.ErrorPercent = (operation.ErrorRate / operation.Throughput) * 100
 			}
 			operationsSummary = append(operationsSummary, operation)
 		}
@@ -498,13 +492,10 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 					if valStr, ok := er.Value[1].(string); ok {
 						if errorRateVal, err := strconv.ParseFloat(valStr, 64); err == nil {
 							operation.ErrorRate = errorRateVal
+							operation.ErrorPercent = errorRateVal
 						}
 					}
 				}
-			}
-			// Calculate error percentage
-			if operation.Throughput > 0 {
-				operation.ErrorPercent = (operation.ErrorRate / operation.Throughput) * 100
 			}
 			operationsSummary = append(operationsSummary, operation)
 		}
@@ -561,13 +552,10 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 					if valStr, ok := er.Value[1].(string); ok {
 						if errorRateVal, err := strconv.ParseFloat(valStr, 64); err == nil {
 							operation.ErrorRate = errorRateVal
+							operation.ErrorPercent = errorRateVal
 						}
 					}
 				}
-			}
-			// Calculate error percentage
-			if operation.Throughput > 0 {
-				operation.ErrorPercent = (operation.ErrorRate / operation.Throughput) * 100
 			}
 			operationsSummary = append(operationsSummary, operation)
 		}
@@ -606,7 +594,7 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 		}
 
 		// Build deep link URL
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildAPMServiceLink(startTimeParam*1000, endTimeParam*1000, serviceName, deeplink.APMCatalogEnvExact(literalEnv), "operations")
 
 		return &mcp.CallToolResult{

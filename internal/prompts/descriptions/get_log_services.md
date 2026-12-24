@@ -1,0 +1,3 @@
+Find services sending logs, including log-only services. Returns name, envs, physical indexes and last_seen (RFC3339 or null). Sorted by name, or by word-order-independent similarity (%) then name for a query.
+
+ISO bounds override lookback. Empty results with no explicit window retry once over 4 days. Check note for retry or incomplete discovery. If truncated, report “returned of total”. Confirm absence with `get_logs`.

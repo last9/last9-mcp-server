@@ -1,0 +1,169 @@
+package events
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+)
+
+const (
+	// NotifyActive is emitted once when an events/stream subscription becomes live.
+	NotifyActive = "notifications/events/active"
+	// NotifyEvent is emitted for each event occurrence on an events/stream subscription.
+	NotifyEvent = "notifications/events/event"
+	// NotifyHeartbeat is emitted during quiet intervals with the latest cursor.
+	NotifyHeartbeat = "notifications/events/heartbeat"
+	// NotifyError is emitted when an upstream poll fails transiently on a stream.
+	NotifyError = "notifications/events/error"
+)
+
+// NotificationSender delivers JSON-RPC notifications for an active stream.
+type NotificationSender interface {
+	SendNotification(ctx context.Context, method string, params any) error
+}
+
+// RunStream executes an events/stream subscription until ctx is cancelled or delivery fails.
+func RunStream(
+	ctx context.Context, manager *Manager, params *StreamEventsParams, sender NotificationSender,
+) (*StreamEventsResult, error) {
+	if params == nil || strings.TrimSpace(params.Name) == "" {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing event name"}
+	}
+	descriptor, ok := LookupDescriptor(manager.served, manager.cfg.ToolFilter.ReadOnly, params.Name)
+	if !ok {
+		return nil, NewEventsError(CodeNotFound, fmt.Sprintf("unknown or disabled event %q", params.Name), map[string]string{"kind": "event"})
+	}
+	if !SupportsDelivery(descriptor, DeliveryModePush) {
+		return nil, NewEventsError(CodeUnsupported, fmt.Sprintf("event %q does not support push delivery", params.Name), map[string]string{"feature": "deliveryMode", "value": DeliveryModePush})
+	}
+	if _, err := ValidateEventArguments(descriptor, params.Arguments); err != nil {
+		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
+	}
+
+	subID := manager.nextSubscriptionID()
+	meta := map[string]any{SubscriptionIDMetaKey: subID}
+
+	initialPoll, err := manager.Poll(ctx, &PollEventsParams{
+		Name:      params.Name,
+		Arguments: params.Arguments,
+		Cursor:    params.Cursor,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	heartbeatInterval := streamHeartbeatInterval(params.HeartbeatMs, manager.defaultHeartbeatMs)
+	if err := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{
+		Cursor: initialPoll.acceptedCursor, Truncated: initialPoll.Truncated,
+		HeartbeatMs: heartbeatInterval.Milliseconds(), Meta: meta,
+	}); err != nil {
+		return nil, err
+	}
+
+	cursor := initialPoll.Cursor
+	for _, occurrence := range initialPoll.Events {
+		occurrence.Meta = mergeOccurrenceMeta(occurrence.Meta, subID)
+		if err := sender.SendNotification(ctx, NotifyEvent, occurrence); err != nil {
+			return nil, err
+		}
+		cursor = occurrence.Cursor
+	}
+
+	pollInterval := streamPollInterval(initialPoll.NextPollMs, manager.defaultPollMs)
+	lastSignal := manager.now()
+
+	pollTimer := time.NewTimer(pollInterval)
+	defer pollTimer.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return &StreamEventsResult{ResultType: "complete"}, nil
+		case <-pollTimer.C:
+			polled, pollErr := manager.Poll(ctx, &PollEventsParams{
+				Name:      params.Name,
+				Arguments: params.Arguments,
+				Cursor:    cursor,
+			})
+			if ctx.Err() != nil {
+				return &StreamEventsResult{ResultType: "complete"}, nil
+			}
+			if pollErr != nil {
+				if sendErr := sender.SendNotification(ctx, NotifyError, ErrorNotificationParams{
+					Code:    jsonrpc.CodeInternalError,
+					Message: pollErr.Error(),
+					Meta:    meta,
+				}); sendErr != nil {
+					return nil, sendErr
+				}
+				lastSignal = manager.now()
+				pollTimer.Reset(min(pollInterval*2, 30*time.Second))
+				continue
+			}
+
+			if len(polled.Events) > 0 {
+				for _, occurrence := range polled.Events {
+					occurrence.Meta = mergeOccurrenceMeta(occurrence.Meta, subID)
+					if sendErr := sender.SendNotification(ctx, NotifyEvent, occurrence); sendErr != nil {
+						return nil, sendErr
+					}
+					cursor = occurrence.Cursor
+				}
+				lastSignal = manager.now()
+			} else if manager.now().Sub(lastSignal) >= heartbeatInterval {
+				cursor = polled.Cursor
+				if sendErr := sender.SendNotification(ctx, NotifyHeartbeat, HeartbeatNotificationParams{
+					Cursor: cursor,
+					Meta:   meta,
+				}); sendErr != nil {
+					return nil, sendErr
+				}
+				lastSignal = manager.now()
+			}
+
+			pollTimer.Reset(streamPollInterval(polled.NextPollMs, manager.defaultPollMs))
+		}
+	}
+}
+
+func mergeOccurrenceMeta(existing map[string]any, subID string) map[string]any {
+	merged := make(map[string]any, len(existing)+1)
+	for key, value := range existing {
+		merged[key] = value
+	}
+	merged[SubscriptionIDMetaKey] = subID
+	return merged
+}
+
+func (m *Manager) nextSubscriptionID() string {
+	seq := atomic.AddInt64(&m.subSeq, 1)
+	return fmt.Sprintf("sub-%d-%d", m.now().UnixNano(), seq)
+}
+
+func streamPollInterval(suggestedMs, fallbackMs int64) time.Duration {
+	ms := fallbackMs
+	if suggestedMs > 0 {
+		ms = suggestedMs
+	}
+	if ms < minStreamPollMs && fallbackMs >= minStreamPollMs {
+		ms = minStreamPollMs
+	}
+	if ms <= 0 {
+		ms = 500
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+func streamHeartbeatInterval(requestedMs, defaultMs int64) time.Duration {
+	if requestedMs > 0 {
+		return time.Duration(requestedMs) * time.Millisecond
+	}
+	if defaultMs > 0 {
+		return time.Duration(defaultMs) * time.Millisecond
+	}
+	return time.Duration(defaultHeartbeatMs) * time.Millisecond
+}

@@ -16,6 +16,10 @@ var namedCapturePattern = regexp.MustCompile(`\(\?P<([^>]+)>`)
 // validNamedCaptureName is the Go regexp named-group alphabet (no `$`, hyphens, etc.).
 var validNamedCaptureName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+var positionalRegexpLabel = regexp.MustCompile(`^\$[1-9][0-9]*$`)
+
+var quotedJSONParseKey = regexp.MustCompile("^`[A-Za-z0-9_@][A-Za-z0-9_.@/-]*`$")
+
 // Validation error categories for fail-closed log pipeline checks.
 // Stable strings — safe for metrics labels; never include customer payloads.
 const (
@@ -412,8 +416,18 @@ func validateParseStage(stage map[string]interface{}, stagePath string) error {
 		)
 	}
 
-	if labels, ok := stage["labels"].(map[string]interface{}); ok {
+	labels, hasLabels := stage["labels"].(map[string]interface{})
+	if hasLabels && parser != "regexp" {
 		for labelKey := range labels {
+			if parser == "json" {
+				if quotedJSONParseKey.MatchString(labelKey) {
+					continue
+				}
+				if strings.HasPrefix(labelKey, "@") && quotedJSONParseKey.MatchString("`"+labelKey+"`") {
+					return newLogValidationError(LogValidationInvalidField, stagePath+".labels."+labelKey,
+						fmt.Sprintf("JSON parse source key %q at %s starts with @; enclose the source key in backticks as %q", labelKey, stagePath+".labels", "`"+labelKey+"`"))
+				}
+			}
 			if !safeBodyKeyPattern.MatchString(labelKey) {
 				return newLogValidationError(
 					LogValidationInvalidField,
@@ -442,8 +456,54 @@ func validateParseStage(stage map[string]interface{}, stagePath string) error {
 		if err := validateRegexpNamedCaptures(pattern, stagePath+".pattern"); err != nil {
 			return err
 		}
+		if hasLabels {
+			return validateRegexpParseLabels(labels, pattern, stagePath+".labels")
+		}
 	}
 	return nil
+}
+
+// The regexp parser only accepts 1-based capture group numbers ("$1") as label
+// keys. Bare keys that merely repeat a named capture are allowed because the
+// sanitizer drops them.
+func validateRegexpParseLabels(labels map[string]interface{}, pattern, path string) error {
+	if isRedundantRegexpLabels(labels, pattern) {
+		return nil
+	}
+	keys := make([]string, 0, len(labels))
+	for key := range labels {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if !positionalRegexpLabel.MatchString(key) {
+			return newLogValidationError(
+				LogValidationInvalidField,
+				path+"."+key,
+				fmt.Sprintf(
+					"regexp parse labels key %q at %s must be a capture group number starting at $1 (e.g. \"$1\") — or omit labels: each (?P<name>…) capture is already available as attributes['name']; rename the capture group instead of aliasing it",
+					key, path,
+				),
+			)
+		}
+	}
+	return nil
+}
+
+func isRedundantRegexpLabels(labels map[string]interface{}, pattern string) bool {
+	if len(labels) == 0 {
+		return false
+	}
+	captures := map[string]struct{}{}
+	for _, m := range namedCapturePattern.FindAllStringSubmatch(pattern, -1) {
+		captures[m[1]] = struct{}{}
+	}
+	for key, alias := range labels {
+		if _, ok := captures[key]; !ok || alias != key {
+			return false
+		}
+	}
+	return true
 }
 
 func validateRegexpNamedCaptures(pattern, path string) error {

@@ -26,17 +26,22 @@ const (
 )
 
 type PreviewDashboardArgs struct {
-	Dashboard    map[string]any     `json:"dashboard,omitempty" jsonschema:"Unsaved dashboard object (name, panels, variables, time); mutually exclusive with id"`
-	ID           string             `json:"id,omitempty" jsonschema:"Saved dashboard ID for patch preview; requires ops and excludes dashboard"`
+	Dashboard    map[string]any     `json:"dashboard,omitempty" jsonschema:"Unsaved dashboard, excludes id. Logs use index_type and bare index_name."`
+	ID           string             `json:"id,omitempty" jsonschema:"Saved ID, requires ops and excludes dashboard"`
 	Ops          []PatchDashboardOp `json:"ops,omitempty" jsonschema:"Ordered patch operations; required with id, at most 100"`
 	StartTimeISO string             `json:"start_time_iso" jsonschema:"(Required) Window start in RFC3339, maximum window 24 hours"`
 	EndTimeISO   string             `json:"end_time_iso" jsonschema:"(Required) Window end in RFC3339, after start"`
 	Variables    map[string]any     `json:"variables,omitempty" jsonschema:"Scalar variable overrides; defaults to dashboard values then built-in values"`
+	Region       string             `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
 }
 
 func NewPreviewDashboardHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PreviewDashboardArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args PreviewDashboardArgs) (*mcp.CallToolResult, any, error) {
 		parsed, err := validatePreviewArgs(args)
+		if err != nil {
+			return nil, nil, err
+		}
+		cfg, err := cfg.ResolveRegion(args.Region)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -53,7 +58,7 @@ func NewPreviewDashboardHandler(client *http.Client, cfg models.Config) func(con
 		ctx, cancel := context.WithTimeout(ctx, previewTimeout)
 		defer cancel()
 		if args.ID != "" {
-			if _, err := resolveRegion(cfg, ""); err != nil {
+			if _, err := resolveRegion(cfg, args.Region); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -83,7 +88,7 @@ func NewPreviewDashboardHandler(client *http.Client, cfg models.Config) func(con
 		}
 		result := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}
 		if args.ID != "" {
-			result.Meta = deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildDashboardLink(args.ID))
+			result.Meta = deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildDashboardLink(args.ID))
 		}
 		return result, nil, nil
 	}

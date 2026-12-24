@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -9,10 +11,308 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"last9-mcp/internal/apm"
+	"last9-mcp/internal/toolsets"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const grafanaPanel = `{"title":"p","type":"timeseries","gridPos":{"x":0,"y":0,"w":24,"h":8},"queries":[{"legend":"l","query":"up","type":"prometheus"}]}`
+
+func TestGetAlertsRangeGuidance(t *testing.T) {
+	for _, history := range []bool{true, false} {
+		cfg := testToolRegistrationConfig()
+		cfg.ToolFilter.Tools = toolsets.Set{"get_alerts": {}}
+		want := toolErrorExpectation{contains: []string{"time_iso", "end_time", "window", "seconds", "3600", "longer"}, absent: []string{"private-rule"}}
+		if history {
+			cfg.ToolFilter.Tools["get_alert_rule_state"] = struct{}{}
+			want.contains = append(want.contains, "get_alert_rule_state", "start_time", "rule_name", "step")
+		} else {
+			want.absent = append(want.absent, "get_alert_rule_state")
+		}
+		session := connectTestSession(t, cfg, http.DefaultClient)
+		for _, args := range []string{
+			`{"start_time":10,"end_time":40}`,
+			`{"start_time":10,"end_time":7210,"rule_name":"private-rule"}`,
+		} {
+			result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_alerts", Arguments: json.RawMessage(args)})
+			assertToolError(t, result, want)
+		}
+	}
+}
+
+func TestAlertsRangeGuidanceUsesWindowLimit(t *testing.T) {
+	got := alertsRangeGuidance(42, true)
+	for _, want := range []string{"1-42", "42-second limit", "instead of shortening or splitting", "rule_name as an optional filter"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("alertsRangeGuidance() = %q, want it to contain %q", got, want)
+		}
+	}
+}
+
+func TestMetricStatusPatternGuidance(t *testing.T) {
+	for _, discovery := range []bool{true, false} {
+		cfg := testToolRegistrationConfig()
+		cfg.ToolFilter.Tools = toolsets.Set{"get_metric_status": {}}
+		want := toolErrorExpectation{contains: []string{"metric_name_pattern", "metric", `{__name__=~"example_.+"}`, "window_minutes", "narrower selector", "smaller window"}, absent: []string{"private-pattern"}}
+		if discovery {
+			cfg.ToolFilter.Tools["prometheus_label_values"] = struct{}{}
+			want.contains = append(want.contains, "prometheus_label_values", "__name__", "match_query")
+		} else {
+			want.absent = append(want.absent, "prometheus_label_values")
+		}
+		session := connectTestSession(t, cfg, http.DefaultClient)
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{
+			Name: "get_metric_status", Arguments: json.RawMessage(`{"metric_name_pattern":"private-pattern","window_minutes":15}`),
+		})
+		assertToolError(t, result, want)
+	}
+}
+
+func TestMetricStatusMetricNameCorrectionAndRetry(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	var query string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		var payload struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		query = payload.Query
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(api.Close)
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	cfg.ToolFilter.Tools = toolsets.Set{"get_metric_status": {}}
+	session := connectTestSession(t, cfg, api.Client())
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name: "get_metric_status", Arguments: json.RawMessage(`{"metric_name":"up","window_minutes":5}`),
+	})
+	assertToolError(t, result, toolErrorExpectation{
+		contains: []string{`unknown argument "metric_name"`, "Use metric for the metric name or PromQL selector"},
+		absent:   []string{"up"},
+	})
+	if got := upstreamCalls.Load(); got != 0 {
+		t.Fatalf("upstream calls after correction = %d, want 0", got)
+	}
+
+	result = callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name: "get_metric_status", Arguments: json.RawMessage(`{"metric":"up","window_minutes":5}`),
+	})
+	if result.IsError {
+		t.Fatalf("corrected retry returned an error: %v", result.Content)
+	}
+	if got := upstreamCalls.Load(); got != 1 {
+		t.Fatalf("upstream calls after retry = %d, want 1", got)
+	}
+	if !strings.Contains(query, `count(last_over_time({__name__="up"}[5m]))`) {
+		t.Errorf("retry query = %q, want corrected metric", query)
+	}
+}
+
+func TestCodeModeMetricStatusMetricNameCorrectionAndRetry(t *testing.T) {
+	var calls atomic.Int32
+	var got apm.GetMetricStatusArgs
+	handler := func(_ context.Context, _ *mcp.CallToolRequest, in apm.GetMetricStatusArgs) (*mcp.CallToolResult, any, error) {
+		calls.Add(1)
+		got = in
+		return &mcp.CallToolResult{}, nil, nil
+	}
+	entry, err := buildCodeModeEntry(&mcp.Tool{Name: "get_metric_status"}, handler, func(string) bool { return true })
+	if err != nil {
+		t.Fatalf("buildCodeModeEntry: %v", err)
+	}
+
+	result, err := entry.Call(context.Background(), map[string]any{"metric_name": "up", "window_minutes": 5})
+	if err != nil {
+		t.Fatalf("Code Mode correction: %v", err)
+	}
+	if result == nil || !result.IsError {
+		t.Fatalf("want Code Mode tool error, got %+v", result)
+	}
+	text := toolResultText(result)
+	for _, want := range []string{`unknown argument "metric_name"`, "Use metric for the metric name or PromQL selector"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in Code Mode tool error %q", want, text)
+		}
+	}
+	if strings.Contains(text, "up") {
+		t.Errorf("Code Mode tool error leaked argument value: %q", text)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("handler calls after correction = %d, want 0", got)
+	}
+
+	result, err = entry.Call(context.Background(), map[string]any{"metric": "up", "window_minutes": 5})
+	if err != nil {
+		t.Fatalf("Code Mode corrected retry: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("corrected retry returned an error: %v", result.Content)
+	}
+	if gotCalls := calls.Load(); gotCalls != 1 {
+		t.Fatalf("handler calls after retry = %d, want 1", gotCalls)
+	}
+	if got.Metric != "up" || got.WindowMinutes != 5 {
+		t.Errorf("handler args = %+v, want metric up and 5-minute window", got)
+	}
+}
+
+func TestDescribeAlertChartRuleIDGuidance(t *testing.T) {
+	session := newInMemoryClientSession(t)
+	for _, args := range []string{
+		`{"rule_id":"example-rule"}`,
+		`{"rule_id":"example-rule","surface":"discover-service","chart_key":"apdex","service_name":"example"}`,
+	} {
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "describe_alert_chart", Arguments: json.RawMessage(args)})
+		assertToolError(t, result, toolErrorExpectation{
+			contains: []string{"get_alert_config", "same rule_id", "surface", "chart_key", "service_name"},
+			absent:   []string{"example-rule"},
+		})
+	}
+}
+
+func TestGetDashboardAcceptsEitherIDSpellingAndRejectsNeither(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		if !strings.HasSuffix(r.URL.Path, "/dash-1") {
+			t.Errorf("path = %q, want dashboard dash-1", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example"}}`))
+	}))
+	t.Cleanup(api.Close)
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	session := connectTestSession(t, cfg, api.Client())
+	for _, args := range []string{`{"id":"dash-1"}`, `{"dashboard_id":"dash-1"}`} {
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_dashboard", Arguments: json.RawMessage(args)})
+		if result.IsError {
+			t.Fatalf("get_dashboard(%s) returned an error: %v", args, result.Content)
+		}
+	}
+
+	for _, args := range []string{`{}`, `{"id":""}`, `{"dashboard_id":""}`} {
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_dashboard", Arguments: json.RawMessage(args)})
+		assertToolError(t, result, toolErrorExpectation{contains: []string{"id or dashboard_id is required"}})
+	}
+	if got := upstreamCalls.Load(); got != 2 {
+		t.Errorf("upstream calls = %d, want 2", got)
+	}
+}
+
+func TestEntityNameGuidanceNamesOnlyServedTools(t *testing.T) {
+	for _, tc := range []struct {
+		toolsets string
+		tool     string
+		contains []string
+		absent   []string
+	}{
+		{
+			toolsets: "alerts",
+			tool:     "get_entity_kpis",
+			contains: []string{"Call get_alert_groups with alert_group_name", "pass its id as entity_id to get_entity_kpis"},
+		},
+		{
+			toolsets: "alerts",
+			tool:     "get_entity_alert_rules",
+			contains: []string{"Call get_alert_groups with alert_group_name", "select the intended group", "pass its id as entity_id to get_entity_alert_rules"},
+		},
+		{
+			toolsets: "investigate",
+			tool:     "get_entity_kpis",
+			contains: []string{"Ask for the alert group ID", "pass it as entity_id to get_entity_kpis"},
+			absent:   []string{"get_alert_groups"},
+		},
+	} {
+		t.Run(tc.toolsets+"/"+tc.tool, func(t *testing.T) {
+			filter, err := toolsets.NewFilter(tc.toolsets, false, "")
+			if err != nil {
+				t.Fatalf("NewFilter: %v", err)
+			}
+			cfg := testToolRegistrationConfig()
+			cfg.ToolFilter = filter
+			session := connectTestSession(t, cfg, http.DefaultClient)
+			result := callRegisteredTool(t, session, &mcp.CallToolParams{
+				Name:      tc.tool,
+				Arguments: json.RawMessage(`{"entity_name":"example"}`),
+			})
+			assertToolError(t, result, toolErrorExpectation{contains: tc.contains, absent: tc.absent})
+		})
+	}
+}
+
+func TestGetLogsServiceLogArgumentsNameOnlyServedRetry(t *testing.T) {
+	args := json.RawMessage(`{"service_name":"example-checkout","body_filters":["payment declined"],"limit":20,"lookback_minutes":60}`)
+	for _, serviceLogs := range []bool{true, false} {
+		cfg := testToolRegistrationConfig()
+		cfg.ToolFilter.Tools = toolsets.Set{"get_logs": {}}
+		want := toolErrorExpectation{contains: []string{`unexpected additional properties ["body_filters" "service_name"]`, "no discovery call is needed first"}}
+		if serviceLogs {
+			cfg.ToolFilter.Tools["get_service_logs"] = struct{}{}
+			want.contains = append(want.contains, "Retry now with get_service_logs and the same arguments.")
+		} else {
+			want.contains = append(want.contains, "Retry now with get_logs", "logjson_query", "ServiceName", "$contains")
+			want.absent = []string{"Retry now with get_service_logs"}
+		}
+		session := connectTestSession(t, cfg, http.DefaultClient)
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_logs", Arguments: args})
+		assertToolError(t, result, want)
+	}
+}
+
+func TestGetLogsArgumentCheckLeavesOtherShapesToTheSchema(t *testing.T) {
+	for _, args := range []string{
+		`{"logjson_query":[{"type":"filter","query":{"$eq":["ServiceName","api"]}}],"lookback_minutes":5}`,
+		`{"logjson_query":[],"foo":1}`,
+		`[]`,
+	} {
+		got, err := checkGetLogsArguments(json.RawMessage(args), func(string) bool { return true })
+		if err != nil || string(got) != args {
+			t.Errorf("checkGetLogsArguments(%s) = %s, %v; want arguments unchanged", args, got, err)
+		}
+	}
+}
+
+func TestGetTracesResponseModeExplainsNeutralRecoveryBeforeSchemaValidation(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamCalls.Add(1)
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	t.Cleanup(api.Close)
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	session := connectTestSession(t, cfg, api.Client())
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name: "get_traces",
+		Arguments: json.RawMessage(`{
+			"tracejson_query":[{"type":"filter","query":{"$eq":["ServiceName","synthetic-service"]}}],
+			"lookback_minutes":15,
+			"response_mode":"do-not-echo-this"
+		}`),
+	})
+
+	assertToolError(t, result, toolErrorExpectation{
+		contains: []string{
+			"omit response_mode",
+			"preserve the existing tracejson_query stages and time bounds",
+			"matching span rows",
+			"append an aggregate stage",
+			"count or percentile",
+		},
+		absent: []string{"do-not-echo-this"},
+	})
+	if got := upstreamCalls.Load(); got != 0 {
+		t.Errorf("upstream calls = %d, want 0", got)
+	}
+}
 
 func TestDashboardWritesNameEveryWrongFieldBeforeSchemaValidation(t *testing.T) {
 	session := newInMemoryClientSession(t)
@@ -129,7 +429,7 @@ func TestRegisteredDashboardWritesAcceptRoundTripDefaults(t *testing.T) {
 			writes.Add(1)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example"}}`))
+		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example","created_by":"user-7"}}`))
 	}))
 	t.Cleanup(api.Close)
 	session := connectTestSession(t, writeToolTestConfig(api.URL), api.Client())
@@ -159,7 +459,10 @@ func TestRegisteredDashboardWritesAcceptRoundTripDefaults(t *testing.T) {
 				}
 				wantReads := readsBefore
 				if tool == "update_dashboard" {
-					wantReads++
+					wantReads += 2
+					if text := toolResultText(result); !strings.Contains(text, `"created_by":"user-7"`) {
+						t.Fatalf("update result did not use stored dashboard: %s", text)
+					}
 				}
 				if got := reads.Load(); got != wantReads {
 					t.Fatalf("upstream reads = %d, want %d", got, wantReads)
@@ -271,5 +574,77 @@ func TestDashboardWritesNameEveryMistypedAlternativeField(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestServiceSummaryServiceArgumentNamesTheScopedRetry(t *testing.T) {
+	for _, name := range []string{"service_name", "service", "servicename", "Service", "service-name", "serviceName"} {
+		_, err := checkServiceSummaryArguments(json.RawMessage(fmt.Sprintf(`{%q:"example-checkout"}`, name)))
+		if err == nil {
+			t.Fatalf("%s was accepted by the fleet-wide tool", name)
+		}
+		for _, want := range []string{fmt.Sprintf("[%q]", name), `Retry now with get_service_performance_details {"service_name": "example-checkout"}`} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: missing %q in %q", name, want, err)
+			}
+		}
+	}
+	_, err := checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","lookback":30,"limit":5}`))
+	if err == nil || !strings.Contains(err.Error(), `["lookback" "service"]`) {
+		t.Errorf("rejection must name every unknown argument and no known one, got %v", err)
+	}
+	if _, err := checkServiceSummaryArguments(json.RawMessage(`{"sort_by":"request_count"}`)); err != nil {
+		t.Errorf("valid fleet call rejected: %v", err)
+	}
+}
+
+func TestServiceSummaryScopedRetryKeepsTheWindowAndEnv(t *testing.T) {
+	_, err := checkServiceSummaryArguments(json.RawMessage(`{"sort_by":"error_rate","service":"example-checkout","env":"^prod$","lookback_minutes":30,"start_time_iso":"2026-12-01T00:00:00Z","end_time_iso":"2026-12-01T01:00:00Z"}`))
+	want := `Retry now with get_service_performance_details {"service_name": "example-checkout", "start_time_iso": "2026-12-01T00:00:00Z", "end_time_iso": "2026-12-01T01:00:00Z", "lookback_minutes": 30, "env": "^prod$"}.`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("retry must carry the window and env, want %q in %v", want, err)
+	}
+}
+
+func TestServiceSummaryScopedRetryIsNotNamedWhenTheTargetWouldRejectIt(t *testing.T) {
+	for _, tc := range []struct{ args, reason string }{
+		{`"service":"example-checkout","lookback_minutes":"abc"`, "lookback_minutes"},
+		{`"service":"example-checkout","lookback_minutes":-5`, "lookback_minutes must be at least 1"},
+		{`"service":"example-checkout","lookback_minutes":99999999`, "time range too wide"},
+		{`"service":42`, "service_name"},
+		{`"service":""`, "service_name is required"},
+		{`"service":"example-checkout","env":"prod|staging"`, "looks like a regular expression"},
+		{`"service":"example-checkout","start_time_iso":"yesterday"`, "start_time_iso"},
+	} {
+		_, err := checkServiceSummaryArguments(json.RawMessage("{" + tc.args + "}"))
+		if err == nil {
+			t.Fatalf("%s was accepted by the fleet-wide tool", tc.args)
+		}
+		if strings.Contains(err.Error(), "Retry now") || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%s: want the reason %q and no verbatim retry, got %q", tc.args, tc.reason, err)
+		}
+	}
+	_, err := checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","lookback_minutes":1.5,"env":"(prod)"}`))
+	if want := `Retry now with get_service_performance_details {"service_name": "example-checkout", "lookback_minutes": 1.5, "env": "(prod)"}`; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("accepted values must still name the retry, want %q in %v", want, err)
+	}
+}
+
+func TestServiceSummaryConflictingServiceArgumentsNameNoRetry(t *testing.T) {
+	_, err := checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","service_name":"example-payments"}`))
+	if err == nil {
+		t.Fatal("conflicting service arguments were accepted")
+	}
+	for _, want := range []string{`service "example-checkout"`, `service_name "example-payments"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %q", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "Retry now") {
+		t.Errorf("a retry for one of two different services picks silently: %q", err)
+	}
+	_, err = checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","service_name":"example-checkout"}`))
+	if want := `Retry now with get_service_performance_details {"service_name": "example-checkout"}`; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("matching service arguments must name the retry, want %q in %v", want, err)
 	}
 }

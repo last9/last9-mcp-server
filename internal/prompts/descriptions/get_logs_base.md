@@ -1,4 +1,4 @@
-Pass JSON stages in `logjson_query`, never `pipeline`; **NOT SQL**/`stage`/`conditions`. Stages: `filter`|`parse`|`aggregate`|`window_aggregate` (no `transform`/`select`).
+Pass JSON stages in `logjson_query`, never `pipeline`.
 
 **Profile:** service→`get_service_profile`; `signal_shape`/`telemetry`. Stale→discovery; 400→`get_log_attributes_for_pipeline`, retry.
 
@@ -12,7 +12,7 @@ Pass JSON stages in `logjson_query`, never `pipeline`; **NOT SQL**/`stage`/`cond
 
 **window_aggregate:** type+function+as+window (not `aggregates`). Count: `{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["5","minutes"]}`. P99: `{"type":"window_aggregate","function":{"$quantile":[0.99,"attributes['latency_ms']"]},"as":"p99","window":["24","hours"],"groupby":{"attributes['route']":"route"}}`.
 
-**Percentiles:** Day-wise: exactly ONE get_logs call over the full half-open start_time_iso/end_time_iso range with one window_aggregate; NEVER one call per day; honor requested timezone. Parse, then use the canonical anchored numeric `$regex` shown: `^[0-9]+(?:\\.[0-9]+)?$`. It excludes non-matching values from percentile calculations; disclose that exclusion in the answer. Only report returned P99 values; empty result→say unavailable and stop (no count/sample substitute). Never template/merge/recombine aggregated percentile rows. Use a discovered normalized route. Raw URI: aggregate exact values; never normalize/merge later. If `l9_result.partial=true`, preserve rows and disclose partial coverage. Units: report source; never convert.
+**Percentiles:** Before any percentile aggregation, filter `ServiceName` to an exact service named by the user. Day-wise: exactly ONE get_logs call over the full half-open start_time_iso/end_time_iso range with one window_aggregate; NEVER one call per day; honor requested timezone. Parse, then use the canonical anchored numeric `$regex` shown: `^[0-9]+(?:\\.[0-9]+)?$`. It excludes non-matching values from percentile calculations; disclose that exclusion in the answer. Only report returned P99 values; empty result→say unavailable and stop (no count/sample substitute). Never template/merge/recombine aggregated percentile rows. Use a discovered normalized route. Raw URI: aggregate exact values; never normalize/merge later. If `l9_result.partial=true`, preserve rows and disclose partial coverage. Units: report source; never convert.
 
 **Attrs:** exists→neq(field,"") (not `$exists`). `community_member_id`→`attributes['key']`, `resource_attributes['key']`→`resources['key']`; bare: ServiceName/Body/SeverityText/Timestamp.
 
@@ -22,21 +22,21 @@ Pass JSON stages in `logjson_query`, never `pipeline`; **NOT SQL**/`stage`/`cond
 
 **HTTP counts:** `get_logs`; status from Body, not SeverityText. `get_service_logs` for lines.
 
-**Time:** `lookback_minutes` default **5**, min 1; absolute→`start_time_iso`+`end_time_iso` (not Timestamp). Body contains-family searches require explicit `lookback_minutes` or `start_time_iso`.
+**Time:** `lookback_minutes` default **5**, min 1; absolute→top-level `start_time_iso`+`end_time_iso` (NEVER filter `Timestamp` in `logjson_query`). Body contains searches require `lookback_minutes` or `start_time_iso`.
 
-**Lines:** omit `response_mode`; >20→summary; `raw` only for exact text, max 32000 bytes (truncates/errors).
+**Lines:** omit `response_mode`; >20→summary; `raw` only for exact text, max 32KB (truncates/errors).
 
 **l9_sanity:** high→add filter, recount; zero→inspect samples.
 
 Manual: `last9://reference/logjson`
 
 ## When to use
-Counts, aggregates, percentiles or ad-hoc filters over logs, across services or with no known service.
+Log-heavy or severity-less exception investigations: `get_logs` aggregate (even known service), counts, percentiles, ad-hoc filters.
 
 ## When not to use
-- Raw lines for one known service: `get_service_logs`
+- Known-service raw lines: `get_service_logs`
 - Ranked exceptions: `get_exceptions`
-- APM fleet error ranking: `get_service_summary`
+- Fleet APM errors: `get_service_summary`
 
 ## Output shape
-Line summary, log rows (`raw`) or aggregate rows, with `l9_result` / `l9_sanity` metadata on partial or suspicious counts.
+Summary, raw or aggregate rows with `l9_result`/`l9_sanity` for partial/suspicious counts.

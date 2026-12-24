@@ -27,17 +27,18 @@ const (
 )
 
 type logSummary struct {
-	LinesSummarized int                      `json:"lines_summarized"`
-	Truncated       bool                     `json:"truncated,omitempty"`
-	SeverityCounts  map[string]int           `json:"severity_counts"`
-	OtherSeverities *logSummarySeverityOther `json:"other_severities,omitempty"`
-	FirstTimestamp  string                   `json:"first_timestamp,omitempty"`
-	LastTimestamp   string                   `json:"last_timestamp,omitempty"`
-	Histogram       logSummaryHistogram      `json:"histogram"`
-	Patterns        []logSummaryPattern      `json:"patterns"`
-	Other           *logSummaryOther         `json:"other,omitempty"`
-	DroppedFields   []string                 `json:"dropped_fields,omitempty"`
-	Hint            string                   `json:"hint"`
+	LinesSummarized   int                      `json:"lines_summarized"`
+	Truncated         bool                     `json:"truncated,omitempty"`
+	SeverityCounts    map[string]int           `json:"severity_counts"`
+	OtherSeverities   *logSummarySeverityOther `json:"other_severities,omitempty"`
+	FirstTimestamp    string                   `json:"first_time,omitempty"`
+	LastTimestamp     string                   `json:"last_time,omitempty"`
+	Histogram         logSummaryHistogram      `json:"histogram"`
+	Patterns          []logSummaryPattern      `json:"patterns"`
+	Other             *logSummaryOther         `json:"other,omitempty"`
+	DroppedFields     []string                 `json:"dropped_fields,omitempty"`
+	Hint              string                   `json:"hint"`
+	MatchedTermCounts map[string]int           `json:"matched_term_counts,omitempty"`
 }
 
 type logSummarySeverityOther struct {
@@ -52,9 +53,14 @@ type logSummaryHistogram struct {
 }
 
 type logSummaryPattern struct {
-	Template string   `json:"template"`
-	Count    int      `json:"count"`
-	Samples  []string `json:"samples"`
+	Template string             `json:"template"`
+	Count    int                `json:"count"`
+	Samples  []logSummarySample `json:"samples"`
+}
+
+type logSummarySample struct {
+	Time string `json:"time"`
+	Text string `json:"text"`
 }
 
 type logSummaryOther struct {
@@ -76,31 +82,48 @@ func validateLogResponseMode(mode string) error {
 	}
 }
 
+func summaryModeNeedsRawSize(kind string, lines int) bool {
+	return kind == "streams" && lines <= maxRawLinesInSummaryMode
+}
+
 func summarizeLogResult(result map[string]interface{}, startMs, endMs int64, truncated bool) map[string]interface{} {
-	kind, items, err := extractResultItems(result)
-	if err != nil || kind != "streams" || countLogEntriesInResultItems(items) <= maxRawLinesInSummaryMode {
+	return summarizeLogResultForWire(result, logSummaryScope{
+		startMs: startMs, endMs: endMs, truncated: truncated,
+	})
+}
+
+func summarizeLogResultForWire(result map[string]interface{}, scope logSummaryScope) map[string]interface{} {
+	kind, _, err := extractResultItems(result)
+	if err != nil || kind != "streams" {
 		return result
 	}
-	entries := parseServiceLogEntries(map[string]any{"data": result["data"]}, "")
+	projection, _ := compileLogProjection(scope.messageField, nil)
+	entries := parseServiceLogEntries(map[string]any{"data": result["data"]}, "", projection)
 	retained := make(map[string]interface{}, len(result))
 	for key, value := range result {
 		if key != "data" {
 			retained[key] = value
 		}
 	}
-	if summarized, ok := summarizeLogEntries(retained, entries, logSummaryScope{startMs, endMs, truncated}); ok {
+	if hint := messageFieldHint(entries); hint != "" {
+		retained["message_field_hint"] = hint
+	}
+	if summarized, ok := summarizeLogEntries(retained, entries, scope); ok {
 		return summarized
 	}
 	return result
 }
 
 type logSummaryScope struct {
-	startMs, endMs int64
-	truncated      bool
+	startMs, endMs      int64
+	truncated           bool
+	matchedTermCounts   map[string]int
+	rawResultOverBudget bool
+	messageField        string
 }
 
 func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, scope logSummaryScope) (map[string]interface{}, bool) {
-	if len(entries) <= maxRawLinesInSummaryMode {
+	if len(entries) <= maxRawLinesInSummaryMode && !scope.rawResultOverBudget {
 		return nil, false
 	}
 	patterns, err := mineLogPatterns(entries)
@@ -111,12 +134,17 @@ func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, sc
 	summarized := retained
 	base := newLogSummary(entries, scope)
 	for topN, samples := maxSummaryPatterns, maxSummaryPatternSamples; ; {
-		summary := base.withPatterns(patterns, topN, samples)
+		summary := base.withPatterns(patterns, entries, topN, samples)
 		summarized["summary"] = summary
 		if len(formatJSON(summarized)) <= maxSummaryChars {
 			return summarized, true
 		}
 		if topN == 1 && samples == 0 {
+			if base.MatchedTermCounts != nil {
+				base.MatchedTermCounts = nil
+				base.DroppedFields = append(base.DroppedFields, "matched_term_counts")
+				continue
+			}
 			return dropLargestMetadata(summarized, summary), true
 		}
 		if samples > 1 || topN == 1 {
@@ -148,7 +176,12 @@ func dropLargestMetadata(summarized map[string]interface{}, summary logSummary) 
 // the newest of the window, so window-wide buckets would show a false spike.
 func newLogSummary(entries []LogEntry, scope logSummaryScope) logSummary {
 	startMs, endMs := scope.startMs, scope.endMs
-	summary := logSummary{LinesSummarized: len(entries), Truncated: scope.truncated, Hint: logSummaryHint}
+	summary := logSummary{
+		LinesSummarized:   len(entries),
+		Truncated:         scope.truncated,
+		Hint:              logSummaryHint,
+		MatchedTermCounts: scope.matchedTermCounts,
+	}
 	if scope.truncated {
 		summary.Hint = logSummaryTruncatedHint
 	}
@@ -223,7 +256,7 @@ func (h *logSummaryHistogram) record(ts time.Time, startMs int64) {
 	h.Counts[min(max(bucket, 0), int64(len(h.Counts)-1))]++
 }
 
-func (s logSummary) withPatterns(patterns []*logPattern, topN, samples int) logSummary {
+func (s logSummary) withPatterns(patterns []*logPattern, entries []LogEntry, topN, samples int) logSummary {
 	ranked := slices.Clone(patterns)
 	top, rest := rankLogPatterns(ranked, topN, (*logPattern).template, func(a, b *logPattern) int {
 		return cmp.Compare(b.windows[0].count, a.windows[0].count)
@@ -233,7 +266,7 @@ func (s logSummary) withPatterns(patterns []*logPattern, topN, samples int) logS
 		s.Patterns = append(s.Patterns, logSummaryPattern{
 			Template: truncateRunes(p.template(), maxSummaryTextRunes),
 			Count:    p.windows[0].count,
-			Samples:  summarySamples(p.samples, samples),
+			Samples:  summarySamples(p.samples, entries, samples),
 		})
 	}
 	if len(rest) > 0 {
@@ -245,10 +278,17 @@ func (s logSummary) withPatterns(patterns []*logPattern, topN, samples int) logS
 	return s
 }
 
-func summarySamples(samples []string, n int) []string {
-	out := make([]string, 0, n)
+func summarySamples(samples []string, entries []LogEntry, n int) []logSummarySample {
+	out := make([]logSummarySample, 0, n)
 	for _, sample := range samples[:min(n, len(samples))] {
-		out = append(out, truncateRunes(sample, maxSummaryTextRunes))
+		timestamp := ""
+		for _, entry := range entries {
+			if entry.Message == sample {
+				timestamp = entry.Timestamp
+				break
+			}
+		}
+		out = append(out, logSummarySample{Time: timestamp, Text: truncateRunes(sample, maxSummaryTextRunes)})
 	}
 	return out
 }

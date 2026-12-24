@@ -1,0 +1,1 @@
+Check `enabled` and connector readiness (`connected_connectors`, Slack channel and GitHub repo counts, `connect_urls`) before listing or creating Loops. LOOPS_NOT_ENABLED includes next steps.

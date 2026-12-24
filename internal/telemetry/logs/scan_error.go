@@ -13,10 +13,13 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const scanCauseFailed = "scan_failed"
+const (
+	scanCauseFailed      = "scan_failed"
+	scanCauseRateLimited = "rate_limited"
+)
 
 var getLogsScanSteps = []string{
-	"add a selective `$contains` or `$eq` filter stage before any `parse` or `aggregate` stage, so fewer lines are parsed",
+	"add a selective `$containsWords` (for full IDs/tokens, using the token index) or `$eq` filter stage before any `parse` or `aggregate` stage, so fewer lines are scanned",
 	"shorten the window, for example to 1h, and widen it once the narrowed query succeeds",
 }
 
@@ -26,7 +29,10 @@ var logPatternsScanSteps = []string{
 	"lower `sample_size` (default 1000)",
 }
 
-func scanErrorResult(err error, steps []string) *mcp.CallToolResult {
+func scanErrorResult(err error, steps []string, region string) *mcp.CallToolResult {
+	if configErr, ok := utils.UpstreamConfigurationError(err, region); ok {
+		return utils.ErrorResult(configErr)
+	}
 	cause, message := classifyScanError(err)
 	if cause == "" {
 		return nil
@@ -60,6 +66,9 @@ func classifyScanError(err error) (cause, message string) {
 	var upstream *utils.UpstreamHTTPError
 	if errors.As(err, &upstream) {
 		switch status := upstream.StatusCode; {
+		// Messages are shared by every scan tool; operator names belong in each tool's steps.
+		case status == http.StatusTooManyRequests:
+			return scanCauseRateLimited, "The log backend is busy handling heavy scans (HTTP 429). Narrow the time window or add a more selective filter before retrying."
 		case status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout:
 			return utils.GuidanceCauseTimeout, scanTimeoutMessage
 		case status >= http.StatusInternalServerError:

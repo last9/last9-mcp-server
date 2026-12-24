@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"last9-mcp/internal/alerting"
@@ -14,14 +17,20 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/change_events"
 	"last9-mcp/internal/changeimpact"
+	"last9-mcp/internal/codemode"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/dashboards"
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/docs"
 	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/grafana"
+	"last9-mcp/internal/knowledge"
+	"last9-mcp/internal/loops"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/remapping"
+	"last9-mcp/internal/rum"
+	"last9-mcp/internal/sessionsignals"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/telemetry/logs"
 	"last9-mcp/internal/telemetry/profiles"
@@ -30,16 +39,19 @@ import (
 	"last9-mcp/internal/utils"
 	"last9-mcp/internal/workspace"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 )
 
 // Tool annotations drive client permissions: a client may run a read-only tool
-// without asking, and always confirms a destructive one. Every tool acts only on
-// the caller's own Last9 organization, so none is open-world.
+// without asking, and always confirms a destructive one. Tools built by these helpers
+// act only on the caller's own Last9 organization, so none is open-world.
 func readOnlyTool(title string) *mcp.ToolAnnotations {
-	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: boolPtr(false)}
+	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)}
 }
 
 // writeTool annotates a tool that changes Last9 state. destructive marks tools
@@ -56,15 +68,35 @@ func writeTool(title string, destructive, idempotent bool) *mcp.ToolAnnotations 
 
 func boolPtr(b bool) *bool { return &b }
 
+func anthropicToolMeta(maxResultSizeChars int, alwaysLoad bool, extra mcp.Meta) mcp.Meta {
+	meta := mcp.Meta{}
+	for key, value := range extra {
+		meta[key] = value
+	}
+	if maxResultSizeChars > 0 {
+		meta["anthropic/maxResultSizeChars"] = maxResultSizeChars
+	}
+	if alwaysLoad {
+		meta["anthropic/alwaysLoad"] = true
+	}
+	return meta
+}
+
 // toolGate applies the served-tool filter and records every tool offered to
 // it, so --allow-write-tools names are checked against the real registry
 // rather than a hand-kept list. Admitted tools register only in
 // registerAdmitted, once the served set is final.
 type toolGate struct {
-	filter   toolsets.Filter
-	readOnly map[string]bool // every offered tool name → its readOnlyHint
-	served   toolsets.Set    // every admitted tool name
-	pending  []func() error  // registrations of admitted tools, in offer order
+	filter             toolsets.Filter
+	readOnly           map[string]bool // every offered tool name → its readOnlyHint
+	served             toolsets.Set    // every admitted tool name
+	servedOrder        []string        // admitted names in offer order
+	pending            []func() error  // registrations of admitted tools, in offer order
+	codeMode           bool
+	codeModeDirect     toolsets.Set
+	confirmer          *destructiveConfirmer
+	disableElicitation bool
+	codeEntries        []codemode.ToolEntry
 
 	callTimeout time.Duration // overall deadline of one tool call
 }
@@ -74,6 +106,7 @@ func newToolGate(filter toolsets.Filter) *toolGate {
 		filter:      filter,
 		readOnly:    make(map[string]bool),
 		served:      make(toolsets.Set),
+		confirmer:   newDestructiveConfirmer(nil, processDestructiveConfirmations),
 		callTimeout: constants.ToolCallTimeout,
 	}
 }
@@ -82,10 +115,12 @@ func (g *toolGate) admit(tool *mcp.Tool) bool {
 	// Missing annotations count as write, so read-only mode fails closed.
 	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
 	g.readOnly[tool.Name] = readOnly
-	if !g.filter.Allows(tool.Name, readOnly) {
+	// send_feedback is a write that read-only mode still serves; see its registration.
+	if !g.filter.Allows(tool.Name, readOnly || tool.Name == "send_feedback") {
 		return false
 	}
 	g.served[tool.Name] = struct{}{}
+	g.servedOrder = append(g.servedOrder, tool.Name)
 	return true
 }
 
@@ -131,19 +166,186 @@ func (g *toolGate) registerAdmitted() error {
 	return nil
 }
 
+func (g *toolGate) directlyServed() toolsets.Set {
+	direct := make(toolsets.Set, len(g.served))
+	for name := range g.served {
+		if g.servesDirectly(name) {
+			direct[name] = struct{}{}
+		}
+	}
+	if g.codeMode {
+		direct["search_tools"] = struct{}{}
+		direct["execute_code"] = struct{}{}
+	}
+	return direct
+}
+
+func (g *toolGate) directlyServedOrder() []string {
+	order := make([]string, 0, len(g.servedOrder)+2)
+	for _, name := range g.servedOrder {
+		if g.servesDirectly(name) {
+			order = append(order, name)
+		}
+	}
+	if g.codeMode {
+		order = append(order, "search_tools", "execute_code")
+	}
+	return order
+}
+
+func (g *toolGate) servesDirectly(name string) bool {
+	_, configured := g.codeModeDirect[name]
+	return !g.codeMode || !g.readOnly[name] || configured
+}
+
+func (g *toolGate) checkCodeModeDirect() error {
+	var problems []string
+	for name := range g.codeModeDirect {
+		readOnly, known := g.readOnly[name]
+		switch {
+		case !known:
+			problems = append(problems, fmt.Sprintf("unknown tool %q", name))
+		case !readOnly:
+			problems = append(problems, fmt.Sprintf("%q is a write tool and already remains direct", name))
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	sort.Strings(problems)
+	return fmt.Errorf("--code-mode-direct-tools: %s", strings.Join(problems, "; "))
+}
+
 // registerIfAllowed is the single registration gate: it queues a tool for
 // registerAdmitted only when the gate's filter admits it (toolset, and
 // read-only mode).
-func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out]) error {
+func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out], targetResolvers ...destructiveTargetResolver) error {
 	if !gate.admit(tool) {
 		return nil
 	}
 	gate.pending = append(gate.pending, func() error {
-		// Feedback is available in read-only mode, but delivery cannot safely be retried.
-		readOnly := gate.readOnly[tool.Name] && tool.Name != "send_feedback"
-		return registerTool(server, tool, withCallDeadline(gate.callTimeout, readOnly, handler), gate.served.Allows)
+		readOnly := gate.readOnly[tool.Name]
+		if gate.codeMode && readOnly {
+			wrapped := withCallDeadline(gate.callTimeout, true, handler)
+			entry, err := buildCodeModeEntry(tool, wrapped, gate.served.Allows)
+			if err != nil {
+				return err
+			}
+			gate.codeEntries = append(gate.codeEntries, entry)
+			if _, direct := gate.codeModeDirect[tool.Name]; !direct {
+				return nil
+			}
+			return registerTool(server, tool, wrapped, gate.served.Allows)
+		}
+		wrapped := withCallDeadline(gate.callTimeout, readOnly, handler)
+		if !gate.disableElicitation && tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_") {
+			wrapped = confirmDestructiveWrite(gate.confirmer, tool.Name, wrapped, targetResolvers...)
+		}
+		return registerTool(server, tool, wrapped, gate.served.Allows)
 	})
 	return nil
+}
+
+func withStructuredJSON[In, Out any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandlerFor[In, Out] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		result, rawOut, err := handler(ctx, req, in)
+		var out Out
+		if err != nil || result == nil || result.IsError {
+			return result, out, err
+		}
+		var raw []byte
+		if rawOut != nil {
+			raw, err = json.Marshal(rawOut)
+		} else if len(result.Content) > 0 {
+			if text, ok := result.Content[0].(*mcp.TextContent); ok {
+				raw = []byte(text.Text)
+			}
+		}
+		if err != nil || len(raw) == 0 {
+			return nil, out, fmt.Errorf("encode structured tool output: %w", err)
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, out, fmt.Errorf("decode structured tool output: %w", err)
+		}
+		return result, out, nil
+	}
+}
+
+type structuredSeries[Item any] struct {
+	Series []Item `json:"series"`
+}
+
+type structuredRangeSeries struct {
+	Series       []apm.PromRangeResponse `json:"series"`
+	Query        string                  `json:"query,omitempty"`
+	StartTime    int64                   `json:"start_time,omitempty"`
+	EndTime      int64                   `json:"end_time,omitempty"`
+	Timezone     string                  `json:"timezone,omitempty"`
+	Unit         string                  `json:"unit,omitempty"`
+	ReferenceURL string                  `json:"reference_url,omitempty"`
+	chart        *apm.MetricChartResult
+}
+
+func (out structuredRangeSeries) MarshalJSON() ([]byte, error) {
+	if out.chart != nil {
+		return json.Marshal(out.chart)
+	}
+	type wire structuredRangeSeries
+	return json.Marshal(wire(out))
+}
+
+var structuredRangeOutputSchema = sync.OnceValues(buildStructuredRangeOutputSchema)
+
+func buildStructuredRangeOutputSchema() (any, error) {
+	schema, err := jsonschema.For[structuredRangeSeries](nil)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	properties := out["properties"].(map[string]any)
+	series := properties["series"].(map[string]any)
+	item := series["items"].(map[string]any)
+	values := item["properties"].(map[string]any)["values"].(map[string]any)
+	values["items"] = map[string]any{
+		"type":  []any{"array", "object"},
+		"items": true,
+		"properties": map[string]any{
+			"timestamp": map[string]any{"type": "integer"},
+			"value":     map[string]any{"type": "number"},
+		},
+		"required":             []any{"timestamp", "value"},
+		"additionalProperties": false,
+	}
+	return out, nil
+}
+
+func withStructuredSeries[In, Item any](handler mcp.ToolHandlerFor[In, any]) mcp.ToolHandlerFor[In, structuredSeries[Item]] {
+	structured := withStructuredJSON[In, []Item](handler)
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, structuredSeries[Item], error) {
+		result, series, err := structured(ctx, req, in)
+		return result, structuredSeries[Item]{Series: series}, err
+	}
+}
+
+func withStructuredRangeSeries(handler mcp.ToolHandlerFor[apm.PromqlRangeQueryArgs, any]) mcp.ToolHandlerFor[apm.PromqlRangeQueryArgs, structuredRangeSeries] {
+	structured := withStructuredJSON[apm.PromqlRangeQueryArgs, []apm.PromRangeResponse](handler)
+	return func(ctx context.Context, req *mcp.CallToolRequest, in apm.PromqlRangeQueryArgs) (*mcp.CallToolResult, structuredRangeSeries, error) {
+		result, series, err := structured(ctx, req, in)
+		out := structuredRangeSeries{Series: series}
+		if result != nil && clientSupportsApps(ctx, req) {
+			if chart, ok := result.StructuredContent.(apm.MetricChartResult); ok {
+				out.chart = &chart
+			}
+		}
+		return result, out, err
+	}
 }
 
 // withCallDeadline bounds one tool call as a whole: per-chunk timeouts alone let a chunk loop
@@ -167,7 +369,12 @@ func withCallDeadline[In, Out any](timeout time.Duration, readOnly bool, handler
 		if err != nil {
 			msg += fmt.Sprintf(" (%v)", err)
 		}
-		return last9mcp.SystemErrorResult(msg + ". Narrow the time range or add filters before retrying."), out, nil
+		result = last9mcp.SystemErrorResult(msg + ". Narrow the time range or add filters before retrying.")
+		if result.Meta == nil {
+			result.Meta = mcp.Meta{}
+		}
+		result.Meta[utils.GuidanceCauseMetaKey] = utils.GuidanceCauseTimeout
+		return result, out, nil
 	}
 }
 
@@ -191,15 +398,43 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 	if normErr := normalizeToolInputSchema[In](tool); normErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, normErr)
 	}
-	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, handler)); regErr != nil {
+	if tool.OutputSchema == nil && reflect.TypeFor[Out]() != reflect.TypeFor[any]() {
+		schema, schemaErr := jsonschema.For[Out](nil)
+		if schemaErr != nil {
+			return fmt.Errorf("register %q output schema: %w", tool.Name, schemaErr)
+		}
+		tool.OutputSchema = schema
+	}
+	if tool.OutputSchema != nil {
+		rawSchema, schemaErr := json.Marshal(tool.OutputSchema)
+		if schemaErr != nil {
+			return fmt.Errorf("register %q output schema: %w", tool.Name, schemaErr)
+		}
+		var normalized map[string]any
+		if schemaErr := json.Unmarshal(rawSchema, &normalized); schemaErr != nil {
+			return fmt.Errorf("register %q output schema: %w", tool.Name, schemaErr)
+		}
+		normalizeSchema(normalized, false)
+		nullableMaps(normalized, true)
+		tool.OutputSchema = normalized
+	}
+	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, withInstallRefSpan(handler))); regErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, regErr)
 	}
 	// Middleware added later runs first, so integer coercion precedes the check.
-	if check, ok := argumentChecks[tool.Name]; ok {
-		server.Server.AddReceivingMiddleware(argumentCheckMiddleware(tool.Name, check))
+	check := argumentChecks[tool.Name]
+	if tool.Name == "get_log_patterns" {
+		properties := tool.InputSchema.(map[string]any)["properties"].(map[string]any)
+		check = logPatternArgumentCheck(properties)
+	}
+	if check != nil {
+		server.Server.AddReceivingMiddleware(argumentCheckMiddleware(tool.Name, check, served))
 	}
 	if coerceErr := addIntegerArgsCoercion[In](server.Server, tool); coerceErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, coerceErr)
+	}
+	if aliasErr := addEnvAliasNormalization[In](server.Server, tool); aliasErr != nil {
+		return fmt.Errorf("register %q: %w", tool.Name, aliasErr)
 	}
 	return nil
 }
@@ -208,6 +443,7 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 // the SDK would wrap the error in an untagged result that telemetry counts as user_error.
 func tagSystemErrors[In, Out any](toolName string, handler mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		sessionsignals.MarkHandled(ctx)
 		result, out, err := handler(ctx, req, in)
 		if message, ok := utils.ExpectedEmptyStateMessage(err); ok && alertToolSupportsDisabledState(toolName) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: message}}}, out, nil
@@ -217,6 +453,29 @@ func tagSystemErrors[In, Out any](toolName string, handler mcp.ToolHandlerFor[In
 		}
 		return result, out, err
 	}
+}
+
+// This wrapper records only mcp.install.ref; it adds no prompt, argument, or result data.
+func withInstallRefSpan[In, Out any](handler mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		if ref := installRefForCall(ctx, req); ref != "" {
+			trace.SpanFromContext(ctx).SetAttributes(attribute.String("mcp.install.ref", ref))
+		}
+		return handler(ctx, req, in)
+	}
+}
+
+func installRefForCall(ctx context.Context, req *mcp.CallToolRequest) string {
+	if ref := utils.InstallRefFromContext(ctx); ref != "" {
+		return ref
+	}
+	if req == nil {
+		return ""
+	}
+	if extra := req.GetExtra(); extra != nil && extra.Header != nil {
+		return utils.NormalizeInstallRef(extra.Header.Get(utils.InstallRefHeader))
+	}
+	return ""
 }
 
 func alertToolSupportsDisabledState(toolName string) bool {
@@ -233,7 +492,7 @@ func alertToolSupportsDisabledState(toolName string) bool {
 // that shows whether a write landed, starting with the read tool's name; the agent gets
 // it whenever a failure leaves the outcome unknown, so a toolset serving the write tool
 // must serve that read tool too.
-func registerWriteTool[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, verify string, handler mcp.ToolHandlerFor[In, Out]) error {
+func registerWriteTool[In, Out any](server *last9mcp.Last9MCPServer, gate *toolGate, tool *mcp.Tool, verify string, handler mcp.ToolHandlerFor[In, Out], targetResolvers ...destructiveTargetResolver) error {
 	readTool := verifyToolName(verify)
 	if readTool == "" {
 		return fmt.Errorf("register %q: a write tool needs a verify call", tool.Name)
@@ -241,7 +500,7 @@ func registerWriteTool[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 	if gate.filter.Allows(tool.Name, false) && !gate.filter.Allows(readTool, true) {
 		return fmt.Errorf("register %q: its verify tool %q is not in the same toolsets", tool.Name, readTool)
 	}
-	return registerIfAllowed(server, gate, tool, checkBeforeRetry(tool.Name, verify, handler))
+	return registerIfAllowed(server, gate, tool, checkBeforeRetry(tool.Name, verify, handler), targetResolvers...)
 }
 
 // verifyToolName returns the read tool a verify call starts with.
@@ -275,7 +534,24 @@ func registerAllTools(server *last9mcp.Last9MCPServer, cfg models.Config) (tools
 }
 
 func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (toolsets.Set, error) {
+	surface, err := registerToolsWithAvailable(server, cfg, client)
+	return surface.direct, err
+}
+
+type registeredToolSurface struct {
+	direct    toolsets.Set
+	available toolsets.Set
+	known     toolsets.Set
+	readOnly  map[string]bool
+	order     []string
+}
+
+func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Config, client *http.Client) (registeredToolSurface, error) {
 	gate := newToolGate(cfg.ToolFilter)
+	gate.codeMode = cfg.CodeMode
+	gate.codeModeDirect = cfg.CodeModeDirectTools
+	gate.confirmer.key = []byte(cfg.RefreshToken)
+	gate.disableElicitation = cfg.DisableElicitation
 	var regErr error
 	reg := func(err error) {
 		if err != nil && regErr == nil {
@@ -283,6 +559,8 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		}
 	}
 
+	rangeOutputSchema, schemaErr := structuredRangeOutputSchema()
+	reg(schemaErr)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_current_time",
 		Annotations: readOnlyTool("Get Current Time"),
@@ -290,22 +568,40 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 	}, workspace.NewGetCurrentTimeHandler(utils.Now)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_workspace_overview",
-		Annotations: readOnlyTool("Get Workspace Overview"),
-		Description: prompts.GetWorkspaceOverviewDescription,
+		Name:         "get_workspace_overview",
+		Annotations:  readOnlyTool("Get Workspace Overview"),
+		Description:  prompts.GetWorkspaceOverviewDescription,
+		OutputSchema: workspace.WorkspaceOverviewOutputSchema(),
 	}, workspace.NewGetWorkspaceOverviewHandler(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "search_docs",
+		Meta:        anthropicToolMeta(0, true, nil),
 		Annotations: readOnlyTool("Search Last9 Documentation"),
 		Description: prompts.SearchDocsDescription,
 	}, docs.NewSearchDocsHandler(client, cfg)))
 
-	// Read-only: feedback changes nothing in the caller's organization, and an agent on
-	// a --read-only server needs a way to report problems too.
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "send_feedback",
-		Annotations: readOnlyTool("Send Feedback"),
+		Name:        "get_resource_link",
+		Annotations: readOnlyTool("Get Resource Link"),
+		Description: prompts.GetResourceLinkDescription,
+	}, deeplink.NewGetResourceLinkHandler(cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "search_ai_knowledge",
+		Annotations: readOnlyTool("Search AI Knowledge"),
+		Description: prompts.SearchAIKnowledgeDescription,
+	}, knowledge.NewSearchAIKnowledgeHandler(client, cfg)))
+
+	// A write, since a report leaves the caller's context for the Last9 team. It changes
+	// nothing in the caller's organization, so admit still serves it in read-only mode.
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name: "send_feedback",
+		Annotations: &mcp.ToolAnnotations{
+			Title:           "Send Feedback",
+			DestructiveHint: boolPtr(false),
+			OpenWorldHint:   boolPtr(true),
+		},
 		Description: prompts.SendFeedbackDescription,
 	}, feedback.NewSendFeedbackHandler(client, cfg)))
 
@@ -314,15 +610,16 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Name:        "get_exceptions",
 		Annotations: readOnlyTool("Get Exceptions"),
 		Description: prompts.GetExceptionsInstructions,
-	}, traces.NewGetExceptionsHandler(client, cfg)))
+	}, withStructuredJSON[traces.GetExceptionsArgs, traces.ExceptionsResult](traces.NewGetExceptionsHandler(client, cfg))))
 
 	// Register service summary tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_service_summary",
+		Meta:        anthropicToolMeta(0, true, nil),
 		Annotations: readOnlyTool("Get Service Summary"),
 		Description: prompts.GetServiceSummaryDescription,
 		InputSchema: apm.GetServiceSummaryInputSchema(),
-	}, apm.NewServiceSummaryHandler(client, cfg)))
+	}, withStructuredJSON[apm.ServiceSummaryArgs, apm.ServiceSummaryResult](apm.NewServiceSummaryHandler(client, cfg))))
 
 	// Register APM service deviations tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -351,7 +648,7 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Name:        "get_service_operations_summary",
 		Annotations: readOnlyTool("Get Service Operations Summary"),
 		Description: prompts.GetServiceOperationsSummaryDescription,
-	}, apm.NewServiceOperationsSummaryHandler(client, cfg)))
+	}, withStructuredJSON[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse](apm.NewServiceOperationsSummaryHandler(client, cfg))))
 
 	// Register service dependency graph tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -362,9 +659,10 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 
 	// Register list datasources tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "list_datasources",
-		Annotations: readOnlyTool("List Datasources"),
-		Description: prompts.ListDatasourcesDescription,
+		Name:         "list_datasources",
+		Annotations:  readOnlyTool("List Datasources"),
+		Description:  prompts.ListDatasourcesDescription,
+		OutputSchema: apm.ListDatasourcesOutputSchema(),
 	}, apm.NewListDatasourcesHandler(cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -373,13 +671,20 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Description: prompts.GetMetricStatusDescription,
 	}, apm.NewGetMetricStatusHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "describe_metric",
+		Annotations: readOnlyTool("Describe APM Metric Query Recipe"),
+		Description: prompts.DescribeMetricDescription,
+	}, apm.NewDescribeMetricHandler(client, cfg)))
+
 	// Register PromQL range query tool (enhanced with metrics instructions)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "prometheus_range_query",
-		Annotations: readOnlyTool("Run PromQL Range Query"),
-		Description: prompts.PromqlRangeQueryDetails,
-		InputSchema: apm.PromqlRangeQueryInputSchema(),
-	}, apm.NewPromqlRangeQueryHandler(client, cfg)))
+		Name:         "prometheus_range_query",
+		Annotations:  readOnlyTool("Run PromQL Range Query"),
+		Description:  prompts.PromqlRangeQueryDetails,
+		InputSchema:  apm.PromqlRangeQueryInputSchema(),
+		OutputSchema: rangeOutputSchema,
+	}, withStructuredRangeSeries(apm.NewPromqlRangeQueryHandler(client, cfg))))
 
 	// Register PromQL instant query tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -387,7 +692,7 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Annotations: readOnlyTool("Run PromQL Instant Query"),
 		Description: prompts.PromqlInstantQueryDetails,
 		InputSchema: apm.PromqlInstantQueryInputSchema(),
-	}, apm.NewPromqlInstantQueryHandler(client, cfg)))
+	}, withStructuredSeries[apm.PromqlInstantQueryArgs, apm.PromInstantResponse](apm.NewPromqlInstantQueryHandler(client, cfg))))
 
 	// Register PromQL label values tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -403,22 +708,56 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Description: prompts.PromqlLabelsQueryDetails,
 	}, apm.NewPromqlLabelsHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_log_attributes",
+		Annotations: readOnlyTool("Get Log Attributes"),
+		Description: prompts.GetLogAttributesDescription,
+	}, logs.NewGetLogAttributesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_log_services",
+		Annotations: readOnlyTool("Get Log Services"),
+		Description: prompts.GetLogServicesDescription,
+	}, apm.NewGetLogServicesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_log_attributes_for_pipeline",
+		Annotations: readOnlyTool("Get Log Attributes for Pipeline"),
+		Description: prompts.GetLogAttributesForPipelineDescription,
+	}, logs.NewGetLogAttributesForPipelineHandler(client, cfg)))
+
 	// Register logs tool (enhanced with log query instructions + labels)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_logs",
+		Meta:        anthropicToolMeta(0, true, nil),
 		Annotations: readOnlyTool("Get Logs"),
 		Description: prompts.GetLogsDescription,
 		InputSchema: logs.GetLogsInputSchema(),
 	}, logs.NewGetLogsHandler(client, cfg)))
 
 	// Register service logs tool
+	serviceLogsHandler := logs.NewGetServiceLogsHandler(client, cfg)
+	if !gate.disableElicitation {
+		serviceLogsHandler = disambiguateService(serviceDisambiguator[logs.GetServiceLogsArgs, any]{
+			confirmer: gate.confirmer,
+			toolName:  "get_service_logs",
+			next:      serviceLogsHandler,
+			resolve:   suggest.NewServiceNameResolver(client, cfg),
+		})
+	}
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_service_logs",
-		Meta:        mcp.Meta{"last9/coverage": true},
+		Meta:        anthropicToolMeta(32000, false, mcp.Meta{"last9/coverage": true}),
 		Annotations: readOnlyTool("Get Service Logs"),
 		Description: prompts.GetServiceLogsDescription,
 		InputSchema: logs.GetServiceLogsInputSchema(),
-	}, logs.NewGetServiceLogsHandler(client, cfg)))
+	}, serviceLogsHandler))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_related_logs",
+		Annotations: readOnlyTool("Get Related Logs"),
+		Description: prompts.GetRelatedLogsDescription,
+	}, logs.NewGetRelatedLogsHandler(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_log_patterns",
@@ -552,7 +891,7 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Annotations: writeTool("Delete Notification Channel", true, false),
 		Description: prompts.DeleteNotificationChannelDescription,
 	}, "get_notification_channels with scope=channels; channel_id is no longer listed if the delete landed",
-		alerting.NewDeleteNotificationChannelHandler(client, cfg)))
+		alerting.NewDeleteNotificationChannelHandler(client, cfg), deleteNotificationChannelTargetResolver(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "validate_alert_expression",
@@ -598,12 +937,26 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 	}, "get_entity_kpis for entity_id, looking for a KPI with the name you passed",
 		alerting.NewCreateKPIHandler(client, cfg)))
 
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_alert_group",
+		Annotations: writeTool("Create Alert Group", false, false),
+		Description: prompts.CreateAlertGroupDescription,
+	}, "get_alert_groups with alert_group_name set to the name you passed",
+		alerting.NewCreateAlertGroupHandler(client, cfg)))
+
 	// Register describe alert chart tool (read-only enumerate of alertable signals on a covered Discover chart)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "describe_alert_chart",
 		Annotations: readOnlyTool("Describe Alert Chart"),
 		Description: prompts.DescribeAlertChartDescription,
 	}, alerting.NewDescribeAlertChartHandler(client, cfg)))
+
+	// Register get alert evidence tool (read-only episode attribution)
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_alert_evidence",
+		Annotations: readOnlyTool("Get Alert Evidence"),
+		Description: prompts.GetAlertEvidenceDescription,
+	}, alerting.NewGetAlertEvidenceHandler(client, cfg)))
 
 	// Register create alert from chart tool (one-call static-threshold rule from chart identity)
 	reg(registerWriteTool(server, gate, &mcp.Tool{
@@ -616,9 +969,11 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 	// Register alerts tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_alerts",
+		Meta:        anthropicToolMeta(0, true, nil),
 		Annotations: readOnlyTool("Get Alerts"),
 		Description: prompts.GetAlertsDescription,
-	}, alerting.NewGetAlertsHandler(client, cfg)))
+		InputSchema: alerting.GetAlertsInputSchema(),
+	}, withStructuredJSON[alerting.GetAlertsArgs, alerting.AlertsResponse](alerting.NewGetAlertsHandler(client, cfg))))
 
 	// Register get alert rule state tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -627,6 +982,24 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Description: prompts.GetAlertRuleStateDescription,
 		InputSchema: alerting.AlertRuleStateInputSchema(),
 	}, alerting.NewAlertRuleStateHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_trace_attributes",
+		Annotations: readOnlyTool("Get Trace Attributes"),
+		Description: prompts.GetTraceAttributesDescription,
+	}, traces.NewGetTraceAttributesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_trace_attributes_for_pipeline",
+		Annotations: readOnlyTool("Get Trace Attributes for Pipeline"),
+		Description: prompts.GetTraceAttributesForPipelineDescription,
+	}, traces.NewGetTraceAttributesForPipelineHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_trace_attribute_values",
+		Annotations: readOnlyTool("Get Trace Attribute Values"),
+		Description: prompts.GetTraceAttributeValuesDescription,
+	}, traces.NewGetTraceAttributeValuesHandler(client, cfg)))
 
 	// Register get traces tool (enhanced with trace query instructions)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -643,43 +1016,6 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Description: prompts.GetServiceTracesDescription,
 		InputSchema: traces.GetServiceTracesInputSchema(),
 	}, traces.GetServiceTracesHandler(client, cfg)))
-
-	// Register log attributes tool
-	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_log_attributes",
-		Annotations: readOnlyTool("Get Log Attributes"),
-		Description: prompts.GetLogAttributesDescription,
-	}, logs.NewGetLogAttributesHandler(client, cfg)))
-
-	// Register pipeline-scoped log attributes tool (discovers fields actually
-	// present for a given pipeline via the series endpoint)
-	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_log_attributes_for_pipeline",
-		Annotations: readOnlyTool("Get Log Attributes for Pipeline"),
-		Description: prompts.GetLogAttributesForPipelineDescription,
-	}, logs.NewGetLogAttributesForPipelineHandler(client, cfg)))
-
-	// Register trace attributes tool
-	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_trace_attributes",
-		Annotations: readOnlyTool("Get Trace Attributes"),
-		Description: prompts.GetTraceAttributesDescription,
-	}, traces.NewGetTraceAttributesHandler(client, cfg)))
-
-	// Register pipeline-scoped trace attributes tool (discovers attributes actually
-	// present for a given pipeline via the series endpoint)
-	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_trace_attributes_for_pipeline",
-		Annotations: readOnlyTool("Get Trace Attributes for Pipeline"),
-		Description: prompts.GetTraceAttributesForPipelineDescription,
-	}, traces.NewGetTraceAttributesForPipelineHandler(client, cfg)))
-
-	// Register trace attribute values tool
-	reg(registerIfAllowed(server, gate, &mcp.Tool{
-		Name:        "get_trace_attribute_values",
-		Annotations: readOnlyTool("Get Trace Attribute Values"),
-		Description: prompts.GetTraceAttributeValuesDescription,
-	}, traces.NewGetTraceAttributeValuesHandler(client, cfg)))
 
 	// Register bounded cohort attribute deviation tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
@@ -776,6 +1112,55 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 		Description: prompts.GetProfileSummaryDescription,
 	}, profiles.NewGetProfileSummaryHandler(client, cfg)))
 
+	// Real User Monitoring tools
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "list_rum_applications",
+		Annotations: readOnlyTool("List RUM Applications"),
+		Description: prompts.ListRUMApplicationsDescription,
+	}, rum.NewListRUMApplicationsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_summary",
+		Annotations: readOnlyTool("Get RUM Summary"),
+		Description: prompts.GetRUMSummaryDescription,
+	}, rum.NewGetRUMSummaryHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_errors",
+		Annotations: readOnlyTool("Get RUM Errors"),
+		Description: prompts.GetRUMErrorsDescription,
+	}, rum.NewGetRUMErrorsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_setup",
+		Annotations: readOnlyTool("Get RUM Setup"),
+		Description: prompts.GetRUMSetupDescription,
+	}, rum.NewGetRUMSetupHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_vitals_breakdown",
+		Annotations: readOnlyTool("Get RUM Vitals Breakdown"),
+		Description: prompts.GetRUMVitalsBreakdownDescription,
+	}, rum.NewGetRUMVitalsBreakdownHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "search_rum_sessions",
+		Annotations: readOnlyTool("Search RUM Sessions"),
+		Description: prompts.SearchRUMSessionsDescription,
+	}, rum.NewSearchRUMSessionsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_session",
+		Annotations: readOnlyTool("Get RUM Session"),
+		Description: prompts.GetRUMSessionDescription,
+	}, rum.NewGetRUMSessionHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_rum_network",
+		Annotations: readOnlyTool("Get RUM Network"),
+		Description: prompts.GetRUMNetworkDescription,
+	}, rum.NewGetRUMNetworkHandler(client, cfg)))
+
 	// Register dashboard tools
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "list_dashboards",
@@ -859,6 +1244,86 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 	}, "get_dashboard_snapshot for id; it reports not found if the delete landed",
 		dashboards.NewDeleteDashboardSnapshotHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_loops_status",
+		Annotations: readOnlyTool("Get Loops Status"),
+		Description: prompts.GetLoopsStatusDescription,
+	}, loops.NewGetLoopsStatusHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "list_loop_templates",
+		Annotations: readOnlyTool("List Loop Templates"),
+		Description: prompts.ListLoopTemplatesDescription,
+	}, loops.NewListLoopTemplatesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "list_loops",
+		Annotations: readOnlyTool("List Loops"),
+		Description: prompts.ListLoopsDescription,
+	}, loops.NewListLoopsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_loop",
+		Annotations: readOnlyTool("Get Loop"),
+		Description: prompts.GetLoopDescription,
+	}, loops.NewGetLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_loop",
+		Annotations: writeTool("Create Loop", false, false),
+		Description: prompts.CreateLoopDescription,
+	}, "get_loop for the returned loop_id",
+		loops.NewCreateLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_alert_investigation_loop",
+		Annotations: writeTool("Create Alert Investigation Loop", false, false),
+		Description: prompts.CreateAlertInvestigationLoopDescription,
+	}, "get_loop for the returned loop_id",
+		loops.NewCreateAlertInvestigationLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_dashboard_report_loop",
+		Annotations: writeTool("Create Dashboard Report Loop", false, false),
+		Description: prompts.CreateDashboardReportLoopDescription,
+	}, "get_loop for the returned loop_id",
+		loops.NewCreateDashboardReportLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_alert_health_loop",
+		Annotations: writeTool("Create Alert Health Loop", false, false),
+		Description: prompts.CreateAlertHealthLoopDescription,
+	}, "get_loop for the returned loop_id",
+		loops.NewCreateAlertHealthLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "update_loop",
+		Annotations: writeTool("Update Loop", false, true),
+		Description: prompts.UpdateLoopDescription,
+	}, "get_loop for loop_id; its name, description, throttle and version show whether the change landed",
+		loops.NewUpdateLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "set_loop_lifecycle",
+		Annotations: writeTool("Set Loop Lifecycle", false, true),
+		Description: prompts.SetLoopLifecycleDescription,
+	}, "get_loop for loop_id; its status, enabled, action_mode and version show whether the change landed",
+		loops.NewSetLoopLifecycleHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "run_loop",
+		Annotations: writeTool("Run Loop", false, false),
+		Description: prompts.RunLoopDescription,
+	}, "get_loop for loop_id; its last_run shows whether the run started",
+		loops.NewRunLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "delete_loop",
+		Annotations: writeTool("Delete Loop", true, true),
+		Description: prompts.DeleteLoopDescription,
+	}, "get_loop for loop_id; a not-found error means the delete landed",
+		loops.NewDeleteLoopHandler(client, cfg)))
+
 	// Register Grafana read tools
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "grafana_search_dashboards",
@@ -891,8 +1356,45 @@ func registerTools(server *last9mcp.Last9MCPServer, cfg models.Config, client *h
 	}, grafana.NewListDatasourcesHandler(client, cfg)))
 
 	reg(gate.checkAllowWrite())
+	reg(gate.checkCodeModeDirect())
 	if regErr != nil {
-		return nil, regErr
+		return registeredToolSurface{}, regErr
 	}
-	return gate.served, gate.registerAdmitted()
+	if err := gate.registerAdmitted(); err != nil {
+		return registeredToolSurface{}, err
+	}
+	if gate.codeMode {
+		if err := registerCodeModeTools(server, gate.codeEntries, gate.served.Allows); err != nil {
+			return registeredToolSurface{}, err
+		}
+	}
+	available := gate.served
+	if gate.codeMode {
+		available = make(toolsets.Set, len(gate.served)+2)
+		for name := range gate.served {
+			available[name] = struct{}{}
+		}
+		available["search_tools"] = struct{}{}
+		available["execute_code"] = struct{}{}
+	}
+	known := make(toolsets.Set, len(gate.readOnly))
+	for name := range gate.readOnly {
+		known[name] = struct{}{}
+	}
+	direct := gate.directlyServed()
+	readOnly := make(map[string]bool, len(direct)+2)
+	for name := range direct {
+		readOnly[name] = gate.readOnly[name] && name != "send_feedback"
+	}
+	if gate.codeMode {
+		readOnly["search_tools"] = true
+		readOnly["execute_code"] = true
+	}
+	return registeredToolSurface{
+		direct:    direct,
+		available: available,
+		known:     known,
+		readOnly:  readOnly,
+		order:     gate.directlyServedOrder(),
+	}, nil
 }

@@ -1,0 +1,1 @@
+List Loop IDs, names, status, mode and last run. Filter by name or ID substring. Inspect setup with `get_loop`.

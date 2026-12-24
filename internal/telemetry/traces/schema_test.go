@@ -164,6 +164,21 @@ func TestGetTracesInputSchema_DocumentsSelectTimestampFormat(t *testing.T) {
 	}
 }
 
+// Agents retrying get_traces added `limit` once these hints were shortened,
+// so pin the retry-relevant wording.
+func TestGetTracesInputSchema_KeepsRetryGuidance(t *testing.T) {
+	properties := GetTracesInputSchema()["properties"].(map[string]interface{})
+	for name, want := range map[string]string{
+		"limit":           "(optional, default: 5000)",
+		"tracejson_query": "filter → parse → transform → aggregate/window_aggregate",
+	} {
+		description := properties[name].(map[string]interface{})["description"].(string)
+		if !strings.Contains(description, want) {
+			t.Errorf("%s description %q does not contain %q", name, description, want)
+		}
+	}
+}
+
 func TestGetTracesWindowAggregateSchemaListsDayUnits(t *testing.T) {
 	window := windowAggregateStageSchema()["properties"].(map[string]interface{})["window"].(map[string]interface{})
 	description := window["description"].(string)

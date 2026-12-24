@@ -54,7 +54,7 @@ func TestCreateDashboardHandler_POSTsEnvelope(t *testing.T) {
 		t.Fatalf("captured %v", captured)
 	}
 	refURL, ok := result.Meta["reference_url"].(string)
-	if !ok || refURL != "/v2/organizations/test-org/dashboards/new-id" {
+	if !ok || refURL != "https://app.last9.io/v2/organizations/test-org/dashboards/new-id" {
 		t.Fatalf("reference_url %q", refURL)
 	}
 }
@@ -222,6 +222,22 @@ func TestCreateDashboardHandler_Validation(t *testing.T) {
 	}
 }
 
+func TestCreateDashboardHandler_RejectsQueryVariableWithoutWriting(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected %s for invalid variable", r.Method)
+	}))
+	t.Cleanup(srv.Close)
+
+	args := validCreateArgs()
+	args.Dashboard = json.RawMessage(`{"name":"Created","panels":[],"variables":[{"name":"region","label":"Region","type":"query","query_type":"promql","query":"label_values(example_metric, zone)","multi":false}]}`)
+	_, _, err := NewCreateDashboardHandler(srv.Client(), testDashboardConfig(srv.URL))(
+		context.Background(), &mcp.CallToolRequest{}, args)
+	want := `variables[0].type: got "query", want one of static, label, adhoc; query expressions are not supported; use type "label", target "region", set source to the metric label name, and use matches ["<metric selector>"] to restrict metric discovery`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+}
+
 func TestCreateDashboardHandler_RejectsQueryTypeForOtherTelemetry(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("server should not be called")
@@ -236,5 +252,22 @@ func TestCreateDashboardHandler_RejectsQueryTypeForOtherTelemetry(t *testing.T) 
 	want := "panels[1].queries[0]: query_type 'log_json' is not valid for telemetry metrics; use promql"
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
+	}
+}
+
+func TestDashboardWritesRejectInvalidQueryMode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected %s for invalid query mode", r.Method)
+		http.Error(w, "unexpected request", http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	cfg := testDashboardConfig(srv.URL)
+	req := DashboardRequest{Dashboard: json.RawMessage(`{"name":"Example","panels":[{"queries":[{"type":"metrics","query_type":"promql","telemetry":"metrics","expr":"up"}]}]}`)}
+	_, _, createErr := NewCreateDashboardHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, CreateDashboardArgs{DashboardRequest: req})
+	_, _, updateErr := NewUpdateDashboardHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, UpdateDashboardArgs{ID: "dash-1", DashboardRequest: req})
+	for name, err := range map[string]error{"create": createErr, "update": updateErr} {
+		if err == nil || err.Error() != `panels[0].queries[0].type: got "metrics", want one of range, instant` {
+			t.Errorf("%s error = %v", name, err)
+		}
 	}
 }

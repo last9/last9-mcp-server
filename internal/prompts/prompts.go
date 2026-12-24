@@ -1,6 +1,10 @@
 package prompts
 
-import _ "embed"
+import (
+	_ "embed"
+
+	agentskills "last9-mcp/skills"
+)
 
 //go:embed descriptions/get_exceptions.md
 var GetExceptionsInstructions string
@@ -20,26 +24,23 @@ var SendFeedbackDescription string
 //go:embed descriptions/get_workspace_overview.md
 var GetWorkspaceOverviewDescription string
 
-//go:embed references/logjson.md
-var LogjsonReference string
+//go:embed descriptions/get_resource_link.md
+var GetResourceLinkDescription string
 
-//go:embed references/tracejson.md
-var TracejsonReference string
+//go:embed descriptions/search_tools.md
+var SearchToolsDescription string
 
-//go:embed references/service_logs.md
-var ServiceLogsReference string
+//go:embed descriptions/execute_code.md
+var ExecuteCodeDescription string
 
-//go:embed references/metrics.md
-var MetricsReference string
-
-//go:embed references/investigation.md
-var InvestigationReference string
-
-//go:embed references/alerting.md
-var AlertingReference string
-
-//go:embed references/tool_recipes.md
-var ToolRecipesReference string
+var LogjsonReference = agentskills.MustBody("last9-query-languages/references/logjson.md")
+var TracejsonReference = agentskills.MustBody("last9-query-languages/references/tracejson.md")
+var ServiceLogsReference = agentskills.MustBody("last9-query-languages/references/service_logs.md")
+var MetricsReference = agentskills.MustBody("last9-query-languages/references/metrics.md")
+var InvestigationReference = agentskills.MustBody("investigate-latency-spike/references/investigation.md")
+var AlertingReference = agentskills.MustBody("author-alert/references/alerting.md")
+var ToolRecipesReference = agentskills.MustBody("on-call-runbook/references/tool_recipes.md")
+var EventsReference = agentskills.MustBody("on-call-runbook/references/events.md")
 
 //go:embed descriptions/get_service_summary.md
 var GetServiceSummaryDescription string
@@ -64,6 +65,9 @@ var ListDatasourcesDescription string
 
 //go:embed descriptions/get_metric_status.md
 var GetMetricStatusDescription string
+
+//go:embed descriptions/describe_metric.md
+var DescribeMetricDescription string
 
 //go:embed descriptions/prometheus_instant_query.md
 var PromqlInstantQueryDetails string
@@ -149,6 +153,9 @@ var GetEntityKPIsDescription string
 //go:embed descriptions/create_kpi.md
 var CreateKPIDescription string
 
+//go:embed descriptions/create_alert_group.md
+var CreateAlertGroupDescription string
+
 //go:embed descriptions/get_alerts.md
 var GetAlertsDescription string
 
@@ -161,11 +168,17 @@ var GetAlertHygieneDescription string
 //go:embed descriptions/describe_alert_chart.md
 var DescribeAlertChartDescription string
 
+//go:embed descriptions/get_alert_evidence.md
+var GetAlertEvidenceDescription string
+
 //go:embed descriptions/create_alert_from_chart.md
 var CreateAlertFromChartDescription string
 
 //go:embed descriptions/get_log_attributes.md
 var GetLogAttributesDescription string
+
+//go:embed descriptions/get_log_services.md
+var GetLogServicesDescription string
 
 //go:embed descriptions/get_log_attributes_for_pipeline.md
 var GetLogAttributesForPipelineDescription string
@@ -209,11 +222,50 @@ var DidYouMeanDescription string
 //go:embed descriptions/search_docs.md
 var SearchDocsDescription string
 
+//go:embed descriptions/search_ai_knowledge.md
+var SearchAIKnowledgeDescription string
+
 //go:embed descriptions/get_service_profile.md
 var GetServiceProfileDescription string
 
 //go:embed descriptions/list_dashboards.md
 var ListDashboardsDescription string
+
+//go:embed descriptions/get_loops_status.md
+var GetLoopsStatusDescription string
+
+//go:embed descriptions/list_loop_templates.md
+var ListLoopTemplatesDescription string
+
+//go:embed descriptions/list_loops.md
+var ListLoopsDescription string
+
+//go:embed descriptions/get_loop.md
+var GetLoopDescription string
+
+//go:embed descriptions/create_loop.md
+var CreateLoopDescription string
+
+//go:embed descriptions/create_alert_investigation_loop.md
+var CreateAlertInvestigationLoopDescription string
+
+//go:embed descriptions/create_dashboard_report_loop.md
+var CreateDashboardReportLoopDescription string
+
+//go:embed descriptions/create_alert_health_loop.md
+var CreateAlertHealthLoopDescription string
+
+//go:embed descriptions/set_loop_lifecycle.md
+var SetLoopLifecycleDescription string
+
+//go:embed descriptions/update_loop.md
+var UpdateLoopDescription string
+
+//go:embed descriptions/run_loop.md
+var RunLoopDescription string
+
+//go:embed descriptions/delete_loop.md
+var DeleteLoopDescription string
 
 //go:embed descriptions/get_dashboard.md
 var GetDashboardDescription string
@@ -269,6 +321,9 @@ var GetLogsDescription string
 //go:embed descriptions/get_service_logs_base.md
 var GetServiceLogsDescription string
 
+//go:embed descriptions/get_related_logs.md
+var GetRelatedLogsDescription string
+
 //go:embed descriptions/get_log_patterns.md
 var GetLogPatternsDescription string
 
@@ -296,37 +351,43 @@ var GetTopFunctionsDescription string
 //go:embed descriptions/get_profile_summary.md
 var GetProfileSummaryDescription string
 
-//go:embed workflows/scoped_log_attribute_discovery.md
-var ScopedLogAttributeDiscoveryWorkflow string
+//go:embed descriptions/list_rum_applications.md
+var ListRUMApplicationsDescription string
 
-//go:embed workflows/exception_root_cause_investigation.md
-var ExceptionRootCauseInvestigationWorkflow string
+//go:embed descriptions/get_rum_summary.md
+var GetRUMSummaryDescription string
 
-//go:embed workflows/investigate_latency_spike.md
-var InvestigateLatencySpikeWorkflow string
+//go:embed descriptions/get_rum_errors.md
+var GetRUMErrorsDescription string
 
-//go:embed workflows/diagnose_error_rate.md
-var DiagnoseErrorRateWorkflow string
+//go:embed descriptions/get_rum_setup.md
+var GetRUMSetupDescription string
 
-//go:embed workflows/analyze_slow_queries.md
-var AnalyzeSlowQueriesWorkflow string
+//go:embed descriptions/get_rum_vitals_breakdown.md
+var GetRUMVitalsBreakdownDescription string
 
-//go:embed workflows/on_call_runbook.md
-var OnCallRunbookWorkflow string
+//go:embed descriptions/search_rum_sessions.md
+var SearchRUMSessionsDescription string
 
-//go:embed workflows/author_alert.md
-var AuthorAlertWorkflow string
+//go:embed descriptions/get_rum_session.md
+var GetRUMSessionDescription string
+
+//go:embed descriptions/get_rum_network.md
+var GetRUMNetworkDescription string
+
+var ScopedLogAttributeDiscoveryWorkflow = agentskills.MustBody("scoped-log-attribute-discovery/SKILL.md")
+var ExceptionRootCauseInvestigationWorkflow = agentskills.MustBody("exception-root-cause-investigation/SKILL.md")
+var InvestigateLatencySpikeWorkflow = agentskills.MustBody("investigate-latency-spike/SKILL.md")
+var DiagnoseErrorRateWorkflow = agentskills.MustBody("diagnose-error-rate/SKILL.md")
+var AnalyzeSlowQueriesWorkflow = agentskills.MustBody("analyze-slow-queries/SKILL.md")
+var OnCallRunbookWorkflow = agentskills.MustBody("on-call-runbook/SKILL.md")
+var AuthorAlertWorkflow = agentskills.MustBody("author-alert/SKILL.md")
+var RUMSetupWorkflow = agentskills.MustBody("rum-setup/SKILL.md")
+var FrontendPerformanceInvestigationWorkflow = agentskills.MustBody("frontend-performance-investigation/SKILL.md")
 
 // WorkflowPartials holds the {{define}} blocks workflow templates share.
-//
-//go:embed workflows/partials.md
-var WorkflowPartials string
+var WorkflowPartials = agentskills.MustBody("scoped-log-attribute-discovery/references/partials.md")
 
-//go:embed workflows/create_dashboard_guide.md
-var CreateDashboardGuideWorkflow string
-
-//go:embed workflows/dashboard_examples.md
-var DashboardExamplesWorkflow string
-
-//go:embed workflows/query_guide.md
-var QueryGuideWorkflow string
+var CreateDashboardGuideWorkflow = agentskills.MustBody("last9-dashboards/SKILL.md")
+var DashboardExamplesWorkflow = agentskills.MustBody("last9-dashboards/references/dashboard_examples.md")
+var QueryGuideWorkflow = agentskills.MustBody("last9-query-languages/SKILL.md")

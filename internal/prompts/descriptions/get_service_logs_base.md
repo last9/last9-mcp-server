@@ -1,34 +1,35 @@
-Fetch log lines for one service (`service_name`, optional `severity_filters`, `body_filters`, `http_status_class`/`http_status_code`, `attribute_filters`, `env`, `index`, `limit`).
+Fetch log lines for one named service, including HTTP errors by status code or class.
+
+**Overview or novelty:** Only when the request gives nothing to search for, such as "what is it logging" or "anything new or unusual", call `get_log_patterns` (overview) or `get_emerging_log_patterns` (new or changed) instead of this tool.
 
 **Profile first:** Call `get_service_profile`. Route using `signal_shape` and `telemetry`; see `last9://reference/investigation`. If results contradict the profile, use discovery tools (profile TTL: 15min).
 
-**Use this tool when:** filtering one known service by severity, HTTP status, named attributes, or plain-text `body_filters`—no pipeline needed.
+**Use this tool (not `get_logs`)** for one known service's logs filtered by severity, HTTP status (`http_status_code`/`http_status_class`), named attributes, or text (multiple `body_filters` match ANY term).
 
-**HTTP status:** Pass `http_status_class` (`5xx`) or `http_status_code` (`500`). This tool discovers the status field for the service/env/window. If discovery finds none or more than one, pass `http_status_field` (e.g. `attributes['http.status_code']`). Severity is not an HTTP-error proxy (5xx often INFO)—do not use `severity_filters` for status.
+**HTTP status:** Pass `http_status_code` (`500`) or `http_status_class` (`5xx`), never `severity_filters` for HTTP status. Specify known `http_status_field`; discovery checks only the final hour. For gRPC use `attributes['rpc.grpc.status_code']`.
 
-**Named attributes:** `attribute_filters` is `[{field, value}]` equality. For comparisons (`>`, `<`, ranges), grouping, or aggregation, use `get_logs` instead. `field` uses logjson syntax (`attributes['user_id']`). Invalid syntax is rejected; unknown org fields are allowed. Discover names with `get_log_attributes` / `get_log_attributes_for_pipeline` if unsure.
+**Named attributes:** `attribute_filters` `[{field,value}]` for equality with logjson names from `get_log_attributes_for_pipeline`. Use `get_logs` only for comparisons (`>`, `<`), parsing, aggregates, or multiple HTTP statuses in one `$or`.
 
-**gRPC status:** use `attributes['rpc.grpc.status_code']` (e.g. `14` for UNAVAILABLE).
+**Severity-less exceptions:** Do not use this tool when `get_exceptions` returns client-side exception symptoms and the service logs a level in JSON Body because SeverityText is empty. Use `get_logs` to parse the level, filter ERROR/FATAL/CRITICAL, and aggregate.
 
-**Prefer `get_logs` when:** you need parse/aggregate/`window_aggregate`, multiple HTTP statuses in one `$or`, numeric/range comparisons, or an ad-hoc pipeline.
+**Lines:** For last/first N lines, use `response_mode: "raw"` with `limit: N`; for exact text requests, use `raw`; for other requests, omit `response_mode`. Max 32000 bytes; >20→summary.
 
-**Lines:** omit `response_mode`; >20→summary; `raw` only for exact text, max 32000 bytes (truncates/errors).
+Body search requires lookback_minutes or start_time_iso. Use `start_time_iso`+`end_time_iso` (RFC3339) for absolute windows. Query indexes matching log_index_envs separately. Omit default or unknown index.
 
-**Time/index:** `lookback_minutes` default 60, min 1; `body_filters` requires explicit `lookback_minutes` or `start_time_iso`. Use `start_time_iso`+`end_time_iso` (RFC3339) for absolute windows. Use a named `index` (`physical_index:<name>` / `rehydration_index:<block>`) or one from `get_service_profile`. Match env via `log_index_envs`; query matching indexes separately. Omit `index` for `default` or unknown.
-
-Full service-logs reference: `last9://reference/service_logs`. Logjson: `last9://reference/logjson`
+Reference: `last9://reference/service_logs`. Logjson: `last9://reference/logjson`
 
 ## When to use
-Lines for one known service, filtered by severity, HTTP status, named attributes or body text.
+Prefer this tool for one service, including HTTP status filters and named-field equality. Use severity filters or body text for line searches.
 
 ## When not to use
-- Aggregates, percentiles, several statuses at once, or numeric comparisons: `get_logs`
-- Reading root-cause lines after `get_exceptions`: `get_logs` with a small limit
+- Triage common templates before fetching lines: `get_log_patterns`
+- New or changing patterns across windows: `get_emerging_log_patterns`
+- Aggregates, percentiles, numeric comparisons or exception aggregates: `get_logs`
 
 ## Pairs well with
-- `get_service_profile` (index and env)
-- `get_log_attributes` (field names)
-- `did_you_mean` (service spelling)
+- `get_service_profile` (index/env)
+- `get_log_attributes` (fields)
+- `did_you_mean` (spelling)
 
 ## Output shape
 Line summary, or `raw` entries (timestamp, message, severity) up to `limit`, with truncation and total-matching counts.

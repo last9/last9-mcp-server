@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -36,13 +37,17 @@ func toolFilter(t *testing.T, spec string, readOnly bool, allowWrite string) too
 }
 
 func initializeWith(t *testing.T, filter toolsets.Filter) (string, map[string]bool) {
+	return initializeWithMode(t, filter, false)
+}
+
+func initializeWithMode(t *testing.T, filter toolsets.Filter, codeMode bool) (string, map[string]bool) {
 	t.Helper()
 	server, err := last9mcp.NewServerWithOptions("last9-mcp", Version, last9mcp.WithSkipProviderInit())
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := models.Config{TokenManager: &auth.TokenManager{}, ToolFilter: filter}
-	if err := registerToolsAndInstructions(server, cfg); err != nil {
+	cfg := models.Config{TokenManager: &auth.TokenManager{}, ToolFilter: filter, CodeMode: codeMode}
+	if _, _, err := registerToolsAndInstructions(server, cfg); err != nil {
 		t.Fatal(err)
 	}
 
@@ -77,7 +82,7 @@ func initializeWith(t *testing.T, filter toolsets.Filter) (string, map[string]bo
 func namedTools(text string, registry map[string]bool) map[string]bool {
 	named := map[string]bool{}
 	for name := range registry {
-		if strings.Contains(text, "`"+name+"`") {
+		if strings.Contains(text, "`"+name+"`") || strings.Contains(text, "`last9."+name+"(") {
 			named[name] = true
 		}
 	}
@@ -99,17 +104,36 @@ func TestNamedToolsMatchesOnlyRegisteredNames(t *testing.T) {
 	}
 }
 
+func TestExceptionInvestigationRoutesToAggregateLogs(t *testing.T) {
+	instructions, _ := initializeOver(t, "logs")
+	for _, cue := range []string{"client-side exception symptoms", "JSON Body", "SeverityText is empty", "aggregate"} {
+		if !strings.Contains(instructions, cue) {
+			t.Errorf("initialize guidance does not route the %q cue to an aggregate", cue)
+		}
+	}
+	if desc := prompts.GetLogsDescription; !strings.Contains(desc, "severity-less exception") || !strings.Contains(desc, "aggregate") {
+		t.Error("get_logs guidance does not identify the severity-less exception aggregate route")
+	}
+	if desc := prompts.GetServiceLogsDescription; !strings.Contains(desc, "Do not use this tool") || !strings.Contains(desc, "SeverityText is empty") || !strings.Contains(desc, "`get_logs`") {
+		t.Error("get_service_logs guidance does not exclude severity-less exception investigations")
+	}
+}
+
 // A tool registered without a line in server_instructions.md fails here, so
 // the policy cannot silently drift from tools.go. Read-only variants keep the
 // policy from recommending write tools that tools/list hides.
 func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 	_, registry := initializeOver(t, "")
+	_, codeRegistry := initializeWithMode(t, toolFilter(t, "", false, ""), true)
+	for name := range codeRegistry {
+		registry[name] = true
+	}
 	type variant struct {
 		name   string
 		filter toolsets.Filter
 	}
 	var variants []variant
-	for _, spec := range []string{"", "logs", "traces", "metrics", "alerts", "dashboards", "profiles", "grafana", "investigate", "logs,alerts"} {
+	for _, spec := range []string{"", "logs", "traces", "metrics", "alerts", "dashboards", "profiles", "rum", "grafana", "investigate", "logs,alerts"} {
 		variants = append(variants, variant{"toolsets=" + spec, toolFilter(t, spec, false, "")})
 	}
 	variants = append(variants,
@@ -119,26 +143,38 @@ func TestServerInstructionsNameExactlyServedTools(t *testing.T) {
 		variant{"read-only allow create_alert", toolFilter(t, "", true, "create_alert")},
 		variant{"dashboards read-only allow update_dashboard", toolFilter(t, "dashboards", true, "update_dashboard")},
 	)
+	standardVariants := slices.Clone(variants)
+	for _, v := range standardVariants {
+		v.name += " code-mode"
+		variants = append(variants, v)
+	}
 	for _, v := range variants {
 		t.Run(v.name, func(t *testing.T) {
-			instructions, served := initializeWith(t, v.filter)
+			codeMode := strings.HasSuffix(v.name, " code-mode")
+			instructions, served := initializeWithMode(t, v.filter, codeMode)
 			if len(served) == 0 {
 				t.Fatalf("%s serves no tools", v.name)
 			}
+			available := served
+			if codeMode {
+				available = maps.Clone(served)
+				_, indirect := initializeWith(t, v.filter)
+				maps.Copy(available, indirect)
+			}
 			named := namedTools(instructions, registry)
 			for tool := range named {
-				if !served[tool] {
-					t.Errorf("instructions name %q, which %s does not serve", tool, v.name)
+				if !available[tool] {
+					t.Errorf("instructions name %q, which %s does not make available", tool, v.name)
 				}
 			}
-			for tool := range served {
+			for tool := range available {
 				if !named[tool] {
-					t.Errorf("instructions never name %q, which %s serves", tool, v.name)
+					t.Errorf("instructions never name %q, which %s makes available", tool, v.name)
 				}
 			}
 			for tool := range registry {
-				if !served[tool] && regexp.MustCompile(`\b`+regexp.QuoteMeta(tool)+`\b`).MatchString(instructions) {
-					t.Errorf("instructions mention %q, which %s does not serve", tool, v.name)
+				if !available[tool] && regexp.MustCompile(`\b`+regexp.QuoteMeta(tool)+`\b`).MatchString(instructions) {
+					t.Errorf("instructions mention %q, which %s does not make available", tool, v.name)
 				}
 			}
 			if strings.Contains(instructions, "\n\n\n") {
@@ -234,6 +270,11 @@ func TestServerInstructionsAdaptToToolsets(t *testing.T) {
 			mentions:  []string{"## Discover before you query", "`grafana_search_dashboards`", "`grafana_get_dashboard`", "`grafana_list_datasources`"},
 			omissions: []string{"## Write tools", "last9://reference/"},
 		},
+		{
+			spec:      "rum",
+			mentions:  []string{"## Prefer dedicated tools", "`list_rum_applications`", "`get_rum_summary`", "`get_trace_waterfall`"},
+			omissions: []string{"## Write tools"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run("toolsets="+tt.spec, func(t *testing.T) {
@@ -259,6 +300,127 @@ func TestServerInstructionsStartWithWorkspaceOverview(t *testing.T) {
 			_, rest, ok := strings.Cut(instructions, "\n## ")
 			if !ok || !strings.HasPrefix(rest, "Start here\nWhen a request names no service or tool, call `get_workspace_overview` first") {
 				t.Fatalf("first section must recommend get_workspace_overview:\n%s", instructions)
+			}
+		})
+	}
+}
+
+func TestPercentileRouteWithSandboxProfile(t *testing.T) {
+	const profile, performance = "get_service_profile", "get_service_performance_details"
+	both := toolsets.Set{profile: {}, performance: {}}
+	for _, tc := range []struct {
+		name              string
+		available, direct toolsets.Set
+		want              string
+	}{
+		{"sandbox", both, toolsets.Set{}, "`last9.get_service_performance_details(args)`"},
+		{"hybrid", both, toolsets.Set{performance: {}}, "`get_service_performance_details`"},
+		{"direct", both, both, ""},
+		{"no performance", toolsets.Set{profile: {}}, toolsets.Set{}, ""},
+		{"no profile", toolsets.Set{performance: {}}, toolsets.Set{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, err := transportInstructions(tc.available, tc.direct)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rest, found := strings.Cut(text, "For p99 or halves of one window")
+			line, _, _ := strings.Cut(rest, "\n")
+			_, afterProfile, ordered := strings.Cut(line, "`last9.get_service_profile(args)`")
+			if found != (tc.want != "") || found && (!ordered || !strings.Contains(afterProfile, tc.want)) {
+				t.Errorf("unexpected percentile route: %s", text)
+			}
+		})
+	}
+}
+
+func TestInvestigationScriptsRequireAllReadsToBeHidden(t *testing.T) {
+	for _, route := range []struct {
+		cue   string
+		tools []string
+	}{
+		{"For a latency spike", []string{"get_service_profile", "get_service_performance_details"}},
+		{"For recovery or equal windows", []string{"get_apm_service_deviations"}},
+		{"For deployment impact by time", []string{"get_change_events", "analyze_change_impact"}},
+	} {
+		t.Run(route.cue, func(t *testing.T) {
+			available := toolsets.Set{}
+			for _, name := range route.tools {
+				available[name] = struct{}{}
+			}
+			render := func(available, direct toolsets.Set) string {
+				t.Helper()
+				text, err := transportInstructions(available, direct)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return text
+			}
+			text := render(available, toolsets.Set{})
+			_, after, found := strings.Cut(text, route.cue)
+			line, _, _ := strings.Cut(after, "\n")
+			if !found || !strings.Contains(line, "`execute_code`") {
+				t.Fatal("missing sandbox route")
+			}
+			const mixed = "For a deployment time without a service"
+			if strings.Contains(text, mixed) {
+				t.Fatal("fully sandboxed route suggests a direct call")
+			}
+			const window = "Set `lookback_minutes` to the length of one window"
+			if strings.Contains(text, window) != available.Allows("get_apm_service_deviations") {
+				t.Fatal("relative comparison guidance must accompany the deviations route")
+			}
+			const eventArgs = "`{change_event: row}`"
+			if strings.Contains(text, eventArgs) != available.Allows("analyze_change_impact") {
+				t.Fatal("event argument example must accompany the deployment route")
+			}
+			for _, name := range route.tools {
+				if !strings.Contains(line, "`last9."+name+"(args)`") {
+					t.Errorf("script omits %s", name)
+				}
+				narrow := maps.Clone(available)
+				delete(narrow, name)
+				filtered := render(narrow, toolsets.Set{})
+				hybrid := render(available, toolsets.Set{name: {}})
+				if strings.Contains(filtered, mixed) || strings.Contains(hybrid, mixed) != (name == "analyze_change_impact") {
+					t.Errorf("unexpected mixed deployment route for %s", name)
+				}
+				for _, instructions := range []string{filtered, hybrid} {
+					if strings.Contains(instructions, route.cue) || strings.Contains(instructions, eventArgs) || strings.Contains(instructions, window) {
+						t.Errorf("script still suggested with %s filtered or direct", name)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCodeModeInstructionsRouteHiddenToolsThroughExecuteCode(t *testing.T) {
+	tests := []struct {
+		name   string
+		filter toolsets.Filter
+	}{
+		{name: "full", filter: toolFilter(t, "", false, "")},
+		{name: "narrowed", filter: toolFilter(t, "logs", false, "")},
+		{name: "read-only", filter: toolFilter(t, "", true, "")},
+		{name: "allow write", filter: toolFilter(t, "dashboards", true, "create_dashboard")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			standard, direct := initializeWithMode(t, tt.filter, false)
+			if !direct["get_workspace_overview"] || !strings.Contains(standard, "call `get_workspace_overview` first") {
+				t.Fatalf("standard-mode control does not directly route get_workspace_overview:\n%s", standard)
+			}
+
+			code, direct := initializeWithMode(t, tt.filter, true)
+			if direct["get_workspace_overview"] || strings.Contains(code, "call `get_workspace_overview` first") {
+				t.Fatalf("code-mode instructions route hidden get_workspace_overview directly:\n%s", code)
+			}
+			if !strings.Contains(code, "call `execute_code` (`last9.get_workspace_overview(args)`) first") {
+				t.Fatalf("code-mode instructions do not route get_workspace_overview through execute_code:\n%s", code)
+			}
+			if direct["create_dashboard"] && !strings.Contains(code, "Create once with `create_dashboard`") {
+				t.Fatalf("code-mode instructions do not route directly served write tool directly:\n%s", code)
 			}
 		})
 	}
@@ -301,7 +463,10 @@ func TestDiscoverSectionListsOnlyNameLookups(t *testing.T) {
 		t.Errorf("Discover before you query must list name lookups only, not get_current_time:\n%s", discover)
 	}
 	if !strings.Contains(start, "`get_current_time`") {
-		t.Errorf("Start here must point to get_current_time for dates and relative windows:\n%s", start)
+		t.Errorf("Start here must point to get_current_time for dates and dated bounds:\n%s", start)
+	}
+	if strings.Contains(start, "or a relative window") {
+		t.Errorf("Start here must not require get_current_time for relative windows accepted as lookback_minutes:\n%s", start)
 	}
 }
 
@@ -318,7 +483,7 @@ func TestSearchDocsInstructionStaysRoutingOnly(t *testing.T) {
 // maxInvestigateInstructionsBytes caps the policy automation sessions receive,
 // near its size: it precedes every tool description and growing it moved
 // log_query evals, so each increase is a reviewed decision.
-const maxInvestigateInstructionsBytes = 3110
+const maxInvestigateInstructionsBytes = 3496
 
 func TestInvestigateInstructionsBounded(t *testing.T) {
 	instructions, _ := initializeOver(t, "investigate")
@@ -383,6 +548,16 @@ func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 				dropRuleLine,
 			},
 		},
+		{
+			// delete_loop gets its own line beside the other loop write tools: growing
+			// the shared confirmation line moved log_query evals (#845).
+			name:  "delete_loop with an overwriting tool",
+			tools: []string{"delete_loop", "delete_dashboard"},
+			want: []string{
+				"- Confirm with the user before overwriting or removing data with `delete_dashboard`.",
+				"- Delete a loop with `delete_loop` only after the user confirms.",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -396,6 +571,39 @@ func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 			}
 			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
 				t.Errorf("confirmation lines = %q, want %q:\n%s", got, tt.want, instructions)
+			}
+		})
+	}
+}
+
+// run_loop never publishes or switches a loop to live, so it gets its own
+// line instead of sharing set_loop_lifecycle's.
+func TestServerInstructionsLoopLinesMatchEachToolsEffect(t *testing.T) {
+	const (
+		lifecycleLine        = "- Publish, enable or switch a loop to live with `set_loop_lifecycle`; pass confirm_live only after the user agrees to live actions."
+		lifecycleWithRunLine = "- Publish, enable or switch a loop to live with `set_loop_lifecycle`; dry-run it with `run_loop` first, and pass confirm_live only after the user agrees to live actions."
+		runLine              = "- Run a loop with `run_loop`; it dry-runs by default, so pass dry_run: false only when the user wants a real run."
+	)
+	tests := []struct {
+		name  string
+		tools []string
+		want  []string
+	}{
+		{name: "set_loop_lifecycle alone", tools: []string{"set_loop_lifecycle"}, want: []string{lifecycleLine}},
+		{name: "run_loop alone", tools: []string{"run_loop"}, want: []string{runLine}},
+		{name: "both", tools: []string{"set_loop_lifecycle", "run_loop"}, want: []string{lifecycleWithRunLine, runLine}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			instructions := renderInstructions(t, tt.tools...)
+			var got []string
+			for _, line := range strings.Split(instructions, "\n") {
+				if strings.Contains(line, " loop") {
+					got = append(got, line)
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("loop lines = %q, want %q:\n%s", got, tt.want, instructions)
 			}
 		})
 	}
@@ -688,6 +896,28 @@ func TestServerInstructionsAlertsLineKeepsItsWording(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServerInstructionsRouteAlertEvidenceByPurpose(t *testing.T) {
+	t.Run("alert listing and rule state", func(t *testing.T) {
+		instructions := renderInstructions(t, "get_alerts", "get_alert_rule_state", "get_alert_evidence")
+		const alertsRoute = "- Firing alerts and rule state: `get_alerts`, `get_alert_rule_state`."
+		const evidenceRoute = "- Alert evidence attribution: `get_alert_evidence`."
+		if !strings.Contains(instructions, alertsRoute+"\n"+evidenceRoute) {
+			t.Errorf("alert routes are not adjacent by purpose:\n%s", instructions)
+		}
+	})
+
+	t.Run("investigate evidence attribution", func(t *testing.T) {
+		instructions, _ := initializeOver(t, "investigate")
+		const want = "- Alert evidence attribution: `get_alert_evidence`."
+		if got := lineNaming(instructions, "get_alert_evidence"); got != want {
+			t.Errorf("alert evidence line = %q, want %q", got, want)
+		}
+		if strings.Contains(instructions, "Firing alerts and rule state: `get_alert_evidence`") {
+			t.Errorf("alert evidence is routed as alert enumeration:\n%s", instructions)
+		}
+	})
 }
 
 // "; alerts are created as drafts" on this line repeated the created-disabled
