@@ -153,6 +153,11 @@ func TestIsChangelogLinkEdgeCases(t *testing.T) {
 		{"https://last9.io/changelog/.%2e/blog", false},
 		{"https://last9.io/changelog/%2e%2e%2fblog", false},
 		{"https://last9.io/changelog/..", false},
+		{"https://last9.io/changelog/..?x=1", false},
+		{"https://last9.io/changelog/..%2fblog", false},
+		{`https://last9.io/changelog/a\b`, false},
+		{"https://last9.io.example.invalid/changelog/x", false},
+		{"https://last9.io@example.invalid/changelog/x", false},
 		// Kept: the path decodes to a literal "%2e%2e" segment, not a dot segment.
 		{"https://last9.io/changelog/%252e%252e/blog", true},
 		{"https://last9.io/changelog/entry/?next=../../blog", true},
