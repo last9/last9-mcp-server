@@ -103,6 +103,7 @@ func NewPatchDashboardHandler(client *http.Client, cfg models.Config) func(conte
 			return lockedResult(lock), nil, nil
 		}
 
+		dropDashboardVariableDefaults(current.Dashboard)
 		changes, err := applyPatchOps(current.Dashboard, args.Ops)
 		if err != nil {
 			return nil, nil, err
@@ -172,6 +173,7 @@ func PreparePatchDashboardArguments(args json.RawMessage) (json.RawMessage, erro
 }
 
 // validatePatchOps checks what needs no dashboard, so a malformed op costs no API call.
+// It also drops the round-trip defaults of a set_variable variable before checking it.
 func validatePatchOps(ops []PatchDashboardOp) error {
 	if len(ops) == 0 {
 		return errors.New("ops must contain at least one op")
@@ -224,6 +226,7 @@ func validatePatchOp(op PatchDashboardOp) error {
 			return errors.New("title is required")
 		}
 	case "set_variable":
+		dropVariableDefaults(op.Variable)
 		return validateDashboardVariable(op.Variable, "variable")
 	default:
 		return fmt.Errorf("unknown op %q; use add_panel, update_panel, remove_panel, move_panel, set_title or set_variable", op.Op)
