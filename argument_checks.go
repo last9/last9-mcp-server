@@ -145,8 +145,21 @@ func checkGetLogsArguments(raw json.RawMessage, served func(string) bool) (json.
 
 func checkServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil && fields["service_name"] != nil {
-		return nil, errors.New(`unexpected additional properties ["service_name"]. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name.`)
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	properties := apm.GetServiceSummaryInputSchema()["properties"].(map[string]any)
+	var unknown []string
+	for name := range fields {
+		if _, ok := properties[name]; !ok {
+			unknown = append(unknown, name)
+		}
+	}
+	slices.Sort(unknown)
+	for _, name := range []string{"service_name", "service", "servicename"} {
+		if fields[name] != nil {
+			return nil, fmt.Errorf(`unexpected additional properties %q. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name. Retry now with get_service_performance_details {"service_name": %s}.`, unknown, fields[name])
+		}
 	}
 	return raw, nil
 }

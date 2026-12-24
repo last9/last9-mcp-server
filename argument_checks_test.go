@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -573,5 +574,26 @@ func TestDashboardWritesNameEveryMistypedAlternativeField(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestServiceSummaryServiceArgumentNamesTheScopedRetry(t *testing.T) {
+	for _, name := range []string{"service_name", "service", "servicename"} {
+		_, err := checkServiceSummaryArguments(json.RawMessage(fmt.Sprintf(`{%q:"example-checkout"}`, name)))
+		if err == nil {
+			t.Fatalf("%s was accepted by the fleet-wide tool", name)
+		}
+		for _, want := range []string{fmt.Sprintf("[%q]", name), `Retry now with get_service_performance_details {"service_name": "example-checkout"}`} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: missing %q in %q", name, want, err)
+			}
+		}
+	}
+	_, err := checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","lookback":30,"limit":5}`))
+	if err == nil || !strings.Contains(err.Error(), `["lookback" "service"]`) {
+		t.Errorf("rejection must name every unknown argument and no known one, got %v", err)
+	}
+	if _, err := checkServiceSummaryArguments(json.RawMessage(`{"sort_by":"request_count"}`)); err != nil {
+		t.Errorf("valid fleet call rejected: %v", err)
 	}
 }
