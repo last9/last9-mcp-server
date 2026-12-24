@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- In stdio mode, a batch that reuses the ID of a batched call still running no longer ends the session and loses that call's reply: the server rejects the whole batch with one `-32600` error naming the ID, and the running call finishes normally (#971).
 - `get_trace_attributes_for_pipeline` now tells callers who pass `tracejson_query` to use `pipeline` for discovery filter stages before running the lookup (#647).
 - `get_traces` is told that "count X by Y" questions must end with an aggregate stage, so agents no longer answer them with a filter that only lists spans. `get_alerts` states that `window` allows up to an hour (3600 seconds), so agents no longer refuse a 30-minute range as too long (#969).
 - Questions about what a service is logging, or what is new in its logs, reach `get_log_patterns` and `get_emerging_log_patterns` with fewer raw log reads first. The `get_service_logs` and `get_log_patterns` descriptions now route requests that give nothing to search for to the pattern tools; text, severity, status and field searches still use `get_service_logs` (#967).
@@ -58,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- Bumped `github.com/last9/mcp-go-sdk` 0.1.9 → 0.1.10 (#971).
 - `get_logs` scan-error guidance now recommends `$containsWords` (for full IDs/tokens, using the token index) instead of `$contains`, and `get_logs` and `get_log_patterns` classify HTTP 429 responses as `rate_limited` with narrowing guidance instead of a plain error; the `Retry-After` header is not surfaced (#958).
 - `list_loop_templates` returns typed `required_params` and `optional_params` (`name`, `type`, `default`, `options`, `example`), derives `connectors` from template graphs when omitted, and excludes unavailable templates by default (`include_unavailable: true` to include them) (#957).
 - `get_loops_status` reports best-effort connector readiness (`connected_connectors`, `slack_channels_count`, `github_repos_count`, and environment-scoped `connect_urls`) when Loops is enabled; an empty lookup serves `[]` or `0`, a failed one is logged and named in `readiness_unavailable` (#957).
