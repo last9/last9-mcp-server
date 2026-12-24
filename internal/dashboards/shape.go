@@ -28,7 +28,13 @@ func CheckDashboardArguments(args json.RawMessage) error {
 
 // PrepareDashboardArguments normalizes API round-trip defaults and validates the dashboard shape.
 func PrepareDashboardArguments(args json.RawMessage) (json.RawMessage, error) {
-	var doc map[string]any
+	var exact, doc map[string]any
+	if decodeJSON(args, &exact) == nil {
+		// Stringify before the float64 decode below, which would round large numbers in filters.
+		dashboard, _ := exact["dashboard"].(map[string]any)
+		stringifyPipelines(dashboard)
+		args = encodeJSON(exact)
+	}
 	if err := json.Unmarshal(args, &doc); err != nil {
 		return args, nil
 	}
@@ -54,6 +60,7 @@ func normalizeDashboardShape(dashboard map[string]any) {
 	if panels, set := dashboard["panels"]; set && panels == nil {
 		dashboard["panels"] = []any{}
 	}
+	stringifyPipelines(dashboard)
 	panels, _ := dashboard["panels"].([]any)
 	for _, raw := range panels {
 		panel, ok := raw.(map[string]any)
@@ -67,6 +74,9 @@ func normalizeDashboardShape(dashboard map[string]any) {
 			panel["queries"] = []any{}
 		}
 		visualization, _ := panel["visualization"].(map[string]any)
+		if viz, _ := visualization["type"].(string); viz != "" && viz != "logs" {
+			delete(visualization, "logs_config")
+		}
 		logsConfig, _ := visualization["logs_config"].(map[string]any)
 		if logsConfig["sort_order"] == "" {
 			logsConfig["sort_order"] = "desc"
@@ -74,6 +84,12 @@ func normalizeDashboardShape(dashboard map[string]any) {
 		queries, _ := panel["queries"].([]any)
 		for _, rawQuery := range queries {
 			query, _ := rawQuery.(map[string]any)
+			if visualization["type"] == "logs" {
+				listFilteredLogs(query)
+			}
+			splitPrefixedIndexName(query)
+			dropDefaultIndex(query)
+			dropUnusedIndex(query)
 			legend, _ := query["legend"].(map[string]any)
 			if legend["type"] == "" {
 				legend["type"] = "auto"
@@ -97,6 +113,82 @@ func dropVariableDefaults(variable map[string]any) {
 		if value == nil || (field == "internal" && value == false) {
 			delete(variable, field)
 		}
+	}
+}
+
+// stringifyPipelines turns stages, or an expr sent as an array, into the expr string the API stores.
+func stringifyPipelines(dashboard map[string]any) {
+	panels, _ := dashboard["panels"].([]any)
+	for _, rawPanel := range panels {
+		panel, _ := rawPanel.(map[string]any)
+		queries, _ := panel["queries"].([]any)
+		for _, rawQuery := range queries {
+			query, _ := rawQuery.(map[string]any)
+			stages, _ := query["stages"].([]any)
+			delete(query, "stages")
+			// The API saves text queries unchecked, so an array must stay for validation to refuse.
+			queryType, _ := query["query_type"].(string)
+			switch queryType {
+			case "promql", "log_ql", "trace_ql":
+				continue
+			}
+			if len(stages) > 0 {
+				query["expr"] = stages
+			}
+			if pipeline, ok := query["expr"].([]any); ok {
+				query["expr"] = string(encodeJSON(pipeline))
+			}
+		}
+	}
+}
+
+// listFilteredLogs relabels a filter-only log_json query as log_raw, the same query under
+// the one name a logs panel accepts.
+func listFilteredLogs(query map[string]any) {
+	expr, _ := query["expr"].(string)
+	stages := parsePipeline(expr)
+	if query["query_type"] != "log_json" || len(stages) == 0 {
+		return
+	}
+	for _, raw := range stages {
+		if stage, _ := raw.(map[string]any); stage["type"] != "filter" {
+			return
+		}
+	}
+	query["query_type"] = "log_raw"
+}
+
+// splitPrefixedIndexName accepts the "physical_index:<name>" form other tools return.
+// A prefix that contradicts index_type is left for validation to reject.
+func splitPrefixedIndexName(query map[string]any) {
+	name, _ := query["index_name"].(string)
+	prefix, bare, found := strings.Cut(name, "_index:")
+	if !found || bare == "" || prefix != "physical" && prefix != "rehydration" {
+		return
+	}
+	if given := query["index_type"]; given == nil || given == "" || given == prefix {
+		query["index_type"], query["index_name"] = prefix, bare
+	}
+}
+
+// The logs API rejects the default index by name; it is queried by sending no index.
+func dropDefaultIndex(query map[string]any) {
+	if query["index_type"] == "physical" && query["index_name"] == "default" {
+		delete(query, "index_type")
+		delete(query, "index_name")
+	}
+}
+
+// dropUnusedIndex leaves log queries alone: picking the default index for one
+// could show the wrong data.
+func dropUnusedIndex(query map[string]any) {
+	if telemetry := query["telemetry"]; telemetry != "metrics" && telemetry != "traces" {
+		return
+	}
+	name, isString := query["index_name"].(string)
+	if query["index_name"] == nil || isString && strings.TrimSpace(name) == "" {
+		delete(query, "index_type")
+		delete(query, "index_name")
 	}
 }
 
@@ -131,8 +223,9 @@ func (s *shapeChecker) check(schema map[string]any, value any, path, kind string
 		s.problems = append(s.problems, path+": "+problem)
 		return
 	}
-	if items, ok := schema["items"].(map[string]any); ok {
-		for i, item := range value.([]any) {
+	list, isList := value.([]any)
+	if items, ok := schema["items"].(map[string]any); ok && isList {
+		for i, item := range list {
 			s.check(items, item, fmt.Sprintf("%s[%d]", path, i), kind)
 		}
 		return
@@ -424,6 +517,9 @@ func describeSchema(schema map[string]any) string {
 		return "one of " + strings.Join(enum, ", ")
 	}
 	t, _ := schema["type"].(string)
+	if types, ok := schema["type"].([]string); ok {
+		t = strings.Join(types, " or ")
+	}
 	required, _ := schema["required"].([]string)
 	if t == "object" && len(required) > 0 {
 		return "object {" + strings.Join(required, ", ") + "}"
