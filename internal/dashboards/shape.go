@@ -50,11 +50,7 @@ func PrepareDashboardArguments(args json.RawMessage) (json.RawMessage, error) {
 }
 
 func normalizeDashboardShape(dashboard map[string]any) {
-	variables, _ := dashboard["variables"].([]any)
-	for _, raw := range variables {
-		variable, _ := raw.(map[string]any)
-		dropVariableDefaults(variable)
-	}
+	dropDashboardVariableDefaults(dashboard)
 	if panels, set := dashboard["panels"]; set && panels == nil {
 		dashboard["panels"] = []any{}
 	}
@@ -88,6 +84,14 @@ func normalizeDashboardShape(dashboard map[string]any) {
 
 // The API returns internal: false and values: null on variables, which the write checks refuse.
 // internal: true stays refused, because dropping it would show a hidden variable.
+func dropDashboardVariableDefaults(dashboard map[string]any) {
+	variables, _ := dashboard["variables"].([]any)
+	for _, raw := range variables {
+		variable, _ := raw.(map[string]any)
+		dropVariableDefaults(variable)
+	}
+}
+
 func dropVariableDefaults(variable map[string]any) {
 	for field, value := range variable {
 		if value == nil || (field == "internal" && value == false) {

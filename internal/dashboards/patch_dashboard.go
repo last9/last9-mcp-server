@@ -103,6 +103,7 @@ func NewPatchDashboardHandler(client *http.Client, cfg models.Config) func(conte
 			return lockedResult(lock), nil, nil
 		}
 
+		dropDashboardVariableDefaults(current.Dashboard)
 		changes, err := applyPatchOps(current.Dashboard, args.Ops)
 		if err != nil {
 			return nil, nil, err
@@ -402,7 +403,6 @@ func setVariable(doc map[string]any, variable map[string]any) (target, action st
 	variables, _ := doc["variables"].([]any)
 	for i, raw := range variables {
 		if existing, ok := raw.(map[string]any); ok && existing["target"] == target {
-			dropVariableDefaults(existing)
 			if reflect.DeepEqual(existing, variable) {
 				return target, "unchanged"
 			}
