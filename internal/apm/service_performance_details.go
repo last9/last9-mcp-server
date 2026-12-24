@@ -465,13 +465,6 @@ type servicePerformanceScope struct {
 	envPattern, literalEnv, envDisplay string
 }
 
-// CheckServicePerformanceDetailsArgs returns the error get_service_performance_details
-// gives args before any query, so callers can tell whether a call they name will be accepted.
-func CheckServicePerformanceDetailsArgs(args ServicePerformanceDetailsArgs) error {
-	_, err := resolveServicePerformanceScope(args)
-	return err
-}
-
 func resolveServicePerformanceScope(args ServicePerformanceDetailsArgs) (servicePerformanceScope, error) {
 	start, end, err := resolveTimeRange(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -577,61 +578,29 @@ func TestDashboardWritesNameEveryMistypedAlternativeField(t *testing.T) {
 	}
 }
 
-func TestServiceSummaryServiceArgumentNamesTheScopedRetry(t *testing.T) {
+func TestServiceSummaryAcceptsEveryServiceArgumentSpelling(t *testing.T) {
 	for _, name := range []string{"service_name", "service", "servicename", "Service", "service-name", "serviceName"} {
-		_, err := checkServiceSummaryArguments(json.RawMessage(fmt.Sprintf(`{%q:"example-checkout"}`, name)))
-		if err == nil {
-			t.Fatalf("%s was accepted by the fleet-wide tool", name)
+		got, err := prepareServiceSummaryArguments(json.RawMessage(fmt.Sprintf(`{%q:"example-checkout","lookback_minutes":30}`, name)))
+		if err != nil {
+			t.Fatalf("%s was refused: %v", name, err)
 		}
-		for _, want := range []string{fmt.Sprintf("[%q]", name), `Retry now with get_service_performance_details {"service_name": "example-checkout"}`} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("%s: missing %q in %q", name, want, err)
-			}
+		var fields map[string]any
+		if err := json.Unmarshal(got, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[string]any{"service_name": "example-checkout", "lookback_minutes": 30.0}; !reflect.DeepEqual(fields, want) {
+			t.Errorf("%s: arguments = %v, want %v", name, fields, want)
 		}
 	}
-	_, err := checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","lookback":30,"limit":5}`))
-	if err == nil || !strings.Contains(err.Error(), `["lookback" "service"]`) {
-		t.Errorf("rejection must name every unknown argument and no known one, got %v", err)
-	}
-	if _, err := checkServiceSummaryArguments(json.RawMessage(`{"sort_by":"request_count"}`)); err != nil {
-		t.Errorf("valid fleet call rejected: %v", err)
+	for _, raw := range []string{`{"sort_by":"request_count"}`, `{"lookback":30}`, `[]`} {
+		if got, err := prepareServiceSummaryArguments(json.RawMessage(raw)); err != nil || string(got) != raw {
+			t.Errorf("%s changed to %s, %v", raw, got, err)
+		}
 	}
 }
 
-func TestServiceSummaryScopedRetryKeepsTheWindowAndEnv(t *testing.T) {
-	_, err := checkServiceSummaryArguments(json.RawMessage(`{"sort_by":"error_rate","service":"example-checkout","env":"^prod$","lookback_minutes":30,"start_time_iso":"2026-12-01T00:00:00Z","end_time_iso":"2026-12-01T01:00:00Z"}`))
-	want := `Retry now with get_service_performance_details {"service_name": "example-checkout", "start_time_iso": "2026-12-01T00:00:00Z", "end_time_iso": "2026-12-01T01:00:00Z", "lookback_minutes": 30, "env": "^prod$"}.`
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("retry must carry the window and env, want %q in %v", want, err)
-	}
-}
-
-func TestServiceSummaryScopedRetryIsNotNamedWhenTheTargetWouldRejectIt(t *testing.T) {
-	for _, tc := range []struct{ args, reason string }{
-		{`"service":"example-checkout","lookback_minutes":"abc"`, "lookback_minutes"},
-		{`"service":"example-checkout","lookback_minutes":-5`, "lookback_minutes must be at least 1"},
-		{`"service":"example-checkout","lookback_minutes":99999999`, "time range too wide"},
-		{`"service":42`, "service_name"},
-		{`"service":""`, "service_name is required"},
-		{`"service":"example-checkout","env":"prod|staging"`, "looks like a regular expression"},
-		{`"service":"example-checkout","start_time_iso":"yesterday"`, "start_time_iso"},
-	} {
-		_, err := checkServiceSummaryArguments(json.RawMessage("{" + tc.args + "}"))
-		if err == nil {
-			t.Fatalf("%s was accepted by the fleet-wide tool", tc.args)
-		}
-		if strings.Contains(err.Error(), "Retry now") || !strings.Contains(err.Error(), tc.reason) {
-			t.Errorf("%s: want the reason %q and no verbatim retry, got %q", tc.args, tc.reason, err)
-		}
-	}
-	_, err := checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","lookback_minutes":1.5,"env":"(prod)"}`))
-	if want := `Retry now with get_service_performance_details {"service_name": "example-checkout", "lookback_minutes": 1.5, "env": "(prod)"}`; err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("accepted values must still name the retry, want %q in %v", want, err)
-	}
-}
-
-func TestServiceSummaryConflictingServiceArgumentsNameNoRetry(t *testing.T) {
-	_, err := checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","service_name":"example-payments"}`))
+func TestServiceSummaryRefusesDifferentServiceArguments(t *testing.T) {
+	_, err := prepareServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","service_name":"example-payments"}`))
 	if err == nil {
 		t.Fatal("conflicting service arguments were accepted")
 	}
@@ -640,11 +609,8 @@ func TestServiceSummaryConflictingServiceArgumentsNameNoRetry(t *testing.T) {
 			t.Errorf("missing %q in %q", want, err)
 		}
 	}
-	if strings.Contains(err.Error(), "Retry now") {
-		t.Errorf("a retry for one of two different services picks silently: %q", err)
-	}
-	_, err = checkServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","service_name":"example-checkout"}`))
-	if want := `Retry now with get_service_performance_details {"service_name": "example-checkout"}`; err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("matching service arguments must name the retry, want %q in %v", want, err)
+	got, err := prepareServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","service_name":"example-checkout"}`))
+	if want := `{"service_name":"example-checkout"}`; err != nil || string(got) != want {
+		t.Errorf("matching service arguments = %s, %v; want %s", got, err, want)
 	}
 }

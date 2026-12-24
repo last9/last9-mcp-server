@@ -16,7 +16,7 @@ Fleet ranking by volume, rpm, HTTP 4xx/5xx, or gRPC errors.
 - `get_service_performance_details`
 
 ## Output shape
-Ranked `rows`, bounds, active sort/unit, queried window, scope, coverage, fingerprint and empty-result hint.
+Ranked `rows`, bounds, active sort/unit, queried window, scope, coverage, fingerprint and hint.
 
 ## Known traps
 Read `last9://reference/tool_recipes` for language-to-sort routing and truncation handling.
