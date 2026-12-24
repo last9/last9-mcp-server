@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `create_dashboard` and `update_dashboard` accept variables as `get_dashboard` returns them. The API returns `internal: false` on every variable and `values: null` on label variables, and both were refused, so a dashboard with any variable could not be saved back unchanged. A variable with `internal: true` is still refused, because dropping the flag would show a hidden variable (#975).
 - `get_trace_attributes_for_pipeline` now tells callers who pass `tracejson_query` to use `pipeline` for discovery filter stages before running the lookup (#647).
 - `get_traces` is told that "count X by Y" questions must end with an aggregate stage, so agents no longer answer them with a filter that only lists spans. `get_alerts` states that `window` allows up to an hour (3600 seconds), so agents no longer refuse a 30-minute range as too long (#969).
 - Questions about what a service is logging, or what is new in its logs, reach `get_log_patterns` and `get_emerging_log_patterns` with fewer raw log reads first. The `get_service_logs` and `get_log_patterns` descriptions now route requests that give nothing to search for to the pattern tools; text, severity, status and field searches still use `get_service_logs` (#967).

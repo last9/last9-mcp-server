@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -469,6 +470,59 @@ func TestRegisteredDashboardWritesAcceptRoundTripDefaults(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRegisteredDashboardWritesAcceptVariablesAsReturned(t *testing.T) {
+	var writes atomic.Int32
+	var sent atomic.Value
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read body: %v", err)
+			}
+			sent.Store(body)
+			writes.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example"}}`))
+	}))
+	t.Cleanup(api.Close)
+	session := connectTestSession(t, writeToolTestConfig(api.URL), api.Client())
+
+	const variable = `{"current_values":[],"display_name":"env","internal":false,"matches":["up"],"multiple":false,"source":"env","target":"env","type":"label","values":null}`
+	const dashboard = `"dashboard":{"name":"Example","panels":[],"variables":[` + variable + `]}`
+	for tool, args := range map[string]string{
+		"create_dashboard": `{` + dashboard + `}`,
+		"update_dashboard": `{"id":"dash-1",` + dashboard + `}`,
+	} {
+		t.Run(tool, func(t *testing.T) {
+			before := writes.Load()
+			result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: tool, Arguments: json.RawMessage(args)})
+			if result.IsError {
+				t.Fatalf("write rejected: %s", toolResultText(result))
+			}
+			if got := writes.Load(); got != before+1 {
+				t.Fatalf("upstream writes = %d, want %d", got, before+1)
+			}
+			var body struct {
+				Dashboard struct {
+					Variables []map[string]any `json:"variables"`
+				} `json:"dashboard"`
+			}
+			if err := json.Unmarshal(sent.Load().([]byte), &body); err != nil {
+				t.Fatal(err)
+			}
+			if len(body.Dashboard.Variables) != 1 {
+				t.Fatalf("sent variables = %v", body.Dashboard.Variables)
+			}
+			for _, field := range []string{"internal", "values"} {
+				if _, ok := body.Dashboard.Variables[0][field]; ok {
+					t.Errorf("sent variable contains %q", field)
+				}
+			}
+		})
 	}
 }
 
