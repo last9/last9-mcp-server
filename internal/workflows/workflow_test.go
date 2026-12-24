@@ -205,6 +205,30 @@ func TestErrorWorkflowsRenderTheSharedLogNoveltyText(t *testing.T) {
 	}
 }
 
+// A service's log env label can differ from its trace env, so an env-scoped
+// pattern call can sample zero lines. Without a retry the model reports
+// "no new or changed log templates" for a window it never read.
+func TestLogNoveltyRetriesWithoutEnvWhenNothingWasSampled(t *testing.T) {
+	partials := template.Must(template.New("partials").Parse(prompts.WorkflowPartials))
+	render := func(args map[string]string) string {
+		var out bytes.Buffer
+		if err := partials.ExecuteTemplate(&out, "logNovelty", args); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+
+	const retry = "If both calls return sampled_lines 0, repeat them once without env"
+	withEnv := render(map[string]string{"service": "checkout", "env": "prod", "time": "1h"})
+	retryAt, reportAt := strings.Index(withEnv, retry), strings.Index(withEnv, `"no new or changed log templates"`)
+	if retryAt < 0 || reportAt < 0 || retryAt > reportAt {
+		t.Errorf("with env, the env-less retry should come before the empty-result report:\n%s", withEnv)
+	}
+	if withoutEnv := render(map[string]string{"service": "checkout", "time": "1h"}); strings.Contains(withoutEnv, retry) {
+		t.Errorf("without env there is nothing to drop, so no retry:\n%s", withoutEnv)
+	}
+}
+
 // Splicing a multi-line define into a sentence leaks template whitespace into
 // the served text: a line that starts mid-sentence with a space, or a doubled
 // blank line where the define's trailing newline meets the template's own.
