@@ -96,7 +96,7 @@ func normalizeDashboardShape(dashboard map[string]any) {
 	}
 }
 
-// stringifyPipelines turns an expr sent as an array of stages into the string the API stores.
+// stringifyPipelines turns stages, or an expr sent as an array, into the expr string the API stores.
 func stringifyPipelines(dashboard map[string]any) {
 	panels, _ := dashboard["panels"].([]any)
 	for _, rawPanel := range panels {
@@ -104,6 +104,10 @@ func stringifyPipelines(dashboard map[string]any) {
 		queries, _ := panel["queries"].([]any)
 		for _, rawQuery := range queries {
 			query, _ := rawQuery.(map[string]any)
+			if stages, ok := query["stages"].([]any); ok && len(stages) > 0 {
+				query["expr"] = stages
+			}
+			delete(query, "stages")
 			if stages, ok := query["expr"].([]any); ok {
 				query["expr"] = string(encodeJSON(stages))
 			}

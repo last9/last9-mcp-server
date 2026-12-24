@@ -651,15 +651,8 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Query expression. JSON types: array of stages.",
-                        "items": {
-                          "properties": {},
-                          "type": "object"
-                        },
-                        "type": [
-                          "string",
-                          "array"
-                        ]
+                        "description": "Query expression.",
+                        "type": "string"
                       },
                       "index_name": {
                         "description": "Omit both index fields for the default.",
@@ -709,6 +702,14 @@
                         ],
                         "type": "string"
                       },
+                      "stages": {
+                        "description": "JSON pipeline, instead of expr.",
+                        "items": {
+                          "properties": {},
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
                       "telemetry": {
                         "type": "string"
                       },
@@ -726,7 +727,6 @@
                       "type",
                       "query_type",
                       "telemetry",
-                      "expr",
                       "legend"
                     ],
                     "type": "object"
@@ -1847,15 +1847,8 @@
                   "items": {
                     "properties": {
                       "expr": {
-                        "description": "Query expression. JSON types: array of stages.",
-                        "items": {
-                          "properties": {},
-                          "type": "object"
-                        },
-                        "type": [
-                          "string",
-                          "array"
-                        ]
+                        "description": "Query expression.",
+                        "type": "string"
                       },
                       "index_name": {
                         "description": "Omit both index fields for the default.",
@@ -1905,6 +1898,14 @@
                         ],
                         "type": "string"
                       },
+                      "stages": {
+                        "description": "JSON pipeline, instead of expr.",
+                        "items": {
+                          "properties": {},
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
                       "telemetry": {
                         "type": "string"
                       },
@@ -1922,7 +1923,6 @@
                       "type",
                       "query_type",
                       "telemetry",
-                      "expr",
                       "legend"
                     ],
                     "type": "object"

@@ -233,13 +233,25 @@ func TestPrepareDashboardArgumentsSplitsPrefixedIndexName(t *testing.T) {
 	}
 }
 
-func TestPrepareDashboardArgumentsStringifiesPipelineArrays(t *testing.T) {
+func TestPrepareDashboardArgumentsStringifiesPipelines(t *testing.T) {
 	const stages = `[{"query":{"$and":[{"$gt":["attributes['id']",9007199254740993]}]},"type":"filter"}]`
+	for _, field := range []string{"stages", "expr"} {
+		panel := rulePanel("Errors", "logs", "log_raw", "logs", "")
+		given := panel["queries"].([]any)[0].(map[string]any)
+		delete(given, "expr")
+		given[field] = json.RawMessage(stages)
+		_, query := preparedPanel(t, panel)
+		if _, kept := query["stages"]; kept || query["expr"] != stages {
+			t.Errorf("%s: query = %v, want only expr %s", field, query, stages)
+		}
+	}
+
 	panel := rulePanel("Errors", "logs", "log_raw", "logs", "")
-	panel["queries"].([]any)[0].(map[string]any)["expr"] = json.RawMessage(stages)
-	_, query := preparedPanel(t, panel)
-	if query["expr"] != stages {
-		t.Errorf("expr = %v, want the string %s", query["expr"], stages)
+	query := panel["queries"].([]any)[0].(map[string]any)
+	delete(query, "expr")
+	query["stages"] = []any{}
+	if _, err := PrepareDashboardArguments(ruleArgs(t, panel)); err == nil || !strings.Contains(err.Error(), "queries[0].expr: missing") {
+		t.Errorf("empty stages without expr: err = %v", err)
 	}
 }
 
