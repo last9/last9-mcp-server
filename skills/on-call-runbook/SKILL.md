@@ -15,5 +15,6 @@ Workflow: on-call triage for symptom "{{.symptom}}"{{if .service}} on {{.service
 {{else if eq .symptom "database"}}Database: get_database_slow_queries, then get_database_server_metrics. Separate query-shape problems from server-resource pressure.
 {{else}}Unknown symptom: call get_alerts first to see what is actually firing, then follow the matching branch above (latency, errors, or database). If it matches latency or database, do not call the log-pattern tools. If it matches errors: {{template "errorLogTemplates" .}}
 {{end}}
-Report the single most likely root cause and the one signal that supports it. Map {{.time}} to each tool's own time window.
-{{- define "errorLogTemplates"}}Before the first log search (only when telemetry.logs != "absent"), {{template "logNovelty" .}} Before reading raw lines, call get_log_patterns, with the same severity_filters and body_filters rules, for the window's dominant templates.{{end}}
+Report the single most likely root cause and the one signal that supports it{{if eq .symptom "errors"}}, and whether the logs show new or changed templates{{end}}. Map {{.time}} to each tool's own time window.
+{{- define "errorLogTemplates"}}Only when telemetry.logs != "absent", {{template "logNovelty" .}}
+{{end}}

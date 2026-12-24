@@ -186,7 +186,7 @@ func TestErrorWorkflowsRenderTheSharedLogNoveltyText(t *testing.T) {
 	if err := partials.ExecuteTemplate(&shared, "logNovelty", args); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(shared.String(), "get_emerging_log_patterns(service_name=checkout, env=prod)") {
+	if !strings.Contains(shared.String(), "get_emerging_log_patterns(service_name=checkout, env=prod, FILTER)") {
 		t.Fatalf("logNovelty should render the scoped novelty call:\n%s", shared.String())
 	}
 
