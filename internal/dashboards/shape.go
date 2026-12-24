@@ -66,6 +66,9 @@ func normalizeDashboardShape(dashboard map[string]any) {
 			panel["queries"] = []any{}
 		}
 		visualization, _ := panel["visualization"].(map[string]any)
+		if viz, _ := visualization["type"].(string); viz != "" && viz != "logs" {
+			delete(visualization, "logs_config")
+		}
 		logsConfig, _ := visualization["logs_config"].(map[string]any)
 		if logsConfig["sort_order"] == "" {
 			logsConfig["sort_order"] = "desc"
@@ -73,11 +76,25 @@ func normalizeDashboardShape(dashboard map[string]any) {
 		queries, _ := panel["queries"].([]any)
 		for _, rawQuery := range queries {
 			query, _ := rawQuery.(map[string]any)
+			dropUnusedIndex(query)
 			legend, _ := query["legend"].(map[string]any)
 			if legend["type"] == "" {
 				legend["type"] = "auto"
 			}
 		}
+	}
+}
+
+// dropUnusedIndex leaves log queries alone: picking the default index for one
+// could show the wrong data.
+func dropUnusedIndex(query map[string]any) {
+	if telemetry := query["telemetry"]; telemetry != "metrics" && telemetry != "traces" {
+		return
+	}
+	name, isString := query["index_name"].(string)
+	if query["index_name"] == nil || isString && strings.TrimSpace(name) == "" {
+		delete(query, "index_type")
+		delete(query, "index_name")
 	}
 }
 

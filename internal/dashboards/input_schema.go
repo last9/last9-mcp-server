@@ -42,7 +42,7 @@ func panelObjectSchema() map[string]interface{} {
 				"properties": map[string]interface{}{
 					"type": map[string]interface{}{"type": "string"},
 					"logs_config": map[string]interface{}{
-						"type": "object", "required": []string{"columns"}, "description": "Required for logs visualization.",
+						"type": "object", "required": []string{"columns"}, "description": "Only for logs visualization.",
 						"properties": map[string]interface{}{
 							"columns":           map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string", "enum": []string{"timestamp", "reason", "severity", "kind", "service", "body"}}},
 							"row_limit":         map[string]interface{}{"type": "integer", "minimum": 1, "maximum": 1000},
@@ -117,7 +117,7 @@ func queriesArraySchema() map[string]interface{} {
 					"description": "Query language; match telemetry.",
 				},
 				"telemetry":  map[string]interface{}{"type": "string"},
-				"index_type": map[string]any{"type": []string{"string", "null"}, "description": "physical/rehydration."},
+				"index_type": map[string]any{"type": []string{"string", "null"}, "description": "Logs: physical/rehydration."},
 				"index_name": map[string]any{"type": []string{"string", "null"}, "description": "Omit both index fields for the default."},
 				"expr":       map[string]interface{}{"type": "string", "description": "Query expression."},
 				"legend": map[string]interface{}{

@@ -662,7 +662,7 @@
                         ]
                       },
                       "index_type": {
-                        "description": "physical/rehydration.",
+                        "description": "Logs: physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -737,7 +737,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for logs visualization.",
+                      "description": "Only for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -1851,7 +1851,7 @@
                         ]
                       },
                       "index_type": {
-                        "description": "physical/rehydration.",
+                        "description": "Logs: physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -1926,7 +1926,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for logs visualization.",
+                      "description": "Only for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
