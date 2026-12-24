@@ -380,6 +380,51 @@ func TestPatchDashboard_SetVariable(t *testing.T) {
 	}
 }
 
+func TestPatchDashboard_SetVariableAcceptsVariableAsReturned(t *testing.T) {
+	fixture := strings.Replace(patchFixture, `{"target":"env","type":"label","source":"env"}`, returnedVariable, 1)
+	edited := strings.Replace(returnedVariable, `"source":"env"`, `"source":"deployment_environment"`, 1)
+
+	t.Run("unchanged", func(t *testing.T) {
+		ps := newPatchServerServing(t, fixture)
+		if _, err := ps.patch(t, `[{"op":"set_variable","variable":`+returnedVariable+`}]`); err != nil {
+			t.Fatal(err)
+		}
+		if len(ps.puts) != 0 {
+			t.Fatalf("PUT count = %d, want 0", len(ps.puts))
+		}
+	})
+	t.Run("edited", func(t *testing.T) {
+		ps := newPatchServerServing(t, fixture)
+		if _, err := ps.patch(t, `[{"op":"set_variable","variable":`+edited+`}]`); err != nil {
+			t.Fatal(err)
+		}
+		variables, _ := ps.sentDashboard(t)["variables"].([]any)
+		if len(variables) != 1 {
+			t.Fatalf("variables %v", variables)
+		}
+		variable, _ := variables[0].(map[string]any)
+		if variable["source"] != "deployment_environment" {
+			t.Errorf("source = %v", variable["source"])
+		}
+		for _, field := range []string{"internal", "values"} {
+			if _, ok := variable[field]; ok {
+				t.Errorf("sent variable contains %q", field)
+			}
+		}
+	})
+	t.Run("hidden", func(t *testing.T) {
+		ps := newPatchServerServing(t, fixture)
+		hidden := strings.Replace(edited, `"internal":false`, `"internal":true`, 1)
+		_, err := ps.patch(t, `[{"op":"set_variable","variable":`+hidden+`}]`)
+		if err == nil || !strings.Contains(err.Error(), "variable.internal is unsupported") {
+			t.Fatalf("err = %v", err)
+		}
+		if len(ps.puts) != 0 {
+			t.Fatalf("PUT count = %d, want 0", len(ps.puts))
+		}
+	})
+}
+
 func TestPatchDashboard_RejectsIncompleteVariableWithoutWriting(t *testing.T) {
 	ps := newPatchServer(t)
 	_, err := ps.patch(t, `[{"op":"set_variable","variable":{"target":"zone","display_name":"Zone"}}]`)
