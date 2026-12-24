@@ -51,8 +51,8 @@ func TestCatalogToolsetGatingAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Events) != 2 || listed.Events[0].Name != EventExceptionDetected || listed.Events[1].Name != EventLogEmergingPattern {
-		t.Fatalf("logs-only events = %+v, want [exception, log_pattern]", listed.Events)
+	if len(listed.Events) != 3 || listed.Events[0].Name != EventExceptionDetected || listed.Events[1].Name != EventLogEmergingPattern || listed.Events[2].Name != EventChangelogPublished {
+		t.Fatalf("logs-only events = %+v, want [exception, log_pattern, changelog]", listed.Events)
 	}
 
 	allMgr := NewManager(http.DefaultClient, models.Config{}, nil)
@@ -60,8 +60,8 @@ func TestCatalogToolsetGatingAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(allListed.Events) != 6 {
-		t.Fatalf("all events = %d, want 6", len(allListed.Events))
+	if len(allListed.Events) != 7 {
+		t.Fatalf("all events = %d, want 7", len(allListed.Events))
 	}
 	if _, err := allMgr.List(context.Background(), "bad-cursor"); err == nil {
 		t.Fatal("expected invalid cursor error")
@@ -2144,8 +2144,8 @@ func TestServiceDeviationMaxServicesMatchesAPMLimit(t *testing.T) {
 
 func TestCatalogDescriptorAXMetadataAndToolsetFiltering(t *testing.T) {
 	catalog := CatalogFor(nil, false)
-	if len(catalog) != 6 {
-		t.Fatalf("len(catalog) = %d, want 6", len(catalog))
+	if len(catalog) != 7 {
+		t.Fatalf("len(catalog) = %d, want 7", len(catalog))
 	}
 	for _, d := range catalog {
 		if got, _ := d.Meta["referenceUri"].(string); got != "last9://reference/events" {

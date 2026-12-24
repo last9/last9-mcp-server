@@ -537,3 +537,21 @@ func TestDecodeLastRunKeepsRunWhenNewFieldsAreMistyped(t *testing.T) {
 		t.Fatalf("mistyped last_run = %+v, want %+v", got, want)
 	}
 }
+
+func TestRejectionOf_RedactsSecretsHiddenByJSONEscapes(t *testing.T) {
+	err := &utils.UpstreamHTTPError{StatusCode: http.StatusConflict, Body: `{"error":{"code":"x",` +
+		`"message":"see https:\/\/internal.example\/x \u0042earer abc.def.ghi-secret",` +
+		`"field":"https:\/\/internal.example\/field"}}`}
+	rejection, ok := RejectionOf(err)
+	if !ok {
+		t.Fatal("RejectionOf did not recognise a 409")
+	}
+	for _, leak := range []string{"internal.example", "ghi-secret"} {
+		if strings.Contains(rejection.Message+rejection.Field, leak) {
+			t.Fatalf("rejection leaked %q: %+v", leak, rejection)
+		}
+	}
+	if !strings.HasPrefix(rejection.Message, "see ") {
+		t.Fatalf("message = %q, want the readable text kept", rejection.Message)
+	}
+}

@@ -1,5 +1,7 @@
 Fetch log lines for one named service, including HTTP errors by status code or class.
 
+**Overview or novelty:** Only when the request gives nothing to search for, such as "what is it logging" or "anything new or unusual", call `get_log_patterns` (overview) or `get_emerging_log_patterns` (new or changed) instead of this tool.
+
 **Profile first:** Call `get_service_profile`. Route using `signal_shape` and `telemetry`; see `last9://reference/investigation`. If results contradict the profile, use discovery tools (profile TTL: 15min).
 
 **Use this tool (not `get_logs`)** for one known service's logs filtered by severity, HTTP status (`http_status_code`/`http_status_class`), named attributes, or text (multiple `body_filters` match ANY term).

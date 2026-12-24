@@ -104,6 +104,9 @@ func lifecycleErrorResult(id string, err error) (*mcp.CallToolResult, any, error
 		return nil, nil, err
 	case upstream.StatusCode == http.StatusNotFound:
 		return loopNotFoundResult(id), nil, nil
+	case upstream.StatusCode == http.StatusForbidden:
+		rejection, _ := apiloops.RejectionOf(err)
+		return roleRefusedResult("change", "changed", rejection.Message), nil, nil
 	case upstream.StatusCode == http.StatusConflict:
 		return utils.ToolErrorResult(fmt.Sprintf("Not changed: loop %q was modified since the version you sent. "+
 			"Run get_loop to see its current state, then retry set_loop_lifecycle without version (or with the new one).", id)), nil, nil
