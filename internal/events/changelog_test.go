@@ -109,6 +109,25 @@ func TestChangelogPollAnnouncesOnlyNewEntriesAcrossSlowPolls(t *testing.T) {
 	}
 }
 
+func TestChangelogBootstrapHintSaysPublishedEntriesAreNotAnnounced(t *testing.T) {
+	changelog, ok := LookupDescriptor(nil, false, EventChangelogPublished)
+	if !ok {
+		t.Fatal("changelog event missing from catalog")
+	}
+	hint, _ := changelog.Meta["bootstrapBehavior"].(string)
+	if !strings.Contains(hint, "already published") || !strings.Contains(hint, changelogPageURL) {
+		t.Fatalf("changelog bootstrapBehavior = %q, want it to say published entries are skipped and name the page", hint)
+	}
+
+	alerts, ok := LookupDescriptor(nil, false, EventAlertStateChanged)
+	if !ok {
+		t.Fatal("alert event missing from catalog")
+	}
+	if hint, _ := alerts.Meta["bootstrapBehavior"].(string); strings.Contains(hint, changelogPageURL) {
+		t.Fatalf("alert bootstrapBehavior = %q, must not name the changelog page", hint)
+	}
+}
+
 func TestChangelogFeedFailureIsNotRefetchedOnEveryPoll(t *testing.T) {
 	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	f := newChangelogFixture(t, start)
