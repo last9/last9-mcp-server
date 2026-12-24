@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-24
+
 ### Added
 - MCP Events (`io.modelcontextprotocol/events`) AX improvements: enriched descriptor `_meta` (`discoveryTools`, `investigateWith`, `bootstrapBehavior`, `referenceUri`), occurrence `url` deep links and `_meta` (`correlationKey`, `suggestedWindow`, `contentTrust`), actionable recovery hints on cursor/argument/webhook errors and `truncated` poll responses, preserved occurrence `_meta` during `events/stream`, and added the `last9://reference/events` reference resource (#962).
 - `update_loop` (`loops` toolset) edits an existing Loop's `name`, `description`, graph `params`, and `throttle` via `PATCH /loops/loops/{id}` with optimistic concurrency (`version` / `expectedVersion`) while preserving run history and refusing lifecycle changes (use `set_loop_lifecycle`). `get_loop` now includes `description` and `throttle` when present (#953).
