@@ -2453,8 +2453,15 @@ func TestPollResultStaysUnderResponseBound(t *testing.T) {
 	if len(body) > 32*1024 {
 		t.Fatalf("result = %d bytes, want at most 32 KiB", len(body))
 	}
-	if !result.Truncated || result.Meta["truncationReason"] != "batch_capped" {
-		t.Fatalf("truncated = %v, meta = %v, want batch_capped", result.Truncated, result.Meta)
+	// Nothing is lost on a size-capped page, so the client polls again instead of backfilling.
+	if !result.Truncated || result.Meta["truncationReason"] != "size_capped" {
+		t.Fatalf("truncated = %v, meta = %v, want size_capped", result.Truncated, result.Meta)
+	}
+	if _, ok := result.Meta["backfillTool"]; ok {
+		t.Fatalf("meta = %v, want no backfillTool", result.Meta)
+	}
+	if hint, _ := result.Meta["hint"].(string); !strings.Contains(hint, "poll again with the returned cursor") || strings.Contains(hint, "omitted") {
+		t.Fatalf("hint = %q, want a poll-again hint", hint)
 	}
 	if len(result.Events) < 1 || len(result.Events) >= 60 {
 		t.Fatalf("events = %d, want 1..59", len(result.Events))

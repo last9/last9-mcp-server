@@ -316,8 +316,11 @@ func (m *Manager) PollBounded(ctx context.Context, params *PollEventsParams) (*P
 	out.Truncated = true
 	out.Meta = maps.Clone(res.Meta)
 	if out.Meta == nil {
-		descriptor, _ := LookupDescriptor(m.served, m.cfg.ToolFilter.ReadOnly, params.Name)
-		out.Meta = truncationMeta(descriptor, "batch_capped")
+		// Only the size cut truncated this page; the cursor resumes after its last event, so nothing needs a backfill.
+		out.Meta = map[string]any{
+			"truncationReason": "size_capped",
+			"hint":             "More events are waiting; poll again with the returned cursor.",
+		}
 	}
 	return &out, nil
 }
