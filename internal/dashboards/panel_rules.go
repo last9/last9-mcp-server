@@ -40,6 +40,9 @@ func panelRuleProblem(panel map[string]any) string {
 		if queryType != "log_json" && queryType != "trace_json" {
 			continue
 		}
+		if problem := pipelineShapeProblem(query["expr"]); problem != "" {
+			return problem
+		}
 		if viz == "logs" && queryType == "log_json" {
 			return needsRawLogsQuery
 		}
@@ -52,6 +55,22 @@ func panelRuleProblem(panel map[string]any) string {
 			case "log_json_table_requires_aggregation":
 				return needsTableAggregate
 			}
+		}
+	}
+	return ""
+}
+
+// pipelineShapeProblem runs before the visualization rules, whose advice about a
+// missing stage would hide that the pipeline itself is malformed.
+func pipelineShapeProblem(expr any) string {
+	pipeline := parsePipeline(expr)
+	if pipeline != nil && len(pipeline) == 0 {
+		return "expr has no stages"
+	}
+	for i, raw := range pipeline {
+		stage, _ := raw.(map[string]any)
+		if stageType, _ := stage["type"].(string); stageType == "" {
+			return fmt.Sprintf(`stage %d is not an object with a "type", e.g. {"type":"filter","query":{...}}`, i)
 		}
 	}
 	return ""

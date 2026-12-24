@@ -143,6 +143,11 @@ func TestDashboardWritesRejectPanelsTheAPIRefuses(t *testing.T) {
 			`table needs an aggregate stage, e.g. {"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}`},
 		"logs log_json": {rulePanel("Errors", "logs", "log_json", "logs", filterOnlyStages),
 			`logs needs one log_raw or log_ql query, not log_json; use log_raw, or a table panel to aggregate`},
+		"empty pipeline": {rulePanel("Errors", "table", "log_json", "logs", "[]"), "expr has no stages"},
+		"non-object stage": {rulePanel("Errors", "bar", "trace_json", "traces", `[1,`+windowAggregate[1:]),
+			`stage 0 is not an object with a "type"`},
+		"stage without type": {rulePanel("Errors", "logs", "log_json", "logs", `[{"query":{}}]`),
+			`stage 0 is not an object with a "type"`},
 	} {
 		good := rulePanel("ok", "stat", "promql", "metrics", "up")
 		req := DashboardRequest{}
