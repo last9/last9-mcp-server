@@ -25,25 +25,53 @@ import (
 // argumentChecks run before the SDK validates a tool's arguments against its schema,
 // which stops at the first violation; each check names every problem it finds.
 var argumentChecks = map[string]argumentCheck{
-	"get_metric_status":        checkMetricStatusArguments,
-	"get_service_environments": withoutToolContext(checkServiceEnvironmentArguments),
-	"get_logs":                 checkGetLogsArguments,
-	"get_traces":               withoutToolContext(checkGetTracesArguments),
-	"get_service_traces":       withoutToolContext(checkServiceTraceArguments),
-	"get_alerts":               checkAlertsRangeArguments,
-	"get_alert_rule_state":     withoutToolContext(alerting.PrepareAlertRuleStateArguments),
-	"get_alert_config":         withoutToolContext(alerting.PrepareAlertConfigArguments),
-	"did_you_mean":             withoutToolContext(suggest.PrepareArguments),
-	"get_dashboard":            withoutToolContext(dashboards.PrepareGetDashboardArguments),
-	"get_alert_groups":         withoutToolContext(checkAlertGroupArguments),
-	"create_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
-	"update_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
-	"patch_dashboard":          withoutToolContext(dashboards.PreparePatchDashboardArguments),
-	"get_service_summary":      withoutToolContext(checkServiceSummaryArguments),
-	"get_entity_kpis":          checkEntityNameArguments("get_entity_kpis"),
-	"get_entity_alert_rules":   checkEntityNameArguments("get_entity_alert_rules"),
-	"prometheus_label_values":  withoutToolContext(checkLabelValueArguments),
-	"describe_alert_chart":     checkDescribeAlertChartArguments,
+	"get_metric_status":                 checkMetricStatusArguments,
+	"get_service_environments":          withoutToolContext(checkServiceEnvironmentArguments),
+	"get_logs":                          checkGetLogsArguments,
+	"get_traces":                        withoutToolContext(checkGetTracesArguments),
+	"get_trace_attributes_for_pipeline": withoutToolContext(checkTraceDiscoveryArguments),
+	"get_service_traces":                withoutToolContext(checkServiceTraceArguments),
+	"get_alerts":                        checkAlertsRangeArguments,
+	"get_alert_rule_state":              withoutToolContext(alerting.PrepareAlertRuleStateArguments),
+	"get_alert_config":                  withoutToolContext(alerting.PrepareAlertConfigArguments),
+	"did_you_mean":                      withoutToolContext(suggest.PrepareArguments),
+	"get_dashboard":                     withoutToolContext(dashboards.PrepareGetDashboardArguments),
+	"get_alert_groups":                  withoutToolContext(checkAlertGroupArguments),
+	"create_dashboard":                  withoutToolContext(dashboards.PrepareDashboardArguments),
+	"update_dashboard":                  withoutToolContext(dashboards.PrepareDashboardArguments),
+	"patch_dashboard":                   withoutToolContext(dashboards.PreparePatchDashboardArguments),
+	"get_service_summary":               withoutToolContext(checkServiceSummaryArguments),
+	"get_entity_kpis":                   checkEntityNameArguments("get_entity_kpis"),
+	"get_entity_alert_rules":            checkEntityNameArguments("get_entity_alert_rules"),
+	"prometheus_label_values":           withoutToolContext(checkLabelValueArguments),
+	"describe_alert_chart":              checkDescribeAlertChartArguments,
+}
+
+func checkTraceDiscoveryArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	if _, exists := fields["tracejson_query"]; !exists {
+		return raw, nil
+	}
+
+	allowed := map[string]bool{
+		"pipeline":         true,
+		"lookback_minutes": true,
+		"start_time_iso":   true,
+		"end_time_iso":     true,
+		"region":           true,
+	}
+	unknown := make([]string, 0, len(fields))
+	for field := range fields {
+		if !allowed[field] {
+			unknown = append(unknown, field)
+		}
+	}
+	sort.Strings(unknown)
+	encoded, _ := json.Marshal(unknown)
+	return nil, fmt.Errorf("unexpected additional properties %s. Use pipeline for the filter stages that scope attribute discovery.", encoded)
 }
 
 func checkLabelValueArguments(raw json.RawMessage) (json.RawMessage, error) {
