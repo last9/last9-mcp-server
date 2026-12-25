@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 
@@ -125,7 +124,7 @@ func readDropRuleAPIResponse(resp *http.Response, emptyBody string) ([]byte, err
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, utils.NewUpstreamHTTPError(resp, "drop rule API")
 	}
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
