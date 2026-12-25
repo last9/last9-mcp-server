@@ -149,13 +149,42 @@ func TestReadOnlyEventsOmitWebhookDelivery(t *testing.T) {
 	_, subscribeErr := mcp.CallCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](
 		context.Background(), cs, "events/subscribe", &events.SubscribeEventsParams{},
 	)
+	_, subscribeRealErr := mcp.CallCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](
+		context.Background(), cs, "events/subscribe", &events.SubscribeEventsParams{
+			Name:     events.EventAlertStateChanged,
+			Delivery: events.DeliveryConfig{Mode: events.DeliveryModeWebhook, URL: "https://example.com/webhook"},
+		},
+	)
 	_, unsubscribeErr := mcp.CallCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](
 		context.Background(), cs, "events/unsubscribe", &events.UnsubscribeEventsParams{},
 	)
-	for method, err := range map[string]error{"events/subscribe": subscribeErr, "events/unsubscribe": unsubscribeErr} {
+	for method, err := range map[string]error{
+		"events/subscribe":            subscribeErr,
+		"events/subscribe (concrete)": subscribeRealErr,
+		"events/unsubscribe":          unsubscribeErr,
+	} {
 		var rpcErr *jsonrpc.Error
-		if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeMethodNotFound {
-			t.Errorf("%s error = %v, want Method not found", method, err)
+		if !errors.As(err, &rpcErr) || rpcErr.Code != events.CodeUnsupported {
+			t.Errorf("%s error = %v, want code %d", method, err, events.CodeUnsupported)
+			continue
+		}
+		var data struct {
+			Feature          string   `json:"feature"`
+			FallbackDelivery []string `json:"fallbackDelivery"`
+			Hint             string   `json:"hint"`
+		}
+		if err := json.Unmarshal(rpcErr.Data, &data); err != nil {
+			t.Errorf("%s error data = %s, unmarshal failed: %v", method, rpcErr.Data, err)
+			continue
+		}
+		if data.Feature != events.DeliveryModeWebhook {
+			t.Errorf("%s feature = %q, want %q", method, data.Feature, events.DeliveryModeWebhook)
+		}
+		if !slices.Equal(data.FallbackDelivery, []string{events.DeliveryModePoll, events.DeliveryModePush}) {
+			t.Errorf("%s fallbackDelivery = %v, want [poll push]", method, data.FallbackDelivery)
+		}
+		if data.Hint == "" {
+			t.Errorf("%s hint is empty, want actionable guidance", method)
 		}
 	}
 }
