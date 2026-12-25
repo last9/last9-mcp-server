@@ -238,7 +238,9 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 			return registerTool(server, tool, wrapped, gate.served.Allows)
 		}
 		wrapped := withCallDeadline(gate.callTimeout, readOnly, handler)
-		if !gate.disableElicitation && tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_") {
+		_, prompted := any(new(In)).(promptedWrite)
+		deletes := tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_")
+		if !gate.disableElicitation && (deletes || prompted) {
 			wrapped = confirmDestructiveWrite(gate.confirmer, tool.Name, wrapped, targetResolvers...)
 		}
 		return registerTool(server, tool, wrapped, gate.served.Allows)

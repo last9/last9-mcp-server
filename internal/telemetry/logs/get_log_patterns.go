@@ -105,7 +105,7 @@ func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(conte
 		response.Window = window
 		response.MessageFieldHint = messageFieldHint(lines)
 
-		text, err := json.MarshalIndent(response, "", "  ")
+		text, err := json.Marshal(response)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to format response: %w", err)
 		}
