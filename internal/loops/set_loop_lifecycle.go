@@ -24,6 +24,22 @@ type SetLoopLifecycleArgs struct {
 	Version     *int64 `json:"version,omitempty" jsonschema:"Loop version you last read; omit to use the current version from get_loop"`
 }
 
+// ConfirmedByPrompt records that the user accepted the server's go-live prompt.
+func (a *SetLoopLifecycleArgs) ConfirmedByPrompt() { a.ConfirmLive = true }
+
+// ConfirmationMessage is the question to ask before a loop goes live. It is
+// empty for other changes, and for invalid calls, which keep their own error.
+func (a *SetLoopLifecycleArgs) ConfirmationMessage() string {
+	confirmed := *a
+	confirmed.ConfirmLive = true
+	id := strings.TrimSpace(a.LoopID)
+	in, refusal := lifecycleInput(id, confirmed)
+	if refusal != "" || in.ActionMode == nil || *in.ActionMode != "live" {
+		return ""
+	}
+	return fmt.Sprintf("Make loop %s live? It will send real messages, tickets and API calls every time it runs.", id)
+}
+
 func NewSetLoopLifecycleHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, SetLoopLifecycleArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args SetLoopLifecycleArgs) (*mcp.CallToolResult, any, error) {
 		id := strings.TrimSpace(args.LoopID)
