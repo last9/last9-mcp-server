@@ -22,7 +22,7 @@ type SetLoopLifecycleArgs struct {
 	Status      string `json:"status,omitempty" jsonschema:"draft or published; omit to keep the current status"`
 	Enabled     *bool  `json:"enabled,omitempty" jsonschema:"true lets triggers start runs; false stops them; omit to keep"`
 	ActionMode  string `json:"action_mode,omitempty" jsonschema:"simulated (actions are recorded, not sent) or live (actions are sent); omit to keep"`
-	ConfirmLive bool   `json:"confirm_live,omitempty" jsonschema:"Has no effect: going live needs the user to accept the confirmation form or use the Last9 UI"`
+	ConfirmLive bool   `json:"confirm_live,omitempty" jsonschema:"True only after the user confirmed; the server still asks the user itself. Default false"`
 	Version     *int64 `json:"version,omitempty" jsonschema:"Loop version you last read; omit to use the current version from get_loop"`
 }
 
