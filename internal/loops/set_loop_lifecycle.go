@@ -2,11 +2,13 @@ package loops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	apiloops "last9-mcp/internal/last9api/loops"
 	"last9-mcp/internal/models"
@@ -22,6 +24,44 @@ type SetLoopLifecycleArgs struct {
 	ActionMode  string `json:"action_mode,omitempty" jsonschema:"simulated (actions are recorded, not sent) or live (actions are sent); omit to keep"`
 	ConfirmLive bool   `json:"confirm_live,omitempty" jsonschema:"Must be true to set action_mode=live, and only after the user confirmed. Default false"`
 	Version     *int64 `json:"version,omitempty" jsonschema:"Loop version you last read; omit to use the current version from get_loop"`
+}
+
+// ConfirmedByPrompt records that the user accepted the server's go-live prompt.
+func (a *SetLoopLifecycleArgs) ConfirmedByPrompt() { a.ConfirmLive = true }
+
+// ConfirmationMessage is the question to ask before a loop goes live. It is
+// empty for other changes, and for invalid calls, which keep their own error.
+func (a *SetLoopLifecycleArgs) ConfirmationMessage() string {
+	confirmed := *a
+	confirmed.ConfirmLive = true
+	id := strings.TrimSpace(a.LoopID)
+	in, refusal := lifecycleInput(id, confirmed)
+	if refusal != "" || in.ActionMode == nil || *in.ActionMode != "live" {
+		return ""
+	}
+	return fmt.Sprintf("Make loop %s live? It will send real messages, tickets and API calls every time it runs.", id)
+}
+
+// NoElicitationLiveRefusal refuses action_mode=live when the server cannot ask
+// the user directly, pointing them to the Last9 UI instead of trusting confirm_live.
+func NoElicitationLiveRefusal(cfg models.Config) func(json.RawMessage) *mcp.CallToolResult {
+	return func(arguments json.RawMessage) *mcp.CallToolResult {
+		var args SetLoopLifecycleArgs
+		_ = json.Unmarshal(arguments, &args)
+		id := strings.TrimSpace(args.LoopID)
+		link := loopsDetailLink(cfg, id)
+		msg := fmt.Sprintf("Not changed: switching loop %q to action_mode=live requires direct user confirmation, which this client does not support.", id)
+		if link != "" {
+			msg += " Ask the user to switch it to live in the Last9 UI: " + link + " (you can still publish or enable it in simulated mode here)."
+		} else {
+			msg += " Ask the user to switch it to live in the Last9 UI (you can still publish or enable it in simulated mode here)."
+		}
+		result := utils.ToolErrorResult(msg)
+		if link != "" {
+			result.Meta = deeplink.ToMeta(link)
+		}
+		return result
+	}
 }
 
 func NewSetLoopLifecycleHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, SetLoopLifecycleArgs) (*mcp.CallToolResult, any, error) {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -14,9 +13,13 @@ import (
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
+
+	"golang.org/x/sync/errgroup"
 )
 
 const (
+	kpiLookupConcurrency = 6
+
 	alertGroupEntityClassGrafanaAlerts = "grafana-alerts"
 	alertGroupEntityClassAlertManager  = "alert-manager"
 
@@ -155,7 +158,7 @@ func fetchKPI(
 		return kpiResponse{}, utils.NewUpstreamHTTPError(resp, "kpi lookup")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return kpiResponse{}, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -174,36 +177,57 @@ func resolveAlertConfigKPIs(
 	cfg models.Config,
 	alertConfig AlertConfigResponse,
 ) {
-	// Cache KPI results by "entityID/kpiID" to avoid redundant fetches when
-	// multiple rules share the same KPI (common across entity-scoped rules).
 	type kpiCacheKey struct{ entityID, kpiID string }
-	cache := make(map[kpiCacheKey]kpiResponse)
-	errCache := make(map[kpiCacheKey]string)
+	type kpiFetchResult struct {
+		kpi    kpiResponse
+		errMsg string
+	}
+
+	seen := make(map[kpiCacheKey]int)
+	var keys []kpiCacheKey
+	for i := range alertConfig {
+		rule := &alertConfig[i]
+		for _, arg := range rule.ExpressionArgs {
+			key := kpiCacheKey{rule.EntityID, arg.ID}
+			if _, ok := seen[key]; !ok {
+				seen[key] = len(keys)
+				keys = append(keys, key)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+
+	results := make([]kpiFetchResult, len(keys))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(kpiLookupConcurrency)
+	for idx, key := range keys {
+		g.Go(func() error {
+			if gctx.Err() != nil {
+				results[idx].errMsg = "context cancelled"
+				return nil
+			}
+			kpi, err := fetchKPI(gctx, client, cfg, key.entityID, key.kpiID)
+			if err != nil {
+				results[idx].errMsg = err.Error()
+				return nil
+			}
+			results[idx].kpi = kpi
+			return nil
+		})
+	}
+	_ = g.Wait()
 
 	for i := range alertConfig {
 		rule := &alertConfig[i]
 		for indicatorName, arg := range rule.ExpressionArgs {
-			if ctx.Err() != nil {
-				arg.LookupError = "context cancelled"
-				rule.ExpressionArgs[indicatorName] = arg
-				continue
-			}
-			key := kpiCacheKey{rule.EntityID, arg.ID}
-			if errMsg, ok := errCache[key]; ok {
-				arg.LookupError = errMsg
-			} else if kpi, ok := cache[key]; ok {
-				arg.PromQL = kpi.Definition.Query
-				arg.Unit = kpi.Definition.Unit
+			res := results[seen[kpiCacheKey{rule.EntityID, arg.ID}]]
+			if res.errMsg != "" {
+				arg.LookupError = res.errMsg
 			} else {
-				kpi, err := fetchKPI(ctx, client, cfg, rule.EntityID, arg.ID)
-				if err != nil {
-					errCache[key] = err.Error()
-					arg.LookupError = err.Error()
-				} else {
-					cache[key] = kpi
-					arg.PromQL = kpi.Definition.Query
-					arg.Unit = kpi.Definition.Unit
-				}
+				arg.PromQL = res.kpi.Definition.Query
+				arg.Unit = res.kpi.Definition.Unit
 			}
 			rule.ExpressionArgs[indicatorName] = arg
 		}
@@ -234,7 +258,7 @@ func fetchAlertConfig(
 		return nil, utils.NewUpstreamHTTPError(resp, "alert config")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -289,7 +313,7 @@ func fetchAlertGroupEntities(
 		return nil, utils.NewUpstreamHTTPError(resp, "entity lookup")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
