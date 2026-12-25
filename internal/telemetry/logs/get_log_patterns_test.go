@@ -327,7 +327,7 @@ func TestGetLogPatterns_EmptyWindowIsAValidAnswer(t *testing.T) {
 		t.Fatalf("handler: %v", err)
 	}
 	text := result.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, `"patterns": []`) {
+	if !strings.Contains(text, `"patterns":[]`) {
 		t.Errorf("empty result must serve patterns as [], got:\n%s", text)
 	}
 	got := decodeToolJSON[GetLogPatternsResponse](t, result)
