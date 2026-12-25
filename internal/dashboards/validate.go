@@ -1,6 +1,7 @@
 package dashboards
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,6 +63,7 @@ func defaultPanelVersions(dashboard json.RawMessage) (json.RawMessage, error) {
 		return nil, fmt.Errorf("dashboard must be valid JSON: %w", err)
 	}
 	panels, _ := doc["panels"].([]any)
+	changed := false
 	for _, raw := range panels {
 		panel, ok := raw.(map[string]any)
 		if !ok {
@@ -72,7 +74,11 @@ func defaultPanelVersions(dashboard json.RawMessage) (json.RawMessage, error) {
 		}
 		if v, _ := panel["version"].(float64); v == 0 {
 			panel["version"] = 1
+			changed = true
 		}
+	}
+	if !changed {
+		return dashboard, nil
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
@@ -190,8 +196,8 @@ func validateJSONObject(field string, raw json.RawMessage, required bool) error 
 	if !json.Valid(raw) {
 		return fmt.Errorf("%s must be valid JSON", field)
 	}
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "null" || (len(trimmed) > 0 && trimmed[0] != '{') {
+	trimmed := bytes.TrimSpace(raw)
+	if (len(trimmed) == 4 && string(trimmed) == "null") || (len(trimmed) > 0 && trimmed[0] != '{') {
 		return fmt.Errorf("%s must be a JSON object", field)
 	}
 	return nil
