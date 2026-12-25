@@ -46,6 +46,10 @@ func projectTraceMap(value map[string]any, loc *time.Location, first *time.Time)
 func projectTraceValue(value any, loc *time.Location, first *time.Time) any {
 	switch value := value.(type) {
 	case json.RawMessage:
+		// Scalars must be decoded so projectTraceMap can read a time key's value.
+		if !isRawJSONContainer(value) {
+			return decodeTraceRawMessages(value)
+		}
 		if projected, ok := projectRawJSONTimes(value, loc, first); ok {
 			return projected
 		}
@@ -141,10 +145,10 @@ type rawTimeProjector struct {
 // returns ok=false when map decoding is required (escaped keys, existing
 // _local keys, duplicate time keys, or deep nesting).
 func projectRawJSONTimes(raw json.RawMessage, loc *time.Location, first *time.Time) (json.RawMessage, bool) {
-	i := skipJSONWS(raw, 0)
-	if i >= len(raw) || (raw[i] != '{' && raw[i] != '[') {
+	if !isRawJSONContainer(raw) {
 		return raw, true
 	}
+	i := skipJSONWS(raw, 0)
 	if bytes.Contains(raw, localSuffixBytes) {
 		return nil, false
 	}
@@ -161,6 +165,11 @@ func projectRawJSONTimes(raw json.RawMessage, loc *time.Location, first *time.Ti
 	}
 	p.dst = append(p.dst, raw[p.copied:end]...)
 	return json.RawMessage(p.dst), true
+}
+
+func isRawJSONContainer(raw json.RawMessage) bool {
+	i := skipJSONWS(raw, 0)
+	return i < len(raw) && (raw[i] == '{' || raw[i] == '[')
 }
 
 func (p *rawTimeProjector) projectValue(i, depth int) (int, bool) {
