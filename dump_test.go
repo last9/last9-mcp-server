@@ -636,6 +636,7 @@ func TestDumpToolsLoopsToolset(t *testing.T) {
 		"get_loops_status":    prompts.GetLoopsStatusDescription,
 		"list_loop_templates": prompts.ListLoopTemplatesDescription,
 		"list_loops":          prompts.ListLoopsDescription,
+		"list_loop_runbooks":  prompts.ListLoopRunbooksDescription,
 	}
 	wantWrite := map[string]string{
 		"create_loop":                     prompts.CreateLoopDescription,
@@ -645,6 +646,7 @@ func TestDumpToolsLoopsToolset(t *testing.T) {
 		"update_loop":                     prompts.UpdateLoopDescription,
 		"set_loop_lifecycle":              prompts.SetLoopLifecycleDescription,
 		"run_loop":                        prompts.RunLoopDescription,
+		"run_loop_runbook":                prompts.InvokeLoopRunbookDescription,
 		"delete_loop":                     prompts.DeleteLoopDescription,
 	}
 	for _, spec := range []string{"loops", "logs"} {

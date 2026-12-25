@@ -219,6 +219,7 @@ type wireLoop struct {
 	Graph           json.RawMessage `json:"graph"`
 	SetupGaps       []string        `json:"setup_gaps"`
 	SetupGapsCamel  []string        `json:"setupGaps"`
+	Runbook         *RunbookConfig  `json:"runbook"`
 	Version         *int64          `json:"version"`
 }
 
@@ -248,6 +249,7 @@ func (w wireLoop) toSummary() Summary {
 		Enabled:    enabled,
 		ActionMode: mode,
 		LastRun:    lastRun,
+		Runbook:    w.Runbook,
 		Version:    w.Version,
 	}
 }
