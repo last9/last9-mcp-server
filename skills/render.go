@@ -5,6 +5,7 @@ import (
 	"fmt"
 	pathpkg "path"
 	"strings"
+	"sync"
 	"text/template"
 )
 
@@ -34,19 +35,38 @@ var optionalRenderValues = map[string][]string{
 	"rum-setup":                          {"app", "env", "framework"},
 }
 
-type renderer struct {
-	path     string
-	contents []byte
-	partials []byte
-	seen     map[string]bool
-}
-
-func Render(path string, contents []byte) ([]byte, error) {
+var loadPartialsTemplate = sync.OnceValues(func() (*template.Template, error) {
 	partials, err := Files.ReadFile("scoped-log-attribute-discovery/references/partials.md")
 	if err != nil {
 		return nil, fmt.Errorf("read skill partials: %w", err)
 	}
-	r := renderer{path: path, contents: contents, partials: partials}
+	tmpl, err := template.New("skill-partials").Option("missingkey=zero").Parse(string(partials))
+	if err != nil {
+		return nil, fmt.Errorf("parse skill partials: %w", err)
+	}
+	return tmpl, nil
+})
+
+type renderer struct {
+	path string
+	tmpl *template.Template
+	seen map[string]bool
+}
+
+func Render(path string, contents []byte) ([]byte, error) {
+	partialsTmpl, err := loadPartialsTemplate()
+	if err != nil {
+		return nil, err
+	}
+	base, err := partialsTmpl.Clone()
+	if err != nil {
+		return nil, fmt.Errorf("parse skill partials: %w", err)
+	}
+	tmpl, err := base.New(path).Parse(string(contents))
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	r := renderer{path: path, tmpl: tmpl}
 	rendered, err := r.render(renderValues)
 	if err != nil || !strings.HasSuffix(path, "/SKILL.md") {
 		return rendered, err
@@ -78,16 +98,8 @@ func Render(path string, contents []byte) ([]byte, error) {
 }
 
 func (r renderer) render(values map[string]string) ([]byte, error) {
-	tmpl, err := template.New(r.path).Option("missingkey=zero").Parse(string(r.partials))
-	if err != nil {
-		return nil, fmt.Errorf("parse skill partials: %w", err)
-	}
-	tmpl, err = tmpl.Parse(string(r.contents))
-	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", r.path, err)
-	}
 	var rendered bytes.Buffer
-	if err := tmpl.Execute(&rendered, values); err != nil {
+	if err := r.tmpl.Execute(&rendered, values); err != nil {
 		return nil, fmt.Errorf("render %s: %w", r.path, err)
 	}
 	return rendered.Bytes(), nil

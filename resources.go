@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"strings"
+	"sync"
 
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/utils"
@@ -32,6 +33,10 @@ var metricChartHTML string
 
 //go:embed internal/apps/ext-apps-2.0.4.js
 var mcpAppsBridge string
+
+var metricChartPage = sync.OnceValue(func() string {
+	return strings.Replace(metricChartHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1)
+})
 
 // registerReferenceResources registers whale tool manuals as MCP resources.
 // Always registered (not gated by toolsets) so a metrics-only session can still
@@ -92,7 +97,7 @@ func registerMetricChart(server *last9mcp.Last9MCPServer) {
 			return nil, mcp.ResourceNotFoundError(req.Params.URI)
 		}
 		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
-			URI: resourceURIMetricChart, MIMEType: mcpAppsMIMEType, Text: strings.Replace(metricChartHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1),
+			URI: resourceURIMetricChart, MIMEType: mcpAppsMIMEType, Text: metricChartPage(),
 			Meta: mcp.Meta{"ui": map[string]any{"prefersBorder": true}},
 		}}}, nil
 	})

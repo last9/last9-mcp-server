@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io/fs"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"last9-mcp/internal/toolsets"
 	last9skills "last9-mcp/skills"
@@ -99,11 +101,11 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter, reg
 		for _, resource := range skill.Resources {
 			resource := resource
 			server.Server.AddResource(&mcp.Resource{URI: resource.URI, Name: resourceName(resource.URI), MIMEType: "text/markdown"}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-				data, err := readSkillResource(req.Params.URI)
+				data, err := readSkillResourceText(req.Params.URI)
 				if err != nil {
 					return nil, mcp.ResourceNotFoundError(req.Params.URI)
 				}
-				return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: "text/markdown", Text: string(data)}}}, nil
+				return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: "text/markdown", Text: data}}}, nil
 			})
 		}
 	}
@@ -172,12 +174,27 @@ func skillsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	}
 }
 
-func loadSkillCatalog(filter toolsets.Filter, served, known toolsets.Set) ([]skillEntry, error) {
+type cachedSkill struct {
+	entry    skillEntry
+	toolRefs []string
+}
+
+type cachedSkillCatalog struct {
+	skills    []cachedSkill
+	resources map[string]string
+}
+
+var loadStaticSkillCatalog = sync.OnceValues(buildStaticSkillCatalog)
+
+func buildStaticSkillCatalog() (*cachedSkillCatalog, error) {
 	dirs, err := fs.ReadDir(last9skills.Files, ".")
 	if err != nil {
 		return nil, err
 	}
-	catalog := make([]skillEntry, 0)
+	cached := &cachedSkillCatalog{
+		skills:    make([]cachedSkill, 0),
+		resources: make(map[string]string),
+	}
 	for _, dir := range dirs {
 		if !dir.IsDir() {
 			continue
@@ -191,11 +208,9 @@ func loadSkillCatalog(filter toolsets.Filter, served, known toolsets.Set) ([]ski
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", root, err)
 		}
-		if !skillAllowed(frontmatter, filter) {
-			continue
-		}
-		referencesAllowed := true
 		entry := skillEntry{URI: "skill://" + root + "/SKILL.md", Frontmatter: frontmatter}
+		seenRefs := make(map[string]struct{})
+		var toolRefs []string
 		err = fs.WalkDir(last9skills.Files, root, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil || d.IsDir() {
 				return walkErr
@@ -204,23 +219,84 @@ func loadSkillCatalog(filter toolsets.Filter, served, known toolsets.Set) ([]ski
 			if err != nil {
 				return err
 			}
-			if !skillReferencesAllowed(contents, served, known) {
-				referencesAllowed = false
+			text := string(contents)
+			for _, name := range skillToolReferencePattern.FindAllString(text, -1) {
+				if _, ok := seenRefs[name]; ok {
+					continue
+				}
+				seenRefs[name] = struct{}{}
+				toolRefs = append(toolRefs, name)
 			}
+			uri := "skill://" + path
+			cached.resources[uri] = text
 			sum := sha256.Sum256(contents)
-			entry.Resources = append(entry.Resources, skillResource{URI: "skill://" + path, Digest: fmt.Sprintf("sha256:%x", sum), Size: len(contents)})
+			entry.Resources = append(entry.Resources, skillResource{URI: uri, Digest: fmt.Sprintf("sha256:%x", sum), Size: len(contents)})
 			return nil
 		})
 		if err != nil {
 			return nil, err
 		}
-		if !referencesAllowed {
+		cached.skills = append(cached.skills, cachedSkill{entry: entry, toolRefs: toolRefs})
+	}
+	sort.Slice(cached.skills, func(i, j int) bool { return cached.skills[i].entry.URI < cached.skills[j].entry.URI })
+	return cached, nil
+}
+
+func loadSkillCatalog(filter toolsets.Filter, served, known toolsets.Set) ([]skillEntry, error) {
+	cached, err := loadStaticSkillCatalog()
+	if err != nil {
+		return nil, err
+	}
+	catalog := make([]skillEntry, 0, len(cached.skills))
+	for _, skill := range cached.skills {
+		if !skillAllowed(skill.entry.Frontmatter, filter) {
 			continue
 		}
-		catalog = append(catalog, entry)
+		if !cachedSkillReferencesAllowed(skill.toolRefs, served, known) {
+			continue
+		}
+		catalog = append(catalog, cloneSkillEntry(skill.entry))
 	}
-	sort.Slice(catalog, func(i, j int) bool { return catalog[i].URI < catalog[j].URI })
 	return catalog, nil
+}
+
+func cloneSkillEntry(entry skillEntry) skillEntry {
+	return skillEntry{
+		URI: entry.URI,
+		Frontmatter: skillFrontmatter{
+			Name:        entry.Frontmatter.Name,
+			Description: entry.Frontmatter.Description,
+			Metadata:    cloneMap(entry.Frontmatter.Metadata),
+			Extra:       cloneMap(entry.Frontmatter.Extra),
+		},
+		Resources: slices.Clone(entry.Resources),
+	}
+}
+
+func cloneMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = cloneAny(v)
+	}
+	return dst
+}
+
+func cloneAny(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneMap(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = cloneAny(item)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func parseSkillFrontmatter(data []byte) (skillFrontmatter, error) {
@@ -250,8 +326,8 @@ func skillAllowed(frontmatter skillFrontmatter, filter toolsets.Filter) bool {
 
 var skillToolReferencePattern = regexp.MustCompile(`\b[a-z][a-z0-9]*_[a-z0-9_]+\b`)
 
-func skillReferencesAllowed(contents []byte, served, known toolsets.Set) bool {
-	for _, name := range skillToolReferencePattern.FindAllString(string(contents), -1) {
+func cachedSkillReferencesAllowed(refs []string, served, known toolsets.Set) bool {
+	for _, name := range refs {
 		if known.Allows(name) && !served.Allows(name) {
 			return false
 		}
@@ -259,15 +335,31 @@ func skillReferencesAllowed(contents []byte, served, known toolsets.Set) bool {
 	return true
 }
 
-func readSkillResource(uri string) ([]byte, error) {
+func readSkillResourceText(uri string) (string, error) {
 	if !strings.HasPrefix(uri, "skill://") {
-		return nil, fs.ErrNotExist
+		return "", fs.ErrNotExist
 	}
 	path := strings.TrimPrefix(uri, "skill://")
 	if !fs.ValidPath(path) {
-		return nil, fs.ErrNotExist
+		return "", fs.ErrNotExist
 	}
-	return readSkillPath(path)
+	cached, err := loadStaticSkillCatalog()
+	if err != nil {
+		return "", err
+	}
+	text, ok := cached.resources[uri]
+	if !ok {
+		return "", fs.ErrNotExist
+	}
+	return text, nil
+}
+
+func readSkillResource(uri string) ([]byte, error) {
+	text, err := readSkillResourceText(uri)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(text), nil
 }
 
 func readSkillPath(path string) ([]byte, error) {

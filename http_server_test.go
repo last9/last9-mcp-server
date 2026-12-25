@@ -1160,3 +1160,73 @@ func postMCP(t *testing.T, url, sessionID, body string) (int, string, string) {
 	raw, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, resp.Header.Get("Mcp-Session-Id"), string(raw)
 }
+
+func TestHTTPPostFastPathPreservesSemantics(t *testing.T) {
+	server := newRegisterTestServer(t)
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	handler := NewHTTPServer(server, models.Config{}, nil).Handler()
+
+	t.Run("escaped initialize mints session id", func(t *testing.T) {
+		body := `{"jsonrpc":"2.0","id":1,"method":"\u0069nitialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"esc-client","version":"1"}}}`
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || w.Header().Get(sessionIDHeader) == "" {
+			t.Fatalf("status=%d session=%q body=%s", w.Code, w.Header().Get(sessionIDHeader), w.Body.String())
+		}
+	})
+
+	for _, tc := range []struct {
+		name, sessionID, body string
+	}{
+		{"slash escape stateless", "", `{"jsonrpc":"2.0","id":2,"method":"events\/stream","params":{"name":"last9.alert.state_changed"}}`},
+		{"unicode escape session", "s1", `{"jsonrpc":"2.0","id":2,"method":"\u0065vents/stream","params":{"name":"last9.alert.state_changed"}}`},
+		{"duplicate method key", "", `{"jsonrpc":"2.0","id":2,"method":"tools/call","method":"events/stream","params":{"name":"last9.alert.state_changed"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "text/event-stream")
+			req.Header.Set("Mcp-Protocol-Version", "2025-06-18")
+			if tc.sessionID != "" {
+				req.Header.Set(sessionIDHeader, tc.sessionID)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if !strings.Contains(w.Body.String(), `"code":-32601`) {
+				t.Fatalf("status=%d body=%s, want -32601", w.Code, w.Body.String())
+			}
+		})
+	}
+
+	t.Run("oversized body with smaller content length returns 413", func(t *testing.T) {
+		body := &countingBody{Reader: strings.NewReader(strings.Repeat(" ", 2*mcp.DefaultMaxRequestBodyBytes))}
+		req := httptest.NewRequest(http.MethodPost, "/mcp", body)
+		req.ContentLength = 64
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status=%d, want 413", w.Code)
+		}
+		if body.read > mcp.DefaultMaxRequestBodyBytes+1 {
+			t.Fatalf("read %d bytes, want at most %d", body.read, mcp.DefaultMaxRequestBodyBytes+1)
+		}
+	})
+
+	t.Run("session with Mcp-Method tools/call skips events/stream body read", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set(sessionIDHeader, "s1")
+		req.Header.Set("Mcp-Method", "tools/call")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+	})
+}
