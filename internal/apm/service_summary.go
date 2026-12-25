@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
@@ -223,13 +225,24 @@ type serviceCountScope struct {
 // summarizeServiceCounts runs every serviceSummaryQueried class over scope and
 // joins the results per (service, env).
 func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models.Config, scope serviceCountScope) (map[string]*ServiceSummaryRow, error) {
+	seriesByClass := make([]apiPromInstantResp, len(serviceSummaryQueried))
+	g, gctx := errgroup.WithContext(ctx)
+	for i, class := range serviceSummaryQueried {
+		g.Go(func() error {
+			series, err := fetchPromInstantSeries(gctx, client, cfg, "service summary "+class.key, class.query(scope.matcher, scope.windowMin), scope.end)
+			if err != nil {
+				return err
+			}
+			seriesByClass[i] = series
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
 	joined := map[string]*ServiceSummaryRow{}
-	for _, class := range serviceSummaryQueried {
-		series, err := fetchPromInstantSeries(ctx, client, cfg, "service summary "+class.key, class.query(scope.matcher, scope.windowMin), scope.end)
-		if err != nil {
-			return nil, err
-		}
-		if err := mergeServiceSummarySeries(joined, series, class.set); err != nil {
+	for i, class := range serviceSummaryQueried {
+		if err := mergeServiceSummarySeries(joined, seriesByClass[i], class.set); err != nil {
 			return nil, err
 		}
 	}

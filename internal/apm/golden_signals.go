@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
+
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 )
@@ -64,8 +66,22 @@ func QueryGoldenSignals(ctx context.Context, client *http.Client, cfg models.Con
 	windowMin := intervalMinutes(q.Window.Start.Unix(), q.Window.End.Unix())
 	end := q.Window.End.Unix()
 
-	rows, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: end})
-	if err != nil {
+	var (
+		rows    map[string]*ServiceSummaryRow
+		latency apiPromInstantResp
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		var err error
+		rows, err = summarizeServiceCounts(gctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: end})
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		latency, err = fetchPromInstantSeries(gctx, client, cfg, "golden signals latency", goldenLatencyQuery(matcher, windowMin), end)
+		return err
+	})
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 	signals := make(map[string]GoldenSignals)
@@ -88,10 +104,6 @@ func QueryGoldenSignals(ctx context.Context, client *http.Client, cfg models.Con
 		signals[service] = s
 	}
 
-	latency, err := fetchPromInstantSeries(ctx, client, cfg, "golden signals latency", goldenLatencyQuery(matcher, windowMin), end)
-	if err != nil {
-		return nil, err
-	}
 	for _, r := range latency {
 		service := r.Metric["service_name"]
 		if service == "" {
