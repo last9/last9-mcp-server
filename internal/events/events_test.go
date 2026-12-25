@@ -1395,11 +1395,14 @@ func TestDispatchRefusesSubscriptionsNotSealedForTheirCallback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			polls.Store(0)
 			mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
-				ID: "sub", EventName: EventAlertStateChanged, CallbackURL: tc.callbackURL, AuthorizationContext: tc.sealed,
+				ID: "sub-42", EventName: EventAlertStateChanged, CallbackURL: tc.callbackURL, AuthorizationContext: tc.sealed,
 			}})
 			err := mgr.DispatchWebhooksOnce(context.Background())
 			if refused := err != nil; refused != (tc.wantPolls == 0) {
 				t.Fatalf("dispatch error = %v", err)
+			}
+			if err != nil && !strings.Contains(err.Error(), "sub-42") {
+				t.Fatalf("dispatch error %q does not name the skipped subscription", err)
 			}
 			if got := polls.Load(); got != tc.wantPolls {
 				t.Fatalf("polls = %d, want %d", got, tc.wantPolls)

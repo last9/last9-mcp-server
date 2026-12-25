@@ -542,7 +542,7 @@ func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
 		}
 		dispatchCtx, err := m.subscriptionContext(ctx, sub)
 		if err != nil {
-			dispatchErr = errors.Join(dispatchErr, err)
+			dispatchErr = errors.Join(dispatchErr, fmt.Errorf("skipped webhook subscription %q: %w", sub.ID, err))
 			continue
 		}
 		cursor := sub.Cursor
