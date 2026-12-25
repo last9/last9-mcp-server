@@ -154,7 +154,7 @@ func NewGetEmergingLogPatternsHandler(client *http.Client, cfg models.Config) fu
 			return nil, nil, err
 		}
 
-		text, err := json.MarshalIndent(result.Response, "", "  ")
+		text, err := json.Marshal(result.Response)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to format response: %w", err)
 		}

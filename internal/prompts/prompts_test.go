@@ -259,7 +259,7 @@ func TestGetLogPatternsDescriptionDoesNotCompeteWithGetLogs(t *testing.T) {
 }
 
 func TestServiceLogsRoutesOnlyUntargetedRequestsToPatternTools(t *testing.T) {
-	for _, want := range []string{"Only when the request gives nothing to search for", "`get_log_patterns` (overview)", "`get_emerging_log_patterns` (new or changed)"} {
+	for _, want := range []string{"Only when there is nothing to search for", "`get_log_patterns` (overview)", "`get_emerging_log_patterns` (new or changed)"} {
 		if !strings.Contains(prompts.GetServiceLogsDescription, want) {
 			t.Errorf("get_service_logs description missing %q", want)
 		}
@@ -1343,10 +1343,10 @@ func TestCreateToolDescriptionsExplainUnknownOutcome(t *testing.T) {
 		"create_kpi":                      {prompts.CreateKPIDescription, "get_entity_kpis"},
 		"create_alert_group":              {prompts.CreateAlertGroupDescription, "get_alert_groups (alert_group_name)"},
 		"create_notification_channel":     {prompts.CreateNotificationChannelDescription, "get_notification_channels (scope=channels)"},
-		"create_loop":                     {prompts.CreateLoopDescription, "get_loop"},
-		"create_alert_investigation_loop": {prompts.CreateAlertInvestigationLoopDescription, "get_loop"},
-		"create_dashboard_report_loop":    {prompts.CreateDashboardReportLoopDescription, "get_loop"},
-		"create_alert_health_loop":        {prompts.CreateAlertHealthLoopDescription, "get_loop"},
+		"create_loop":                     {prompts.CreateLoopDescription, "list_loops (query)"},
+		"create_alert_investigation_loop": {prompts.CreateAlertInvestigationLoopDescription, "list_loops (query)"},
+		"create_dashboard_report_loop":    {prompts.CreateDashboardReportLoopDescription, "list_loops (query)"},
+		"create_alert_health_loop":        {prompts.CreateAlertHealthLoopDescription, "list_loops (query)"},
 	} {
 		if !strings.Contains(c.desc, createRetrySentence(c.readCall)) {
 			t.Errorf("%s description does not say how to check a create after a timeout: want %q", name, createRetrySentence(c.readCall))

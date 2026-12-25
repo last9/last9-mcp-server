@@ -68,6 +68,7 @@ type Manager struct {
 	dispatchOnce   sync.Once
 	dispatchCancel context.CancelFunc
 	dispatchDone   chan struct{}
+	dispatchWake   chan struct{}
 	webhookPollMs  int64
 }
 
@@ -116,6 +117,7 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 		changelog:          changelogFeed{url: feedURL},
 		defaultPollMs:      defaultNextPollMs,
 		defaultHeartbeatMs: defaultHeartbeatMs,
+		dispatchWake:       make(chan struct{}, 1),
 		webhookPollMs:      defaultNextPollMs,
 		inflight:           map[string]*inflightPoll{},
 	}
