@@ -228,15 +228,14 @@ func decodeResponse(resp *http.Response, op string, out any, required bool, maxB
 		}
 		return nil
 	}
-	var src io.Reader = resp.Body
-	if maxBytes > 0 {
-		src = io.LimitReader(resp.Body, maxBytes+1)
+	if maxBytes <= 0 {
+		maxBytes = utils.DefaultMaxResponseBytes
 	}
-	raw, err := io.ReadAll(src)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return &ResponseReadError{Op: op, Err: err}
 	}
-	if maxBytes > 0 && int64(len(raw)) > maxBytes {
+	if int64(len(raw)) > maxBytes {
 		return &ResponseTooLargeError{Op: op, MaxBytes: maxBytes}
 	}
 	if required {
