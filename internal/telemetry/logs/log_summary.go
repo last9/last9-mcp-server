@@ -1,7 +1,9 @@
 package logs
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -122,6 +124,47 @@ type logSummaryScope struct {
 	messageField        string
 }
 
+type metadataKeySize struct {
+	key      string
+	flatSize int
+	entryLen int
+}
+
+type indentCountWriter struct {
+	bytes    int
+	newlines int
+}
+
+func (w *indentCountWriter) Write(p []byte) (int, error) {
+	w.bytes += len(p)
+	w.newlines += bytes.Count(p, []byte{'\n'})
+	return len(p), nil
+}
+
+func indentedEntryBytes(v any) (flatLen, nestedLen int, ok bool) {
+	var w indentCountWriter
+	enc := json.NewEncoder(&w)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return 0, 0, false
+	}
+	// Encode appends one trailing newline not emitted by json.MarshalIndent.
+	flatLen = w.bytes - 1
+	return flatLen, flatLen + 2*(w.newlines-1), true
+}
+
+func jsonEntryLineBytes(key string, val any) (flatLen, entryLen int, ok bool) {
+	var kw indentCountWriter
+	if err := json.NewEncoder(&kw).Encode(key); err != nil {
+		return 0, 0, false
+	}
+	flatLen, nestedLen, ok := indentedEntryBytes(val)
+	if !ok {
+		return 0, 0, false
+	}
+	return flatLen, 2 + (kw.bytes - 1) + 2 + nestedLen, true
+}
+
 func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, scope logSummaryScope) (map[string]interface{}, bool) {
 	if len(entries) <= maxRawLinesInSummaryMode && !scope.rawResultOverBudget {
 		return nil, false
@@ -131,12 +174,16 @@ func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, sc
 		return nil, false
 	}
 
+	ranked, _ := rankLogPatterns(slices.Clone(patterns), len(patterns), (*logPattern).template, func(a, b *logPattern) int {
+		return cmp.Compare(b.windows[0].count, a.windows[0].count)
+	})
 	summarized := retained
+	metaSizes, retainedLineBytes, exactSizes := measureRetainedMetadata(summarized)
 	base := newLogSummary(entries, scope)
 	for topN, samples := maxSummaryPatterns, maxSummaryPatternSamples; ; {
-		summary := base.withPatterns(patterns, entries, topN, samples)
+		summary := base.withRankedPatterns(ranked, topN, samples)
 		summarized["summary"] = summary
-		if len(formatJSON(summarized)) <= maxSummaryChars {
+		if summaryWithinBudget(summarized, summary, retainedLineBytes, exactSizes) {
 			return summarized, true
 		}
 		if topN == 1 && samples == 0 {
@@ -145,7 +192,7 @@ func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, sc
 				base.DroppedFields = append(base.DroppedFields, "matched_term_counts")
 				continue
 			}
-			return dropLargestMetadata(summarized, summary), true
+			return dropLargestMetadataCached(summarized, summary, metaSizes, retainedLineBytes, exactSizes), true
 		}
 		if samples > 1 || topN == 1 {
 			samples--
@@ -155,18 +202,67 @@ func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, sc
 	}
 }
 
+func measureRetainedMetadata(summarized map[string]interface{}) ([]metadataKeySize, int, bool) {
+	sizes := make([]metadataKeySize, 0, len(summarized))
+	retainedLineBytes := 0
+	for key, val := range summarized {
+		if key == "summary" {
+			continue
+		}
+		flatLen, entryLen, ok := jsonEntryLineBytes(key, val)
+		if !ok {
+			return nil, 0, false
+		}
+		sizes = append(sizes, metadataKeySize{key: key, flatSize: flatLen, entryLen: entryLen})
+		retainedLineBytes += entryLen + 2
+	}
+	return sizes, retainedLineBytes, true
+}
+
+func summaryWithinBudget(summarized map[string]interface{}, summary logSummary, retainedLineBytes int, exactSizes bool) bool {
+	if exactSizes {
+		if _, entryLen, ok := jsonEntryLineBytes("summary", summary); ok {
+			return 2+retainedLineBytes+entryLen+2 <= maxSummaryChars
+		}
+	}
+	return len(formatJSON(summarized)) <= maxSummaryChars
+}
+
 // dropLargestMetadata removes retained top-level keys, largest first, until
 // the result fits; the summary names each one so the caller can ask for raw.
 func dropLargestMetadata(summarized map[string]interface{}, summary logSummary) map[string]interface{} {
-	keys := slices.DeleteFunc(slices.Collect(maps.Keys(summarized)), func(key string) bool { return key == "summary" })
-	size := func(key string) int { return len(formatJSON(summarized[key])) }
-	slices.SortFunc(keys, func(a, b string) int { return cmp.Or(cmp.Compare(size(b), size(a)), strings.Compare(a, b)) })
-	for _, key := range keys {
-		if len(formatJSON(summarized)) <= maxSummaryChars {
+	metaSizes, retainedLineBytes, exactSizes := measureRetainedMetadata(summarized)
+	return dropLargestMetadataCached(summarized, summary, metaSizes, retainedLineBytes, exactSizes)
+}
+
+func dropLargestMetadataCached(summarized map[string]interface{}, summary logSummary, metaSizes []metadataKeySize, retainedLineBytes int, exactSizes bool) map[string]interface{} {
+	if !exactSizes {
+		keys := slices.DeleteFunc(slices.Collect(maps.Keys(summarized)), func(key string) bool { return key == "summary" })
+		sizes := make(map[string]int, len(keys))
+		for _, key := range keys {
+			sizes[key] = len(formatJSON(summarized[key]))
+		}
+		slices.SortFunc(keys, func(a, b string) int { return cmp.Or(cmp.Compare(sizes[b], sizes[a]), strings.Compare(a, b)) })
+		for _, key := range keys {
+			if len(formatJSON(summarized)) <= maxSummaryChars {
+				break
+			}
+			delete(summarized, key)
+			summary.DroppedFields = append(summary.DroppedFields, key)
+			summarized["summary"] = summary
+		}
+		return summarized
+	}
+	slices.SortFunc(metaSizes, func(a, b metadataKeySize) int {
+		return cmp.Or(cmp.Compare(b.flatSize, a.flatSize), strings.Compare(a.key, b.key))
+	})
+	for _, item := range metaSizes {
+		if summaryWithinBudget(summarized, summary, retainedLineBytes, true) {
 			break
 		}
-		delete(summarized, key)
-		summary.DroppedFields = append(summary.DroppedFields, key)
+		delete(summarized, item.key)
+		retainedLineBytes -= item.entryLen + 2
+		summary.DroppedFields = append(summary.DroppedFields, item.key)
 		summarized["summary"] = summary
 	}
 	return summarized
@@ -256,17 +352,15 @@ func (h *logSummaryHistogram) record(ts time.Time, startMs int64) {
 	h.Counts[min(max(bucket, 0), int64(len(h.Counts)-1))]++
 }
 
-func (s logSummary) withPatterns(patterns []*logPattern, entries []LogEntry, topN, samples int) logSummary {
-	ranked := slices.Clone(patterns)
-	top, rest := rankLogPatterns(ranked, topN, (*logPattern).template, func(a, b *logPattern) int {
-		return cmp.Compare(b.windows[0].count, a.windows[0].count)
-	})
+func (s logSummary) withRankedPatterns(ranked []*logPattern, topN, samples int) logSummary {
+	cut := min(topN, len(ranked))
+	top, rest := ranked[:cut], ranked[cut:]
 	s.Patterns = make([]logSummaryPattern, 0, len(top))
 	for _, p := range top {
 		s.Patterns = append(s.Patterns, logSummaryPattern{
 			Template: truncateRunes(p.template(), maxSummaryTextRunes),
 			Count:    p.windows[0].count,
-			Samples:  summarySamples(p.samples, entries, samples),
+			Samples:  summarySamples(p.samples, p.sampleTimes, samples),
 		})
 	}
 	if len(rest) > 0 {
@@ -278,15 +372,13 @@ func (s logSummary) withPatterns(patterns []*logPattern, entries []LogEntry, top
 	return s
 }
 
-func summarySamples(samples []string, entries []LogEntry, n int) []logSummarySample {
-	out := make([]logSummarySample, 0, n)
-	for _, sample := range samples[:min(n, len(samples))] {
+func summarySamples(samples, sampleTimes []string, n int) []logSummarySample {
+	limit := min(n, len(samples))
+	out := make([]logSummarySample, 0, limit)
+	for i, sample := range samples[:limit] {
 		timestamp := ""
-		for _, entry := range entries {
-			if entry.Message == sample {
-				timestamp = entry.Timestamp
-				break
-			}
+		if i < len(sampleTimes) {
+			timestamp = sampleTimes[i]
 		}
 		out = append(out, logSummarySample{Time: timestamp, Text: truncateRunes(sample, maxSummaryTextRunes)})
 	}

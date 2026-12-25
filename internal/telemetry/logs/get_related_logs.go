@@ -1,11 +1,12 @@
 package logs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -227,22 +228,36 @@ func relatedLogsResponse(in apilogs.GetRelatedLogsResponse) (relatedLogsOutput, 
 }
 
 func flattenRelatedLogStreams(streams []apilogs.RelatedLogStream) ([]relatedLogEntry, error) {
-	entries := make([]relatedLogEntry, 0)
+	total := 0
+	for _, stream := range streams {
+		total += len(stream.Values)
+	}
+	type parsedRelatedLogEntry struct {
+		ts    int64
+		entry relatedLogEntry
+	}
+	parsed := make([]parsedRelatedLogEntry, 0, total)
 	for _, stream := range streams {
 		for _, value := range stream.Values {
 			if len(value) != 2 {
 				return nil, fmt.Errorf("decode related logs response: stream value has %d fields, want 2", len(value))
 			}
-			if _, err := strconv.ParseInt(value[0], 10, 64); err != nil {
+			ts, err := strconv.ParseInt(value[0], 10, 64)
+			if err != nil {
 				return nil, fmt.Errorf("decode related logs response timestamp %q: %w", value[0], err)
 			}
-			entries = append(entries, relatedLogEntry{TimestampNS: value[0], Body: value[1], Stream: stream.Stream})
+			parsed = append(parsed, parsedRelatedLogEntry{
+				ts:    ts,
+				entry: relatedLogEntry{TimestampNS: value[0], Body: value[1], Stream: stream.Stream},
+			})
 		}
 	}
-	sort.SliceStable(entries, func(i, j int) bool {
-		left, _ := strconv.ParseInt(entries[i].TimestampNS, 10, 64)
-		right, _ := strconv.ParseInt(entries[j].TimestampNS, 10, 64)
-		return left < right
+	slices.SortStableFunc(parsed, func(a, b parsedRelatedLogEntry) int {
+		return cmp.Compare(a.ts, b.ts)
 	})
+	entries := make([]relatedLogEntry, len(parsed))
+	for i, item := range parsed {
+		entries[i] = item.entry
+	}
 	return entries, nil
 }
