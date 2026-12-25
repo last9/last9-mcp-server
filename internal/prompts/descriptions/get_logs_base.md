@@ -24,7 +24,7 @@ Pass JSON stages in `logjson_query`, never `pipeline`.
 
 **Time:** `lookback_minutes` default **5**, min 1; absolute→top-level `start_time_iso`+`end_time_iso` (NEVER filter `Timestamp` in `logjson_query`). Body contains searches require `lookback_minutes` or `start_time_iso`.
 
-**Lines:** omit `response_mode`; >20→summary; `raw` only for exact text, max 32KB.
+**Lines:** omit `response_mode`; >20→summary; `raw` only for exact text, max 32KB (truncates/errors).
 
 **l9_sanity:** high→add filter, recount; zero→inspect samples.
 
