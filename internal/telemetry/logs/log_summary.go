@@ -1,9 +1,7 @@
 package logs
 
 import (
-	"bytes"
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -125,52 +123,31 @@ type logSummaryScope struct {
 }
 
 type metadataKeySize struct {
-	key      string
-	flatSize int
-	entryLen int
+	key       string
+	flatSize  int
+	memberLen int
 }
 
-// retainedMetadataSizes caches each retained key's exact formatJSON line
+// retainedMetadataSizes caches each retained key's exact formatJSON member
 // bytes; exact is false when a value fails to marshal and sizes are unknown.
 type retainedMetadataSizes struct {
-	keys      []metadataKeySize
-	lineBytes int
-	exact     bool
+	keys        []metadataKeySize
+	memberBytes int
+	exact       bool
 }
 
-type indentCountWriter struct {
-	bytes    int
-	newlines int
-}
-
-func (w *indentCountWriter) Write(p []byte) (int, error) {
-	w.bytes += len(p)
-	w.newlines += bytes.Count(p, []byte{'\n'})
-	return len(p), nil
-}
-
-func indentedEntryBytes(v any) (flatLen, nestedLen int, ok bool) {
-	var w indentCountWriter
-	enc := json.NewEncoder(&w)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(v); err != nil {
+// jsonMemberBytes returns len(formatJSON(val)) and the length of its compact
+// `"key":value` object member.
+func jsonMemberBytes(key string, val any) (valLen, memberLen int, ok bool) {
+	keyLen, err := compactJSONBytes(key)
+	if err != nil {
 		return 0, 0, false
 	}
-	// Encode appends one trailing newline not emitted by json.MarshalIndent.
-	flatLen = w.bytes - 1
-	return flatLen, flatLen + 2*(w.newlines-1), true
-}
-
-func jsonEntryLineBytes(key string, val any) (flatLen, entryLen int, ok bool) {
-	var kw indentCountWriter
-	if err := json.NewEncoder(&kw).Encode(key); err != nil {
+	valLen, err = compactJSONBytes(val)
+	if err != nil {
 		return 0, 0, false
 	}
-	flatLen, nestedLen, ok := indentedEntryBytes(val)
-	if !ok {
-		return 0, 0, false
-	}
-	return flatLen, 2 + (kw.bytes - 1) + 2 + nestedLen, true
+	return valLen, keyLen + 1 + valLen, true
 }
 
 func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, scope logSummaryScope) (map[string]interface{}, bool) {
@@ -216,20 +193,31 @@ func measureRetainedMetadata(summarized map[string]interface{}) retainedMetadata
 		if key == "summary" {
 			continue
 		}
-		flatLen, entryLen, ok := jsonEntryLineBytes(key, val)
+		valLen, memberLen, ok := jsonMemberBytes(key, val)
 		if !ok {
 			return retainedMetadataSizes{}
 		}
-		sizes.keys = append(sizes.keys, metadataKeySize{key: key, flatSize: flatLen, entryLen: entryLen})
-		sizes.lineBytes += entryLen + 2
+		sizes.keys = append(sizes.keys, metadataKeySize{key: key, flatSize: valLen, memberLen: memberLen})
+		// Every retained member is followed by a comma: "summary" is always present.
+		sizes.memberBytes += memberLen + 1
 	}
 	return sizes
 }
 
+// summarizedJSONBytes returns len(formatJSON(summarized)) from cached member
+// sizes: braces around the retained members and the summary member.
+func summarizedJSONBytes(sizes retainedMetadataSizes, summary logSummary) (int, bool) {
+	_, summaryLen, ok := jsonMemberBytes("summary", summary)
+	if !ok {
+		return 0, false
+	}
+	return 2 + sizes.memberBytes + summaryLen, true
+}
+
 func summaryWithinBudget(summarized map[string]interface{}, summary logSummary, sizes retainedMetadataSizes) bool {
 	if sizes.exact {
-		if _, entryLen, ok := jsonEntryLineBytes("summary", summary); ok {
-			return 2+sizes.lineBytes+entryLen+2 <= maxSummaryChars
+		if size, ok := summarizedJSONBytes(sizes, summary); ok {
+			return size <= maxSummaryChars
 		}
 	}
 	return len(formatJSON(summarized)) <= maxSummaryChars
@@ -267,7 +255,7 @@ func dropLargestMetadataCached(summarized map[string]interface{}, summary logSum
 			break
 		}
 		delete(summarized, item.key)
-		sizes.lineBytes -= item.entryLen + 2
+		sizes.memberBytes -= item.memberLen + 1
 		summary.DroppedFields = append(summary.DroppedFields, item.key)
 		summarized["summary"] = summary
 	}

@@ -130,12 +130,21 @@ func rawResultSize(result *mcp.CallToolResult, info *mcp.Implementation) (int, e
 			projected.Meta[mcp.MetaKeyServerInfo] = info
 		}
 	}
+	size, err := compactJSONBytes(&projected)
+	if err != nil {
+		return 0, err
+	}
+	return size + sdkResultTypeBytes, nil
+}
+
+// compactJSONBytes returns len(json.Marshal(v)) without building the bytes.
+func compactJSONBytes(v any) (int, error) {
 	var w countingWriter
-	if err := json.NewEncoder(&w).Encode(&projected); err != nil {
+	if err := json.NewEncoder(&w).Encode(v); err != nil {
 		return 0, err
 	}
 	// Encode appends one trailing newline not emitted by json.Marshal.
-	return w.n - 1 + sdkResultTypeBytes, nil
+	return w.n - 1, nil
 }
 
 func rawLimitHint(returned, fetched, fetchLimit int) string {

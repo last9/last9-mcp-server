@@ -76,7 +76,7 @@ type GetServiceLogsArgs struct {
 	HTTPStatusField   string                      `json:"http_status_field,omitempty" jsonschema:"Explicit logjson field for HTTP status (e.g. attributes['http.status_code']). Required when discovery finds zero or multiple status-like fields."`
 	AttributeFilters  []ServiceLogAttributeFilter `json:"attribute_filters,omitempty" jsonschema:"Equality filters on named log attributes. Each entry is field plus value. field uses logjson syntax such as attributes['user_id']. Unknown org fields are allowed; invalid syntax is rejected."`
 	Env               string                      `json:"env,omitempty" jsonschema:"Environment to filter by. Empty string if environment is unknown (e.g. production)"`
-	Index             string                      `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit default/unknown."`
+	Index             string                      `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit if unknown."`
 	ResponseMode      string                      `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
 	Region            string                      `json:"region,omitempty" jsonschema:"Region override; defaults to configured region."`
 	MessageField      string                      `json:"message_field,omitempty" jsonschema:"Message attribute with Body fallback"`
@@ -199,13 +199,15 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		var rawMap map[string]any
 		var rawRows []logTimeRow
 		var rawRowsComplete bool
+		var rawJSON []byte
 		summarized := false
 		if args.ResponseMode != logResponseModeRaw {
 			rawResultOverBudget := false
 			if summaryModeNeedsRawSize("streams", len(logs.Logs)) {
 				rawMap, rawRows, rawRowsComplete = buildServiceLogsProjection(req, logs)
 				rawResponse = rawMap
-				rawJSON, err := json.MarshalIndent(rawResponse, "", "  ")
+				var err error
+				rawJSON, err = json.Marshal(rawResponse)
 				if err != nil {
 					return nil, nil, fmt.Errorf("failed to format response: %w", err)
 				}
@@ -220,16 +222,22 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 				summarized = true
 			}
 		}
-		if !summarized {
-			if rawResponse == nil {
-				rawMap, rawRows, rawRowsComplete = buildServiceLogsProjection(req, logs)
-				rawResponse = rawMap
+		var responseJSON []byte
+		if !summarized && rawJSON != nil {
+			responseJSON = rawJSON
+		} else {
+			if !summarized {
+				if rawResponse == nil {
+					rawMap, rawRows, rawRowsComplete = buildServiceLogsProjection(req, logs)
+					rawResponse = rawMap
+				}
+				response = rawResponse
 			}
-			response = rawResponse
-		}
-		responseJSON, err := json.MarshalIndent(response, "", "  ")
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to format response: %w", err)
+			var err error
+			responseJSON, err = json.Marshal(response)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to format response: %w", err)
+			}
 		}
 
 		full := &mcp.CallToolResult{
@@ -311,7 +319,7 @@ func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundReque
 		if metadata != nil {
 			projected["l9_time"] = metadata
 		}
-		encoded, err := json.MarshalIndent(projected, "", "  ")
+		encoded, err := json.Marshal(projected)
 		if err != nil {
 			return nil, err
 		}

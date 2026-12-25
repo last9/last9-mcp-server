@@ -168,7 +168,7 @@ func TestBoundServiceLogsRawResultMatchesLegacy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rawMap, rawRows, rawRowsComplete := buildServiceLogsProjection(tc.req, tc.logs)
-			rawJSON, err := json.MarshalIndent(rawMap, "", "  ")
+			rawJSON, err := json.Marshal(rawMap)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -196,7 +196,7 @@ func TestBoundServiceLogsRawResultMatchesLegacy(t *testing.T) {
 				if metadata != nil {
 					projected["l9_time"] = metadata
 				}
-				encoded, err := json.MarshalIndent(projected, "", "  ")
+				encoded, err := json.Marshal(projected)
 				if err != nil {
 					return nil, err
 				}
@@ -234,11 +234,10 @@ func TestSummaryBudgetMathMatchesFormatJSON(t *testing.T) {
 		if !sizes.exact {
 			t.Fatalf("case %d: expected exact sizes", i)
 		}
-		_, summaryEntryLen, ok := jsonEntryLineBytes("summary", summary)
+		got, ok := summarizedJSONBytes(sizes, summary)
 		if !ok {
-			t.Fatalf("case %d: expected summary entry len", i)
+			t.Fatalf("case %d: expected summarized size", i)
 		}
-		got := 2 + sizes.lineBytes + summaryEntryLen + 2
 		want := len(formatJSON(m))
 		if got != want {
 			t.Fatalf("case %d: got %d bytes, want %d\n%s", i, got, want, formatJSON(m))

@@ -142,12 +142,12 @@ func renderOnCallRunbook(t *testing.T, args map[string]string) string {
 func TestOnCallRunbookChecksLogNoveltyOnlyBeforeLogSearches(t *testing.T) {
 	// Each name must appear, after the novelty check.
 	cases := map[string][]string{
-		"errors": {"get_service_logs", "get_logs only if", "get_log_patterns"},
-		"weird":  {"get_log_patterns"},
+		"errors": {"use get_service_logs", "get_logs only if", "get_log_patterns("},
+		"weird":  {"get_log_patterns("},
 	}
 	for symptom, after := range cases {
 		got := renderOnCallRunbook(t, map[string]string{"symptom": symptom, "time": "1h", "service": "checkout"})
-		novelty := strings.Index(got, "get_emerging_log_patterns(service_name=checkout)")
+		novelty := strings.Index(got, "get_emerging_log_patterns(service_name=checkout, FILTER)")
 		if novelty < 0 || !strings.Contains(got, "no log novelty above min_count and change_factor, not unchanged logs") {
 			t.Fatalf("symptom %q render must check log novelty before searching logs:\n%s", symptom, got)
 		}
@@ -171,7 +171,7 @@ func TestOnCallRunbookChecksLogNoveltyOnlyBeforeLogSearches(t *testing.T) {
 	if !strings.Contains(got, "If it matches latency or database, do not call the log-pattern tools.") {
 		t.Errorf("unknown symptom must exclude the pattern tools for branches that read no logs:\n%s", got)
 	}
-	if gate, novelty := strings.Index(got, "If it matches errors: Before the first log search"), strings.Index(got, "get_emerging_log_patterns"); gate < 0 || novelty < gate {
+	if gate, novelty := strings.Index(got, `If it matches errors: Only when telemetry.logs != "absent"`), strings.Index(got, "get_emerging_log_patterns"); gate < 0 || novelty < gate {
 		t.Errorf("unknown symptom must render log novelty only under an explicit errors match:\n%s", got)
 	}
 
@@ -187,22 +187,21 @@ func TestOnCallRunbookChecksLogNoveltyOnlyBeforeLogSearches(t *testing.T) {
 func TestOnCallRunbookLogNoveltyFiltersSeverityOnlyWhenSeveritySetIsAll(t *testing.T) {
 	// Error triage should not let info/debug churn crowd error templates out of top_n,
 	// but severity_filters drop body-level lines when severity_set is none or partial.
-	const rule = `severity_filters=["error", "fatal", "critical"] only when severity_set is "all"`
+	const rule = `Only when severity_set is "all", FILTER is severity_filters=["error", "fatal", "critical"]`
 	for _, symptom := range []string{"errors", "weird"} {
 		got := renderOnCallRunbook(t, map[string]string{"symptom": symptom, "time": "1h", "service": "checkout"})
-		novelty := strings.Index(got, "get_emerging_log_patterns")
-		if filter := strings.Index(got, rule); filter < novelty {
+		novelty := strings.Index(got, "get_emerging_log_patterns(service_name=checkout, FILTER)")
+		if filter := strings.Index(got, rule); filter < 0 || filter > novelty {
 			t.Errorf("symptom %q render must scope log novelty to error severities per severity_set:\n%s", symptom, got)
 		}
 		// Unfiltered dominant templates would surface info/debug volume next to error-scoped novelty.
-		patterns := strings.Index(got, "get_log_patterns")
-		if patterns < 0 || !strings.Contains(got[patterns:], "with the same severity_filters and body_filters rules") {
+		if patterns := strings.Index(got, "get_log_patterns(service_name=checkout, FILTER)"); patterns < novelty {
 			t.Errorf("symptom %q render must apply the novelty filter rules to get_log_patterns:\n%s", symptom, got)
 		}
 		// Without severity_filters, info/debug churn can fill the sample and top_n, hiding error templates.
 		for _, want := range []string{`When severity_set is none or partial`, `body_filters=["error", "exception", "fatal"]`, `raise top_n`} {
-			if i := strings.Index(got, want); i < novelty || i > patterns {
-				t.Errorf("symptom %q render must say %q between the novelty and pattern calls:\n%s", symptom, want, got)
+			if i := strings.Index(got, want); i < 0 || i > novelty {
+				t.Errorf("symptom %q render must say %q before the pattern calls:\n%s", symptom, want, got)
 			}
 		}
 	}
@@ -210,7 +209,7 @@ func TestOnCallRunbookLogNoveltyFiltersSeverityOnlyWhenSeveritySetIsAll(t *testi
 
 func TestOnCallRunbookLogNoveltyWithoutServiceTargetsTheTriagedService(t *testing.T) {
 	got := renderOnCallRunbook(t, map[string]string{"symptom": "errors", "time": "1h", "env": "prod"})
-	if !strings.Contains(got, "get_emerging_log_patterns(service_name=<service>, env=prod)") {
+	if !strings.Contains(got, "get_emerging_log_patterns(service_name=<service>, env=prod, FILTER)") {
 		t.Errorf("no-service render must scope novelty to the service fleet triage picked:\n%s", got)
 	}
 }
