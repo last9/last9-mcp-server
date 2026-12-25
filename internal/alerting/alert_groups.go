@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
@@ -62,14 +63,27 @@ func NewGetAlertGroupsHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		query := alertGroupEntityQueryFromGroups(args)
-		entitiesByID, err := fetchAlertGroupEntities(ctx, client, cfg, query)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to fetch alert groups: %w", err)
+		var (
+			entitiesByID map[string]alertGroupEntity
+			rules        AlertConfigResponse
+			groupsErr    error
+			rulesErr     error
+		)
+		// No sibling cancellation: the group lookup's error must win whichever
+		// request fails first, so its alerting-not-enabled answer is never lost.
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			entitiesByID, groupsErr = fetchAlertGroupEntities(ctx, client, cfg, query)
+		})
+		wg.Go(func() {
+			rules, rulesErr = fetchAlertConfig(ctx, client, cfg)
+		})
+		wg.Wait()
+		if groupsErr != nil {
+			return nil, nil, fmt.Errorf("failed to fetch alert groups: %w", groupsErr)
 		}
-
-		rules, err := fetchAlertConfig(ctx, client, cfg)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to fetch alert rules: %w", err)
+		if rulesErr != nil {
+			return nil, nil, fmt.Errorf("failed to fetch alert rules: %w", rulesErr)
 		}
 
 		counts := countAlertRulesByEntity(rules)
