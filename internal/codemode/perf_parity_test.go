@@ -255,6 +255,31 @@ func TestPrepareRunsExactlyOncePerInnerCall(t *testing.T) {
 	}
 }
 
+// The Linux worker's entries have only Call, which relays to the parent and
+// rewrites args in place with the validated arguments; evidence must record those.
+func TestCallOnlyEntryRecordsArgumentsRewrittenByCall(t *testing.T) {
+	entry := ToolEntry{
+		Name: "get_example",
+		Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+			clear(args)
+			args["count"] = 42
+			return textResult(`{"ok":true}`), nil
+		},
+	}
+	exec := NewExecutor(NewRegistry([]ToolEntry{entry}), Limits{})
+	result, err := exec.runInProcess(context.Background(), `return last9.get_example({count: "42"});`)
+	if err != nil {
+		t.Fatalf("runInProcess: %v", err)
+	}
+	if len(result.Calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(result.Calls))
+	}
+	// Redaction may round-trip through JSON, so 42 can come back as float64.
+	if got := result.Calls[0].Arguments["count"]; got != 42 && got != float64(42) {
+		t.Fatalf("recorded count = %#v, want the number 42", got)
+	}
+}
+
 func TestRegistryPrecomputedViewsAreImmutable(t *testing.T) {
 	reg := benchRegistry(3)
 	names := reg.Names()
