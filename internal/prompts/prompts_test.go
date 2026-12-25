@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "c8fabae61153c17b56d614c15d51717346f30cdf303bfc30bbf61792d4019df0"
+	const want = "e72ccaae8b084f9f2aab854544c8dabd54e945bc5da87ad4e6b30e2395f48879"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -694,7 +694,7 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 		{
 			name:        "get_logs percentile service scope",
 			description: prompts.GetLogsDescription,
-			phrases:     []string{"Stage 1, before parse: `{\"$eq\":[\"ServiceName\",\"<service the user named>\"]}`"},
+			phrases:     []string{"Before any percentile aggregation, even on JSON Body, filter `ServiceName` to the service named by the user"},
 		},
 	}
 
