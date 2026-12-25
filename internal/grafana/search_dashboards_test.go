@@ -25,7 +25,7 @@ func TestSearchDashboardsHandler(t *testing.T) {
 	}
 	text := result.Content[0].(*mcp.TextContent).Text
 
-	for _, want := range []string{`"uid": "dash1"`, "Payments Latency", `"dashboards"`} {
+	for _, want := range []string{`"uid":"dash1"`, "Payments Latency", `"dashboards"`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("search result missing %q: %s", want, text)
 		}
