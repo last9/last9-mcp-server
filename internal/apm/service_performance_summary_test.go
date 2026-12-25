@@ -467,6 +467,38 @@ func TestDetectChangePoints_MatchesNaiveAcrossRandomSeries(t *testing.T) {
 	}
 }
 
+// Long windows (2000+ points per series) are where the linear split search
+// pays off, and live data rarely reaches them; pin them offline instead.
+func TestDetectChangePoints_LongSeriesWithKnownSteps(t *testing.T) {
+	const n = 2200
+	cases := []struct {
+		name  string
+		steps []int
+		vals  []float64
+	}{
+		{"flat", nil, ar1Noise(7, n, 36, 3, 0.8)},
+		{"one step", []int{1300}, append(ar1Noise(8, 1300, 36, 3, 0.8), ar1Noise(9, n-1300, 72, 3, 0.8)...)},
+		{"two steps", []int{700, 1500}, append(append(ar1Noise(10, 700, 36, 3, 0.8), ar1Noise(11, 800, 90, 3, 0.8)...), ar1Noise(12, n-1500, 36, 3, 0.8)...)},
+		{"high offset step", []int{1100}, append(ar1Noise(13, 1100, 1e9, 3, 0.8), ar1Noise(14, n-1100, 1.2e9, 3, 0.8)...)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := detectChangePoints(c.vals)
+			if want := naiveDetectChangePoints(c.vals); !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %v, naive reference %v", got, want)
+			}
+			if len(got) != len(c.steps) {
+				t.Fatalf("got change points %v, want ones near %v", got, c.steps)
+			}
+			for i, step := range c.steps {
+				if got[i] < step-5 || got[i] > step+5 {
+					t.Errorf("change point %d at %d, want within 5 of %d", i, got[i], step)
+				}
+			}
+		})
+	}
+}
+
 func TestSummarizeSeriesList_MatchesNaivePreselectionAndTieBreaks(t *testing.T) {
 	noData := func(v float64) bool { return v == perfAvailabilityNoData }
 	series := []TimeSeries{
