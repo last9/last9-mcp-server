@@ -43,8 +43,10 @@ type destructiveConfirmationStore struct {
 }
 
 type destructiveConfirmer struct {
-	key    []byte
-	states *destructiveConfirmationStore
+	key                 []byte
+	states              *destructiveConfirmationStore
+	disableElicitation  bool
+	noElicitationRefuse map[string]func(json.RawMessage) *mcp.CallToolResult
 }
 
 // promptConfirmable is implemented by arguments that carry their own
@@ -90,9 +92,6 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 		// A retry carrying confirmation state is never a legacy call, whatever
 		// capabilities it now claims; otherwise a declined delete could run.
 		retry := req.Params.RequestState != "" || req.Params.InputResponses != nil
-		if !retry && !supportsFormElicitation(req) {
-			return next(ctx, req, in)
-		}
 		prompted, isPrompted := any(&in).(promptedWrite)
 		if !retry && isPrompted && prompted.ConfirmationMessage() == "" {
 			return next(ctx, req, in)
@@ -102,6 +101,12 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 		arguments, err := json.Marshal(in)
 		if err != nil {
 			return nil, *new(Out), fmt.Errorf("encode destructive-write arguments: %w", err)
+		}
+		if !retry && (confirmer.disableElicitation || !supportsFormElicitation(req)) {
+			if refuse := confirmer.noElicitationRefuse[toolName]; refuse != nil {
+				return refuse(arguments), *new(Out), nil
+			}
+			return next(ctx, req, in)
 		}
 		if !retry {
 			state, err := newDestructiveState(toolName, arguments, confirmer.key)

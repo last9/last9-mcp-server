@@ -488,3 +488,99 @@ func TestRegisteredLoopLifecyclePromptsOnlyBeforeGoingLive(t *testing.T) {
 		t.Fatalf("accepted result = %#v, writes = %d; want one write without a second confirmation", accepted, writes.Load())
 	}
 }
+
+func TestRegisteredLoopLifecycleRefusesLiveWithoutElicitation(t *testing.T) {
+	tests := []struct {
+		name               string
+		capabilities       *mcp.ClientCapabilities
+		disableElicitation bool
+	}{
+		{name: "no elicitation capability", capabilities: nil, disableElicitation: false},
+		{name: "disable_elicitation flag with form client", capabilities: formCapabilities, disableElicitation: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var writes atomic.Int32
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					writes.Add(1)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"loop-1","version":3}`))
+			}))
+			t.Cleanup(api.Close)
+
+			cfg := writeToolTestConfig(api.URL)
+			cfg.DisableElicitation = tt.disableElicitation
+			server := newRegisterTestServer(t)
+			if _, err := registerTools(server, cfg, api.Client()); err != nil {
+				t.Fatal(err)
+			}
+			clientTransport, serverTransport := mcp.NewInMemoryTransports()
+			serverSession, err := server.Server.Connect(context.Background(), serverTransport, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = serverSession.Close() })
+			client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, &mcp.ClientOptions{
+				Capabilities:   tt.capabilities,
+				MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+			})
+			session, err := client.Connect(context.Background(), clientTransport, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = session.Close() })
+			ctx := context.Background()
+
+			call := func(args map[string]any) *mcp.CallToolResult {
+				t.Helper()
+				result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "set_loop_lifecycle", Arguments: args})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+
+			for name, args := range map[string]map[string]any{
+				"publish":   {"loop_id": "loop-1", "version": 3, "status": "published"},
+				"enable":    {"loop_id": "loop-1", "version": 3, "enabled": true},
+				"simulated": {"loop_id": "loop-1", "version": 3, "action_mode": "simulated"},
+			} {
+				result := call(args)
+				if result.IsError || len(result.InputRequests) != 0 {
+					t.Errorf("%s result = %#v; want success without prompt", name, result)
+				}
+			}
+			invalid := call(map[string]any{"loop_id": "loop-1", "version": 3, "action_mode": "live", "status": "bogus"})
+			if !invalid.IsError || len(invalid.InputRequests) != 0 || !strings.Contains(invalid.Content[0].(*mcp.TextContent).Text, "status") {
+				t.Fatalf("invalid result = %#v; want status validation error without prompt", invalid)
+			}
+			if got := writes.Load(); got != 3 {
+				t.Fatalf("writes = %d, want 3 after non-live calls and invalid call", got)
+			}
+
+			for name, args := range map[string]map[string]any{
+				"live without confirm_live": {"loop_id": "loop-1", "version": 3, "action_mode": "live"},
+				"live with confirm_live":    {"loop_id": "loop-1", "version": 3, "action_mode": "live", "confirm_live": true},
+				"multi-field with live":     {"loop_id": "loop-1", "version": 3, "status": "published", "enabled": true, "action_mode": "live", "confirm_live": true},
+			} {
+				result := call(args)
+				if !result.IsError || len(result.InputRequests) != 0 {
+					t.Errorf("%s result = %#v; want error refusal without prompt", name, result)
+					continue
+				}
+				text := result.Content[0].(*mcp.TextContent).Text
+				if !strings.Contains(text, "Last9 UI") || !strings.Contains(text, "loop-1") {
+					t.Errorf("%s text = %q; want Last9 UI guidance naming loop-1", name, text)
+				}
+				if !strings.Contains(text, "not available in this session") {
+					t.Errorf("%s text = %q; want a reason that also holds when the server disabled prompts", name, text)
+				}
+			}
+			if got := writes.Load(); got != 3 {
+				t.Fatalf("writes = %d, want 3: refused live calls must not reach the API", got)
+			}
+		})
+	}
+}
