@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"golang.org/x/sync/errgroup"
-
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/prom"
 	"last9-mcp/internal/models"
@@ -114,18 +112,19 @@ func computeGetMetricStatus(ctx context.Context, client *http.Client, queryCfg m
 		ages     []float64
 		interval *float64
 	)
-	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() error {
-		var err error
-		ages, err = queryInstantValues(gctx, client, queryCfg, ageQuery, endTime)
-		return err
-	})
-	g.Go(func() error {
-		var err error
-		interval, err = inferIntervalSeconds(gctx, client, queryCfg, sel, dur, endTime)
-		return err
-	})
-	if err := g.Wait(); err != nil {
+	err = utils.RunOrdered(ctx,
+		func(ctx context.Context) error {
+			var err error
+			ages, err = queryInstantValues(ctx, client, queryCfg, ageQuery, endTime)
+			return err
+		},
+		func(ctx context.Context) error {
+			var err error
+			interval, err = inferIntervalSeconds(ctx, client, queryCfg, sel, dur, endTime)
+			return err
+		},
+	)
+	if err != nil {
 		return GetMetricStatusResult{}, err
 	}
 	lastAge := minPositiveOrZero(ages)

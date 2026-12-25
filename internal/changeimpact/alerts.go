@@ -9,11 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 )
 
 // envLabels are the group labels alert rules use to name an environment.
@@ -35,18 +34,15 @@ type alertScope struct {
 func fetchStartedAlerts(ctx context.Context, client *http.Client, cfg models.Config, scope alertScope) ([]StartedAlert, error) {
 	slices := alertMonitorSlices(scope.window)
 	responses := make([]alerting.AlertsResponse, len(slices))
-	g, gctx := errgroup.WithContext(ctx)
+	fetches := make([]func(context.Context) error, len(slices))
 	for i, q := range slices {
-		g.Go(func() error {
-			resp, err := alerting.FetchAlertsMonitor(gctx, client, cfg, q)
-			if err != nil {
-				return err
-			}
-			responses[i] = resp
-			return nil
-		})
+		fetches[i] = func(ctx context.Context) error {
+			var err error
+			responses[i], err = alerting.FetchAlertsMonitor(ctx, client, cfg, q)
+			return err
+		}
 	}
-	if err := g.Wait(); err != nil {
+	if err := utils.RunOrdered(ctx, fetches...); err != nil {
 		return nil, err
 	}
 	sm := newServiceMatcher(scope.services)

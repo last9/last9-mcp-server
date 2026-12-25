@@ -9,8 +9,6 @@ import (
 	"sort"
 	"strings"
 
-	"golang.org/x/sync/errgroup"
-
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 )
@@ -70,18 +68,19 @@ func QueryGoldenSignals(ctx context.Context, client *http.Client, cfg models.Con
 		rows    map[string]*ServiceSummaryRow
 		latency apiPromInstantResp
 	)
-	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() error {
-		var err error
-		rows, err = summarizeServiceCounts(gctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: end})
-		return err
-	})
-	g.Go(func() error {
-		var err error
-		latency, err = fetchPromInstantSeries(gctx, client, cfg, "golden signals latency", goldenLatencyQuery(matcher, windowMin), end)
-		return err
-	})
-	if err := g.Wait(); err != nil {
+	err := utils.RunOrdered(ctx,
+		func(ctx context.Context) error {
+			var err error
+			rows, err = summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: end})
+			return err
+		},
+		func(ctx context.Context) error {
+			var err error
+			latency, err = fetchPromInstantSeries(ctx, client, cfg, "golden signals latency", goldenLatencyQuery(matcher, windowMin), end)
+			return err
+		},
+	)
+	if err != nil {
 		return nil, err
 	}
 	signals := make(map[string]GoldenSignals)
