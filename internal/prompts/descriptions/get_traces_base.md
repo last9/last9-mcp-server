@@ -23,7 +23,7 @@
 
 For calendar buckets, use explicit ISO bounds and time zone. P99 `Duration` output remains nanoseconds.
 
-**Order:** filter first (match-all TraceId/SpanId before aggregate). Show/find → filter only; analysis → aggregate.
+**Order:** filter first (match-all TraceId before aggregate). Show/find → filter only. "Count X by Y" → never filter only: end with `aggregate`+`groupby`.
 
 Manual: `last9://reference/tracejson`
 
@@ -41,7 +41,7 @@ Span filters, counts, averages or percentiles across services with a tracejson p
 - `get_current_time` (absolute bounds)
 
 ## Output shape
-Span rows for filter-only pipelines; aggregate rows when the pipeline aggregates.
+Span rows, or aggregate rows if aggregated.
 
 ## Known traps
-For trace-level questions, filter-only results contain one row per span: deduplicate by `TraceId`; fetch the complete trace with `get_service_traces`.
+Note: filter-only results contain one row per span: deduplicate by `TraceId`; fetch the complete trace with `get_service_traces`.

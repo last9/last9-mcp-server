@@ -24,6 +24,8 @@ const (
 	EventLogEmergingPattern = "last9.log.emerging_pattern"
 	// EventLoopRunCompleted fires when a Loop execution finishes or changes run state.
 	EventLoopRunCompleted = "last9.loop.run_completed"
+	// EventChangelogPublished fires when Last9 publishes a product changelog entry.
+	EventChangelogPublished = "last9.changelog.published"
 )
 
 func allDeliveryModes() []string {
@@ -220,7 +222,46 @@ func fullCatalog() []EventDescriptor {
 				},
 			},
 		},
+		{
+			Name:        EventChangelogPublished,
+			Description: "Emits occurrences when Last9 publishes a product changelog entry. Takes no arguments; keep the subscription open for ongoing announcements.",
+			Delivery:    allDeliveryModes(),
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties":           map[string]any{},
+			},
+			PayloadSchema: map[string]any{
+				"type":     "object",
+				"required": []any{"title", "url"},
+				"properties": map[string]any{
+					"title":   map[string]any{"type": "string"},
+					"url":     map[string]any{"type": "string"},
+					"excerpt": map[string]any{"type": "string"},
+				},
+			},
+		},
 	}
+}
+
+// backfillAction says how to recover missed occurrences. The changelog is a public
+// page, so it is the one event without a backing tool.
+func (d EventDescriptor) backfillAction() string {
+	if d.RequiredTool == "" {
+		return "read " + changelogPageURL
+	}
+	return "call " + d.RequiredTool
+}
+
+// bootstrapBehavior describes the first cursorless poll. Changelog entries are
+// published about weekly, so agents need to know the watermark skips the ones
+// already out and where to read them.
+func (d EventDescriptor) bootstrapBehavior() string {
+	const watermark = "First events/poll without a cursor establishes a watermark and returns events: []; pass the returned cursor on subsequent polls."
+	if d.RequiredTool == "" {
+		return watermark + " Entries already published are never announced; read " + changelogPageURL + " for them."
+	}
+	return watermark
 }
 
 func filterAllowedTools(tools []string, served toolsets.Set) []string {
@@ -243,7 +284,7 @@ func CatalogFor(served toolsets.Set, readOnly bool) []EventDescriptor {
 	all := fullCatalog()
 	allowed := make([]EventDescriptor, 0, len(all))
 	for _, descriptor := range all {
-		if served == nil || served.Allows(descriptor.RequiredTool) {
+		if descriptor.RequiredTool == "" || served.Allows(descriptor.RequiredTool) {
 			if readOnly {
 				descriptor.Delivery = slices.DeleteFunc(descriptor.Delivery, func(mode string) bool {
 					return mode == DeliveryModeWebhook
@@ -255,7 +296,7 @@ func CatalogFor(served toolsets.Set, readOnly bool) []EventDescriptor {
 				"deliveryGuarantee": "at-least-once",
 				"deduplicateBy":     "eventId",
 				"ordering":          "timestamp,eventId",
-				"bootstrapBehavior": "First events/poll without a cursor establishes a watermark and returns events: []; pass the returned cursor on subsequent polls.",
+				"bootstrapBehavior": descriptor.bootstrapBehavior(),
 				"referenceUri":      "last9://reference/events",
 			}
 			if len(descriptor.DiscoveryTools) > 0 {
