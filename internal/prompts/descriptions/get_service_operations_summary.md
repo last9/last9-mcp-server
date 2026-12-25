@@ -1,4 +1,4 @@
-Compare one service's HTTP endpoints, database queries, producers and HTTP client calls. For slowest by p95 fetch ALL operations, e.g. `{"service_name":"<service>"}`. Keep requested scope and time filters. Never pass limit or sort_by for latency ranking. Sort measured `response_time["0.95"]` descending locally, then take the requested count.
+Compare one service's HTTP endpoints, database queries, producers and HTTP client calls. For slowest by p95 fetch ALL operations, e.g. `{"service_name":"<service>"}`. Keep requested scope and time filters. Never pass limit or sort_by for latency ranking. Sort measured `response_time["p95"]` descending locally, then take the requested count.
 
 Call `get_service_profile` first. Follow signal_shape and telemetry (`last9://reference/investigation`). Rediscover on conflict (15 min TTL).
 
