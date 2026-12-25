@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"last9-mcp/internal/toolsets"
 
@@ -377,5 +378,40 @@ func TestRegisteredDeleteLoopConfirmsNamedLoopOnce(t *testing.T) {
 	}
 	if accepted.IsError || len(deletes) != 1 || !strings.HasSuffix(deletes[0], "/loops/loops/loop-1") {
 		t.Fatalf("accepted result = %#v, deletes = %v; want one DELETE of loop-1 without a second confirmation", accepted, deletes)
+	}
+}
+
+func TestDestructiveConfirmationStoreExpiryEvictionAndReorder(t *testing.T) {
+	store := newDestructiveConfirmationStore()
+	base := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+
+	store.issue("s1", base.Add(10*time.Second))
+	store.issue("s2", base.Add(20*time.Second))
+	store.issue("s0", base)
+	store.issue("s1", base.Add(30*time.Second))
+
+	if store.head.state != "s0" || store.tail.state != "s1" {
+		t.Fatalf("order head=%q tail=%q, want s0..s1", store.head.state, store.tail.state)
+	}
+	if store.consume("s0", base.Add(destructiveConfirmationTTL)) {
+		t.Fatal("consume accepted expired confirmation")
+	}
+	if !store.consume("s2", base.Add(21*time.Second)) {
+		t.Fatal("consume rejected valid confirmation s2")
+	}
+
+	fillBase := base.Add(time.Minute)
+	for i := range maxDestructiveConfirmations {
+		store.issue(string(rune(i))+":"+time.Duration(i).String(), fillBase.Add(time.Duration(i)*time.Nanosecond))
+	}
+	store.issue("overflow", fillBase.Add(time.Millisecond))
+	if len(store.issued) != maxDestructiveConfirmations {
+		t.Fatalf("len(issued) = %d, want %d", len(store.issued), maxDestructiveConfirmations)
+	}
+	if store.consume("s1", fillBase) {
+		t.Fatal("oldest entry s1 was not evicted at capacity")
+	}
+	if !store.consume("overflow", fillBase.Add(time.Millisecond)) {
+		t.Fatal("newly issued overflow entry missing")
 	}
 }

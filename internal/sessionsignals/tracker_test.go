@@ -1,6 +1,7 @@
 package sessionsignals
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -460,10 +461,143 @@ func TestTrackerReplacesStartedFlushAfterDirectDrain(t *testing.T) {
 
 func TestTrackerExpiresInactiveSessions(t *testing.T) {
 	tracker := NewTracker("server", func(context.Context, apisignals.Input) error { return nil })
-	tracker.sessions["old"] = &sessionState{lastSeen: time.Unix(1, 0)}
+	key := sessionKey{sessionHash: sha256.Sum256([]byte("old"))}
+	s := &sessionState{key: key, lastSeen: time.Unix(1, 0)}
+	tracker.sessions[key] = s
+	tracker.insertByLastSeen(s)
 	tracker.expire(time.Unix(1, 0).Add(sessionTTL + time.Second))
 	if len(tracker.sessions) != 0 {
 		t.Fatalf("sessions = %d, want 0", len(tracker.sessions))
+	}
+}
+
+func TestTrackerLRUHandlesEvictionAndBackwardClock(t *testing.T) {
+	now := time.Unix(100, 0)
+	tracker := NewTracker("server", func(context.Context, apisignals.Input) error { return nil })
+	tracker.now = func() time.Time { return now }
+	ctx := context.Background()
+
+	tracker.record(ctx, "s1", nil, Call{ToolName: "t", Outcome: OutcomeOK})
+	now = time.Unix(101, 0)
+	tracker.record(ctx, "s2", nil, Call{ToolName: "t", Outcome: OutcomeOK})
+	now = time.Unix(102, 0)
+	tracker.record(ctx, "s1", nil, Call{ToolName: "t", Outcome: OutcomeOK})
+	now = time.Unix(99, 0)
+	tracker.record(ctx, "s0", nil, Call{ToolName: "t", Outcome: OutcomeOK})
+
+	tracker.evictOldest()
+	if _, exists := tracker.sessions[trackerKey(ctx, "s0")]; exists {
+		t.Fatal("evictOldest did not evict earliest lastSeen session s0")
+	}
+	tracker.evictOldest()
+	if _, exists := tracker.sessions[trackerKey(ctx, "s2")]; exists {
+		t.Fatal("evictOldest did not evict next oldest session s2")
+	}
+	if _, exists := tracker.sessions[trackerKey(ctx, "s1")]; !exists {
+		t.Fatal("evictOldest evicted most recently seen session s1")
+	}
+}
+
+func legacyEmptyResult(result *mcp.CallToolResult) bool {
+	value := result.StructuredContent
+	if raw, ok := value.(json.RawMessage); ok {
+		if json.Unmarshal(raw, &value) != nil {
+			return false
+		}
+	}
+	if value == nil && len(result.Content) == 1 {
+		text, ok := result.Content[0].(*mcp.TextContent)
+		if !ok {
+			return false
+		}
+		dec := json.NewDecoder(bytes.NewBufferString(text.Text))
+		if dec.Decode(&value) != nil {
+			return false
+		}
+	}
+	switch v := value.(type) {
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		hasCollection, hasItems := collectionState(v)
+		return hasCollection && !hasItems
+	}
+	return false
+}
+
+func TestEmptyResultMatchesLegacyDecoder(t *testing.T) {
+	payloads := []struct {
+		name string
+		raw  string
+	}{
+		{"empty_array", `[]`},
+		{"empty_array_ws", "  [ \n\t\r ]  "},
+		{"non_empty_array", `[1]`},
+		{"array_with_null", `[null]`},
+		{"nested_empty_array", `[[]]`},
+		{"empty_object", `{}`},
+		{"object_scalars_only", `{"a":1,"b":"x","c":null,"d":true,"e":false}`},
+		{"object_empty_array", `{"a":[]}`},
+		{"object_empty_nested_object", `{"a":{}}`},
+		{"object_deep_empty_array", `{"a":{"b":[]}}`},
+		{"object_mixed_empty", `{"a":{"b":[],"c":{}},"d":[]}`},
+		{"object_empty_then_non_empty", `{"a":[],"b":[1]}`},
+		{"object_nested_array_item", `{"a":[],"b":[[]]}`},
+		{"object_array_with_null", `{"a":[],"b":[null]}`},
+		{"object_string_brackets_and_escapes", `{"a":[],"b":"not [an] array","c":"esc \" [1]","d":"trail \\"}`},
+		{"object_unicode_escapes", `{"a":[],"b":"\u0041\uD800"}`},
+		{"object_numbers", `{"a":[],"b":123.45e-6,"c":0,"d":-0,"e":-42}`},
+		{"object_number_overflow_exp", `{"a":[],"b":1e999999}`},
+		{"object_number_overflow_digits", `{"a":[],"b":` + strings.Repeat("9", 309) + `}`},
+		{"object_number_308_digits", `{"a":[],"b":` + strings.Repeat("9", 308) + `}`},
+		{"object_leading_zero", `{"a":[],"b":01}`},
+		{"object_missing_comma", `{"a":[] "b":[]}`},
+		{"object_trailing_comma", `{"a":[],}`},
+		{"object_only_comma", `{,}`},
+		{"object_malformed_array", `{"a":[],"b":[}`},
+		{"object_bad_after_non_empty", `{"a":[1],"b":broken}`},
+		{"object_bad_after_empty", `{"a":[],"b":broken}`},
+		{"object_unescaped_control", "{\"a\":[],\"b\":\"\n\"}"},
+		{"object_invalid_escape", `{"a":[],"b":"\q"}`},
+		{"object_short_unicode", `{"a":[],"b":"\u123"}`},
+		{"object_unterminated_string", `{"a":[],"b":"unterminated`},
+		{"array_trailing_garbage", `[] trailing`},
+		{"object_trailing_garbage", `{"a":[]} trailing`},
+		{"null", `null`},
+		{"null_trailing_garbage", `null trailing`},
+		{"scalar_string", `"hello"`},
+		{"scalar_number", `123`},
+		{"scalar_true", `true`},
+		{"scalar_false", `false`},
+		{"empty_string", ``},
+		{"whitespace_only", "   \t\n"},
+	}
+
+	for _, tc := range payloads {
+		t.Run("raw/"+tc.name, func(t *testing.T) {
+			res := &mcp.CallToolResult{StructuredContent: json.RawMessage(tc.raw)}
+			got := emptyResult(res)
+			want := legacyEmptyResult(res)
+			if got != want {
+				t.Fatalf("emptyResult(raw %q) = %v, want %v", tc.raw, got, want)
+			}
+		})
+		t.Run("text/"+tc.name, func(t *testing.T) {
+			res := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: tc.raw}}}
+			got := emptyResult(res)
+			want := legacyEmptyResult(res)
+			if got != want {
+				t.Fatalf("emptyResult(text %q) = %v, want %v", tc.raw, got, want)
+			}
+		})
+	}
+
+	fallthroughRes := &mcp.CallToolResult{
+		StructuredContent: json.RawMessage("null"),
+		Content:           []mcp.Content{&mcp.TextContent{Text: `[]`}},
+	}
+	if got, want := emptyResult(fallthroughRes), legacyEmptyResult(fallthroughRes); got != want || !got {
+		t.Fatalf("raw null fallthrough: got %v, want %v (true)", got, want)
 	}
 }
 
@@ -516,8 +650,8 @@ func TestTrackerBoundsSessionKeysAtCapacity(t *testing.T) {
 		t.Fatalf("sessions = %d, want %d", got, maxSessions)
 	}
 	for id := range tracker.sessions {
-		if got, want := len(id), sha256.Size*4; got != want {
-			t.Fatalf("retained session key length = %d, want %d", got, want)
+		if len(id.sessionHash) != sha256.Size || len(id.identity) != sha256.Size {
+			t.Fatalf("unexpected session key dimensions: %d/%d", len(id.sessionHash), len(id.identity))
 		}
 	}
 }

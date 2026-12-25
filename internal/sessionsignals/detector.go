@@ -1,6 +1,9 @@
 package sessionsignals
 
-import "time"
+import (
+	"crypto/sha256"
+	"time"
+)
 
 const (
 	OutcomeOK                  = "ok"
@@ -28,6 +31,8 @@ type Call struct {
 	Outcome         string
 	ErrorClass      string
 	ArgumentHash    string
+	argHash         [sha256.Size]byte
+	hasArgHash      bool
 	ArgumentsDiffer bool
 	TraceID         string
 }
@@ -41,26 +46,56 @@ type Signal struct {
 	TraceIDs   []string
 }
 
+type signalKey struct {
+	signal string
+	tool   string
+}
+
 type detector struct {
 	calls       []Call
+	head        int
 	window, cap int
-	emitted     map[string]bool
+	emitted     map[signalKey]bool
 }
 
 func newDetector(window, cap int) *detector {
-	return &detector{window: window, cap: cap, emitted: map[string]bool{}}
+	capacity := window
+	if capacity < 0 {
+		capacity = 0
+	}
+	return &detector{calls: make([]Call, 0, capacity), window: window, cap: cap, emitted: map[signalKey]bool{}}
+}
+
+func sameArgs(a, b Call) bool {
+	if a.hasArgHash || b.hasArgHash {
+		return a.hasArgHash && b.hasArgHash && a.argHash == b.argHash
+	}
+	return a.ArgumentHash == b.ArgumentHash
+}
+
+func (d *detector) latest(offset int) *Call {
+	idx := d.head + len(d.calls) - 1 - offset
+	if idx >= len(d.calls) {
+		idx -= len(d.calls)
+	}
+	return &d.calls[idx]
 }
 
 func (d *detector) add(call Call) []Signal {
-	for i := len(d.calls) - 1; i >= 0; i-- {
-		if d.calls[i].ToolName == call.ToolName {
-			call.ArgumentsDiffer = d.calls[i].ArgumentHash != call.ArgumentHash
+	for i := range len(d.calls) {
+		if prev := d.latest(i); prev.ToolName == call.ToolName {
+			call.ArgumentsDiffer = !sameArgs(*prev, call)
 			break
 		}
 	}
-	d.calls = append(d.calls, call)
-	if len(d.calls) > d.window {
-		d.calls = append([]Call(nil), d.calls[len(d.calls)-d.window:]...)
+	if d.window > 0 && len(d.calls) == d.window {
+		d.calls[d.head] = call
+		d.head++
+		if d.head == d.window {
+			d.head = 0
+		}
+	} else {
+		d.calls = append(d.calls, call)
 	}
 	if len(d.emitted) >= d.cap {
 		return nil
@@ -88,8 +123,11 @@ func (d *detector) add(call Call) []Signal {
 			name = SignalRepeatedEmptyResult
 		}
 	}
-	key := name + "\x00" + call.ToolName
-	if name == "" || d.emitted[key] {
+	if name == "" {
+		return nil
+	}
+	key := signalKey{signal: name, tool: call.ToolName}
+	if d.emitted[key] {
 		return nil
 	}
 	d.emitted[key] = true
@@ -101,16 +139,17 @@ func (d *detector) add(call Call) []Signal {
 }
 
 func (d *detector) previousSameTool(tool string) *Call {
-	for i := len(d.calls) - 2; i >= 0; i-- {
-		if d.calls[i].ToolName == tool {
-			return &d.calls[i]
+	for i := 1; i < len(d.calls); i++ {
+		if c := d.latest(i); c.ToolName == tool {
+			return c
 		}
 	}
 	return nil
 }
 func (d *detector) countToolErrors(tool string) int {
 	n := 0
-	for _, c := range d.calls {
+	for i := range d.calls {
+		c := d.calls[i]
 		if c.ToolName == tool && (c.Outcome == OutcomeToolError || c.Outcome == OutcomeSystemError) {
 			n++
 		}
@@ -118,17 +157,20 @@ func (d *detector) countToolErrors(tool string) int {
 	return n
 }
 func (d *detector) changedConsecutiveEmpty(tool string) int {
-	n, last := 0, ""
-	for i := len(d.calls) - 1; i >= 0; i-- {
-		c := d.calls[i]
+	n := 0
+	var last Call
+	hasLast := false
+	for i := range len(d.calls) {
+		c := d.latest(i)
 		if c.ToolName != tool {
 			continue
 		}
-		if c.Outcome != OutcomeEmpty || (last != "" && c.ArgumentHash == last) {
+		if c.Outcome != OutcomeEmpty || (hasLast && sameArgs(*c, last)) {
 			break
 		}
 		n++
-		last = c.ArgumentHash
+		last = *c
+		hasLast = true
 	}
 	return n
 }

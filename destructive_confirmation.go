@@ -28,9 +28,18 @@ const (
 	maxDestructiveConfirmations = 4096
 )
 
+type destructiveEntry struct {
+	state   string
+	expires time.Time
+	prev    *destructiveEntry
+	next    *destructiveEntry
+}
+
 type destructiveConfirmationStore struct {
 	mu     sync.Mutex
-	issued map[string]time.Time
+	issued map[string]*destructiveEntry
+	head   *destructiveEntry
+	tail   *destructiveEntry
 }
 
 type destructiveConfirmer struct {
@@ -63,7 +72,7 @@ func deleteNotificationChannelTargetResolver(client *http.Client, cfg models.Con
 var processDestructiveConfirmations = newDestructiveConfirmationStore()
 
 func newDestructiveConfirmationStore() *destructiveConfirmationStore {
-	return &destructiveConfirmationStore{issued: make(map[string]time.Time)}
+	return &destructiveConfirmationStore{issued: make(map[string]*destructiveEntry)}
 }
 
 func newDestructiveConfirmer(key []byte, states *destructiveConfirmationStore) *destructiveConfirmer {
@@ -159,32 +168,80 @@ func destructiveStateMAC(toolName string, arguments json.RawMessage, nonce strin
 }
 
 func (s *destructiveConfirmationStore) issue(state string, now time.Time) {
+	expires := now.Add(destructiveConfirmationTTL)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for candidate, expires := range s.issued {
-		if !expires.After(now) {
-			delete(s.issued, candidate)
-		}
+	for s.head != nil && !s.head.expires.After(now) {
+		expired := s.head
+		s.unlinkLocked(expired)
+		delete(s.issued, expired.state)
 	}
-	if len(s.issued) >= maxDestructiveConfirmations {
-		var oldestState string
-		var oldestExpiry time.Time
-		for candidate, expires := range s.issued {
-			if oldestState == "" || expires.Before(oldestExpiry) {
-				oldestState, oldestExpiry = candidate, expires
-			}
+	entry, exists := s.issued[state]
+	if exists {
+		s.unlinkLocked(entry)
+		entry.expires = expires
+	} else {
+		if len(s.issued) >= maxDestructiveConfirmations && s.head != nil {
+			oldest := s.head
+			s.unlinkLocked(oldest)
+			delete(s.issued, oldest.state)
 		}
-		delete(s.issued, oldestState)
+		entry = &destructiveEntry{state: state, expires: expires}
+		s.issued[state] = entry
 	}
-	s.issued[state] = now.Add(destructiveConfirmationTTL)
+	s.insertByExpiryLocked(entry)
 }
 
 func (s *destructiveConfirmationStore) consume(state string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	expires, ok := s.issued[state]
+	entry, ok := s.issued[state]
+	if !ok {
+		return false
+	}
+	s.unlinkLocked(entry)
 	delete(s.issued, state)
-	return ok && expires.After(now)
+	return entry.expires.After(now)
+}
+
+func (s *destructiveConfirmationStore) unlinkLocked(entry *destructiveEntry) {
+	if entry.prev != nil {
+		entry.prev.next = entry.next
+	} else {
+		s.head = entry.next
+	}
+	if entry.next != nil {
+		entry.next.prev = entry.prev
+	} else {
+		s.tail = entry.prev
+	}
+	entry.prev = nil
+	entry.next = nil
+}
+
+func (s *destructiveConfirmationStore) insertByExpiryLocked(entry *destructiveEntry) {
+	if s.tail == nil || !entry.expires.Before(s.tail.expires) {
+		entry.prev = s.tail
+		if s.tail != nil {
+			s.tail.next = entry
+		} else {
+			s.head = entry
+		}
+		s.tail = entry
+		return
+	}
+	after := s.tail
+	for after.prev != nil && entry.expires.Before(after.prev.expires) {
+		after = after.prev
+	}
+	entry.next = after
+	entry.prev = after.prev
+	if after.prev != nil {
+		after.prev.next = entry
+	} else {
+		s.head = entry
+	}
+	after.prev = entry
 }
 
 func destructiveConfirmationResult(toolName string, arguments json.RawMessage, state, resolvedTarget string) *mcp.CallToolResult {

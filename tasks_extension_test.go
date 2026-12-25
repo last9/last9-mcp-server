@@ -643,3 +643,121 @@ func TestUserTokenMiddlewareProtectsTaskMethods(t *testing.T) {
 		t.Fatalf("valid tasks/get token failed: %v", err)
 	}
 }
+
+func TestMemoryTaskStoreCancelsExpiredTasksAfterUnlock(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	store := newMemoryTaskStore(4, func() time.Time { return now })
+	cancelled := false
+	if err := store.Create(TaskRecord{
+		ID:       "expiring",
+		OwnerKey: "owner",
+		Status:   taskStatusWorking,
+		TTL:      time.Minute,
+		Cancel: func() {
+			cancelled = true
+			// Acquiring the store mutex here deadlocks if prune invokes Cancel while locked.
+			store.mu.Lock()
+			store.mu.Unlock()
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	now = now.Add(time.Minute)
+	if _, ok := store.Get("expiring", "owner"); ok {
+		t.Fatal("expired task returned by Get")
+	}
+	if !cancelled {
+		t.Fatal("expired task cancel func was not called")
+	}
+}
+
+func TestMemoryTaskStoreMixedTTLNextExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	store := newMemoryTaskStore(4, func() time.Time { return now })
+	if err := store.Create(TaskRecord{ID: "long", OwnerKey: "owner", Status: taskStatusWorking, TTL: 5 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Create(TaskRecord{ID: "short", OwnerKey: "owner", Status: taskStatusWorking, TTL: time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+
+	now = now.Add(time.Minute)
+	if _, ok := store.Get("short", "owner"); ok {
+		t.Fatal("short task still live after its TTL")
+	}
+	if _, ok := store.Get("long", "owner"); !ok {
+		t.Fatal("long task expired before its TTL")
+	}
+
+	now = now.Add(4 * time.Minute)
+	if _, ok := store.Get("long", "owner"); ok {
+		t.Fatal("long task still live after its TTL")
+	}
+	if !store.nextExpiry.IsZero() {
+		t.Fatalf("nextExpiry = %v after store emptied, want zero", store.nextExpiry)
+	}
+}
+
+type countingTaskStore struct {
+	*memoryTaskStore
+	nowCalls    atomic.Int64
+	createCalls atomic.Int64
+}
+
+func (s *countingTaskStore) Now() time.Time {
+	s.nowCalls.Add(1)
+	return s.memoryTaskStore.Now()
+}
+
+func (s *countingTaskStore) Create(rec TaskRecord) error {
+	s.createCalls.Add(1)
+	return s.memoryTaskStore.Create(rec)
+}
+
+func TestRunAdaptiveDefersTaskCreationAndPreservesCancellation(t *testing.T) {
+	store := &countingTaskStore{memoryTaskStore: newMemoryTaskStore(4, time.Now)}
+	call := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "fast_tool"}}
+
+	fast := taskDispatcher{
+		opts: tasksOptions{
+			Store:             store,
+			AdaptiveThreshold: time.Second,
+			TaskTimeout:       time.Second,
+			PollInterval:      time.Second,
+			TTL:               time.Minute,
+		},
+		next: func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			return &mcp.CallToolResult{}, nil
+		},
+	}
+	if _, err := fast.runAdaptive(context.Background(), call); err != nil {
+		t.Fatal(err)
+	}
+	if store.nowCalls.Load() != 0 || store.createCalls.Load() != 0 {
+		t.Fatalf("fast call touched store: now=%d create=%d", store.nowCalls.Load(), store.createCalls.Load())
+	}
+
+	cancelledCtx, cancelReq := context.WithCancel(context.Background())
+	taskCancelled := make(chan struct{})
+	slow := taskDispatcher{
+		opts: fast.opts,
+		next: func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+			cancelReq()
+			<-ctx.Done()
+			close(taskCancelled)
+			return nil, ctx.Err()
+		},
+	}
+	if _, err := slow.runAdaptive(cancelledCtx, call); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled adaptive call err = %v, want context.Canceled", err)
+	}
+	select {
+	case <-taskCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("task context was not cancelled when request context ended before threshold")
+	}
+	if store.nowCalls.Load() != 0 || store.createCalls.Load() != 0 {
+		t.Fatalf("cancelled fast call touched store: now=%d create=%d", store.nowCalls.Load(), store.createCalls.Load())
+	}
+}

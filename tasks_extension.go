@@ -307,9 +307,9 @@ func (d taskDispatcher) runAdaptive(ctx context.Context, call *mcp.CallToolReque
 		return d.next(ctx, "tools/call", call)
 	}
 	taskCtx, cancel := context.WithTimeout(detachRequestLifetime(ctx), d.opts.TaskTimeout)
-	rec := newTaskRecord(ctx, call, d.opts, cancel)
 	var mu sync.Mutex
 	handedOff := false
+	var taskID string
 	var early *toolCallOutcome
 	done := make(chan struct{})
 
@@ -318,9 +318,10 @@ func (d taskDispatcher) runAdaptive(ctx context.Context, call *mcp.CallToolReque
 		out := toolCallOutcome{res: res, err: err}
 		mu.Lock()
 		if handedOff {
+			id := taskID
 			mu.Unlock()
 			defer cancel()
-			d.finish(call, rec.ID, out)
+			d.finish(call, id, out)
 			return
 		}
 		early = &out
@@ -345,6 +346,7 @@ func (d taskDispatcher) runAdaptive(ctx context.Context, call *mcp.CallToolReque
 			cancel()
 			return out.res, out.err
 		}
+		rec := newTaskRecord(ctx, call, d.opts, cancel)
 		if err := d.opts.Store.Create(rec); err != nil {
 			if errors.Is(err, errTaskStoreFull) {
 				d.opts.SaturationReporter.report(ctx, call.Params.Name, "adaptive")
@@ -359,6 +361,7 @@ func (d taskDispatcher) runAdaptive(ctx context.Context, call *mcp.CallToolReque
 				return nil, ctx.Err()
 			}
 		}
+		taskID = rec.ID
 		handedOff = true
 		mu.Unlock()
 		return buildCreateTaskResult(rec), nil
