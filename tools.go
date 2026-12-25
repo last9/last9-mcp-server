@@ -1311,6 +1311,13 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		loops.NewSetLoopLifecycleHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "preview_loop",
+		Annotations: writeTool("Preview Loop", false, false),
+		Description: prompts.PreviewLoopDescription,
+	}, "list_loops to confirm no draft was saved",
+		loops.NewPreviewLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "run_loop",
 		Annotations: writeTool("Run Loop", false, false),
 		Description: prompts.RunLoopDescription,

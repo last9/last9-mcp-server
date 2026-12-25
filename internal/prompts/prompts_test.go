@@ -138,6 +138,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_loops_status.md":                  prompts.GetLoopsStatusDescription,
 	"list_loop_templates.md":               prompts.ListLoopTemplatesDescription,
 	"list_loops.md":                        prompts.ListLoopsDescription,
+	"preview_loop.md":                      prompts.PreviewLoopDescription,
 	"run_loop.md":                          prompts.RunLoopDescription,
 	"set_loop_lifecycle.md":                prompts.SetLoopLifecycleDescription,
 	"update_loop.md":                       prompts.UpdateLoopDescription,

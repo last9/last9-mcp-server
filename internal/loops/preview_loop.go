@@ -1,0 +1,62 @@
+package loops
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"last9-mcp/internal/last9api"
+	apiloops "last9-mcp/internal/last9api/loops"
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type PreviewLoopArgs struct {
+	TemplateSlug string         `json:"template_slug,omitempty" jsonschema:"Starter template slug from list_loop_templates (send either template_slug or graph, not both)"`
+	Inputs       map[string]any `json:"inputs,omitempty" jsonschema:"Inputs for template_slug (only valid with template_slug)"`
+	Graph        map[string]any `json:"graph,omitempty" jsonschema:"Unsaved Loop graph object (send either graph or template_slug, not both)"`
+	Event        map[string]any `json:"event,omitempty" jsonschema:"Optional trigger payload to preview with; omit to use the default sample event"`
+	Name         string         `json:"name,omitempty" jsonschema:"Optional display name for the preview"`
+}
+
+func NewPreviewLoopHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PreviewLoopArgs) (*mcp.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, args PreviewLoopArgs) (*mcp.CallToolResult, any, error) {
+		slug := strings.TrimSpace(args.TemplateSlug)
+		hasGraph := len(args.Graph) > 0
+		if slug != "" && hasGraph {
+			return utils.ToolErrorResult("send template_slug or graph, not both"), nil, nil
+		}
+		if slug == "" && !hasGraph {
+			return utils.ToolErrorResult("template_slug or graph is required"), nil, nil
+		}
+		if len(args.Inputs) > 0 && slug == "" {
+			return utils.ToolErrorResult("inputs requires template_slug"), nil, nil
+		}
+		in := apiloops.PreviewLoopInput{
+			TemplateSlug: slug,
+			Inputs:       args.Inputs,
+			Graph:        args.Graph,
+			Event:        args.Event,
+			Name:         strings.TrimSpace(args.Name),
+		}
+		run, err := apiloops.PreviewLoop(ctx, last9api.NewClient(client, cfg), in)
+		if err != nil {
+			if apiloops.IsNotEnabled(err) {
+				return utils.ToolErrorResult(err.Error()), nil, nil
+			}
+			if rejection, ok := apiloops.RejectionOf(err); ok {
+				switch rejection.StatusCode {
+				case http.StatusForbidden:
+					return roleRefusedResult("preview", "preview", rejection.Message), nil, nil
+				case http.StatusConflict, http.StatusUnprocessableEntity:
+					return utils.ToolErrorResult(fmt.Sprintf("Preview failed: %s", rejection.Message)), nil, nil
+				}
+			}
+			return nil, nil, err
+		}
+		return jsonResult(run, ""), nil, nil
+	}
+}

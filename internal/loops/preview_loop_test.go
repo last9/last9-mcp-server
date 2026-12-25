@@ -1,0 +1,122 @@
+package loops
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func previewText(t *testing.T, res *mcp.CallToolResult) string {
+	t.Helper()
+	if res == nil || len(res.Content) == 0 {
+		t.Fatal("expected non-empty tool result content")
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("expected *mcp.TextContent, got %T", res.Content[0])
+	}
+	return tc.Text
+}
+
+func TestPreviewLoopTemplateAndOutputPreview(t *testing.T) {
+	var gotPath string
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"run": map[string]any{
+				"id":     "run_preview_1",
+				"status": "completed",
+				"dryRun": true,
+			},
+			"steps": []map[string]any{
+				{
+					"nodeId": "email",
+					"label":  "Send email",
+					"status": "simulated",
+					"output": map[string]any{
+						"params": map[string]any{
+							"to":   "prathamesh@last9.io, sahil@last9.io",
+							"body": strings.Repeat("x", 1500),
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, PreviewLoopArgs{
+		TemplateSlug: "daily-last9-metrics-report",
+		Inputs:       map[string]any{"recipient": "prathamesh@last9.io, sahil@last9.io"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected tool error: %+v", res.Content)
+	}
+	if !strings.HasSuffix(gotPath, "/loops/loops/test") {
+		t.Fatalf("expected path ending in /loops/loops/test, got %q", gotPath)
+	}
+	if gotBody["templateSlug"] != "daily-last9-metrics-report" {
+		t.Fatalf("expected templateSlug in request body, got %+v", gotBody)
+	}
+	raw := previewText(t, res)
+	var out struct {
+		RunID  string `json:"run_id"`
+		DryRun bool   `json:"dry_run"`
+		Steps  []struct {
+			NodeID        string `json:"node_id"`
+			OutputPreview string `json:"output_preview"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("failed to parse result JSON: %v (%s)", err, raw)
+	}
+	if out.RunID != "run_preview_1" || !out.DryRun {
+		t.Fatalf("unexpected run summary: %+v", out)
+	}
+	if len(out.Steps) != 1 || out.Steps[0].NodeID != "email" {
+		t.Fatalf("unexpected steps: %+v", out.Steps)
+	}
+	if len(out.Steps[0].OutputPreview) == 0 || len(out.Steps[0].OutputPreview) >= 1500 {
+		t.Fatalf("expected bounded output_preview, got len=%d", len(out.Steps[0].OutputPreview))
+	}
+}
+
+func TestPreviewLoopValidationErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("handler should not call upstream for invalid args: %s", r.URL.Path)
+	}))
+	defer srv.Close()
+	handler := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))
+
+	cases := []struct {
+		name string
+		args PreviewLoopArgs
+		want string
+	}{
+		{"neither", PreviewLoopArgs{}, "template_slug or graph is required"},
+		{"both", PreviewLoopArgs{TemplateSlug: "foo", Graph: map[string]any{"nodes": []any{}}}, "not both"},
+		{"inputs without slug", PreviewLoopArgs{Graph: map[string]any{"nodes": []any{}}, Inputs: map[string]any{"a": 1}}, "inputs requires template_slug"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, err := handler(context.Background(), nil, tc.args)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !res.IsError || !strings.Contains(previewText(t, res), tc.want) {
+				t.Fatalf("expected error containing %q, got %q", tc.want, previewText(t, res))
+			}
+		})
+	}
+}
