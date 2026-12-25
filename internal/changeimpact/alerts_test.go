@@ -339,3 +339,80 @@ func TestFetchStartedAlertsOverlapsSlicesAndDedupsLatestFirst(t *testing.T) {
 		}
 	}
 }
+
+// TestFetchStartedAlertsSliceFailureCancelsOthers fails the latest slice once
+// the others are blocked on their request context: the fetch must return that
+// error, cancel the blocked slices and wait for every request to finish.
+func TestFetchStartedAlertsSliceFailureCancelsOthers(t *testing.T) {
+	change := time.Now().UTC().Truncate(time.Minute).Add(-5 * time.Hour)
+	end := change.Add(4 * time.Hour)
+	slices := alertMonitorSlices(apm.TimeWindow{Start: change, End: end})
+	if len(slices) != 4 {
+		t.Fatalf("expected 4 slices, got %d", len(slices))
+	}
+	latestTS := slices[0].Timestamp
+
+	var (
+		mu         sync.Mutex
+		blocked    int
+		cancelled  int
+		returned   int
+		othersWait = make(chan struct{})
+	)
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			defer func() {
+				mu.Lock()
+				returned++
+				mu.Unlock()
+			}()
+			ts, _ := strconv.ParseInt(r.URL.Query().Get("timestamp"), 10, 64)
+			if ts == latestTS {
+				select {
+				case <-othersWait:
+				case <-time.After(time.Second):
+					t.Errorf("other slices were not in flight before the failing one")
+				}
+				return &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":"bad slice"}`)),
+					Request:    r,
+				}, nil
+			}
+			mu.Lock()
+			blocked++
+			if blocked == len(slices)-1 {
+				close(othersWait)
+			}
+			mu.Unlock()
+			select {
+			case <-r.Context().Done():
+				mu.Lock()
+				cancelled++
+				mu.Unlock()
+				return nil, r.Context().Err()
+			case <-time.After(5 * time.Second):
+				return nil, fmt.Errorf("slice %d was never cancelled", ts)
+			}
+		}),
+	}
+
+	got, err := fetchStartedAlerts(context.Background(), client, testConfig("https://example.invalid"),
+		alertScope{window: apm.TimeWindow{Start: change, End: end}, services: []string{"checkout"}})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if err == nil || !strings.Contains(err.Error(), "400") {
+		t.Fatalf("err = %v, want the failing slice's 400", err)
+	}
+	if got != nil {
+		t.Fatalf("got %+v, want no alerts on error", got)
+	}
+	if cancelled != len(slices)-1 {
+		t.Fatalf("cancelled slices = %d, want %d", cancelled, len(slices)-1)
+	}
+	if returned != len(slices) {
+		t.Fatalf("slice requests finished before return = %d, want %d (no leftover goroutines)", returned, len(slices))
+	}
+}
