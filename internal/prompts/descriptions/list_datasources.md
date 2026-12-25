@@ -1,7 +1,7 @@
-List datasources.
+List Last9 datasources.
 
 ## When to use
-Find datasources when name is unknown; skip if named or default.
+Choose a Prometheus datasource.
 
 ## When not to use
 - Grafana: `grafana_list_datasources`
@@ -14,7 +14,7 @@ Find datasources when name is unknown; skip if named or default.
 - `prometheus_labels`
 
 ## Output shape
-[{name, is_default}].
+Array of {name, is_default}.
 
 ## Known traps
-Cached until restart.
+Restart to refresh this list.
