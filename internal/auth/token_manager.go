@@ -322,11 +322,30 @@ func (tm *TokenManager) backgroundRefresh() {
 	}
 }
 
+const (
+	defaultMaxIdleConns        = 100
+	defaultMaxIdleConnsPerHost = 32
+	defaultIdleConnTimeout     = 90 * time.Second
+)
+
+func newHTTPTransport() *http.Transport {
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	transport.MaxIdleConns = defaultMaxIdleConns
+	transport.MaxIdleConnsPerHost = defaultMaxIdleConnsPerHost
+	transport.IdleConnTimeout = defaultIdleConnTimeout
+	return transport
+}
+
 func GetHTTPClient() *http.Client {
-	// implement sync.Once if needed in future
 	httpClientOnce.Do(func() {
 		httpClient = last9mcp.WithHTTPTracing(&http.Client{
-			Timeout: constants.DefaultHTTPTimeout,
+			Timeout:   constants.DefaultHTTPTimeout,
+			Transport: newHTTPTransport(),
 		})
 	})
 
