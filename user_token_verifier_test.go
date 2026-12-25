@@ -66,6 +66,11 @@ func TestUserTokenVerifierTTLStopsAtTokenExpiry(t *testing.T) {
 		t.Fatalf("checks = %d, want 1 before exp", calls.Load())
 	}
 	clock.t = exp
+	// Still inside the sweep cooldown: the expired entry is in the map, so
+	// only the lookup's own expiry check keeps it from being served.
+	if _, ok := v.entries[userTokenKey("token")]; !ok {
+		t.Fatal("expired entry was swept early; this test needs it unswept")
+	}
 	v.verify(context.Background(), "token", exp)
 	if calls.Load() != 2 {
 		t.Fatalf("checks = %d, want a re-check at exp", calls.Load())
@@ -234,5 +239,14 @@ func TestAPIUserTokenCheck(t *testing.T) {
 	}
 	if gotToken != constants.BearerPrefix+"forged" {
 		t.Fatalf("token sent = %q, want the delegated one", gotToken)
+	}
+}
+
+// The verifier copies the shared client to set its own timeout; writing
+// through the pointer instead would shorten every tool call's timeout.
+func TestAPIUserTokenCheckLeavesSharedClientTimeout(t *testing.T) {
+	apiUserTokenCheck(models.Config{APIBaseURL: "http://127.0.0.1"})
+	if got := auth.GetHTTPClient().Timeout; got != constants.DefaultHTTPTimeout {
+		t.Fatalf("shared client Timeout = %v, want %v", got, constants.DefaultHTTPTimeout)
 	}
 }
