@@ -188,6 +188,32 @@ func TestServicePerformanceDetails_SingleChunkHardAndSoftErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("earliest_metric_hard_error_wins_when_a_later_metric_fails_first", func(t *testing.T) {
+		rt := &poolCheckRoundTripper{
+			fn: func(req *http.Request, query string, ts int64) (*http.Response, error) {
+				if strings.Contains(query, "trace_service_apdex_score") {
+					timer := time.NewTimer(40 * time.Millisecond)
+					select {
+					case <-req.Context().Done():
+						timer.Stop()
+						return nil, context.Cause(req.Context())
+					case <-timer.C:
+					}
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader("not-json")),
+					Request:    req,
+				}, nil
+			},
+		}
+		handler := NewServicePerformanceDetailsHandler(&http.Client{Transport: rt}, apmTestConfig("http://perf.invalid"))
+		_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, baseArgs)
+		if err == nil || !strings.Contains(err.Error(), "failed to parse apdex score") {
+			t.Fatalf("err = %v, want apdex parse error (first metric in order)", err)
+		}
+	})
+
 	t.Run("soft_status_error_recorded_without_chunk_prefix", func(t *testing.T) {
 		rt := &poolCheckRoundTripper{
 			fn: func(req *http.Request, query string, ts int64) (*http.Response, error) {
