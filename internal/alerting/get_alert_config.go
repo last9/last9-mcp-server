@@ -55,39 +55,37 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 		unconfiguredOnly := isUnconfiguredOnlyRequest(args)
 
 		var (
-			channels       []NotificationChannel
-			chErr          error
-			alertConfig    AlertConfigResponse
-			alertConfigErr error
+			channels    []NotificationChannel
+			chErr       error
+			alertConfig AlertConfigResponse
 		)
-		requireChannels := requiresNotificationChannelJoin(args)
 		g, gctx := errgroup.WithContext(ctx)
 		g.Go(func() error {
-			channels, chErr = fetchNotificationChannels(gctx, client, cfg)
-			if requireChannels {
-				return chErr
+			var err error
+			channels, err = fetchNotificationChannels(gctx, client, cfg)
+			if err != nil {
+				if requiresNotificationChannelJoin(args) {
+					return fmt.Errorf("failed to fetch notification channels: %w", err)
+				}
+				chErr = err
 			}
 			return nil
 		})
 		g.Go(func() error {
-			alertConfig, alertConfigErr = fetchAlertConfig(gctx, client, cfg)
-			return alertConfigErr
+			var err error
+			alertConfig, err = fetchAlertConfig(gctx, client, cfg)
+			return err
 		})
-		_ = g.Wait()
+		if err := g.Wait(); err != nil {
+			return nil, nil, err
+		}
 
-		if chErr != nil && !causedBySiblingFailure(ctx, chErr, alertConfigErr) {
-			if requireChannels {
-				return nil, nil, fmt.Errorf("failed to fetch notification channels: %w", chErr)
-			}
+		if chErr != nil {
 			notificationChannelsErr = chErr.Error()
-		} else if chErr == nil {
+		} else {
 			channelIndex = buildEntityNotificationChannelIndex(channels)
 			entityChannelsByID = groupPerEntityNotificationChannels(channels)
 			globalChannelAdvisory = formatGlobalNotificationChannelAdvisory(channels)
-		}
-
-		if alertConfigErr != nil {
-			return nil, nil, alertConfigErr
 		}
 
 		filteredAlertConfig := filterAlertConfigByRuleFields(alertConfig, args)

@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"golang.org/x/sync/errgroup"
 )
 
 const alertRuleStateDisabled = "disabled"
@@ -65,23 +65,22 @@ func NewGetAlertGroupsHandler(client *http.Client, cfg models.Config) func(conte
 		query := alertGroupEntityQueryFromGroups(args)
 		var (
 			entitiesByID map[string]alertGroupEntity
-			entitiesErr  error
 			rules        AlertConfigResponse
+			groupsErr    error
 			rulesErr     error
 		)
-		g, gctx := errgroup.WithContext(ctx)
-		g.Go(func() error {
-			entitiesByID, entitiesErr = fetchAlertGroupEntities(gctx, client, cfg, query)
-			return entitiesErr
+		// No sibling cancellation: the group lookup's error must win whichever
+		// request fails first, so its alerting-not-enabled answer is never lost.
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			entitiesByID, groupsErr = fetchAlertGroupEntities(ctx, client, cfg, query)
 		})
-		g.Go(func() error {
-			rules, rulesErr = fetchAlertConfig(gctx, client, cfg)
-			return rulesErr
+		wg.Go(func() {
+			rules, rulesErr = fetchAlertConfig(ctx, client, cfg)
 		})
-		_ = g.Wait()
-
-		if entitiesErr != nil && !causedBySiblingFailure(ctx, entitiesErr, rulesErr) {
-			return nil, nil, fmt.Errorf("failed to fetch alert groups: %w", entitiesErr)
+		wg.Wait()
+		if groupsErr != nil {
+			return nil, nil, fmt.Errorf("failed to fetch alert groups: %w", groupsErr)
 		}
 		if rulesErr != nil {
 			return nil, nil, fmt.Errorf("failed to fetch alert rules: %w", rulesErr)

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,14 +22,19 @@ func TestAlertToolsReturnAlertingNotEnabledAsValidEmptyState(t *testing.T) {
 	tests := []struct {
 		tool string
 		path string
-		// parallelPaths are fetched concurrently with path, so they are
-		// requested even when path fails first; each gets the same 422.
-		parallelPaths []string
-		args          map[string]any
+		args map[string]any
+		// sibling answers the other requests a tool sends alongside path.
+		sibling map[string]siblingResponse
 	}{
 		{tool: "get_alerts", path: "/alerts/monitor"},
-		{tool: "get_alert_config", path: "/alert-rules"},
-		{tool: "get_alert_groups", path: "/entities/list", parallelPaths: []string{"/alert-rules"}},
+		{tool: "get_alert_config", path: "/alert-rules", sibling: map[string]siblingResponse{
+			"/notification_settings": {status: http.StatusOK, body: `[]`},
+		}},
+		// The concurrent rules lookup fails differently; the group lookup's
+		// not-enabled answer must still win.
+		{tool: "get_alert_groups", path: "/entities/list", sibling: map[string]siblingResponse{
+			"/alert-rules": {status: http.StatusInternalServerError, body: `{"error":"boom"}`},
+		}},
 		{tool: "get_alert_rule_state", path: "/alerts/monitor", args: map[string]any{
 			"start_time": "2026-11-13T10:00:00Z", "end_time": "2026-11-13T10:01:00Z", "step": 60,
 		}},
@@ -41,11 +45,12 @@ func TestAlertToolsReturnAlertingNotEnabledAsValidEmptyState(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.tool, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tt.tool == "get_alert_config" && r.URL.Path == "/notification_settings" {
-					_, _ = io.WriteString(w, `[]`)
+				if sib, ok := tt.sibling[r.URL.Path]; ok {
+					w.WriteHeader(sib.status)
+					_, _ = io.WriteString(w, sib.body)
 					return
 				}
-				if r.URL.Path != tt.path && !slices.Contains(tt.parallelPaths, r.URL.Path) {
+				if r.URL.Path != tt.path {
 					t.Errorf("path = %q, want %q", r.URL.Path, tt.path)
 					http.Error(w, "unexpected path", http.StatusNotFound)
 					return
@@ -81,6 +86,44 @@ func TestAlertToolsReturnAlertingNotEnabledAsValidEmptyState(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type siblingResponse struct {
+	status int
+	body   string
+}
+
+// The rules request fails before the group lookup answers, so the result must not
+// depend on which concurrent request fails first.
+func TestGetAlertGroupsPrefersGroupLookupErrorOverEarlierRulesError(t *testing.T) {
+	rulesAnswered := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/alert-rules":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":"boom"}`)
+			close(rulesAnswered)
+		case "/entities/list":
+			<-rulesAnswered
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, `{"error":"Alerting is not enabled for this organization.","error_details":{"code":"alerting_not_enabled"},"status":422}`)
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	session := connectTestSession(t, writeToolTestConfig(upstream.URL), upstream.Client())
+
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "get_alert_groups"})
+	if result.IsError {
+		t.Fatalf("typed disabled response returned an error: %q", toolResultText(result))
+	}
+	if got := toolResultText(result); got != alertingNotEnabledMessage {
+		t.Fatalf("text = %q, want %q", got, alertingNotEnabledMessage)
 	}
 }
 

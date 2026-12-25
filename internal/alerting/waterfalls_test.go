@@ -21,13 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type funcRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f funcRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
-
-func jsonHTTPResponse(req *http.Request, status int, body string) *http.Response {
+func stubJSONResponse(req *http.Request, status int, body string) *http.Response {
 	hdr := make(http.Header)
 	hdr.Set("Content-Type", "application/json")
 	return &http.Response{
@@ -63,7 +57,7 @@ func waitForContextCancel(req *http.Request, canceled *atomic.Bool) (*http.Respo
 		canceled.Store(true)
 		return nil, req.Context().Err()
 	case <-time.After(2 * time.Second):
-		return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+		return stubJSONResponse(req, http.StatusOK, `[]`), nil
 	}
 }
 
@@ -77,18 +71,18 @@ func drainBody(req *http.Request) {
 func TestGetAlertHygiene_ConcurrentAndErrorSemantics(t *testing.T) {
 	t.Run("runs concurrently", func(t *testing.T) {
 		barrier := newTwoCallBarrier(t)
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if err := barrier(req); err != nil {
 				return nil, err
 			}
 			switch req.URL.Path {
 			case "/alerts/hygiene":
-				return jsonHTTPResponse(req, http.StatusOK, `{"rules":[],"coverage":{"lifecycle":{"status":"complete"},"delivery":{"status":"complete"}}}`), nil
+				return stubJSONResponse(req, http.StatusOK, `{"rules":[],"coverage":{"lifecycle":{"status":"complete"},"delivery":{"status":"complete"}}}`), nil
 			case constants.EndpointAlertRules:
-				return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+				return stubJSONResponse(req, http.StatusOK, `[]`), nil
 			default:
-				return jsonHTTPResponse(req, http.StatusNotFound, ``), nil
+				return stubJSONResponse(req, http.StatusNotFound, ``), nil
 			}
 		})}
 		res, _, err := NewGetAlertHygieneHandler(client, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, GetAlertHygieneArgs{Window: "7d"})
@@ -99,12 +93,12 @@ func TestGetAlertHygiene_ConcurrentAndErrorSemantics(t *testing.T) {
 
 	t.Run("config error cancels hygiene and reports config error", func(t *testing.T) {
 		var hygieneCanceled atomic.Bool
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if req.URL.Path == "/alerts/hygiene" {
 				return waitForContextCancel(req, &hygieneCanceled)
 			}
-			return jsonHTTPResponse(req, http.StatusBadGateway, `{"error":"boom"}`), nil
+			return stubJSONResponse(req, http.StatusBadGateway, `{"error":"boom"}`), nil
 		})}
 		_, _, err := NewGetAlertHygieneHandler(client, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, GetAlertHygieneArgs{Window: "7d"})
 		if err == nil || !strings.Contains(err.Error(), "failed to fetch alert rule configuration") || !strings.Contains(err.Error(), "502") {
@@ -117,12 +111,12 @@ func TestGetAlertHygiene_ConcurrentAndErrorSemantics(t *testing.T) {
 
 	t.Run("hygiene 404 cancels config and reports nothing checked", func(t *testing.T) {
 		var configCanceled atomic.Bool
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if req.URL.Path == constants.EndpointAlertRules {
 				return waitForContextCancel(req, &configCanceled)
 			}
-			return jsonHTTPResponse(req, http.StatusNotFound, ``), nil
+			return stubJSONResponse(req, http.StatusNotFound, ``), nil
 		})}
 		_, _, err := NewGetAlertHygieneHandler(client, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, GetAlertHygieneArgs{Window: "7d"})
 		if err == nil || !strings.Contains(err.Error(), "no alert rules were checked") {
@@ -136,7 +130,7 @@ func TestGetAlertHygiene_ConcurrentAndErrorSemantics(t *testing.T) {
 	t.Run("caller cancellation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			return nil, req.Context().Err()
 		})}
@@ -150,12 +144,12 @@ func TestGetAlertHygiene_ConcurrentAndErrorSemantics(t *testing.T) {
 func TestGetAlertConfig_ConcurrentAndErrorSemantics(t *testing.T) {
 	t.Run("runs concurrently", func(t *testing.T) {
 		barrier := newTwoCallBarrier(t)
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if err := barrier(req); err != nil {
 				return nil, err
 			}
-			return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+			return stubJSONResponse(req, http.StatusOK, `[]`), nil
 		})}
 		res, _, err := NewGetAlertConfigHandler(client, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, GetAlertConfigArgs{})
 		if err != nil || res == nil || res.IsError {
@@ -165,14 +159,14 @@ func TestGetAlertConfig_ConcurrentAndErrorSemantics(t *testing.T) {
 
 	t.Run("optional channel error does not cancel rules fetch", func(t *testing.T) {
 		var rulesCanceled atomic.Bool
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if req.URL.Path == constants.EndpointNotificationSettings {
-				return jsonHTTPResponse(req, http.StatusInternalServerError, `{"error":"channels down"}`), nil
+				return stubJSONResponse(req, http.StatusInternalServerError, `{"error":"channels down"}`), nil
 			}
 			select {
 			case <-time.After(20 * time.Millisecond):
-				return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+				return stubJSONResponse(req, http.StatusOK, `[]`), nil
 			case <-req.Context().Done():
 				rulesCanceled.Store(true)
 				return nil, req.Context().Err()
@@ -189,12 +183,12 @@ func TestGetAlertConfig_ConcurrentAndErrorSemantics(t *testing.T) {
 
 	t.Run("required channel error cancels rules fetch", func(t *testing.T) {
 		var rulesCanceled atomic.Bool
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if req.URL.Path == constants.EndpointAlertRules {
 				return waitForContextCancel(req, &rulesCanceled)
 			}
-			return jsonHTTPResponse(req, http.StatusInternalServerError, `{"error":"channels down"}`), nil
+			return stubJSONResponse(req, http.StatusInternalServerError, `{"error":"channels down"}`), nil
 		})}
 		_, _, err := NewGetAlertConfigHandler(client, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, GetAlertConfigArgs{OnlyWithoutNotificationChannel: true})
 		if err == nil || !strings.Contains(err.Error(), "failed to fetch notification channels") {
@@ -207,12 +201,12 @@ func TestGetAlertConfig_ConcurrentAndErrorSemantics(t *testing.T) {
 
 	t.Run("rules error cancels required channel fetch and reports rules error", func(t *testing.T) {
 		var channelsCanceled atomic.Bool
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if req.URL.Path == constants.EndpointNotificationSettings {
 				return waitForContextCancel(req, &channelsCanceled)
 			}
-			return jsonHTTPResponse(req, http.StatusBadGateway, `{"error":"rules down"}`), nil
+			return stubJSONResponse(req, http.StatusBadGateway, `{"error":"rules down"}`), nil
 		})}
 		_, _, err := NewGetAlertConfigHandler(client, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, GetAlertConfigArgs{OnlyWithoutNotificationChannel: true})
 		if err == nil || !strings.Contains(err.Error(), "502") || strings.Contains(err.Error(), "notification channels") {
@@ -226,7 +220,7 @@ func TestGetAlertConfig_ConcurrentAndErrorSemantics(t *testing.T) {
 	t.Run("caller cancellation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			return nil, req.Context().Err()
 		})}
@@ -240,12 +234,12 @@ func TestGetAlertConfig_ConcurrentAndErrorSemantics(t *testing.T) {
 func TestGetAlertGroups_ConcurrentAndErrorSemantics(t *testing.T) {
 	t.Run("runs concurrently", func(t *testing.T) {
 		barrier := newTwoCallBarrier(t)
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if err := barrier(req); err != nil {
 				return nil, err
 			}
-			return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+			return stubJSONResponse(req, http.StatusOK, `[]`), nil
 		})}
 		res, _, err := NewGetAlertGroupsHandler(client, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, GetAlertGroupsArgs{})
 		if err != nil || res == nil || res.IsError {
@@ -253,46 +247,38 @@ func TestGetAlertGroups_ConcurrentAndErrorSemantics(t *testing.T) {
 		}
 	})
 
-	t.Run("rules error cancels entities and reports rules error", func(t *testing.T) {
-		var entitiesCanceled atomic.Bool
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+	t.Run("rules error is reported once entities succeed", func(t *testing.T) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if req.URL.Path == constants.EndpointEntitiesList {
-				return waitForContextCancel(req, &entitiesCanceled)
+				return stubJSONResponse(req, http.StatusOK, `[]`), nil
 			}
-			return jsonHTTPResponse(req, http.StatusBadGateway, `{"error":"rules down"}`), nil
+			return stubJSONResponse(req, http.StatusBadGateway, `{"error":"rules down"}`), nil
 		})}
 		_, _, err := NewGetAlertGroupsHandler(client, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, GetAlertGroupsArgs{})
 		if err == nil || !strings.Contains(err.Error(), "failed to fetch alert rules") || !strings.Contains(err.Error(), "502") {
 			t.Fatalf("want alert rules 502 error, got %v", err)
 		}
-		if !entitiesCanceled.Load() {
-			t.Error("expected entities request to be canceled when rules fetch failed")
-		}
 	})
 
-	t.Run("entities error cancels rules and reports entities error", func(t *testing.T) {
-		var rulesCanceled atomic.Bool
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+	t.Run("entities error wins over rules error", func(t *testing.T) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if req.URL.Path == constants.EndpointAlertRules {
-				return waitForContextCancel(req, &rulesCanceled)
+				return stubJSONResponse(req, http.StatusInternalServerError, `{"error":"rules down"}`), nil
 			}
-			return jsonHTTPResponse(req, http.StatusBadGateway, `{"error":"entities down"}`), nil
+			return stubJSONResponse(req, http.StatusBadGateway, `{"error":"entities down"}`), nil
 		})}
 		_, _, err := NewGetAlertGroupsHandler(client, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, GetAlertGroupsArgs{})
 		if err == nil || !strings.Contains(err.Error(), "failed to fetch alert groups") || !strings.Contains(err.Error(), "502") {
 			t.Fatalf("want alert groups 502 error, got %v", err)
-		}
-		if !rulesCanceled.Load() {
-			t.Error("expected rules request to be canceled when entities fetch failed")
 		}
 	})
 
 	t.Run("caller cancellation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			return nil, req.Context().Err()
 		})}
@@ -309,15 +295,15 @@ func TestGetAlertOperationsSummary_ConcurrentAndPartialSemantics(t *testing.T) {
 
 	t.Run("runs concurrently when include_rules is true", func(t *testing.T) {
 		barrier := newTwoCallBarrier(t)
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if err := barrier(req); err != nil {
 				return nil, err
 			}
 			if req.URL.Path == "/alerts/health_summary" {
-				return jsonHTTPResponse(req, http.StatusOK, opsSummaryBody), nil
+				return stubJSONResponse(req, http.StatusOK, opsSummaryBody), nil
 			}
-			return jsonHTTPResponse(req, http.StatusOK, `{"rules":[]}`), nil
+			return stubJSONResponse(req, http.StatusOK, `{"rules":[]}`), nil
 		})}
 		res, _, err := NewGetAlertOperationsSummaryHandler(client, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, args)
 		if err != nil || res == nil || res.IsError {
@@ -327,14 +313,14 @@ func TestGetAlertOperationsSummary_ConcurrentAndPartialSemantics(t *testing.T) {
 
 	t.Run("hygiene error does not cancel summary", func(t *testing.T) {
 		var summaryCanceled atomic.Bool
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if req.URL.Path == "/alerts/hygiene" {
-				return jsonHTTPResponse(req, http.StatusInternalServerError, `{"error":"hygiene down"}`), nil
+				return stubJSONResponse(req, http.StatusInternalServerError, `{"error":"hygiene down"}`), nil
 			}
 			select {
 			case <-time.After(20 * time.Millisecond):
-				return jsonHTTPResponse(req, http.StatusOK, opsSummaryBody), nil
+				return stubJSONResponse(req, http.StatusOK, opsSummaryBody), nil
 			case <-req.Context().Done():
 				summaryCanceled.Store(true)
 				return nil, req.Context().Err()
@@ -355,12 +341,12 @@ func TestGetAlertOperationsSummary_ConcurrentAndPartialSemantics(t *testing.T) {
 
 	t.Run("summary error cancels hygiene", func(t *testing.T) {
 		var hygieneCanceled atomic.Bool
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			if req.URL.Path == "/alerts/hygiene" {
 				return waitForContextCancel(req, &hygieneCanceled)
 			}
-			return jsonHTTPResponse(req, http.StatusBadGateway, `{"error":"summary down"}`), nil
+			return stubJSONResponse(req, http.StatusBadGateway, `{"error":"summary down"}`), nil
 		})}
 		res, _, err := NewGetAlertOperationsSummaryHandler(client, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, args)
 		if err != nil || res == nil || !res.IsError || !strings.Contains(opsText(t, res), "502") {
@@ -374,7 +360,7 @@ func TestGetAlertOperationsSummary_ConcurrentAndPartialSemantics(t *testing.T) {
 	t.Run("caller cancellation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
 			return nil, req.Context().Err()
 		})}
@@ -391,15 +377,15 @@ func TestAlertRuleState_HoistedFormattingMatchesProjectedTime(t *testing.T) {
 		step  = int64(60)
 		end   = start + 4*step
 	)
-	client := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		drainBody(req)
 		switch req.URL.Query().Get("timestamp") {
 		case "1718000000":
-			return jsonHTTPResponse(req, http.StatusOK, `{"alert_rules":[{"rule_id":"r1","state":"firing"},{"rule_id":"r2","state":"normal"}]}`), nil
+			return stubJSONResponse(req, http.StatusOK, `{"alert_rules":[{"rule_id":"r1","state":"firing"},{"rule_id":"r2","state":"normal"}]}`), nil
 		case "1718000120":
-			return jsonHTTPResponse(req, http.StatusOK, `{"alert_rules":[{"rule_id":"r2","state":"firing"},{"rule_id":"r3","state":"pending"}]}`), nil
+			return stubJSONResponse(req, http.StatusOK, `{"alert_rules":[{"rule_id":"r2","state":"firing"},{"rule_id":"r3","state":"pending"}]}`), nil
 		default:
-			return jsonHTTPResponse(req, http.StatusOK, `{"alert_rules":[]}`), nil
+			return stubJSONResponse(req, http.StatusOK, `{"alert_rules":[]}`), nil
 		}
 	})}
 	handler := NewAlertRuleStateHandler(client, newBenchConfig())
@@ -442,9 +428,9 @@ func TestAlertRuleState_HoistedFormattingMatchesProjectedTime(t *testing.T) {
 	}
 
 	t.Run("empty results", func(t *testing.T) {
-		emptyClient := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		emptyClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
-			return jsonHTTPResponse(req, http.StatusOK, `{"alert_rules":[]}`), nil
+			return stubJSONResponse(req, http.StatusOK, `{"alert_rules":[]}`), nil
 		})}
 		res, _, err := NewAlertRuleStateHandler(emptyClient, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
 			StartTime: ts(start), EndTime: ts(end), Step: step,
