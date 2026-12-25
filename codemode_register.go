@@ -152,8 +152,8 @@ func schemaToMap(schema any) (map[string]any, error) {
 	return out, nil
 }
 
-func registerCodeModeTools(server *last9mcp.Last9MCPServer, entries []codemode.ToolEntry, served func(string) bool) error {
-	reg := codemode.NewRegistry(entries)
+func registerCodeModeTools(server *last9mcp.Last9MCPServer, gate *toolGate) error {
+	reg := codemode.NewRegistry(gate.codeEntries)
 	exec := codemode.NewExecutor(reg, codemode.LimitsFromEnv(os.Getenv))
 	searchSchema, err := searchToolsInputSchema()
 	if err != nil {
@@ -166,7 +166,7 @@ func registerCodeModeTools(server *last9mcp.Last9MCPServer, entries []codemode.T
 		Description: prompts.SearchToolsDescription,
 		InputSchema: searchSchema,
 	}
-	if err := registerTool(server, searchTool, codemode.NewSearchToolsHandler(reg), served); err != nil {
+	if err := registerToolInto(server, gate.argMiddleware, searchTool, codemode.NewSearchToolsHandler(reg), gate.served.Allows); err != nil {
 		return err
 	}
 
@@ -176,7 +176,7 @@ func registerCodeModeTools(server *last9mcp.Last9MCPServer, entries []codemode.T
 		Description:  prompts.ExecuteCodeDescription,
 		OutputSchema: codemode.ExecuteCodeOutputSchema(),
 	}
-	return registerTool(server, execTool, newExecuteCodeHandler(exec), served)
+	return registerToolInto(server, gate.argMiddleware, execTool, newExecuteCodeHandler(exec), gate.served.Allows)
 }
 
 func searchToolsInputSchema() (*jsonschema.Schema, error) {
