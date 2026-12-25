@@ -64,7 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
-- Added a bounded, tenant-isolated TTL + singleflight cache (60s TTL, max 256 entries) for log physical and rehydration index lookups, cutting repeated index-resolution API calls while refreshing on cache misses or non-`success` rehydration status and never caching errors.
+- Added a bounded, tenant-isolated TTL + singleflight cache (60s TTL, max 256 entries) for log physical and rehydration index lookups, cutting repeated index-resolution API calls while refreshing on cache misses or non-`success` rehydration status and never caching errors (#1019).
 - Tool responses for logs, service logs, log patterns, log attributes, traces, alert rule state, profiles, Grafana, and resource links are now serialized as compact JSON (`json.Marshal`) instead of pretty-printed JSON, reducing response bytes and token usage; `get_service_logs` also reuses the marshaled raw payload instead of marshaling it twice when returning raw mode.
 - Increased the shared outbound HTTP client's idle connection pool (`MaxIdleConns: 100`, `MaxIdleConnsPerHost: 32`, `IdleConnTimeout: 90s`, up from Go's default `MaxIdleConnsPerHost: 2`) to reuse TLS connections across concurrent API calls.
 - Bumped `github.com/last9/mcp-go-sdk` 0.1.9 → 0.1.10 (#971).
