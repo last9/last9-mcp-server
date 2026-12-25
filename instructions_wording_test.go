@@ -40,6 +40,7 @@ var pinnedInstructionLines = []string{
 	"- One service's logs, traces and errors: <tools>.",
 	"- Databases: <tools>.",
 	"- Profiles: <tools>.",
+	"- Frontend apps (RUM): <tools>. RUM apps are not APM services; list them first.",
 	"## Raw queries are the last resort",
 	"Use <tools> only when no dedicated tool answers the question, and build each query from discovered names.",
 	"Put the time window in `start_time_iso`/`end_time_iso` (or `lookback_minutes`), never as `Timestamp` filters in the pipeline.",

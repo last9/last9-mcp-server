@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Clarified in `get_traces` that scalar attributes use `$neq` `""` while `$notnull` is reserved for `events[...]` (#1026).
+- Restored the RUM guidance note in server instructions clarifying that RUM apps are not APM services and should be listed first (#1025).
 - `set_loop_lifecycle` now refuses `action_mode=live` (even when `confirm_live: true`) in clients without MCP form elicitation and when `--disable_elicitation` is set, returning the loop's Last9 UI link so the user can switch it to live directly. Non-live changes (`status`, `enabled`, `action_mode=simulated`) still work (#1023).
 - Idle `stdio` and `--read-only` servers no longer start the background webhook subscription poller at startup: `stdio` now starts it lazily when `events/subscribe` succeeds, `--read-only` never starts it, event/signal HTTP calls use the shared timeout-bounded client, and the poller backs off on empty, transient-error, and HTTP 404 responses without logging repeated 404 errors (#1002).
 - Log tools that accept `physical:<id>` now also accept `physical:default` as the default index, like `physical_index:default`. It used to be looked up as an index ID and fail with `physical index "default" not found` (#991).
