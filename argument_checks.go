@@ -40,7 +40,7 @@ var argumentChecks = map[string]argumentCheck{
 	"create_dashboard":                  withoutToolContext(dashboards.PrepareDashboardArguments),
 	"update_dashboard":                  withoutToolContext(dashboards.PrepareDashboardArguments),
 	"patch_dashboard":                   withoutToolContext(dashboards.PreparePatchDashboardArguments),
-	"get_service_summary":               withoutToolContext(checkServiceSummaryArguments),
+	"get_service_summary":               withoutToolContext(prepareServiceSummaryArguments),
 	"get_entity_kpis":                   checkEntityNameArguments("get_entity_kpis"),
 	"get_entity_alert_rules":            checkEntityNameArguments("get_entity_alert_rules"),
 	"prometheus_label_values":           withoutToolContext(checkLabelValueArguments),
@@ -173,86 +173,41 @@ func checkGetLogsArguments(raw json.RawMessage, served func(string) bool) (json.
 		"This rejection checked argument names only, not the service, so no discovery call is needed first.", unknown, retry)
 }
 
-func checkServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) {
+// prepareServiceSummaryArguments renames every spelling of the service filter to service_name.
+func prepareServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
 		return raw, nil
 	}
-	properties := apm.GetServiceSummaryInputSchema()["properties"].(map[string]any)
-	var unknown, serviceArgs []string
+	var spellings []string
 	for name := range fields {
-		if _, ok := properties[name]; !ok {
-			unknown = append(unknown, name)
-			if isServiceArgument(name) {
-				serviceArgs = append(serviceArgs, name)
-			}
+		if isServiceArgument(name) {
+			spellings = append(spellings, name)
 		}
 	}
-	if len(serviceArgs) == 0 {
+	if len(spellings) == 0 {
 		return raw, nil
 	}
-	slices.Sort(unknown)
-	slices.Sort(serviceArgs)
-	rejection := fmt.Sprintf(`unexpected additional properties %q. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name.`, unknown)
-	retry, err := scopedServiceRetry(fields, serviceArgs)
-	if err != nil {
-		return nil, fmt.Errorf("%s %w", rejection, err)
+	slices.Sort(spellings)
+	service := fields[spellings[0]]
+	named := make([]string, len(spellings))
+	conflict := false
+	for i, name := range spellings {
+		named[i] = fmt.Sprintf("%s %s", name, fields[name])
+		conflict = conflict || !bytes.Equal(fields[name], service)
+		delete(fields, name)
 	}
-	return nil, fmt.Errorf("%s Retry now with get_service_performance_details %s.", rejection, retry)
+	if conflict {
+		return nil, fmt.Errorf("The service arguments name different services (%s). Pass only service_name, set to the one you meant.", strings.Join(named, ", "))
+	}
+	fields["service_name"] = service
+	return json.Marshal(fields)
 }
 
 // isServiceArgument matches the spellings models use for a service filter: service, service_name, serviceName, Service-Name, ...
 func isServiceArgument(name string) bool {
 	folded := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(name))
 	return folded == "service" || folded == "servicename"
-}
-
-// scopedServiceRetry builds the call agents run verbatim, or says why it cannot.
-// The window and env carry over: a retry without them silently answers for the last hour across every env.
-func scopedServiceRetry(fields map[string]json.RawMessage, serviceArgs []string) (string, error) {
-	service := compactJSON(fields[serviceArgs[0]])
-	named := make([]string, len(serviceArgs))
-	conflict := false
-	for i, name := range serviceArgs {
-		value := compactJSON(fields[name])
-		named[i] = name + " " + value
-		conflict = conflict || value != service
-	}
-	if conflict {
-		return "", fmt.Errorf("The service arguments name different services (%s): call get_service_performance_details with service_name set to the one you meant.", strings.Join(named, ", "))
-	}
-	args := []string{`"service_name": ` + service}
-	for _, name := range []string{"start_time_iso", "end_time_iso", "lookback_minutes", "env"} {
-		if fields[name] != nil {
-			args = append(args, fmt.Sprintf("%q: %s", name, compactJSON(fields[name])))
-		}
-	}
-	retry := "{" + strings.Join(args, ", ") + "}"
-	// A retry the target rejects is a second failure, so name the bad value instead.
-	var details apm.ServicePerformanceDetailsArgs
-	err := json.Unmarshal([]byte(retry), &details)
-	if typeErr := (*json.UnmarshalTypeError)(nil); errors.As(err, &typeErr) {
-		want := "number"
-		if typeErr.Type.Kind() == reflect.String {
-			want = "string"
-		}
-		err = fmt.Errorf("%s must be a %s, not a JSON %s", typeErr.Field, want, typeErr.Value)
-	}
-	if err == nil {
-		err = apm.CheckServicePerformanceDetailsArgs(details)
-	}
-	if err != nil {
-		return "", fmt.Errorf("Fix this before calling get_service_performance_details, which would reject %s: %w.", retry, err)
-	}
-	return retry, nil
-}
-
-func compactJSON(raw json.RawMessage) string {
-	var out bytes.Buffer
-	if json.Compact(&out, raw) != nil {
-		return string(raw)
-	}
-	return out.String()
 }
 
 func alertsRangeGuidance(maxWindowSeconds int64, historyToolServed bool) string {
