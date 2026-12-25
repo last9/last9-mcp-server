@@ -128,7 +128,7 @@ func TestGetLogsScopesAttributeDiscoveryCacheByRequestToken(t *testing.T) {
 				_, _ = w.Write([]byte(`{"status":"success","data":[{"latency_ms":"123","route":"/pay"}]}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"checkout"}]}`))
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"checkout","route":"/pay"}]}`))
 		case constants.EndpointLogsQueryRange:
 			_, _ = w.Write([]byte(`{"data":{"resultType":"matrix","result":[]}}`))
 		default:
@@ -167,7 +167,7 @@ func TestGetLogsScopesAttributeDiscoveryCacheByRegion(t *testing.T) {
 				_, _ = w.Write([]byte(`{"status":"success","data":[{"latency_ms":"123","route":"/pay"}]}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"checkout"}]}`))
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"checkout","route":"/pay"}]}`))
 		case constants.EndpointLogsQueryRange:
 			_, _ = w.Write([]byte(`{"data":{"resultType":"matrix","result":[]}}`))
 		default:
@@ -584,6 +584,46 @@ func TestGetLogsAttributeDiscoveryRejectsFieldMissingFromFullWideWindow(t *testi
 	}
 	if got := rec.queryCalls.Load(); got != 0 {
 		t.Errorf("real query requests = %d, want 0", got)
+	}
+}
+
+func TestGetLogsAttributeDiscoveryRechecksMissFromNearbyBucketedWindow(t *testing.T) {
+	fieldSeenAtSec := time.Date(2026, 12, 2, 10, 30, 10, 0, time.UTC).Unix()
+	rec := &discoveryRecorder{}
+	client := newDiscoveryRoundTripper(0, rec, func(r *http.Request) (int, string) {
+		endSec, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
+
+		if endSec >= fieldSeenAtSec {
+			return http.StatusOK, `{"status":"success","data":[{"service":"checkout","route":"/pay","error_code":"E42"}]}`
+		}
+		return http.StatusOK, `{"status":"success","data":[{"service":"checkout","route":"/pay"}]}`
+	})
+	handler := NewGetLogsHandler(client, testLogsConfig("http://example.com"))
+	pipeline := unparsedAttributePipeline(false, "attributes['error_code']")
+
+	windows := []struct {
+		start, end string
+		wantError  bool
+	}{
+		{"2026-12-02T10:00:00Z", "2026-12-02T10:30:00Z", true},
+		{"2026-12-02T10:00:30Z", "2026-12-02T10:30:59Z", false},
+		{"2026-12-02T10:00:30Z", "2026-12-02T10:30:59Z", false},
+	}
+	for i, w := range windows {
+		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+			LogjsonQuery: pipeline,
+			StartTimeISO: w.start,
+			EndTimeISO:   w.end,
+		})
+		if err != nil {
+			t.Fatalf("call %d error: %v", i, err)
+		}
+		if res.IsError != w.wantError {
+			t.Fatalf("call %d (%s-%s) IsError = %v, want %v: %#v", i, w.start, w.end, res.IsError, w.wantError, res)
+		}
+	}
+	if got := rec.seriesCalls.Load(); got != 2 {
+		t.Errorf("series discovery calls = %d, want 2 (first window, exact recheck of the second, then cached)", got)
 	}
 }
 
