@@ -240,7 +240,7 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 		wrapped := withCallDeadline(gate.callTimeout, readOnly, handler)
 		_, prompted := any(new(In)).(promptedWrite)
 		deletes := tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_")
-		if !gate.disableElicitation && (deletes || prompted) {
+		if prompted || (!gate.disableElicitation && deletes) {
 			wrapped = confirmDestructiveWrite(gate.confirmer, tool.Name, wrapped, targetResolvers...)
 		}
 		return registerTool(server, tool, wrapped, gate.served.Allows)
@@ -553,6 +553,10 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	gate.codeMode = cfg.CodeMode
 	gate.codeModeDirect = cfg.CodeModeDirectTools
 	gate.confirmer.key = []byte(cfg.RefreshToken)
+	gate.confirmer.disableElicitation = cfg.DisableElicitation
+	gate.confirmer.noElicitationRefuse = map[string]func(json.RawMessage) *mcp.CallToolResult{
+		"set_loop_lifecycle": loops.NoElicitationLiveRefusal(cfg),
+	}
 	gate.disableElicitation = cfg.DisableElicitation
 	var regErr error
 	reg := func(err error) {
