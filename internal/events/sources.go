@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,6 +51,7 @@ type Manager struct {
 	now        func() time.Time
 	store      SubscriptionStore
 	cursorKey  []byte
+	changelog  changelogFeed
 
 	defaultPollMs      int64
 	defaultHeartbeatMs int64
@@ -95,6 +97,10 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 			panic(fmt.Sprintf("generate event cursor key: %v", err))
 		}
 	}
+	feedURL := changelogFeedURL
+	if v := strings.TrimSpace(os.Getenv(ChangelogFeedURLEnv)); v != "" {
+		feedURL = v
+	}
 	return &Manager{
 		httpClient:         httpClient,
 		cfg:                cfg,
@@ -102,6 +108,7 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 		now:                func() time.Time { return utils.Now().UTC() },
 		store:              store,
 		cursorKey:          cursorKey[:],
+		changelog:          changelogFeed{url: feedURL},
 		defaultPollMs:      defaultNextPollMs,
 		defaultHeartbeatMs: defaultHeartbeatMs,
 		webhookPollMs:      defaultNextPollMs,
@@ -248,14 +255,19 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		Truncated:  truncated,
 		NextPollMs: m.defaultPollMs,
 	}
+	if params.Name == EventChangelogPublished {
+		res.NextPollMs = changelogRefresh.Milliseconds()
+	}
 	if truncated {
 		res.Meta = map[string]any{
 			"truncationReason": truncationReason,
-			"backfillTool":     descriptor.RequiredTool,
 			"hint": fmt.Sprintf(
-				"Events may have been omitted (%s); call %s to backfill the gap and continue polling with the returned cursor.",
-				truncationReason, descriptor.RequiredTool,
+				"Events may have been omitted (%s); %s to backfill the gap and continue polling with the returned cursor.",
+				truncationReason, descriptor.backfillAction(),
 			),
+		}
+		if descriptor.RequiredTool != "" {
+			res.Meta["backfillTool"] = descriptor.RequiredTool
 		}
 	}
 	if isBootstrap {
@@ -400,6 +412,8 @@ func enrichOccurrenceWithTime(occ *EventOccurrence, cfg models.Config, ts time.T
 	if hasWindow {
 		start = ts.Add(-15 * time.Minute).UTC()
 		end = ts.Add(5 * time.Minute).UTC()
+	}
+	if hasWindow && occ.Name != EventChangelogPublished {
 		occ.Meta["suggestedWindow"] = map[string]string{
 			"start_time_iso": start.Format(time.RFC3339),
 			"end_time_iso":   end.Format(time.RFC3339),
@@ -753,6 +767,8 @@ func (m *Manager) pollSource(ctx context.Context, in pollSourceInput) ([]EventOc
 		return m.pollEmergingLogPatterns(ctx, in)
 	case EventLoopRunCompleted:
 		return m.pollLoopRuns(ctx, in)
+	case EventChangelogPublished:
+		return m.pollChangelog(ctx, in)
 	default:
 		return nil, in.previous, NewEventsError(CodeNotFound, fmt.Sprintf("unknown event %q", in.name), map[string]string{"kind": "event"})
 	}

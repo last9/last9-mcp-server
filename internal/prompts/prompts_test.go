@@ -258,6 +258,14 @@ func TestGetLogPatternsDescriptionDoesNotCompeteWithGetLogs(t *testing.T) {
 	}
 }
 
+func TestServiceLogsRoutesOnlyUntargetedRequestsToPatternTools(t *testing.T) {
+	for _, want := range []string{"Only when the request gives nothing to search for", "`get_log_patterns` (overview)", "`get_emerging_log_patterns` (new or changed)"} {
+		if !strings.Contains(prompts.GetServiceLogsDescription, want) {
+			t.Errorf("get_service_logs description missing %q", want)
+		}
+	}
+}
+
 func TestPromptDescriptionEmbedsMatchMarkdownFiles(t *testing.T) {
 	for name, body := range promptDescriptionFiles {
 		t.Run(name, func(t *testing.T) {

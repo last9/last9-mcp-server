@@ -20,10 +20,10 @@ import (
 )
 
 const (
-	cursorVersion   = 1
-	cursorRetention = 24 * time.Hour
-	maxSeenIDs      = 400
-	maxStateEntries = 400
+	cursorVersion            = 1
+	cursorRetention          = 24 * time.Hour
+	maxSeenIDs               = 400
+	maxStateEntries          = 400
 	maxContinuation          = 1024 * 1024
 	maxPooledContinuationBuf = 64 * 1024
 )
@@ -373,14 +373,17 @@ func encodeCursor(state cursorState, key []byte) (string, error) {
 // invalidCursorError names the backfill tool of the event being polled, so
 // the agent can recover without looking up its descriptor.
 func invalidCursorError(eventName, message string) error {
-	if requiredTool := requiredToolForEvent(eventName); requiredTool != "" {
-		return NewEventsError(CodeInvalidParams, message, map[string]any{
-			"backfillTool": requiredTool,
+	if descriptor, ok := baseDescriptor(eventName); ok {
+		data := map[string]any{
 			"hint": fmt.Sprintf(
-				"Omit cursor to establish a fresh watermark, and call %s to backfill missed events.",
-				requiredTool,
+				"Omit cursor to establish a fresh watermark, and %s to backfill missed events.",
+				descriptor.backfillAction(),
 			),
-		})
+		}
+		if descriptor.RequiredTool != "" {
+			data["backfillTool"] = descriptor.RequiredTool
+		}
+		return NewEventsError(CodeInvalidParams, message, data)
 	}
 	return NewEventsError(CodeInvalidParams, message, map[string]any{
 		"hint": "Omit cursor to establish a fresh watermark, and use the event's dedicated read tool to backfill missed events.",
@@ -413,7 +416,11 @@ func decodeCursor(raw string, expectedEvent string, now time.Time, key []byte) (
 		return cursorState{}, false, invalidCursorError(expectedEvent, fmt.Sprintf("cursor does not match event %q", expectedEvent))
 	}
 	issuedAt := time.UnixMilli(state.SinceMs)
-	if now.Sub(issuedAt) > cursorRetention {
+	retention := cursorRetention
+	if expectedEvent == EventChangelogPublished {
+		retention = changelogLookback
+	}
+	if now.Sub(issuedAt) > retention {
 		return cursorState{}, true, nil
 	}
 	if state.State == nil {
