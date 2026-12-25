@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
-	"net/http"
 	"strings"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/events"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
@@ -28,7 +28,7 @@ type eventRegistration struct {
 }
 
 func registerEvents(in eventRegistration) (*events.Manager, error) {
-	manager := events.NewManager(http.DefaultClient, in.cfg, in.served)
+	manager := events.NewManager(auth.GetHTTPClient(), in.cfg, in.served)
 	methods := eventMethodRegistration{
 		server:         in.server.Server,
 		manager:        manager,
@@ -101,7 +101,12 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		if params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing params"}
 		}
-		return in.manager.Subscribe(ctx, params)
+		res, err := in.manager.Subscribe(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		in.registry.startWebhookDispatcher()
+		return res, nil
 	}); err != nil {
 		return err
 	}
