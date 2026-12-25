@@ -122,7 +122,8 @@ func isChangelogLink(link string) bool {
 		return false
 	}
 	u, err := url.Parse(link)
-	return err == nil && strings.HasPrefix(path.Clean(u.Path)+"/", "/changelog/")
+	// An encoded %5c decodes to a backslash, which some servers also treat as "/".
+	return err == nil && !strings.Contains(u.Path, `\`) && strings.HasPrefix(path.Clean(u.Path)+"/", "/changelog/")
 }
 
 func (m *Manager) pollChangelog(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
