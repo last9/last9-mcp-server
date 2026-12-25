@@ -28,8 +28,11 @@ on:
 
 jobs:
   test:
-    if: github.event_name != 'workflow_dispatch'
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == true) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release-'))
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -49,7 +52,7 @@ jobs:
         run: go vet -testinggoroutine ./...
 
       - name: Run tests
-        run: go test -v -race ./...
+        run: go test -v -race -timeout 15m ./...
         env:
           TEST_REFRESH_TOKEN: ${{ secrets.TEST_REFRESH_TOKEN }}
 
@@ -57,6 +60,7 @@ jobs:
     needs: test
     if: github.event_name == 'pull_request' && github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     outputs:
@@ -117,6 +121,7 @@ jobs:
       ((needs.tag-and-release.result == 'success' && needs.tag-and-release.outputs.version_changed == 'true') ||
        (github.event_name == 'workflow_dispatch' && (inputs.target == 'homebrew' || inputs.target == 'both')))
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions: {}
     env:
       VERSION: ${{ needs.tag-and-release.outputs.new_version || inputs.version }}
@@ -137,6 +142,7 @@ jobs:
     needs: tag-and-release
     if: needs.tag-and-release.outputs.version_changed == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
@@ -183,6 +189,7 @@ jobs:
       ((needs.tag-and-release.outputs.version_changed == 'true' && needs.publish-npm.result == 'success') ||
        (github.event_name == 'workflow_dispatch' && (inputs.target == 'registry' || inputs.target == 'both')))
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
@@ -267,12 +274,16 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm # GitHub-hosted native arm64 (no qemu)
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     permissions:
       id-token: write
       contents: read
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Resolve version + build metadata
         id: meta
@@ -308,14 +319,16 @@ jobs:
           SHA_SHORT: ${{ steps.meta.outputs.sha_short }}
         run: |
           STAGING="${REPO}:sha-${SHA_SHORT}-${{ matrix.arch }}"
-          docker build -f Dockerfile \
+          docker buildx build -f Dockerfile \
             --platform "linux/${{ matrix.arch }}" \
             --build-arg VERSION="${VERSION}" \
             --build-arg COMMIT="${GITHUB_SHA}" \
             --build-arg BUILD_TIME="${BUILD_TIME}" \
             --build-arg TARGETARCH="${{ matrix.arch }}" \
+            --cache-from "type=gha,scope=mcp-${{ matrix.arch }}" \
+            --cache-to "type=gha,mode=max,scope=mcp-${{ matrix.arch }}" \
+            --push \
             -t "${STAGING}" .
-          docker push "${STAGING}"
 
   # Merge the per-arch staging images into one manifest list per final tag.
   # `imagetools create` is a registry-side operation (reads the two arch
@@ -328,6 +341,7 @@ jobs:
       (needs.tag-and-release.outputs.version_changed == 'true' ||
        (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release-')))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       id-token: write
       contents: read
