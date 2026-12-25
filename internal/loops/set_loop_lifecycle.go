@@ -22,7 +22,7 @@ type SetLoopLifecycleArgs struct {
 	Status      string `json:"status,omitempty" jsonschema:"draft or published; omit to keep the current status"`
 	Enabled     *bool  `json:"enabled,omitempty" jsonschema:"true lets triggers start runs; false stops them; omit to keep"`
 	ActionMode  string `json:"action_mode,omitempty" jsonschema:"simulated (actions are recorded, not sent) or live (actions are sent); omit to keep"`
-	ConfirmLive bool   `json:"confirm_live,omitempty" jsonschema:"Must be true to set action_mode=live, and only after the user confirmed. Default false"`
+	ConfirmLive bool   `json:"confirm_live,omitempty" jsonschema:"Has no effect: going live needs the user to accept the confirmation form or use the Last9 UI"`
 	Version     *int64 `json:"version,omitempty" jsonschema:"Loop version you last read; omit to use the current version from get_loop"`
 }
 
@@ -50,7 +50,7 @@ func NoElicitationLiveRefusal(cfg models.Config) func(json.RawMessage) *mcp.Call
 		_ = json.Unmarshal(arguments, &args)
 		id := strings.TrimSpace(args.LoopID)
 		link := loopsDetailLink(cfg, id)
-		msg := fmt.Sprintf("Not changed: switching loop %q to action_mode=live requires direct user confirmation, which this client does not support.", id)
+		msg := fmt.Sprintf("Not changed: switching loop %q to action_mode=live requires direct user confirmation, which is not available in this session.", id)
 		if link != "" {
 			msg += " Ask the user to switch it to live in the Last9 UI: " + link + " (you can still publish or enable it in simulated mode here)."
 		} else {
