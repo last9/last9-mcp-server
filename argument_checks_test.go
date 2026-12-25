@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -471,6 +474,145 @@ func TestRegisteredDashboardWritesAcceptRoundTripDefaults(t *testing.T) {
 	}
 }
 
+// The SDK decodes patch ops into float64 maps, so a pipeline array must become its
+// string before that, or a large number in a filter is saved rounded.
+func TestRegisteredPatchDashboardKeepsLargeNumbersInPipelineArrays(t *testing.T) {
+	const stages = `[{"query":{"$and":[{"$gt":["attributes['id']",9007199254740993]}]},"type":"filter"}]`
+	var stored atomic.Value
+	stored.Store(`{"dashboard":{"id":"dash-1","name":"Example","panels":[{"id":"p1","name":"Old","version":1,"visualization":{"type":"stat"},"queries":[]}]},"metadata":{}}`)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read PUT body: %v", err)
+			}
+			stored.Store(string(body))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(stored.Load().(string)))
+	}))
+	t.Cleanup(api.Close)
+	session := connectTestSession(t, writeToolTestConfig(api.URL), api.Client())
+
+	for name, op := range map[string]string{
+		"update_panel expr":   `{"op":"update_panel","panel_id":"p1","fields":{` + patchQueries("expr", stages) + `}}`,
+		"update_panel stages": `{"op":"update_panel","panel_id":"p1","fields":{` + patchQueries("stages", stages) + `}}`,
+		"add_panel expr":      `{"op":"add_panel","panel":{"id":"p2","name":"New","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"stat"},` + patchQueries("expr", stages) + `}}`,
+		"add_panel stages":    `{"op":"add_panel","panel":{"id":"p3","name":"New","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"stat"},` + patchQueries("stages", stages) + `}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := `{"id":"dash-1","ops":[` + op + `]}`
+			result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: "patch_dashboard", Arguments: json.RawMessage(args)})
+			if result.IsError {
+				t.Fatalf("patch rejected: %s", toolResultText(result))
+			}
+			var sent struct {
+				Dashboard struct {
+					Panels []struct {
+						Queries []struct {
+							Expr any `json:"expr"`
+						} `json:"queries"`
+					} `json:"panels"`
+				} `json:"dashboard"`
+			}
+			if err := json.Unmarshal([]byte(stored.Load().(string)), &sent); err != nil {
+				t.Fatal(err)
+			}
+			last := sent.Dashboard.Panels[len(sent.Dashboard.Panels)-1]
+			if len(last.Queries) != 1 || last.Queries[0].Expr != stages {
+				t.Errorf("stored expr = %#v, want the string %s", last.Queries, stages)
+			}
+		})
+	}
+}
+
+func TestRegisteredDashboardWritesRefusePromQLArrays(t *testing.T) {
+	var writes atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example","panels":[]},"metadata":{}}`))
+	}))
+	t.Cleanup(api.Close)
+	session := connectTestSession(t, writeToolTestConfig(api.URL), api.Client())
+
+	const panel = `{"id":"p1","name":"Chart","version":1,"layout":{"x":0,"y":0,"w":6,"h":6},"visualization":{"type":"stat"},"queries":[{"name":"A","type":"range","query_type":"promql","telemetry":"metrics","expr":["up"],"legend":{"type":"auto","value":""}}]}`
+	for tool, args := range map[string]string{
+		"create_dashboard": `{"dashboard":{"name":"Example","panels":[` + panel + `]}}`,
+		"update_dashboard": `{"id":"dash-1","dashboard":{"name":"Example","panels":[` + panel + `]}}`,
+		"patch_dashboard":  `{"id":"dash-1","ops":[{"op":"add_panel","panel":` + panel + `}]}`,
+	} {
+		t.Run(tool, func(t *testing.T) {
+			result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: tool, Arguments: json.RawMessage(args)})
+			if !result.IsError || !strings.Contains(toolResultText(result), "got array, want string") {
+				t.Errorf("isError = %v, text = %s", result.IsError, toolResultText(result))
+			}
+			if got := writes.Load(); got != 0 {
+				t.Errorf("upstream writes = %d, want 0", got)
+			}
+		})
+	}
+}
+
+func patchQueries(field, pipeline string) string {
+	return `"queries":[{"name":"A","type":"range","query_type":"log_json","telemetry":"logs","legend":{"type":"auto","value":""},"` + field + `":` + pipeline + `}]`
+}
+
+func TestRegisteredDashboardWritesAcceptVariablesAsReturned(t *testing.T) {
+	var writes atomic.Int32
+	var sent atomic.Value
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read body: %v", err)
+			}
+			sent.Store(body)
+			writes.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"dashboard":{"id":"dash-1","name":"Example"}}`))
+	}))
+	t.Cleanup(api.Close)
+	session := connectTestSession(t, writeToolTestConfig(api.URL), api.Client())
+
+	const variable = `{"current_values":[],"display_name":"env","internal":false,"matches":["up"],"multiple":false,"source":"env","target":"env","type":"label","values":null}`
+	const dashboard = `"dashboard":{"name":"Example","panels":[],"variables":[` + variable + `]}`
+	for tool, args := range map[string]string{
+		"create_dashboard": `{` + dashboard + `}`,
+		"update_dashboard": `{"id":"dash-1",` + dashboard + `}`,
+	} {
+		t.Run(tool, func(t *testing.T) {
+			before := writes.Load()
+			result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: tool, Arguments: json.RawMessage(args)})
+			if result.IsError {
+				t.Fatalf("write rejected: %s", toolResultText(result))
+			}
+			if got := writes.Load(); got != before+1 {
+				t.Fatalf("upstream writes = %d, want %d", got, before+1)
+			}
+			var body struct {
+				Dashboard struct {
+					Variables []map[string]any `json:"variables"`
+				} `json:"dashboard"`
+			}
+			if err := json.Unmarshal(sent.Load().([]byte), &body); err != nil {
+				t.Fatal(err)
+			}
+			if len(body.Dashboard.Variables) != 1 {
+				t.Fatalf("sent variables = %v", body.Dashboard.Variables)
+			}
+			for _, field := range []string{"internal", "values"} {
+				if _, ok := body.Dashboard.Variables[0][field]; ok {
+					t.Errorf("sent variable contains %q", field)
+				}
+			}
+		})
+	}
+}
+
 // Query-free panels ignore targets, so it is flagged only where queries are required.
 func TestDashboardToolsFlagTargetsOnlyOnQueryBackedPanels(t *testing.T) {
 	session := newInMemoryClientSession(t)
@@ -573,5 +715,42 @@ func TestDashboardWritesNameEveryMistypedAlternativeField(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestServiceSummaryAcceptsEveryServiceArgumentSpelling(t *testing.T) {
+	for _, name := range []string{"service_name", "service", "servicename", "Service", "service-name", "serviceName"} {
+		got, err := prepareServiceSummaryArguments(json.RawMessage(fmt.Sprintf(`{%q:"example-checkout","lookback_minutes":30}`, name)))
+		if err != nil {
+			t.Fatalf("%s was refused: %v", name, err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(got, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[string]any{"service_name": "example-checkout", "lookback_minutes": 30.0}; !reflect.DeepEqual(fields, want) {
+			t.Errorf("%s: arguments = %v, want %v", name, fields, want)
+		}
+	}
+	for _, raw := range []string{`{"sort_by":"request_count"}`, `{"lookback":30}`, `[]`} {
+		if got, err := prepareServiceSummaryArguments(json.RawMessage(raw)); err != nil || string(got) != raw {
+			t.Errorf("%s changed to %s, %v", raw, got, err)
+		}
+	}
+}
+
+func TestServiceSummaryRefusesDifferentServiceArguments(t *testing.T) {
+	_, err := prepareServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","service_name":"example-payments"}`))
+	if err == nil {
+		t.Fatal("conflicting service arguments were accepted")
+	}
+	for _, want := range []string{`service "example-checkout"`, `service_name "example-payments"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %q", want, err)
+		}
+	}
+	got, err := prepareServiceSummaryArguments(json.RawMessage(`{"service":"example-checkout","service_name":"example-checkout"}`))
+	if want := `{"service_name":"example-checkout"}`; err != nil || string(got) != want {
+		t.Errorf("matching service arguments = %s, %v; want %s", got, err, want)
 	}
 }
