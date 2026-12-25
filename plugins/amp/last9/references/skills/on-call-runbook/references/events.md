@@ -29,6 +29,9 @@ Last9 implements the SEP-3415 MCP Events extension (`io.modelcontextprotocol/eve
 | `last9.service.deviation` | `get_service_summary`, `get_service_environments` | `get_service_profile`, `get_service_performance_details`, `get_apm_service_deviations` |
 | `last9.log.emerging_pattern` | `get_log_services`, `get_service_environments` | `get_emerging_log_patterns`, `get_log_patterns`, `get_service_logs` |
 | `last9.loop.run_completed` | `list_loops` | `get_loop`, `list_loops` |
+| `last9.changelog.published` | none (takes no arguments) | open the occurrence's `url` |
+
+`last9.changelog.published` announces Last9 product updates, not telemetry, and is served under every toolset. Its cursor stays valid for 30 days (24 hours for the other events), so a daily or weekly poll misses nothing; a truncated poll has no `backfillTool`, so read https://last9.io/changelog/ instead.
 
 Use `_meta.suggestedWindow` (`start_time_iso` / `end_time_iso`) when calling follow-up tools, and group concurrent occurrences by `_meta.correlationKey` to avoid duplicate investigations during cascading outages.
 
