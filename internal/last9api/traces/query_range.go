@@ -1,6 +1,7 @@
 package traces
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,10 @@ type QueryRangeRow struct {
 
 func (r *QueryRangeRow) UnmarshalJSON(b []byte) error {
 	r.Raw = append(json.RawMessage(nil), b...)
+	if !hasTopLevelMetricKey(b) {
+		r.Metric = nil
+		return nil
+	}
 	var agg struct {
 		Metric map[string]any `json:"metric"`
 	}
@@ -41,6 +46,141 @@ func (r *QueryRangeRow) UnmarshalJSON(b []byte) error {
 	}
 	r.Metric = agg.Metric
 	return nil
+}
+
+// hasTopLevelMetricKey skips full JSON decoding for span rows without a
+// top-level "metric" key; escaped keys or unexpected syntax fall back.
+func hasTopLevelMetricKey(b []byte) bool {
+	i := skipWS(b, 0)
+	if i >= len(b) {
+		return true
+	}
+	if b[i] != '{' {
+		return !bytes.Equal(bytes.TrimSpace(b[i:]), []byte("null"))
+	}
+	i = skipWS(b, i+1)
+	if i < len(b) && b[i] == '}' {
+		return skipWS(b, i+1) != len(b)
+	}
+	for {
+		end, hasEscape, ok := scanString(b, i)
+		if !ok {
+			return true
+		}
+		if hasEscape || isMetricKey(b[i+1:end-1]) {
+			return true
+		}
+		i = skipWS(b, end)
+		if i >= len(b) || b[i] != ':' {
+			return true
+		}
+		i, ok = skipJSONValue(b, i+1)
+		if !ok {
+			return true
+		}
+		i = skipWS(b, i)
+		if i >= len(b) {
+			return true
+		}
+		if b[i] == ',' {
+			i = skipWS(b, i+1)
+			continue
+		}
+		if b[i] == '}' {
+			return skipWS(b, i+1) != len(b)
+		}
+		return true
+	}
+}
+
+func isMetricKey(key []byte) bool {
+	return len(key) == 6 &&
+		(key[0]|0x20) == 'm' &&
+		(key[1]|0x20) == 'e' &&
+		(key[2]|0x20) == 't' &&
+		(key[3]|0x20) == 'r' &&
+		(key[4]|0x20) == 'i' &&
+		(key[5]|0x20) == 'c'
+}
+
+func skipWS(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func scanString(b []byte, i int) (int, bool, bool) {
+	if i >= len(b) || b[i] != '"' {
+		return i, false, false
+	}
+	i++
+	hasEscape := false
+	for i < len(b) {
+		switch b[i] {
+		case '"':
+			return i + 1, hasEscape, true
+		case '\\':
+			hasEscape = true
+			i += 2
+		default:
+			if b[i] < 0x20 {
+				return i, hasEscape, false
+			}
+			i++
+		}
+	}
+	return i, hasEscape, false
+}
+
+func skipJSONValue(b []byte, i int) (int, bool) {
+	i = skipWS(b, i)
+	if i >= len(b) {
+		return i, false
+	}
+	switch b[i] {
+	case '"':
+		end, _, ok := scanString(b, i)
+		return end, ok
+	case '{', '[':
+		depth := 1
+		i++
+		for i < len(b) {
+			switch b[i] {
+			case '"':
+				end, _, ok := scanString(b, i)
+				if !ok {
+					return i, false
+				}
+				i = end
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return i, false
+	default:
+		start := i
+		for i < len(b) {
+			switch b[i] {
+			case ' ', '\t', '\r', '\n', ',', '}', ']':
+				return i, i > start
+			}
+			i++
+		}
+		return i, i > start
+	}
 }
 
 // QueryRange calls POST /cat/api/traces/v2/query_range/json.

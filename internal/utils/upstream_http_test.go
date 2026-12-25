@@ -1,9 +1,12 @@
 package utils
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -237,5 +240,48 @@ func TestNewUpstreamHTTPErrorKeeps4xxBodyOutOfMessage(t *testing.T) {
 		if got := strings.Contains(err.Error(), "viewer role"); got != tt.inMessage {
 			t.Fatalf("status %d: body in Error() = %v: %s", tt.status, got, err)
 		}
+	}
+}
+
+func TestNewUpstreamHTTPError422ParsesRawErrorCodePastTruncation(t *testing.T) {
+	body := `{"error":"rejected https://example.invalid/v1?token=SECRET ` + strings.Repeat("details ", 100) + `","error_details":{"code":"alerting_not_enabled"}}`
+	err := NewUpstreamHTTPError(&http.Response{
+		StatusCode: http.StatusUnprocessableEntity,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}, "alerts")
+	msg, ok := ExpectedEmptyStateMessage(err)
+	if !ok || msg != AlertingNotEnabledMessage {
+		t.Fatalf("ExpectedEmptyStateMessage = (%q, %v), want (%q, true)", msg, ok, AlertingNotEnabledMessage)
+	}
+	if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "https://") {
+		t.Fatalf("422 error leaked raw internals: %s", err.Error())
+	}
+}
+
+func TestSearchLogs_ReusesHTTP1ConnectionAcrossLarge502Body(t *testing.T) {
+	withLogSearchRetryDelay(t, 0)
+	large502 := "<html>" + strings.Repeat("bad gateway ", 500) + "</html>"
+	var remoteAddrs []string
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		remoteAddrs = append(remoteAddrs, r.RemoteAddr)
+		calls++
+		if calls == 1 {
+			w.Header().Set("Content-Length", strconv.Itoa(len(large502)))
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(large502))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(okLogSearchBody))
+	}))
+	defer srv.Close()
+
+	if err := runSearchLogs(context.Background(), t, srv); err != nil {
+		t.Fatalf("SearchLogs: %v", err)
+	}
+	if len(remoteAddrs) != 2 || remoteAddrs[0] != remoteAddrs[1] {
+		t.Fatalf("remoteAddrs = %v, want reused HTTP/1.1 connection", remoteAddrs)
 	}
 }
