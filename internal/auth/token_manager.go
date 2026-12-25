@@ -20,9 +20,6 @@ import (
 )
 
 const (
-	maxIdleConns        = 100
-	maxIdleConnsPerHost = 64
-	idleConnTimeout     = 90 * time.Second
 	// expirySafetyMargin keeps callers blocking right before ExpiresAt so
 	// tokens about to expire mid-flight are refreshed first.
 	expirySafetyMargin = 10 * time.Second
@@ -375,16 +372,23 @@ func (tm *TokenManager) backgroundRefresh() {
 	}
 }
 
-func newHTTPTransport() http.RoundTripper {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return nil
+const (
+	defaultMaxIdleConns        = 100
+	defaultMaxIdleConnsPerHost = 32
+	defaultIdleConnTimeout     = 90 * time.Second
+)
+
+func newHTTPTransport() *http.Transport {
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
 	}
-	t := base.Clone()
-	t.MaxIdleConns = maxIdleConns
-	t.MaxIdleConnsPerHost = maxIdleConnsPerHost
-	t.IdleConnTimeout = idleConnTimeout
-	return t
+	transport.MaxIdleConns = defaultMaxIdleConns
+	transport.MaxIdleConnsPerHost = defaultMaxIdleConnsPerHost
+	transport.IdleConnTimeout = defaultIdleConnTimeout
+	return transport
 }
 
 func GetHTTPClient() *http.Client {

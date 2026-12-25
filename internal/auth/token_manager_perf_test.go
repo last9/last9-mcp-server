@@ -109,7 +109,7 @@ func TestHTTPTransport_TLSHTTP11BurstConnReuse(t *testing.T) {
 			srv.StartTLS()
 			defer srv.Close()
 
-			client := tlsBurstClient(t, srv, newHTTPTransport().(*http.Transport))
+			client := tlsBurstClient(t, srv, newHTTPTransport())
 			wave1Elapsed := runConcurrentBurst(t, client, srv.URL, concurrency)
 			wave1New := stateNew.Load()
 			stateNew.Store(0)
@@ -272,7 +272,7 @@ func BenchmarkHTTPTransport_TLSHTTP11Burst(b *testing.B) {
 			srv.StartTLS()
 			defer srv.Close()
 
-			tr := newHTTPTransport().(*http.Transport).Clone()
+			tr := newHTTPTransport().Clone()
 			tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 			client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 
