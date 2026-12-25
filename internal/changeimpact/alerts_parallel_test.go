@@ -102,6 +102,39 @@ func TestFetchStartedAlerts_ParallelSlicesAndCancel(t *testing.T) {
 			t.Fatalf("canceled siblings = %d, want 1", canceled.Load())
 		}
 	})
+
+	t.Run("newest slice error wins when an older slice fails first", func(t *testing.T) {
+		start := time.Unix(1700000000, 0).UTC()
+		end := start.Add(120 * time.Minute)
+		olderFailed := make(chan struct{})
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				status := http.StatusServiceUnavailable
+				if ts, _ := strconv.ParseInt(req.URL.Query().Get("timestamp"), 10, 64); ts == end.Unix() {
+					<-olderFailed
+					if req.Context().Err() != nil {
+						t.Error("newest slice was cancelled by an older slice failing")
+					}
+					status = http.StatusInternalServerError
+				} else {
+					defer close(olderFailed)
+				}
+				return &http.Response{
+					StatusCode: status,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":"down"}`)),
+					Request:    req,
+				}, nil
+			}),
+		}
+
+		_, err := fetchStartedAlerts(context.Background(), client, benchConfig(), alertScope{
+			window: apm.TimeWindow{Start: start, End: end}, services: []string{"checkout"},
+		})
+		if err == nil || !strings.Contains(err.Error(), "500") {
+			t.Fatalf("err = %v, want newest slice's 500 error", err)
+		}
+	})
 }
 
 func TestInstanceKey_CanonicalAndCollisionFree(t *testing.T) {

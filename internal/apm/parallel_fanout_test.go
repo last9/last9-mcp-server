@@ -71,36 +71,61 @@ func TestSummarizeServiceCounts_ParallelEquivalenceAndCancel(t *testing.T) {
 		}
 	})
 
-	t.Run("failure cancels siblings and returns original error", func(t *testing.T) {
+	t.Run("failure cancels only later classes", func(t *testing.T) {
 		var canceled atomic.Int64
 		client := &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				body, _ := io.ReadAll(req.Body)
-				if bytes.Contains(body, []byte(`http_status_code=~\"5.*\"`)) {
-					return &http.Response{
-						StatusCode: http.StatusInternalServerError,
-						Header:     http.Header{"Content-Type": []string{"application/json"}},
-						Body:       io.NopCloser(strings.NewReader(`{"error":"down"}`)),
-						Request:    req,
-					}, nil
+				switch {
+				case bytes.Contains(body, []byte(`http_status_code=~\"5.*\"`)):
+					return statusResponse(req, http.StatusInternalServerError), nil
+				case bytes.Contains(body, []byte(`grpc_status_code`)):
+					<-req.Context().Done()
+					canceled.Add(1)
+					return nil, req.Context().Err()
+				default:
+					return jsonResponse(req, `[]`), nil
 				}
-				<-req.Context().Done()
-				canceled.Add(1)
-				return nil, req.Context().Err()
 			}),
 		}
 
 		_, err := summarizeServiceCounts(context.Background(), client, benchConfig(), serviceCountScope{
 			matcher: `env=~".*"`, windowMin: 60, end: 1700000000,
 		})
-		if err == nil {
-			t.Fatal("expected error")
-		}
-		if !strings.Contains(err.Error(), "http_5xx_count") || !strings.Contains(err.Error(), "500") {
+		if err == nil || !strings.Contains(err.Error(), "http_5xx_count") || !strings.Contains(err.Error(), "500") {
 			t.Fatalf("err = %v, want http_5xx_count 500 error", err)
 		}
-		if canceled.Load() != 3 {
-			t.Fatalf("canceled siblings = %d, want 3", canceled.Load())
+		if canceled.Load() != 1 {
+			t.Fatalf("canceled later classes = %d, want 1", canceled.Load())
+		}
+	})
+
+	t.Run("earliest failing class wins when a later one fails first", func(t *testing.T) {
+		grpcFailed := make(chan struct{})
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body, _ := io.ReadAll(req.Body)
+				switch {
+				case bytes.Contains(body, []byte(`grpc_status_code`)):
+					defer close(grpcFailed)
+					return statusResponse(req, http.StatusBadGateway), nil
+				case bytes.Contains(body, []byte(`http_status_code`)):
+					return jsonResponse(req, `[]`), nil
+				default:
+					<-grpcFailed
+					if req.Context().Err() != nil {
+						t.Error("request_count was cancelled by a later class failing")
+					}
+					return statusResponse(req, http.StatusServiceUnavailable), nil
+				}
+			}),
+		}
+
+		_, err := summarizeServiceCounts(context.Background(), client, benchConfig(), serviceCountScope{
+			matcher: `env=~".*"`, windowMin: 60, end: 1700000000,
+		})
+		if err == nil || !strings.Contains(err.Error(), "request_count") || !strings.Contains(err.Error(), "503") {
+			t.Fatalf("err = %v, want request_count 503 error", err)
 		}
 	})
 }
@@ -156,36 +181,61 @@ func TestQueryGoldenSignals_ParallelWaveAndCancel(t *testing.T) {
 		}
 	})
 
-	t.Run("latency error cancels count queries", func(t *testing.T) {
-		var canceled atomic.Int64
+	t.Run("latency error does not cancel count queries", func(t *testing.T) {
+		latencyFailed := make(chan struct{})
 		client := &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				body, _ := io.ReadAll(req.Body)
 				if bytes.Contains(body, []byte("trace_service_response_time")) {
-					return &http.Response{
-						StatusCode: http.StatusBadGateway,
-						Header:     http.Header{"Content-Type": []string{"application/json"}},
-						Body:       io.NopCloser(strings.NewReader(`{"error":"bad gateway"}`)),
-						Request:    req,
-					}, nil
+					defer close(latencyFailed)
+					return statusResponse(req, http.StatusBadGateway), nil
 				}
-				<-req.Context().Done()
-				canceled.Add(1)
-				return nil, req.Context().Err()
+				<-latencyFailed
+				if req.Context().Err() != nil {
+					t.Error("count query was cancelled by the latency failure")
+				}
+				return jsonResponse(req, `[]`), nil
 			}),
 		}
-		start := time.Unix(1700000000-1800, 0).UTC()
-		end := time.Unix(1700000000, 0).UTC()
-		_, err := QueryGoldenSignals(context.Background(), client, benchConfig(), GoldenSignalsQuery{
-			Services: []string{"checkout"}, Env: "prod", Window: TimeWindow{Start: start, End: end},
-		})
+		_, err := QueryGoldenSignals(context.Background(), client, benchConfig(), goldenSignalsTestQuery())
 		if err == nil || !strings.Contains(err.Error(), "golden signals latency") || !strings.Contains(err.Error(), "502") {
 			t.Fatalf("err = %v, want golden signals latency 502 error", err)
 		}
-		if canceled.Load() != 4 {
-			t.Fatalf("canceled siblings = %d, want 4", canceled.Load())
+	})
+
+	t.Run("count error wins over an earlier latency failure", func(t *testing.T) {
+		latencyFailed := make(chan struct{})
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body, _ := io.ReadAll(req.Body)
+				if bytes.Contains(body, []byte("trace_service_response_time")) {
+					defer close(latencyFailed)
+					return statusResponse(req, http.StatusBadGateway), nil
+				}
+				<-latencyFailed
+				return statusResponse(req, http.StatusServiceUnavailable), nil
+			}),
+		}
+		_, err := QueryGoldenSignals(context.Background(), client, benchConfig(), goldenSignalsTestQuery())
+		if err == nil || !strings.Contains(err.Error(), "request_count") || !strings.Contains(err.Error(), "503") {
+			t.Fatalf("err = %v, want service summary request_count 503 error", err)
 		}
 	})
+}
+
+func goldenSignalsTestQuery() GoldenSignalsQuery {
+	start := time.Unix(1700000000-1800, 0).UTC()
+	end := time.Unix(1700000000, 0).UTC()
+	return GoldenSignalsQuery{Services: []string{"checkout"}, Env: "prod", Window: TimeWindow{Start: start, End: end}}
+}
+
+func statusResponse(req *http.Request, status int) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"error":"down"}`)),
+		Request:    req,
+	}
 }
 
 func TestGetDatabaseServerMetrics_ProbeLimitAndBoundedConcurrency(t *testing.T) {
@@ -299,25 +349,24 @@ func TestComputeGetMetricStatus_ParallelAgeAndIntervalAndCancel(t *testing.T) {
 		}
 	})
 
-	t.Run("interval failure cancels age query", func(t *testing.T) {
-		var canceled atomic.Int64
+	t.Run("interval failure does not cancel age query", func(t *testing.T) {
+		intervalFailed := make(chan struct{})
 		client := &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				body, _ := io.ReadAll(req.Body)
-				if bytes.Contains(body, []byte("count(last_over_time(")) {
+				switch {
+				case bytes.Contains(body, []byte("count(last_over_time(")):
 					return jsonResponse(req, `[{"metric":{},"value":[1700000000,"2"]}]`), nil
+				case bytes.Contains(body, []byte("scrape_interval(")):
+					defer close(intervalFailed)
+					return statusResponse(req, http.StatusBadGateway), nil
+				default:
+					<-intervalFailed
+					if req.Context().Err() != nil {
+						t.Error("age query was cancelled by the interval failure")
+					}
+					return jsonResponse(req, `[{"metric":{},"value":[1700000000,"60"]}]`), nil
 				}
-				if bytes.Contains(body, []byte("scrape_interval(")) {
-					return &http.Response{
-						StatusCode: http.StatusBadGateway,
-						Header:     http.Header{"Content-Type": []string{"application/json"}},
-						Body:       io.NopCloser(strings.NewReader(`{"error":"boom"}`)),
-						Request:    req,
-					}, nil
-				}
-				<-req.Context().Done()
-				canceled.Add(1)
-				return nil, req.Context().Err()
 			}),
 		}
 		_, err := computeGetMetricStatus(context.Background(), client, benchConfig(), metricStatusRequest{
@@ -326,8 +375,30 @@ func TestComputeGetMetricStatus_ParallelAgeAndIntervalAndCancel(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "502") {
 			t.Fatalf("err = %v, want 502 error", err)
 		}
-		if canceled.Load() != 1 {
-			t.Fatalf("canceled age queries = %d, want 1", canceled.Load())
+	})
+
+	t.Run("age error wins over an earlier interval failure", func(t *testing.T) {
+		intervalFailed := make(chan struct{})
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body, _ := io.ReadAll(req.Body)
+				switch {
+				case bytes.Contains(body, []byte("count(last_over_time(")):
+					return jsonResponse(req, `[{"metric":{},"value":[1700000000,"2"]}]`), nil
+				case bytes.Contains(body, []byte("scrape_interval(")):
+					defer close(intervalFailed)
+					return statusResponse(req, http.StatusBadGateway), nil
+				default:
+					<-intervalFailed
+					return statusResponse(req, http.StatusServiceUnavailable), nil
+				}
+			}),
+		}
+		_, err := computeGetMetricStatus(context.Background(), client, benchConfig(), metricStatusRequest{
+			Args: GetMetricStatusArgs{Metric: "up", WindowMinutes: 60}, EndTime: 1700000000,
+		})
+		if err == nil || !strings.Contains(err.Error(), "503") {
+			t.Fatalf("err = %v, want age query 503 error", err)
 		}
 	})
 }
