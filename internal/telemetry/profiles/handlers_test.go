@@ -82,7 +82,7 @@ func TestGetFlamegraphHandler(t *testing.T) {
 	}
 
 	text := result.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, `"name": "main"`) || !strings.Contains(text, `"total_samples": 10`) {
+	if !strings.Contains(text, `"name":"main"`) || !strings.Contains(text, `"total_samples":10`) {
 		t.Fatalf("response=%s", text)
 	}
 }
@@ -106,7 +106,7 @@ func TestGetTopFunctionsHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := result.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, `"name": "hot"`) || !strings.Contains(text, `"self_samples": 8`) {
+	if !strings.Contains(text, `"name":"hot"`) || !strings.Contains(text, `"self_samples":8`) {
 		t.Fatalf("response=%s", text)
 	}
 }
@@ -133,7 +133,7 @@ func TestGetProfileSummaryHandler(t *testing.T) {
 	if !strings.Contains(text, "Top 2 CPU consumers for api are a, b, accounting for 100.0% of total self samples.") {
 		t.Fatalf("response=%s", text)
 	}
-	if strings.Contains(text, `"truncated": true`) {
+	if strings.Contains(text, `"truncated":true`) {
 		t.Fatalf("unexpected truncation on uncapped fixture: %s", text)
 	}
 }
@@ -162,7 +162,7 @@ func TestGetProfileServicesHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := result.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, `"name": "svc-a"`) || !strings.Contains(text, `"count": 2`) {
+	if !strings.Contains(text, `"name":"svc-a"`) || !strings.Contains(text, `"count":2`) {
 		t.Fatalf("response=%s", text)
 	}
 	if calls != 2 {
