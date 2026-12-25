@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
@@ -22,7 +23,17 @@ import (
 const (
 	IndexURL      = "https://last9.io/docs-index.json"
 	maxIndexBytes = 16 << 20
+	fetchTimeout  = 10 * time.Second
 )
+
+var querySynonyms = map[string][]string{
+	"k8s":        {"kubernetes"},
+	"kubernetes": {"k8s"},
+	"otel":       {"opentelemetry"},
+	"otlp":       {"opentelemetry"},
+	"promql":     {"prometheus"},
+	"pods":       {"pod"},
+}
 
 type Page struct {
 	URL         string    `json:"url"`
@@ -88,7 +99,7 @@ type Fetcher struct {
 	ttl    time.Duration
 
 	mu         sync.Mutex
-	index      *Index
+	index      *preparedIndex
 	etag       string
 	fetchedAt  time.Time
 	refreshing chan struct{}
@@ -97,7 +108,7 @@ type Fetcher struct {
 
 func NewFetcher(client *http.Client, url string) *Fetcher {
 	c := *client
-	c.Timeout = 10 * time.Second
+	c.Timeout = fetchTimeout
 	return &Fetcher{client: &c, url: url, ttl: time.Hour}
 }
 
@@ -115,44 +126,56 @@ func (f *Fetcher) Search(ctx context.Context, query string, limit int) ([]Hit, e
 	if err != nil {
 		return nil, err
 	}
-	return search(index, query, limit), nil
+	return index.search(query, limit), nil
 }
 
-func (f *Fetcher) load(ctx context.Context) (*Index, error) {
+func (f *Fetcher) load(ctx context.Context) (*preparedIndex, error) {
 	f.mu.Lock()
 	if f.index != nil && utils.Now().Sub(f.fetchedAt) < f.ttl {
 		index := f.index
 		f.mu.Unlock()
 		return index, nil
 	}
-	if wait := f.refreshing; wait != nil {
-		f.mu.Unlock()
-		select {
-		case <-wait:
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if f.index != nil {
-				return f.index, nil
-			}
-			return nil, f.refreshErr
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	wait := f.refreshing
+	if wait == nil {
+		wait = make(chan struct{})
+		f.refreshing = wait
+		etag := f.etag
+		// Detach leader cancellation so one dropped caller does not abort coalesced waiters.
+		go f.refresh(context.WithoutCancel(ctx), etag, wait)
 	}
-	f.refreshing = make(chan struct{})
-	etag := f.etag
 	f.mu.Unlock()
 
-	index, nextETag, notModified, err := f.fetch(ctx, etag)
+	select {
+	case <-wait:
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.index != nil {
+			return f.index, nil
+		}
+		return nil, f.refreshErr
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (f *Fetcher) refresh(baseCtx context.Context, etag string, wait chan struct{}) {
+	fetchCtx, cancel := context.WithTimeout(baseCtx, fetchTimeout)
+	defer cancel()
+	index, nextETag, notModified, err := f.fetch(fetchCtx, etag)
+	var prepared *preparedIndex
+	if err == nil && !notModified {
+		prepared = prepareIndex(index)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	defer close(f.refreshing)
+	defer close(wait)
 	f.refreshing = nil
 	if err == nil {
 		if notModified && f.index == nil {
 			err = fmt.Errorf("fetch docs index: HTTP 304 before an index was loaded")
 		} else if !notModified {
-			f.index = index
+			f.index = prepared
 			f.etag = nextETag
 		}
 		if err == nil {
@@ -160,10 +183,6 @@ func (f *Fetcher) load(ctx context.Context) (*Index, error) {
 		}
 	}
 	f.refreshErr = err
-	if f.index != nil {
-		return f.index, nil
-	}
-	return nil, err
 }
 
 func (f *Fetcher) fetch(ctx context.Context, etag string) (*Index, string, bool, error) {
@@ -202,86 +221,292 @@ func (f *Fetcher) fetch(ctx context.Context, etag string) (*Index, string, bool,
 	return &index, resp.Header.Get("ETag"), false, nil
 }
 
-type scoredHit struct {
-	Hit
-	score float64
+type indexedDoc struct {
+	title  string
+	url    string
+	text   string
+	norm   float64
+	pageID int32
+}
+
+type posting struct {
+	docID int32
+	tf    int32
+}
+
+type termEntry struct {
+	idf      float64
+	postings []posting
+}
+
+type searchScratch struct {
+	gen           uint32
+	docGen        []uint32
+	docScores     []float64
+	matched       []int32
+	pageGen       []uint32
+	pageBestDoc   []int32
+	pageBestScore []float64
+	matchedPages  []int32
+}
+
+type preparedIndex struct {
+	docs     []indexedDoc
+	numPages int
+	terms    map[string]termEntry
+	pool     sync.Pool
+}
+
+func prepareIndex(index *Index) *preparedIndex {
+	if index == nil || len(index.Pages) == 0 {
+		return &preparedIndex{}
+	}
+	totalDocs := 0
+	for i := range index.Pages {
+		totalDocs += len(index.Pages[i].Sections)
+	}
+	if totalDocs == 0 {
+		return &preparedIndex{}
+	}
+	docs := make([]indexedDoc, 0, totalDocs)
+	docLens := make([]int32, 0, totalDocs)
+	pageIDs := make(map[string]int32, len(index.Pages))
+	postings := make(map[string][]posting)
+	counts := make(map[string]int32)
+	var lowerBuf []byte
+	totalLength := 0
+
+	for i := range index.Pages {
+		page := &index.Pages[i]
+		if len(page.Sections) == 0 {
+			continue
+		}
+		pageID, ok := pageIDs[page.URL]
+		if !ok {
+			pageID = int32(len(pageIDs))
+			pageIDs[page.URL] = pageID
+		}
+		for j := range page.Sections {
+			section := &page.Sections[j]
+			clear(counts)
+			docLen := countWeightedTokens(counts, page.Title, 3, &lowerBuf)
+			docLen += countWeightedTokens(counts, section.Heading, 2, &lowerBuf)
+			docLen += countWeightedTokens(counts, page.Description, 1, &lowerBuf)
+			docLen += countWeightedTokens(counts, section.Text, 1, &lowerBuf)
+			totalLength += int(docLen)
+
+			docID := int32(len(docs))
+			url := page.URL
+			if section.Anchor != "" {
+				url += "#" + section.Anchor
+			}
+			docs = append(docs, indexedDoc{
+				title:  page.Title,
+				url:    url,
+				text:   section.Text,
+				pageID: pageID,
+			})
+			docLens = append(docLens, docLen)
+			for term, tf := range counts {
+				postings[term] = append(postings[term], posting{docID: docID, tf: tf})
+			}
+		}
+	}
+
+	avgLength := float64(totalLength) / float64(len(docs))
+	for i := range docs {
+		docs[i].norm = 1.2 * (0.25 + 0.75*float64(docLens[i])/avgLength)
+	}
+	terms := make(map[string]termEntry, len(postings))
+	numDocs := float64(len(docs))
+	for term, list := range postings {
+		df := float64(len(list))
+		idf := math.Log(1 + (numDocs-df+0.5)/(df+0.5))
+		terms[term] = termEntry{idf: idf, postings: list}
+	}
+	return &preparedIndex{
+		docs:     docs,
+		numPages: len(pageIDs),
+		terms:    terms,
+	}
+}
+
+func (p *preparedIndex) getScratch() *searchScratch {
+	if sc, ok := p.pool.Get().(*searchScratch); ok {
+		return sc
+	}
+	return &searchScratch{
+		docGen:        make([]uint32, len(p.docs)),
+		docScores:     make([]float64, len(p.docs)),
+		pageGen:       make([]uint32, p.numPages),
+		pageBestDoc:   make([]int32, p.numPages),
+		pageBestScore: make([]float64, p.numPages),
+	}
+}
+
+func (p *preparedIndex) putScratch(sc *searchScratch) {
+	p.pool.Put(sc)
+}
+
+func (p *preparedIndex) search(query string, limit int) []Hit {
+	if p == nil || len(p.docs) == 0 || limit <= 0 {
+		return nil
+	}
+	terms := expand(tokenize(query))
+	if len(terms) == 0 {
+		return nil
+	}
+	sc := p.getScratch()
+	defer p.putScratch(sc)
+
+	sc.gen++
+	if sc.gen == 0 {
+		clear(sc.docGen)
+		clear(sc.pageGen)
+		sc.gen = 1
+	}
+	gen := sc.gen
+	sc.matched = sc.matched[:0]
+	sc.matchedPages = sc.matchedPages[:0]
+
+	for _, term := range terms {
+		entry, ok := p.terms[term]
+		if !ok {
+			continue
+		}
+		for _, pos := range entry.postings {
+			tf := float64(pos.tf)
+			contrib := entry.idf * tf * 2.2 / (tf + p.docs[pos.docID].norm)
+			if sc.docGen[pos.docID] != gen {
+				sc.docGen[pos.docID] = gen
+				sc.docScores[pos.docID] = contrib
+				sc.matched = append(sc.matched, pos.docID)
+			} else {
+				sc.docScores[pos.docID] += contrib
+			}
+		}
+	}
+	if len(sc.matched) == 0 {
+		return nil
+	}
+	for _, docID := range sc.matched {
+		score := sc.docScores[docID]
+		pageID := p.docs[docID].pageID
+		if sc.pageGen[pageID] != gen {
+			sc.pageGen[pageID] = gen
+			sc.pageBestDoc[pageID] = docID
+			sc.pageBestScore[pageID] = score
+			sc.matchedPages = append(sc.matchedPages, pageID)
+		} else if score > sc.pageBestScore[pageID] || (score == sc.pageBestScore[pageID] && docID < sc.pageBestDoc[pageID]) {
+			sc.pageBestDoc[pageID] = docID
+			sc.pageBestScore[pageID] = score
+		}
+	}
+
+	type rankedDoc struct {
+		docID int32
+		score float64
+	}
+	better := func(a, b rankedDoc) bool {
+		if a.score == b.score {
+			return p.docs[a.docID].url < p.docs[b.docID].url
+		}
+		return a.score > b.score
+	}
+	var top []rankedDoc
+	if limit <= 5 {
+		var buf [5]rankedDoc
+		top = buf[:0]
+		for _, pageID := range sc.matchedPages {
+			cand := rankedDoc{docID: sc.pageBestDoc[pageID], score: sc.pageBestScore[pageID]}
+			if len(top) == limit && !better(cand, top[limit-1]) {
+				continue
+			}
+			if len(top) < limit {
+				top = append(top, cand)
+			} else {
+				top[limit-1] = cand
+			}
+			for i := len(top) - 1; i > 0 && better(top[i], top[i-1]); i-- {
+				top[i], top[i-1] = top[i-1], top[i]
+			}
+		}
+	} else {
+		top = make([]rankedDoc, len(sc.matchedPages))
+		for i, pageID := range sc.matchedPages {
+			top[i] = rankedDoc{docID: sc.pageBestDoc[pageID], score: sc.pageBestScore[pageID]}
+		}
+		sort.Slice(top, func(i, j int) bool { return better(top[i], top[j]) })
+		if len(top) > limit {
+			top = top[:limit]
+		}
+	}
+	hits := make([]Hit, len(top))
+	for i, r := range top {
+		doc := p.docs[r.docID]
+		hits[i] = Hit{Title: doc.title, URL: doc.url, Excerpt: excerpt(doc.text)}
+	}
+	return hits
 }
 
 func search(index *Index, query string, limit int) []Hit {
-	terms := expand(tokenize(query))
-	type document struct {
-		page    Page
-		section Section
-		terms   []string
-	}
-	var docs []document
-	for _, page := range index.Pages {
-		for _, section := range page.Sections {
-			weighted := strings.Repeat(page.Title+" ", 3) + strings.Repeat(section.Heading+" ", 2) + page.Description + " " + section.Text
-			docs = append(docs, document{page: page, section: section, terms: tokenize(weighted)})
+	return prepareIndex(index).search(query, limit)
+}
+
+func countWeightedTokens(dst map[string]int32, s string, weight int32, buf *[]byte) int32 {
+	if !isASCII(s) {
+		tokens := tokenize(s)
+		for _, tok := range tokens {
+			dst[tok] += weight
 		}
+		return int32(len(tokens)) * weight
 	}
-	if len(docs) == 0 {
-		return nil
-	}
-	df := make(map[string]int)
-	totalLength := 0
-	for _, doc := range docs {
-		totalLength += len(doc.terms)
-		seen := make(map[string]bool)
-		for _, term := range doc.terms {
-			if !seen[term] {
-				df[term]++
-				seen[term] = true
+	var count int32
+	for i := 0; i < len(s); {
+		for i < len(s) && !isASCIIAlnum(s[i]) {
+			i++
+		}
+		start := i
+		hasUpper := false
+		for i < len(s) && isASCIIAlnum(s[i]) {
+			if s[i] >= 'A' && s[i] <= 'Z' {
+				hasUpper = true
 			}
+			i++
 		}
-	}
-	avgLength := float64(totalLength) / float64(len(docs))
-	best := make(map[string]scoredHit)
-	for _, doc := range docs {
-		counts := make(map[string]int)
-		for _, term := range doc.terms {
-			counts[term]++
+		if i == start {
+			break
 		}
-		score := 0.0
-		for _, term := range terms {
-			tf := float64(counts[term])
-			if tf == 0 {
-				continue
+		if !hasUpper {
+			dst[s[start:i]] += weight
+		} else {
+			b := (*buf)[:0]
+			for j := start; j < i; j++ {
+				c := s[j]
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				b = append(b, c)
 			}
-			idf := math.Log(1 + (float64(len(docs)-df[term])+0.5)/(float64(df[term])+0.5))
-			score += idf * tf * 2.2 / (tf + 1.2*(0.25+0.75*float64(len(doc.terms))/avgLength))
+			*buf = b
+			dst[string(b)] += weight
 		}
-		if score == 0 {
-			continue
-		}
-		url := doc.page.URL
-		if doc.section.Anchor != "" {
-			url += "#" + doc.section.Anchor
-		}
-		hit := scoredHit{Hit: Hit{Title: doc.page.Title, URL: url, Excerpt: excerpt(doc.section.Text)}, score: score}
-		if old, ok := best[doc.page.URL]; !ok || hit.score > old.score {
-			best[doc.page.URL] = hit
+		count++
+	}
+	return count * weight
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
 		}
 	}
-	ranked := make([]scoredHit, 0, len(best))
-	for _, hit := range best {
-		ranked = append(ranked, hit)
-	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].score == ranked[j].score {
-			return ranked[i].URL < ranked[j].URL
-		}
-		return ranked[i].score > ranked[j].score
-	})
-	if len(ranked) > limit {
-		ranked = ranked[:limit]
-	}
-	hits := make([]Hit, len(ranked))
-	for i := range ranked {
-		hits[i] = ranked[i].Hit
-	}
-	return hits
+	return true
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
 func tokenize(s string) []string {
@@ -289,27 +514,45 @@ func tokenize(s string) []string {
 }
 
 func expand(terms []string) []string {
-	synonyms := map[string][]string{
-		"k8s": {"kubernetes"}, "kubernetes": {"k8s"},
-		"otel": {"opentelemetry"}, "otlp": {"opentelemetry"},
-		"promql": {"prometheus"}, "pods": {"pod"},
+	if len(terms) == 0 {
+		return nil
 	}
-	out := append([]string(nil), terms...)
+	out := make([]string, len(terms), len(terms)*2)
+	copy(out, terms)
 	for _, term := range terms {
-		out = append(out, synonyms[term]...)
+		out = append(out, querySynonyms[term]...)
 	}
 	return out
 }
 
 func excerpt(text string) string {
 	text = strings.Join(strings.Fields(text), " ")
-	runes := []rune(text)
-	if len(runes) <= 800 {
+	if len(text) <= 800 {
 		return text
 	}
-	cut := strings.LastIndex(string(runes[:801]), " ")
-	if cut <= 0 {
-		return string(runes[:800])
+	count := 0
+	end800 := 0
+	lastSpace := -1
+	for i, r := range text {
+		if count == 800 {
+			end800 = i
+		}
+		if count == 801 {
+			if lastSpace <= 0 {
+				return text[:end800]
+			}
+			return text[:lastSpace]
+		}
+		if r == ' ' {
+			lastSpace = i
+		}
+		count++
 	}
-	return string(runes)[:cut]
+	if count <= 800 {
+		return text
+	}
+	if lastSpace <= 0 {
+		return text[:end800]
+	}
+	return text[:lastSpace]
 }
