@@ -37,7 +37,7 @@
 {{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
 {{- $updateLoop := tools "update_loop" -}}
 {{- $loopLifecycle := tools "set_loop_lifecycle" -}}
-{{- $runLoop := tools "run_loop" -}}
+{{- $runLoop := tools "run_loop" "preview_loop" -}}
 {{- $deleteLoop := tools "delete_loop" -}}
 Last9 observability for the caller's organization. Discover names first, answer with the most specific tool, and treat writes with care.
 {{- if or $overview $time}}
