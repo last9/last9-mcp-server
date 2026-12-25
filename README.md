@@ -619,6 +619,7 @@ Each row carries `fingerprint` (8 hex chars hashing `exception_type:service_name
 ### get_service_summary
 
 - `start_time_iso` / `end_time_iso` (string, optional)
+- `service_name` (string, optional): Exact service name; surrounding spaces are trimmed. Omit or leave empty to rank every service; a blank value is refused. Returns counts only; `get_service_performance_details` has latency, apdex and error rate.
 - `env` (string, optional): PromQL regex. Defaults to `.*`. Exact match needs anchors (e.g. `^prod$`).
 - `sort_by` (string, optional): `request_count` (default), `throughput_rpm`, `http_4xx_count`, `http_5xx_count`, or `grpc_error_count`.
 - `limit` (integer, optional): Max ranked rows. Omit or 0 means 10; values above 100 clamp to 100.
