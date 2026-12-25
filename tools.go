@@ -1278,28 +1278,28 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "create_loop",
 		Annotations: writeTool("Create Loop", false, false),
 		Description: prompts.CreateLoopDescription,
-	}, "get_loop for the returned loop_id",
+	}, "list_loops with query set to the loop name",
 		loops.NewCreateLoopHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_alert_investigation_loop",
 		Annotations: writeTool("Create Alert Investigation Loop", false, false),
 		Description: prompts.CreateAlertInvestigationLoopDescription,
-	}, "get_loop for the returned loop_id",
+	}, "list_loops with query set to the loop name",
 		loops.NewCreateAlertInvestigationLoopHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_dashboard_report_loop",
 		Annotations: writeTool("Create Dashboard Report Loop", false, false),
 		Description: prompts.CreateDashboardReportLoopDescription,
-	}, "get_loop for the returned loop_id",
+	}, "list_loops with query set to the loop name",
 		loops.NewCreateDashboardReportLoopHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_alert_health_loop",
 		Annotations: writeTool("Create Alert Health Loop", false, false),
 		Description: prompts.CreateAlertHealthLoopDescription,
-	}, "get_loop for the returned loop_id",
+	}, "list_loops with query set to the loop name",
 		loops.NewCreateAlertHealthLoopHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
