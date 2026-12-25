@@ -31,7 +31,7 @@ Pass JSON stages in `logjson_query`, never `pipeline`.
 Manual: `last9://reference/logjson`
 
 ## When to use
-Severity-less exception investigations, counts, percentiles, ad-hoc filters.
+Log-heavy or severity-less exception investigations: `get_logs` aggregate (even known service), counts, percentiles, ad-hoc filters.
 
 ## When not to use
 - Known-service raw lines: `get_service_logs`

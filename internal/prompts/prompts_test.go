@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "be894a1488e42a8adaabfffc742b9aef93b0cc112957a8c6ed7655df2f011ba4"
+	const want = "bb36d04cc6de4874ec10e445fb94a21c1593d9982b5d1cb8e3c8554dd39326c1"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
