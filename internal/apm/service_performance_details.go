@@ -455,7 +455,7 @@ type ServicePerformanceDetailsArgs struct {
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Ignored with both bounds."`
-	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. For regex use get_service_summary."`
+	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. No other regex."`
 	TopN            int     `json:"top_n,omitempty" jsonschema:"Max entries per top_operations list (by_response_time, by_error_rate) and in top_errors (default: 5, or 10 with include_series=true; 0 or less uses the default). Values above 100 clamp to 100."`
 	IncludeSeries   bool    `json:"include_series,omitempty" jsonschema:"(Optional) true returns every point of every time series (hundreds of KB to MBs). Default false: per-series percentiles, baseline delta and change points."`
 }
@@ -463,13 +463,6 @@ type ServicePerformanceDetailsArgs struct {
 type servicePerformanceScope struct {
 	start, end                         int64
 	envPattern, literalEnv, envDisplay string
-}
-
-// CheckServicePerformanceDetailsArgs returns the error get_service_performance_details
-// gives args before any query, so callers can tell whether a call they name will be accepted.
-func CheckServicePerformanceDetailsArgs(args ServicePerformanceDetailsArgs) error {
-	_, err := resolveServicePerformanceScope(args)
-	return err
 }
 
 func resolveServicePerformanceScope(args ServicePerformanceDetailsArgs) (servicePerformanceScope, error) {
