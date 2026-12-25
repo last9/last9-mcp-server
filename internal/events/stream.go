@@ -73,7 +73,8 @@ func RunStream(
 		cursor = occurrence.Cursor
 	}
 
-	pollInterval := streamPollInterval(initialPoll.NextPollMs, manager.defaultPollMs)
+	// Heartbeats are sent from this loop, so a slower nextPollMs hint must not pace it.
+	pollInterval := streamPollInterval(manager.defaultPollMs, manager.defaultPollMs)
 	lastSignal := manager.now()
 
 	pollTimer := time.NewTimer(pollInterval)
@@ -125,7 +126,7 @@ func RunStream(
 				lastSignal = manager.now()
 			}
 
-			pollTimer.Reset(streamPollInterval(polled.NextPollMs, manager.defaultPollMs))
+			pollTimer.Reset(pollInterval)
 		}
 	}
 }

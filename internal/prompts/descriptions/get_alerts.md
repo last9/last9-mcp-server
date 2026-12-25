@@ -1,7 +1,7 @@
 `state`: `firing`/`normal`; omit for all, never null/`"all"`.
 - time_iso: Preferred RFC3339 at/before now; up to 5 seconds of clock skew. For time_iso and timestamp, omit both only for a current-time snapshot.
 - timestamp: Deprecated Unix seconds alias.
-- window: Seconds; overrides lookback_minutes.
+- window: Seconds, max 3600 (1h; 30m is 1800); overrides lookback_minutes.
 
 ## When to use
 Alerts now or in any past interval up to 1 hour: always one call (default window 15 minutes). Use explicit dates directly.
