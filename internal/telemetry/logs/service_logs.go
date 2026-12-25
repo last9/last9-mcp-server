@@ -196,12 +196,14 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			meta["last9/coverage"] = coverage
 		}
 		var rawResponse, response any
+		var rawJSON []byte
 		summarized := false
 		if args.ResponseMode != logResponseModeRaw {
 			rawResultOverBudget := false
 			if summaryModeNeedsRawSize("streams", len(logs.Logs)) {
 				rawResponse = projectServiceLogsResponse(req, logs)
-				rawJSON, err := json.MarshalIndent(rawResponse, "", "  ")
+				var err error
+				rawJSON, err = json.Marshal(rawResponse)
 				if err != nil {
 					return nil, nil, fmt.Errorf("failed to format response: %w", err)
 				}
@@ -216,15 +218,21 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 				summarized = true
 			}
 		}
-		if !summarized {
-			if rawResponse == nil {
-				rawResponse = projectServiceLogsResponse(req, logs)
+		var responseJSON []byte
+		if !summarized && rawJSON != nil {
+			responseJSON = rawJSON
+		} else {
+			if !summarized {
+				if rawResponse == nil {
+					rawResponse = projectServiceLogsResponse(req, logs)
+				}
+				response = rawResponse
 			}
-			response = rawResponse
-		}
-		responseJSON, err := json.MarshalIndent(response, "", "  ")
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to format response: %w", err)
+			var err error
+			responseJSON, err = json.Marshal(response)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to format response: %w", err)
+			}
 		}
 
 		full := &mcp.CallToolResult{
@@ -264,7 +272,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			if metadata != nil {
 				projected["l9_time"] = metadata
 			}
-			encoded, err := json.MarshalIndent(projected, "", "  ")
+			encoded, err := json.Marshal(projected)
 			if err != nil {
 				return nil, err
 			}
