@@ -74,6 +74,7 @@ func TestNoRawTimeNowInQueryWindows(t *testing.T) {
 		"test_helpers.go":               true, // fixture token expiry
 		"user_token_verifier.go":        true, // token expiry
 		"user_token_middleware.go":      true, // token expiry
+		"logindex.go":                   true, // cache TTL
 	}
 	root := filepath.Join("..", "..")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
