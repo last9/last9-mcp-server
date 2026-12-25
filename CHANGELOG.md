@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- Tool responses for logs, service logs, log patterns, log attributes, traces, alert rule state, profiles, Grafana, and resource links are now serialized as compact JSON (`json.Marshal`) instead of pretty-printed JSON, reducing response bytes and token usage; `get_service_logs` also reuses the marshaled raw payload instead of marshaling it twice when returning raw mode.
 - Bumped `github.com/last9/mcp-go-sdk` 0.1.9 → 0.1.10 (#971).
 - `get_logs` scan-error guidance now recommends `$containsWords` (for full IDs/tokens, using the token index) instead of `$contains`, and `get_logs` and `get_log_patterns` classify HTTP 429 responses as `rate_limited` with narrowing guidance instead of a plain error; the `Retry-After` header is not surfaced (#958).
 - `list_loop_templates` returns typed `required_params` and `optional_params` (`name`, `type`, `default`, `options`, `example`), derives `connectors` from template graphs when omitted, and excludes unavailable templates by default (`include_unavailable: true` to include them) (#957).
