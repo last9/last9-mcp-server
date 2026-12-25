@@ -2,6 +2,7 @@ package alerting
 
 import (
 	"context"
+	"errors"
 
 	"fmt"
 
@@ -37,6 +38,10 @@ func FetchAlertsMonitor(ctx context.Context, client *http.Client, cfg models.Con
 const DefaultAlertsWindow = 15 * time.Minute
 
 const alertSnapshotClockSkew = 5 * time.Second
+
+// Many MCP clients give up on a call after 60 seconds, so stop first and leave
+// the agent an answer it can act on. A var so tests can shorten it.
+var getAlertsTimeout = 45 * time.Second
 
 type GetAlertsArgs struct {
 	Limit           *int    `json:"limit,omitempty" jsonschema:"Positive cross-rule cap after filtering, default unlimited"`
@@ -109,8 +114,13 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 			return nil, nil, fmt.Errorf("alert snapshot time is in the future. Omit time_iso and timestamp for a snapshot as of now, or supply a past time for a historical snapshot.")
 		}
 
-		alertsResp, err := FetchAlertsMonitor(ctx, client, cfg, AlertsMonitorQuery{Timestamp: timestamp, Window: window, State: args.State})
+		fetchCtx, cancel := context.WithTimeout(ctx, getAlertsTimeout)
+		defer cancel()
+		alertsResp, err := FetchAlertsMonitor(fetchCtx, client, cfg, AlertsMonitorQuery{Timestamp: timestamp, Window: window, State: args.State})
 		if err != nil {
+			if ctx.Err() == nil && errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+				return getAlertsTimeoutResult(), nil, nil
+			}
 			if message, ok := utils.ExpectedEmptyStateMessage(err); ok {
 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: message}}}, AlertsResponse{AlertRules: []AlertRuleData{}}, nil
 			}
@@ -243,6 +253,15 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 			},
 		}, alertsResp, nil
 	}
+}
+
+func getAlertsTimeoutResult() *mcp.CallToolResult {
+	result := utils.ToolErrorResult(fmt.Sprintf("get_alerts stopped after %s because the alerts API had not answered. Which alerts are firing is unknown; do not report that none are. Retry at most once. If it times out again, tell the user the alerts API is not responding.", getAlertsTimeout))
+	result.Meta = mcp.Meta{
+		utils.ErrorTypeMetaKey:     utils.SystemErrorType,
+		utils.GuidanceCauseMetaKey: utils.GuidanceCauseTimeout,
+	}
+	return result
 }
 
 func firstAlertInstances(rules []AlertRuleData, limit int) []AlertRuleData {
