@@ -14,5 +14,6 @@ Load the focused skill under `references/skills/` that matches the task. Availab
 - `last9-dashboards`
 - `last9-query-languages`
 - `on-call-runbook`
+- `otel-instrumentation-audit`
 - `rum-setup`
 - `scoped-log-attribute-discovery`
