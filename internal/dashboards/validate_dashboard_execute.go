@@ -116,17 +116,11 @@ func newParsedWindow(parsed *validatedDashboardArgs) *parsedWindow {
 		w.start, w.startErr = parseValidateISO(parsed.window["start"])
 		w.end, w.endErr = parseValidateISO(parsed.window["end"])
 	}
-	builtins := make(map[string]string, len(builtinDefaults))
-	for k, v := range builtinDefaults {
-		builtins[k] = v
+	if w.startErr == nil && w.endErr == nil {
+		w.builtins = windowRangeBuiltins(w.start, w.end)
+	} else {
+		w.builtins = windowRangeBuiltins(time.Time{}, time.Time{})
 	}
-	if w.startErr == nil && w.endErr == nil && w.end.After(w.start) {
-		duration := w.end.Sub(w.start)
-		builtins["__range"] = formatPromRange(duration)
-		builtins["__range_s"] = fmt.Sprintf("%d", int64(duration/time.Second))
-		builtins["__range_ms"] = fmt.Sprintf("%d", duration.Milliseconds())
-	}
-	w.builtins = builtins
 	return w
 }
 
