@@ -37,7 +37,8 @@
 {{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
 {{- $loopCreate := tools "create_loop" "create_alert_investigation_loop" "create_dashboard_report_loop" "create_alert_health_loop" -}}
 {{- $updateLoop := tools "update_loop" -}}
-{{- $runLoop := tools "run_loop" "preview_loop" -}}
+{{- $runLoop := tools "run_loop" -}}
+{{- $previewLoop := tools "preview_loop" -}}
 {{- $loopLifecycle := tools "set_loop_lifecycle" -}}
 {{- $deleteLoop := tools "delete_loop" -}}
 Last9 observability for the caller's organization. Discover names first, answer with the most specific tool, and treat writes with care.
@@ -201,7 +202,7 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 - List existing remapping rules of the same type with {{.}} before adding one.
 {{- end}}
 {{- end}}
-{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule $loopCreate $updateLoop $runLoop $loopLifecycle $deleteLoop}}
+{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule $loopCreate $updateLoop $runLoop $previewLoop $loopLifecycle $deleteLoop}}
 
 ## Write tools
 {{- with $create}}
@@ -212,6 +213,9 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 {{- end}}
 {{- if or $loopCreate $updateLoop}}
 - Loops: {{with $loopCreate}}create with {{.}}{{end}}{{if and $loopCreate $updateLoop}}; {{end}}{{with $updateLoop}}change with {{.}}{{end}}.
+{{- end}}
+{{- with $previewLoop}}
+- Preview a starter template or unsaved loop graph with {{.}} before creating it; nothing is saved.
 {{- end}}
 {{- if or $runLoop $loopLifecycle $deleteLoop}}
 - {{with $runLoop}}Dry-run a loop with {{.}}.{{end}}{{if and $runLoop (or $loopLifecycle $deleteLoop)}} {{end}}{{if or $loopLifecycle $deleteLoop}}Before {{with $loopLifecycle}}{{.}} makes {{if $runLoop}}it{{else}}a loop{{end}} live{{end}}{{if and $loopLifecycle $deleteLoop}} or {{end}}{{with $deleteLoop}}{{.}} removes {{if or $runLoop $loopLifecycle}}it{{else}}a loop{{end}}{{end}}, ask the user and wait for a yes; the request itself is not a yes.{{end}}
