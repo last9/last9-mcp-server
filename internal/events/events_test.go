@@ -1488,7 +1488,8 @@ func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
 	refreshToken := "stable-refresh-token"
 	key := sha256.Sum256([]byte("last9-mcp-events-cursor\x00" + refreshToken))
 	seed := &Manager{cursorKey: key[:]}
-	authorizationContext := sealedTestToken(t, seed, "subscriber-token", "")
+	const callbackURL = "https://subscriber.example/hook"
+	authorizationContext := sealedTestToken(t, seed, "subscriber-token", callbackURL)
 	cursor, err := encodeCursor(cursorState{
 		Version: cursorVersion,
 		Event:   EventAlertStateChanged,
@@ -1505,7 +1506,7 @@ func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/mcp_event_subscriptions":
 			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []map[string]any{{
-				"id": "sub", "event_name": EventAlertStateChanged, "cursor": cursor,
+				"id": "sub", "event_name": EventAlertStateChanged, "callback_url": callbackURL, "cursor": cursor,
 				"expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "authorization_context": authorizationContext,
 			}}})
 		case r.Method == http.MethodGet && r.URL.Path == "/alerts/monitor":
@@ -1513,6 +1514,12 @@ func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
 				{"rule_id": "rule", "rule_name": "Rule", "state": "firing", "alerts": []any{}},
 			}})
 		case r.Method == http.MethodPost && r.URL.Path == "/mcp_event_subscriptions/sub/deliver":
+			var body struct {
+				CallbackURL string `json:"callback_url"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.CallbackURL != callbackURL {
+				t.Errorf("delivery callback_url = %q, %v; want %q", body.CallbackURL, err, callbackURL)
+			}
 			delivered <- token
 			_ = json.NewEncoder(w).Encode(map[string]any{"delivered": true, "subscription_id": "sub", "event_id": "event"})
 		default:
