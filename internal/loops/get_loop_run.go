@@ -15,7 +15,7 @@ import (
 )
 
 type GetLoopRunArgs struct {
-	RunID  string `json:"run_id" jsonschema:"(Required) Run id from run_loop or get_loop"`
+	RunID  string `json:"run_id" jsonschema:"(Required) Run id returned by a loop run or by get_loop"`
 	StepID string `json:"step_id,omitempty" jsonschema:"Optional step id or node_id to fetch full input/output for one step"`
 }
 
