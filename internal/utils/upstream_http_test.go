@@ -239,3 +239,39 @@ func TestNewUpstreamHTTPErrorKeeps4xxBodyOutOfMessage(t *testing.T) {
 		}
 	}
 }
+
+type repeatByteReader struct{ b byte }
+
+func (r repeatByteReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r.b
+	}
+	return len(p), nil
+}
+
+func TestReadResponseBody(t *testing.T) {
+	t.Run("within limit", func(t *testing.T) {
+		got, err := ReadResponseBody(strings.NewReader("hello"), 5)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if string(got) != "hello" {
+			t.Fatalf("got %q, want %q", got, "hello")
+		}
+	})
+
+	t.Run("exceeds explicit limit", func(t *testing.T) {
+		_, err := ReadResponseBody(strings.NewReader("hello!"), 5)
+		if err == nil || !strings.Contains(err.Error(), "exceeds 5 bytes") {
+			t.Fatalf("want size-exceeded error, got %v", err)
+		}
+	})
+
+	t.Run("exceeds default 32 MiB limit", func(t *testing.T) {
+		r := io.LimitReader(repeatByteReader{'a'}, DefaultMaxResponseBytes+1)
+		_, err := ReadResponseBody(r, 0)
+		if err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("want default size-exceeded error, got %v", err)
+		}
+	})
+}

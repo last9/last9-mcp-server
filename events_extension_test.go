@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -802,5 +804,160 @@ func TestNotifyTransportDeliversNotifications(t *testing.T) {
 	}
 	if err := sender.SendNotification(context.Background(), events.NotifyActive, active); err != nil {
 		t.Fatalf("SendNotification failed: %v", err)
+	}
+}
+
+type stubRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f stubRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+type countingSubscriptionStore struct {
+	listCalls atomic.Int32
+}
+
+func (s *countingSubscriptionStore) CreateOrRefresh(_ context.Context, record events.SubscriptionRecord) (events.SubscriptionRecord, error) {
+	if record.ID == "" {
+		record.ID = "sub-1"
+	}
+	record.DeliveryStatus = "healthy"
+	return record, nil
+}
+
+func (s *countingSubscriptionStore) Delete(context.Context, string) error { return nil }
+
+func (s *countingSubscriptionStore) ListActive(context.Context) ([]events.SubscriptionRecord, error) {
+	s.listCalls.Add(1)
+	return nil, nil
+}
+
+func (s *countingSubscriptionStore) Deliver(context.Context, events.SubscriptionRecord, events.EventOccurrence, string) error {
+	return nil
+}
+
+func (s *countingSubscriptionStore) CommitCursor(context.Context, events.SubscriptionRecord, string) error {
+	return nil
+}
+
+func hasRunningWebhookDispatcher() bool {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	return bytes.Contains(buf, []byte("events.(*Manager).startWebhookDispatcher"))
+}
+
+func TestStdioStartupDoesNotPollWebhooksUntilSubscribe(t *testing.T) {
+	cfg := testToolRegistrationConfig()
+	reg := newStdioSessionRegistry(cfg)
+	defer reg.closeEventManagers()
+	if reg.recoveryManager == nil {
+		t.Fatal("stdio session registry missing lazy recovery manager")
+	}
+	recoveryStore := &countingSubscriptionStore{}
+	reg.recoveryManager.SetSubscriptionStoreForTests(recoveryStore)
+	reg.recoveryManager.SetWebhookTimingForTests(5)
+
+	srv, err := buildServerWithRegistry(cfg, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown(context.Background())
+
+	time.Sleep(40 * time.Millisecond)
+	if got := recoveryStore.listCalls.Load(); got != 0 {
+		t.Fatalf("idle stdio startup made %d ListActive calls, want 0", got)
+	}
+	if hasRunningWebhookDispatcher() {
+		t.Fatal("idle stdio startup started a webhook dispatcher goroutine")
+	}
+
+	// Verify invoking events/subscribe lazy-starts the registry's recovery dispatcher.
+	stubClient := &http.Client{
+		Transport: stubRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"timestamp":1765965600,"window":900,"alert_rules":[]}`)),
+			}, nil
+		}),
+	}
+	servingMgr := events.NewManager(stubClient, cfg, nil)
+	servingMgr.SetSubscriptionStoreForTests(&countingSubscriptionStore{})
+	mcpSrv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	if err := registerEventsMethods(eventMethodRegistration{
+		server:         mcpSrv,
+		manager:        servingMgr,
+		registry:       reg,
+		allowMutations: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := mcpSrv.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](client, "events/subscribe"); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := client.Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	if _, err := mcp.CallCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](
+		context.Background(), cs, "events/subscribe", &events.SubscribeEventsParams{
+			Name: events.EventAlertStateChanged,
+			Delivery: events.DeliveryConfig{
+				Mode:   events.DeliveryModeWebhook,
+				URL:    "https://callback.example/hook",
+				Secret: "whsec_dGVzdA==",
+			},
+		},
+	); err != nil {
+		t.Fatalf("events/subscribe failed: %v", err)
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for recoveryStore.listCalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := recoveryStore.listCalls.Load(); got == 0 {
+		t.Fatal("events/subscribe did not lazy-start the recovery webhook dispatcher")
+	}
+}
+
+func TestReadOnlyModeStartsNoWebhookPoller(t *testing.T) {
+	cfg := testToolRegistrationConfig()
+	cfg.ToolFilter.ReadOnly = true
+
+	stdioReg := newStdioSessionRegistry(cfg)
+	defer stdioReg.closeEventManagers()
+	if stdioReg.recoveryManager != nil {
+		t.Fatal("read-only stdio registry created a recovery manager")
+	}
+	stdioReg.startWebhookDispatcher()
+
+	_, httpReg := toolsetServerBuilderWithRegistry(cfg)
+	defer httpReg.closeEventManagers()
+	if httpReg.recoveryManager != nil {
+		t.Fatal("read-only HTTP registry created a recovery manager")
+	}
+	httpReg.startWebhookDispatcher()
+
+	if hasRunningWebhookDispatcher() {
+		t.Fatal("read-only mode started a webhook dispatcher goroutine")
 	}
 }
