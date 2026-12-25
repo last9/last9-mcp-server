@@ -259,8 +259,34 @@ type chunkStatusError struct{ err error }
 func (e *chunkStatusError) Error() string { return e.err.Error() }
 func (e *chunkStatusError) Unwrap() error { return e.err }
 
+// perfChunkRun is what every metric of one get_service_performance_details
+// call shares: the upstream, the chunked window and one in-flight bound.
+type perfChunkRun struct {
+	client *http.Client
+	cfg    models.Config
+	chunks []perfDetailsChunk
+	sem    chan struct{}
+}
+
+// perfRangeQuery describes one range-vector metric; label names it in status
+// errors and parseErrMsg in parse errors.
+type perfRangeQuery struct {
+	build       func(perfDetailsChunk) string
+	label       string
+	parseErrMsg string
+}
+
+// perfTopKQuery describes one top-k instant metric; build receives the
+// chunk's clamped width selector, and keyFn/parseVal decode each row.
+type perfTopKQuery[V float64 | int64] struct {
+	build    func(c perfDetailsChunk, windowSelector string) string
+	keyFn    func(m map[string]string) (string, bool)
+	parseVal func(s string) (V, bool)
+	label    string
+}
+
 // fetchChunkedRangeSeries runs a range-vector query once per chunk (via
-// buildQuery) in parallel (bounded by perfDetailsMaxConcurrency) and merges
+// q.build) in parallel (bounded by perfDetailsMaxConcurrency) and merges
 // the results with mergeChunkedSeries.
 //
 // The constants.PerChunkHTTPTimeout bound is applied per chunk only for
@@ -272,7 +298,7 @@ func (e *chunkStatusError) Unwrap() error { return e.err }
 //
 // For a single-chunk (unchunked, <=35 day) call: a read error or a parse
 // error aborts the whole call immediately, matching the pre-chunking
-// behavior exactly (same error text/wrapping via parseErrMsg). A non-2xx
+// behavior exactly (same error text/wrapping via q.parseErrMsg). A non-2xx
 // status response instead stays soft — appended to partialErrors (with no
 // chunk-bounds prefix, since there's only one "chunk") and the call still
 // succeeds — which also matches the pre-chunking behavior exactly (non-2xx
@@ -280,9 +306,10 @@ func (e *chunkStatusError) Unwrap() error { return e.err }
 // chunked (>1 chunk) call, all three failure kinds on any one chunk are
 // recorded in partialErrors (with that chunk's time bounds) and skipped so
 // the rest keep merging.
-func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg models.Config, chunks []perfDetailsChunk, sem chan struct{}, buildQuery func(perfDetailsChunk) string, label, parseErrMsg string, partialErrors *[]string) ([]TimeSeries, error) {
+func fetchChunkedRangeSeries(ctx context.Context, run perfChunkRun, q perfRangeQuery, partialErrors *[]string) ([]TimeSeries, error) {
+	chunks := run.chunks
 	singleChunk := len(chunks) == 1
-	results := runPerfChunks(ctx, chunks, sem,
+	results := runPerfChunks(ctx, chunks, run.sem,
 		func(cctx context.Context, c perfDetailsChunk) ([]TimeSeries, error) {
 			chunkCtx := cctx
 			if !singleChunk {
@@ -292,7 +319,7 @@ func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg model
 			}
 
 			httpResp, err := utils.MakePromRangeAPIQuery(
-				chunkCtx, client, buildQuery(c), c.start, c.end, cfg,
+				chunkCtx, run.client, q.build(c), c.start, c.end, run.cfg,
 				utils.PromResolution{MaxDataPoints: perfDetailsMaxDataPoints},
 			)
 			if err != nil {
@@ -301,7 +328,7 @@ func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg model
 			defer httpResp.Body.Close()
 
 			if httpResp.StatusCode != http.StatusOK {
-				return nil, &chunkStatusError{promErr(httpResp, label)}
+				return nil, &chunkStatusError{promErr(httpResp, q.label)}
 			}
 			data, err := io.ReadAll(httpResp.Body)
 			if err != nil {
@@ -309,7 +336,7 @@ func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg model
 			}
 			seriesList, err := parsePromTimeSeries(data)
 			if err != nil {
-				return nil, fmt.Errorf("failed to parse %s: %w", parseErrMsg, err)
+				return nil, fmt.Errorf("failed to parse %s: %w", q.parseErrMsg, err)
 			}
 			return seriesList, nil
 		})
@@ -334,9 +361,9 @@ func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg model
 }
 
 // fetchChunkedTopK runs an instant-query top-k-style query once per chunk
-// (via buildQuery, given the chunk and its own clamped width selector) in
+// (via q.build, given the chunk and its own clamped width selector) in
 // parallel, decodes each chunk's response into a flat list of single-key
-// maps via keyFn/parseVal, and returns the per-chunk results unmerged —
+// maps via q.keyFn/q.parseVal, and returns the per-chunk results unmerged —
 // callers apply the domain-specific merge (mergeTopFloat/mergeTopInt64).
 //
 // Failure handling matches fetchChunkedRangeSeries: on the single-chunk
@@ -349,20 +376,10 @@ func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg model
 // applied per chunk only for genuinely chunked (>1 chunk) calls; a
 // single-chunk call runs under the caller's own ambient context with no
 // added timeout, matching pre-chunking behavior.
-func fetchChunkedTopK[V float64 | int64](
-	ctx context.Context,
-	client *http.Client,
-	cfg models.Config,
-	chunks []perfDetailsChunk,
-	sem chan struct{},
-	buildQuery func(c perfDetailsChunk, windowSelector string) string,
-	keyFn func(m map[string]string) (string, bool),
-	parseVal func(s string) (V, bool),
-	label string,
-	partialErrors *[]string,
-) ([][]map[string]V, error) {
+func fetchChunkedTopK[V float64 | int64](ctx context.Context, run perfChunkRun, q perfTopKQuery[V], partialErrors *[]string) ([][]map[string]V, error) {
+	chunks := run.chunks
 	singleChunk := len(chunks) == 1
-	results := runPerfChunks(ctx, chunks, sem,
+	results := runPerfChunks(ctx, chunks, run.sem,
 		func(cctx context.Context, c perfDetailsChunk) ([]map[string]V, error) {
 			chunkCtx := cctx
 			if !singleChunk {
@@ -371,28 +388,28 @@ func fetchChunkedTopK[V float64 | int64](
 				defer cancel()
 			}
 
-			query := buildQuery(c, chunkWindowSelector(c))
-			httpResp, err := utils.MakePromInstantAPIQuery(chunkCtx, client, query, c.end, cfg)
+			query := q.build(c, chunkWindowSelector(c))
+			httpResp, err := utils.MakePromInstantAPIQuery(chunkCtx, run.client, query, c.end, run.cfg)
 			if err != nil {
 				return nil, err
 			}
 			defer httpResp.Body.Close()
 
 			if httpResp.StatusCode != http.StatusOK {
-				return nil, &chunkStatusError{promErr(httpResp, label)}
+				return nil, &chunkStatusError{promErr(httpResp, q.label)}
 			}
 			var resp apiPromInstantResp
 			if err := json.NewDecoder(httpResp.Body).Decode(&resp); err != nil {
-				return nil, fmt.Errorf("failed to decode %s response: %w", label, err)
+				return nil, fmt.Errorf("failed to decode %s response: %w", q.label, err)
 			}
 			items := make([]map[string]V, 0, len(resp))
 			for _, r := range resp {
-				key, ok := keyFn(r.Metric)
+				key, ok := q.keyFn(r.Metric)
 				if !ok {
 					continue
 				}
 				if valStr, ok := r.Value[1].(string); ok {
-					if val, ok := parseVal(valStr); ok {
+					if val, ok := q.parseVal(valStr); ok {
 						items = append(items, map[string]V{key: val})
 					}
 				}
@@ -588,7 +605,7 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 			topRTLimit = 2 * topN // over-fetch per chunk so the cross-chunk merge still has topN real candidates
 		}
 
-		sem := make(chan struct{}, perfDetailsMaxConcurrency)
+		run := perfChunkRun{client: client, cfg: cfg, chunks: chunks, sem: make(chan struct{}, perfDetailsMaxConcurrency)}
 		var (
 			apdexScore      []TimeSeries
 			responseTimes   []TimeSeries
@@ -606,72 +623,96 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 		// Get Apdex Score over time range as a vector
 		g.Go(func() error {
 			var ferr error
-			apdexScore, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
-				return fmt.Sprintf(
-					`sum(trace_service_apdex_score{service_name="%s", env=~"%s"})`,
-					escSvc, escEnv,
-				)
-			}, "service performance details apdex", "apdex score", &metricErrs[0])
+			apdexScore, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+				build: func(c perfDetailsChunk) string {
+					return fmt.Sprintf(
+						`sum(trace_service_apdex_score{service_name="%s", env=~"%s"})`,
+						escSvc, escEnv,
+					)
+				},
+				label:       "service performance details apdex",
+				parseErrMsg: "apdex score",
+			}, &metricErrs[0])
 			return ferr
 		})
 
 		// Get Response Times - keep vector output
 		g.Go(func() error {
 			var ferr error
-			responseTimes, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
-				return fmt.Sprintf(
-					`sum by (quantile) (trace_service_response_time{service_name="%s", env=~"%s"}[$__rate_interval])`,
-					escSvc, escEnv,
-				)
-			}, "service performance details response_times", "response times", &metricErrs[1])
+			responseTimes, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+				build: func(c perfDetailsChunk) string {
+					return fmt.Sprintf(
+						`sum by (quantile) (trace_service_response_time{service_name="%s", env=~"%s"}[$__rate_interval])`,
+						escSvc, escEnv,
+					)
+				},
+				label:       "service performance details response_times",
+				parseErrMsg: "response times",
+			}, &metricErrs[1])
 			return ferr
 		})
 
 		// Get Availability over time range as a vector
 		g.Go(func() error {
 			var ferr error
-			availability, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
-				return fmt.Sprintf(
-					`(1 - (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) or 0) / (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) + 0.0000001)) * 100 default %d`,
-					escSvc, escEnv, escSvc, escEnv, perfAvailabilityNoData,
-				)
-			}, "service performance details availability", "availability response", &metricErrs[2])
+			availability, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+				build: func(c perfDetailsChunk) string {
+					return fmt.Sprintf(
+						`(1 - (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) or 0) / (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) + 0.0000001)) * 100 default %d`,
+						escSvc, escEnv, escSvc, escEnv, perfAvailabilityNoData,
+					)
+				},
+				label:       "service performance details availability",
+				parseErrMsg: "availability response",
+			}, &metricErrs[2])
 			return ferr
 		})
 
 		// Get Throughput by status code - keep vector output
 		g.Go(func() error {
 			var ferr error
-			throughput, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
-				return fmt.Sprintf(
-					`sum by (http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 60 default 0`,
-					escSvc, escEnv,
-				)
-			}, "service performance details throughput", "throughput response", &metricErrs[3])
+			throughput, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+				build: func(c perfDetailsChunk) string {
+					return fmt.Sprintf(
+						`sum by (http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 60 default 0`,
+						escSvc, escEnv,
+					)
+				},
+				label:       "service performance details throughput",
+				parseErrMsg: "throughput response",
+			}, &metricErrs[3])
 			return ferr
 		})
 
 		// Get Error Rate by status code - keep vector output
 		g.Go(func() error {
 			var ferr error
-			errorRate, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
-				return fmt.Sprintf(
-					`sum by (service_name, http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) * 60 default 0`,
-					escSvc, escEnv,
-				)
-			}, "service performance details error_rate", "error rate response", &metricErrs[4])
+			errorRate, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+				build: func(c perfDetailsChunk) string {
+					return fmt.Sprintf(
+						`sum by (service_name, http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) * 60 default 0`,
+						escSvc, escEnv,
+					)
+				},
+				label:       "service performance details error_rate",
+				parseErrMsg: "error rate response",
+			}, &metricErrs[4])
 			return ferr
 		})
 
 		// Calculate Error Percentage over time range as a vector
 		g.Go(func() error {
 			var ferr error
-			errorPercent, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
-				return fmt.Sprintf(
-					`(sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) / sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 100) default 0`,
-					escSvc, escEnv, escSvc, escEnv,
-				)
-			}, "service performance details error_percent", "error percent response", &metricErrs[5])
+			errorPercent, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+				build: func(c perfDetailsChunk) string {
+					return fmt.Sprintf(
+						`(sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) / sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 100) default 0`,
+						escSvc, escEnv, escSvc, escEnv,
+					)
+				},
+				label:       "service performance details error_percent",
+				parseErrMsg: "error percent response",
+			}, &metricErrs[5])
 			return ferr
 		})
 
@@ -682,15 +723,17 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 		// $__rate_interval the range queries use.
 		g.Go(func() error {
 			var ferr error
-			topRTChunks, ferr = fetchChunkedTopK(gctx, client, cfg, chunks, sem,
-				func(c perfDetailsChunk, windowSelector string) string {
+			topRTChunks, ferr = fetchChunkedTopK(gctx, run, perfTopKQuery[float64]{
+				build: func(c perfDetailsChunk, windowSelector string) string {
 					return fmt.Sprintf(
 						`topk(%d, quantile_over_time(0.95, sum by (span_name, messaging_system, rpc_system, span_kind,net_peer_name,process_runtime_name,db_system)(trace_endpoint_duration{service_name="%s", span_kind!='SPAN_KIND_INTERNAL', env=~"%s", quantile='p95'}[%s])))`,
 						topRTLimit, escSvc, escEnv, windowSelector,
 					)
 				},
-				spanKindKeyFn, parseFloatOK,
-				"service performance details top_operations_by_response_time", &metricErrs[6])
+				keyFn:    spanKindKeyFn,
+				parseVal: parseFloatOK,
+				label:    "service performance details top_operations_by_response_time",
+			}, &metricErrs[6])
 			return ferr
 		})
 
@@ -700,8 +743,8 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 		// truncates to topN uniformly, whether there's one chunk or many.
 		g.Go(func() error {
 			var ferr error
-			topErrChunks, ferr = fetchChunkedTopK(gctx, client, cfg, chunks, sem,
-				func(c perfDetailsChunk, windowSelector string) string {
+			topErrChunks, ferr = fetchChunkedTopK(gctx, run, perfTopKQuery[int64]{
+				build: func(c perfDetailsChunk, windowSelector string) string {
 					return fmt.Sprintf(
 						`sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
 					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
@@ -710,8 +753,10 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 						escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector,
 					)
 				},
-				spanKindKeyFn, parseIntOK,
-				"service performance details top_operations_by_error_rate", &metricErrs[7])
+				keyFn:    spanKindKeyFn,
+				parseVal: parseIntOK,
+				label:    "service performance details top_operations_by_error_rate",
+			}, &metricErrs[7])
 			return ferr
 		})
 
@@ -720,8 +765,8 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 		// topN uniformly, whether there's one chunk or many.
 		g.Go(func() error {
 			var ferr error
-			topErrorsChunks, ferr = fetchChunkedTopK(gctx, client, cfg, chunks, sem,
-				func(c perfDetailsChunk, windowSelector string) string {
+			topErrorsChunks, ferr = fetchChunkedTopK(gctx, run, perfTopKQuery[int64]{
+				build: func(c perfDetailsChunk, windowSelector string) string {
 					return fmt.Sprintf(
 						`sum by (exception_type)(sum by (exception_type, span_kind)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
 					 sum by (exception_type, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", exception_type!=''}[%s]))) or
@@ -730,8 +775,10 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 						escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector,
 					)
 				},
-				topErrorsKeyFn, parseIntOK,
-				"service performance details top_errors", &metricErrs[8])
+				keyFn:    topErrorsKeyFn,
+				parseVal: parseIntOK,
+				label:    "service performance details top_errors",
+			}, &metricErrs[8])
 			return ferr
 		})
 
