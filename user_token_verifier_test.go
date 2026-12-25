@@ -250,3 +250,35 @@ func TestAPIUserTokenCheckLeavesSharedClientTimeout(t *testing.T) {
 		t.Fatalf("shared client Timeout = %v, want %v", got, constants.DefaultHTTPTimeout)
 	}
 }
+
+type recordingRoundTripper struct {
+	next  http.RoundTripper
+	calls atomic.Int32
+}
+
+func (r *recordingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.calls.Add(1)
+	return r.next.RoundTrip(req)
+}
+
+// A verifier with its own client would open one connection pool per verifier
+// and churn connections on every cache miss.
+func TestAPIUserTokenCheckUsesSharedTransport(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer api.Close()
+	shared := auth.GetHTTPClient()
+	recorder := &recordingRoundTripper{next: shared.Transport}
+	shared.Transport = recorder
+	t.Cleanup(func() { shared.Transport = recorder.next })
+
+	cfg := models.Config{APIBaseURL: api.URL, TokenManager: &auth.TokenManager{AccessToken: "configured", ExpiresAt: time.Now().Add(time.Hour)}}
+	check := apiUserTokenCheck(cfg)
+	if err := check(context.Background(), "delegated"); err != nil {
+		t.Fatalf("check = %v", err)
+	}
+	if recorder.calls.Load() != 1 {
+		t.Fatalf("shared transport calls = %d, want 1", recorder.calls.Load())
+	}
+}
