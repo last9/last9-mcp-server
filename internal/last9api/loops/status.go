@@ -44,14 +44,16 @@ func FetchReadiness(ctx context.Context, c *last9api.Client) Readiness {
 	if r.ConnectedConnectors, err = fetchConnectedConnectors(ctx, c); err != nil {
 		unavailable("connected_connectors", err)
 	}
-	if r.SlackChannelsCount, err = fetchSlackChannelsCount(ctx, c); err != nil {
+	if r.SlackChannelsCount, r.SampleSlackChannels, err = fetchSlackChannelsInfo(ctx, c); err != nil {
 		unavailable("slack_channels_count", err)
 	}
-	if r.GitHubReposCount, err = fetchGitHubReposCount(ctx, c); err != nil {
+	if r.GitHubReposCount, r.SampleGitHubRepos, err = fetchGitHubReposInfo(ctx, c); err != nil {
 		unavailable("github_repos_count", err)
 	}
 	return r
 }
+
+const maxReadinessSamples = 10
 
 func fetchConnectedConnectors(ctx context.Context, c *last9api.Client) ([]string, error) {
 	var payload struct {
@@ -73,32 +75,61 @@ func fetchConnectedConnectors(ctx context.Context, c *last9api.Client) ([]string
 	return out, nil
 }
 
-func fetchSlackChannelsCount(ctx context.Context, c *last9api.Client) (*int, error) {
+func fetchSlackChannelsInfo(ctx context.Context, c *last9api.Client) (*int, []string, error) {
 	var payload struct {
-		Channels []json.RawMessage `json:"channels"`
+		Channels []struct {
+			Name string `json:"name"`
+		} `json:"channels"`
 	}
 	err := c.Do(ctx, "list slack channels", last9api.Request{Method: http.MethodGet, Path: pathSlackChannels}, &payload, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(maxResponseBytes))
 	if err != nil {
-		return zeroIfNotFound(err)
+		n, zerr := zeroIfNotFound(err)
+		return n, nil, zerr
 	}
 	n := len(payload.Channels)
-	return &n, nil
+	names := make([]string, 0, min(n, maxReadinessSamples))
+	for _, ch := range payload.Channels {
+		if ch.Name != "" {
+			names = append(names, "#"+ch.Name)
+		}
+	}
+	sort.Strings(names)
+	if len(names) > maxReadinessSamples {
+		names = names[:maxReadinessSamples]
+	}
+	return &n, names, nil
 }
 
-func fetchGitHubReposCount(ctx context.Context, c *last9api.Client) (*int, error) {
+func fetchGitHubReposInfo(ctx context.Context, c *last9api.Client) (*int, []string, error) {
 	var payload struct {
-		Repositories []json.RawMessage `json:"repositories"`
-		TotalCount   int               `json:"total_count"`
+		Repositories []struct {
+			FullName string `json:"full_name"`
+			Name     string `json:"name"`
+		} `json:"repositories"`
+		TotalCount int `json:"total_count"`
 	}
 	err := c.Do(ctx, "list github repositories", last9api.Request{Method: http.MethodGet, Path: pathGitHubRepos}, &payload, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(maxResponseBytes))
 	if err != nil {
-		return zeroIfNotFound(err)
+		n, zerr := zeroIfNotFound(err)
+		return n, nil, zerr
 	}
 	n := payload.TotalCount
 	if n == 0 {
 		n = len(payload.Repositories)
 	}
-	return &n, nil
+	names := make([]string, 0, min(len(payload.Repositories), maxReadinessSamples))
+	for _, repo := range payload.Repositories {
+		if repo.FullName != "" {
+			names = append(names, repo.FullName)
+		} else if repo.Name != "" {
+			names = append(names, repo.Name)
+		}
+	}
+	sort.Strings(names)
+	if len(names) > maxReadinessSamples {
+		names = names[:maxReadinessSamples]
+	}
+	return &n, names, nil
 }
 
 // zeroIfNotFound treats a 404 as "no integration installed" (count 0) and

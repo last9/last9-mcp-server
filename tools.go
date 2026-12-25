@@ -1268,6 +1268,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetLoopDescription,
 	}, loops.NewGetLoopHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_loop_run",
+		Annotations: readOnlyTool("Get Loop Run"),
+		Description: prompts.GetLoopRunDescription,
+	}, loops.NewGetLoopRunHandler(client, cfg)))
+
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_loop",
 		Annotations: writeTool("Create Loop", false, false),

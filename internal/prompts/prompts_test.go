@@ -135,6 +135,7 @@ var promptDescriptionFiles = map[string]string{
 	"grafana_search_dashboards.md":         prompts.GrafanaSearchDashboardsDescription,
 	"list_dashboard_snapshots.md":          prompts.ListDashboardSnapshotsDescription,
 	"get_loop.md":                          prompts.GetLoopDescription,
+	"get_loop_run.md":                      prompts.GetLoopRunDescription,
 	"get_loops_status.md":                  prompts.GetLoopsStatusDescription,
 	"list_loop_templates.md":               prompts.ListLoopTemplatesDescription,
 	"list_loops.md":                        prompts.ListLoopsDescription,

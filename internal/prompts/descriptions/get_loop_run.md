@@ -1,0 +1,1 @@
+Fetch one Loop run in a token-budgeted summary view (`steps[]` with `status`, `duration_ms`, `error`, `warning`, and truncated `output_preview`). Pass `step_id` (step id or `node_id`) to drill into that single step's full input and output.

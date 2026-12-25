@@ -12,7 +12,10 @@ import (
 	"last9-mcp/internal/utils"
 )
 
-const pathLoopRuns = pathLoopByID + "/runs"
+const (
+	pathLoopRuns = pathLoopByID + "/runs"
+	pathRuns     = "/loops/runs"
+)
 
 // RunLoopInput is the POST body; Event is the trigger payload the run starts from.
 type RunLoopInput struct {
@@ -97,6 +100,161 @@ func RunLoop(ctx context.Context, c *last9api.Client, id string, in RunLoopInput
 			step.Error = utils.SanitizeUpstreamBody(*s.Error)
 		}
 		out.Steps = append(out.Steps, step)
+	}
+	return out, nil
+}
+
+// LoopRunSummaryStep is one step in a token-budgeted run summary.
+type LoopRunSummaryStep struct {
+	ID            string `json:"id,omitempty"`
+	Seq           int    `json:"seq,omitempty"`
+	NodeID        string `json:"node_id"`
+	NodeKind      string `json:"node_kind,omitempty"`
+	Label         string `json:"label,omitempty"`
+	Status        string `json:"status,omitempty"`
+	DurationMs    int64  `json:"duration_ms,omitempty"`
+	Error         string `json:"error,omitempty"`
+	Warning       string `json:"warning,omitempty"`
+	OutputPreview string `json:"output_preview,omitempty"`
+}
+
+// LoopRunDetail is returned by get_loop_run (compact summary or single-step drilldown).
+type LoopRunDetail struct {
+	RunID        string               `json:"run_id"`
+	TemplateName string               `json:"template_name,omitempty"`
+	Status       string               `json:"status,omitempty"`
+	DryRun       bool                 `json:"dry_run"`
+	Error        string               `json:"error,omitempty"`
+	StartedAt    string               `json:"started_at,omitempty"`
+	FinishedAt   string               `json:"finished_at,omitempty"`
+	DurationMs   int64                `json:"duration_ms,omitempty"`
+	Steps        []LoopRunSummaryStep `json:"steps,omitempty"`
+	Step         *LoopRunStepDetail   `json:"step,omitempty"`
+}
+
+// LoopRunStepDetail holds one step's full sanitized input/output for drilldown.
+type LoopRunStepDetail struct {
+	ID         string          `json:"id,omitempty"`
+	Seq        int             `json:"seq,omitempty"`
+	NodeID     string          `json:"node_id"`
+	NodeKind   string          `json:"node_kind,omitempty"`
+	Label      string          `json:"label,omitempty"`
+	Status     string          `json:"status,omitempty"`
+	DurationMs int64           `json:"duration_ms,omitempty"`
+	Input      json.RawMessage `json:"input,omitempty"`
+	Output     json.RawMessage `json:"output,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	Warning    string          `json:"warning,omitempty"`
+}
+
+// GetLoopRun calls GET /loops/runs?id=<runID>&view=summary or &stepId=<stepID>.
+func GetLoopRun(ctx context.Context, c *last9api.Client, runID, stepID string) (*LoopRunDetail, error) {
+	const op = "get loop run"
+	q := url.Values{}
+	q.Set("id", runID)
+	if stepID != "" {
+		q.Set("stepId", stepID)
+	} else {
+		q.Set("view", "summary")
+	}
+	var raw json.RawMessage
+	if err := c.Do(ctx, op, last9api.Request{Method: http.MethodGet, Path: pathRuns + "?" + q.Encode()}, &raw, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(maxResponseBytes)); err != nil {
+		return nil, mapError(err)
+	}
+	var wire struct {
+		TemplateName string `json:"templateName"`
+		Run          struct {
+			ID         string  `json:"id"`
+			Status     string  `json:"status"`
+			DryRun     bool    `json:"dryRun"`
+			Error      *string `json:"error"`
+			StartedAt  string  `json:"startedAt"`
+			FinishedAt string  `json:"finishedAt"`
+			DurationMs int64   `json:"durationMs"`
+		} `json:"run"`
+		Steps []struct {
+			ID            string  `json:"id"`
+			Seq           int     `json:"seq"`
+			NodeID        string  `json:"nodeId"`
+			NodeKind      string  `json:"nodeKind"`
+			Label         string  `json:"label"`
+			Status        string  `json:"status"`
+			DurationMs    int64   `json:"durationMs"`
+			Error         *string `json:"error"`
+			Warning       *string `json:"warning"`
+			OutputPreview *string `json:"outputPreview"`
+		} `json:"steps"`
+		Step *struct {
+			ID         string          `json:"id"`
+			Seq        int             `json:"seq"`
+			NodeID     string          `json:"nodeId"`
+			NodeKind   string          `json:"nodeKind"`
+			Label      string          `json:"label"`
+			Status     string          `json:"status"`
+			DurationMs int64           `json:"durationMs"`
+			Input      json.RawMessage `json:"input"`
+			Output     json.RawMessage `json:"output"`
+			Error      *string         `json:"error"`
+			Warning    *string         `json:"warning"`
+		} `json:"step"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil || wire.Run.ID == "" {
+		return nil, errors.New(op + ": response did not contain a run id")
+	}
+	out := &LoopRunDetail{
+		RunID:        wire.Run.ID,
+		TemplateName: wire.TemplateName,
+		Status:       wire.Run.Status,
+		DryRun:       wire.Run.DryRun,
+		StartedAt:    wire.Run.StartedAt,
+		FinishedAt:   wire.Run.FinishedAt,
+		DurationMs:   wire.Run.DurationMs,
+	}
+	if wire.Run.Error != nil {
+		out.Error = utils.SanitizeUpstreamBody(*wire.Run.Error)
+	}
+	if wire.Step != nil {
+		st := &LoopRunStepDetail{
+			ID:         wire.Step.ID,
+			Seq:        wire.Step.Seq,
+			NodeID:     wire.Step.NodeID,
+			NodeKind:   wire.Step.NodeKind,
+			Label:      wire.Step.Label,
+			Status:     wire.Step.Status,
+			DurationMs: wire.Step.DurationMs,
+			Input:      wire.Step.Input,
+			Output:     wire.Step.Output,
+		}
+		if wire.Step.Error != nil {
+			st.Error = utils.SanitizeUpstreamBody(*wire.Step.Error)
+		}
+		if wire.Step.Warning != nil {
+			st.Warning = utils.SanitizeUpstreamBody(*wire.Step.Warning)
+		}
+		out.Step = st
+	} else {
+		out.Steps = make([]LoopRunSummaryStep, 0, len(wire.Steps))
+		for _, s := range wire.Steps {
+			item := LoopRunSummaryStep{
+				ID:         s.ID,
+				Seq:        s.Seq,
+				NodeID:     s.NodeID,
+				NodeKind:   s.NodeKind,
+				Label:      s.Label,
+				Status:     s.Status,
+				DurationMs: s.DurationMs,
+			}
+			if s.Error != nil {
+				item.Error = utils.SanitizeUpstreamBody(*s.Error)
+			}
+			if s.Warning != nil {
+				item.Warning = utils.SanitizeUpstreamBody(*s.Warning)
+			}
+			if s.OutputPreview != nil {
+				item.OutputPreview = utils.SanitizeUpstreamBody(*s.OutputPreview)
+			}
+			out.Steps = append(out.Steps, item)
+		}
 	}
 	return out, nil
 }

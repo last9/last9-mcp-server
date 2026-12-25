@@ -309,7 +309,7 @@ func TestParseLoops(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"get_loops_status", "list_loop_templates", "list_loops", "get_loop",
+		"get_loops_status", "list_loop_templates", "list_loops", "get_loop", "get_loop_run",
 		"create_loop", "create_alert_investigation_loop", "create_dashboard_report_loop", "create_alert_health_loop",
 		"set_loop_lifecycle", "run_loop", "delete_loop",
 	} {
