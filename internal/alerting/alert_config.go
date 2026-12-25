@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -21,6 +20,8 @@ import (
 )
 
 const (
+	kpiLookupConcurrency = 6
+
 	alertGroupEntityClassGrafanaAlerts = "grafana-alerts"
 	alertGroupEntityClassAlertManager  = "alert-manager"
 
@@ -183,7 +184,7 @@ func fetchKPI(
 		return kpiResponse{}, utils.NewUpstreamHTTPError(resp, "kpi lookup")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return kpiResponse{}, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -195,8 +196,6 @@ func fetchKPI(
 
 	return kpi, nil
 }
-
-const maxKPIConcurrency = 8
 
 type entityKPIJob struct {
 	entityID string
@@ -279,7 +278,7 @@ func runEntityKPIJobs(
 		return results
 	}
 
-	workers := min(maxKPIConcurrency, len(jobs))
+	workers := min(kpiLookupConcurrency, len(jobs))
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	for range workers {
@@ -417,7 +416,7 @@ func fetchAlertConfig(
 		return nil, utils.NewUpstreamHTTPError(resp, "alert config")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -472,7 +471,7 @@ func fetchAlertGroupEntities(
 		return nil, utils.NewUpstreamHTTPError(resp, "entity lookup")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}

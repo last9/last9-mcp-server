@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"fmt"
-
 	"net/http"
 	"strings"
 	"time"
@@ -127,102 +126,7 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 			return nil, nil, err
 		}
 
-		// Format the response
-		var b strings.Builder
-		timeStr := time.Unix(alertsResp.Timestamp, 0).UTC().Format("2006-01-02 15:04:05 UTC")
-		fmt.Fprintf(&b, "Alerts for timestamp %s (window: %d seconds):\n", timeStr, alertsResp.Window)
-		if local := utils.ProjectedTime(req, time.Unix(alertsResp.Timestamp, 0)); local != "" {
-			metadata := utils.TimeProjectionMetadata(req, time.Unix(alertsResp.Timestamp, 0))
-			fmt.Fprintf(&b, "Local timestamp: %s (zone: %s, offset: %s)\n", local, metadata["zone"], metadata["utc_offset"])
-		}
-
-		totalAlertInstances := 0
-		for _, rule := range alertsResp.AlertRules {
-			totalAlertInstances += len(rule.Alerts)
-		}
-
-		rules := alertsResp.AlertRules
-		if args.Limit == nil {
-			fmt.Fprintf(&b, "Found %d alert rule(s) with %d alert instance(s):\n\n", len(rules), totalAlertInstances)
-		} else {
-			rules = firstAlertInstances(rules, *args.Limit)
-			fmt.Fprintf(&b, "Showing %d of %d alert instance(s) across %d of %d alert rule(s):\n\n", min(*args.Limit, totalAlertInstances), totalAlertInstances, len(rules), len(alertsResp.AlertRules))
-		}
-
-		if len(rules) == 0 {
-			if args.State != "" {
-				fmt.Fprintf(&b, "No %s alert instances found in the specified time window.\n", args.State)
-			} else {
-				b.WriteString("No alerts found in the specified time window.\n")
-			}
-		} else {
-			for i, rule := range rules {
-				fmt.Fprintf(&b, "Alert Rule %d:\n", i+1)
-				fmt.Fprintf(&b, "  Rule ID: %s\n", rule.RuleID)
-				fmt.Fprintf(&b, "  Rule Name: %s\n", rule.RuleName)
-				fmt.Fprintf(&b, "  Alert Group: %s\n", rule.AlertGroupName)
-				fmt.Fprintf(&b, "  Alert Group ID: %s\n", rule.AlertGroupID)
-				fmt.Fprintf(&b, "  State: %s\n", rule.State)
-				fmt.Fprintf(&b, "  Severity: %s\n", rule.Severity)
-				fmt.Fprintf(&b, "  Rule Type: %s\n", rule.RuleType)
-
-				if rule.LastFiredAt > 0 {
-					lastFired := time.Unix(rule.LastFiredAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
-					fmt.Fprintf(&b, "  Last Fired At: %s\n", lastFired)
-					if local := utils.ProjectedTime(req, time.Unix(rule.LastFiredAt, 0)); local != "" {
-						fmt.Fprintf(&b, "  Last Fired At Local: %s\n", local)
-					}
-				}
-
-				if rule.Since > 0 {
-					since := time.Unix(rule.Since, 0).UTC().Format("2006-01-02 15:04:05 UTC")
-					fmt.Fprintf(&b, "  Since: %s\n", since)
-					if local := utils.ProjectedTime(req, time.Unix(rule.Since, 0)); local != "" {
-						fmt.Fprintf(&b, "  Since Local: %s\n", local)
-					}
-				}
-
-				if rule.Claim != nil {
-					writeAlertClaim(&b, req, rule.Claim)
-				}
-
-				if len(rule.RuleProperties) > 0 {
-					b.WriteString("  Rule Properties:\n")
-					for k, v := range rule.RuleProperties {
-						fmt.Fprintf(&b, "    %s: %v\n", k, v)
-					}
-				}
-
-				if len(rule.Alerts) > 0 {
-					fmt.Fprintf(&b, "  Alert Instances (%d):\n", len(rule.Alerts))
-					for j, alert := range rule.Alerts {
-						fmt.Fprintf(&b, "    Instance %d:\n", j+1)
-						fmt.Fprintf(&b, "      State: %s\n", alert.State)
-						if alert.LabelHash != "" {
-							fmt.Fprintf(&b, "      Label Hash: %s\n", alert.LabelHash)
-						}
-						fmt.Fprintf(&b, "      Current Value: %.4f\n", alert.CurrentValue)
-						fmt.Fprintf(&b, "      Metric Degradation: %.4f\n", alert.MetricDegradation)
-
-						if len(alert.GroupLabels) > 0 {
-							b.WriteString("      Group Labels:\n")
-							for k, v := range alert.GroupLabels {
-								fmt.Fprintf(&b, "        %s: %v\n", k, v)
-							}
-						}
-
-						if len(alert.Annotations) > 0 {
-							b.WriteString("      Annotations:\n")
-							for k, v := range alert.Annotations {
-								fmt.Fprintf(&b, "        %s: %v\n", k, v)
-							}
-						}
-					}
-				}
-
-				b.WriteByte('\n')
-			}
-		}
+		formattedResponse, rules := formatGetAlertsResponse(req, alertsResp, args)
 
 		// Build deep link URL
 		dlBuilder := deeplink.NewBuilderForConfig(cfg)
@@ -248,11 +152,112 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 			Meta: meta,
 			Content: []mcp.Content{
 				&mcp.TextContent{
-					Text: b.String(),
+					Text: formattedResponse,
 				},
 			},
 		}, alertsResp, nil
 	}
+}
+
+func formatGetAlertsResponse(req *mcp.CallToolRequest, alertsResp AlertsResponse, args GetAlertsArgs) (string, []AlertRuleData) {
+	var sb strings.Builder
+	timeStr := time.Unix(alertsResp.Timestamp, 0).UTC().Format("2006-01-02 15:04:05 UTC")
+	fmt.Fprintf(&sb, "Alerts for timestamp %s (window: %d seconds):\n", timeStr, alertsResp.Window)
+	if local := utils.ProjectedTime(req, time.Unix(alertsResp.Timestamp, 0)); local != "" {
+		metadata := utils.TimeProjectionMetadata(req, time.Unix(alertsResp.Timestamp, 0))
+		fmt.Fprintf(&sb, "Local timestamp: %s (zone: %s, offset: %s)\n", local, metadata["zone"], metadata["utc_offset"])
+	}
+
+	totalAlertInstances := 0
+	for _, rule := range alertsResp.AlertRules {
+		totalAlertInstances += len(rule.Alerts)
+	}
+
+	rules := alertsResp.AlertRules
+	if args.Limit == nil {
+		fmt.Fprintf(&sb, "Found %d alert rule(s) with %d alert instance(s):\n\n", len(rules), totalAlertInstances)
+	} else {
+		rules = firstAlertInstances(rules, *args.Limit)
+		fmt.Fprintf(&sb, "Showing %d of %d alert instance(s) across %d of %d alert rule(s):\n\n", min(*args.Limit, totalAlertInstances), totalAlertInstances, len(rules), len(alertsResp.AlertRules))
+	}
+
+	if len(rules) == 0 {
+		if args.State != "" {
+			fmt.Fprintf(&sb, "No %s alert instances found in the specified time window.\n", args.State)
+		} else {
+			sb.WriteString("No alerts found in the specified time window.\n")
+		}
+		return sb.String(), rules
+	}
+
+	for i, rule := range rules {
+		fmt.Fprintf(&sb, "Alert Rule %d:\n", i+1)
+		fmt.Fprintf(&sb, "  Rule ID: %s\n", rule.RuleID)
+		fmt.Fprintf(&sb, "  Rule Name: %s\n", rule.RuleName)
+		fmt.Fprintf(&sb, "  Alert Group: %s\n", rule.AlertGroupName)
+		fmt.Fprintf(&sb, "  Alert Group ID: %s\n", rule.AlertGroupID)
+		fmt.Fprintf(&sb, "  State: %s\n", rule.State)
+		fmt.Fprintf(&sb, "  Severity: %s\n", rule.Severity)
+		fmt.Fprintf(&sb, "  Rule Type: %s\n", rule.RuleType)
+
+		if rule.LastFiredAt > 0 {
+			lastFired := time.Unix(rule.LastFiredAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
+			fmt.Fprintf(&sb, "  Last Fired At: %s\n", lastFired)
+			if local := utils.ProjectedTime(req, time.Unix(rule.LastFiredAt, 0)); local != "" {
+				fmt.Fprintf(&sb, "  Last Fired At Local: %s\n", local)
+			}
+		}
+
+		if rule.Since > 0 {
+			since := time.Unix(rule.Since, 0).UTC().Format("2006-01-02 15:04:05 UTC")
+			fmt.Fprintf(&sb, "  Since: %s\n", since)
+			if local := utils.ProjectedTime(req, time.Unix(rule.Since, 0)); local != "" {
+				fmt.Fprintf(&sb, "  Since Local: %s\n", local)
+			}
+		}
+
+		if rule.Claim != nil {
+			writeAlertClaim(&sb, req, rule.Claim)
+		}
+
+		if len(rule.RuleProperties) > 0 {
+			sb.WriteString("  Rule Properties:\n")
+			for k, v := range rule.RuleProperties {
+				fmt.Fprintf(&sb, "    %s: %v\n", k, v)
+			}
+		}
+
+		if len(rule.Alerts) > 0 {
+			fmt.Fprintf(&sb, "  Alert Instances (%d):\n", len(rule.Alerts))
+			for j, alert := range rule.Alerts {
+				fmt.Fprintf(&sb, "    Instance %d:\n", j+1)
+				fmt.Fprintf(&sb, "      State: %s\n", alert.State)
+				if alert.LabelHash != "" {
+					fmt.Fprintf(&sb, "      Label Hash: %s\n", alert.LabelHash)
+				}
+				fmt.Fprintf(&sb, "      Current Value: %.4f\n", alert.CurrentValue)
+				fmt.Fprintf(&sb, "      Metric Degradation: %.4f\n", alert.MetricDegradation)
+
+				if len(alert.GroupLabels) > 0 {
+					sb.WriteString("      Group Labels:\n")
+					for k, v := range alert.GroupLabels {
+						fmt.Fprintf(&sb, "        %s: %v\n", k, v)
+					}
+				}
+
+				if len(alert.Annotations) > 0 {
+					sb.WriteString("      Annotations:\n")
+					for k, v := range alert.Annotations {
+						fmt.Fprintf(&sb, "        %s: %v\n", k, v)
+					}
+				}
+			}
+		}
+
+		sb.WriteByte('\n')
+	}
+
+	return sb.String(), rules
 }
 
 func getAlertsTimeoutResult() *mcp.CallToolResult {
@@ -281,27 +286,27 @@ func firstAlertInstances(rules []AlertRuleData, limit int) []AlertRuleData {
 	return shown
 }
 
-func writeAlertClaim(b *strings.Builder, req *mcp.CallToolRequest, c *AlertClaim) {
+func writeAlertClaim(sb *strings.Builder, req *mcp.CallToolRequest, c *AlertClaim) {
 	const layout = "2006-01-02 15:04:05 UTC"
-	b.WriteString("  Claim:\n")
-	fmt.Fprintf(b, "    Owner User ID: %s\n", c.OwnerUserID)
+	sb.WriteString("  Claim:\n")
+	fmt.Fprintf(sb, "    Owner User ID: %s\n", c.OwnerUserID)
 	if c.OwnerName != "" {
-		fmt.Fprintf(b, "    Owner Name: %s\n", c.OwnerName)
+		fmt.Fprintf(sb, "    Owner Name: %s\n", c.OwnerName)
 	}
 	if c.OwnerEmail != "" {
-		fmt.Fprintf(b, "    Owner Email: %s\n", c.OwnerEmail)
+		fmt.Fprintf(sb, "    Owner Email: %s\n", c.OwnerEmail)
 	}
-	fmt.Fprintf(b, "    Claimed By User ID: %s\n", c.ClaimedByUserID)
+	fmt.Fprintf(sb, "    Claimed By User ID: %s\n", c.ClaimedByUserID)
 	if c.ClaimedAt > 0 {
-		fmt.Fprintf(b, "    Claimed At: %s\n", time.Unix(c.ClaimedAt, 0).UTC().Format(layout))
+		fmt.Fprintf(sb, "    Claimed At: %s\n", time.Unix(c.ClaimedAt, 0).UTC().Format(layout))
 		if local := utils.ProjectedTime(req, time.Unix(c.ClaimedAt, 0)); local != "" {
-			fmt.Fprintf(b, "    Claimed At Local: %s\n", local)
+			fmt.Fprintf(sb, "    Claimed At Local: %s\n", local)
 		}
 	}
 	if c.MutedUntil > 0 {
-		fmt.Fprintf(b, "    Muted Until: %s\n", time.Unix(c.MutedUntil, 0).UTC().Format(layout))
+		fmt.Fprintf(sb, "    Muted Until: %s\n", time.Unix(c.MutedUntil, 0).UTC().Format(layout))
 		if local := utils.ProjectedTime(req, time.Unix(c.MutedUntil, 0)); local != "" {
-			fmt.Fprintf(b, "    Muted Until Local: %s\n", local)
+			fmt.Fprintf(sb, "    Muted Until Local: %s\n", local)
 		}
 	}
 }
