@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -139,12 +140,43 @@ func chunkBoundsLabel(c perfDetailsChunk) string {
 // set so series from different chunks can be matched by label content
 // rather than by their position in each chunk's response array.
 func seriesLabelKey(m map[string]string) string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+	switch len(m) {
+	case 0:
+		return ""
+	case 1:
+		for k, v := range m {
+			return k + "=" + v + ";"
+		}
+	case 2:
+		var k1, v1, k2, v2 string
+		first := true
+		for k, v := range m {
+			if first {
+				k1, v1 = k, v
+				first = false
+			} else {
+				k2, v2 = k, v
+			}
+		}
+		if k1 > k2 {
+			k1, k2 = k2, k1
+			v1, v2 = v2, v1
+		}
+		return k1 + "=" + v1 + ";" + k2 + "=" + v2 + ";"
 	}
-	sort.Strings(keys)
+	var stackKeys [8]string
+	keys := stackKeys[:0]
+	if len(m) > len(stackKeys) {
+		keys = make([]string, 0, len(m))
+	}
+	size := 0
+	for k, v := range m {
+		keys = append(keys, k)
+		size += len(k) + len(v) + 2
+	}
+	slices.Sort(keys)
 	var b strings.Builder
+	b.Grow(size)
 	for _, k := range keys {
 		b.WriteString(k)
 		b.WriteByte('=')
@@ -198,17 +230,6 @@ func mergeChunkedSeries(chunkResults [][]TimeSeries) []TimeSeries {
 	return result
 }
 
-// toUtilsChunks converts our seconds-based perfDetailsChunk into the
-// milliseconds-based utils.TimeChunk RunChunksParallel expects. Order is
-// preserved so result index still maps 1:1 back to the original chunk.
-func toUtilsChunks(chunks []perfDetailsChunk) []utils.TimeChunk {
-	out := make([]utils.TimeChunk, len(chunks))
-	for i, c := range chunks {
-		out[i] = utils.TimeChunk{StartMs: c.start * 1000, EndMs: c.end * 1000}
-	}
-	return out
-}
-
 // chunkWindowSelector renders a chunk's own width as a PromQL range-vector
 // selector duration (e.g. "3m"), clamped to a 1-minute minimum. Truncating
 // integer minutes on a sub-60s-wide chunk would otherwise render as the
@@ -222,172 +243,102 @@ func chunkWindowSelector(c perfDetailsChunk) string {
 }
 
 // chunkStatusError marks a sub-query failure as a non-2xx HTTP status
-// response (as opposed to a read or parse error) so the single-chunk path in
-// fetchChunkedRangeSeries/fetchChunkedTopK can treat it as soft.
+// response (as opposed to a read or parse error) so the single-chunk path
+// can treat it as soft.
 type chunkStatusError struct{ err error }
 
 func (e *chunkStatusError) Error() string { return e.err.Error() }
 func (e *chunkStatusError) Unwrap() error { return e.err }
 
-// fetchChunkedRangeSeries runs a range-vector query once per chunk (via
-// buildQuery) in parallel (bounded by perfDetailsMaxConcurrency) and merges
-// the results with mergeChunkedSeries.
-//
-// The constants.PerChunkHTTPTimeout bound is applied per chunk only for
-// genuinely chunked (>1 chunk) calls, so one hung chunk can't stall a wide
-// multi-chunk fan-out. A single-chunk (<=35 day) call instead runs under the
-// caller's own ambient context with no added timeout, exactly matching
-// pre-chunking behavior (this handler previously passed the request context
-// straight through with no per-call bound).
-//
-// For a single-chunk (unchunked, <=35 day) call: a read error or a parse
-// error aborts the whole call immediately, matching the pre-chunking
-// behavior exactly (same error text/wrapping via parseErrMsg). A non-2xx
-// status response instead stays soft — appended to partialErrors (with no
-// chunk-bounds prefix, since there's only one "chunk") and the call still
-// succeeds — which also matches the pre-chunking behavior exactly (non-2xx
-// was always soft there too, before chunking existed). For a genuinely
-// chunked (>1 chunk) call, all three failure kinds on any one chunk are
-// recorded in partialErrors (with that chunk's time bounds) and skipped so
-// the rest keep merging.
-func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg models.Config, chunks []perfDetailsChunk, buildQuery func(perfDetailsChunk) string, label, parseErrMsg string, partialErrors *[]string) ([]TimeSeries, error) {
-	singleChunk := len(chunks) == 1
-	results := utils.RunChunksParallel(ctx, toUtilsChunks(chunks), perfDetailsMaxConcurrency,
-		func(cctx context.Context, idx int, _ utils.TimeChunk) ([]TimeSeries, error) {
-			c := chunks[idx]
-			chunkCtx := cctx
-			if !singleChunk {
-				var cancel context.CancelFunc
-				chunkCtx, cancel = context.WithTimeout(cctx, constants.PerChunkHTTPTimeout)
-				defer cancel()
-			}
+type perfDetailsMetricKind int
 
-			httpResp, err := utils.MakePromRangeAPIQuery(
-				chunkCtx, client, buildQuery(c), c.start, c.end, cfg,
-				utils.PromResolution{MaxDataPoints: perfDetailsMaxDataPoints},
-			)
-			if err != nil {
-				return nil, err
-			}
-			defer httpResp.Body.Close()
+const (
+	perfMetricApdex perfDetailsMetricKind = iota
+	perfMetricResponseTimes
+	perfMetricAvailability
+	perfMetricThroughput
+	perfMetricErrorRate
+	perfMetricErrorPercent
+	perfMetricTopRT
+	perfMetricTopErr
+	perfMetricTopErrors
+	perfMetricCount
+)
 
-			if httpResp.StatusCode != http.StatusOK {
-				return nil, &chunkStatusError{promErr(httpResp, label)}
-			}
-			data, err := io.ReadAll(httpResp.Body)
-			if err != nil {
-				return nil, fmt.Errorf("failed to read response body: %w", err)
-			}
-			seriesList, err := parsePromTimeSeries(data)
-			if err != nil {
-				return nil, fmt.Errorf("failed to parse %s: %w", parseErrMsg, err)
-			}
-			return seriesList, nil
-		})
-
-	var chunkResults [][]TimeSeries
-	for _, r := range results {
-		if r.Err != nil {
-			var statusErr *chunkStatusError
-			if singleChunk {
-				if !errors.As(r.Err, &statusErr) {
-					return nil, r.Err
-				}
-				*partialErrors = append(*partialErrors, r.Err.Error())
-				continue
-			}
-			*partialErrors = append(*partialErrors, fmt.Sprintf("%s: %s", chunkBoundsLabel(chunks[r.Index]), r.Err.Error()))
-			continue
-		}
-		chunkResults = append(chunkResults, r.Value)
-	}
-	return mergeChunkedSeries(chunkResults), nil
+type perfDetailsJob struct {
+	metric      perfDetailsMetricKind
+	chunk       perfDetailsChunk
+	query       string
+	label       string
+	parseErrMsg string
+	keyFn       func(map[string]string) (string, bool)
 }
 
-// fetchChunkedTopK runs an instant-query top-k-style query once per chunk
-// (via buildQuery, given the chunk and its own clamped width selector) in
-// parallel, decodes each chunk's response into a flat list of single-key
-// maps via keyFn/parseVal, and returns the per-chunk results unmerged —
-// callers apply the domain-specific merge (mergeTopFloat/mergeTopInt64).
-//
-// Failure handling matches fetchChunkedRangeSeries: on the single-chunk
-// path, a read/decode error aborts immediately, while a non-2xx status
-// response stays soft (partial error, no chunk-bounds prefix, call still
-// succeeds); a multi-chunk call records a partial error per failing chunk
-// (with that chunk's time bounds) and continues with the rest.
-//
-// Like fetchChunkedRangeSeries, the constants.PerChunkHTTPTimeout bound is
-// applied per chunk only for genuinely chunked (>1 chunk) calls; a
-// single-chunk call runs under the caller's own ambient context with no
-// added timeout, matching pre-chunking behavior.
-func fetchChunkedTopK[V float64 | int64](
+type perfDetailsJobOutput struct {
+	series    []TimeSeries
+	topFloats []map[string]float64
+	topInts   []map[string]int64
+}
+
+var errPerfDetailsSiblingHardFail = errors.New("aborted after sibling query failed")
+
+func fetchPerfDetailsRangeChunk(ctx context.Context, client *http.Client, cfg models.Config, job perfDetailsJob) ([]TimeSeries, error) {
+	httpResp, err := utils.MakePromRangeAPIQuery(
+		ctx, client, job.query, job.chunk.start, job.chunk.end, cfg,
+		utils.PromResolution{MaxDataPoints: perfDetailsMaxDataPoints},
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer httpResp.Body.Close()
+
+	if httpResp.StatusCode != http.StatusOK {
+		return nil, &chunkStatusError{promErr(httpResp, job.label)}
+	}
+	data, err := io.ReadAll(httpResp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response body: %w", err)
+	}
+	seriesList, err := parsePromTimeSeries(data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse %s: %w", job.parseErrMsg, err)
+	}
+	return seriesList, nil
+}
+
+func fetchPerfDetailsTopKChunk[V float64 | int64](
 	ctx context.Context,
 	client *http.Client,
 	cfg models.Config,
-	chunks []perfDetailsChunk,
-	buildQuery func(c perfDetailsChunk, windowSelector string) string,
-	keyFn func(m map[string]string) (string, bool),
-	parseVal func(s string) (V, bool),
-	label string,
-	partialErrors *[]string,
-) ([][]map[string]V, error) {
-	singleChunk := len(chunks) == 1
-	results := utils.RunChunksParallel(ctx, toUtilsChunks(chunks), perfDetailsMaxConcurrency,
-		func(cctx context.Context, idx int, _ utils.TimeChunk) ([]map[string]V, error) {
-			c := chunks[idx]
-			chunkCtx := cctx
-			if !singleChunk {
-				var cancel context.CancelFunc
-				chunkCtx, cancel = context.WithTimeout(cctx, constants.PerChunkHTTPTimeout)
-				defer cancel()
-			}
+	job perfDetailsJob,
+	parseVal func(string) (V, bool),
+) ([]map[string]V, error) {
+	httpResp, err := utils.MakePromInstantAPIQuery(ctx, client, job.query, job.chunk.end, cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer httpResp.Body.Close()
 
-			query := buildQuery(c, chunkWindowSelector(c))
-			httpResp, err := utils.MakePromInstantAPIQuery(chunkCtx, client, query, c.end, cfg)
-			if err != nil {
-				return nil, err
-			}
-			defer httpResp.Body.Close()
-
-			if httpResp.StatusCode != http.StatusOK {
-				return nil, &chunkStatusError{promErr(httpResp, label)}
-			}
-			var resp apiPromInstantResp
-			if err := json.NewDecoder(httpResp.Body).Decode(&resp); err != nil {
-				return nil, fmt.Errorf("failed to decode %s response: %w", label, err)
-			}
-			items := make([]map[string]V, 0, len(resp))
-			for _, r := range resp {
-				key, ok := keyFn(r.Metric)
-				if !ok {
-					continue
-				}
-				if valStr, ok := r.Value[1].(string); ok {
-					if val, ok := parseVal(valStr); ok {
-						items = append(items, map[string]V{key: val})
-					}
-				}
-			}
-			return items, nil
-		})
-
-	var chunkItems [][]map[string]V
-	for _, r := range results {
-		if r.Err != nil {
-			var statusErr *chunkStatusError
-			if singleChunk {
-				if !errors.As(r.Err, &statusErr) {
-					return nil, r.Err
-				}
-				*partialErrors = append(*partialErrors, r.Err.Error())
-				continue
-			}
-			*partialErrors = append(*partialErrors, fmt.Sprintf("%s: %s", chunkBoundsLabel(chunks[r.Index]), r.Err.Error()))
+	if httpResp.StatusCode != http.StatusOK {
+		return nil, &chunkStatusError{promErr(httpResp, job.label)}
+	}
+	var resp apiPromInstantResp
+	if err := json.NewDecoder(httpResp.Body).Decode(&resp); err != nil {
+		return nil, fmt.Errorf("failed to decode %s response: %w", job.label, err)
+	}
+	items := make([]map[string]V, 0, len(resp))
+	for _, r := range resp {
+		key, ok := job.keyFn(r.Metric)
+		if !ok {
 			continue
 		}
-		chunkItems = append(chunkItems, r.Value)
+		if valStr, ok := r.Value[1].(string); ok {
+			if val, ok := parseVal(valStr); ok {
+				items = append(items, map[string]V{key: val})
+			}
+		}
 	}
-	return chunkItems, nil
+	return items, nil
 }
 
 // mergeTopFloat merges topk-style instant-query results (one single-key map
@@ -516,72 +467,6 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 			EnvRequested: envRequested(args.Env, envDisplay),
 		}
 
-		// Get Apdex Score over time range as a vector
-		details.ApdexScore, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`sum(trace_service_apdex_score{service_name="%s", env=~"%s"})`,
-				escSvc, escEnv,
-			)
-		}, "service performance details apdex", "apdex score", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Get Response Times - keep vector output
-		details.ResponseTimes, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`sum by (quantile) (trace_service_response_time{service_name="%s", env=~"%s"}[$__rate_interval])`,
-				escSvc, escEnv,
-			)
-		}, "service performance details response_times", "response times", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Get Availability over time range as a vector
-		details.Availability, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`(1 - (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) or 0) / (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) + 0.0000001)) * 100 default %d`,
-				escSvc, escEnv, escSvc, escEnv, perfAvailabilityNoData,
-			)
-		}, "service performance details availability", "availability response", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Get Throughput by status code - keep vector output
-		details.Throughput, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`sum by (http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 60 default 0`,
-				escSvc, escEnv,
-			)
-		}, "service performance details throughput", "throughput response", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Get Error Rate by status code - keep vector output
-		details.ErrorRate, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`sum by (service_name, http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) * 60 default 0`,
-				escSvc, escEnv,
-			)
-		}, "service performance details error_rate", "error rate response", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Calculate Error Percentage over time range as a vector
-		details.ErrorPercent, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`(sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) / sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 100) default 0`,
-				escSvc, escEnv, escSvc, escEnv,
-			)
-		}, "service performance details error_percent", "error percent response", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
 		// spanKindKeyFn builds the unique key topRTQuery/topErrQuery use
 		// (span_name plus its co-selected label fields); every row from
 		// those queries carries all of them, so it never skips a row.
@@ -592,66 +477,6 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				m["process_runtime_name"],
 			), true
 		}
-		parseFloatOK := func(s string) (float64, bool) {
-			v, err := strconv.ParseFloat(s, 64)
-			return v, err == nil
-		}
-		parseIntOK := func(s string) (int64, bool) {
-			v, err := strconv.ParseInt(s, 10, 64)
-			return v, err == nil
-		}
-
-		// Get Top Operations by Response Time - keep vector output. This is
-		// an instant query whose only windowing mechanism is the inner
-		// quantile_over_time([...]) selector, so (unlike the rate() queries
-		// above) it must stay at the chunk's own width, not the step-derived
-		// $__rate_interval the range queries use.
-		topRTLimit := topN
-		if multiChunk {
-			topRTLimit = 2 * topN // over-fetch per chunk so the cross-chunk merge still has topN real candidates
-		}
-		topRTChunks, err := fetchChunkedTopK(ctx, client, cfg, chunks,
-			func(c perfDetailsChunk, windowSelector string) string {
-				return fmt.Sprintf(
-					`topk(%d, quantile_over_time(0.95, sum by (span_name, messaging_system, rpc_system, span_kind,net_peer_name,process_runtime_name,db_system)(trace_endpoint_duration{service_name="%s", span_kind!='SPAN_KIND_INTERNAL', env=~"%s", quantile='p95'}[%s])))`,
-					topRTLimit, escSvc, escEnv, windowSelector,
-				)
-			},
-			spanKindKeyFn, parseFloatOK,
-			"service performance details top_operations_by_response_time", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(topRTChunks) > 0 {
-			details.TopOperations.ByResponseTime = mergeTopFloat(topRTChunks, topN)
-		}
-
-		// Get Top Operations by Error Rate - keep vector output. Unlike
-		// topRTQuery, this query is not wrapped in topk() (it already
-		// returns every matching series unbounded); mergeTopInt64 sorts and
-		// truncates to topN uniformly, whether there's one chunk or many.
-		topErrChunks, err := fetchChunkedTopK(ctx, client, cfg, chunks,
-			func(c perfDetailsChunk, windowSelector string) string {
-				return fmt.Sprintf(
-					`sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
-					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
-					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, http_status_code)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s])) or
-					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, http_status_code)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s]))`,
-					escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector,
-				)
-			},
-			spanKindKeyFn, parseIntOK,
-			"service performance details top_operations_by_error_rate", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(topErrChunks) > 0 {
-			details.TopOperations.ByErrorRate = mergeTopInt64(topErrChunks, topN)
-		}
-
-		// Get Top Errors - keep vector output. Same unbounded (no topk)
-		// shape as topErrQuery above; mergeTopInt64 sorts and truncates to
-		// topN uniformly, whether there's one chunk or many.
 		topErrorsKeyFn := func(m map[string]string) (string, bool) {
 			if exceptionType := m["exception_type"]; exceptionType != "" {
 				return exceptionType, true
@@ -661,22 +486,197 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 			}
 			return "", false // skip if neither is present
 		}
-		topErrorsChunks, err := fetchChunkedTopK(ctx, client, cfg, chunks,
-			func(c perfDetailsChunk, windowSelector string) string {
-				return fmt.Sprintf(
-					`sum by (exception_type)(sum by (exception_type, span_kind)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
+		parseFloatOK := func(s string) (float64, bool) {
+			v, err := strconv.ParseFloat(s, 64)
+			return v, err == nil
+		}
+		parseIntOK := func(s string) (int64, bool) {
+			v, err := strconv.ParseInt(s, 10, 64)
+			return v, err == nil
+		}
+
+		topRTLimit := topN
+		if multiChunk {
+			topRTLimit = 2 * topN // over-fetch per chunk so the cross-chunk merge still has topN real candidates
+		}
+
+		// Run all (metric, chunk) requests through one bounded pool so slow chunks
+		// in one metric do not idle concurrency slots behind sequential barriers.
+		apdexQuery := fmt.Sprintf(`sum(trace_service_apdex_score{service_name="%s", env=~"%s"})`, escSvc, escEnv)
+		rtQuery := fmt.Sprintf(`sum by (quantile) (trace_service_response_time{service_name="%s", env=~"%s"}[$__rate_interval])`, escSvc, escEnv)
+		availabilityQuery := fmt.Sprintf(
+			`(1 - (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) or 0) / (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) + 0.0000001)) * 100 default %d`,
+			escSvc, escEnv, escSvc, escEnv, perfAvailabilityNoData,
+		)
+		throughputQuery := fmt.Sprintf(`sum by (http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 60 default 0`, escSvc, escEnv)
+		errorRateQuery := fmt.Sprintf(`sum by (service_name, http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) * 60 default 0`, escSvc, escEnv)
+		errorPercentQuery := fmt.Sprintf(
+			`(sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) / sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 100) default 0`,
+			escSvc, escEnv, escSvc, escEnv,
+		)
+
+		numChunks := len(chunks)
+		jobs := make([]perfDetailsJob, 0, int(perfMetricCount)*numChunks)
+		addJobs := func(metric perfDetailsMetricKind, label, parseErrMsg string, keyFn func(map[string]string) (string, bool), build func(perfDetailsChunk) string) {
+			for _, c := range chunks {
+				jobs = append(jobs, perfDetailsJob{
+					metric:      metric,
+					chunk:       c,
+					query:       build(c),
+					label:       label,
+					parseErrMsg: parseErrMsg,
+					keyFn:       keyFn,
+				})
+			}
+		}
+		addJobs(perfMetricApdex, "service performance details apdex", "apdex score", nil, func(perfDetailsChunk) string { return apdexQuery })
+		addJobs(perfMetricResponseTimes, "service performance details response_times", "response times", nil, func(perfDetailsChunk) string { return rtQuery })
+		addJobs(perfMetricAvailability, "service performance details availability", "availability response", nil, func(perfDetailsChunk) string { return availabilityQuery })
+		addJobs(perfMetricThroughput, "service performance details throughput", "throughput response", nil, func(perfDetailsChunk) string { return throughputQuery })
+		addJobs(perfMetricErrorRate, "service performance details error_rate", "error rate response", nil, func(perfDetailsChunk) string { return errorRateQuery })
+		addJobs(perfMetricErrorPercent, "service performance details error_percent", "error percent response", nil, func(perfDetailsChunk) string { return errorPercentQuery })
+		addJobs(perfMetricTopRT, "service performance details top_operations_by_response_time", "", spanKindKeyFn, func(c perfDetailsChunk) string {
+			return fmt.Sprintf(
+				`topk(%d, quantile_over_time(0.95, sum by (span_name, messaging_system, rpc_system, span_kind,net_peer_name,process_runtime_name,db_system)(trace_endpoint_duration{service_name="%s", span_kind!='SPAN_KIND_INTERNAL', env=~"%s", quantile='p95'}[%s])))`,
+				topRTLimit, escSvc, escEnv, chunkWindowSelector(c),
+			)
+		})
+		addJobs(perfMetricTopErr, "service performance details top_operations_by_error_rate", "", spanKindKeyFn, func(c perfDetailsChunk) string {
+			windowSelector := chunkWindowSelector(c)
+			return fmt.Sprintf(
+				`sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
+					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
+					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, http_status_code)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s])) or
+					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, http_status_code)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s]))`,
+				escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector,
+			)
+		})
+		addJobs(perfMetricTopErrors, "service performance details top_errors", "", topErrorsKeyFn, func(c perfDetailsChunk) string {
+			windowSelector := chunkWindowSelector(c)
+			return fmt.Sprintf(
+				`sum by (exception_type)(sum by (exception_type, span_kind)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
 					 sum by (exception_type, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", exception_type!=''}[%s]))) or
 					 sum by (http_status_code)(sum by (http_status_code, span_kind)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s])) or
 					 sum by (http_status_code, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s])))`,
-					escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector,
-				)
-			},
-			topErrorsKeyFn, parseIntOK,
-			"service performance details top_errors", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
+				escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector,
+			)
+		})
+
+		singleChunk := !multiChunk
+		runCtx, cancelRun := context.WithCancelCause(ctx)
+		defer cancelRun(nil)
+		results := utils.RunChunksParallel(runCtx, make([]utils.TimeChunk, len(jobs)), perfDetailsMaxConcurrency,
+			func(cctx context.Context, idx int, _ utils.TimeChunk) (perfDetailsJobOutput, error) {
+				job := jobs[idx]
+				chunkCtx := cctx
+				if !singleChunk {
+					var cancel context.CancelFunc
+					chunkCtx, cancel = context.WithTimeout(cctx, constants.PerChunkHTTPTimeout)
+					defer cancel()
+				}
+				var out perfDetailsJobOutput
+				var jobErr error
+				switch job.metric {
+				case perfMetricTopRT:
+					out.topFloats, jobErr = fetchPerfDetailsTopKChunk(chunkCtx, client, cfg, job, parseFloatOK)
+				case perfMetricTopErr, perfMetricTopErrors:
+					out.topInts, jobErr = fetchPerfDetailsTopKChunk(chunkCtx, client, cfg, job, parseIntOK)
+				default:
+					out.series, jobErr = fetchPerfDetailsRangeChunk(chunkCtx, client, cfg, job)
+				}
+				if singleChunk && jobErr != nil {
+					var statusErr *chunkStatusError
+					if !errors.As(jobErr, &statusErr) {
+						cancelRun(errPerfDetailsSiblingHardFail)
+					}
+				}
+				return out, jobErr
+			})
+
+		if singleChunk {
+			// Return the earliest hard error in metric order, ignoring cancellations from sibling hard failures.
+			for metric := perfDetailsMetricKind(0); metric < perfMetricCount; metric++ {
+				r := results[int(metric)]
+				if r.Err == nil {
+					continue
+				}
+				var statusErr *chunkStatusError
+				if errors.As(r.Err, &statusErr) {
+					continue
+				}
+				if ctx.Err() == nil && errors.Is(context.Cause(runCtx), errPerfDetailsSiblingHardFail) &&
+					(errors.Is(r.Err, context.Canceled) || errors.Is(r.Err, utils.ErrSiblingChunkFailed) || errors.Is(r.Err, errPerfDetailsSiblingHardFail)) {
+					continue
+				}
+				return nil, nil, r.Err
+			}
 		}
-		if len(topErrorsChunks) > 0 {
+
+		collectSeries := func(metric perfDetailsMetricKind) []TimeSeries {
+			base := int(metric) * numChunks
+			var chunkResults [][]TimeSeries
+			for i := range numChunks {
+				r := results[base+i]
+				if r.Err != nil {
+					if singleChunk {
+						details.PartialErrors = append(details.PartialErrors, r.Err.Error())
+					} else {
+						details.PartialErrors = append(details.PartialErrors, fmt.Sprintf("%s: %s", chunkBoundsLabel(jobs[base+i].chunk), r.Err.Error()))
+					}
+					continue
+				}
+				chunkResults = append(chunkResults, r.Value.series)
+			}
+			return mergeChunkedSeries(chunkResults)
+		}
+		collectTopFloat := func(metric perfDetailsMetricKind) [][]map[string]float64 {
+			base := int(metric) * numChunks
+			var chunkItems [][]map[string]float64
+			for i := range numChunks {
+				r := results[base+i]
+				if r.Err != nil {
+					if singleChunk {
+						details.PartialErrors = append(details.PartialErrors, r.Err.Error())
+					} else {
+						details.PartialErrors = append(details.PartialErrors, fmt.Sprintf("%s: %s", chunkBoundsLabel(jobs[base+i].chunk), r.Err.Error()))
+					}
+					continue
+				}
+				chunkItems = append(chunkItems, r.Value.topFloats)
+			}
+			return chunkItems
+		}
+		collectTopInt := func(metric perfDetailsMetricKind) [][]map[string]int64 {
+			base := int(metric) * numChunks
+			var chunkItems [][]map[string]int64
+			for i := range numChunks {
+				r := results[base+i]
+				if r.Err != nil {
+					if singleChunk {
+						details.PartialErrors = append(details.PartialErrors, r.Err.Error())
+					} else {
+						details.PartialErrors = append(details.PartialErrors, fmt.Sprintf("%s: %s", chunkBoundsLabel(jobs[base+i].chunk), r.Err.Error()))
+					}
+					continue
+				}
+				chunkItems = append(chunkItems, r.Value.topInts)
+			}
+			return chunkItems
+		}
+
+		details.ApdexScore = collectSeries(perfMetricApdex)
+		details.ResponseTimes = collectSeries(perfMetricResponseTimes)
+		details.Availability = collectSeries(perfMetricAvailability)
+		details.Throughput = collectSeries(perfMetricThroughput)
+		details.ErrorRate = collectSeries(perfMetricErrorRate)
+		details.ErrorPercent = collectSeries(perfMetricErrorPercent)
+		if topRTChunks := collectTopFloat(perfMetricTopRT); len(topRTChunks) > 0 {
+			details.TopOperations.ByResponseTime = mergeTopFloat(topRTChunks, topN)
+		}
+		if topErrChunks := collectTopInt(perfMetricTopErr); len(topErrChunks) > 0 {
+			details.TopOperations.ByErrorRate = mergeTopInt64(topErrChunks, topN)
+		}
+		if topErrorsChunks := collectTopInt(perfMetricTopErrors); len(topErrorsChunks) > 0 {
 			details.TopErrors = mergeTopInt64(topErrorsChunks, topN)
 		}
 
