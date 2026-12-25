@@ -118,7 +118,7 @@ They return computed answers with the right scoping; reach for them before writi
 - Profiles: {{.}}.
 {{- end}}
 {{- with $rum}}
-- Frontend apps (RUM): {{.}}.
+- Frontend apps (RUM): {{.}}. RUM apps are not APM services; list them first.
 {{- end}}
 {{- with $coverage}}
 - Alert coverage gaps: {{.}}.
