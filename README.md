@@ -241,6 +241,7 @@ The NPM route is easier on Windows — no path management.
 | `LAST9_REFRESH_TOKEN`        | *(required)*         | Refresh token from [API Access](https://app.last9.io/settings/api-access) |
 | `LAST9_DATASOURCE`           | org default          | Datasource/cluster name — useful when you have multiple Levitate clusters |
 | `LAST9_FAKE_NOW_ISO`         | *(unset)*            | **For evals/replays only; never set in production.** RFC3339 instant (e.g. `2026-01-02T15:04:05Z`) that replaces the current time when resolving relative windows such as `lookback_minutes`, so runs are reproducible. An invalid value is a startup error. Timeouts, caches and token expiry keep using real time |
+| `LAST9_CHANGELOG_FEED_URL`   | *(unset)*            | **For QA only; never set in production.** Overrides the feed URL the `last9.changelog.published` event reads (default `https://last9.io/rss.xml`) |
 | `LAST9_API_HOST`             | `app.last9.io`       | Override the API host, also used for dashboard deep links. A bare `host[:port]`; a scheme or path is a startup error |
 | `LAST9_TOOLSETS`             | all tools            | Comma-separated toolsets to expose (`logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `rum`, `grafana`, `investigate`, `all`). Alias: `LAST9_MCP_TOOLSETS` |
 | `LAST9_MCP_READ_ONLY`        | `false`              | Set `true` to serve only read-only tools; see [Read-only mode](#read-only-mode). A value that is not a boolean is a startup error. Alias: `LAST9_READ_ONLY` |
@@ -618,6 +619,7 @@ Each row carries `fingerprint` (8 hex chars hashing `exception_type:service_name
 ### get_service_summary
 
 - `start_time_iso` / `end_time_iso` (string, optional)
+- `service_name` (string, optional): Exact service name; surrounding spaces are trimmed. Omit or leave empty to rank every service; a blank value is refused. Returns counts only; `get_service_performance_details` has latency, apdex and error rate.
 - `env` (string, optional): PromQL regex. Defaults to `.*`. Exact match needs anchors (e.g. `^prod$`).
 - `sort_by` (string, optional): `request_count` (default), `throughput_rpm`, `http_4xx_count`, `http_5xx_count`, or `grpc_error_count`.
 - `limit` (integer, optional): Max ranked rows. Omit or 0 means 10; values above 100 clamp to 100.

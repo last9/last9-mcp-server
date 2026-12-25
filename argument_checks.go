@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,24 +22,53 @@ import (
 // argumentChecks run before the SDK validates a tool's arguments against its schema,
 // which stops at the first violation; each check names every problem it finds.
 var argumentChecks = map[string]argumentCheck{
-	"get_metric_status":        checkMetricStatusArguments,
-	"get_service_environments": withoutToolContext(checkServiceEnvironmentArguments),
-	"get_logs":                 checkGetLogsArguments,
-	"get_traces":               withoutToolContext(checkGetTracesArguments),
-	"get_service_traces":       withoutToolContext(checkServiceTraceArguments),
-	"get_alerts":               checkAlertsRangeArguments,
-	"get_alert_rule_state":     withoutToolContext(alerting.PrepareAlertRuleStateArguments),
-	"get_alert_config":         withoutToolContext(alerting.PrepareAlertConfigArguments),
-	"did_you_mean":             withoutToolContext(suggest.PrepareArguments),
-	"get_dashboard":            withoutToolContext(dashboards.PrepareGetDashboardArguments),
-	"get_alert_groups":         withoutToolContext(checkAlertGroupArguments),
-	"create_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
-	"update_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
-	"get_service_summary":      withoutToolContext(checkServiceSummaryArguments),
-	"get_entity_kpis":          checkEntityNameArguments("get_entity_kpis"),
-	"get_entity_alert_rules":   checkEntityNameArguments("get_entity_alert_rules"),
-	"prometheus_label_values":  withoutToolContext(checkLabelValueArguments),
-	"describe_alert_chart":     checkDescribeAlertChartArguments,
+	"get_metric_status":                 checkMetricStatusArguments,
+	"get_service_environments":          withoutToolContext(checkServiceEnvironmentArguments),
+	"get_logs":                          checkGetLogsArguments,
+	"get_traces":                        withoutToolContext(checkGetTracesArguments),
+	"get_trace_attributes_for_pipeline": withoutToolContext(checkTraceDiscoveryArguments),
+	"get_service_traces":                withoutToolContext(checkServiceTraceArguments),
+	"get_alerts":                        checkAlertsRangeArguments,
+	"get_alert_rule_state":              withoutToolContext(alerting.PrepareAlertRuleStateArguments),
+	"get_alert_config":                  withoutToolContext(alerting.PrepareAlertConfigArguments),
+	"did_you_mean":                      withoutToolContext(suggest.PrepareArguments),
+	"get_dashboard":                     withoutToolContext(dashboards.PrepareGetDashboardArguments),
+	"get_alert_groups":                  withoutToolContext(checkAlertGroupArguments),
+	"create_dashboard":                  withoutToolContext(dashboards.PrepareDashboardArguments),
+	"update_dashboard":                  withoutToolContext(dashboards.PrepareDashboardArguments),
+	"patch_dashboard":                   withoutToolContext(dashboards.PreparePatchDashboardArguments),
+	"get_service_summary":               withoutToolContext(prepareServiceSummaryArguments),
+	"get_entity_kpis":                   checkEntityNameArguments("get_entity_kpis"),
+	"get_entity_alert_rules":            checkEntityNameArguments("get_entity_alert_rules"),
+	"prometheus_label_values":           withoutToolContext(checkLabelValueArguments),
+	"describe_alert_chart":              checkDescribeAlertChartArguments,
+}
+
+func checkTraceDiscoveryArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	if _, exists := fields["tracejson_query"]; !exists {
+		return raw, nil
+	}
+
+	allowed := map[string]bool{
+		"pipeline":         true,
+		"lookback_minutes": true,
+		"start_time_iso":   true,
+		"end_time_iso":     true,
+		"region":           true,
+	}
+	unknown := make([]string, 0, len(fields))
+	for field := range fields {
+		if !allowed[field] {
+			unknown = append(unknown, field)
+		}
+	}
+	sort.Strings(unknown)
+	encoded, _ := json.Marshal(unknown)
+	return nil, fmt.Errorf("unexpected additional properties %s. Use pipeline for the filter stages that scope attribute discovery.", encoded)
 }
 
 var (
@@ -162,12 +192,41 @@ func checkGetLogsArguments(raw json.RawMessage, served func(string) bool) (json.
 		"This rejection checked argument names only, not the service, so no discovery call is needed first.", unknown, retry)
 }
 
-func checkServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) {
+// prepareServiceSummaryArguments renames every spelling of the service filter to service_name.
+func prepareServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil && fields["service_name"] != nil {
-		return nil, errors.New(`unexpected additional properties ["service_name"]. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name.`)
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
 	}
-	return raw, nil
+	var spellings []string
+	for name := range fields {
+		if isServiceArgument(name) {
+			spellings = append(spellings, name)
+		}
+	}
+	if len(spellings) == 0 {
+		return raw, nil
+	}
+	slices.Sort(spellings)
+	service := fields[spellings[0]]
+	named := make([]string, len(spellings))
+	conflict := false
+	for i, name := range spellings {
+		named[i] = fmt.Sprintf("%s %s", name, fields[name])
+		conflict = conflict || !bytes.Equal(fields[name], service)
+		delete(fields, name)
+	}
+	if conflict {
+		return nil, fmt.Errorf("The service arguments name different services (%s). Pass only service_name, set to the one you meant.", strings.Join(named, ", "))
+	}
+	fields["service_name"] = service
+	return json.Marshal(fields)
+}
+
+// isServiceArgument matches the spellings models use for a service filter: service, service_name, serviceName, Service-Name, ...
+func isServiceArgument(name string) bool {
+	folded := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(name))
+	return folded == "service" || folded == "servicename"
 }
 
 func alertsRangeGuidance(maxWindowSeconds int64, historyToolServed bool) string {

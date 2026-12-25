@@ -1,4 +1,4 @@
-Rank message templates (variables become `<*>`).
+Overview of what one named service is logging, when there is no text to search for: rank message templates (variables become `<*>`) with service_name. Drill into a sample with get_service_logs or get_logs. Compare windows with get_emerging_log_patterns.
 
 For constant Body use message_field_hint to choose message_field, e.g. attributes['message']. Empty values fall back to Body. Templates and samples are cut at 500 characters. `other` counts templates beyond top_n.
 
