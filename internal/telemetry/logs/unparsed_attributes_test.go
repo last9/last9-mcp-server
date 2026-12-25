@@ -517,6 +517,76 @@ func TestGetLogsAttributeDiscoveryCapsWideWindow(t *testing.T) {
 	}
 }
 
+func TestGetLogsAttributeDiscoveryConfirmsMissAcrossFullWideWindow(t *testing.T) {
+	t.Cleanup(func() { t.Setenv(utils.FakeNowEnv, ""); _, _ = utils.InitClock() })
+	t.Setenv(utils.FakeNowEnv, "2026-12-02T05:00:00Z")
+	if _, err := utils.InitClock(); err != nil {
+		t.Fatalf("InitClock: %v", err)
+	}
+	maxWindowSec := int64(utils.MaxLogAttributeLookbackMinutes * 60)
+	rec := &discoveryRecorder{}
+	client := newDiscoveryRoundTripper(0, rec, func(r *http.Request) (int, string) {
+		startSec, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+		endSec, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
+		if endSec-startSec > maxWindowSec {
+			return http.StatusOK, `{"status":"success","data":[{"service":"checkout","route":"/pay","error_code":"E42"}]}`
+		}
+		return http.StatusOK, `{"status":"success","data":[{"service":"checkout","route":"/pay"}]}`
+	})
+	handler := NewGetLogsHandler(client, testLogsConfig("http://example.com"))
+	pipeline := unparsedAttributePipeline(false, "attributes['error_code']")
+
+	for i := 0; i < 2; i++ {
+		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+			LogjsonQuery:    pipeline,
+			LookbackMinutes: 1440,
+		})
+		if err != nil {
+			t.Fatalf("call %d error: %v", i, err)
+		}
+		if res.IsError {
+			t.Fatalf("call %d rejected a field present earlier in the 24h window: %#v", i, res)
+		}
+	}
+	rec.mu.Lock()
+	windows := append([]int64(nil), rec.windows...)
+	rec.mu.Unlock()
+	if want := []int64{maxWindowSec, 1440 * 60}; len(windows) != len(want) || windows[0] != want[0] || windows[1] != want[1] {
+		t.Errorf("series discovery windows = %v, want %v (capped, then full window once, then cached)", windows, want)
+	}
+	if got := rec.queryCalls.Load(); got != 2 {
+		t.Errorf("real query requests = %d, want 2", got)
+	}
+}
+
+func TestGetLogsAttributeDiscoveryRejectsFieldMissingFromFullWideWindow(t *testing.T) {
+	t.Cleanup(func() { t.Setenv(utils.FakeNowEnv, ""); _, _ = utils.InitClock() })
+	t.Setenv(utils.FakeNowEnv, "2026-12-02T05:00:00Z")
+	if _, err := utils.InitClock(); err != nil {
+		t.Fatalf("InitClock: %v", err)
+	}
+	rec := &discoveryRecorder{}
+	client := newDiscoveryRoundTripper(0, rec, nil)
+	handler := NewGetLogsHandler(client, testLogsConfig("http://example.com"))
+
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+		LogjsonQuery:    unparsedAttributePipeline(false, "attributes['latency_ms']"),
+		LookbackMinutes: 1440,
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("result IsError = false, want rejection for a field absent from the full window: %#v", res)
+	}
+	if got := rec.seriesCalls.Load(); got != 2 {
+		t.Errorf("series discovery calls = %d, want 2 (capped, then full window)", got)
+	}
+	if got := rec.queryCalls.Load(); got != 0 {
+		t.Errorf("real query requests = %d, want 0", got)
+	}
+}
+
 func TestGetLogsAttributeDiscoveryPreservesShortExplicitWindows(t *testing.T) {
 	rec := &discoveryRecorder{}
 	client := newDiscoveryRoundTripper(0, rec, nil)
