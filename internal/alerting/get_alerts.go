@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"net/http"
-
+	"strings"
 	"time"
 
 	"last9-mcp/internal/deeplink"
@@ -118,11 +118,12 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 		}
 
 		// Format the response
+		var b strings.Builder
 		timeStr := time.Unix(alertsResp.Timestamp, 0).UTC().Format("2006-01-02 15:04:05 UTC")
-		formattedResponse := fmt.Sprintf("Alerts for timestamp %s (window: %d seconds):\n", timeStr, alertsResp.Window)
+		fmt.Fprintf(&b, "Alerts for timestamp %s (window: %d seconds):\n", timeStr, alertsResp.Window)
 		if local := utils.ProjectedTime(req, time.Unix(alertsResp.Timestamp, 0)); local != "" {
 			metadata := utils.TimeProjectionMetadata(req, time.Unix(alertsResp.Timestamp, 0))
-			formattedResponse += fmt.Sprintf("Local timestamp: %s (zone: %s, offset: %s)\n", local, metadata["zone"], metadata["utc_offset"])
+			fmt.Fprintf(&b, "Local timestamp: %s (zone: %s, offset: %s)\n", local, metadata["zone"], metadata["utc_offset"])
 		}
 
 		totalAlertInstances := 0
@@ -132,84 +133,84 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 
 		rules := alertsResp.AlertRules
 		if args.Limit == nil {
-			formattedResponse += fmt.Sprintf("Found %d alert rule(s) with %d alert instance(s):\n\n", len(rules), totalAlertInstances)
+			fmt.Fprintf(&b, "Found %d alert rule(s) with %d alert instance(s):\n\n", len(rules), totalAlertInstances)
 		} else {
 			rules = firstAlertInstances(rules, *args.Limit)
-			formattedResponse += fmt.Sprintf("Showing %d of %d alert instance(s) across %d of %d alert rule(s):\n\n", min(*args.Limit, totalAlertInstances), totalAlertInstances, len(rules), len(alertsResp.AlertRules))
+			fmt.Fprintf(&b, "Showing %d of %d alert instance(s) across %d of %d alert rule(s):\n\n", min(*args.Limit, totalAlertInstances), totalAlertInstances, len(rules), len(alertsResp.AlertRules))
 		}
 
 		if len(rules) == 0 {
 			if args.State != "" {
-				formattedResponse += fmt.Sprintf("No %s alert instances found in the specified time window.\n", args.State)
+				fmt.Fprintf(&b, "No %s alert instances found in the specified time window.\n", args.State)
 			} else {
-				formattedResponse += "No alerts found in the specified time window.\n"
+				b.WriteString("No alerts found in the specified time window.\n")
 			}
 		} else {
 			for i, rule := range rules {
-				formattedResponse += fmt.Sprintf("Alert Rule %d:\n", i+1)
-				formattedResponse += fmt.Sprintf("  Rule ID: %s\n", rule.RuleID)
-				formattedResponse += fmt.Sprintf("  Rule Name: %s\n", rule.RuleName)
-				formattedResponse += fmt.Sprintf("  Alert Group: %s\n", rule.AlertGroupName)
-				formattedResponse += fmt.Sprintf("  Alert Group ID: %s\n", rule.AlertGroupID)
-				formattedResponse += fmt.Sprintf("  State: %s\n", rule.State)
-				formattedResponse += fmt.Sprintf("  Severity: %s\n", rule.Severity)
-				formattedResponse += fmt.Sprintf("  Rule Type: %s\n", rule.RuleType)
+				fmt.Fprintf(&b, "Alert Rule %d:\n", i+1)
+				fmt.Fprintf(&b, "  Rule ID: %s\n", rule.RuleID)
+				fmt.Fprintf(&b, "  Rule Name: %s\n", rule.RuleName)
+				fmt.Fprintf(&b, "  Alert Group: %s\n", rule.AlertGroupName)
+				fmt.Fprintf(&b, "  Alert Group ID: %s\n", rule.AlertGroupID)
+				fmt.Fprintf(&b, "  State: %s\n", rule.State)
+				fmt.Fprintf(&b, "  Severity: %s\n", rule.Severity)
+				fmt.Fprintf(&b, "  Rule Type: %s\n", rule.RuleType)
 
 				if rule.LastFiredAt > 0 {
 					lastFired := time.Unix(rule.LastFiredAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
-					formattedResponse += fmt.Sprintf("  Last Fired At: %s\n", lastFired)
+					fmt.Fprintf(&b, "  Last Fired At: %s\n", lastFired)
 					if local := utils.ProjectedTime(req, time.Unix(rule.LastFiredAt, 0)); local != "" {
-						formattedResponse += fmt.Sprintf("  Last Fired At Local: %s\n", local)
+						fmt.Fprintf(&b, "  Last Fired At Local: %s\n", local)
 					}
 				}
 
 				if rule.Since > 0 {
 					since := time.Unix(rule.Since, 0).UTC().Format("2006-01-02 15:04:05 UTC")
-					formattedResponse += fmt.Sprintf("  Since: %s\n", since)
+					fmt.Fprintf(&b, "  Since: %s\n", since)
 					if local := utils.ProjectedTime(req, time.Unix(rule.Since, 0)); local != "" {
-						formattedResponse += fmt.Sprintf("  Since Local: %s\n", local)
+						fmt.Fprintf(&b, "  Since Local: %s\n", local)
 					}
 				}
 
 				if rule.Claim != nil {
-					formattedResponse += formatAlertClaim(req, rule.Claim)
+					writeAlertClaim(&b, req, rule.Claim)
 				}
 
 				if len(rule.RuleProperties) > 0 {
-					formattedResponse += "  Rule Properties:\n"
+					b.WriteString("  Rule Properties:\n")
 					for k, v := range rule.RuleProperties {
-						formattedResponse += fmt.Sprintf("    %s: %v\n", k, v)
+						fmt.Fprintf(&b, "    %s: %v\n", k, v)
 					}
 				}
 
 				if len(rule.Alerts) > 0 {
-					formattedResponse += fmt.Sprintf("  Alert Instances (%d):\n", len(rule.Alerts))
+					fmt.Fprintf(&b, "  Alert Instances (%d):\n", len(rule.Alerts))
 					for j, alert := range rule.Alerts {
-						formattedResponse += fmt.Sprintf("    Instance %d:\n", j+1)
-						formattedResponse += fmt.Sprintf("      State: %s\n", alert.State)
+						fmt.Fprintf(&b, "    Instance %d:\n", j+1)
+						fmt.Fprintf(&b, "      State: %s\n", alert.State)
 						if alert.LabelHash != "" {
-							formattedResponse += fmt.Sprintf("      Label Hash: %s\n", alert.LabelHash)
+							fmt.Fprintf(&b, "      Label Hash: %s\n", alert.LabelHash)
 						}
-						formattedResponse += fmt.Sprintf("      Current Value: %.4f\n", alert.CurrentValue)
-						formattedResponse += fmt.Sprintf("      Metric Degradation: %.4f\n", alert.MetricDegradation)
+						fmt.Fprintf(&b, "      Current Value: %.4f\n", alert.CurrentValue)
+						fmt.Fprintf(&b, "      Metric Degradation: %.4f\n", alert.MetricDegradation)
 
 						if len(alert.GroupLabels) > 0 {
-							formattedResponse += "      Group Labels:\n"
+							b.WriteString("      Group Labels:\n")
 							for k, v := range alert.GroupLabels {
-								formattedResponse += fmt.Sprintf("        %s: %v\n", k, v)
+								fmt.Fprintf(&b, "        %s: %v\n", k, v)
 							}
 						}
 
 						if len(alert.Annotations) > 0 {
-							formattedResponse += "      Annotations:\n"
+							b.WriteString("      Annotations:\n")
 							for k, v := range alert.Annotations {
-								formattedResponse += fmt.Sprintf("        %s: %v\n", k, v)
+								fmt.Fprintf(&b, "        %s: %v\n", k, v)
 							}
 						}
 					}
 				}
 
-				formattedResponse += "\n"
+				b.WriteByte('\n')
 			}
 		}
 
@@ -237,7 +238,7 @@ func NewGetAlertsHandler(client *http.Client, cfg models.Config) func(context.Co
 			Meta: meta,
 			Content: []mcp.Content{
 				&mcp.TextContent{
-					Text: formattedResponse,
+					Text: b.String(),
 				},
 			},
 		}, alertsResp, nil
@@ -261,30 +262,29 @@ func firstAlertInstances(rules []AlertRuleData, limit int) []AlertRuleData {
 	return shown
 }
 
-func formatAlertClaim(req *mcp.CallToolRequest, c *AlertClaim) string {
+func writeAlertClaim(b *strings.Builder, req *mcp.CallToolRequest, c *AlertClaim) {
 	const layout = "2006-01-02 15:04:05 UTC"
-	out := "  Claim:\n"
-	out += fmt.Sprintf("    Owner User ID: %s\n", c.OwnerUserID)
+	b.WriteString("  Claim:\n")
+	fmt.Fprintf(b, "    Owner User ID: %s\n", c.OwnerUserID)
 	if c.OwnerName != "" {
-		out += fmt.Sprintf("    Owner Name: %s\n", c.OwnerName)
+		fmt.Fprintf(b, "    Owner Name: %s\n", c.OwnerName)
 	}
 	if c.OwnerEmail != "" {
-		out += fmt.Sprintf("    Owner Email: %s\n", c.OwnerEmail)
+		fmt.Fprintf(b, "    Owner Email: %s\n", c.OwnerEmail)
 	}
-	out += fmt.Sprintf("    Claimed By User ID: %s\n", c.ClaimedByUserID)
+	fmt.Fprintf(b, "    Claimed By User ID: %s\n", c.ClaimedByUserID)
 	if c.ClaimedAt > 0 {
-		out += fmt.Sprintf("    Claimed At: %s\n", time.Unix(c.ClaimedAt, 0).UTC().Format(layout))
+		fmt.Fprintf(b, "    Claimed At: %s\n", time.Unix(c.ClaimedAt, 0).UTC().Format(layout))
 		if local := utils.ProjectedTime(req, time.Unix(c.ClaimedAt, 0)); local != "" {
-			out += fmt.Sprintf("    Claimed At Local: %s\n", local)
+			fmt.Fprintf(b, "    Claimed At Local: %s\n", local)
 		}
 	}
 	if c.MutedUntil > 0 {
-		out += fmt.Sprintf("    Muted Until: %s\n", time.Unix(c.MutedUntil, 0).UTC().Format(layout))
+		fmt.Fprintf(b, "    Muted Until: %s\n", time.Unix(c.MutedUntil, 0).UTC().Format(layout))
 		if local := utils.ProjectedTime(req, time.Unix(c.MutedUntil, 0)); local != "" {
-			out += fmt.Sprintf("    Muted Until Local: %s\n", local)
+			fmt.Fprintf(b, "    Muted Until Local: %s\n", local)
 		}
 	}
-	return out
 }
 
 type alertTimeWindow struct {

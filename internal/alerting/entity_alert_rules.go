@@ -109,30 +109,31 @@ func fetchEntityAlertRules(
 // description and runbook the org-wide list behind get_alert_config omits). Basic metadata
 // (state, severity, timestamps, etc.) is omitted because callers already have it from get_alert_config.
 func formatEntityAlertRulesResponse(rules AlertConfigResponse) string {
-	out := fmt.Sprintf("Found %d alert rules for entity:\n\n", len(rules))
+	var b strings.Builder
+	fmt.Fprintf(&b, "Found %d alert rules for entity:\n\n", len(rules))
 	for i, rule := range rules {
-		out += fmt.Sprintf("Rule %d:\n", i+1)
-		out += fmt.Sprintf("  ID: %s\n", rule.ID)
-		out += fmt.Sprintf("  Rule Name: %s\n", rule.RuleName)
-		out += formatRuleLifecycle(rule)
-		out += fmt.Sprintf("  Created Via: %s\n", formatRuleCreatedVia(rule))
+		fmt.Fprintf(&b, "Rule %d:\n", i+1)
+		fmt.Fprintf(&b, "  ID: %s\n", rule.ID)
+		fmt.Fprintf(&b, "  Rule Name: %s\n", rule.RuleName)
+		b.WriteString(formatRuleLifecycle(rule))
+		fmt.Fprintf(&b, "  Created Via: %s\n", formatRuleCreatedVia(rule))
 		if rule.Expression != "" {
-			out += fmt.Sprintf("  Expression: %s\n", rule.Expression)
+			fmt.Fprintf(&b, "  Expression: %s\n", rule.Expression)
 		}
 		if rule.Condition != "" {
-			out += fmt.Sprintf("  Condition: %s\n", rule.Condition)
+			fmt.Fprintf(&b, "  Condition: %s\n", rule.Condition)
 		}
 		if rule.AlertCondition != "" {
-			out += fmt.Sprintf("  Alert Condition: %s\n", rule.AlertCondition)
+			fmt.Fprintf(&b, "  Alert Condition: %s\n", rule.AlertCondition)
 		}
 		if rule.EvalWindow > 0 {
-			out += fmt.Sprintf("  Eval Window: %d minutes\n", rule.EvalWindow)
+			fmt.Fprintf(&b, "  Eval Window: %d minutes\n", rule.EvalWindow)
 		}
 		if rule.OnNoData != nil && *rule.OnNoData == "alert" {
-			out += "  On No Data: alert\n"
+			b.WriteString("  On No Data: alert\n")
 		}
 		if len(rule.ExpressionArgs) > 0 {
-			out += "  Indicators:\n"
+			b.WriteString("  Indicators:\n")
 			indicatorNames := make([]string, 0, len(rule.ExpressionArgs))
 			for name := range rule.ExpressionArgs {
 				indicatorNames = append(indicatorNames, name)
@@ -140,13 +141,13 @@ func formatEntityAlertRulesResponse(rules AlertConfigResponse) string {
 			sort.Strings(indicatorNames)
 			for _, name := range indicatorNames {
 				arg := rule.ExpressionArgs[name]
-				out += fmt.Sprintf("    %s (KPI ID: %s)\n", name, arg.ID)
+				fmt.Fprintf(&b, "    %s (KPI ID: %s)\n", name, arg.ID)
 				if arg.LookupError != "" {
-					out += fmt.Sprintf("      PromQL: [lookup failed: %s]\n", arg.LookupError)
+					fmt.Fprintf(&b, "      PromQL: [lookup failed: %s]\n", arg.LookupError)
 				} else if arg.PromQL != "" {
-					out += fmt.Sprintf("      PromQL: %s\n", arg.PromQL)
+					fmt.Fprintf(&b, "      PromQL: %s\n", arg.PromQL)
 					if arg.Unit != "" {
-						out += fmt.Sprintf("      Unit: %s\n", arg.Unit)
+						fmt.Fprintf(&b, "      Unit: %s\n", arg.Unit)
 					}
 				}
 				varKeys := make([]string, 0, len(arg.Variables))
@@ -155,12 +156,12 @@ func formatEntityAlertRulesResponse(rules AlertConfigResponse) string {
 				}
 				sort.Strings(varKeys)
 				for _, k := range varKeys {
-					out += fmt.Sprintf("      Variable %s: %s\n", k, arg.Variables[k])
+					fmt.Fprintf(&b, "      Variable %s: %s\n", k, arg.Variables[k])
 				}
 			}
 		}
-		out += formatAlertRuleProperties(rule)
-		out += "\n"
+		writeAlertRuleProperties(&b, rule)
+		b.WriteByte('\n')
 	}
-	return out
+	return b.String()
 }
