@@ -1217,16 +1217,30 @@ func TestHTTPPostFastPathPreservesSemantics(t *testing.T) {
 		}
 	})
 
-	t.Run("session with Mcp-Method tools/call skips events/stream body read", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json, text/event-stream")
-		req.Header.Set(sessionIDHeader, "s1")
-		req.Header.Set("Mcp-Method", "tools/call")
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
-		}
-	})
+	// The control case shows the counting body would catch a read; only a header
+	// naming another method may skip the events/stream inspection.
+	httpServer := NewHTTPServer(server, models.Config{}, nil)
+	for _, tc := range []struct {
+		name, mcpMethod string
+		wantRead        bool
+	}{
+		{"Mcp-Method tools/call skips events/stream body read", "tools/call", false},
+		{"missing Mcp-Method reads body", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := &countingBody{Reader: strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`)}
+			req := httptest.NewRequest(http.MethodPost, "/mcp", body)
+			req.Header.Set(sessionIDHeader, "s1")
+			if tc.mcpMethod != "" {
+				req.Header.Set("Mcp-Method", tc.mcpMethod)
+			}
+			served := httpServer.tryServeEventsStream(httptest.NewRecorder(), req, nil)
+			if tc.wantRead != (body.read > 0) {
+				t.Fatalf("read %d bytes, want read=%v", body.read, tc.wantRead)
+			}
+			if !tc.wantRead && served {
+				t.Fatal("served events/stream despite Mcp-Method naming another method")
+			}
+		})
+	}
 }
