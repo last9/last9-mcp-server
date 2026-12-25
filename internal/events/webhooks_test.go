@@ -155,6 +155,7 @@ func TestNextWebhookPollInterval(t *testing.T) {
 		want    time.Duration
 	}{
 		{"active resets backoff", 60 * time.Second, 2, nil, base},
+		{"active with delivery error keeps base", base, 1, transient, base},
 		{"empty doubles", base, 0, nil, 20 * time.Second},
 		{"empty caps at 6x", 40 * time.Second, 0, nil, 60 * time.Second},
 		{"transient error caps at 6x", 40 * time.Second, 0, transient, 60 * time.Second},
@@ -172,6 +173,7 @@ func TestNextWebhookPollInterval(t *testing.T) {
 
 type countingListStore struct {
 	calls atomic.Int32
+	subs  []SubscriptionRecord
 	err   error
 }
 
@@ -184,13 +186,28 @@ func (s *countingListStore) ListActive(context.Context) ([]SubscriptionRecord, e
 	if s.err != nil {
 		return nil, s.err
 	}
-	return nil, nil
+	return s.subs, nil
 }
 func (s *countingListStore) Deliver(context.Context, SubscriptionRecord, EventOccurrence, string) error {
 	return nil
 }
 func (s *countingListStore) CommitCursor(context.Context, SubscriptionRecord, string) error {
 	return nil
+}
+
+func TestWebhookDispatcherKeepsBaseIntervalWhenOneDeliveryFails(t *testing.T) {
+	store := &countingListStore{subs: []SubscriptionRecord{{ID: "sub-1", EventName: "unknown_event"}}}
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(store)
+
+	active, err := mgr.dispatchScheduledWebhooks(context.Background())
+	if active != 1 || err == nil {
+		t.Fatalf("dispatch = (%d, %v), want 1 active subscription and a delivery error", active, err)
+	}
+	base := 10 * time.Second
+	if got := nextWebhookPollInterval(base, base, active, err); got != base {
+		t.Fatalf("nextWebhookPollInterval = %v, want %v while subscriptions are active", got, base)
+	}
 }
 
 func TestWebhookDispatcher404BacksOffWithoutErrorLogs(t *testing.T) {
