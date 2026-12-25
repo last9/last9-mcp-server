@@ -37,7 +37,7 @@ func resolveProfileTimeRange(args timeArgs) (time.Time, time.Time, error) {
 }
 
 func jsonResult(v any) (*mcp.CallToolResult, error) {
-	b, err := json.MarshalIndent(v, "", "  ")
+	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal result: %w", err)
 	}
