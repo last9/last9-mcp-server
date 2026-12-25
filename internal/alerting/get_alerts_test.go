@@ -597,3 +597,63 @@ func TestGetAlertsInputSchemaRequiresPositiveLimit(t *testing.T) {
 		t.Errorf("limit minimum = %v, want 1", limit.Minimum)
 	}
 }
+
+func BenchmarkFormatGetAlerts(b *testing.B) {
+	const numRules = 50
+	const instancesPerRule = 10
+	rules := make([]AlertRuleData, numRules)
+	for i := range rules {
+		instances := make([]AlertInstance, instancesPerRule)
+		for j := range instances {
+			instances[j] = AlertInstance{
+				State:             "firing",
+				LabelHash:         "hash-" + strconv.Itoa(i) + "-" + strconv.Itoa(j),
+				CurrentValue:      99.1234,
+				MetricDegradation: 12.5,
+				GroupLabels: map[string]any{
+					"service": "checkout",
+					"env":     "prod",
+					"pod":     "checkout-" + strconv.Itoa(j),
+				},
+				Annotations: map[string]any{
+					"summary":     "High error rate on checkout",
+					"description": "Error rate exceeded threshold for 5m",
+				},
+			}
+		}
+		rules[i] = AlertRuleData{
+			RuleID:         "rule-" + strconv.Itoa(i),
+			RuleName:       "High Error Rate " + strconv.Itoa(i),
+			AlertGroupName: "Checkout Alerts",
+			AlertGroupID:   "group-1",
+			State:          "firing",
+			Severity:       "breach",
+			RuleType:       "static",
+			LastFiredAt:    1700000000,
+			Since:          1699999000,
+			Claim: &AlertClaim{
+				OwnerUserID:     "user-1",
+				OwnerName:       "On-Call",
+				ClaimedByUserID: "user-2",
+				ClaimedAt:       1700000000,
+			},
+			RuleProperties: map[string]any{
+				"description": "Triggers when error rate > 5%",
+			},
+			Alerts: instances,
+		}
+	}
+	resp := AlertsResponse{
+		Timestamp:  1700000000,
+		Window:     900,
+		AlertRules: rules,
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		out, _ := formatGetAlertsResponse(nil, resp, GetAlertsArgs{})
+		if len(out) == 0 {
+			b.Fatal("empty formatted output")
+		}
+	}
+}

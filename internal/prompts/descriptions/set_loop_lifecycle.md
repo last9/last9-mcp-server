@@ -1,7 +1,7 @@
-Change a Loop's lifecycle: publish or unpublish (`status`: `draft`|`published`), turn triggers on or off (`enabled`), and switch `action_mode` between `simulated` (actions recorded, not sent) and `live` (actions sent). Omitted fields stay unchanged; pass at least one.
+Change a Loop's lifecycle: `status` (`draft`|`published`), `enabled`, `action_mode` (`simulated`|`live`). Omitted fields stay unchanged; pass at least one.
 
-- `action_mode: "live"` is refused unless `confirm_live: true` (default `false`). Ask the user first; a live loop sends real messages and tickets on every run.
-- `version` is optional: when omitted the tool reads the current version (as `get_loop` does) and sends it as `expectedVersion`, so a concurrent edit is refused instead of overwritten. On a version conflict, re-read with `get_loop` and retry.
-- A graph that fails validation returns each failing node, field and message; fix those nodes before publishing or enabling.
+- `action_mode: "live"` asks the user via form elicitation (even with `confirm_live: true`), or refuses without it / with `--disable_elicitation` and links the Last9 UI. Ask the user first; live loops send real actions.
+- `version` is optional; omitted reads the current version (`expectedVersion`) to block concurrent edits. On conflict, re-read with `get_loop` and retry.
+- Validation errors list each failing node, field and message.
 
-Typical order: `run_loop` (dry run) → publish → enable → live once the user confirms. Returns the updated loop summary with its new `version`.
+Order: `run_loop` (dry run) → publish → enable → live. Returns the summary with its new `version`.
