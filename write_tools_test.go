@@ -110,7 +110,7 @@ var writeToolFixtures = map[string]writeToolFixture{
 	},
 	"preview_loop": {args: `{"template_slug":"daily-digest"}`},
 	"run_loop":     {args: `{"loop_id":"loop-1"}`},
-	"delete_loop": {args: `{"loop_id":"loop-1","confirm":true}`},
+	"delete_loop":  {args: `{"loop_id":"loop-1","confirm":true}`},
 }
 
 func writeToolTestConfig(baseURL string) models.Config {
