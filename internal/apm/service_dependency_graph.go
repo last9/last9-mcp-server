@@ -62,34 +62,54 @@ func NewServiceDependencyGraphHandler(client *http.Client, cfg models.Config) fu
 		windowMin := int((endTimeParam - startTimeParam) / 60)
 		timeRange := fmt.Sprintf("%dm", windowMin)
 
-		const opName = "service dependency graph"
-		queries := []promInstantQuery{
-			{op: opName, query: incomingCallersQuery(escSvc, escEnv, windowMin)},
-			{op: opName, query: fmt.Sprintf(`quantile_over_time(0.95 ,sum by (client, quantile) (trace_call_graph_duration{server="%s", env=~"%s"}[%s]))`, escSvc, escEnv, timeRange)},
-			{op: opName, query: fmt.Sprintf(`sum by (client)(sum_over_time(trace_call_graph_count{server="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`, escSvc, escEnv, timeRange, windowMin)},
-			{op: opName, query: fmt.Sprintf(`sum by (server)(sum_over_time(trace_call_graph_count{client="%s", env=~"%s"}[%s])) / %d`, escSvc, escEnv, timeRange, windowMin)},
-			{op: opName, query: fmt.Sprintf(`quantile_over_time(0.95 ,sum by (server, quantile) (trace_call_graph_duration{client="%s", env=~"%s"}[%s]))`, escSvc, escEnv, timeRange)},
-			{op: opName, query: fmt.Sprintf(`sum by (server)(sum_over_time(trace_call_graph_count{client="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`, escSvc, escEnv, timeRange, windowMin)},
-			{op: opName, query: fmt.Sprintf(`sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service) (sum_over_time(trace_internal_call_graph_count{client="%s", env=~"%s"}[%s])) / %d`, escSvc, escEnv, timeRange, windowMin)},
-			{op: opName, query: fmt.Sprintf(`quantile_over_time(0.95 ,sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service, quantile) (trace_internal_call_graph_duration{client="%s", env=~"%s"}[%s]))`, escSvc, escEnv, timeRange)},
-			{op: opName, query: fmt.Sprintf(`sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service) (sum_over_time(trace_internal_call_graph_count{client="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`, escSvc, escEnv, timeRange, windowMin)},
+		incoming := make(map[string]RedMetrics)
+		outgoing := make(map[string]RedMetrics)
+		databases := make(map[string]RedMetrics)
+		messagingSystems := make(map[string]RedMetrics)
+
+		queries := []string{
+			incomingCallersQuery(escSvc, escEnv, windowMin),
+			fmt.Sprintf(
+				`quantile_over_time(0.95 ,sum by (client, quantile) (trace_call_graph_duration{server="%s", env=~"%s"}[%s]))`,
+				escSvc, escEnv, timeRange,
+			),
+			fmt.Sprintf(
+				`sum by (client)(sum_over_time(trace_call_graph_count{server="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`sum by (server)(sum_over_time(trace_call_graph_count{client="%s", env=~"%s"}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`quantile_over_time(0.95 ,sum by (server, quantile) (trace_call_graph_duration{client="%s", env=~"%s"}[%s]))`,
+				escSvc, escEnv, timeRange,
+			),
+			fmt.Sprintf(
+				`sum by (server)(sum_over_time(trace_call_graph_count{client="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service) (sum_over_time(trace_internal_call_graph_count{client="%s", env=~"%s"}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`quantile_over_time(0.95 ,sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service, quantile) (trace_internal_call_graph_duration{client="%s", env=~"%s"}[%s]))`,
+				escSvc, escEnv, timeRange,
+			),
+			fmt.Sprintf(
+				`sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service) (sum_over_time(trace_internal_call_graph_count{client="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
 		}
-		results, err := fetchPromInstantBatch(ctx, client, promInstantBatchInput{
-			cfg:     cfg,
-			endTime: endTimeParam,
-			queries: queries,
-		})
+		fetcher := promInstantFetcher{client: client, cfg: cfg, op: "service dependency graph", endTime: endTimeParam}
+		results, err := fetcher.fetchAll(ctx, queries)
 		if err != nil {
 			return nil, nil, err
 		}
 		incomingThroughputRaw, incomingRespTimeRaw, incomingErrorRateRaw := results[0], results[1], results[2]
 		outgoingThroughputRaw, outgoingRespTimeRaw, outgoingErrorRateRaw := results[3], results[4], results[5]
 		infrastructureThroughputRaw, infrastructureRespTimeRaw, infrastructureErrorRateRaw := results[6], results[7], results[8]
-
-		incoming := make(map[string]RedMetrics)
-		outgoing := make(map[string]RedMetrics)
-		databases := make(map[string]RedMetrics)
-		messagingSystems := make(map[string]RedMetrics)
 
 		// Process incoming data
 		for _, r := range incomingThroughputRaw {

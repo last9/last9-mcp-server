@@ -22,8 +22,6 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-const apmPromQueryMaxConcurrency = 6
-
 const (
 	serviceSummaryDefaultEnv     = ".*"
 	serviceSummaryDefaultLimit   = 10
@@ -238,21 +236,23 @@ type serviceCountScope struct {
 }
 
 // summarizeServiceCounts runs every serviceSummaryQueried class over scope and
-// joins the results per (service, env).
+// joins the results per (service, env). Classes are fetched concurrently,
+// merged in serviceSummaryQueried order, and errors name the failing class.
 func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models.Config, scope serviceCountScope) (map[string]*ServiceSummaryRow, error) {
-	queries := make([]promInstantQuery, len(serviceSummaryQueried))
+	seriesList := make([]apiPromInstantResp, len(serviceSummaryQueried))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(promInstantQueryLimit)
 	for i, class := range serviceSummaryQueried {
-		queries[i] = promInstantQuery{
-			op:    "service summary " + class.key,
-			query: class.query(scope.matcher, scope.windowMin),
-		}
+		g.Go(func() error {
+			series, err := fetchPromInstantSeries(gctx, client, cfg, "service summary "+class.key, class.query(scope.matcher, scope.windowMin), scope.end)
+			if err != nil {
+				return err
+			}
+			seriesList[i] = series
+			return nil
+		})
 	}
-	seriesList, err := fetchPromInstantBatch(ctx, client, promInstantBatchInput{
-		cfg:     cfg,
-		endTime: scope.end,
-		queries: queries,
-	})
-	if err != nil {
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 	joined := map[string]*ServiceSummaryRow{}
@@ -262,37 +262,6 @@ func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models
 		}
 	}
 	return joined, nil
-}
-
-type promInstantQuery struct {
-	op    string
-	query string
-}
-
-type promInstantBatchInput struct {
-	cfg     models.Config
-	endTime int64
-	queries []promInstantQuery
-}
-
-func fetchPromInstantBatch(ctx context.Context, client *http.Client, in promInstantBatchInput) ([]apiPromInstantResp, error) {
-	results := make([]apiPromInstantResp, len(in.queries))
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(apmPromQueryMaxConcurrency)
-	for i, q := range in.queries {
-		g.Go(func() error {
-			series, err := fetchPromInstantSeries(gctx, client, in.cfg, q.op, q.query, in.endTime)
-			if err != nil {
-				return err
-			}
-			results[i] = series
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil {
-		return nil, err
-	}
-	return results, nil
 }
 
 func (c serviceSummaryClass) query(envMatcher string, windowMin int) string {

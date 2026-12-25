@@ -72,48 +72,30 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 		escSvc, escEnv := utils.EscapePromQLLabel(serviceName), utils.EscapePromQLLabel(envForQuery)
 		windowMin := int((endTimeParam - startTimeParam) / 60)
 		timeRange := fmt.Sprintf("%dm", windowMin)
-		const opName = "service operations summary"
-		queries := []promInstantQuery{
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`sum by (span_name, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d`,
-					escSvc, escEnv, timeRange, windowMin,
-				),
-			},
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`quantile_over_time(0.95, sum by (quantile, span_name, span_kind) (trace_endpoint_duration{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s]))`,
-					escSvc, escEnv, timeRange,
-				),
-			},
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`100 * (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s", http_status_code=~'4.*|5.*'}[%s])) / %d) / (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d)`,
-					escSvc, escEnv, timeRange, windowMin,
-					escSvc, escEnv, timeRange, windowMin,
-				),
-			},
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`sum by (span_name, db_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", span_kind='SPAN_KIND_CLIENT', db_system!='', env=~"%s"}[%s])) / %d`,
-					escSvc, escEnv, timeRange, windowMin,
-				),
-			},
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`quantile_over_time(0.95, sum by (quantile, span_name, db_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', db_system!='', env=~"%s"}[%s]))`,
-					escSvc, escEnv, timeRange,
-				),
-			},
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`
+		queries := []string{
+			fmt.Sprintf(
+				`sum by (span_name, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`quantile_over_time(0.95, sum by (quantile, span_name, span_kind) (trace_endpoint_duration{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s]))`,
+				escSvc, escEnv, timeRange,
+			),
+			fmt.Sprintf(
+				`100 * (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s", http_status_code=~'4.*|5.*'}[%s])) / %d) / (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d)`,
+				escSvc, escEnv, timeRange, windowMin,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`sum by (span_name, db_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", span_kind='SPAN_KIND_CLIENT', db_system!='', env=~"%s"}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`quantile_over_time(0.95, sum by (quantile, span_name, db_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', db_system!='', env=~"%s"}[%s]))`,
+				escSvc, escEnv, timeRange,
+			),
+			fmt.Sprintf(
+				`
 			    100 * 
     			(
 					sum by(span_name, db_system, messaging_system, net_peer_name, rpc_system, span_kind)
@@ -128,29 +110,20 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 						(sum_over_time(trace_client_count{service_name="%s", db_system!="",env=~"%s"} [%s]) / %d)
 				)
 			`,
-					escSvc, escEnv, timeRange, windowMin,
-					escSvc, escEnv, timeRange, windowMin,
-					escSvc, escEnv, timeRange, windowMin,
-				),
-			},
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`sum by(span_name, db_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", span_kind='SPAN_KIND_CLIENT', env=~"%s"}[%s])) / %d`,
-					escSvc, escEnv, timeRange, windowMin,
-				),
-			},
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`quantile_over_time(0.95, sum by (quantile, span_name, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', env=~"%s"}[%s]))`,
-					escSvc, escEnv, timeRange,
-				),
-			},
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`			100 * 
+				escSvc, escEnv, timeRange, windowMin,
+				escSvc, escEnv, timeRange, windowMin,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`sum by(span_name, db_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", span_kind='SPAN_KIND_CLIENT', env=~"%s"}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`quantile_over_time(0.95, sum by (quantile, span_name, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', env=~"%s"}[%s]))`,
+				escSvc, escEnv, timeRange,
+			),
+			fmt.Sprintf(
+				`			100 * 
 			(
 				sum by(span_name, db_system, messaging_system, net_peer_name, rpc_system, span_kind)
 					(sum_over_time(trace_client_count{service_name="%s", env=~"%s", status_code=~"STATUS_CODE_ERROR"} [%s]) / %d)
@@ -163,29 +136,20 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				sum by(span_name, db_system, messaging_system, net_peer_name, rpc_system, span_kind)
 					(sum_over_time(trace_client_count{service_name="%s", env=~"%s"} [%s]) / %d)
 			)`,
-					escSvc, escEnv, timeRange, windowMin,
-					escSvc, escEnv, timeRange, windowMin,
-					escSvc, escEnv, timeRange, windowMin,
-				),
-			},
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`sum by(span_name, messaging_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", messaging_system!='', span_kind='SPAN_KIND_PRODUCER', env=~"%s"}[%s])) / %d`,
-					escSvc, escEnv, timeRange, windowMin,
-				),
-			},
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`quantile_over_time(0.95, sum by (quantile, span_name, messaging_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", messaging_system!='', span_kind='SPAN_KIND_PRODUCER', env=~"%s"}[%s]))`,
-					escSvc, escEnv, timeRange,
-				),
-			},
-			{
-				op: opName,
-				query: fmt.Sprintf(
-					`			100 * 
+				escSvc, escEnv, timeRange, windowMin,
+				escSvc, escEnv, timeRange, windowMin,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`sum by(span_name, messaging_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", messaging_system!='', span_kind='SPAN_KIND_PRODUCER', env=~"%s"}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`quantile_over_time(0.95, sum by (quantile, span_name, messaging_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", messaging_system!='', span_kind='SPAN_KIND_PRODUCER', env=~"%s"}[%s]))`,
+				escSvc, escEnv, timeRange,
+			),
+			fmt.Sprintf(
+				`			100 * 
 			(
 				sum by(span_name, messaging_system, net_peer_name, rpc_system, span_kind)
 					(sum_over_time(trace_client_count{service_name="%s", messaging_system!="", env=~"%s", status_code=~"STATUS_CODE_ERROR", span_kind='SPAN_KIND_PRODUCER'} [%s]) / %d)
@@ -198,17 +162,13 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				sum by(span_name, messaging_system, net_peer_name, rpc_system, span_kind)
 					(sum_over_time(trace_client_count{service_name="%s", messaging_system!="", env=~"%s", span_kind='SPAN_KIND_PRODUCER'} [%s]) / %d)
 			)`,
-					escSvc, escEnv, timeRange, windowMin,
-					escSvc, escEnv, timeRange, windowMin,
-					escSvc, escEnv, timeRange, windowMin,
-				),
-			},
+				escSvc, escEnv, timeRange, windowMin,
+				escSvc, escEnv, timeRange, windowMin,
+				escSvc, escEnv, timeRange, windowMin,
+			),
 		}
-		results, err := fetchPromInstantBatch(ctx, client, promInstantBatchInput{
-			cfg:     cfg,
-			endTime: endTimeParam,
-			queries: queries,
-		})
+		fetcher := promInstantFetcher{client: client, cfg: cfg, op: "service operations summary", endTime: endTimeParam}
+		results, err := fetcher.fetchAll(ctx, queries)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -216,233 +176,65 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 		dbThroughputRaw, dbRespTimeRaw, dbErrorRateRaw := results[3], results[4], results[5]
 		httpThroughputRaw, httpRespTimeRaw, httpErrorRateRaw := results[6], results[7], results[8]
 		messagingThroughputRaw, messagingRespTimeRaw, messagingErrorRateRaw := results[9], results[10], results[11]
-		// Prepare the response structure
-		operationsSummary := make([]ServiceOperationSummary, 0)
-		for _, r := range promResp {
-			// Extract operation details
-			operation := ServiceOperationSummary{
-				Name:        r.Metric["span_name"],
-				ServiceName: serviceName,
-				Env:         envDisplay,
-				Throughput:  0, // default to 0, will be updated later
-				ErrorRate:   0, // default to 0, will be updated later
-				ResponseTime: map[string]float64{
-					"p95": 0, // default to 0, will be updated later
-					"p90": 0,
-					"p50": 0,
-					"avg": 0,
-					"max": 0,
-				},
-				ErrorPercent: 0, // default to 0, will be updated later
-			}
-			if valStr, ok := r.Value[1].(string); ok {
-				if throughputVal, err := strconv.ParseFloat(valStr, 64); err == nil {
-					operation.Throughput = throughputVal
-				}
-			}
-			// Find matching response time data
-			for _, rt := range respTimeRaw {
-				if rt.Metric["span_name"] == operation.Name {
-					quantile, ok := rt.Metric["quantile"]
-					if !ok {
-						continue // skip if quantile is not present
-					}
-					if valStr, ok := rt.Value[1].(string); ok {
-						if val, err := strconv.ParseFloat(valStr, 64); err == nil {
-							// Update the response time for the corresponding quantile
-							operation.ResponseTime[quantile] = val
-						}
-					}
-				}
-			}
 
-			// Find matching error rate data
-			for _, er := range errorRateRaw {
-				if er.Metric["span_name"] == operation.Name {
-					if valStr, ok := er.Value[1].(string); ok {
-						if errorRateVal, err := strconv.ParseFloat(valStr, 64); err == nil {
-							operation.ErrorRate = errorRateVal
-							operation.ErrorPercent = errorRateVal
-						}
-					}
+		totalCap := len(promResp) + len(dbThroughputRaw) + len(httpThroughputRaw) + len(messagingThroughputRaw)
+		operationsSummary := make([]ServiceOperationSummary, 0, totalCap)
+		operationsSummary = append(operationsSummary, buildCategoryOperations(opCategoryInput{
+			serviceName: serviceName,
+			envDisplay:  envDisplay,
+			throughput:  promResp,
+			respTimes:   respTimeRaw,
+			errorRates:  errorRateRaw,
+			keyFn:       func(m map[string]string) opJoinKey { return opJoinKey{spanName: m["span_name"]} },
+		})...)
+		operationsSummary = append(operationsSummary, buildCategoryOperations(opCategoryInput{
+			serviceName: serviceName,
+			envDisplay:  envDisplay,
+			throughput:  dbThroughputRaw,
+			respTimes:   dbRespTimeRaw,
+			errorRates:  dbErrorRateRaw,
+			keyFn: func(m map[string]string) opJoinKey {
+				return opJoinKey{spanName: m["span_name"], dbSystem: m["db_system"], netPeerName: m["net_peer_name"]}
+			},
+			applyKey: func(op *ServiceOperationSummary, k opJoinKey) {
+				op.DBSystem = k.dbSystem
+				op.NetPeerName = k.netPeerName
+			},
+		})...)
+		operationsSummary = append(operationsSummary, buildCategoryOperations(opCategoryInput{
+			serviceName: serviceName,
+			envDisplay:  envDisplay,
+			throughput:  httpThroughputRaw,
+			respTimes:   httpRespTimeRaw,
+			errorRates:  httpErrorRateRaw,
+			keyFn: func(m map[string]string) opJoinKey {
+				return opJoinKey{spanName: m["span_name"], netPeerName: m["net_peer_name"], rpcSystem: m["rpc_system"]}
+			},
+			applyKey: func(op *ServiceOperationSummary, k opJoinKey) {
+				op.NetPeerName = k.netPeerName
+				op.RPCSystem = k.rpcSystem
+			},
+		})...)
+		operationsSummary = append(operationsSummary, buildCategoryOperations(opCategoryInput{
+			serviceName: serviceName,
+			envDisplay:  envDisplay,
+			throughput:  messagingThroughputRaw,
+			respTimes:   messagingRespTimeRaw,
+			errorRates:  messagingErrorRateRaw,
+			keyFn: func(m map[string]string) opJoinKey {
+				return opJoinKey{
+					spanName:        m["span_name"],
+					messagingSystem: m["messaging_system"],
+					netPeerName:     m["net_peer_name"],
+					rpcSystem:       m["rpc_system"],
 				}
-			}
-			operationsSummary = append(operationsSummary, operation)
-		}
-		// Add database operations
-		for _, r := range dbThroughputRaw {
-			// Extract operation details
-			operation := ServiceOperationSummary{
-				Name:        r.Metric["span_name"],
-				ServiceName: serviceName,
-				Env:         envDisplay,
-				DBSystem:    r.Metric["db_system"],
-				NetPeerName: r.Metric["net_peer_name"],
-				Throughput:  0, // default to 0, will be updated later
-				ErrorRate:   0, // default to 0, will be updated later
-				ResponseTime: map[string]float64{
-					"p95": 0, // default to 0, will be updated later
-					"p90": 0,
-					"p50": 0,
-					"avg": 0,
-					"max": 0,
-				},
-				ErrorPercent: 0, // default to 0, will be updated later
-			}
-			if valStr, ok := r.Value[1].(string); ok {
-				if throughputVal, err := strconv.ParseFloat(valStr, 64); err == nil {
-					operation.Throughput = throughputVal
-				}
-			}
-			// Find matching response time data
-			for _, rt := range dbRespTimeRaw {
-				if rt.Metric["span_name"] == operation.Name &&
-					rt.Metric["db_system"] == operation.DBSystem &&
-					rt.Metric["net_peer_name"] == operation.NetPeerName {
-					quantile, ok := rt.Metric["quantile"]
-					if !ok {
-						continue // skip if quantile is not present
-					}
-					if valStr, ok := rt.Value[1].(string); ok {
-						if val, err := strconv.ParseFloat(valStr, 64); err == nil {
-							// Update the response time for the corresponding quantile
-							operation.ResponseTime[quantile] = val
-						}
-					}
-				}
-			}
-			// Find matching error rate data
-			for _, er := range dbErrorRateRaw {
-				if er.Metric["span_name"] == operation.Name &&
-					er.Metric["db_system"] == operation.DBSystem &&
-					er.Metric["net_peer_name"] == operation.NetPeerName {
-					if valStr, ok := er.Value[1].(string); ok {
-						if errorRateVal, err := strconv.ParseFloat(valStr, 64); err == nil {
-							operation.ErrorRate = errorRateVal
-							operation.ErrorPercent = errorRateVal
-						}
-					}
-				}
-			}
-			operationsSummary = append(operationsSummary, operation)
-		}
-		// add http operations
-		for _, r := range httpThroughputRaw {
-			// Extract operation details
-			operation := ServiceOperationSummary{
-				Name:        r.Metric["span_name"],
-				ServiceName: serviceName,
-				Env:         envDisplay,
-				NetPeerName: r.Metric["net_peer_name"],
-				RPCSystem:   r.Metric["rpc_system"],
-				Throughput:  0, // default to 0, will be updated later
-				ErrorRate:   0, // default to 0, will be updated later
-				ResponseTime: map[string]float64{
-					"p95": 0, // default to 0, will be updated later
-					"p90": 0,
-					"p50": 0,
-					"avg": 0,
-					"max": 0,
-				},
-				ErrorPercent: 0, // default to 0, will be updated later
-			}
-			if valStr, ok := r.Value[1].(string); ok {
-				if throughputVal, err := strconv.ParseFloat(valStr, 64); err == nil {
-					operation.Throughput = throughputVal
-				}
-			}
-			// Find matching response time data
-			for _, rt := range httpRespTimeRaw {
-				if rt.Metric["span_name"] == operation.Name &&
-					rt.Metric["net_peer_name"] == operation.NetPeerName &&
-					rt.Metric["rpc_system"] == operation.RPCSystem {
-					quantile, ok := rt.Metric["quantile"]
-					if !ok {
-						continue // skip if quantile is not present
-					}
-					if valStr, ok := rt.Value[1].(string); ok {
-						if val, err := strconv.ParseFloat(valStr, 64); err == nil {
-							// Update the response time for the corresponding quantile
-							operation.ResponseTime[quantile] = val
-						}
-					}
-				}
-			}
-			// Find matching error rate data
-			for _, er := range httpErrorRateRaw {
-				if er.Metric["span_name"] == operation.Name &&
-					er.Metric["net_peer_name"] == operation.NetPeerName &&
-					er.Metric["rpc_system"] == operation.RPCSystem {
-					if valStr, ok := er.Value[1].(string); ok {
-						if errorRateVal, err := strconv.ParseFloat(valStr, 64); err == nil {
-							operation.ErrorRate = errorRateVal
-							operation.ErrorPercent = errorRateVal
-						}
-					}
-				}
-			}
-			operationsSummary = append(operationsSummary, operation)
-		}
-		// add messaging operations
-		for _, r := range messagingThroughputRaw {
-			// Extract operation details
-			operation := ServiceOperationSummary{
-				Name:            r.Metric["span_name"],
-				ServiceName:     serviceName,
-				Env:             envDisplay,
-				MessagingSystem: r.Metric["messaging_system"],
-				NetPeerName:     r.Metric["net_peer_name"],
-				RPCSystem:       r.Metric["rpc_system"],
-				Throughput:      0, // default to 0, will be updated later
-				ErrorRate:       0, // default to 0, will be updated later
-				ResponseTime: map[string]float64{
-					"p95": 0, // default to 0, will be updated later
-					"p90": 0,
-					"p50": 0,
-					"avg": 0,
-					"max": 0,
-				},
-				ErrorPercent: 0, // default to 0, will be updated later
-			}
-			if valStr, ok := r.Value[1].(string); ok {
-				if throughputVal, err := strconv.ParseFloat(valStr, 64); err == nil {
-					operation.Throughput = throughputVal
-				}
-			}
-			// Find matching response time data
-			for _, rt := range messagingRespTimeRaw {
-				if rt.Metric["span_name"] == operation.Name &&
-					rt.Metric["messaging_system"] == operation.MessagingSystem &&
-					rt.Metric["net_peer_name"] == operation.NetPeerName &&
-					rt.Metric["rpc_system"] == operation.RPCSystem {
-					quantile, ok := rt.Metric["quantile"]
-					if !ok {
-						continue // skip if quantile is not present
-					}
-					if valStr, ok := rt.Value[1].(string); ok {
-						if val, err := strconv.ParseFloat(valStr, 64); err == nil {
-							// Update the response time for the corresponding quantile
-							operation.ResponseTime[quantile] = val
-						}
-					}
-				}
-			}
-			// Find matching error rate data
-			for _, er := range messagingErrorRateRaw {
-				if er.Metric["span_name"] == operation.Name &&
-					er.Metric["messaging_system"] == operation.MessagingSystem &&
-					er.Metric["net_peer_name"] == operation.NetPeerName &&
-					er.Metric["rpc_system"] == operation.RPCSystem {
-					if valStr, ok := er.Value[1].(string); ok {
-						if errorRateVal, err := strconv.ParseFloat(valStr, 64); err == nil {
-							operation.ErrorRate = errorRateVal
-							operation.ErrorPercent = errorRateVal
-						}
-					}
-				}
-			}
-			operationsSummary = append(operationsSummary, operation)
-		}
+			},
+			applyKey: func(op *ServiceOperationSummary, k opJoinKey) {
+				op.MessagingSystem = k.messagingSystem
+				op.NetPeerName = k.netPeerName
+				op.RPCSystem = k.rpcSystem
+			},
+		})...)
 		// Prepare the final response structure
 		details := ServiceOperationsSummaryResponse{
 			ServiceName:  serviceName,
@@ -490,4 +282,103 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 			},
 		}, nil, nil
 	}
+}
+
+type opJoinKey struct {
+	spanName        string
+	dbSystem        string
+	messagingSystem string
+	netPeerName     string
+	rpcSystem       string
+}
+
+type opCategoryInput struct {
+	serviceName string
+	envDisplay  string
+	throughput  apiPromInstantResp
+	respTimes   apiPromInstantResp
+	errorRates  apiPromInstantResp
+	keyFn       func(map[string]string) opJoinKey
+	applyKey    func(*ServiceOperationSummary, opJoinKey)
+}
+
+func indexOpRespTimes(raw apiPromInstantResp, keyFn func(map[string]string) opJoinKey) map[opJoinKey]map[string]float64 {
+	indexed := make(map[opJoinKey]map[string]float64, len(raw)/5)
+	for _, rt := range raw {
+		quantile, ok := rt.Metric["quantile"]
+		if !ok {
+			continue
+		}
+		valStr, ok := rt.Value[1].(string)
+		if !ok {
+			continue
+		}
+		val, err := strconv.ParseFloat(valStr, 64)
+		if err != nil {
+			continue
+		}
+		k := keyFn(rt.Metric)
+		qs := indexed[k]
+		if qs == nil {
+			qs = make(map[string]float64, 5)
+			indexed[k] = qs
+		}
+		qs[quantile] = val
+	}
+	return indexed
+}
+
+func indexOpErrorRates(raw apiPromInstantResp, keyFn func(map[string]string) opJoinKey) map[opJoinKey]float64 {
+	indexed := make(map[opJoinKey]float64, len(raw))
+	for _, er := range raw {
+		valStr, ok := er.Value[1].(string)
+		if !ok {
+			continue
+		}
+		val, err := strconv.ParseFloat(valStr, 64)
+		if err != nil {
+			continue
+		}
+		indexed[keyFn(er.Metric)] = val
+	}
+	return indexed
+}
+
+func buildCategoryOperations(in opCategoryInput) []ServiceOperationSummary {
+	respTimeByKey := indexOpRespTimes(in.respTimes, in.keyFn)
+	errorRateByKey := indexOpErrorRates(in.errorRates, in.keyFn)
+	ops := make([]ServiceOperationSummary, 0, len(in.throughput))
+	for _, r := range in.throughput {
+		k := in.keyFn(r.Metric)
+		rt := map[string]float64{
+			"p95": 0,
+			"p90": 0,
+			"p50": 0,
+			"avg": 0,
+			"max": 0,
+		}
+		for q, val := range respTimeByKey[k] {
+			rt[q] = val
+		}
+		op := ServiceOperationSummary{
+			Name:         k.spanName,
+			ServiceName:  in.serviceName,
+			Env:          in.envDisplay,
+			ResponseTime: rt,
+		}
+		if in.applyKey != nil {
+			in.applyKey(&op, k)
+		}
+		if valStr, ok := r.Value[1].(string); ok {
+			if throughputVal, err := strconv.ParseFloat(valStr, 64); err == nil {
+				op.Throughput = throughputVal
+			}
+		}
+		if errorRateVal, ok := errorRateByKey[k]; ok {
+			op.ErrorRate = errorRateVal
+			op.ErrorPercent = errorRateVal
+		}
+		ops = append(ops, op)
+	}
+	return ops
 }

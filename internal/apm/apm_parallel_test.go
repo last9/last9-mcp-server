@@ -73,7 +73,7 @@ func TestAPMParallelPromQLLatency(t *testing.T) {
 			name:           "get_service_summary",
 			wantCalls:      4,
 			minConcurrency: 2,
-			maxConcurrency: apmPromQueryMaxConcurrency,
+			maxConcurrency: promInstantQueryLimit,
 			run: func(ctx context.Context, client *http.Client, cfg models.Config) error {
 				_, _, err := NewServiceSummaryHandler(client, cfg)(ctx, &mcp.CallToolRequest{}, ServiceSummaryArgs{
 					StartTimeISO: start1h,
@@ -86,7 +86,7 @@ func TestAPMParallelPromQLLatency(t *testing.T) {
 			name:           "get_service_operations_summary",
 			wantCalls:      12,
 			minConcurrency: 2,
-			maxConcurrency: apmPromQueryMaxConcurrency,
+			maxConcurrency: promInstantQueryLimit,
 			run: func(ctx context.Context, client *http.Client, cfg models.Config) error {
 				_, _, err := NewServiceOperationsSummaryHandler(client, cfg)(ctx, &mcp.CallToolRequest{}, ServiceOperationsSummaryArgs{
 					ServiceName:  "checkout",
@@ -100,7 +100,7 @@ func TestAPMParallelPromQLLatency(t *testing.T) {
 			name:           "get_service_dependency_graph",
 			wantCalls:      9,
 			minConcurrency: 2,
-			maxConcurrency: apmPromQueryMaxConcurrency,
+			maxConcurrency: promInstantQueryLimit,
 			run: func(ctx context.Context, client *http.Client, cfg models.Config) error {
 				_, _, err := NewServiceDependencyGraphHandler(client, cfg)(ctx, &mcp.CallToolRequest{}, ServiceDependencyGraphArgs{
 					ServiceName:  "checkout",
