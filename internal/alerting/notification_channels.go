@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -141,7 +140,7 @@ func fetchNotificationChannels(ctx context.Context, client *http.Client, cfg mod
 		return nil, utils.NewUpstreamHTTPError(resp, "notification channels")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}

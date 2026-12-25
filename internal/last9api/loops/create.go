@@ -70,7 +70,8 @@ type Rejection struct {
 	Field      string
 }
 
-// RejectionOf extracts the API's error envelope from a 4xx write failure.
+// RejectionOf extracts the API's error envelope from a 4xx write failure. Decoding undoes
+// JSON escapes that hid URLs and tokens from the body's own sanitizing, so it sanitizes again.
 func RejectionOf(err error) (Rejection, bool) {
 	var upstream *utils.UpstreamHTTPError
 	if !errors.As(err, &upstream) || upstream.StatusCode < 400 || upstream.StatusCode >= 500 {
@@ -91,7 +92,7 @@ func RejectionOf(err error) (Rejection, bool) {
 	return Rejection{
 		StatusCode: upstream.StatusCode,
 		Code:       code,
-		Message:    message,
-		Field:      envelope.Error.Field,
+		Message:    utils.SanitizeUpstreamBody(message),
+		Field:      utils.SanitizeUpstreamBody(envelope.Error.Field),
 	}, true
 }

@@ -202,6 +202,31 @@ func TestDo_MaxResponseBytes(t *testing.T) {
 	}
 }
 
+type repeatByteReader struct{ b byte }
+
+func (r repeatByteReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r.b
+	}
+	return len(p), nil
+}
+
+func TestDo_DefaultMaxResponseBytes(t *testing.T) {
+	hc := &http.Client{Transport: rtFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(io.LimitReader(repeatByteReader{'a'}, utils.DefaultMaxResponseBytes+1)),
+		}, nil
+	})}
+	c := NewClient(hc, testCfg("http://unused.invalid"))
+	var out json.RawMessage
+	err := c.Do(context.Background(), "test op", Request{Method: http.MethodGet, Path: "/a"}, &out)
+	var tooLarge *ResponseTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.MaxBytes != utils.DefaultMaxResponseBytes {
+		t.Fatalf("want *ResponseTooLargeError with MaxBytes %d, got %#v", utils.DefaultMaxResponseBytes, err)
+	}
+}
+
 func TestDo_MapsNon2xxToUpstreamError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)

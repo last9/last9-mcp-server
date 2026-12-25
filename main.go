@@ -10,7 +10,6 @@ import (
 	"io"
 	"log"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -196,13 +195,23 @@ func toolsetServerBuilder(cfg models.Config) func(toolsets.Set) (*last9mcp.Last9
 	return toolsetServerBuilderWithSharedRegistry(cfg, newSessionRegistry())
 }
 
-// toolsetServerBuilderWithRegistry starts the webhook recovery dispatcher; the
-// caller must close the returned registry's event managers to stop it.
+// toolsetServerBuilderWithRegistry starts the webhook recovery dispatcher unless
+// the server is read-only; the caller must close the returned registry's event managers.
 func toolsetServerBuilderWithRegistry(cfg models.Config) (func(toolsets.Set) (*last9mcp.Last9MCPServer, error), *sessionRegistry) {
-	recovery := events.NewManager(http.DefaultClient, cfg, cfg.ToolFilter.Tools)
-	recovery.StartWebhookDispatcher()
+	var recovery *events.Manager
+	if !cfg.ToolFilter.ReadOnly {
+		recovery = events.NewManager(auth.GetHTTPClient(), cfg, cfg.ToolFilter.Tools)
+		recovery.StartWebhookDispatcher()
+	}
 	eventRegistry := newSessionRegistryForEvents(recovery)
 	return toolsetServerBuilderWithSharedRegistry(cfg, eventRegistry), eventRegistry
+}
+
+func newStdioSessionRegistry(cfg models.Config) *sessionRegistry {
+	if cfg.ToolFilter.ReadOnly {
+		return newSessionRegistry()
+	}
+	return newSessionRegistryForEvents(events.NewManager(auth.GetHTTPClient(), cfg, cfg.ToolFilter.Tools))
 }
 
 // Startup and narrowed HTTP servers share one user token middleware so
@@ -214,7 +223,7 @@ func toolsetServerBuilderWithSharedRegistry(cfg models.Config, eventRegistry *se
 	if cfg.HTTPMode {
 		middleware = append(middleware, userTokenMiddleware(cfg, newUserTokenVerifier(apiUserTokenCheck(cfg))))
 		if cfg.ReportToolSignals {
-			client := last9api.NewClient(http.DefaultClient, cfg)
+			client := last9api.NewClient(auth.GetHTTPClient(), cfg)
 			signalTracker = sessionsignals.NewTracker(cfg.ServerVersion, func(ctx context.Context, in apisignals.Input) error {
 				_, err := apisignals.Send(ctx, client, in)
 				return err
@@ -439,9 +448,7 @@ func run() int {
 
 	// From here on, return instead of log.Fatal: os.Exit would skip the deferred telemetry flush.
 	if !cfg.HTTPMode {
-		recovery := events.NewManager(http.DefaultClient, cfg, cfg.ToolFilter.Tools)
-		recovery.StartWebhookDispatcher()
-		reg := newSessionRegistryForEvents(recovery)
+		reg := newStdioSessionRegistry(cfg)
 		defer reg.closeEventManagers()
 		server, err := buildServerWithRegistry(cfg, reg)
 		if err != nil {

@@ -549,13 +549,12 @@ func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 			},
 		},
 		{
-			// delete_loop gets its own line beside the other loop write tools: growing
-			// the shared confirmation line moved log_query evals (#845).
+			// delete_loop stays on its own line: growing the shared confirmation
+			// line moved log_query evals (#845).
 			name:  "delete_loop with an overwriting tool",
 			tools: []string{"delete_loop", "delete_dashboard"},
 			want: []string{
 				"- Confirm with the user before overwriting or removing data with `delete_dashboard`.",
-				"- Delete a loop with `delete_loop` only after the user confirms.",
 			},
 		},
 	}
@@ -576,36 +575,54 @@ func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 	}
 }
 
-// run_loop never publishes or switches a loop to live, so it gets its own
-// line instead of sharing set_loop_lifecycle's.
-func TestServerInstructionsLoopLinesMatchEachToolsEffect(t *testing.T) {
-	const (
-		lifecycleLine        = "- Publish, enable or switch a loop to live with `set_loop_lifecycle`; pass confirm_live only after the user agrees to live actions."
-		lifecycleWithRunLine = "- Publish, enable or switch a loop to live with `set_loop_lifecycle`; dry-run it with `run_loop` first, and pass confirm_live only after the user agrees to live actions."
-		runLine              = "- Run a loop with `run_loop`; it dry-runs by default, so pass dry_run: false only when the user wants a real run."
-	)
+func TestServerInstructionsLoopLineNamesOnlyServedTools(t *testing.T) {
 	tests := []struct {
 		name  string
 		tools []string
-		want  []string
+		want  string
 	}{
-		{name: "set_loop_lifecycle alone", tools: []string{"set_loop_lifecycle"}, want: []string{lifecycleLine}},
-		{name: "run_loop alone", tools: []string{"run_loop"}, want: []string{runLine}},
-		{name: "both", tools: []string{"set_loop_lifecycle", "run_loop"}, want: []string{lifecycleWithRunLine, runLine}},
+		{name: "create only", tools: []string{"create_loop"}, want: "- Loops: create with `create_loop`."},
+		{name: "create and update", tools: []string{"create_loop", "update_loop"}, want: "- Loops: create with `create_loop`; change with `update_loop`."},
+		{name: "run only", tools: []string{"run_loop"}, want: "- Dry-run a loop with `run_loop`."},
+		{name: "delete only", tools: []string{"delete_loop"}, want: "- Before `delete_loop` removes a loop, ask the user and wait for a yes; the request itself is not a yes."},
+		{name: "lifecycle only", tools: []string{"set_loop_lifecycle"}, want: "- Before `set_loop_lifecycle` makes a loop live, ask the user and wait for a yes; the request itself is not a yes."},
+		{name: "run, lifecycle and delete", tools: []string{"run_loop", "set_loop_lifecycle", "delete_loop"}, want: "- Dry-run a loop with `run_loop`. Before `set_loop_lifecycle` makes it live or `delete_loop` removes it, ask the user and wait for a yes; the request itself is not a yes."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			instructions := renderInstructions(t, tt.tools...)
-			var got []string
-			for _, line := range strings.Split(instructions, "\n") {
-				if strings.Contains(line, " loop") {
-					got = append(got, line)
-				}
-			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("loop lines = %q, want %q:\n%s", got, tt.want, instructions)
+			if !slices.Contains(strings.Split(instructions, "\n"), tt.want) {
+				t.Errorf("instructions lack %q:\n%s", tt.want, instructions)
 			}
 		})
+	}
+}
+
+// The instructions only name these tools, so each description must carry its own rules.
+func TestLoopAndRUMDescriptionsCarryTheirOwnRules(t *testing.T) {
+	for _, tt := range []struct{ name, description, want string }{
+		{"create_loop", prompts.CreateLoopDescription, "Create once and keep the returned `loop_id`"},
+		{"create_loop", prompts.CreateLoopDescription, "disabled, simulated draft"},
+		{"create_alert_investigation_loop", prompts.CreateAlertInvestigationLoopDescription, "disabled, simulated draft"},
+		{"create_alert_investigation_loop", prompts.CreateAlertInvestigationLoopDescription, "Create once, keep `loop_id`, and change it with `update_loop`"},
+		{"create_alert_investigation_loop", prompts.CreateAlertInvestigationLoopDescription, "do not enable or go live here"},
+		{"create_dashboard_report_loop", prompts.CreateDashboardReportLoopDescription, "disabled, simulated draft"},
+		{"create_dashboard_report_loop", prompts.CreateDashboardReportLoopDescription, "Create once, keep `loop_id`, and change it with `update_loop`"},
+		{"create_dashboard_report_loop", prompts.CreateDashboardReportLoopDescription, "do not enable or go live here"},
+		{"create_alert_health_loop", prompts.CreateAlertHealthLoopDescription, "disabled, simulated draft"},
+		{"create_alert_health_loop", prompts.CreateAlertHealthLoopDescription, "Create once, keep `loop_id`, and change it with `update_loop`"},
+		{"create_alert_health_loop", prompts.CreateAlertHealthLoopDescription, "do not enable or go live here"},
+		{"update_loop", prompts.UpdateLoopDescription, "never delete and recreate a loop"},
+		{"set_loop_lifecycle", prompts.SetLoopLifecycleDescription, "Ask the user first"},
+		{"set_loop_lifecycle", prompts.SetLoopLifecycleDescription, "`run_loop` (dry run)"},
+		{"run_loop", prompts.RunLoopDescription, "`dry_run: false` only when the user wants a real run"},
+		{"delete_loop", prompts.DeleteLoopDescription, "ask the user first"},
+		{"list_rum_applications", prompts.ListRUMApplicationsDescription, "not APM services"},
+		{"list_rum_applications", prompts.ListRUMApplicationsDescription, "Call this first"},
+	} {
+		if !strings.Contains(tt.description, tt.want) {
+			t.Errorf("%s description lacks %q", tt.name, tt.want)
+		}
 	}
 }
 
