@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,11 +23,14 @@ func TestAlertToolsReturnAlertingNotEnabledAsValidEmptyState(t *testing.T) {
 	tests := []struct {
 		tool string
 		path string
-		args map[string]any
+		// parallelPaths are fetched concurrently with path, so they are
+		// requested even when path fails first; each gets the same 422.
+		parallelPaths []string
+		args          map[string]any
 	}{
 		{tool: "get_alerts", path: "/alerts/monitor"},
 		{tool: "get_alert_config", path: "/alert-rules"},
-		{tool: "get_alert_groups", path: "/entities/list"},
+		{tool: "get_alert_groups", path: "/entities/list", parallelPaths: []string{"/alert-rules"}},
 		{tool: "get_alert_rule_state", path: "/alerts/monitor", args: map[string]any{
 			"start_time": "2026-11-13T10:00:00Z", "end_time": "2026-11-13T10:01:00Z", "step": 60,
 		}},
@@ -41,7 +45,7 @@ func TestAlertToolsReturnAlertingNotEnabledAsValidEmptyState(t *testing.T) {
 					_, _ = io.WriteString(w, `[]`)
 					return
 				}
-				if r.URL.Path != tt.path {
+				if r.URL.Path != tt.path && !slices.Contains(tt.parallelPaths, r.URL.Path) {
 					t.Errorf("path = %q, want %q", r.URL.Path, tt.path)
 					http.Error(w, "unexpected path", http.StatusNotFound)
 					return
