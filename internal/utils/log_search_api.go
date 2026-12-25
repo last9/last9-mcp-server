@@ -10,7 +10,6 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -86,7 +85,8 @@ func MakeLogSearchAPI(
 	if strings.TrimSpace(cfg.APIBaseURL) == "" {
 		return nil, errors.New("API base URL cannot be empty")
 	}
-	if strings.TrimSpace(cfg.TokenManager.GetAccessToken(ctx)) == "" {
+	token := cfg.TokenManager.GetAccessToken(ctx)
+	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("access token cannot be empty")
 	}
 
@@ -104,7 +104,7 @@ func MakeLogSearchAPI(
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
-	setServiceLogsHeaders(httpReq, cfg.TokenManager.GetAccessToken(ctx))
+	setServiceLogsHeaders(httpReq, token)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
@@ -220,7 +220,7 @@ func postLogSearchWithRetry(
 	}
 
 	span.SetAttributes(attrLogSearchAttempts.Int(2), attrLogSearchRetriedStatus.Int(resp.StatusCode))
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, UpstreamBodyLimit))
+	DrainResponseBody(resp.Body)
 	resp.Body.Close()
 
 	timer := time.NewTimer(logSearchRetryDelay)
@@ -250,17 +250,7 @@ func isTimeout(ctx context.Context, err error) bool {
 // data dense", which a handful of buckets answers as well as hundreds.
 const densestBucketCount = 5
 
-// logSearchResponse is the endpoint's body. query_result is the product: if it
-// fails to decode, the whole call fails. Every other field is advisory — kept
-// as raw bytes here so a malformed one can be dropped in DecodeLogSearchResponse
-// instead of failing the search that already has its answer in query_result.
-type logSearchResponse struct {
-	QueryResult        json.RawMessage `json:"query_result"`
-	Volume             json.RawMessage `json:"volume"`
-	TotalMatchingLines json.RawMessage `json:"total_matching_lines"`
-	LogsTruncated      json.RawMessage `json:"logs_truncated"`
-	SearchStats        json.RawMessage `json:"search_stats"`
-}
+var maxLogSearchResponseBytes int64 = 64 << 20
 
 type logVolumeSeries struct {
 	Metric map[string]string `json:"metric"`
@@ -272,85 +262,614 @@ type logBucketCount struct {
 	Count float64
 }
 
-// UnmarshalJSON reads the [timestamp, count] pair. The timestamp is normally an
-// integer but is tolerated as a float (truncated to seconds), and the count is
-// accepted as either a JSON string or a JSON number, since the same logical
-// count has been observed as "412", "412.000000", and a bare 412 depending on
-// the upstream column type.
+// UnmarshalJSON reads the [timestamp, count] pair. The timestamp is accepted as
+// an integer or float (truncated to seconds) and the count as a JSON string or
+// number, since upstream column types emit "412", "412.000000", and bare 412.
 func (b *logBucketCount) UnmarshalJSON(data []byte) error {
-	var pair []json.RawMessage
-	if err := json.Unmarshal(data, &pair); err != nil {
+	parsed, next, err := parseLogBucketCountAt(data, 0)
+	if err != nil {
 		return err
 	}
-	if len(pair) != 2 {
-		return fmt.Errorf("log search: bucket count has %d elements", len(pair))
+	if skipJSONWS(data, next) != len(data) {
+		return errors.New("log search: trailing data in bucket count")
 	}
+	*b = parsed
+	return nil
+}
 
-	var ts float64
-	if err := json.Unmarshal(pair[0], &ts); err != nil {
-		return fmt.Errorf("log search: bucket timestamp: %w", err)
-	}
-
-	var count float64
-	var asString string
-	if err := json.Unmarshal(pair[1], &asString); err == nil {
-		parsed, err := strconv.ParseFloat(asString, 64)
-		if err != nil {
-			return fmt.Errorf("log search: bucket count %q: %w", asString, err)
+func skipJSONWS(data []byte, i int) int {
+	for i < len(data) {
+		switch data[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
 		}
-		count = parsed
-	} else if err := json.Unmarshal(pair[1], &count); err != nil {
-		return fmt.Errorf("log search: bucket count: %w", err)
 	}
+	return i
+}
 
+func scanJSONNumber(data []byte, i int) ([]byte, int, bool) {
+	start := i
+	if i < len(data) && data[i] == '-' {
+		i++
+	}
+	if i >= len(data) {
+		return nil, start, false
+	}
+	if data[i] == '0' {
+		i++
+	} else if data[i] >= '1' && data[i] <= '9' {
+		i++
+		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+			i++
+		}
+	} else {
+		return nil, start, false
+	}
+	if i < len(data) && data[i] == '.' {
+		i++
+		fracStart := i
+		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+			i++
+		}
+		if i == fracStart {
+			return nil, start, false
+		}
+	}
+	if i < len(data) && (data[i] == 'e' || data[i] == 'E') {
+		i++
+		if i < len(data) && (data[i] == '+' || data[i] == '-') {
+			i++
+		}
+		expStart := i
+		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+			i++
+		}
+		if i == expStart {
+			return nil, start, false
+		}
+	}
+	return data[start:i], i, true
+}
+
+func scanJSONString(data []byte, i int) (int, bool, bool) {
+	if i >= len(data) || data[i] != '"' {
+		return i, false, false
+	}
+	i++
+	hasEscape := false
+	for i < len(data) {
+		c := data[i]
+		if c == '"' {
+			return i + 1, hasEscape, true
+		}
+		if c == '\\' {
+			hasEscape = true
+			i += 2
+			continue
+		}
+		if c < 0x20 {
+			return i, hasEscape, false
+		}
+		i++
+	}
+	return i, hasEscape, false
+}
+
+func parseBucketTimestamp(raw []byte) (int64, error) {
+	if !bytes.ContainsAny(raw, ".eE") {
+		if ts, err := strconv.ParseInt(string(raw), 10, 64); err == nil {
+			return ts, nil
+		}
+	}
+	ts, err := strconv.ParseFloat(string(raw), 64)
+	if err != nil {
+		return 0, err
+	}
+	return int64(ts), nil
+}
+
+func parseBucketCountValue(data []byte, i int) (float64, int, error) {
+	if i >= len(data) {
+		return 0, i, errors.New("log search: bucket count: missing value")
+	}
+	if data[i] == '"' {
+		end, hasEscape, ok := scanJSONString(data, i)
+		if !ok {
+			return 0, i, errors.New("log search: bucket count: invalid string")
+		}
+		if hasEscape {
+			var s string
+			if err := json.Unmarshal(data[i:end], &s); err != nil {
+				return 0, i, fmt.Errorf("log search: bucket count: %w", err)
+			}
+			count, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				return 0, i, fmt.Errorf("log search: bucket count %q: %w", s, err)
+			}
+			return count, end, nil
+		}
+		rawStr := data[i+1 : end-1]
+		count, err := strconv.ParseFloat(string(rawStr), 64)
+		if err != nil {
+			return 0, i, fmt.Errorf("log search: bucket count %q: %w", string(rawStr), err)
+		}
+		return count, end, nil
+	}
+	numRaw, next, ok := scanJSONNumber(data, i)
+	if !ok {
+		return 0, i, errors.New("log search: bucket count: expected string or number")
+	}
+	count, err := strconv.ParseFloat(string(numRaw), 64)
+	if err != nil {
+		return 0, i, fmt.Errorf("log search: bucket count: %w", err)
+	}
+	return count, next, nil
+}
+
+func parseLogBucketCountAt(data []byte, i int) (logBucketCount, int, error) {
+	i = skipJSONWS(data, i)
+	if i >= len(data) || data[i] != '[' {
+		return logBucketCount{}, i, errors.New("log search: bucket count must be an array")
+	}
+	i = skipJSONWS(data, i+1)
+	tsRaw, next, ok := scanJSONNumber(data, i)
+	if !ok {
+		return logBucketCount{}, i, errors.New("log search: bucket timestamp: expected number")
+	}
+	ts, err := parseBucketTimestamp(tsRaw)
+	if err != nil {
+		return logBucketCount{}, i, fmt.Errorf("log search: bucket timestamp: %w", err)
+	}
+	i = skipJSONWS(data, next)
+	if i >= len(data) || data[i] != ',' {
+		return logBucketCount{}, i, errors.New("log search: bucket count: expected comma")
+	}
+	i = skipJSONWS(data, i+1)
+	count, next, err := parseBucketCountValue(data, i)
+	if err != nil {
+		return logBucketCount{}, i, err
+	}
+	i = skipJSONWS(data, next)
+	if i >= len(data) || data[i] != ']' {
+		return logBucketCount{}, i, errors.New("log search: bucket count must have 2 elements")
+	}
 	// A non-finite count marshals to nothing: json.Marshal fails on NaN and Inf,
 	// so one bad bucket would sink the whole tool response at output time.
 	if math.IsNaN(count) || math.IsInf(count, 0) {
-		return fmt.Errorf("log search: bucket count is not finite: %v", count)
+		return logBucketCount{}, i, fmt.Errorf("log search: bucket count is not finite: %v", count)
 	}
+	return logBucketCount{TS: ts, Count: count}, i + 1, nil
+}
 
-	b.TS = int64(ts)
-	b.Count = count
+func skipJSONRawValue(data []byte, i int) (int, bool) {
+	i = skipJSONWS(data, i)
+	if i >= len(data) {
+		return i, false
+	}
+	switch data[i] {
+	case '"':
+		end, _, ok := scanJSONString(data, i)
+		return end, ok
+	case '{', '[':
+		depth := 1
+		i++
+		for i < len(data) {
+			switch data[i] {
+			case '"':
+				end, _, ok := scanJSONString(data, i)
+				if !ok {
+					return i, false
+				}
+				i = end
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return i, false
+	default:
+		start := i
+		for i < len(data) {
+			switch data[i] {
+			case ' ', '\t', '\r', '\n', ',', '}', ']':
+				return i, i > start
+			}
+			i++
+		}
+		return i, i > start
+	}
+}
+
+func skipJSONNull(data []byte, i int) (int, bool) {
+	if i+4 <= len(data) && string(data[i:i+4]) == "null" {
+		return i + 4, true
+	}
+	return i, false
+}
+
+func validateVolumeMetric(data []byte, i int) (int, bool) {
+	i = skipJSONWS(data, i)
+	if next, ok := skipJSONNull(data, i); ok {
+		return next, true
+	}
+	if i >= len(data) || data[i] != '{' {
+		return i, false
+	}
+	i = skipJSONWS(data, i+1)
+	if i < len(data) && data[i] == '}' {
+		return i + 1, true
+	}
+	for {
+		end, _, ok := scanJSONString(data, i)
+		if !ok {
+			return i, false
+		}
+		i = skipJSONWS(data, end)
+		if i >= len(data) || data[i] != ':' {
+			return i, false
+		}
+		i = skipJSONWS(data, i+1)
+		end, _, ok = scanJSONString(data, i)
+		if !ok {
+			return i, false
+		}
+		i = skipJSONWS(data, end)
+		if i >= len(data) {
+			return i, false
+		}
+		if data[i] == ',' {
+			i = skipJSONWS(data, i+1)
+			continue
+		}
+		if data[i] == '}' {
+			return i + 1, true
+		}
+		return i, false
+	}
+}
+
+// parseLogVolumeSeries decodes one volume entry without allocating its unused
+// metric map or intermediate raw bucket slices; escaped keys fall back.
+func parseLogVolumeSeries(data []byte, dst []logBucketCount) ([]logBucketCount, bool) {
+	i := skipJSONWS(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		return nil, false
+	}
+	i = skipJSONWS(data, i+1)
+	if i < len(data) && data[i] == '}' {
+		if skipJSONWS(data, i+1) != len(data) {
+			return nil, false
+		}
+		return dst[:0], true
+	}
+	out := dst[:0]
+	for {
+		end, hasEscape, ok := scanJSONString(data, i)
+		if !ok {
+			return nil, false
+		}
+		if hasEscape {
+			return parseLogVolumeSeriesFallback(data, out)
+		}
+		key := string(data[i+1 : end-1])
+		i = skipJSONWS(data, end)
+		if i >= len(data) || data[i] != ':' {
+			return nil, false
+		}
+		i = skipJSONWS(data, i+1)
+		switch {
+		case strings.EqualFold(key, "values"):
+			var next int
+			out, next, ok = parseVolumeValues(data, i, out[:0])
+			if !ok {
+				return nil, false
+			}
+			i = next
+		case strings.EqualFold(key, "metric"):
+			next, ok := validateVolumeMetric(data, i)
+			if !ok {
+				return nil, false
+			}
+			i = next
+		default:
+			next, ok := skipJSONRawValue(data, i)
+			if !ok {
+				return nil, false
+			}
+			i = next
+		}
+		i = skipJSONWS(data, i)
+		if i >= len(data) {
+			return nil, false
+		}
+		if data[i] == ',' {
+			i = skipJSONWS(data, i+1)
+			continue
+		}
+		if data[i] == '}' {
+			if skipJSONWS(data, i+1) != len(data) {
+				return nil, false
+			}
+			return out, true
+		}
+		return nil, false
+	}
+}
+
+func parseVolumeValues(data []byte, i int, out []logBucketCount) ([]logBucketCount, int, bool) {
+	if next, ok := skipJSONNull(data, i); ok {
+		return out, next, true
+	}
+	if i >= len(data) || data[i] != '[' {
+		return nil, i, false
+	}
+	i = skipJSONWS(data, i+1)
+	if i < len(data) && data[i] == ']' {
+		return out, i + 1, true
+	}
+	for {
+		bucket, next, err := parseLogBucketCountAt(data, i)
+		if err != nil {
+			return nil, i, false
+		}
+		out = append(out, bucket)
+		i = skipJSONWS(data, next)
+		if i >= len(data) {
+			return nil, i, false
+		}
+		if data[i] == ',' {
+			i = skipJSONWS(data, i+1)
+			continue
+		}
+		if data[i] == ']' {
+			return out, i + 1, true
+		}
+		return nil, i, false
+	}
+}
+
+func parseLogVolumeSeriesFallback(data []byte, dst []logBucketCount) ([]logBucketCount, bool) {
+	s := logVolumeSeries{Values: dst[:0]}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, false
+	}
+	return s.Values, true
+}
+
+func skipJSONContainer(dec *json.Decoder) error {
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+		}
+	}
+	return nil
+}
+
+func skipJSONTokenValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if d, ok := tok.(json.Delim); ok && (d == '{' || d == '[') {
+		return skipJSONContainer(dec)
+	}
 	return nil
 }
 
 // rawPresent reports whether an advisory field's raw JSON is worth decoding:
 // present in the body and not an explicit null.
 func rawPresent(raw json.RawMessage) bool {
-	return len(raw) > 0 && string(raw) != "null"
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && string(trimmed) != "null"
 }
 
-// decodeQueryResult lifts the endpoint's result set. Every rejection here is
+// validateQueryResult checks the endpoint's result set. Every rejection here is
 // the same failure: an envelope that decodes but carries no result reaches the
 // caller as zero logs, indistinguishable from a search that matched nothing.
-func decodeQueryResult(raw json.RawMessage) (map[string]any, error) {
-	// A null would also nil the map, so the advisory writes later would panic.
-	if !rawPresent(raw) {
-		return nil, errors.New("log search response has no query_result")
-	}
-	out := map[string]any{}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("failed to decode query_result: %w", err)
+func validateQueryResult(out map[string]any) error {
+	if out == nil {
+		return errors.New("log search response has no query_result")
 	}
 
 	data, ok := out["data"].(map[string]any)
 	if !ok {
-		return nil, errors.New("log search response has no query_result.data object")
+		return errors.New("log search response has no query_result.data object")
 	}
 	if _, ok := data["resultType"].(string); !ok {
-		return nil, errors.New("log search response has no query_result.data.resultType")
+		return errors.New("log search response has no query_result.data.resultType")
 	}
 	// Null is the legitimate empty shape, so the bar is the type, not
 	// non-emptiness: an object or string here reaches the caller as zero rows.
 	result, present := data["result"]
 	if !present {
-		return nil, errors.New("log search response has no query_result.data.result")
+		return errors.New("log search response has no query_result.data.result")
 	}
 	if _, ok := result.([]any); !ok && result != nil {
-		return nil, fmt.Errorf(
+		return fmt.Errorf(
 			"log search response has a %T query_result.data.result, want an array", result)
 	}
-	return out, nil
+	return nil
+}
+
+func decodeAdvisoryFields(dec *json.Decoder) (decodedLogEnvelope, error) {
+	var env decodedLogEnvelope
+	tok, err := dec.Token()
+	if err != nil {
+		return env, fmt.Errorf("failed to decode log search response: %w", err)
+	}
+	if tok == nil {
+		return env, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return env, fmt.Errorf("failed to decode log search response: expected object, got %v", tok)
+	}
+
+	var scratch json.RawMessage
+	var seriesBuckets []logBucketCount
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return env, fmt.Errorf("failed to decode log search response: %w", err)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return env, fmt.Errorf("failed to decode log search response: expected key, got %v", keyTok)
+		}
+		if err := decodeEnvelopeField(dec, key, &env, &scratch, &seriesBuckets); err != nil {
+			return env, err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return env, fmt.Errorf("failed to decode log search response: %w", err)
+	}
+	return env, nil
+}
+
+type decodedLogEnvelope struct {
+	queryResult   map[string]any
+	searchStats   map[string]any
+	hasStats      bool
+	totalLines    int
+	hasTotal      bool
+	logsTruncated bool
+	hasTruncated  bool
+	volumeTotals  map[int64]float64
+	validSeries   int
+}
+
+func decodeEnvelopeField(
+	dec *json.Decoder,
+	key string,
+	env *decodedLogEnvelope,
+	scratch *json.RawMessage,
+	seriesBuckets *[]logBucketCount,
+) error {
+	switch {
+	case strings.EqualFold(key, "query_result"):
+		env.queryResult = nil
+		if err := dec.Decode(&env.queryResult); err != nil {
+			return fmt.Errorf("failed to decode query_result: %w", err)
+		}
+	case strings.EqualFold(key, "search_stats"):
+		*scratch = (*scratch)[:0]
+		if err := dec.Decode(scratch); err != nil {
+			return fmt.Errorf("failed to decode log search response: %w", err)
+		}
+		env.searchStats = nil
+		env.hasStats = false
+		if rawPresent(*scratch) {
+			var stats map[string]any
+			if err := json.Unmarshal(*scratch, &stats); err == nil {
+				env.searchStats = stats
+				env.hasStats = true
+			}
+		}
+	case strings.EqualFold(key, "total_matching_lines"):
+		*scratch = (*scratch)[:0]
+		if err := dec.Decode(scratch); err != nil {
+			return fmt.Errorf("failed to decode log search response: %w", err)
+		}
+		env.hasTotal = false
+		if rawPresent(*scratch) {
+			trimmed := bytes.TrimSpace(*scratch)
+			if numRaw, next, ok := scanJSONNumber(trimmed, 0); ok && next == len(trimmed) {
+				if total, err := strconv.ParseFloat(string(numRaw), 64); err == nil {
+					env.totalLines = int(total)
+					env.hasTotal = true
+				}
+			}
+		}
+	case strings.EqualFold(key, "logs_truncated"):
+		*scratch = (*scratch)[:0]
+		if err := dec.Decode(scratch); err != nil {
+			return fmt.Errorf("failed to decode log search response: %w", err)
+		}
+		env.hasTruncated = false
+		trimmed := bytes.TrimSpace(*scratch)
+		if string(trimmed) == "true" {
+			env.logsTruncated = true
+			env.hasTruncated = true
+		} else if string(trimmed) == "false" {
+			env.logsTruncated = false
+			env.hasTruncated = true
+		}
+	case strings.EqualFold(key, "volume"):
+		clear(env.volumeTotals)
+		env.validSeries = 0
+		return decodeVolumeField(dec, env, scratch, seriesBuckets)
+	default:
+		if err := skipJSONTokenValue(dec); err != nil {
+			return fmt.Errorf("failed to decode log search response: %w", err)
+		}
+	}
+	return nil
+}
+
+func decodeVolumeField(
+	dec *json.Decoder,
+	env *decodedLogEnvelope,
+	scratch *json.RawMessage,
+	seriesBuckets *[]logBucketCount,
+) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("failed to decode log search response: %w", err)
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	if d == '{' {
+		if err := skipJSONContainer(dec); err != nil {
+			return fmt.Errorf("failed to decode log search response: %w", err)
+		}
+		return nil
+	}
+	if d != '[' {
+		return fmt.Errorf("failed to decode log search response: unexpected %v", tok)
+	}
+	for dec.More() {
+		*scratch = (*scratch)[:0]
+		if err := dec.Decode(scratch); err != nil {
+			return fmt.Errorf("failed to decode log search response: %w", err)
+		}
+		// One malformed series must not sink the whole volume summary or leave
+		// it half-built from partial values — drop just that series.
+		parsed, ok := parseLogVolumeSeries(*scratch, (*seriesBuckets)[:0])
+		if !ok {
+			continue
+		}
+		*seriesBuckets = parsed
+		env.validSeries++
+		if env.volumeTotals == nil && len(parsed) > 0 {
+			env.volumeTotals = make(map[int64]float64, len(parsed))
+		}
+		for _, v := range parsed {
+			env.volumeTotals[v.TS] += v.Count
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return fmt.Errorf("failed to decode log search response: %w", err)
+	}
+	return nil
 }
 
 // DecodeLogSearchResponse flattens the endpoint's envelope into the shape
@@ -362,58 +881,32 @@ func decodeQueryResult(raw json.RawMessage) (map[string]any, error) {
 // field is advisory: a malformed one is simply left out of the result rather
 // than discarding the log lines the caller actually asked for.
 func DecodeLogSearchResponse(resp *http.Response) (map[string]any, error) {
-	var parsed logSearchResponse
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return nil, fmt.Errorf("failed to decode log search response: %w", err)
+	lr := &io.LimitedReader{R: resp.Body, N: maxLogSearchResponseBytes + 1}
+	env, err := decodeAdvisoryFields(json.NewDecoder(lr))
+	if lr.N == 0 {
+		return nil, fmt.Errorf("log search response exceeds %d bytes", maxLogSearchResponseBytes)
 	}
-
-	out, err := decodeQueryResult(parsed.QueryResult)
 	if err != nil {
 		return nil, err
 	}
 
-	var searchStats map[string]any
-	if rawPresent(parsed.SearchStats) {
-		if err := json.Unmarshal(parsed.SearchStats, &searchStats); err == nil {
-			out["search_stats"] = searchStats
-		}
+	if err := validateQueryResult(env.queryResult); err != nil {
+		return nil, err
 	}
 
-	if rawPresent(parsed.TotalMatchingLines) {
-		var total float64
-		if err := json.Unmarshal(parsed.TotalMatchingLines, &total); err == nil {
-			out["total_matching_lines"] = int(total)
-		}
+	out := env.queryResult
+	if env.hasStats {
+		out["search_stats"] = env.searchStats
 	}
-
-	if rawPresent(parsed.LogsTruncated) {
-		var truncated bool
-		if err := json.Unmarshal(parsed.LogsTruncated, &truncated); err == nil {
-			out["logs_truncated"] = truncated
-		}
+	if env.hasTotal {
+		out["total_matching_lines"] = env.totalLines
 	}
-
-	if rawPresent(parsed.Volume) {
-		var rawSeries []json.RawMessage
-		if err := json.Unmarshal(parsed.Volume, &rawSeries); err == nil {
-			series := make([]logVolumeSeries, 0, len(rawSeries))
-			for _, rs := range rawSeries {
-				var s logVolumeSeries
-				// One malformed series (e.g. a bucket pair with the wrong
-				// number of elements) must not sink the whole volume summary
-				// or leave it half-built from that series's partial values —
-				// drop just that series and keep the rest.
-				if err := json.Unmarshal(rs, &s); err != nil {
-					continue
-				}
-				series = append(series, s)
-			}
-			if len(series) > 0 {
-				out["volume_summary"] = summarizeLogVolume(series, bucketSecondsFrom(searchStats))
-			}
-		}
+	if env.hasTruncated {
+		out["logs_truncated"] = env.logsTruncated
 	}
-
+	if env.validSeries > 0 {
+		out["volume_summary"] = summarizeLogVolume(env.volumeTotals, bucketSecondsFrom(env.searchStats))
+	}
 	return out, nil
 }
 
@@ -428,42 +921,53 @@ func bucketSecondsFrom(stats map[string]any) int64 {
 	return int64(seconds)
 }
 
-// summarizeLogVolume folds the per-label-set histogram into a fixed-size
-// summary. The raw histogram is one series per label set over hundreds of
-// buckets; passed through whole it would cost thousands of tokens on the
-// most-called log tool to answer a question a handful of buckets answers.
-func summarizeLogVolume(series []logVolumeSeries, bucketSeconds int64) map[string]any {
-	totals := map[int64]float64{}
-	for _, s := range series {
-		for _, v := range s.Values {
-			totals[v.TS] += v.Count
-		}
+func denserBucket(a, b logBucketCount) bool {
+	if a.Count != b.Count {
+		return a.Count > b.Count
 	}
+	return a.TS < b.TS
+}
 
-	buckets := make([]map[string]any, 0, len(totals))
+// summarizeLogVolume folds the per-label-set histogram into a fixed-size
+// summary. Keeping only the top densestBucketCount entries avoids allocating
+// and sorting a map per bucket across wide histograms.
+func summarizeLogVolume(totals map[int64]float64, bucketSeconds int64) map[string]any {
+	var top [densestBucketCount]logBucketCount
+	topLen := 0
+	bucketsWithData := 0
 	for ts, count := range totals {
 		if count <= 0 {
 			continue
 		}
-		bucket := map[string]any{"start": ts, "count": count}
+		bucketsWithData++
+		entry := logBucketCount{TS: ts, Count: count}
+		var pos int
+		if topLen < densestBucketCount {
+			pos = topLen
+			top[pos] = entry
+			topLen++
+		} else if denserBucket(entry, top[densestBucketCount-1]) {
+			pos = densestBucketCount - 1
+			top[pos] = entry
+		} else {
+			continue
+		}
+		for pos > 0 && denserBucket(top[pos], top[pos-1]) {
+			top[pos], top[pos-1] = top[pos-1], top[pos]
+			pos--
+		}
+	}
+
+	buckets := make([]map[string]any, topLen)
+	for i := range topLen {
+		bucket := map[string]any{"start": top[i].TS, "count": top[i].Count}
 		if bucketSeconds > 0 {
-			bucket["end"] = ts + bucketSeconds
+			bucket["end"] = top[i].TS + bucketSeconds
 		}
-		buckets = append(buckets, bucket)
+		buckets[i] = bucket
 	}
-
-	// Densest first; ties break on time so the output is deterministic.
-	sort.Slice(buckets, func(i, j int) bool {
-		if buckets[i]["count"].(float64) != buckets[j]["count"].(float64) {
-			return buckets[i]["count"].(float64) > buckets[j]["count"].(float64)
-		}
-		return buckets[i]["start"].(int64) < buckets[j]["start"].(int64)
-	})
-
-	summary := map[string]any{"buckets_with_data": len(buckets)}
-	if len(buckets) > densestBucketCount {
-		buckets = buckets[:densestBucketCount]
+	return map[string]any{
+		"buckets_with_data": bucketsWithData,
+		"densest":           buckets,
 	}
-	summary["densest"] = buckets
-	return summary
 }

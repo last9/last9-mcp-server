@@ -232,11 +232,7 @@ internal/utils/count_sanity_test.go	5	// TestAppendCountSanity_ZeroMatchedBaseli
 internal/utils/count_sanity_test.go	8	// TestAppendCountSanity_ZeroMatchedEmptySeriesBaselineIsGenuineZero is the
 internal/utils/count_sanity_test.go	4	// TestAppendCountSanity_ZeroMatchedBaselineMalformedJSONFallsBackToAmbiguousNote
 internal/utils/count_sanity_test.go	5	// TestAppendCountSanity_NonzeroMatchedEmptySeriesBaselineLeavesResponseUntouched
-internal/utils/log_search_api.go	4	// logSearchResponse is the endpoint's body. query_result is the product: if it
-internal/utils/log_search_api.go	5	// UnmarshalJSON reads the [timestamp, count] pair. The timestamp is normally an
 internal/utils/log_search_api.go	8	// DecodeLogSearchResponse flattens the endpoint's envelope into the shape
-internal/utils/log_search_api.go	4	// One malformed series (e.g. a bucket pair with the wrong
-internal/utils/log_search_api.go	4	// summarizeLogVolume folds the per-label-set histogram into a fixed-size
 internal/utils/pipeline_inspect.go	19	// Port of the body-parse / JSON-parse detection helpers from the frontend
 internal/utils/pipeline_inspect.go	6	// PipelineHasAggregateStage reports whether any stage in the pipeline is an
 internal/utils/pipeline_inspect.go	4	// bodyTouchFilterOperators are the filter operators over Body that
