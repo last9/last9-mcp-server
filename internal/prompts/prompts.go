@@ -384,6 +384,7 @@ var OnCallRunbookWorkflow = agentskills.MustBody("on-call-runbook/SKILL.md")
 var AuthorAlertWorkflow = agentskills.MustBody("author-alert/SKILL.md")
 var RUMSetupWorkflow = agentskills.MustBody("rum-setup/SKILL.md")
 var FrontendPerformanceInvestigationWorkflow = agentskills.MustBody("frontend-performance-investigation/SKILL.md")
+var OTelInstrumentationAuditWorkflow = agentskills.MustBody("otel-instrumentation-audit/SKILL.md")
 
 // WorkflowPartials holds the {{define}} blocks workflow templates share.
 var WorkflowPartials = agentskills.MustBody("scoped-log-attribute-discovery/references/partials.md")

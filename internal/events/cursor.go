@@ -177,13 +177,16 @@ func encodeCursor(state cursorState, key []byte) (string, error) {
 func invalidCursorError(eventName, message string) error {
 	for _, descriptor := range fullCatalog() {
 		if descriptor.Name == eventName {
-			return NewEventsError(CodeInvalidParams, message, map[string]any{
-				"backfillTool": descriptor.RequiredTool,
+			data := map[string]any{
 				"hint": fmt.Sprintf(
-					"Omit cursor to establish a fresh watermark, and call %s to backfill missed events.",
-					descriptor.RequiredTool,
+					"Omit cursor to establish a fresh watermark, and %s to backfill missed events.",
+					descriptor.backfillAction(),
 				),
-			})
+			}
+			if descriptor.RequiredTool != "" {
+				data["backfillTool"] = descriptor.RequiredTool
+			}
+			return NewEventsError(CodeInvalidParams, message, data)
 		}
 	}
 	return NewEventsError(CodeInvalidParams, message, map[string]any{
@@ -217,7 +220,11 @@ func decodeCursor(raw string, expectedEvent string, now time.Time, key []byte) (
 		return cursorState{}, false, invalidCursorError(expectedEvent, fmt.Sprintf("cursor does not match event %q", expectedEvent))
 	}
 	issuedAt := time.UnixMilli(state.SinceMs)
-	if now.Sub(issuedAt) > cursorRetention {
+	retention := cursorRetention
+	if expectedEvent == EventChangelogPublished {
+		retention = changelogLookback
+	}
+	if now.Sub(issuedAt) > retention {
 		return cursorState{}, true, nil
 	}
 	if state.State == nil {
