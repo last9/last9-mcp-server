@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1242,5 +1243,28 @@ func TestHTTPPostFastPathPreservesSemantics(t *testing.T) {
 				t.Fatal("served events/stream despite Mcp-Method naming another method")
 			}
 		})
+	}
+}
+
+// A Content-Length the client never fulfils must not reserve the whole body limit up front.
+func TestReadBoundedBodyCapsPreallocation(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("0123456789"))
+	req.ContentLength = maxRequestBodyBytes
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	body, err := readBoundedBody(httptest.NewRecorder(), req)
+	runtime.ReadMemStats(&after)
+	if err != nil || string(body) != "0123456789" {
+		t.Fatalf("body=%q err=%v", body, err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
+		t.Fatalf("allocated %d bytes for a 10-byte body, want under 1 MiB", allocated)
+	}
+
+	large := strings.Repeat("x", 3*maxBodyPrealloc+7)
+	req = httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(large))
+	body, err = readBoundedBody(httptest.NewRecorder(), req)
+	if err != nil || string(body) != large {
+		t.Fatalf("large body: len=%d err=%v, want len %d", len(body), err, len(large))
 	}
 }

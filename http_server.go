@@ -335,28 +335,32 @@ func wantsEventsStreamCheck(r *http.Request) bool {
 	return mcpMethod == "" || mcpMethod == "events/stream"
 }
 
+// maxBodyPrealloc caps the buffer reserved from Content-Length: this runs before
+// auth, so a client must not pin the full body limit without sending the bytes.
+const maxBodyPrealloc = 64 << 10
+
+// readBoundedBody is io.ReadAll under the SDK body limit, pre-sized from
+// Content-Length (+1 so a body of exactly that length needs no regrowth to see EOF).
 func readBoundedBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	limited := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
-	if r.ContentLength <= 0 || r.ContentLength > maxRequestBodyBytes {
-		return io.ReadAll(limited)
+	size := int64(512)
+	if r.ContentLength > 0 {
+		size = min(r.ContentLength+1, maxBodyPrealloc)
 	}
-	buf := make([]byte, r.ContentLength+1)
-	n := 0
-	for n < len(buf) {
-		nr, err := limited.Read(buf[n:])
-		n += nr
+	buf := make([]byte, 0, size)
+	for {
+		if len(buf) == cap(buf) {
+			buf = append(buf, 0)[:len(buf)]
+		}
+		n, err := limited.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
 		if err == io.EOF {
-			return buf[:n], nil
+			return buf, nil
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
-	rest, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, err
-	}
-	return append(buf[:n], rest...), nil
 }
 
 // withClientSessions keeps initialize metadata that the stateless SDK drops:
