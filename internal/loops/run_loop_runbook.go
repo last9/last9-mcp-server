@@ -15,14 +15,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type InvokeLoopRunbookArgs struct {
+type RunLoopRunbookArgs struct {
 	Runbook string         `json:"runbook" jsonschema:"(Required) Runbook slug or loop id from list_loop_runbooks"`
 	Inputs  map[string]any `json:"inputs,omitempty" jsonschema:"Optional input values declared by the runbook's schema"`
 	DryRun  *bool          `json:"dry_run,omitempty" jsonschema:"true (default) simulates the run; false runs live only when the runbook allows live runs"`
 }
 
-func NewInvokeLoopRunbookHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, InvokeLoopRunbookArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, args InvokeLoopRunbookArgs) (*mcp.CallToolResult, any, error) {
+func NewRunLoopRunbookHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, RunLoopRunbookArgs) (*mcp.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, args RunLoopRunbookArgs) (*mcp.CallToolResult, any, error) {
 		target := strings.TrimSpace(args.Runbook)
 		if target == "" {
 			return utils.ToolErrorResult("runbook is required (use list_loop_runbooks to discover opted-in published Loops)"), nil, nil

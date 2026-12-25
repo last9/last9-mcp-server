@@ -646,7 +646,7 @@ func TestDumpToolsLoopsToolset(t *testing.T) {
 		"update_loop":                     prompts.UpdateLoopDescription,
 		"set_loop_lifecycle":              prompts.SetLoopLifecycleDescription,
 		"run_loop":                        prompts.RunLoopDescription,
-		"run_loop_runbook":                prompts.InvokeLoopRunbookDescription,
+		"run_loop_runbook":                prompts.RunLoopRunbookDescription,
 		"delete_loop":                     prompts.DeleteLoopDescription,
 	}
 	for _, spec := range []string{"loops", "logs"} {

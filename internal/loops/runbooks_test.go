@@ -62,12 +62,12 @@ func TestListLoopRunbooks_DropsLoopsNotOptedIn(t *testing.T) {
 	}
 }
 
-func TestInvokeLoopRunbook_DryRunHappyPath(t *testing.T) {
+func TestRunLoopRunbook_DryRunHappyPath(t *testing.T) {
 	api, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
 		"GET /loops/loops":                {body: fakeRunbooksListBody},
 		"POST /loops/loops/loop-dry/runs": {body: `{"run":{"id":"run-rb-1","status":"completed","dryRun":true}}`},
 	})
-	result, _, err := NewInvokeLoopRunbookHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, InvokeLoopRunbookArgs{
+	result, _, err := NewRunLoopRunbookHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, RunLoopRunbookArgs{
 		Runbook: "triage-latency",
 		Inputs:  map[string]any{"service": "payments", "window_minutes": float64(15)},
 	})
@@ -83,39 +83,39 @@ func TestInvokeLoopRunbook_DryRunHappyPath(t *testing.T) {
 	}
 }
 
-func TestInvokeLoopRunbook_ValidatesInputsAndGovernance(t *testing.T) {
+func TestRunLoopRunbook_ValidatesInputsAndGovernance(t *testing.T) {
 	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
 		"GET /loops/loops":                 {body: fakeRunbooksListBody},
 		"POST /loops/loops/loop-live/runs": {body: `{"run":{"id":"run-rb-2","status":"running","dryRun":false}}`},
 	})
-	handler := NewInvokeLoopRunbookHandler(srv.Client(), testCfg(srv.URL))
+	handler := NewRunLoopRunbookHandler(srv.Client(), testCfg(srv.URL))
 
 	// Unknown runbook
-	res, _, _ := handler(context.Background(), nil, InvokeLoopRunbookArgs{Runbook: "missing"})
+	res, _, _ := handler(context.Background(), nil, RunLoopRunbookArgs{Runbook: "missing"})
 	if !res.IsError || !strings.Contains(resultText(t, res), "not found") {
 		t.Fatalf("expected not found, got: %s", resultText(t, res))
 	}
 
 	// Missing required input
-	res, _, _ = handler(context.Background(), nil, InvokeLoopRunbookArgs{Runbook: "triage-latency", Inputs: map[string]any{}})
+	res, _, _ = handler(context.Background(), nil, RunLoopRunbookArgs{Runbook: "triage-latency", Inputs: map[string]any{}})
 	if !res.IsError || !strings.Contains(resultText(t, res), "missing required input \"service\"") {
 		t.Fatalf("expected missing required input, got: %s", resultText(t, res))
 	}
 
 	// Wrong input type
-	res, _, _ = handler(context.Background(), nil, InvokeLoopRunbookArgs{Runbook: "triage-latency", Inputs: map[string]any{"service": "api", "window_minutes": "15"}})
+	res, _, _ = handler(context.Background(), nil, RunLoopRunbookArgs{Runbook: "triage-latency", Inputs: map[string]any{"service": "api", "window_minutes": "15"}})
 	if !res.IsError || !strings.Contains(resultText(t, res), "must be a number") {
 		t.Fatalf("expected type error, got: %s", resultText(t, res))
 	}
 
 	// Live run refused when allowLiveRun=false
-	res, _, _ = handler(context.Background(), nil, InvokeLoopRunbookArgs{Runbook: "triage-latency", Inputs: map[string]any{"service": "api"}, DryRun: boolPtr(false)})
+	res, _, _ = handler(context.Background(), nil, RunLoopRunbookArgs{Runbook: "triage-latency", Inputs: map[string]any{"service": "api"}, DryRun: boolPtr(false)})
 	if !res.IsError || !strings.Contains(resultText(t, res), "allowLiveRun=false") {
 		t.Fatalf("expected live run refusal, got: %s", resultText(t, res))
 	}
 
 	// Live run allowed when allowLiveRun=true
-	res, _, err := handler(context.Background(), nil, InvokeLoopRunbookArgs{Runbook: "restart-pod", Inputs: map[string]any{"service": "api", "force": true}, DryRun: boolPtr(false)})
+	res, _, err := handler(context.Background(), nil, RunLoopRunbookArgs{Runbook: "restart-pod", Inputs: map[string]any{"service": "api", "force": true}, DryRun: boolPtr(false)})
 	if err != nil || res.IsError {
 		t.Fatalf("expected live run success, got err=%v res=%s", err, resultText(t, res))
 	}

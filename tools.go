@@ -1328,9 +1328,9 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "run_loop_runbook",
 		Annotations: writeTool("Run Loop Runbook", false, false),
-		Description: prompts.InvokeLoopRunbookDescription,
+		Description: prompts.RunLoopRunbookDescription,
 	}, "list_loops or get_loop to confirm the runbook's last_run started",
-		loops.NewInvokeLoopRunbookHandler(client, cfg)))
+		loops.NewRunLoopRunbookHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "delete_loop",
