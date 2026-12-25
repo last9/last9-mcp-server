@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -274,7 +273,7 @@ func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg model
 			if httpResp.StatusCode != http.StatusOK {
 				return nil, &chunkStatusError{promErr(httpResp, label)}
 			}
-			data, err := io.ReadAll(httpResp.Body)
+			data, err := utils.ReadResponseBody(httpResp.Body, utils.DefaultMaxResponseBytes)
 			if err != nil {
 				return nil, fmt.Errorf("failed to read response body: %w", err)
 			}
