@@ -147,6 +147,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 	relay := parentRelay{executor: e}
 	if err := enc.Encode(workerMessage{Type: "run", Code: code, Names: e.registry.Names(), Signatures: e.registry.Signatures(), Limits: e.limits}); err != nil {
 		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		return nil, fmt.Errorf("send script to worker: %w", err)
 	}
 	for {
@@ -188,6 +189,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			return msg.Run, nil
 		default:
 			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
 			return nil, fmt.Errorf("script worker sent unknown message %q", msg.Type)
 		}
 	}
@@ -224,12 +226,12 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 		if response.Result != nil {
 			evidence = response.Result
 		}
-		evidence, evidenceTruncated := boundEvidence(redactValue(evidence), DefaultMaxEvidenceBytes)
+		evidence, evidenceTruncated := redactAndBoundEvidence(evidence, DefaultMaxEvidenceBytes)
 		refURL, links := extractMetaLinks(response.Meta)
 		r.trace.add(CallRecord{
 			Sequence:          int(msg.ID),
 			Tool:              msg.Tool,
-			Arguments:         boundArguments(redactMap(args)),
+			Arguments:         redactAndBoundMap(args, DefaultMaxArgumentsBytes),
 			Executed:          response.Executed,
 			DurationMs:        time.Since(started).Milliseconds(),
 			IsError:           response.Error != "",
@@ -253,18 +255,18 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 		response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
 		return response
 	}
-	prepared, err := entry.prepare(msg.Args)
+	prepared, err := entry.prepareCall(msg.Args)
 	if err != nil {
 		response.Error = err.Error()
 		return response
 	}
-	res, err := entry.call(ctx, prepared)
+	res, err := entry.callPrepared(ctx, prepared)
 	response.Executed = true
 	if err != nil {
 		response.Error = err.Error()
 		return response
 	}
-	response.Args = prepared
+	response.Args = prepared.Args
 	value, raw := toolResultValue(res)
 	if res != nil && len(res.Meta) > 0 {
 		refURL, links := extractMetaLinks(res.Meta)

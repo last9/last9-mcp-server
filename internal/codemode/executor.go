@@ -1,6 +1,7 @@
 package codemode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -86,6 +87,398 @@ func redactJSONValue(value any) any {
 
 func redactSensitiveEvidenceText(value string) string {
 	return utils.RedactCredentialText(value, "[REDACTED]")
+}
+
+func redactAndBoundMap(value map[string]any, maxBytes int) map[string]any {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return map[string]any{"_truncated": true}
+	}
+	if len(encoded) > maxBytes && redactedJSONExceeds(encoded, maxBytes) {
+		return map[string]any{"_truncated": true}
+	}
+	var normalized any
+	if err := json.Unmarshal(encoded, &normalized); err != nil {
+		return map[string]any{"_truncated": true}
+	}
+	redacted, ok := redactJSONValue(normalized).(map[string]any)
+	if !ok {
+		return map[string]any{"_truncated": true}
+	}
+	b, err := json.Marshal(redacted)
+	if err == nil && len(b) <= maxBytes {
+		return redacted
+	}
+	return map[string]any{"_truncated": true}
+}
+
+func redactAndBoundEvidence(value any, maxBytes int) (any, bool) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return boundEvidence("[unavailable]", maxBytes)
+	}
+	if len(encoded) > maxBytes && redactedJSONExceeds(encoded, maxBytes) {
+		return fmt.Sprintf("[evidence truncated at %d bytes]", maxBytes), true
+	}
+	var normalized any
+	if err := json.Unmarshal(encoded, &normalized); err != nil {
+		return boundEvidence("[unavailable]", maxBytes)
+	}
+	return boundEvidence(redactJSONValue(normalized), maxBytes)
+}
+
+const redactedJSONLiteralLen = len(`"[REDACTED]"`)
+
+// redactedJSONExceeds counts bytes that survive redaction and stops once past
+// maxBytes, avoiding unmarshaling and regex-walking huge truncated payloads.
+func redactedJSONExceeds(encoded []byte, maxBytes int) bool {
+	s := jsonSizeScanner{data: encoded, limit: maxBytes, ok: true}
+	exceeds := s.countValue()
+	if !s.ok {
+		return false
+	}
+	return exceeds || s.kept > s.limit
+}
+
+type jsonSizeScanner struct {
+	data  []byte
+	pos   int
+	kept  int
+	limit int
+	ok    bool
+}
+
+func (s *jsonSizeScanner) skipSpace() {
+	for s.pos < len(s.data) {
+		switch s.data[s.pos] {
+		case ' ', '\n', '\r', '\t':
+			s.pos++
+		default:
+			return
+		}
+	}
+}
+
+func (s *jsonSizeScanner) readStringEnd() (int, bool) {
+	if s.pos >= len(s.data) || s.data[s.pos] != '"' {
+		return 0, false
+	}
+	for i := s.pos + 1; i < len(s.data); i++ {
+		if s.data[i] == '\\' {
+			i++
+			continue
+		}
+		if s.data[i] == '"' {
+			return i + 1, true
+		}
+	}
+	return 0, false
+}
+
+func (s *jsonSizeScanner) skipValue() bool {
+	s.skipSpace()
+	if s.pos >= len(s.data) {
+		return false
+	}
+	switch s.data[s.pos] {
+	case '{', '[':
+		depth := 1
+		s.pos++
+		for s.pos < len(s.data) && depth > 0 {
+			switch s.data[s.pos] {
+			case '"':
+				end, ok := s.readStringEnd()
+				if !ok {
+					return false
+				}
+				s.pos = end
+			case '{', '[':
+				depth++
+				s.pos++
+			case '}', ']':
+				depth--
+				s.pos++
+			default:
+				s.pos++
+			}
+		}
+		return depth == 0
+	case '"':
+		end, ok := s.readStringEnd()
+		if !ok {
+			return false
+		}
+		s.pos = end
+		return true
+	default:
+		start := s.pos
+		for s.pos < len(s.data) {
+			switch s.data[s.pos] {
+			case ',', '}', ']', ' ', '\n', '\r', '\t':
+				return s.pos > start
+			default:
+				s.pos++
+			}
+		}
+		return s.pos > start
+	}
+}
+
+func (s *jsonSizeScanner) countValue() bool {
+	s.skipSpace()
+	if s.pos >= len(s.data) {
+		s.ok = false
+		return false
+	}
+	switch s.data[s.pos] {
+	case '{':
+		return s.countObject()
+	case '[':
+		return s.countArray()
+	case '"':
+		return s.countString()
+	default:
+		start := s.pos
+		for s.pos < len(s.data) {
+			switch s.data[s.pos] {
+			case ',', '}', ']', ' ', '\n', '\r', '\t':
+				goto done
+			default:
+				s.pos++
+			}
+		}
+	done:
+		if s.pos == start {
+			s.ok = false
+			return false
+		}
+		s.kept += s.pos - start
+		return s.kept > s.limit
+	}
+}
+
+func (s *jsonSizeScanner) countObject() bool {
+	s.pos++
+	s.kept++
+	if s.kept > s.limit {
+		return true
+	}
+	s.skipSpace()
+	if s.pos < len(s.data) && s.data[s.pos] == '}' {
+		s.pos++
+		s.kept++
+		return s.kept > s.limit
+	}
+	first := true
+	for {
+		if !first {
+			s.skipSpace()
+			if s.pos >= len(s.data) || s.data[s.pos] != ',' {
+				s.ok = false
+				return false
+			}
+			s.pos++
+			s.kept++
+			if s.kept > s.limit {
+				return true
+			}
+		}
+		first = false
+		s.skipSpace()
+		kStart := s.pos
+		kEnd, ok := s.readStringEnd()
+		if !ok {
+			s.ok = false
+			return false
+		}
+		s.pos = kEnd
+		rawKey := s.data[kStart:kEnd]
+		var key string
+		keyLen := len(rawKey)
+		if bytes.IndexByte(rawKey, '\\') >= 0 {
+			if err := json.Unmarshal(rawKey, &key); err != nil {
+				s.ok = false
+				return false
+			}
+			encodedKey, err := json.Marshal(key)
+			if err != nil {
+				s.ok = false
+				return false
+			}
+			keyLen = len(encodedKey)
+		} else {
+			key = string(rawKey[1 : len(rawKey)-1])
+		}
+		s.kept += keyLen + 1
+		s.skipSpace()
+		if s.pos >= len(s.data) || s.data[s.pos] != ':' {
+			s.ok = false
+			return false
+		}
+		s.pos++
+		if isSensitiveEvidenceKey(key) {
+			s.kept += redactedJSONLiteralLen
+			if s.kept > s.limit {
+				return true
+			}
+			if !s.skipValue() {
+				s.ok = false
+				return false
+			}
+		} else {
+			if s.kept > s.limit || s.countValue() || !s.ok {
+				return s.ok
+			}
+		}
+		s.skipSpace()
+		if s.pos >= len(s.data) {
+			s.ok = false
+			return false
+		}
+		if s.data[s.pos] == '}' {
+			s.pos++
+			s.kept++
+			return s.kept > s.limit
+		}
+	}
+}
+
+func (s *jsonSizeScanner) countArray() bool {
+	s.pos++
+	s.kept++
+	if s.kept > s.limit {
+		return true
+	}
+	s.skipSpace()
+	if s.pos < len(s.data) && s.data[s.pos] == ']' {
+		s.pos++
+		s.kept++
+		return s.kept > s.limit
+	}
+	first := true
+	for {
+		if !first {
+			s.skipSpace()
+			if s.pos >= len(s.data) || s.data[s.pos] != ',' {
+				s.ok = false
+				return false
+			}
+			s.pos++
+			s.kept++
+			if s.kept > s.limit {
+				return true
+			}
+		}
+		first = false
+		if s.countValue() || !s.ok {
+			return s.ok
+		}
+		s.skipSpace()
+		if s.pos >= len(s.data) {
+			s.ok = false
+			return false
+		}
+		if s.data[s.pos] == ']' {
+			s.pos++
+			s.kept++
+			return s.kept > s.limit
+		}
+	}
+}
+
+func (s *jsonSizeScanner) countString() bool {
+	start := s.pos
+	end, ok := s.readStringEnd()
+	if !ok {
+		s.ok = false
+		return false
+	}
+	s.pos = end
+	raw := s.data[start:end]
+	if !mayContainCredentialText(raw[1 : len(raw)-1]) {
+		s.kept += len(raw)
+		return s.kept > s.limit
+	}
+	var decoded string
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		s.ok = false
+		return false
+	}
+	encoded, err := json.Marshal(redactSensitiveEvidenceText(decoded))
+	if err != nil {
+		s.ok = false
+		return false
+	}
+	s.kept += len(encoded)
+	return s.kept > s.limit
+}
+
+// mayContainCredentialText stays paired with utils.CredentialKeyAlternation,
+// cookie, bearer, and basic; non-ASCII and \u/\/ escapes fall back conservatively.
+func mayContainCredentialText(raw []byte) bool {
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if b >= 0x80 {
+			return true
+		}
+		if b == '\\' {
+			if i+1 < len(raw) && (raw[i+1] == 'u' || raw[i+1] == '/') {
+				return true
+			}
+			i++
+			continue
+		}
+		switch b | 0x20 {
+		case 't':
+			if hasPrefixFoldASCII(raw[i:], "token") {
+				return true
+			}
+		case 's':
+			if hasPrefixFoldASCII(raw[i:], "secret") {
+				return true
+			}
+		case 'p':
+			if hasPrefixFoldASCII(raw[i:], "password") {
+				return true
+			}
+		case 'a':
+			if hasAPIKeyPrefixASCII(raw[i:]) || hasPrefixFoldASCII(raw[i:], "authorization") {
+				return true
+			}
+		case 'c':
+			if hasPrefixFoldASCII(raw[i:], "cookie") {
+				return true
+			}
+		case 'b':
+			if hasPrefixFoldASCII(raw[i:], "bearer") || hasPrefixFoldASCII(raw[i:], "basic") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasPrefixFoldASCII(s []byte, lower string) bool {
+	if len(s) < len(lower) {
+		return false
+	}
+	for i := range len(lower) {
+		if s[i]|0x20 != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasAPIKeyPrefixASCII(s []byte) bool {
+	if !hasPrefixFoldASCII(s, "api") {
+		return false
+	}
+	j := 3
+	if j < len(s) && (s[j] == '_' || s[j] == '.' || s[j] == '-') {
+		j++
+	}
+	return hasPrefixFoldASCII(s[j:], "key")
 }
 
 func boundEvidence(value any, maxBytes int) (any, bool) {
@@ -313,7 +706,7 @@ func (s *runState) invokeTool(name string, args map[string]any) (any, error) {
 	if admitted == 0 {
 		return nil, fmt.Errorf("exceeded maximum of %d tool calls per execute_code run", s.executor.limits.MaxCalls)
 	}
-	return s.invokeToolAt(name, args, sequence)
+	return s.invokeToolAt(s.execCtx, name, args, sequence)
 }
 
 func (s *runState) reserveParallelCalls(requested int) (int, int) {
@@ -330,19 +723,18 @@ func (s *runState) reserveParallelCalls(requested int) (int, int) {
 	}
 }
 
-func (s *runState) invokeToolAt(name string, args map[string]any, sequence int) (any, error) {
+func (s *runState) invokeToolAt(ctx context.Context, name string, args map[string]any, sequence int) (any, error) {
 	if args == nil {
 		args = map[string]any{}
 	}
-	rec := CallRecord{Sequence: sequence, Tool: name, Arguments: boundArguments(redactMap(args))}
+	rec := CallRecord{Sequence: sequence, Tool: name, Arguments: redactAndBoundMap(args, DefaultMaxArgumentsBytes)}
 	s.mu.Lock()
 	s.calls = append(s.calls, rec)
 	callIndex := len(s.calls) - 1
 	s.mu.Unlock()
 	finish := func(outcome callOutcome) {
-		evidence, truncated := boundEvidence(redactValue(outcome.evidence), DefaultMaxEvidenceBytes)
+		evidence, truncated := redactAndBoundEvidence(outcome.evidence, DefaultMaxEvidenceBytes)
 		s.mu.Lock()
-		s.calls[callIndex].Arguments = boundArguments(redactMap(args))
 		s.calls[callIndex].Executed = outcome.executed
 		s.calls[callIndex].IsError = outcome.isError
 		s.calls[callIndex].DurationMs = outcome.durationMs
@@ -362,16 +754,17 @@ func (s *runState) invokeToolAt(name string, args map[string]any, sequence int) 
 		return nil, errors.New(msg)
 	}
 	start := time.Now()
-	prepared, err := entry.prepare(args)
+	prepared, err := entry.prepareCall(args)
 	if err != nil {
 		finish(callOutcome{isError: true, durationMs: time.Since(start).Milliseconds(), evidence: map[string]any{"error": err.Error()}})
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	args = prepared
-	s.mu.Lock()
-	s.calls[callIndex].Arguments = boundArguments(redactMap(args))
-	s.mu.Unlock()
-	res, err := entry.call(s.execCtx, args)
+	if entry.hasPrepare() {
+		s.mu.Lock()
+		s.calls[callIndex].Arguments = redactAndBoundMap(prepared.Args, DefaultMaxArgumentsBytes)
+		s.mu.Unlock()
+	}
+	res, err := entry.callPrepared(ctx, prepared)
 	dur := time.Since(start).Milliseconds()
 
 	if err != nil {
@@ -588,13 +981,13 @@ func runParallel(state *runState, arg goja.Value) (any, error) {
 		}
 		admitted, firstSequence := state.reserveParallelCalls(len(specs))
 		out := make([]any, admitted)
-		g, _ := errgroup.WithContext(state.execCtx)
+		g, parallelCtx := errgroup.WithContext(state.execCtx)
 		g.SetLimit(state.executor.limits.MaxConcurrency)
 		for i, sp := range specs[:admitted] {
 			idx, spec := i, sp
 			sequence := firstSequence + i
 			g.Go(func() error {
-				res, err := state.invokeToolAt(spec.tool, spec.args, sequence)
+				res, err := state.invokeToolAt(parallelCtx, spec.tool, spec.args, sequence)
 				if err != nil {
 					return err
 				}
@@ -626,13 +1019,13 @@ func runParallel(state *runState, arg goja.Value) (any, error) {
 		}
 		admitted, firstSequence := state.reserveParallelCalls(len(specs))
 		results := make([]any, admitted)
-		g, _ := errgroup.WithContext(state.execCtx)
+		g, parallelCtx := errgroup.WithContext(state.execCtx)
 		g.SetLimit(state.executor.limits.MaxConcurrency)
 		for i, sp := range specs[:admitted] {
 			idx, spec := i, sp
 			sequence := firstSequence + i
 			g.Go(func() error {
-				res, err := state.invokeToolAt(spec.tool, spec.args, sequence)
+				res, err := state.invokeToolAt(parallelCtx, spec.tool, spec.args, sequence)
 				if err != nil {
 					return err
 				}
