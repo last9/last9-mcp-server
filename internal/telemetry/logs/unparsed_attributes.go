@@ -75,9 +75,30 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 		return nil
 	}
 
-	startSec, endSec, keyStartSec, keyEndSec := attributeDiscoveryWindow(input.startMs, input.endMs)
+	startSec, endSec := input.startMs/1000, input.endMs/1000
+	cappedStartSec := cappedAttributeDiscoveryStart(startSec, endSec)
 	service := mandatoryServiceEquality(input.stages)
-	scope := attributeDiscoveryScope(service)
+	attributes, ok := c.discover(ctx, input, service, cappedStartSec, endSec)
+	if !ok {
+		return nil
+	}
+	result := unparsedAttributeError(references, attributes)
+	if result == nil || cappedStartSec == startSec {
+		return result
+	}
+	// The capped window covers only the most recent hour; a field seen earlier in
+	// the requested range is still valid, so confirm the miss before blocking.
+	attributes, ok = c.discover(ctx, input, service, startSec, endSec)
+	if !ok {
+		return nil
+	}
+	return unparsedAttributeError(references, attributes)
+}
+
+// discover serves the window's attributes from cache when possible; ok is false
+// when discovery fails, so the caller lets the query run unchecked.
+func (c *attributeDiscoveryCache) discover(ctx context.Context, input unparsedAttributeCheck, service string, startSec, endSec int64) ([]LogAttribute, bool) {
+	keyStartSec, keyEndSec := attributeDiscoveryKeyWindow(startSec, endSec)
 	cacheKey := attributeDiscoveryKey{
 		startSec: keyStartSec,
 		endSec:   keyEndSec,
@@ -88,23 +109,25 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 	if token, ok := auth.RequestTokenFromContext(ctx); ok {
 		cacheKey.requestToken = sha256.Sum256([]byte(token))
 	}
-	attributes, ok := c.get(cacheKey)
-	if !ok {
-		queryParams := url.Values{}
-		queryParams.Set("region", input.cfg.Region)
-		queryParams.Set("start", fmt.Sprintf("%d", startSec))
-		queryParams.Set("end", fmt.Sprintf("%d", endSec))
-		if input.index != "" {
-			queryParams.Set("index", input.index)
-		}
-		var err error
-		attributes, err = discoverLogAttributes(ctx, input.client, input.cfg, scope, startSec, endSec, input.index, queryParams)
-		if err != nil {
-			return nil
-		}
-		c.put(cacheKey, attributes)
+	if attributes, ok := c.get(cacheKey); ok {
+		return attributes, true
 	}
+	queryParams := url.Values{}
+	queryParams.Set("region", input.cfg.Region)
+	queryParams.Set("start", fmt.Sprintf("%d", startSec))
+	queryParams.Set("end", fmt.Sprintf("%d", endSec))
+	if input.index != "" {
+		queryParams.Set("index", input.index)
+	}
+	attributes, err := discoverLogAttributes(ctx, input.client, input.cfg, attributeDiscoveryScope(service), startSec, endSec, input.index, queryParams)
+	if err != nil {
+		return nil, false
+	}
+	c.put(cacheKey, attributes)
+	return attributes, true
+}
 
+func unparsedAttributeError(references []string, attributes []LogAttribute) *mcp.CallToolResult {
 	indexed := make(map[string]struct{}, len(attributes))
 	body := make(map[string]LogAttribute)
 	for _, attribute := range attributes {
@@ -127,21 +150,22 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 	return nil
 }
 
-// Cap discovery at MaxLogAttributeLookbackMinutes to match discover_log_attributes.go,
-// and bucket cache keys to 1m for windows >= 2m so rolling lookbacks hit cache.
-func attributeDiscoveryWindow(startMs, endMs int64) (startSec, endSec, keyStartSec, keyEndSec int64) {
-	startSec = startMs / 1000
-	endSec = endMs / 1000
+// Discovery tries the last MaxLogAttributeLookbackMinutes first, matching discover_log_attributes.go.
+func cappedAttributeDiscoveryStart(startSec, endSec int64) int64 {
 	maxWindowSec := int64(utils.MaxLogAttributeLookbackMinutes * 60)
 	if endSec-startSec > maxWindowSec {
-		startSec = endSec - maxWindowSec
+		return endSec - maxWindowSec
 	}
-	keyStartSec, keyEndSec = startSec, endSec
-	if endSec-startSec >= minBucketedAttributeWindowSec {
-		keyStartSec = startSec - startSec%attributeDiscoveryBucketSec
-		keyEndSec = endSec - endSec%attributeDiscoveryBucketSec
+	return startSec
+}
+
+// Bucket cache keys to 1m for windows >= 2m so rolling lookbacks hit cache;
+// shorter windows stay exact so adjacent narrow ranges never share an entry.
+func attributeDiscoveryKeyWindow(startSec, endSec int64) (keyStartSec, keyEndSec int64) {
+	if endSec-startSec < minBucketedAttributeWindowSec {
+		return startSec, endSec
 	}
-	return startSec, endSec, keyStartSec, keyEndSec
+	return startSec - startSec%attributeDiscoveryBucketSec, endSec - endSec%attributeDiscoveryBucketSec
 }
 
 func attributeDiscoveryScope(service string) []map[string]interface{} {

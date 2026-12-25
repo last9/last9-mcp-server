@@ -614,35 +614,38 @@ func TestGetLogsAttributeDiscoveryPreservesShortExplicitWindows(t *testing.T) {
 
 func TestAttributeDiscoveryWindowBoundaries(t *testing.T) {
 	tests := []struct {
-		name                             string
-		startMs, endMs                   int64
-		wantStart, wantEnd, wantKeyStart int64
-		wantKeyEnd                       int64
+		name                     string
+		startSec, endSec         int64
+		wantCappedStart          int64
+		wantKeyStart, wantKeyEnd int64
+		wantCappedKeyStart       int64
 	}{
 		{
-			name: "119s window stays exact", startMs: 1796187610999, endMs: 1796187729999,
-			wantStart: 1796187610, wantEnd: 1796187729, wantKeyStart: 1796187610, wantKeyEnd: 1796187729,
+			name: "119s window stays exact", startSec: 1796187610, endSec: 1796187729,
+			wantCappedStart: 1796187610, wantKeyStart: 1796187610, wantKeyEnd: 1796187729, wantCappedKeyStart: 1796187610,
 		},
 		{
-			name: "120s window buckets to 1m", startMs: 1796187610999, endMs: 1796187730999,
-			wantStart: 1796187610, wantEnd: 1796187730, wantKeyStart: 1796187600, wantKeyEnd: 1796187720,
+			name: "120s window buckets to 1m", startSec: 1796187610, endSec: 1796187730,
+			wantCappedStart: 1796187610, wantKeyStart: 1796187600, wantKeyEnd: 1796187720, wantCappedKeyStart: 1796187600,
 		},
 		{
-			name: "24h window caps to 60m and buckets to 1m", startMs: 1796101215500, endMs: 1796187615500,
-			wantStart: 1796184015, wantEnd: 1796187615, wantKeyStart: 1796184000, wantKeyEnd: 1796187600,
+			name: "24h window caps to 60m, both windows bucket to 1m", startSec: 1796101215, endSec: 1796187615,
+			wantCappedStart: 1796184015, wantKeyStart: 1796101200, wantKeyEnd: 1796187600, wantCappedKeyStart: 1796184000,
 		},
 		{
-			name: "inverted window stays untouched", startMs: 1796187700000, endMs: 1796187600000,
-			wantStart: 1796187700, wantEnd: 1796187600, wantKeyStart: 1796187700, wantKeyEnd: 1796187600,
+			name: "inverted window stays untouched", startSec: 1796187700, endSec: 1796187600,
+			wantCappedStart: 1796187700, wantKeyStart: 1796187700, wantKeyEnd: 1796187600, wantCappedKeyStart: 1796187700,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			gotStart, gotEnd, gotKeyStart, gotKeyEnd := attributeDiscoveryWindow(tc.startMs, tc.endMs)
-			if gotStart != tc.wantStart || gotEnd != tc.wantEnd || gotKeyStart != tc.wantKeyStart || gotKeyEnd != tc.wantKeyEnd {
-				t.Errorf("got (%d, %d, %d, %d), want (%d, %d, %d, %d)",
-					gotStart, gotEnd, gotKeyStart, gotKeyEnd,
-					tc.wantStart, tc.wantEnd, tc.wantKeyStart, tc.wantKeyEnd)
+			cappedStart := cappedAttributeDiscoveryStart(tc.startSec, tc.endSec)
+			keyStart, keyEnd := attributeDiscoveryKeyWindow(tc.startSec, tc.endSec)
+			cappedKeyStart, cappedKeyEnd := attributeDiscoveryKeyWindow(cappedStart, tc.endSec)
+			if cappedStart != tc.wantCappedStart || keyStart != tc.wantKeyStart || keyEnd != tc.wantKeyEnd || cappedKeyStart != tc.wantCappedKeyStart || cappedKeyEnd != tc.wantKeyEnd {
+				t.Errorf("got capped=%d key=(%d, %d) cappedKey=(%d, %d), want capped=%d key=(%d, %d) cappedKey=(%d, %d)",
+					cappedStart, keyStart, keyEnd, cappedKeyStart, cappedKeyEnd,
+					tc.wantCappedStart, tc.wantKeyStart, tc.wantKeyEnd, tc.wantCappedKeyStart, tc.wantKeyEnd)
 			}
 		})
 	}
