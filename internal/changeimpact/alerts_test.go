@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -181,12 +183,17 @@ func TestFetchStartedAlertsPagesHourSlicesAndDedups(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.after.String(), func(t *testing.T) {
-			var calls []alerting.AlertsMonitorQuery
+			var (
+				mu    sync.Mutex
+				calls []alerting.AlertsMonitorQuery
+			)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				ts, _ := strconv.ParseInt(r.URL.Query().Get("timestamp"), 10, 64)
 				win, _ := strconv.ParseInt(r.URL.Query().Get("window"), 10, 64)
+				mu.Lock()
 				calls = append(calls, alerting.AlertsMonitorQuery{Timestamp: ts, Window: win})
+				mu.Unlock()
 				// Every slice reports the same instance, as a rule still firing across slices does.
 				rule := alerting.AlertRuleData{RuleID: "r1", AlertGroupName: "checkout",
 					Alerts: []alerting.AlertInstance{{Since: change.Add(20 * time.Minute).Unix()}}}
@@ -199,16 +206,23 @@ func TestFetchStartedAlertsPagesHourSlicesAndDedups(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			mu.Lock()
 			if len(calls) != len(tc.wantSpans) {
+				mu.Unlock()
 				t.Fatalf("monitor calls = %+v, want %d slices", calls, len(tc.wantSpans))
 			}
+			sort.Slice(calls, func(i, j int) bool {
+				return calls[i].Timestamp > calls[j].Timestamp
+			})
 			wantEnd := end.Unix()
 			for i, c := range calls {
 				if c.Timestamp != wantEnd || c.Window != tc.wantSpans[i] {
+					mu.Unlock()
 					t.Fatalf("slice %d = %+v, want ending %d spanning %d", i, c, wantEnd, tc.wantSpans[i])
 				}
 				wantEnd -= c.Window
 			}
+			mu.Unlock()
 			if wantEnd != change.Unix() {
 				t.Fatalf("slices stop at %d, want the window start %d", wantEnd, change.Unix())
 			}
@@ -216,5 +230,80 @@ func TestFetchStartedAlertsPagesHourSlicesAndDedups(t *testing.T) {
 				t.Fatalf("started = %+v, want one deduped alert", got)
 			}
 		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestFetchStartedAlertsParallelSpeedupAndLatestFirstDedup(t *testing.T) {
+	change := time.Now().UTC().Truncate(time.Minute).Add(-5 * time.Hour)
+	end := change.Add(4 * time.Hour)
+	since := change.Add(30 * time.Minute).Unix()
+	sliceDelay := 50 * time.Millisecond
+
+	slices := alertMonitorSlices(apm.TimeWindow{Start: change, End: end})
+	if len(slices) != 4 {
+		t.Fatalf("expected 4 slices, got %d", len(slices))
+	}
+	latestTS := slices[0].Timestamp
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			ts, _ := strconv.ParseInt(r.URL.Query().Get("timestamp"), 10, 64)
+			// Return the latest slice slightly slower so completion order is reversed.
+			delay := sliceDelay
+			state := "firing"
+			if ts == latestTS {
+				delay = sliceDelay + 20*time.Millisecond
+				state = "normal"
+			}
+			time.Sleep(delay)
+			body, _ := json.Marshal(alerting.AlertsResponse{
+				AlertRules: []alerting.AlertRuleData{
+					{
+						RuleID:         "r1",
+						AlertGroupName: "checkout",
+						Alerts:         []alerting.AlertInstance{{State: state, LabelHash: "h1", Since: since}},
+					},
+					{
+						RuleID:         fmt.Sprintf("tie-%d", ts),
+						AlertGroupName: "checkout",
+						Alerts:         []alerting.AlertInstance{{State: "firing", LabelHash: fmt.Sprintf("t-%d", ts), Since: since + 60}},
+					},
+				},
+			})
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(string(body))),
+				Request:    r,
+			}, nil
+		}),
+	}
+
+	start := time.Now()
+	got, err := fetchStartedAlerts(context.Background(), client, testConfig("https://example.invalid"),
+		alertScope{window: apm.TimeWindow{Start: change, End: end}, services: []string{"checkout"}})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("4 slices (50ms RTT, latest +20ms) completed in %v", elapsed)
+
+	if len(got) != 5 {
+		t.Fatalf("got %d alerts (%+v), want 5 (1 deduped r1 + 4 tie alerts)", len(got), got)
+	}
+	if got[0].RuleID != "r1" || got[0].State != "normal" {
+		t.Fatalf("got[0] = %+v, want r1 with latest slice state %q", got[0], "normal")
+	}
+	for i := 1; i < len(got)-1; i++ {
+		if got[i].RuleID >= got[i+1].RuleID {
+			t.Fatalf("tie-breaking order wrong at %d: %s >= %s", i, got[i].RuleID, got[i+1].RuleID)
+		}
+	}
+	if elapsed >= 150*time.Millisecond {
+		t.Fatalf("expected parallel fetch (<150ms for 4x50ms slices), took %v", elapsed)
 	}
 }

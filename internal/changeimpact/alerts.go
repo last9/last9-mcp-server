@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/models"
@@ -27,17 +29,37 @@ type alertScope struct {
 	env string
 }
 
+// maxAlertMonitorSliceConcurrency bounds concurrent alert monitor slice fetches.
+const maxAlertMonitorSliceConcurrency = 6
+
 // fetchStartedAlerts returns alerts for scope that started firing inside
 // its window, earliest first, one per alert instance. Slices run latest
-// first, so an instance several slices list keeps its newest state.
+// first in dedup order, so an instance several slices list keeps its newest state.
 func fetchStartedAlerts(ctx context.Context, client *http.Client, cfg models.Config, scope alertScope) ([]StartedAlert, error) {
+	slices := alertMonitorSlices(scope.window)
+	if len(slices) == 0 {
+		return nil, nil
+	}
+	results := make([]alerting.AlertsResponse, len(slices))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(maxAlertMonitorSliceConcurrency)
+	for i, q := range slices {
+		g.Go(func() error {
+			resp, err := alerting.FetchAlertsMonitor(gctx, client, cfg, q)
+			if err != nil {
+				return err
+			}
+			results[i] = resp
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+
 	seen := map[string]bool{}
 	var started []StartedAlert
-	for _, q := range alertMonitorSlices(scope.window) {
-		resp, err := alerting.FetchAlertsMonitor(ctx, client, cfg, q)
-		if err != nil {
-			return nil, err
-		}
+	for _, resp := range results {
 		for _, rule := range resp.AlertRules {
 			for _, a := range startedInScope(rule, scope) {
 				key := a.RuleID + "\x00" + a.instance
