@@ -410,11 +410,8 @@ func runErrorAndCancelSuite(
 		var (
 			mu       sync.Mutex
 			canceled int
-			wg       sync.WaitGroup
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			wg.Add(1)
-			defer wg.Done()
 			_, _ = io.Copy(io.Discard, r.Body)
 			started <- struct{}{}
 			<-r.Context().Done()
@@ -455,7 +452,10 @@ func runErrorAndCancelSuite(
 			t.Fatal("handler did not return promptly after context cancel")
 		}
 
-		wg.Wait()
+		// Requests still in flight after cancel can reach the server late, so
+		// wait for Close, which blocks until every handler has returned.
+		srv.CloseClientConnections()
+		srv.Close()
 		client.CloseIdleConnections()
 		deadline := time.Now().Add(500 * time.Millisecond)
 		for runtime.NumGoroutine() > baseGoroutines+4 && time.Now().Before(deadline) {
