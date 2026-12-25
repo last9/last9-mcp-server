@@ -538,6 +538,9 @@ func TestRegisteredLoopLifecycleRefusesLiveWithoutElicitation(t *testing.T) {
 				if !strings.Contains(text, "Last9 UI") || !strings.Contains(text, "loop-1") {
 					t.Errorf("%s text = %q; want Last9 UI guidance naming loop-1", name, text)
 				}
+				if !strings.Contains(text, "not available in this session") {
+					t.Errorf("%s text = %q; want a reason that also holds when the server disabled prompts", name, text)
+				}
 			}
 			if got := writes.Load(); got != 3 {
 				t.Fatalf("writes = %d, want 3: refused live calls must not reach the API", got)
