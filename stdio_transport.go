@@ -117,18 +117,17 @@ func rejectLine(line []byte) *jsonrpc.Response {
 	switch line[0] {
 	case '{':
 		var env wireEnvelope
-		if err := json.Unmarshal(line, &env); err != nil {
+		err := json.Unmarshal(line, &env)
+		if err != nil {
 			var synErr *json.SyntaxError
 			if errors.As(err, &synErr) || !json.Valid(line) {
 				return parseErrorResponse()
 			}
-			return invalidRequestResponse(requestID(line))
 		}
-		id, ok := validateWireEnvelope(&env)
-		if ok {
-			return nil
+		if id, _, ok := checkMessage(line, &env, err); !ok {
+			return invalidRequestResponse(id)
 		}
-		return invalidRequestResponse(id)
+		return nil
 	case '[':
 		var batch []json.RawMessage
 		if err := json.Unmarshal(line, &batch); err != nil {
@@ -185,6 +184,142 @@ func validateWireEnvelope(env *wireEnvelope) (jsonrpc.ID, bool) {
 	return id, true
 }
 
+// checkMessage reports whether the SDK can decode obj, a valid JSON object
+// json.Unmarshal decoded into env with decodeErr. On failure id is the ID to
+// echo; on success call reports a request expecting a reply with ID id.
+func checkMessage(obj []byte, env *wireEnvelope, decodeErr error) (id jsonrpc.ID, call, ok bool) {
+	// encoding/json matches struct fields case-insensitively but the SDK does
+	// not, so env may hold fields the SDK never sees: ask the SDK instead.
+	if hasCaseVariantKey(obj) {
+		return checkMessageCaseSensitively(obj)
+	}
+	if decodeErr != nil {
+		return requestID(obj), false, false
+	}
+	id, ok = validateWireEnvelope(env)
+	return id, ok && len(env.Method) > 0 && id.IsValid(), ok
+}
+
+var wireEnvelopeKeys = [][]byte{[]byte("jsonrpc"), []byte("id"), []byte("method"), []byte("error")}
+
+// hasCaseVariantKey reports whether obj has a top-level key that matches a
+// wireEnvelope field only case-insensitively, like "JSONRPC" or "Method".
+func hasCaseVariantKey(obj []byte) bool {
+	found := false
+	eachMember(obj, func(key, _ []byte) {
+		name := key[1 : len(key)-1]
+		if bytes.IndexByte(name, '\\') >= 0 {
+			name = []byte(unquoteKey(key))
+		}
+		for _, field := range wireEnvelopeKeys {
+			if !bytes.Equal(name, field) && bytes.EqualFold(name, field) {
+				found = true
+			}
+		}
+	})
+	return found
+}
+
+// checkMessageCaseSensitively is checkMessage using the SDK's own decoder.
+// It parses obj twice more, so it is kept off the common path.
+func checkMessageCaseSensitively(obj []byte) (id jsonrpc.ID, call, ok bool) {
+	var rawID json.RawMessage
+	hasMethod := false
+	eachMember(obj, func(key, value []byte) {
+		switch unquoteKey(key) {
+		case "id":
+			rawID = value
+		case "method":
+			hasMethod = true
+		}
+	})
+	id, idErr := parseExactID(rawID)
+	if idErr != nil {
+		return jsonrpc.ID{}, false, false
+	}
+	message, err := jsonrpc.DecodeMessage(obj)
+	if err != nil {
+		if !hasMethod {
+			id = jsonrpc.ID{}
+		}
+		return id, false, false
+	}
+	request, isRequest := message.(*jsonrpc.Request)
+	return id, isRequest && request.IsCall(), true
+}
+
+// unquoteKey returns the value of key, a JSON string literal.
+func unquoteKey(key []byte) string {
+	if bytes.IndexByte(key, '\\') < 0 {
+		return string(key[1 : len(key)-1])
+	}
+	var name string
+	if json.Unmarshal(key, &name) != nil {
+		return ""
+	}
+	return name
+}
+
+// eachMember calls visit with the raw key and value of each member of obj, a
+// syntactically valid JSON object, in order.
+func eachMember(obj []byte, visit func(key, value []byte)) {
+	i := bytes.IndexByte(obj, '{') + 1
+	for {
+		start := bytes.IndexByte(obj[i:], '"')
+		if start < 0 {
+			return
+		}
+		i += start
+		keyEnd := endOfString(obj, i)
+		key := obj[i:keyEnd]
+		i = keyEnd + bytes.IndexByte(obj[keyEnd:], ':') + 1
+		valueStart := i
+		i = endOfValue(obj, i)
+		visit(key, bytes.TrimSpace(obj[valueStart:i]))
+		if obj[i] == '}' {
+			return
+		}
+		i++
+	}
+}
+
+// endOfString returns the index just past the string literal starting at i.
+func endOfString(data []byte, i int) int {
+	for {
+		i += 1 + bytes.IndexByte(data[i+1:], '"')
+		backslashes := 0
+		for data[i-1-backslashes] == '\\' {
+			backslashes++
+		}
+		if backslashes%2 == 0 {
+			return i + 1
+		}
+	}
+}
+
+// endOfValue returns the index of the ',' or '}' that ends the object member
+// value starting at i.
+func endOfValue(data []byte, i int) int {
+	depth := 0
+	for ; ; i++ {
+		switch data[i] {
+		case '"':
+			i = endOfString(data, i) - 1
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+}
+
 func isValidBatch(batch []json.RawMessage) bool {
 	if len(batch) == 0 {
 		return false
@@ -197,14 +332,11 @@ func isValidBatch(batch []json.RawMessage) bool {
 			return false
 		}
 		var env wireEnvelope
-		if json.Unmarshal(trimmed, &env) != nil {
-			return false
-		}
-		id, ok := validateWireEnvelope(&env)
+		id, call, ok := checkMessage(trimmed, &env, json.Unmarshal(trimmed, &env))
 		if !ok {
 			return false
 		}
-		if len(env.Method) > 0 && id.IsValid() {
+		if call {
 			if calls[id] {
 				return false
 			}
