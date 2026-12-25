@@ -17,7 +17,7 @@ WORKDIR /app
 
 # Copy go mod files
 COPY go.mod go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
+RUN go mod download
 
 # Copy source code
 COPY . .
@@ -32,8 +32,10 @@ ARG TARGETOS=linux
 ARG TARGETARCH
 
 # Build the application for STDIO mode (default MCP pattern)
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
+# Modules stay in the `go mod download` layer above, which the release gha
+# cache restores; this build-cache mount only speeds up local rebuilds, since
+# cache mounts are not exported and release runners start empty.
+RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags "-s -w -X main.Version=${VERSION} -X main.CommitSHA=${COMMIT} -X main.BuildTime=${BUILD_TIME}" \
     -o last9-mcp-server .
