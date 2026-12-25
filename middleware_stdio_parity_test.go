@@ -260,6 +260,17 @@ func TestRejectLineEdgeCases(t *testing.T) {
 		{"method wrong type echoes id", `{"jsonrpc":"2.0","id":7,"method":123}`, false, jsonrpc.CodeInvalidRequest, id7},
 		{"duplicate id last wins valid", `{"jsonrpc":"2.0","id":1.5,"id":7,"method":"ping"}`, true, 0, jsonrpc.ID{}},
 		{"duplicate id last wins invalid", `{"jsonrpc":"2.0","id":7,"id":1.5,"method":"ping"}`, false, jsonrpc.CodeInvalidRequest, jsonrpc.ID{}},
+		// The SDK matches keys case-sensitively; encoding/json does not.
+		{"uppercase JSONRPC key echoes id", `{"JSONRPC":"2.0","id":7,"method":"ping"}`, false, jsonrpc.CodeInvalidRequest, id7},
+		{"unicode-folded jsonrpc key echoes id", `{"jſonrpc":"2.0","id":7,"method":"ping"}`, false, jsonrpc.CodeInvalidRequest, id7},
+		{"capitalised Method key without id", `{"jsonrpc":"2.0","Method":"ping"}`, false, jsonrpc.CodeInvalidRequest, jsonrpc.ID{}},
+		{"uppercase JSONRPC key in batch", `[{"jsonrpc":"2.0","id":1,"method":"ping"},{"JSONRPC":"2.0","id":7,"method":"ping"}]`, false, jsonrpc.CodeInvalidRequest, jsonrpc.ID{}},
+		{"capitalised Method key in batch", `[{"jsonrpc":"2.0","Method":"ping"}]`, false, jsonrpc.CodeInvalidRequest, jsonrpc.ID{}},
+		{"escaped exact jsonrpc key", `{"jsonrpc":"2.0","id":7,"method":"ping"}`, true, 0, jsonrpc.ID{}},
+		{"case variant JSONRPC after exact key", `{"jsonrpc":"2.0","JSONRPC":"1.0","id":7,"method":"ping"}`, true, 0, jsonrpc.ID{}},
+		{"uppercase ID key is a notification", `{"jsonrpc":"2.0","ID":1.5,"method":"ping"}`, true, 0, jsonrpc.ID{}},
+		{"uppercase ID key does not repeat a batch call", `[{"jsonrpc":"2.0","ID":7,"method":"ping"},{"jsonrpc":"2.0","id":7,"method":"ping"}]`, true, 0, jsonrpc.ID{}},
+		{"capitalised Error key is ignored", `{"jsonrpc":"2.0","id":7,"method":"ping","Error":"oops"}`, true, 0, jsonrpc.ID{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -268,6 +279,7 @@ func TestRejectLineEdgeCases(t *testing.T) {
 				if got != nil {
 					t.Fatalf("got rejection %+v, want nil", got.Error)
 				}
+				assertSDKDecodes(t, tc.line)
 				return
 			}
 			if got == nil || got.Error == nil {
@@ -281,6 +293,23 @@ func TestRejectLineEdgeCases(t *testing.T) {
 				t.Fatalf("id = %v, want %v", got.ID, tc.wantID)
 			}
 		})
+	}
+}
+
+// assertSDKDecodes fails unless the SDK decodes every message in line, since
+// a forwarded line it cannot decode ends the stdio session.
+func assertSDKDecodes(t *testing.T, line string) {
+	t.Helper()
+	messages := []json.RawMessage{json.RawMessage(line)}
+	if line[0] == '[' {
+		if err := json.Unmarshal([]byte(line), &messages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, message := range messages {
+		if _, err := jsonrpc.DecodeMessage(message); err != nil {
+			t.Fatalf("forwarded %s, but the SDK cannot decode it: %v", message, err)
+		}
 	}
 }
 
