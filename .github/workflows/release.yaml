@@ -310,25 +310,26 @@ jobs:
       # `--platform linux/${arch}` and the resulting binary are native — nothing
       # is emulated. Pushed under a per-arch staging tag keyed on the commit sha;
       # the docker-manifest job merges the two into the real tags.
+      # The gha layer cache needs the runner's cache URL and token, which only
+      # actions receive, so the build must go through build-push-action rather
+      # than a `docker buildx build` run: step. provenance is off so each
+      # staging tag stays a plain single-platform manifest for imagetools.
       - name: Build and push (${{ matrix.arch }})
-        env:
-          DOCKER_BUILDKIT: "1"
-          REPO: 652845092827.dkr.ecr.ap-south-1.amazonaws.com/mcp-server
-          VERSION: ${{ steps.meta.outputs.version }}
-          BUILD_TIME: ${{ steps.meta.outputs.build_time }}
-          SHA_SHORT: ${{ steps.meta.outputs.sha_short }}
-        run: |
-          STAGING="${REPO}:sha-${SHA_SHORT}-${{ matrix.arch }}"
-          docker buildx build -f Dockerfile \
-            --platform "linux/${{ matrix.arch }}" \
-            --build-arg VERSION="${VERSION}" \
-            --build-arg COMMIT="${GITHUB_SHA}" \
-            --build-arg BUILD_TIME="${BUILD_TIME}" \
-            --build-arg TARGETARCH="${{ matrix.arch }}" \
-            --cache-from "type=gha,scope=mcp-${{ matrix.arch }}" \
-            --cache-to "type=gha,mode=max,scope=mcp-${{ matrix.arch }}" \
-            --push \
-            -t "${STAGING}" .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ steps.meta.outputs.build_time }}
+            TARGETARCH=${{ matrix.arch }}
+          tags: 652845092827.dkr.ecr.ap-south-1.amazonaws.com/mcp-server:sha-${{ steps.meta.outputs.sha_short }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=mcp-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=mcp-${{ matrix.arch }}
+          provenance: false
+          push: true
 
   # Merge the per-arch staging images into one manifest list per final tag.
   # `imagetools create` is a registry-side operation (reads the two arch
