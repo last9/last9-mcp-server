@@ -67,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Added a bounded, tenant-isolated TTL + singleflight cache (60s TTL, max 256 entries) for log physical and rehydration index lookups, cutting repeated index-resolution API calls while refreshing on cache misses or non-`success` rehydration status and never caching errors (#1019).
+- Switched `get_alerts` text formatting from quadratic string concatenation to `strings.Builder` and bounded remaining upstream response reads at 32 MiB with an explicit size-exceeded error instead of unbounded `io.ReadAll` (#1018).
 - Parallelized independent metadata fetches in `get_alert_config`, `get_alert_groups`, and `get_alert_hygiene`, and bounded concurrent deduplicated KPI lookups in `get_alert_config` (up to 6 in flight) to reduce alert-inspection latency (#1017).
 - Tool responses for logs, service logs, log patterns, log attributes, traces, alert rule state, profiles, Grafana, and resource links are now serialized as compact JSON (`json.Marshal`) instead of pretty-printed JSON, reducing response bytes and token usage; `get_service_logs` also reuses the marshaled raw payload instead of marshaling it twice when returning raw mode.
 - Increased the shared outbound HTTP client's idle connection pool (`MaxIdleConns: 100`, `MaxIdleConnsPerHost: 32`, `IdleConnTimeout: 90s`, up from Go's default `MaxIdleConnsPerHost: 2`) to reuse TLS connections across concurrent API calls.
