@@ -802,7 +802,7 @@ func parseTimeRangeFromArgsAt(args GetLogsArgs, now time.Time) (int64, int64, er
 
 // formatJSON formats JSON for display
 func formatJSON(data interface{}) string {
-	bytes, err := json.MarshalIndent(data, "", "  ")
+	bytes, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Sprintf("%v", data)
 	}

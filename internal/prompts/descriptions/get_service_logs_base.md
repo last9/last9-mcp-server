@@ -1,6 +1,6 @@
 Fetch log lines for one named service, including HTTP errors by status code or class.
 
-**Overview or novelty:** Only when the request gives nothing to search for, such as "what is it logging" or "anything new or unusual", call `get_log_patterns` (overview) or `get_emerging_log_patterns` (new or changed) instead of this tool.
+**Overview or novelty:** Only when there is nothing to search for ("what is it logging", "anything new or unusual"), call `get_log_patterns` (overview) or `get_emerging_log_patterns` (new or changed) instead.
 
 **Profile first:** Call `get_service_profile`. Route using `signal_shape` and `telemetry`; see `last9://reference/investigation`. If results contradict the profile, use discovery tools.
 
@@ -22,7 +22,7 @@ Reference: `last9://reference/service_logs`.
 One service's lines: HTTP status, named-field equality, severity or body text.
 
 ## When not to use
-- Triage common templates before fetching lines: `get_log_patterns`
+- Overview with no search text: `get_log_patterns`
 - New or changing patterns across windows: `get_emerging_log_patterns`
 - Aggregates, percentiles, numeric comparisons or exception aggregates: `get_logs`
 

@@ -47,7 +47,7 @@ func NewListFolderDashboardsHandler(client *http.Client, cfg models.Config) func
 		if err != nil {
 			return nil, nil, err
 		}
-		out, err := json.MarshalIndent(res, "", "  ")
+		out, err := json.Marshal(res)
 		if err != nil {
 			return nil, nil, err
 		}
