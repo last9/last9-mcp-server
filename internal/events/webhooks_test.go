@@ -234,3 +234,28 @@ func TestWebhookDispatcher404BacksOffWithoutErrorLogs(t *testing.T) {
 		t.Fatalf("404 webhook poll calls over 120ms (5ms base) = %d, want between 1 and 6 with backoff", calls)
 	}
 }
+
+func TestStartWebhookDispatcherWakesBackedOffPoller(t *testing.T) {
+	store := &countingListStore{}
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(store)
+	// An hour-long base interval means only a wake can trigger the second poll.
+	mgr.SetWebhookTimingForTests(time.Hour.Milliseconds())
+	mgr.StartWebhookDispatcher()
+	t.Cleanup(mgr.Close)
+	waitForListCalls(t, store, 1)
+
+	mgr.StartWebhookDispatcher()
+	waitForListCalls(t, store, 2)
+}
+
+func waitForListCalls(t *testing.T, store *countingListStore, want int32) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for store.calls.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("ListActive calls = %d, want %d", store.calls.Load(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
