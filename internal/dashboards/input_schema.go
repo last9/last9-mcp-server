@@ -6,7 +6,7 @@ var (
 	sharedDashboardSchema = sync.OnceValue(func() map[string]interface{} {
 		return dashboardObjectSchema("")
 	})
-	sharedPanelSchema = sync.OnceValue(panelObjectSchema)
+	sharedPanelSchema     = sync.OnceValue(panelObjectSchema)
 	sharedQueryModeSchema = sync.OnceValue(queryModeSchema)
 )
 
