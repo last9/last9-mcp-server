@@ -205,8 +205,8 @@ func writeCanonicalValue(b *strings.Builder, v interface{}) {
 }
 
 type serviceMatcher struct {
-	scope   []string
-	byLower map[string]int
+	scope    []string
+	byLower  map[string]int
 	allASCII bool
 }
 
