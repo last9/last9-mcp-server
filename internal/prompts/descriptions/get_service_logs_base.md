@@ -1,5 +1,7 @@
 Fetch log lines for one named service, including HTTP errors by status code or class.
 
+**Overview or novelty:** Only when the request gives nothing to search for, such as "what is it logging" or "anything new or unusual", call `get_log_patterns` (overview) or `get_emerging_log_patterns` (new or changed) instead of this tool.
+
 **Profile first:** Call `get_service_profile`. Route using `signal_shape` and `telemetry`; see `last9://reference/investigation`. If results contradict the profile, use discovery tools (profile TTL: 15min).
 
 **Use this tool (not `get_logs`)** for one known service's logs filtered by severity, HTTP status (`http_status_code`/`http_status_class`), named attributes, or text (multiple `body_filters` match ANY term).
@@ -12,7 +14,7 @@ Fetch log lines for one named service, including HTTP errors by status code or c
 
 **Lines:** For last/first N lines, use `response_mode: "raw"` with `limit: N`; for exact text requests, use `raw`; for other requests, omit `response_mode`. Max 32000 bytes; >20→summary.
 
-Body search requires lookback_minutes or start_time_iso. Use `start_time_iso`+`end_time_iso` (RFC3339) for absolute windows. Query indexes matching log_index_envs separately. Omit default or unknown index.
+Body search requires lookback_minutes or start_time_iso. Use `start_time_iso`+`end_time_iso` (RFC3339) for absolute windows. Query indexes matching log_index_envs separately. Omit unknown index.
 
 Reference: `last9://reference/service_logs`. Logjson: `last9://reference/logjson`
 
