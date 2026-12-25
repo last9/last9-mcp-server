@@ -6,6 +6,15 @@ this file — edit here, not there.
 This is a **public** repo. Never put internal backend paths, handler or route names,
 customer names, or infrastructure identifiers in code, comments, docs, commits, or PRs.
 
+## Fleet guardrails (quick check)
+
+- **GitHub issue/PR defaults:** Assign filed issues and PRs to `coder9io` (`--assignee coder9io`), and request PR review from `reviewer9io` (`--reviewer reviewer9io`). Never assign `@me` when filing issues for bugs unless explicitly asked.
+- **No merging without explicit approval:** Never run `gh pr merge` unless the user explicitly asks to merge; check status/checks and ask first.
+- **QA-only / no-code runs:** When asked for QA only, do not edit `.go` source files — report the finding for `coder9io`. Local-only unit tests are not a "QA PASS" without live end-to-end verification.
+- **Upstream HTTP errors:** Always use `utils.NewUpstreamHTTPError(resp, op)` or `utils.SanitizeUpstreamBody(...)` (never interpolate raw `body` into errors, and do not silently drop the shared helper in error-handling fixes).
+- **Local Claude Code evals:** Use `claude -p` with OAuth subscription login — never set `ANTHROPIC_API_KEY=` and never pass `--bare` (disables OAuth and `CLAUDE.md`).
+- **Base branch:** Diff against `origin/main` (never `origin/master`).
+
 ## Orientation
 
 An MCP server in Go (module `last9-mcp`) that exposes Last9 observability as tools,

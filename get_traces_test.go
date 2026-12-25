@@ -187,7 +187,7 @@ func TestGetTracesRegisteredPreservesEventPresence(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("get_traces returned error: %s", toolResultText(result))
 	}
-	if got := toolResultText(result); !strings.Contains(got, `"exception.type": "Error"`) || !strings.Contains(got, `"exception.type": "Timeout"`) {
+	if got := toolResultText(result); !strings.Contains(got, `"exception.type":"Error"`) || !strings.Contains(got, `"exception.type":"Timeout"`) {
 		t.Fatalf("populated event results missing from %s", got)
 	}
 	if got := requests.Load(); got != 1 {
