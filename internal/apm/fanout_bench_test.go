@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/utils"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -249,40 +251,72 @@ func BenchmarkServiceOperationsSummary_JoinCPU(b *testing.B) {
 	}
 }
 
-func TestFanoutLatencyAndKeepAlive(t *testing.T) {
-	for _, handlerName := range []string{"ops_summary", "dep_graph"} {
-		for _, maxIdle := range []int{2, 16} {
-			t.Run(fmt.Sprintf("%s/idle%d", handlerName, maxIdle), func(t *testing.T) {
-				var newConns atomic.Int64
-				srv := newDelayedPromServer(t, 50*time.Millisecond, "[]", &newConns)
-				client := newTransportClient(maxIdle)
-				defer client.CloseIdleConnections()
-				cfg := testSummaryConfig(srv.URL)
-
-				call := func() {
-					t.Helper()
-					var err error
-					if handlerName == "ops_summary" {
-						_, _, err = NewServiceOperationsSummaryHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, opsSummaryArgs())
-					} else {
-						_, _, err = NewServiceDependencyGraphHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, depGraphArgs())
-					}
-					if err != nil {
-						t.Fatalf("handler error: %v", err)
-					}
+// TestAPMHandlers_FanOutConcurrently proves every PromQL query of a handler is
+// in flight at once: the server holds each request until all of them arrive,
+// so a sequential (or under-limited) fan-out never completes the barrier.
+func TestAPMHandlers_FanOutConcurrently(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		queries int
+		call    func(ctx context.Context, client *http.Client, url string) error
+	}{
+		{
+			name:    "ops_summary",
+			queries: 12,
+			call: func(ctx context.Context, client *http.Client, url string) error {
+				_, _, err := NewServiceOperationsSummaryHandler(client, testSummaryConfig(url))(ctx, &mcp.CallToolRequest{}, opsSummaryArgs())
+				return err
+			},
+		},
+		{
+			name:    "dep_graph",
+			queries: 9,
+			call: func(ctx context.Context, client *http.Client, url string) error {
+				_, _, err := NewServiceDependencyGraphHandler(client, testSummaryConfig(url))(ctx, &mcp.CallToolRequest{}, depGraphArgs())
+				return err
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mu       sync.Mutex
+				inFlight int
+				seen     = map[string]bool{}
+			)
+			allArrived := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct{ Query string }
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				mu.Lock()
+				seen[body.Query] = true
+				inFlight++
+				if inFlight == tc.queries {
+					close(allArrived)
 				}
+				mu.Unlock()
+				select {
+				case <-allArrived:
+				case <-r.Context().Done():
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, "[]")
+			}))
+			defer srv.Close()
 
-				call()
-				coldConns := newConns.Load()
-				newConns.Store(0)
-				start := time.Now()
-				call()
-				warmDur := time.Since(start)
-				warmConns := newConns.Load()
-				t.Logf("%s idle=%d cold_new_conns=%d warm_duration=%v warm_new_conns=%d",
-					handlerName, maxIdle, coldConns, warmDur, warmConns)
-			})
-		}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := tc.call(ctx, newTransportClient(tc.queries), srv.URL); err != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				t.Fatalf("handler failed with %d of %d queries in flight: %v", inFlight, tc.queries, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if inFlight != tc.queries || len(seen) != tc.queries {
+				t.Fatalf("got %d requests (%d distinct queries), want %d", inFlight, len(seen), tc.queries)
+			}
+		})
 	}
 }
 
@@ -312,8 +346,9 @@ func runErrorAndCancelSuite(
 
 		start := time.Now()
 		err := call(context.Background(), srv.Client(), srv.URL)
-		if err == nil {
-			t.Fatal("expected error when upstream returns 500")
+		var upstreamErr *utils.UpstreamHTTPError
+		if !errors.As(err, &upstreamErr) || upstreamErr.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("expected upstream HTTP 500 error, got %v", err)
 		}
 		t.Logf("%s http_500: calls=%d elapsed=%v err=%v", name, calls.Load(), time.Since(start), err)
 	})
@@ -450,7 +485,9 @@ func TestAPMHandlers_ErrorAndCancelSemantics(t *testing.T) {
 			)
 			return err
 		},
-		func(q string) bool { return strings.Contains(q, "SPAN_KIND_PRODUCER") && strings.Contains(q, "quantile_over_time") },
+		func(q string) bool {
+			return strings.Contains(q, "SPAN_KIND_PRODUCER") && strings.Contains(q, "quantile_over_time")
+		},
 	)
 
 	runErrorAndCancelSuite(
