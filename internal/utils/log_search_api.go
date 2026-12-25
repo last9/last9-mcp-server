@@ -517,7 +517,11 @@ func validateVolumeMetric(data []byte, i int) (int, bool) {
 			return i, false
 		}
 		i = skipJSONWS(data, i+1)
-		end, _, ok = scanJSONString(data, i)
+		// encoding/json decodes a null label into a string as "", so accept it.
+		end, ok = skipJSONNull(data, i)
+		if !ok {
+			end, _, ok = scanJSONString(data, i)
+		}
 		if !ok {
 			return i, false
 		}
@@ -540,6 +544,10 @@ func validateVolumeMetric(data []byte, i int) (int, bool) {
 // metric map or intermediate raw bucket slices; escaped keys fall back.
 func parseLogVolumeSeries(data []byte, dst []logBucketCount) ([]logBucketCount, bool) {
 	i := skipJSONWS(data, 0)
+	// A null series decodes as an empty one under encoding/json.
+	if next, ok := skipJSONNull(data, i); ok && skipJSONWS(data, next) == len(data) {
+		return dst[:0], true
+	}
 	if i >= len(data) || data[i] != '{' {
 		return nil, false
 	}
