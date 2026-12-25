@@ -52,6 +52,7 @@ type ListSubscriptionsResponse struct {
 // DeliverEventInput triggers signed webhook delivery for one event occurrence.
 type DeliverEventInput struct {
 	SubscriptionID string          `json:"-"`
+	CallbackURL    string          `json:"callback_url"`
 	EventID        string          `json:"event_id"`
 	Payload        json.RawMessage `json:"payload"`
 	Cursor         string          `json:"cursor,omitempty"`

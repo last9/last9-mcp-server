@@ -611,7 +611,7 @@ func TestPollCapResultCursorDoesNotSkipUndeliveredOccurrence(t *testing.T) {
 
 	t.Run("webhook", func(t *testing.T) {
 		store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
-			ID: "sub", EventName: EventAlertStateChanged, Cursor: cursor,
+			ID: "sub", EventName: EventAlertStateChanged, Cursor: cursor, AuthorizationContext: sealedTestToken(t, mgr, "", ""),
 		}}
 		mgr.SetSubscriptionStoreForTests(store)
 		for range 2 {
@@ -701,7 +701,7 @@ func TestPollCapResumesBeyondSeenIDCapacity(t *testing.T) {
 	t.Run("webhook", func(t *testing.T) {
 		mgr, cursor := newManager(t)
 		store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
-			ID: "sub", EventName: EventChangeEventRecorded, Cursor: cursor,
+			ID: "sub", EventName: EventChangeEventRecorded, Cursor: cursor, AuthorizationContext: sealedTestToken(t, mgr, "", ""),
 		}}
 		mgr.SetSubscriptionStoreForTests(store)
 		for range 11 {
@@ -795,7 +795,7 @@ func TestOlderStateTransitionsReachEveryDeliveryMode(t *testing.T) {
 			t.Run("webhook", func(t *testing.T) {
 				mgr, cursor := newManager(t)
 				store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
-					ID: "sub", EventName: tc.eventName, Cursor: cursor,
+					ID: "sub", EventName: tc.eventName, Cursor: cursor, AuthorizationContext: sealedTestToken(t, mgr, "", ""),
 				}}
 				mgr.SetSubscriptionStoreForTests(store)
 				if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
@@ -918,7 +918,7 @@ func TestChangeEventContinuationKeepsLateVisibleSampleAtExactTimestamp(t *testin
 						}
 					case "webhook":
 						store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
-							ID: "sub", EventName: EventChangeEventRecorded, Cursor: *first.Cursor,
+							ID: "sub", EventName: EventChangeEventRecorded, Cursor: *first.Cursor, AuthorizationContext: sealedTestToken(t, mgr, "", ""),
 						}}
 						mgr.SetSubscriptionStoreForTests(store)
 						if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
@@ -1198,7 +1198,7 @@ func TestOverflowTransitionReachesPushAndWebhookDelivery(t *testing.T) {
 	t.Run("webhook", func(t *testing.T) {
 		mgr, cursor := overflowAlertManager(t)
 		store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
-			ID: "sub", EventName: EventAlertStateChanged, Cursor: cursor,
+			ID: "sub", EventName: EventAlertStateChanged, Cursor: cursor, AuthorizationContext: sealedTestToken(t, mgr, "", ""),
 		}}
 		mgr.SetSubscriptionStoreForTests(store)
 		if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
@@ -1363,6 +1363,51 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 	}
 }
 
+func sealedTestToken(t *testing.T, mgr *Manager, token, callbackURL string) string {
+	t.Helper()
+	sealed, err := mgr.authorizationContext(auth.WithRequestToken(context.Background(), token), callbackURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sealed
+}
+
+func TestDispatchRefusesSubscriptionsNotSealedForTheirCallback(t *testing.T) {
+	var polls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		polls.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []any{}})
+	}))
+	defer upstream.Close()
+	const subscriberURL, otherURL = "https://subscriber.example/hook", "https://other.example/hook"
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	tests := []struct {
+		name, callbackURL, sealed string
+		wantPolls                 int32
+	}{
+		{"caller token on its callback", subscriberURL, sealedTestToken(t, mgr, "subscriber-token", subscriberURL), 1},
+		{"caller token copied to another callback", otherURL, sealedTestToken(t, mgr, "subscriber-token", subscriberURL), 0},
+		{"server subscription on its callback", subscriberURL, sealedTestToken(t, mgr, "", subscriberURL), 1},
+		{"server subscription copied to another callback", otherURL, sealedTestToken(t, mgr, "", subscriberURL), 0},
+		{"no sealed token", otherURL, "", 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			polls.Store(0)
+			mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
+				ID: "sub", EventName: EventAlertStateChanged, CallbackURL: tc.callbackURL, AuthorizationContext: tc.sealed,
+			}})
+			err := mgr.DispatchWebhooksOnce(context.Background())
+			if refused := err != nil; refused != (tc.wantPolls == 0) {
+				t.Fatalf("dispatch error = %v", err)
+			}
+			if got := polls.Load(); got != tc.wantPolls {
+				t.Fatalf("polls = %d, want %d", got, tc.wantPolls)
+			}
+		})
+	}
+}
+
 type failingDeliveryStore struct {
 	record         SubscriptionRecord
 	listErr        error
@@ -1443,7 +1488,7 @@ func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
 	refreshToken := "stable-refresh-token"
 	key := sha256.Sum256([]byte("last9-mcp-events-cursor\x00" + refreshToken))
 	seed := &Manager{cursorKey: key[:]}
-	authorizationContext := seed.authorizationContext(auth.WithRequestToken(context.Background(), "subscriber-token"))
+	authorizationContext := sealedTestToken(t, seed, "subscriber-token", "")
 	cursor, err := encodeCursor(cursorState{
 		Version: cursorVersion,
 		Event:   EventAlertStateChanged,
@@ -1577,7 +1622,7 @@ func TestDispatchWebhooksDoesNotCommitPartialBatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			store := &failingDeliveryStore{failAt: failAt, record: SubscriptionRecord{ID: "sub", EventName: EventAlertStateChanged, Cursor: initial}}
+			store := &failingDeliveryStore{failAt: failAt, record: SubscriptionRecord{ID: "sub", EventName: EventAlertStateChanged, Cursor: initial, AuthorizationContext: sealedTestToken(t, mgr, "", "")}}
 			mgr.SetSubscriptionStoreForTests(store)
 			if err := mgr.DispatchWebhooksOnce(context.Background()); err == nil {
 				t.Fatal("delivery failure was discarded")
@@ -1606,7 +1651,7 @@ func TestDispatchWebhooksDeliversPostOccurrenceCursors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{ID: "sub", EventName: EventAlertStateChanged, Cursor: initial}}
+	store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{ID: "sub", EventName: EventAlertStateChanged, Cursor: initial, AuthorizationContext: sealedTestToken(t, mgr, "", "")}}
 	mgr.SetSubscriptionStoreForTests(store)
 	if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
 		t.Fatal(err)
@@ -2092,7 +2137,7 @@ func TestDispatchPersistsCursorAfterEmptySuccessfulPoll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{ID: "sub", EventName: EventAlertStateChanged, Cursor: initial}}
+	store := &failingDeliveryStore{failAt: -1, record: SubscriptionRecord{ID: "sub", EventName: EventAlertStateChanged, Cursor: initial, AuthorizationContext: sealedTestToken(t, mgr, "", "")}}
 	mgr.SetSubscriptionStoreForTests(store)
 	if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
 		t.Fatal(err)

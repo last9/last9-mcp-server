@@ -194,6 +194,7 @@ func (s *APISubscriptionStore) Deliver(ctx context.Context, record SubscriptionR
 	}
 	_, err = apievents.DeliverEvent(ctx, s.client(), apievents.DeliverEventInput{
 		SubscriptionID: record.ID,
+		CallbackURL:    record.CallbackURL,
 		EventID:        occurrence.EventID,
 		Payload:        payload,
 		Cursor:         nextCursor,
@@ -446,15 +447,20 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if ttlMs <= 0 {
 		ttlMs = defaultSubscriptionTTLMs
 	}
+	callbackURL := strings.TrimSpace(params.Delivery.URL)
+	sealed, err := m.authorizationContext(ctx, callbackURL)
+	if err != nil {
+		return nil, err
+	}
 	saved, err := m.store.CreateOrRefresh(ctx, SubscriptionRecord{
 		ID:                   strings.TrimSpace(params.ID),
 		EventName:            params.Name,
 		Arguments:            params.Arguments,
-		CallbackURL:          strings.TrimSpace(params.Delivery.URL),
+		CallbackURL:          callbackURL,
 		Secret:               strings.TrimSpace(params.Delivery.Secret),
 		Cursor:               initialCursor,
 		ExpiresAt:            m.now().Add(time.Duration(ttlMs) * time.Millisecond),
-		AuthorizationContext: m.authorizationContext(ctx),
+		AuthorizationContext: sealed,
 	})
 	if err != nil {
 		return nil, err
@@ -534,7 +540,7 @@ func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		dispatchCtx, err := m.subscriptionContext(ctx, sub.AuthorizationContext)
+		dispatchCtx, err := m.subscriptionContext(ctx, sub)
 		if err != nil {
 			dispatchErr = errors.Join(dispatchErr, err)
 			continue
@@ -588,32 +594,32 @@ func (m *Manager) durableCursor(raw, eventName string) (string, error) {
 	return encodeCursor(state, m.cursorKey)
 }
 
-func (m *Manager) authorizationContext(ctx context.Context) string {
-	token, ok := auth.RequestTokenFromContext(ctx)
-	if !ok {
-		return ""
-	}
+// The callback URL is authenticated with the token because others in the
+// organization can read a sealed token and store it with their own callback.
+// Without a caller token, an empty one is sealed to prove this server subscribed.
+func (m *Manager) authorizationContext(ctx context.Context, callbackURL string) (string, error) {
+	token, _ := auth.RequestTokenFromContext(ctx)
 	block, err := aes.NewCipher(m.cursorKey)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	nonce := make([]byte, gcm.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
-		return ""
+		return "", err
 	}
-	sealed := gcm.Seal(nonce, nonce, []byte(token), nil)
-	return base64.RawURLEncoding.EncodeToString(sealed)
+	sealed := gcm.Seal(nonce, nonce, []byte(token), []byte(callbackURL))
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-func (m *Manager) subscriptionContext(ctx context.Context, encoded string) (context.Context, error) {
-	if encoded == "" {
-		return ctx, nil
+func (m *Manager) subscriptionContext(ctx context.Context, sub SubscriptionRecord) (context.Context, error) {
+	if sub.AuthorizationContext == "" {
+		return nil, fmt.Errorf("subscription has no authorization context")
 	}
-	sealed, err := base64.RawURLEncoding.DecodeString(encoded)
+	sealed, err := base64.RawURLEncoding.DecodeString(sub.AuthorizationContext)
 	if err != nil {
 		return nil, fmt.Errorf("invalid subscription authorization context")
 	}
@@ -628,9 +634,12 @@ func (m *Manager) subscriptionContext(ctx context.Context, encoded string) (cont
 	if len(sealed) < gcm.NonceSize() {
 		return nil, fmt.Errorf("invalid subscription authorization context")
 	}
-	token, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], nil)
+	token, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], []byte(sub.CallbackURL))
 	if err != nil {
 		return nil, fmt.Errorf("invalid subscription authorization context")
+	}
+	if len(token) == 0 {
+		return ctx, nil
 	}
 	withIdentity := auth.WithCallerIdentity(ctx, string(token))
 	return auth.WithRequestToken(withIdentity, string(token)), nil
