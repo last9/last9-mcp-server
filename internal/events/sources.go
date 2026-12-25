@@ -279,32 +279,38 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	return res, nil
 }
 
+// parsedTime is an RFC 3339 timestamp parsed once, kept with its raw text for
+// ordering values that do not parse.
+type parsedTime struct {
+	raw string
+	ts  time.Time
+	ok  bool
+}
+
+func parseRFC3339Nano(raw string) parsedTime {
+	ts, err := time.Parse(time.RFC3339Nano, raw)
+	return parsedTime{raw: raw, ts: ts, ok: err == nil}
+}
+
+// compare orders by instant when both sides parse and by raw text otherwise.
+func (a parsedTime) compare(b parsedTime) int {
+	if a.ok && b.ok {
+		return a.ts.Compare(b.ts)
+	}
+	return strings.Compare(a.raw, b.raw)
+}
+
 type parsedOccurrence struct {
-	occ   EventOccurrence
-	ts    time.Time
-	hasTS bool
+	occ EventOccurrence
+	at  parsedTime
 }
 
 func parseOccurrences(occurrences []EventOccurrence) []parsedOccurrence {
 	parsed := make([]parsedOccurrence, len(occurrences))
 	for i := range occurrences {
-		ts, err := time.Parse(time.RFC3339Nano, occurrences[i].Timestamp)
-		parsed[i] = parsedOccurrence{occ: occurrences[i], ts: ts, hasTS: err == nil}
+		parsed[i] = parsedOccurrence{occ: occurrences[i], at: parseRFC3339Nano(occurrences[i].Timestamp)}
 	}
 	return parsed
-}
-
-func compareParsedTimestamp(a parsedOccurrence, bTS time.Time, bRaw string, bHasTS bool) int {
-	if a.hasTS && bHasTS {
-		return a.ts.Compare(bTS)
-	}
-	if a.occ.Timestamp < bRaw {
-		return -1
-	}
-	if a.occ.Timestamp > bRaw {
-		return 1
-	}
-	return 0
 }
 
 func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, terminal cursorState) ([]EventOccurrence, string, bool, error) {
@@ -317,7 +323,7 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	}
 	deltas := occurrenceStateDeltas(occurrencesFromParsed(parsed, occurrences), previous)
 	sort.SliceStable(parsed, func(i, j int) bool {
-		if cmp := compareParsedTimestamp(parsed[i], parsed[j].ts, parsed[j].occ.Timestamp, parsed[j].hasTS); cmp != 0 {
+		if cmp := parsed[i].at.compare(parsed[j].at); cmp != 0 {
 			return cmp < 0
 		}
 		return parsed[i].occ.EventID < parsed[j].occ.EventID
@@ -329,7 +335,7 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	result := occurrences[:len(parsed)]
 	for i := range parsed {
 		result[i] = parsed[i].occ
-		enrichOccurrenceWithTime(&result[i], m.cfg, parsed[i].ts, parsed[i].hasTS)
+		enrichOccurrenceWithTime(&result[i], m.cfg, parsed[i].at)
 	}
 	_, err := m.assignOccurrenceCursorsWithDeltas(result, previous, deltas)
 	if err != nil {
@@ -388,16 +394,15 @@ func enrichOccurrence(occ *EventOccurrence, cfg models.Config) {
 	if occ == nil {
 		return
 	}
-	ts, err := time.Parse(time.RFC3339Nano, occ.Timestamp)
-	hasWindow := err == nil
-	if !hasWindow {
-		ts, err = time.Parse(time.RFC3339, occ.Timestamp)
-		hasWindow = err == nil
+	at := parseRFC3339Nano(occ.Timestamp)
+	if !at.ok {
+		ts, err := time.Parse(time.RFC3339, occ.Timestamp)
+		at.ts, at.ok = ts, err == nil
 	}
-	enrichOccurrenceWithTime(occ, cfg, ts, hasWindow)
+	enrichOccurrenceWithTime(occ, cfg, at)
 }
 
-func enrichOccurrenceWithTime(occ *EventOccurrence, cfg models.Config, ts time.Time, hasWindow bool) {
+func enrichOccurrenceWithTime(occ *EventOccurrence, cfg models.Config, at parsedTime) {
 	if occ == nil {
 		return
 	}
@@ -408,10 +413,11 @@ func enrichOccurrenceWithTime(occ *EventOccurrence, cfg models.Config, ts time.T
 		occ.Meta = map[string]any{}
 	}
 
+	hasWindow := at.ok
 	var start, end time.Time
 	if hasWindow {
-		start = ts.Add(-15 * time.Minute).UTC()
-		end = ts.Add(5 * time.Minute).UTC()
+		start = at.ts.Add(-15 * time.Minute).UTC()
+		end = at.ts.Add(5 * time.Minute).UTC()
 	}
 	if hasWindow && occ.Name != EventChangelogPublished {
 		occ.Meta["suggestedWindow"] = map[string]string{
@@ -476,13 +482,13 @@ func parsedOccurrencesAfter(occurrences []parsedOccurrence, previous cursorState
 		if len(occurrences) > maxSeenIDs {
 			first := occurrences[0]
 			for _, occurrence := range occurrences[1:] {
-				if compareParsedTimestamp(occurrence, first.ts, first.occ.Timestamp, first.hasTS) < 0 {
+				if occurrence.at.compare(first.at) < 0 {
 					first = occurrence
 				}
 			}
 			boundaryIDs := make([]string, 0)
 			for _, occurrence := range occurrences {
-				if compareParsedTimestamp(occurrence, first.ts, first.occ.Timestamp, first.hasTS) == 0 {
+				if occurrence.at.compare(first.at) == 0 {
 					boundaryIDs = append(boundaryIDs, occurrence.occ.EventID)
 				}
 			}
@@ -492,11 +498,10 @@ func parsedOccurrencesAfter(occurrences []parsedOccurrence, previous cursorState
 		}
 		return occurrences, previous
 	}
-	lastTS, lastErr := time.Parse(time.RFC3339Nano, previous.LastTimestamp)
-	hasLastTS := lastErr == nil
+	last := parseRFC3339Nano(previous.LastTimestamp)
 	boundaryIDs := make([]string, 0)
 	for _, occurrence := range occurrences {
-		if compareParsedTimestamp(occurrence, lastTS, previous.LastTimestamp, hasLastTS) == 0 {
+		if occurrence.at.compare(last) == 0 {
 			boundaryIDs = append(boundaryIDs, occurrence.occ.EventID)
 		}
 	}
@@ -512,7 +517,7 @@ func parsedOccurrencesAfter(occurrences []parsedOccurrence, previous cursorState
 		}
 		filtered := occurrences[:0]
 		for _, occurrence := range occurrences {
-			timestampOrder := compareParsedTimestamp(occurrence, lastTS, previous.LastTimestamp, hasLastTS)
+			timestampOrder := occurrence.at.compare(last)
 			if timestampOrder > 0 {
 				filtered = append(filtered, occurrence)
 			} else if timestampOrder == 0 {
@@ -533,7 +538,7 @@ func parsedOccurrencesAfter(occurrences []parsedOccurrence, previous cursorState
 	}
 	filtered := occurrences[:0]
 	for _, occurrence := range occurrences {
-		timestampOrder := compareParsedTimestamp(occurrence, lastTS, previous.LastTimestamp, hasLastTS)
+		timestampOrder := occurrence.at.compare(last)
 		if timestampOrder > 0 || timestampOrder == 0 && previous.BoundaryTarget != "" && occurrence.occ.EventID > previous.LastID {
 			filtered = append(filtered, occurrence)
 		}
@@ -577,7 +582,7 @@ func (m *Manager) assignOccurrenceCursors(occurrences []EventOccurrence, previou
 	deltas := occurrenceStateDeltas(occurrences, previous)
 	parsed := parseOccurrences(occurrences)
 	sort.SliceStable(parsed, func(i, j int) bool {
-		if cmp := compareParsedTimestamp(parsed[i], parsed[j].ts, parsed[j].occ.Timestamp, parsed[j].hasTS); cmp != 0 {
+		if cmp := parsed[i].at.compare(parsed[j].at); cmp != 0 {
 			return cmp < 0
 		}
 		return parsed[i].occ.EventID < parsed[j].occ.EventID
@@ -708,19 +713,35 @@ func appendOccurrenceWithDelta(events []EventOccurrence, delta map[string]string
 	return append(events, occurrence)
 }
 
-func recordStateDelta(state map[string]string, pending *map[string]string, key, value string, track bool) {
-	oldVal, existed := state[key]
+// stateChanges writes poll results into the next cursor state and, when track
+// is set, collects the changes made since the last appended occurrence so each
+// occurrence carries only that delta instead of a full state clone.
+type stateChanges struct {
+	state   map[string]string
+	track   bool
+	pending map[string]string
+}
+
+func (c *stateChanges) record(key, value string) {
+	oldVal, existed := c.state[key]
 	if existed && oldVal == value {
 		return
 	}
-	state[key] = value
-	if !track || (!existed && value == "") {
+	c.state[key] = value
+	if !c.track || (!existed && value == "") {
 		return
 	}
-	if *pending == nil {
-		*pending = map[string]string{}
+	if c.pending == nil {
+		c.pending = map[string]string{}
 	}
-	(*pending)[key] = value
+	c.pending[key] = value
+}
+
+// appendOccurrence attaches the pending delta to occurrence and starts a new one.
+func (c *stateChanges) appendOccurrence(events []EventOccurrence, occurrence EventOccurrence) []EventOccurrence {
+	events = appendOccurrenceWithDelta(events, c.pending, occurrence)
+	c.pending = nil
+	return events
 }
 
 func (m *Manager) acquireFlight(key string) (*inflightPoll, bool) {
@@ -792,7 +813,7 @@ func (m *Manager) pollAlerts(ctx context.Context, in pollSourceInput) ([]EventOc
 	seen := newSeenTracker(next.Seen, maxSeenIDs)
 	severityFilter := stringArg(args, "severity")
 	var events []EventOccurrence
-	var pending map[string]string
+	changes := stateChanges{state: next.State, track: !bootstrap}
 	for _, rule := range resp.AlertRules {
 		if severityFilter != "" && !strings.EqualFold(rule.Severity, severityFilter) {
 			continue
@@ -802,7 +823,7 @@ func (m *Manager) pollAlerts(ctx context.Context, in pollSourceInput) ([]EventOc
 			key = rule.AlertGroupID + ":" + rule.RuleName
 		}
 		previousState, existed := prev.State[key]
-		recordStateDelta(next.State, &pending, key, rule.State, !bootstrap)
+		changes.record(key, rule.State)
 		if bootstrap {
 			continue
 		}
@@ -823,7 +844,7 @@ func (m *Manager) pollAlerts(ctx context.Context, in pollSourceInput) ([]EventOc
 		if !seen.add(eventID) {
 			continue
 		}
-		events = appendOccurrenceWithDelta(events, pending, EventOccurrence{
+		events = changes.appendOccurrence(events, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventAlertStateChanged,
 			Timestamp: eventTime.Format(time.RFC3339),
@@ -838,7 +859,6 @@ func (m *Manager) pollAlerts(ctx context.Context, in pollSourceInput) ([]EventOc
 				"last_fired_at":    rule.LastFiredAt,
 			},
 		})
-		pending = nil
 	}
 	next.Seen = seen.slice()
 	return events, next, nil
@@ -937,12 +957,12 @@ func (m *Manager) pollExceptions(ctx context.Context, in pollSourceInput) ([]Eve
 	next := cloneCursorState(prev, now)
 	seen := newSeenTracker(next.Seen, maxSeenIDs)
 	var events []EventOccurrence
-	var pending map[string]string
+	changes := stateChanges{state: next.State, track: !bootstrap}
 	tsStr := now.Format(time.RFC3339)
 	for _, row := range queried.Exceptions {
 		previousCount, existed := prev.State[row.Fingerprint]
 		prevCount, _ := strconv.ParseFloat(previousCount, 64)
-		recordStateDelta(next.State, &pending, row.Fingerprint, strconv.FormatFloat(row.Count, 'f', 0, 64), !bootstrap)
+		changes.record(row.Fingerprint, strconv.FormatFloat(row.Count, 'f', 0, 64))
 		if bootstrap || (prev.Overflow && !existed) || row.Count <= prevCount {
 			continue
 		}
@@ -950,7 +970,7 @@ func (m *Manager) pollExceptions(ctx context.Context, in pollSourceInput) ([]Eve
 		if !seen.add(eventID) {
 			continue
 		}
-		events = appendOccurrenceWithDelta(events, pending, EventOccurrence{
+		events = changes.appendOccurrence(events, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventExceptionDetected,
 			Timestamp: tsStr,
@@ -965,7 +985,6 @@ func (m *Manager) pollExceptions(ctx context.Context, in pollSourceInput) ([]Eve
 				"url":                    row.URL,
 			},
 		})
-		pending = nil
 	}
 	next.Seen = seen.slice()
 	return events, next, nil
@@ -1007,14 +1026,14 @@ type serviceDeviationTransitionInput struct {
 
 func serviceDeviationOccurrences(in serviceDeviationTransitionInput) []EventOccurrence {
 	var events []EventOccurrence
-	var pending map[string]string
+	changes := stateChanges{state: in.next.State, track: !in.bootstrap}
 	seen := newSeenTracker(in.next.Seen, maxSeenIDs)
 	tsStr := in.now.Format(time.RFC3339)
 	for _, entry := range in.entries {
 		key := entry.ServiceName + "|" + entry.Env + "|" + entry.SignalCategory
 		sig := entry.Comparison.Classification
 		prevSig, existed := in.previous.State[key]
-		recordStateDelta(in.next.State, &pending, key, sig, !in.bootstrap)
+		changes.record(key, sig)
 		if in.bootstrap || (in.previous.Overflow && !existed) || (existed && prevSig == sig) || (sig != "regression" && sig != "shift") {
 			continue
 		}
@@ -1028,7 +1047,7 @@ func serviceDeviationOccurrences(in serviceDeviationTransitionInput) []EventOccu
 		if entry.Comparison.RelativeDelta != nil {
 			rel = *entry.Comparison.RelativeDelta
 		}
-		events = appendOccurrenceWithDelta(events, pending, EventOccurrence{
+		events = changes.appendOccurrence(events, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventServiceDeviation,
 			Timestamp: tsStr,
@@ -1041,7 +1060,6 @@ func serviceDeviationOccurrences(in serviceDeviationTransitionInput) []EventOccu
 				"delta_percent":   rel,
 			},
 		})
-		pending = nil
 	}
 	return events
 }
@@ -1123,7 +1141,7 @@ func (m *Manager) pollLoopRuns(ctx context.Context, in pollSourceInput) ([]Event
 	next := cloneCursorState(prev, now)
 	seen := newSeenTracker(next.Seen, maxSeenIDs)
 	var events []EventOccurrence
-	var pending map[string]string
+	changes := stateChanges{state: next.State, track: !bootstrap}
 	tsStr := now.Format(time.RFC3339)
 	for _, item := range items {
 		if loopFilter != "" && item.ID != loopFilter {
@@ -1137,7 +1155,7 @@ func (m *Manager) pollLoopRuns(ctx context.Context, in pollSourceInput) ([]Event
 		}
 		runKey := item.LastRun.ID + ":" + item.LastRun.Status
 		prevKey, existed := prev.State[item.ID]
-		recordStateDelta(next.State, &pending, item.ID, runKey, !bootstrap)
+		changes.record(item.ID, runKey)
 		if bootstrap || (prev.Overflow && !existed) || (existed && prevKey == runKey) {
 			continue
 		}
@@ -1145,7 +1163,7 @@ func (m *Manager) pollLoopRuns(ctx context.Context, in pollSourceInput) ([]Event
 		if !seen.add(eventID) {
 			continue
 		}
-		events = appendOccurrenceWithDelta(events, pending, EventOccurrence{
+		events = changes.appendOccurrence(events, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventLoopRunCompleted,
 			Timestamp: firstNonEmpty(item.LastRun.StartedAt, tsStr),
@@ -1161,7 +1179,6 @@ func (m *Manager) pollLoopRuns(ctx context.Context, in pollSourceInput) ([]Event
 				"skip_reason": sanitizeText(item.LastRun.SkipReason, maxSanitizedTextLen),
 			},
 		})
-		pending = nil
 	}
 	next.Seen = seen.slice()
 	return events, next, nil
