@@ -420,6 +420,73 @@ func TestNewServiceSummaryHandler_EnvMatcherQuoting(t *testing.T) {
 	}
 }
 
+func TestNewServiceSummaryHandler_ServiceNameScopesEveryQuery(t *testing.T) {
+	fx := summaryPromFixture{request: []summaryPromSample{{service: `check"out`, env: "prod", value: "60"}}}
+	args := ServiceSummaryArgs{ServiceName: `check"out`, Env: "^prod$", LookbackMinutes: 30}
+
+	queries, result := runServiceSummaryHandler(t, fx, args)
+	assertServiceSummaryQueryShape(t, queries)
+	for _, q := range queries {
+		if !strings.Contains(q, `env=~"^prod$",service_name="check\"out"`) {
+			t.Errorf("query is not scoped to the exact service: %s", q)
+		}
+	}
+	if !strings.Contains(result.Hint, "get_service_performance_details") || !strings.Contains(result.Hint, "latency") {
+		t.Errorf("one service's counts must point to the latency tool, got hint %q", result.Hint)
+	}
+	if got := runServiceSummaryMetaURL(t, fx, ServiceSummaryArgs{ServiceName: "checkout"}); !strings.Contains(got, "checkout") {
+		t.Errorf("link does not open the service: %s", got)
+	}
+
+	fleetQueries, fleet := runServiceSummaryHandler(t, fx, ServiceSummaryArgs{LookbackMinutes: 30})
+	for _, q := range fleetQueries {
+		if strings.Contains(q, "service_name=") {
+			t.Errorf("fleet query is scoped to a service: %s", q)
+		}
+	}
+	if fleet.Hint != "" {
+		t.Errorf("fleet result carries a service hint: %q", fleet.Hint)
+	}
+	if fleet.QueryFingerprint == result.QueryFingerprint {
+		t.Error("scoped and fleet queries share a fingerprint")
+	}
+	if strings.Contains(result.QueryFingerprint, "check") {
+		t.Errorf("fingerprint leaked the service: %s", result.QueryFingerprint)
+	}
+
+	_, empty := runServiceSummaryHandler(t, summaryPromFixture{}, ServiceSummaryArgs{ServiceName: "checkout"})
+	if !strings.Contains(empty.Hint, "checkout") {
+		t.Errorf("empty hint must name the service, got %q", empty.Hint)
+	}
+	if n := strings.Count(empty.Hint, "verify the environment param"); n != 1 {
+		t.Errorf("empty hint lists the env check %d times, want once: %q", n, empty.Hint)
+	}
+}
+
+func TestNewServiceSummaryHandler_TrimsServiceName(t *testing.T) {
+	fx := summaryPromFixture{request: []summaryPromSample{{service: "checkout", env: "prod", value: "60"}}}
+	queries, result := runServiceSummaryHandler(t, fx, ServiceSummaryArgs{ServiceName: " checkout\t", LookbackMinutes: 30})
+	for _, q := range queries {
+		if !strings.Contains(q, `service_name="checkout"}`) && !strings.Contains(q, `service_name="checkout",`) {
+			t.Errorf("query is not scoped to the trimmed service: %s", q)
+		}
+	}
+	if result.RowCount != 1 {
+		t.Errorf("padded service name returned %d rows, want 1", result.RowCount)
+	}
+
+	server, blankQueries := newServiceSummaryPromServer(t, fx)
+	defer server.Close()
+	handler := NewServiceSummaryHandler(server.Client(), testSummaryConfig(server.URL))
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ServiceSummaryArgs{ServiceName: "   "})
+	if err == nil || !strings.Contains(err.Error(), "service_name") {
+		t.Fatalf("blank service_name error = %v, want a service_name error", err)
+	}
+	if len(*blankQueries) != 0 {
+		t.Errorf("blank service_name issued %d queries, want 0", len(*blankQueries))
+	}
+}
+
 func TestAPMCatalogEnvFromRegexViaSummary(t *testing.T) {
 	cases := map[string]string{
 		"":             "",
