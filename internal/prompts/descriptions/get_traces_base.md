@@ -21,7 +21,7 @@
 
 `window_aggregate` only when asked per time bucket / over time: `{"type":"window_aggregate","function":{"$quantile":[0.99,"Duration"]},"as":"p99","window":["24","hours"],"groupby":{"SpanName":"endpoint"}}`.
 
-For calendar buckets, use explicit ISO bounds and time zone. P99 `Duration` output remains nanoseconds.
+Calendar buckets need ISO bounds + tz. P99 `Duration` is ns.
 
 **Order:** filter first (match-all TraceId before aggregate). Show/find → filter only. "Count X by Y" → never filter only: end with `aggregate`+`groupby`.
 
