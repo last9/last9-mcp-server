@@ -9,7 +9,7 @@
 {{- $alertRules := tools "get_alert_groups" "get_alert_config" "get_entity_alert_rules" "get_entity_kpis" "get_notification_channels" -}}
 {{- $dashboards := tools "list_dashboards" "list_dashboard_snapshots" "grafana_search_dashboards" "grafana_list_folders" "grafana_list_folder_dashboards" -}}
 {{- $dashboardReads := tools "get_dashboard" "get_dashboard_snapshot" "grafana_get_dashboard" -}}
-{{- $loops := tools "get_loops_status" "list_loop_templates" "list_loops" "get_loop" -}}
+{{- $loops := tools "get_loops_status" "list_loop_templates" "list_loops" "list_loop_runbooks" "get_loop" -}}
 {{- $serviceProfile := tools "get_service_profile" -}}
 {{- $health := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" -}}
 {{- $alerts := tools "get_alerts" "get_alert_rule_state" -}}
@@ -37,7 +37,7 @@
 {{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
 {{- $updateLoop := tools "update_loop" -}}
 {{- $loopLifecycle := tools "set_loop_lifecycle" -}}
-{{- $runLoop := tools "run_loop" -}}
+{{- $runLoop := tools "run_loop" "run_loop_runbook" -}}
 {{- $deleteLoop := tools "delete_loop" -}}
 Last9 observability for the caller's organization. Discover names first, answer with the most specific tool, and treat writes with care.
 {{- if or $overview $time}}
