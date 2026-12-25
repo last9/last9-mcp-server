@@ -485,8 +485,10 @@ func isWebhookUnsupportedError(err error) bool {
 	return errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound
 }
 
+// nextWebhookPollInterval keeps the base interval while any subscription is
+// active, even if one delivery failed, so a bad callback cannot delay the rest.
 func nextWebhookPollInterval(base, current time.Duration, active int, err error) time.Duration {
-	if err == nil && active > 0 {
+	if active > 0 {
 		return base
 	}
 	maxInterval := base * webhookIdleBackoffMaxMultiplier
