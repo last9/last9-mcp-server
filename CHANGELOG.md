@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- Parallelized independent metadata fetches in `get_alert_config`, `get_alert_groups`, and `get_alert_hygiene`, and bounded concurrent deduplicated KPI lookups in `get_alert_config` (up to 6 in flight) to reduce alert-inspection latency (#1017).
 - Tool responses for logs, service logs, log patterns, log attributes, traces, alert rule state, profiles, Grafana, and resource links are now serialized as compact JSON (`json.Marshal`) instead of pretty-printed JSON, reducing response bytes and token usage; `get_service_logs` also reuses the marshaled raw payload instead of marshaling it twice when returning raw mode.
 - Increased the shared outbound HTTP client's idle connection pool (`MaxIdleConns: 100`, `MaxIdleConnsPerHost: 32`, `IdleConnTimeout: 90s`, up from Go's default `MaxIdleConnsPerHost: 2`) to reuse TLS connections across concurrent API calls.
 - Bumped `github.com/last9/mcp-go-sdk` 0.1.9 → 0.1.10 (#971).
