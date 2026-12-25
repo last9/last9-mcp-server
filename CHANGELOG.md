@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `get_service_performance_details` builds its default summary (without `include_series`) in milliseconds instead of seconds on long, many-series windows: change-point search is linear per series, and only the top-ranked series are fully summarized. The response is unchanged (#987).
+- Increased the shared outbound HTTP client's idle connection pool (`MaxIdleConns: 100`, `MaxIdleConnsPerHost: 32`, `IdleConnTimeout: 90s`, up from Go's default `MaxIdleConnsPerHost: 2`) to reuse TLS connections across concurrent API calls.
 - Bumped `github.com/last9/mcp-go-sdk` 0.1.9 → 0.1.10 (#971).
 - `get_logs` scan-error guidance now recommends `$containsWords` (for full IDs/tokens, using the token index) instead of `$contains`, and `get_logs` and `get_log_patterns` classify HTTP 429 responses as `rate_limited` with narrowing guidance instead of a plain error; the `Retry-After` header is not surfaced (#958).
 - `list_loop_templates` returns typed `required_params` and `optional_params` (`name`, `type`, `default`, `options`, `example`), derives `connectors` from template graphs when omitted, and excludes unavailable templates by default (`include_unavailable: true` to include them) (#957).
