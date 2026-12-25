@@ -1241,20 +1241,30 @@ func isCleanPlainASCII(raw string) bool {
 	return true
 }
 
-func hasASCIIFoldPrefix(s, lowerPrefix string) bool {
-	if len(s) < len(lowerPrefix) {
-		return false
-	}
+// foldPrefixLen reports whether s starts with lowerPrefix under Go regexp (?i)
+// folding, and how many bytes of s matched. Besides ASCII case, 's' also folds
+// to 'ſ' (U+017F), the only non-ASCII fold among the letters of "script" and "style".
+func foldPrefixLen(s, lowerPrefix string) (int, bool) {
+	n := 0
 	for i := range len(lowerPrefix) {
-		b := s[i]
+		want := lowerPrefix[i]
+		if want == 's' && strings.HasPrefix(s[n:], "ſ") {
+			n += len("ſ")
+			continue
+		}
+		if n >= len(s) {
+			return 0, false
+		}
+		b := s[n]
 		if b >= 'A' && b <= 'Z' {
 			b += 'a' - 'A'
 		}
-		if b != lowerPrefix[i] {
-			return false
+		if b != want {
+			return 0, false
 		}
+		n++
 	}
-	return true
+	return n, true
 }
 
 func indexScriptOrStyleClose(s string) (int, bool) {
@@ -1266,13 +1276,97 @@ func indexScriptOrStyleClose(s string) (int, bool) {
 		}
 		pos := offset + idx
 		rest := s[pos:]
-		if hasASCIIFoldPrefix(rest, "</script>") {
-			return pos + len("</script>"), true
+		if n, ok := foldPrefixLen(rest, "</script>"); ok {
+			return pos + n, true
 		}
-		if hasASCIIFoldPrefix(rest, "</style>") {
-			return pos + len("</style>"), true
+		if n, ok := foldPrefixLen(rest, "</style>"); ok {
+			return pos + n, true
 		}
 		offset = pos + 1
+	}
+}
+
+// scriptBlocks finds, left to right, the spans the legacy
+// `(?is)<(script|style)[^>]*>.*?</(script|style)>` pass removed: over the raw text,
+// independent of tags, because that pass ran before tag stripping.
+type scriptBlocks struct {
+	raw        string
+	start, end int  // the pending block, when ok
+	ok         bool // a pending block was found
+	searched   int  // no block starts in [last consumed end, searched) other than the pending one
+	exhausted  bool // no block starts at or after searched
+}
+
+// startsBefore reports whether the next block starts before limit. It searches
+// lazily, only up to limit, so a sanitizer that stops at its output limit does
+// not scan the rest of the input.
+func (s *scriptBlocks) startsBefore(limit int) bool {
+	if s.ok {
+		return s.start < limit
+	}
+	for !s.exhausted && s.searched < limit {
+		idx := strings.IndexByte(s.raw[s.searched:limit], '<')
+		if idx < 0 {
+			s.searched = limit
+			return false
+		}
+		pos := s.searched + idx
+		s.searched = pos + 1
+		if s.openAt(pos) {
+			return true
+		}
+	}
+	return false
+}
+
+// openAt records a block opening at pos, if any. Once one opening has no '>' or no
+// closing tag after it, no later opening can, so the search is exhausted.
+func (s *scriptBlocks) openAt(pos int) bool {
+	n, isOpen := foldPrefixLen(s.raw[pos+1:], "script")
+	if !isOpen {
+		n, isOpen = foldPrefixLen(s.raw[pos+1:], "style")
+	}
+	if !isOpen {
+		return false
+	}
+	nameEnd := pos + 1 + n
+	gt := strings.IndexByte(s.raw[nameEnd:], '>')
+	if gt < 0 {
+		s.exhausted = true
+		return false
+	}
+	afterOpen := nameEnd + gt + 1
+	closeOff, found := indexScriptOrStyleClose(s.raw[afterOpen:])
+	if !found {
+		s.exhausted = true
+		return false
+	}
+	s.start, s.end, s.ok = pos, afterOpen+closeOff, true
+	return true
+}
+
+// consume drops the pending block; the search resumes after it.
+func (s *scriptBlocks) consume() {
+	s.ok = false
+	s.searched = s.end
+}
+
+// closingGT returns the first '>' after the '<' at i that lies outside every block
+// (the legacy tag pass saw blocks as " "), or -1, and the block state once a tag
+// ending there has been stripped: a tag may swallow blocks.
+func (s scriptBlocks) closingGT(i int) (int, scriptBlocks) {
+	from := i + 1
+	for {
+		gt := strings.IndexByte(s.raw[from:], '>')
+		if gt < 0 {
+			return -1, s
+		}
+		gtPos := from + gt
+		if !s.startsBefore(gtPos) {
+			return gtPos, s
+		}
+		from = s.end
+		s.consume()
 	}
 }
 
@@ -1345,30 +1439,25 @@ func sanitizeText(raw string, limit int) string {
 		return true
 	}
 
+	blocks := scriptBlocks{raw: raw}
 	noClosingGT := false
-	noScriptClose := false
 	for i := 0; i < len(raw); {
 		b := raw[i]
+		if b == '<' && blocks.startsBefore(i+1) {
+			i = blocks.end
+			blocks.consume()
+			emitRE2Space()
+			continue
+		}
 		if !noClosingGT && b == '<' {
-			rest := raw[i:]
-			gt := strings.IndexByte(rest[1:], '>')
+			gt, afterTag := blocks.closingGT(i)
 			if gt < 0 {
 				noClosingGT = true
-			} else {
-				if !noScriptClose && (hasASCIIFoldPrefix(rest, "<script") || hasASCIIFoldPrefix(rest, "<style")) {
-					afterOpen := i + 1 + gt + 1
-					if closeOff, ok := indexScriptOrStyleClose(raw[afterOpen:]); ok {
-						i = afterOpen + closeOff
-						emitRE2Space()
-						continue
-					}
-					noScriptClose = true
-				}
-				if gt > 0 {
-					i += gt + 2
-					emitRE2Space()
-					continue
-				}
+			} else if gt > i+1 {
+				blocks = afterTag
+				i = gt + 1
+				emitRE2Space()
+				continue
 			}
 		}
 		if b < utf8.RuneSelf {
