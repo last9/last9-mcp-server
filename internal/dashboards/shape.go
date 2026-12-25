@@ -38,7 +38,7 @@ func PrepareDashboardArguments(args json.RawMessage) (json.RawMessage, error) {
 	}
 	normalizeDashboardShape(dashboard)
 	s := shapeChecker{requireFields: true}
-	s.check(dashboardObjectSchema(""), dashboard, "dashboard", "")
+	s.check(sharedDashboardSchema(), dashboard, "dashboard", "")
 	if err := s.err(); err != nil {
 		return args, err
 	}
@@ -85,7 +85,7 @@ func normalizeDashboardShape(dashboard map[string]any) {
 // are not flagged: patch_dashboard has always accepted partial panels.
 func checkPanelShape(panel map[string]any, path string) []string {
 	s := shapeChecker{}
-	s.check(panelObjectSchema(), panel, path, "panel")
+	s.check(sharedPanelSchema(), panel, path, "panel")
 	return s.problems
 }
 

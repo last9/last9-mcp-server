@@ -1,5 +1,15 @@
 package dashboards
 
+import "sync"
+
+var (
+	sharedDashboardSchema = sync.OnceValue(func() map[string]interface{} {
+		return dashboardObjectSchema("")
+	})
+	sharedPanelSchema = sync.OnceValue(panelObjectSchema)
+	sharedQueryModeSchema = sync.OnceValue(queryModeSchema)
+)
+
 func dashboardObjectSchema(description string) map[string]interface{} {
 	schema := map[string]interface{}{
 		"type":     "object",
