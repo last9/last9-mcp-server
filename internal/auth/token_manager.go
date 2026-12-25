@@ -19,6 +19,17 @@ import (
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 )
 
+const (
+	maxIdleConns        = 100
+	maxIdleConnsPerHost = 64
+	idleConnTimeout     = 90 * time.Second
+	// expirySafetyMargin keeps callers blocking right before ExpiresAt so
+	// tokens about to expire mid-flight are refreshed first.
+	expirySafetyMargin = 10 * time.Second
+	refreshBackoffBase = 5 * time.Second
+	refreshBackoffMax  = 60 * time.Second
+)
+
 var (
 	httpClient     *http.Client
 	httpClientOnce sync.Once
@@ -55,8 +66,10 @@ type TokenManager struct {
 	refreshing bool
 	// refreshGen, guarded by condMu, counts completed refreshes: a waiter stops
 	// once it changes, so it never waits out a refresh started after its own.
-	refreshGen  uint64
-	refreshCond *sync.Cond
+	refreshGen      uint64
+	refreshFailures int
+	nextRefreshAt   time.Time
+	refreshCond     *sync.Cond
 
 	// Configuration
 	refreshBuffer time.Duration
@@ -220,22 +233,29 @@ func (tm *TokenManager) GetAccessToken(ctx context.Context) string {
 	if token, ok := RequestTokenFromContext(ctx); ok {
 		return token
 	}
-	// Fast path: token is still within its refresh buffer. Read it under the
-	// read lock and return without touching the cond.
+	now := time.Now()
 	tm.mu.RLock()
-	if time.Now().Before(tm.ExpiresAt.Add(-tm.refreshBuffer)) {
-		tok := tm.AccessToken
-		tm.mu.RUnlock()
-		return tok
-	}
+	tok := tm.AccessToken
+	expiresAt := tm.ExpiresAt
 	tm.mu.RUnlock()
 
-	// Slow path: token needs refresh. refreshing and refreshCond are guarded
-	// by condMu, and the cond is built on condMu, so refreshCond.Wait()'s
-	// implicit Unlock/Lock operates on condMu -- a lock this goroutine holds.
+	if now.Before(expiresAt.Add(-tm.refreshBuffer)) {
+		return tok
+	}
+	if now.Before(expiresAt.Add(-expirySafetyMargin)) {
+		tm.startRefreshIfAllowed(ctx, now)
+		return tok
+	}
+
+	// Slow path: token is expired or within expirySafetyMargin. condMu backs
+	// refreshCond, so Wait()'s implicit Unlock/Lock operates on a held lock.
 	tm.condMu.Lock()
 	gen := tm.refreshGen
 	if !tm.refreshing {
+		if now.Before(tm.nextRefreshAt) {
+			tm.condMu.Unlock()
+			return tok
+		}
 		tm.refreshing = true
 		// Other callers wait on this refresh, so it must outlive the tool call
 		// that happened to start it. The HTTP client timeout still bounds it.
@@ -255,9 +275,32 @@ func (tm *TokenManager) GetAccessToken(ctx context.Context) string {
 	stop()
 
 	tm.mu.RLock()
-	tok := tm.AccessToken
+	tok = tm.AccessToken
 	tm.mu.RUnlock()
 	return tok
+}
+
+func (tm *TokenManager) startRefreshIfAllowed(ctx context.Context, now time.Time) {
+	tm.condMu.Lock()
+	if !tm.refreshing && !now.Before(tm.nextRefreshAt) {
+		tm.refreshing = true
+		go tm.refreshToken(context.WithoutCancel(ctx))
+	}
+	tm.condMu.Unlock()
+}
+
+func refreshBackoff(failures int) time.Duration {
+	if failures <= 0 {
+		return 0
+	}
+	d := refreshBackoffBase
+	for range failures - 1 {
+		if d >= refreshBackoffMax/2 {
+			return refreshBackoffMax
+		}
+		d *= 2
+	}
+	return d
 }
 
 // refreshToken performs a single OAuth refresh. It must be entered with
@@ -266,8 +309,16 @@ func (tm *TokenManager) GetAccessToken(ctx context.Context) string {
 // set and the spawn). refreshToken owns clearing tm.refreshing and
 // broadcasting waiters on completion.
 func (tm *TokenManager) refreshToken(ctx context.Context) {
+	succeeded := false
 	defer func() {
 		tm.condMu.Lock()
+		if succeeded {
+			tm.refreshFailures = 0
+			tm.nextRefreshAt = time.Time{}
+		} else {
+			tm.refreshFailures++
+			tm.nextRefreshAt = time.Now().Add(refreshBackoff(tm.refreshFailures))
+		}
 		tm.completeRefreshLocked()
 		tm.condMu.Unlock()
 	}()
@@ -289,6 +340,7 @@ func (tm *TokenManager) refreshToken(ctx context.Context) {
 	tm.AccessToken = newAccessToken
 	tm.ExpiresAt = expiry
 	tm.mu.Unlock()
+	succeeded = true
 }
 
 // completeRefreshLocked ends the in-flight refresh, successful or not, and
@@ -304,29 +356,42 @@ func (tm *TokenManager) backgroundRefresh() {
 	defer ticker.Stop()
 
 	for range ticker.C {
+		now := time.Now()
 		tm.mu.RLock()
-		needsRefresh := time.Now().After(tm.ExpiresAt.Add(-tm.refreshBuffer))
+		needsRefresh := now.After(tm.ExpiresAt.Add(-tm.refreshBuffer))
 		tm.mu.RUnlock()
 
 		if needsRefresh {
 			tm.condMu.Lock()
-			already := tm.refreshing
-			if !already {
+			start := !tm.refreshing && !now.Before(tm.nextRefreshAt)
+			if start {
 				tm.refreshing = true
 			}
 			tm.condMu.Unlock()
-			if !already {
+			if start {
 				tm.refreshToken(context.Background())
 			}
 		}
 	}
 }
 
+func newHTTPTransport() http.RoundTripper {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return nil
+	}
+	t := base.Clone()
+	t.MaxIdleConns = maxIdleConns
+	t.MaxIdleConnsPerHost = maxIdleConnsPerHost
+	t.IdleConnTimeout = idleConnTimeout
+	return t
+}
+
 func GetHTTPClient() *http.Client {
-	// implement sync.Once if needed in future
 	httpClientOnce.Do(func() {
 		httpClient = last9mcp.WithHTTPTracing(&http.Client{
-			Timeout: constants.DefaultHTTPTimeout,
+			Timeout:   constants.DefaultHTTPTimeout,
+			Transport: newHTTPTransport(),
 		})
 	})
 

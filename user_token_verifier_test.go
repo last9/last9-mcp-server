@@ -177,11 +177,32 @@ func TestUserTokenVerifierCapsCachedTokens(t *testing.T) {
 	if calls.Load() != 4 {
 		t.Fatalf("checks = %d, want the over-cap token re-checked", calls.Load())
 	}
-	// Expired entries are swept on the next successful write, freeing room.
+	// Expired entries are swept once the sweep cooldown elapses, freeing room.
 	clock.t = clock.t.Add(userTokenVerifyTTL)
 	v.verify(context.Background(), "d", clock.t.Add(time.Hour))
 	if _, ok := v.entries[userTokenKey("d")]; !ok || len(v.entries) != 1 {
 		t.Fatalf("entries after sweep = %d, want only d", len(v.entries))
+	}
+}
+
+func TestUserTokenVerifierSweepRespectsCooldown(t *testing.T) {
+	v, _, clock := newCountingVerifier(nil)
+	v.limit = 2
+	v.verify(context.Background(), "short", clock.t.Add(5*time.Second))
+	v.verify(context.Background(), "long", clock.t.Add(time.Hour))
+
+	// Within cooldown, a miss at capacity skips the full-map sweep.
+	clock.t = clock.t.Add(10 * time.Second)
+	v.verify(context.Background(), "third", clock.t.Add(time.Hour))
+	if _, ok := v.entries[userTokenKey("third")]; ok || len(v.entries) != 2 {
+		t.Fatalf("expected cooldown to skip sweep; entries=%d", len(v.entries))
+	}
+
+	// After cooldown elapses (also past long's 1m verify TTL), expired entries are swept and third fits.
+	clock.t = clock.t.Add(userTokenSweepInterval)
+	v.verify(context.Background(), "third", clock.t.Add(time.Hour))
+	if _, ok := v.entries[userTokenKey("third")]; !ok || len(v.entries) != 1 {
+		t.Fatalf("expected sweep after cooldown to evict expired entries and keep third; entries=%d", len(v.entries))
 	}
 }
 
