@@ -3,6 +3,7 @@ package loops
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -118,5 +119,42 @@ func TestRunLoopRunbook_ValidatesInputsAndGovernance(t *testing.T) {
 	res, _, err := handler(context.Background(), nil, RunLoopRunbookArgs{Runbook: "restart-pod", Inputs: map[string]any{"service": "api", "force": true}, DryRun: boolPtr(false)})
 	if err != nil || res.IsError {
 		t.Fatalf("expected live run success, got err=%v res=%s", err, resultText(t, res))
+	}
+}
+
+func TestRunLoopRunbook_RejectionsNeverStartARun(t *testing.T) {
+	cases := []struct {
+		name string
+		args RunLoopRunbookArgs
+		want string
+	}{
+		{"missing runbook", RunLoopRunbookArgs{}, "runbook is required"},
+		{"unknown runbook", RunLoopRunbookArgs{Runbook: "missing"}, "not found"},
+		{"missing required input", RunLoopRunbookArgs{Runbook: "triage-latency"}, `missing required input "service"`},
+		{"string for number", RunLoopRunbookArgs{Runbook: "triage-latency", Inputs: map[string]any{"service": "api", "window_minutes": "5"}}, "must be a number"},
+		{"number for boolean", RunLoopRunbookArgs{Runbook: "restart-pod", Inputs: map[string]any{"service": "api", "force": float64(1)}}, "must be a boolean"},
+		{"undeclared input", RunLoopRunbookArgs{Runbook: "triage-latency", Inputs: map[string]any{"service": "api", "namespace": "prod"}}, `undeclared input "namespace"`},
+		{"live without allowLiveRun", RunLoopRunbookArgs{Runbook: "triage-latency", Inputs: map[string]any{"service": "api"}, DryRun: boolPtr(false)}, "allowLiveRun=false"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+				"GET /loops/loops":                 {body: fakeRunbooksListBody},
+				"POST /loops/loops/loop-dry/runs":  {body: `{"run":{"id":"run-x","status":"completed","dryRun":true}}`},
+				"POST /loops/loops/loop-live/runs": {body: `{"run":{"id":"run-y","status":"completed","dryRun":true}}`},
+			})
+			res, _, err := NewRunLoopRunbookHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.IsError || !strings.Contains(resultText(t, res), tc.want) {
+				t.Fatalf("want error containing %q, got: %s", tc.want, resultText(t, res))
+			}
+			for _, req := range api.seen() {
+				if req.Method != http.MethodGet {
+					t.Fatalf("rejected call reached upstream: %+v", req)
+				}
+			}
+		})
 	}
 }

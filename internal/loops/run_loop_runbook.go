@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"last9-mcp/internal/last9api"
@@ -100,6 +102,16 @@ func findRunbook(items []apiloops.Summary, target string) *apiloops.Summary {
 
 func validateRunbookInputs(defs []apiloops.RunbookInput, inputs map[string]any) string {
 	var problems []string
+	declared := make(map[string]bool, len(defs))
+	for _, def := range defs {
+		declared[def.Name] = true
+	}
+	// Undeclared keys would reach the run event unvalidated, bypassing the runbook's schema.
+	for _, name := range slices.Sorted(maps.Keys(inputs)) {
+		if !declared[name] {
+			problems = append(problems, fmt.Sprintf("undeclared input %q", name))
+		}
+	}
 	for _, def := range defs {
 		val, exists := inputs[def.Name]
 		if !exists || val == nil {
