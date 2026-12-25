@@ -11,11 +11,16 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const maxAttributeDiscoveryCacheEntries = 128
+const (
+	maxAttributeDiscoveryCacheEntries = 128
+	attributeDiscoveryBucketSec       = 60
+	minBucketedAttributeWindowSec     = 2 * attributeDiscoveryBucketSec
+)
 
 type attributeDiscoveryCache struct {
 	mu      sync.Mutex
@@ -24,10 +29,10 @@ type attributeDiscoveryCache struct {
 }
 
 type attributeDiscoveryKey struct {
-	startMs, endMs int64
-	index, service string
-	region         string
-	requestToken   [sha256.Size]byte
+	startSec, endSec int64
+	index, service   string
+	region           string
+	requestToken     [sha256.Size]byte
 }
 
 type unparsedAttributeCheck struct {
@@ -70,14 +75,15 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 		return nil
 	}
 
+	startSec, endSec, keyStartSec, keyEndSec := attributeDiscoveryWindow(input.startMs, input.endMs)
 	service := mandatoryServiceEquality(input.stages)
 	scope := attributeDiscoveryScope(service)
 	cacheKey := attributeDiscoveryKey{
-		startMs: input.startMs,
-		endMs:   input.endMs,
-		index:   input.index,
-		service: service,
-		region:  input.cfg.Region,
+		startSec: keyStartSec,
+		endSec:   keyEndSec,
+		index:    input.index,
+		service:  service,
+		region:   input.cfg.Region,
 	}
 	if token, ok := auth.RequestTokenFromContext(ctx); ok {
 		cacheKey.requestToken = sha256.Sum256([]byte(token))
@@ -86,13 +92,13 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 	if !ok {
 		queryParams := url.Values{}
 		queryParams.Set("region", input.cfg.Region)
-		queryParams.Set("start", fmt.Sprintf("%d", input.startMs/1000))
-		queryParams.Set("end", fmt.Sprintf("%d", input.endMs/1000))
+		queryParams.Set("start", fmt.Sprintf("%d", startSec))
+		queryParams.Set("end", fmt.Sprintf("%d", endSec))
 		if input.index != "" {
 			queryParams.Set("index", input.index)
 		}
 		var err error
-		attributes, err = discoverLogAttributes(ctx, input.client, input.cfg, scope, input.startMs/1000, input.endMs/1000, input.index, queryParams)
+		attributes, err = discoverLogAttributes(ctx, input.client, input.cfg, scope, startSec, endSec, input.index, queryParams)
 		if err != nil {
 			return nil
 		}
@@ -119,6 +125,23 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
 	}
 	return nil
+}
+
+// Cap discovery at MaxLogAttributeLookbackMinutes to match discover_log_attributes.go,
+// and bucket cache keys to 1m for windows >= 2m so rolling lookbacks hit cache.
+func attributeDiscoveryWindow(startMs, endMs int64) (startSec, endSec, keyStartSec, keyEndSec int64) {
+	startSec = startMs / 1000
+	endSec = endMs / 1000
+	maxWindowSec := int64(utils.MaxLogAttributeLookbackMinutes * 60)
+	if endSec-startSec > maxWindowSec {
+		startSec = endSec - maxWindowSec
+	}
+	keyStartSec, keyEndSec = startSec, endSec
+	if endSec-startSec >= minBucketedAttributeWindowSec {
+		keyStartSec = startSec - startSec%attributeDiscoveryBucketSec
+		keyEndSec = endSec - endSec%attributeDiscoveryBucketSec
+	}
+	return startSec, endSec, keyStartSec, keyEndSec
 }
 
 func attributeDiscoveryScope(service string) []map[string]interface{} {
