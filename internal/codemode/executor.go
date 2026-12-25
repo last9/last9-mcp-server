@@ -766,6 +766,14 @@ func (s *runState) invokeToolAt(ctx context.Context, name string, args map[strin
 	}
 	res, err := entry.callPrepared(ctx, prepared)
 	dur := time.Since(start).Milliseconds()
+	if !entry.hasPrepare() {
+		// A Call-only entry may validate and rewrite args in place (the Linux
+		// worker relays to the parent and copies back its validated arguments).
+		recorded := redactAndBoundMap(args, DefaultMaxArgumentsBytes)
+		s.mu.Lock()
+		s.calls[callIndex].Arguments = recorded
+		s.mu.Unlock()
+	}
 
 	if err != nil {
 		var skipped notExecutedError
