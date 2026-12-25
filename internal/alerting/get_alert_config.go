@@ -14,6 +14,7 @@ import (
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 )
 
 type GetAlertConfigArgs struct {
@@ -53,21 +54,40 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 		// when it is prepended.
 		unconfiguredOnly := isUnconfiguredOnlyRequest(args)
 
-		channels, chErr := fetchNotificationChannels(ctx, client, cfg)
-		if chErr != nil {
-			if requiresNotificationChannelJoin(args) {
+		var (
+			channels       []NotificationChannel
+			chErr          error
+			alertConfig    AlertConfigResponse
+			alertConfigErr error
+		)
+		requireChannels := requiresNotificationChannelJoin(args)
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			channels, chErr = fetchNotificationChannels(gctx, client, cfg)
+			if requireChannels {
+				return chErr
+			}
+			return nil
+		})
+		g.Go(func() error {
+			alertConfig, alertConfigErr = fetchAlertConfig(gctx, client, cfg)
+			return alertConfigErr
+		})
+		_ = g.Wait()
+
+		if chErr != nil && !causedBySiblingFailure(ctx, chErr, alertConfigErr) {
+			if requireChannels {
 				return nil, nil, fmt.Errorf("failed to fetch notification channels: %w", chErr)
 			}
 			notificationChannelsErr = chErr.Error()
-		} else {
+		} else if chErr == nil {
 			channelIndex = buildEntityNotificationChannelIndex(channels)
 			entityChannelsByID = groupPerEntityNotificationChannels(channels)
 			globalChannelAdvisory = formatGlobalNotificationChannelAdvisory(channels)
 		}
 
-		alertConfig, err := fetchAlertConfig(ctx, client, cfg)
-		if err != nil {
-			return nil, nil, err
+		if alertConfigErr != nil {
+			return nil, nil, alertConfigErr
 		}
 
 		filteredAlertConfig := filterAlertConfigByRuleFields(alertConfig, args)

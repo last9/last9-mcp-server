@@ -286,18 +286,36 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		// Construct final continuous timeseries for all seen rules. Gaps are zero-filled; see tool description for caveats.
-		finalResults := make(map[string][]Datapoint)
-		for ruleID, tsMap := range results {
-			var dps []Datapoint
+		finalResults := make(map[string][]Datapoint, len(results))
+		if len(results) > 0 {
+			timestamps := make([]int64, points)
+			var localTimes []string
+			_, loc := utils.RequestLocation(req)
+			if loc != nil {
+				localTimes = make([]string, points)
+			}
 			for i := int64(0); i < points; i++ {
 				t := startTime + i*args.Step
-				dps = append(dps, Datapoint{
-					Timestamp:      t,
-					TimestampLocal: utils.ProjectedTime(req, time.Unix(t, 0)),
-					IsFiring:       tsMap[t],
-				})
+				timestamps[i] = t
+				if loc != nil {
+					localTimes[i] = time.Unix(t, 0).In(loc).Format(time.RFC3339)
+				}
 			}
-			finalResults[ruleID] = dps
+			for ruleID, tsMap := range results {
+				dps := make([]Datapoint, points)
+				for i := int64(0); i < points; i++ {
+					t := timestamps[i]
+					dp := Datapoint{
+						Timestamp: t,
+						IsFiring:  tsMap[t],
+					}
+					if localTimes != nil {
+						dp.TimestampLocal = localTimes[i]
+					}
+					dps[i] = dp
+				}
+				finalResults[ruleID] = dps
+			}
 		}
 		formattedBytes, err := json.MarshalIndent(finalResults, "", "  ")
 		if err != nil {

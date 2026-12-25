@@ -16,6 +16,7 @@ import (
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -66,20 +67,35 @@ func NewGetAlertHygieneHandler(client *http.Client, cfg models.Config) func(cont
 		}
 
 		to := utils.Now().UTC().Truncate(time.Minute)
-		resp, err := alerts.GetAlertHygiene(ctx, last9api.NewClient(client, cfg), alerts.GetAlertHygieneInput{
-			From: to.Add(-hygieneWindowDurations[window]), To: to, Timezone: "UTC",
+		var (
+			resp       *alerts.GetAlertHygieneResponse
+			hygieneErr error
+			configs    AlertConfigResponse
+			configErr  error
+		)
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			resp, hygieneErr = alerts.GetAlertHygiene(gctx, last9api.NewClient(client, cfg), alerts.GetAlertHygieneInput{
+				From: to.Add(-hygieneWindowDurations[window]), To: to, Timezone: "UTC",
+			})
+			return hygieneErr
 		})
-		var upstream *utils.UpstreamHTTPError
-		if errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound {
-			return nil, nil, fmt.Errorf("%w This Last9 deployment may not serve alert hygiene yet; no alert rules were checked.", err)
+		g.Go(func() error {
+			// The hygiene API sends stats only; fixes need each rule's condition and eval_window.
+			configs, configErr = fetchAlertConfig(gctx, client, cfg)
+			return configErr
+		})
+		_ = g.Wait()
+
+		if hygieneErr != nil && !causedBySiblingFailure(ctx, hygieneErr, configErr) {
+			var upstream *utils.UpstreamHTTPError
+			if errors.As(hygieneErr, &upstream) && upstream.StatusCode == http.StatusNotFound {
+				return nil, nil, fmt.Errorf("%w This Last9 deployment may not serve alert hygiene yet; no alert rules were checked.", hygieneErr)
+			}
+			return nil, nil, hygieneErr
 		}
-		if err != nil {
-			return nil, nil, err
-		}
-		// The hygiene API sends stats only; fixes need each rule's condition and eval_window.
-		configs, err := fetchAlertConfig(ctx, client, cfg)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to fetch alert rule configuration: %w", err)
+		if configErr != nil {
+			return nil, nil, fmt.Errorf("failed to fetch alert rule configuration: %w", configErr)
 		}
 
 		rules := joinHygieneRuleConfig(resp.Rules, configs)
@@ -169,4 +185,10 @@ func parseAlertHygieneArgs(args GetAlertHygieneArgs) (string, int, error) {
 		return "", 0, fmt.Errorf("limit must be between 1 and %d, got %d", maxHygieneLimit, args.Limit)
 	}
 	return window, limit, nil
+}
+
+// A sibling error cancels errgroup's derived context, so ignore that derived
+// cancellation when reporting the root failure.
+func causedBySiblingFailure(ctx context.Context, err, siblingErr error) bool {
+	return ctx.Err() == nil && siblingErr != nil && errors.Is(err, context.Canceled) && !errors.Is(siblingErr, context.Canceled)
 }
