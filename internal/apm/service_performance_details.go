@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"last9-mcp/internal/constants"
@@ -293,6 +294,52 @@ type perfDetailsJobOutput struct {
 
 var errPerfDetailsSiblingHardFail = errors.New("aborted after sibling query failed")
 
+// perfDetailsHardFailGate cancels only the jobs ordered after the earliest
+// hard failure, so the earliest hard error in metric order always completes
+// and wins, exactly as when the metrics ran one after another.
+type perfDetailsHardFailGate struct {
+	mu       sync.Mutex
+	earliest int
+	cancels  map[int]context.CancelCauseFunc
+}
+
+func newPerfDetailsHardFailGate(numJobs int) *perfDetailsHardFailGate {
+	return &perfDetailsHardFailGate{earliest: numJobs, cancels: map[int]context.CancelCauseFunc{}}
+}
+
+// begin returns job idx's context, already cancelled when an earlier job has
+// hard-failed, and a release func the job must call when it finishes.
+func (g *perfDetailsHardFailGate) begin(ctx context.Context, idx int) (context.Context, func()) {
+	jobCtx, cancel := context.WithCancelCause(ctx)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if idx > g.earliest {
+		cancel(errPerfDetailsSiblingHardFail)
+		return jobCtx, func() {}
+	}
+	g.cancels[idx] = cancel
+	return jobCtx, func() {
+		g.mu.Lock()
+		delete(g.cancels, idx)
+		g.mu.Unlock()
+		cancel(nil)
+	}
+}
+
+func (g *perfDetailsHardFailGate) fail(idx int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if idx >= g.earliest {
+		return
+	}
+	g.earliest = idx
+	for j, cancel := range g.cancels {
+		if j > idx {
+			cancel(errPerfDetailsSiblingHardFail)
+		}
+	}
+}
+
 func fetchPerfDetailsRangeChunk(ctx context.Context, up perfDetailsUpstream, job perfDetailsJob) ([]TimeSeries, error) {
 	httpResp, err := utils.MakePromRangeAPIQuery(
 		ctx, up.client, job.query, job.chunk.start, job.chunk.end, up.cfg,
@@ -567,13 +614,19 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 
 		singleChunk := !multiChunk
 		up := perfDetailsUpstream{client: client, cfg: cfg}
-		runCtx, cancelRun := context.WithCancelCause(ctx)
-		defer cancelRun(nil)
-		results := utils.RunChunksParallel(runCtx, make([]utils.TimeChunk, len(jobs)), perfDetailsMaxConcurrency,
+		gate := newPerfDetailsHardFailGate(len(jobs))
+		results := utils.RunChunksParallel(ctx, make([]utils.TimeChunk, len(jobs)), perfDetailsMaxConcurrency,
 			func(cctx context.Context, idx int, _ utils.TimeChunk) (perfDetailsJobOutput, error) {
 				job := jobs[idx]
-				chunkCtx := cctx
-				if !singleChunk {
+				var chunkCtx context.Context
+				if singleChunk {
+					var release func()
+					chunkCtx, release = gate.begin(cctx, idx)
+					defer release()
+					if chunkCtx.Err() != nil {
+						return perfDetailsJobOutput{}, context.Cause(chunkCtx)
+					}
+				} else {
 					var cancel context.CancelFunc
 					chunkCtx, cancel = context.WithTimeout(cctx, constants.PerChunkHTTPTimeout)
 					defer cancel()
@@ -591,14 +644,15 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				if singleChunk && jobErr != nil {
 					var statusErr *chunkStatusError
 					if !errors.As(jobErr, &statusErr) {
-						cancelRun(errPerfDetailsSiblingHardFail)
+						gate.fail(idx)
 					}
 				}
 				return out, jobErr
 			})
 
 		if singleChunk {
-			// Return the earliest hard error in metric order, ignoring cancellations from sibling hard failures.
+			// The gate only cancels jobs after the earliest hard failure, so the
+			// first hard error in metric order is that genuine failure.
 			for metric := perfDetailsMetricKind(0); metric < perfMetricCount; metric++ {
 				r := results[int(metric)]
 				if r.Err == nil {
@@ -606,10 +660,6 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				}
 				var statusErr *chunkStatusError
 				if errors.As(r.Err, &statusErr) {
-					continue
-				}
-				if ctx.Err() == nil && errors.Is(context.Cause(runCtx), errPerfDetailsSiblingHardFail) &&
-					(errors.Is(r.Err, context.Canceled) || errors.Is(r.Err, utils.ErrSiblingChunkFailed) || errors.Is(r.Err, errPerfDetailsSiblingHardFail)) {
 					continue
 				}
 				return nil, nil, r.Err
