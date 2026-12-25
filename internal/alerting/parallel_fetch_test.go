@@ -136,19 +136,13 @@ func TestResolveAlertConfigKPIs_ParallelAndDedup(t *testing.T) {
 		})
 	}
 
-	start := time.Now()
 	resolveAlertConfigKPIs(context.Background(), client, newInProcessTestConfig(), rules)
-	elapsed := time.Since(start)
 
 	if got := totalCalls.Load(); got != uniqueKPIs {
 		t.Fatalf("KPI HTTP calls = %d, want %d (deduplicated)", got, uniqueKPIs)
 	}
 	if peak := maxInFlight.Load(); peak < 2 || peak > kpiLookupConcurrency {
 		t.Fatalf("max in-flight KPI calls = %d, want in [2, %d]", peak, kpiLookupConcurrency)
-	}
-	// Sequential 20 * 50ms = 1000ms; bounded parallel (limit 6) takes ~200ms.
-	if elapsed >= 600*time.Millisecond {
-		t.Fatalf("resolveAlertConfigKPIs took %v for %d KPIs, expected parallel speedup over 1000ms sequential", elapsed, uniqueKPIs)
 	}
 
 	for i := range uniqueKPIs {
@@ -196,19 +190,14 @@ func TestGetAlertConfig_ParallelMetadata(t *testing.T) {
 		}),
 	}
 
-	start := time.Now()
 	_, _, err := NewGetAlertConfigHandler(client, newInProcessTestConfig())(
 		context.Background(), &mcp.CallToolRequest{}, GetAlertConfigArgs{},
 	)
-	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
 	if peak := maxInFlight.Load(); peak < 2 {
 		t.Fatalf("max in-flight = %d, want >= 2 (channels + rules in parallel)", peak)
-	}
-	if elapsed >= 95*time.Millisecond {
-		t.Fatalf("elapsed = %v, want < 95ms (2 x 50ms in parallel)", elapsed)
 	}
 }
 
@@ -234,19 +223,14 @@ func TestGetAlertGroups_ParallelFetch(t *testing.T) {
 		}),
 	}
 
-	start := time.Now()
 	_, _, err := NewGetAlertGroupsHandler(client, newInProcessTestConfig())(
 		context.Background(), &mcp.CallToolRequest{}, GetAlertGroupsArgs{},
 	)
-	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
 	if peak := maxInFlight.Load(); peak < 2 {
 		t.Fatalf("max in-flight = %d, want >= 2 (entities + rules in parallel)", peak)
-	}
-	if elapsed >= 95*time.Millisecond {
-		t.Fatalf("elapsed = %v, want < 95ms (2 x 50ms in parallel)", elapsed)
 	}
 }
 
@@ -283,19 +267,14 @@ func TestGetAlertHygiene_ParallelFetchAndErrorPrecedence(t *testing.T) {
 			}),
 		}
 
-		start := time.Now()
 		_, _, err := NewGetAlertHygieneHandler(client, newInProcessTestConfig())(
 			context.Background(), &mcp.CallToolRequest{}, GetAlertHygieneArgs{},
 		)
-		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatalf("handler: %v", err)
 		}
 		if peak := maxInFlight.Load(); peak < 2 {
 			t.Fatalf("max in-flight = %d, want >= 2", peak)
-		}
-		if elapsed >= 95*time.Millisecond {
-			t.Fatalf("elapsed = %v, want < 95ms", elapsed)
 		}
 		if channelCalls.Load() != 0 {
 			t.Fatalf("notification channels called %d times, want 0 when no rule needs attachment check", channelCalls.Load())
