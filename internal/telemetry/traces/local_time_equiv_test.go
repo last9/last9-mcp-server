@@ -348,6 +348,43 @@ func TestProjectTraceTimesMatchesLegacy(t *testing.T) {
 	}
 }
 
+func TestProjectTraceTimesProjectsRawScalarsBesideRowsLikeLegacy(t *testing.T) {
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}
+	build := func() map[string]any {
+		return map[string]any{
+			"status":     json.RawMessage(`"success"`),
+			"created_at": json.RawMessage(`"2025-10-27T07:26:40.123Z"`),
+			"data": map[string]any{
+				"resultType": json.RawMessage(`"traces"`),
+				"start":      json.RawMessage(`1761550000123`),
+				"end":        json.RawMessage(`"later"`),
+				"result":     []json.RawMessage{json.RawMessage(`{"TraceId":"abc"}`)},
+			},
+		}
+	}
+	gotMap, wantMap := build(), build()
+	projectTraceTimes(req, gotMap)
+	legacyProjectTraceTimes(req, wantMap)
+
+	gotJSON, err := json.Marshal(gotMap)
+	if err != nil {
+		t.Fatalf("marshal got: %v", err)
+	}
+	wantJSON, err := json.Marshal(wantMap)
+	if err != nil {
+		t.Fatalf("marshal want: %v", err)
+	}
+	if got, want := canonicalizeJSON(t, gotJSON), canonicalizeJSON(t, wantJSON); !bytes.Equal(got, want) {
+		t.Fatalf("mismatch:\ngot:  %s\nwant: %s", got, want)
+	}
+	if _, ok := gotMap["created_at_local"]; !ok {
+		t.Fatalf("created_at_local missing: %s", gotJSON)
+	}
+	if _, ok := gotMap["data"].(map[string]any)["start_local"]; !ok {
+		t.Fatalf("data.start_local missing: %s", gotJSON)
+	}
+}
+
 func TestMarshalServiceTraceResponseByteIdenticalToLegacy(t *testing.T) {
 	reqKolkata := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}
 	reqNY := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "America/New_York"}}}
