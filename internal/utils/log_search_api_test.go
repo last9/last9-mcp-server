@@ -529,6 +529,24 @@ func TestDecodeLogSearchResponse_EdgeCasesAndCorruptJSON(t *testing.T) {
 			wantTrunc: nil,
 		},
 		{
+			name:      "null_metric_label_kept",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"volume":[{"metric":{"a":null,"b":"1"},"values":[[100,5]]}]}`,
+			wantVol:   true,
+			wantCount: 5,
+		},
+		{
+			name:      "null_series_is_empty_series",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"volume":[null]}`,
+			wantVol:   true,
+			wantCount: 0,
+		},
+		{
+			name:      "null_series_alongside_valid_series",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"volume":[null,{"metric":{},"values":[[100,4]]}]}`,
+			wantVol:   true,
+			wantCount: 4,
+		},
+		{
 			name:      "duplicate_query_result_and_volume_last_wins",
 			body:      `{"query_result":{"data":{"resultType":"streams","result":[1]}},"query_result":{"data":{"resultType":"streams","result":[]}},"volume":[{"metric":{},"values":[[100,99]]}],"volume":[{"metric":{},"values":[[200,3]]}]}`,
 			wantVol:   true,
