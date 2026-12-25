@@ -28,7 +28,9 @@ func ListLoops(ctx context.Context, c *last9api.Client, query string) ([]Summary
 	return filterSummaries(items, query), nil
 }
 
-// ListRunbooks calls GET /loops/loops?runbooks=true and filters by id, name, slug, or summary.
+// ListRunbooks calls GET /loops/loops?runbooks=true and keeps loops whose
+// runbook is enabled, filtered by id, name, slug, or summary. The opt-in check
+// is repeated here because a backend that ignores ?runbooks=true returns every loop.
 func ListRunbooks(ctx context.Context, c *last9api.Client, query string) ([]Summary, error) {
 	const op = "list loop runbooks"
 	var raw json.RawMessage
@@ -40,21 +42,16 @@ func ListRunbooks(ctx context.Context, c *last9api.Client, query string) ([]Summ
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" {
-		return items, nil
-	}
 	out := make([]Summary, 0, len(items))
 	for _, item := range items {
-		slug := ""
-		summary := ""
-		if item.Runbook != nil {
-			slug = item.Runbook.Slug
-			summary = item.Runbook.Summary
+		if item.Runbook == nil || !item.Runbook.Enabled {
+			continue
 		}
-		if strings.Contains(strings.ToLower(item.ID), q) ||
+		if q == "" ||
+			strings.Contains(strings.ToLower(item.ID), q) ||
 			strings.Contains(strings.ToLower(item.Name), q) ||
-			strings.Contains(strings.ToLower(slug), q) ||
-			strings.Contains(strings.ToLower(summary), q) {
+			strings.Contains(strings.ToLower(item.Runbook.Slug), q) ||
+			strings.Contains(strings.ToLower(item.Runbook.Summary), q) {
 			out = append(out, item)
 		}
 	}
