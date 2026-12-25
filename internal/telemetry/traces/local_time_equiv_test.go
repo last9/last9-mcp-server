@@ -301,7 +301,6 @@ func TestProjectTraceTimesMatchesLegacy(t *testing.T) {
 			projectTraceTimes(tc.req, gotMap)
 			legacyProjectTraceTimes(tc.req, wantMap)
 
-			// For the invalid JSON row, check raw fallback equality directly.
 			if strings.Contains(tc.name, "invalid json") {
 				gotRow := gotMap["data"].(map[string]any)["result"].([]json.RawMessage)[1]
 				wantRow := wantMap["data"].(map[string]any)["result"].([]any)[1].(json.RawMessage)
@@ -336,7 +335,6 @@ func TestProjectTraceTimesMatchesLegacy(t *testing.T) {
 			if !bytes.Equal(gotCanon, wantCanon) {
 				t.Fatalf("mismatch:\ngot:  %s\nwant: %s", gotCanon, wantCanon)
 			}
-			// Verify extractUniqueTraceIDs still works on post-projection result.
 			gotIDs := extractUniqueTraceIDs(gotMap, maxTraceLinksPerResponse)
 			wantIDs := legacyExtractUniqueTraceIDs(wantMap, maxTraceLinksPerResponse)
 			if !reflect.DeepEqual(gotIDs, wantIDs) {
