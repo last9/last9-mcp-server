@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -413,5 +414,77 @@ func TestDestructiveConfirmationStoreExpiryEvictionAndReorder(t *testing.T) {
 	}
 	if !store.consume("overflow", fillBase.Add(time.Millisecond)) {
 		t.Fatal("newly issued overflow entry missing")
+	}
+}
+
+func TestRegisteredLoopLifecyclePromptsOnlyBeforeGoingLive(t *testing.T) {
+	var writes atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"loop-1","version":3}`))
+	}))
+	t.Cleanup(api.Close)
+
+	server := newRegisterTestServer(t)
+	if _, err := registerTools(server, writeToolTestConfig(api.URL), api.Client()); err != nil {
+		t.Fatal(err)
+	}
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Server.Connect(context.Background(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serverSession.Close() })
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, &mcp.ClientOptions{
+		Capabilities:   formCapabilities,
+		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+	})
+	session, err := client.Connect(context.Background(), clientTransport, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	ctx := context.Background()
+
+	call := func(args map[string]any, state string, responses mcp.InputResponseMap) *mcp.CallToolResult {
+		t.Helper()
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "set_loop_lifecycle", Arguments: args, RequestState: state, InputResponses: responses})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	for name, args := range map[string]map[string]any{
+		"publish":        {"loop_id": "loop-1", "version": 3, "status": "published"},
+		"back to safe":   {"loop_id": "loop-1", "version": 3, "action_mode": "simulated"},
+		"invalid status": {"loop_id": "loop-1", "version": 3, "action_mode": "live", "status": "bogus"},
+	} {
+		if result := call(args, "", nil); len(result.InputRequests) != 0 {
+			t.Errorf("%s prompted the user: %#v", name, result.InputRequests)
+		}
+	}
+	if got := writes.Load(); got != 2 {
+		t.Fatalf("writes = %d, want 2: the invalid call must not reach the API", got)
+	}
+
+	live := map[string]any{"loop_id": "loop-1", "version": 3, "action_mode": "live", "confirm_live": true}
+	first := call(live, "", nil)
+	request, _ := first.InputRequests[destructiveConfirmationRequest].(*mcp.ElicitParams)
+	if request == nil || !strings.Contains(request.Message, "Make loop loop-1 live?") || writes.Load() != 2 {
+		t.Fatalf("result = %#v, writes = %d; want a prompt and no write, even with confirm_live set", first, writes.Load())
+	}
+	declined := call(live, first.RequestState, mcp.InputResponseMap{destructiveConfirmationRequest: &mcp.ElicitResult{Action: "decline"}})
+	if declined.IsError || writes.Load() != 2 {
+		t.Fatalf("declined result = %#v, writes = %d; want no write", declined, writes.Load())
+	}
+
+	delete(live, "confirm_live")
+	second := call(live, "", nil)
+	if accepted := call(live, second.RequestState, acceptConfirmation()); accepted.IsError || writes.Load() != 3 {
+		t.Fatalf("accepted result = %#v, writes = %d; want one write without a second confirmation", accepted, writes.Load())
 	}
 }
