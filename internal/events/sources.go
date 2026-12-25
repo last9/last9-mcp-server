@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
@@ -40,6 +41,9 @@ const (
 	minStreamPollMs     = int64(250)
 	defaultHeartbeatMs  = int64(30000)
 	maxSanitizedTextLen = 512
+	maxPollResultBytes  = 32 * 1024
+	// Room for resultType, nextPollMs and the truncation hint.
+	pollResultEnvelopeBytes = 1024
 )
 
 var (
@@ -264,16 +268,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		res.NextPollMs = changelogRefresh.Milliseconds()
 	}
 	if truncated {
-		res.Meta = map[string]any{
-			"truncationReason": truncationReason,
-			"hint": fmt.Sprintf(
-				"Events may have been omitted (%s); %s to backfill the gap and continue polling with the returned cursor.",
-				truncationReason, descriptor.backfillAction(),
-			),
-		}
-		if descriptor.RequiredTool != "" {
-			res.Meta["backfillTool"] = descriptor.RequiredTool
-		}
+		res.Meta = truncationMeta(descriptor, truncationReason)
 	}
 	if isBootstrap {
 		res.acceptedCursor = res.Cursor
@@ -282,6 +277,66 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 	call.result = res
 	return res, nil
+}
+
+// PollBounded is Poll for the events/poll request: it ends the batch early so the result stays under the response bound.
+func (m *Manager) PollBounded(ctx context.Context, params *PollEventsParams) (*PollEventsResult, error) {
+	res, err := m.Poll(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	size, keep := pollResultEnvelopeBytes, 0
+	for i, event := range res.Events {
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			return nil, err
+		}
+		size += len(encoded) + 1
+		// The result cursor repeats the last kept event's cursor.
+		cursorLen := 0
+		if event.Cursor != nil {
+			cursorLen = len(*event.Cursor)
+		}
+		if i > 0 && size+cursorLen > maxPollResultBytes {
+			break
+		}
+		if event.Cursor != nil {
+			keep = i + 1
+		}
+	}
+	if keep == 0 || keep == len(res.Events) {
+		return res, nil
+	}
+
+	// Poll shares res between concurrent callers, so cut a copy.
+	out := *res
+	out.Events = res.Events[:keep]
+	cursor := *out.Events[keep-1].Cursor
+	out.Cursor = &cursor
+	out.Truncated = true
+	out.Meta = maps.Clone(res.Meta)
+	if out.Meta == nil {
+		// Only the size cut truncated this page; the cursor resumes after its last event, so nothing needs a backfill.
+		out.Meta = map[string]any{
+			"truncationReason": "size_capped",
+			"hint":             "More events are waiting; poll again with the returned cursor.",
+		}
+	}
+	return &out, nil
+}
+
+func truncationMeta(descriptor EventDescriptor, reason string) map[string]any {
+	meta := map[string]any{
+		"truncationReason": reason,
+		"hint": fmt.Sprintf(
+			"Events may have been omitted (%s); %s to backfill the gap and continue polling with the returned cursor.",
+			reason, descriptor.backfillAction(),
+		),
+	}
+	if descriptor.RequiredTool != "" {
+		meta["backfillTool"] = descriptor.RequiredTool
+	}
+	return meta
 }
 
 func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, terminal cursorState) ([]EventOccurrence, string, bool, error) {
