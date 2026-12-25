@@ -265,13 +265,24 @@ const (
 	perfMetricCount
 )
 
-type perfDetailsJob struct {
+// perfDetailsMetricSpec is what every chunk job of one metric shares.
+type perfDetailsMetricSpec struct {
 	metric      perfDetailsMetricKind
-	chunk       perfDetailsChunk
-	query       string
 	label       string
 	parseErrMsg string
 	keyFn       func(map[string]string) (string, bool)
+}
+
+type perfDetailsJob struct {
+	perfDetailsMetricSpec
+	chunk perfDetailsChunk
+	query string
+}
+
+// perfDetailsUpstream is the client and config every chunk fetch queries through.
+type perfDetailsUpstream struct {
+	client *http.Client
+	cfg    models.Config
 }
 
 type perfDetailsJobOutput struct {
@@ -282,9 +293,9 @@ type perfDetailsJobOutput struct {
 
 var errPerfDetailsSiblingHardFail = errors.New("aborted after sibling query failed")
 
-func fetchPerfDetailsRangeChunk(ctx context.Context, client *http.Client, cfg models.Config, job perfDetailsJob) ([]TimeSeries, error) {
+func fetchPerfDetailsRangeChunk(ctx context.Context, up perfDetailsUpstream, job perfDetailsJob) ([]TimeSeries, error) {
 	httpResp, err := utils.MakePromRangeAPIQuery(
-		ctx, client, job.query, job.chunk.start, job.chunk.end, cfg,
+		ctx, up.client, job.query, job.chunk.start, job.chunk.end, up.cfg,
 		utils.PromResolution{MaxDataPoints: perfDetailsMaxDataPoints},
 	)
 	if err != nil {
@@ -308,12 +319,11 @@ func fetchPerfDetailsRangeChunk(ctx context.Context, client *http.Client, cfg mo
 
 func fetchPerfDetailsTopKChunk[V float64 | int64](
 	ctx context.Context,
-	client *http.Client,
-	cfg models.Config,
+	up perfDetailsUpstream,
 	job perfDetailsJob,
 	parseVal func(string) (V, bool),
 ) ([]map[string]V, error) {
-	httpResp, err := utils.MakePromInstantAPIQuery(ctx, client, job.query, job.chunk.end, cfg)
+	httpResp, err := utils.MakePromInstantAPIQuery(ctx, up.client, job.query, job.chunk.end, up.cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -517,31 +527,24 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 
 		numChunks := len(chunks)
 		jobs := make([]perfDetailsJob, 0, int(perfMetricCount)*numChunks)
-		addJobs := func(metric perfDetailsMetricKind, label, parseErrMsg string, keyFn func(map[string]string) (string, bool), build func(perfDetailsChunk) string) {
+		addJobs := func(spec perfDetailsMetricSpec, build func(perfDetailsChunk) string) {
 			for _, c := range chunks {
-				jobs = append(jobs, perfDetailsJob{
-					metric:      metric,
-					chunk:       c,
-					query:       build(c),
-					label:       label,
-					parseErrMsg: parseErrMsg,
-					keyFn:       keyFn,
-				})
+				jobs = append(jobs, perfDetailsJob{perfDetailsMetricSpec: spec, chunk: c, query: build(c)})
 			}
 		}
-		addJobs(perfMetricApdex, "service performance details apdex", "apdex score", nil, func(perfDetailsChunk) string { return apdexQuery })
-		addJobs(perfMetricResponseTimes, "service performance details response_times", "response times", nil, func(perfDetailsChunk) string { return rtQuery })
-		addJobs(perfMetricAvailability, "service performance details availability", "availability response", nil, func(perfDetailsChunk) string { return availabilityQuery })
-		addJobs(perfMetricThroughput, "service performance details throughput", "throughput response", nil, func(perfDetailsChunk) string { return throughputQuery })
-		addJobs(perfMetricErrorRate, "service performance details error_rate", "error rate response", nil, func(perfDetailsChunk) string { return errorRateQuery })
-		addJobs(perfMetricErrorPercent, "service performance details error_percent", "error percent response", nil, func(perfDetailsChunk) string { return errorPercentQuery })
-		addJobs(perfMetricTopRT, "service performance details top_operations_by_response_time", "", spanKindKeyFn, func(c perfDetailsChunk) string {
+		addJobs(perfDetailsMetricSpec{metric: perfMetricApdex, label: "service performance details apdex", parseErrMsg: "apdex score"}, func(perfDetailsChunk) string { return apdexQuery })
+		addJobs(perfDetailsMetricSpec{metric: perfMetricResponseTimes, label: "service performance details response_times", parseErrMsg: "response times"}, func(perfDetailsChunk) string { return rtQuery })
+		addJobs(perfDetailsMetricSpec{metric: perfMetricAvailability, label: "service performance details availability", parseErrMsg: "availability response"}, func(perfDetailsChunk) string { return availabilityQuery })
+		addJobs(perfDetailsMetricSpec{metric: perfMetricThroughput, label: "service performance details throughput", parseErrMsg: "throughput response"}, func(perfDetailsChunk) string { return throughputQuery })
+		addJobs(perfDetailsMetricSpec{metric: perfMetricErrorRate, label: "service performance details error_rate", parseErrMsg: "error rate response"}, func(perfDetailsChunk) string { return errorRateQuery })
+		addJobs(perfDetailsMetricSpec{metric: perfMetricErrorPercent, label: "service performance details error_percent", parseErrMsg: "error percent response"}, func(perfDetailsChunk) string { return errorPercentQuery })
+		addJobs(perfDetailsMetricSpec{metric: perfMetricTopRT, label: "service performance details top_operations_by_response_time", keyFn: spanKindKeyFn}, func(c perfDetailsChunk) string {
 			return fmt.Sprintf(
 				`topk(%d, quantile_over_time(0.95, sum by (span_name, messaging_system, rpc_system, span_kind,net_peer_name,process_runtime_name,db_system)(trace_endpoint_duration{service_name="%s", span_kind!='SPAN_KIND_INTERNAL', env=~"%s", quantile='p95'}[%s])))`,
 				topRTLimit, escSvc, escEnv, chunkWindowSelector(c),
 			)
 		})
-		addJobs(perfMetricTopErr, "service performance details top_operations_by_error_rate", "", spanKindKeyFn, func(c perfDetailsChunk) string {
+		addJobs(perfDetailsMetricSpec{metric: perfMetricTopErr, label: "service performance details top_operations_by_error_rate", keyFn: spanKindKeyFn}, func(c perfDetailsChunk) string {
 			windowSelector := chunkWindowSelector(c)
 			return fmt.Sprintf(
 				`sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
@@ -551,7 +554,7 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector,
 			)
 		})
-		addJobs(perfMetricTopErrors, "service performance details top_errors", "", topErrorsKeyFn, func(c perfDetailsChunk) string {
+		addJobs(perfDetailsMetricSpec{metric: perfMetricTopErrors, label: "service performance details top_errors", keyFn: topErrorsKeyFn}, func(c perfDetailsChunk) string {
 			windowSelector := chunkWindowSelector(c)
 			return fmt.Sprintf(
 				`sum by (exception_type)(sum by (exception_type, span_kind)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
@@ -563,6 +566,7 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 		})
 
 		singleChunk := !multiChunk
+		up := perfDetailsUpstream{client: client, cfg: cfg}
 		runCtx, cancelRun := context.WithCancelCause(ctx)
 		defer cancelRun(nil)
 		results := utils.RunChunksParallel(runCtx, make([]utils.TimeChunk, len(jobs)), perfDetailsMaxConcurrency,
@@ -578,11 +582,11 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				var jobErr error
 				switch job.metric {
 				case perfMetricTopRT:
-					out.topFloats, jobErr = fetchPerfDetailsTopKChunk(chunkCtx, client, cfg, job, parseFloatOK)
+					out.topFloats, jobErr = fetchPerfDetailsTopKChunk(chunkCtx, up, job, parseFloatOK)
 				case perfMetricTopErr, perfMetricTopErrors:
-					out.topInts, jobErr = fetchPerfDetailsTopKChunk(chunkCtx, client, cfg, job, parseIntOK)
+					out.topInts, jobErr = fetchPerfDetailsTopKChunk(chunkCtx, up, job, parseIntOK)
 				default:
-					out.series, jobErr = fetchPerfDetailsRangeChunk(chunkCtx, client, cfg, job)
+					out.series, jobErr = fetchPerfDetailsRangeChunk(chunkCtx, up, job)
 				}
 				if singleChunk && jobErr != nil {
 					var statusErr *chunkStatusError
