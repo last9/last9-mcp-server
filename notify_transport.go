@@ -31,6 +31,17 @@ func (r *sessionRegistry) addEventManager(manager *events.Manager) {
 	r.mu.Unlock()
 }
 
+func (r *sessionRegistry) startWebhookDispatcher() {
+	if r == nil {
+		return
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.recoveryManager != nil {
+		r.recoveryManager.StartWebhookDispatcher()
+	}
+}
+
 func (r *sessionRegistry) closeEventManagers() {
 	if r == nil {
 		return

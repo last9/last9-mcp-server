@@ -2,11 +2,13 @@ package loops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	apiloops "last9-mcp/internal/last9api/loops"
 	"last9-mcp/internal/models"
@@ -38,6 +40,28 @@ func (a *SetLoopLifecycleArgs) ConfirmationMessage() string {
 		return ""
 	}
 	return fmt.Sprintf("Make loop %s live? It will send real messages, tickets and API calls every time it runs.", id)
+}
+
+// NoElicitationLiveRefusal refuses action_mode=live when the server cannot ask
+// the user directly, pointing them to the Last9 UI instead of trusting confirm_live.
+func NoElicitationLiveRefusal(cfg models.Config) func(json.RawMessage) *mcp.CallToolResult {
+	return func(arguments json.RawMessage) *mcp.CallToolResult {
+		var args SetLoopLifecycleArgs
+		_ = json.Unmarshal(arguments, &args)
+		id := strings.TrimSpace(args.LoopID)
+		link := loopsDetailLink(cfg, id)
+		msg := fmt.Sprintf("Not changed: switching loop %q to action_mode=live requires direct user confirmation, which this client does not support.", id)
+		if link != "" {
+			msg += " Ask the user to switch it to live in the Last9 UI: " + link + " (you can still publish or enable it in simulated mode here)."
+		} else {
+			msg += " Ask the user to switch it to live in the Last9 UI (you can still publish or enable it in simulated mode here)."
+		}
+		result := utils.ToolErrorResult(msg)
+		if link != "" {
+			result.Meta = deeplink.ToMeta(link)
+		}
+		return result
+	}
 }
 
 func NewSetLoopLifecycleHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, SetLoopLifecycleArgs) (*mcp.CallToolResult, any, error) {
