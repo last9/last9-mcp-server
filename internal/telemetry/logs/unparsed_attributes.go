@@ -24,8 +24,19 @@ const (
 
 type attributeDiscoveryCache struct {
 	mu      sync.Mutex
-	entries map[attributeDiscoveryKey][]LogAttribute
+	entries map[attributeDiscoveryKey]discoveredAttributes
 	order   []attributeDiscoveryKey
+}
+
+// discoveredAttributes records the exact window discovery ran over, which can be
+// narrower than a later window sharing its bucketed key.
+type discoveredAttributes struct {
+	attributes       []LogAttribute
+	startSec, endSec int64
+}
+
+func (d discoveredAttributes) covers(startSec, endSec int64) bool {
+	return d.startSec <= startSec && endSec <= d.endSec
 }
 
 type attributeDiscoveryKey struct {
@@ -44,28 +55,28 @@ type unparsedAttributeCheck struct {
 }
 
 func newAttributeDiscoveryCache() *attributeDiscoveryCache {
-	return &attributeDiscoveryCache{entries: make(map[attributeDiscoveryKey][]LogAttribute)}
+	return &attributeDiscoveryCache{entries: make(map[attributeDiscoveryKey]discoveredAttributes)}
 }
 
-func (c *attributeDiscoveryCache) get(key attributeDiscoveryKey) ([]LogAttribute, bool) {
+func (c *attributeDiscoveryCache) get(key attributeDiscoveryKey) (discoveredAttributes, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	attributes, ok := c.entries[key]
-	return attributes, ok
+	discovered, ok := c.entries[key]
+	return discovered, ok
 }
 
-func (c *attributeDiscoveryCache) put(key attributeDiscoveryKey, attributes []LogAttribute) {
+func (c *attributeDiscoveryCache) put(key attributeDiscoveryKey, discovered discoveredAttributes) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, ok := c.entries[key]; ok {
-		c.entries[key] = attributes
+		c.entries[key] = discovered
 		return
 	}
 	if len(c.order) == maxAttributeDiscoveryCacheEntries {
 		delete(c.entries, c.order[0])
 		c.order = c.order[1:]
 	}
-	c.entries[key] = attributes
+	c.entries[key] = discovered
 	c.order = append(c.order, key)
 }
 
@@ -78,39 +89,25 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 	startSec, endSec := input.startMs/1000, input.endMs/1000
 	cappedStartSec := cappedAttributeDiscoveryStart(startSec, endSec)
 	service := mandatoryServiceEquality(input.stages)
-	attributes, ok := c.discover(ctx, input, service, cappedStartSec, endSec)
-	if !ok {
-		return nil
-	}
-	result := unparsedAttributeError(references, attributes)
+	result := c.checkWindow(ctx, input, references, service, cappedStartSec, endSec)
 	if result == nil || cappedStartSec == startSec {
 		return result
 	}
 	// The capped window covers only the most recent hour; a field seen earlier in
 	// the requested range is still valid, so confirm the miss before blocking.
-	attributes, ok = c.discover(ctx, input, service, startSec, endSec)
-	if !ok {
-		return nil
-	}
-	return unparsedAttributeError(references, attributes)
+	return c.checkWindow(ctx, input, references, service, startSec, endSec)
 }
 
-// discover serves the window's attributes from cache when possible; ok is false
-// when discovery fails, so the caller lets the query run unchecked.
-func (c *attributeDiscoveryCache) discover(ctx context.Context, input unparsedAttributeCheck, service string, startSec, endSec int64) ([]LogAttribute, bool) {
-	keyStartSec, keyEndSec := attributeDiscoveryKeyWindow(startSec, endSec)
-	cacheKey := attributeDiscoveryKey{
-		startSec: keyStartSec,
-		endSec:   keyEndSec,
-		index:    input.index,
-		service:  service,
-		region:   input.cfg.Region,
-	}
-	if token, ok := auth.RequestTokenFromContext(ctx); ok {
-		cacheKey.requestToken = sha256.Sum256([]byte(token))
-	}
-	if attributes, ok := c.get(cacheKey); ok {
-		return attributes, true
+// checkWindow lets a cached entry from a nearby window allow a query, but rejects
+// only from a discovery that spanned the whole window. A failed discovery lets the
+// query run unchecked.
+func (c *attributeDiscoveryCache) checkWindow(ctx context.Context, input unparsedAttributeCheck, references []string, service string, startSec, endSec int64) *mcp.CallToolResult {
+	cacheKey := newAttributeDiscoveryKey(ctx, input, service, startSec, endSec)
+	if cached, ok := c.get(cacheKey); ok {
+		result := unparsedAttributeError(references, cached.attributes)
+		if result == nil || cached.covers(startSec, endSec) {
+			return result
+		}
 	}
 	queryParams := url.Values{}
 	queryParams.Set("region", input.cfg.Region)
@@ -121,10 +118,25 @@ func (c *attributeDiscoveryCache) discover(ctx context.Context, input unparsedAt
 	}
 	attributes, err := discoverLogAttributes(ctx, input.client, input.cfg, attributeDiscoveryScope(service), startSec, endSec, input.index, queryParams)
 	if err != nil {
-		return nil, false
+		return nil
 	}
-	c.put(cacheKey, attributes)
-	return attributes, true
+	c.put(cacheKey, discoveredAttributes{attributes: attributes, startSec: startSec, endSec: endSec})
+	return unparsedAttributeError(references, attributes)
+}
+
+func newAttributeDiscoveryKey(ctx context.Context, input unparsedAttributeCheck, service string, startSec, endSec int64) attributeDiscoveryKey {
+	keyStartSec, keyEndSec := attributeDiscoveryKeyWindow(startSec, endSec)
+	key := attributeDiscoveryKey{
+		startSec: keyStartSec,
+		endSec:   keyEndSec,
+		index:    input.index,
+		service:  service,
+		region:   input.cfg.Region,
+	}
+	if token, ok := auth.RequestTokenFromContext(ctx); ok {
+		key.requestToken = sha256.Sum256([]byte(token))
+	}
+	return key
 }
 
 func unparsedAttributeError(references []string, attributes []LogAttribute) *mcp.CallToolResult {
