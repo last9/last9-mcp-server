@@ -230,20 +230,20 @@ func TestSummaryBudgetMathMatchesFormatJSON(t *testing.T) {
 	}
 	for i, m := range cases {
 		summary := m["summary"].(logSummary)
-		metaSizes, retainedLineBytes, exact := measureRetainedMetadata(m)
-		if !exact {
+		sizes := measureRetainedMetadata(m)
+		if !sizes.exact {
 			t.Fatalf("case %d: expected exact sizes", i)
 		}
 		_, summaryEntryLen, ok := jsonEntryLineBytes("summary", summary)
 		if !ok {
 			t.Fatalf("case %d: expected summary entry len", i)
 		}
-		got := 2 + retainedLineBytes + summaryEntryLen + 2
+		got := 2 + sizes.lineBytes + summaryEntryLen + 2
 		want := len(formatJSON(m))
 		if got != want {
 			t.Fatalf("case %d: got %d bytes, want %d\n%s", i, got, want, formatJSON(m))
 		}
-		for _, item := range metaSizes {
+		for _, item := range sizes.keys {
 			if gotFlat := item.flatSize; gotFlat != len(formatJSON(m[item.key])) {
 				t.Fatalf("case %d key %q: flatSize=%d, want %d", i, item.key, gotFlat, len(formatJSON(m[item.key])))
 			}
@@ -251,7 +251,7 @@ func TestSummaryBudgetMathMatchesFormatJSON(t *testing.T) {
 	}
 
 	nanMeta := map[string]any{"bad": math.NaN(), "summary": logSummary{Hint: "h"}}
-	if _, _, exact := measureRetainedMetadata(nanMeta); exact {
+	if measureRetainedMetadata(nanMeta).exact {
 		t.Fatal("expected exact=false for NaN value")
 	}
 	dropped := dropLargestMetadata(map[string]any{"big": strings.Repeat("x", maxSummaryChars), "small": 1, "bad": math.NaN()}, logSummary{})

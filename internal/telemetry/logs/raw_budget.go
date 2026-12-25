@@ -15,6 +15,8 @@ const sdkResultTypeBytes = len(`,"resultType":"complete"`)
 type rawResultBudget struct {
 	count        int
 	responseMode string
+	// upperBound, when positive, caps the prefix search below count.
+	upperBound int
 }
 
 func boundResult(full *mcp.CallToolResult, info *mcp.Implementation) (*mcp.CallToolResult, error) {
@@ -29,10 +31,6 @@ func boundResult(full *mcp.CallToolResult, info *mcp.Implementation) (*mcp.CallT
 }
 
 func boundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.Implementation, prefix func(int) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
-	return boundRawResultWithUpperBound(full, budget, budget.count, info, prefix)
-}
-
-func boundRawResultWithUpperBound(full *mcp.CallToolResult, budget rawResultBudget, upperBound int, info *mcp.Implementation, prefix func(int) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
 	if !textContentExceedsRawLimit(full) {
 		n, err := rawResultSize(full, info)
 		if err != nil {
@@ -44,7 +42,10 @@ func boundRawResultWithUpperBound(full *mcp.CallToolResult, budget rawResultBudg
 	}
 	var best *mcp.CallToolResult
 	first := full
-	high := min(max(upperBound, 1), budget.count)
+	high := budget.count
+	if budget.upperBound > 0 {
+		high = min(budget.upperBound, budget.count)
+	}
 	for low := 1; low <= high; {
 		mid := low + (high-low)/2
 		candidate, err := prefix(mid)

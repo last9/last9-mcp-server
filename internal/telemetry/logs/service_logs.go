@@ -288,8 +288,8 @@ func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundReque
 			limitedMeta["last9/coverage"] = coverage
 		}
 	}
-	budget := rawResultBudget{count: count, responseMode: logResponseModeRaw}
-	return boundRawResultWithUpperBound(full, budget, upperBound, r.info, func(n int) (*mcp.CallToolResult, error) {
+	budget := rawResultBudget{count: count, responseMode: logResponseModeRaw, upperBound: upperBound}
+	return boundRawResult(full, budget, r.info, func(n int) (*mcp.CallToolResult, error) {
 		limited := *r.logs
 		limited.Logs = r.logs.Logs[:n]
 		limited.Count = n

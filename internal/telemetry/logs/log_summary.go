@@ -130,6 +130,14 @@ type metadataKeySize struct {
 	entryLen int
 }
 
+// retainedMetadataSizes caches each retained key's exact formatJSON line
+// bytes; exact is false when a value fails to marshal and sizes are unknown.
+type retainedMetadataSizes struct {
+	keys      []metadataKeySize
+	lineBytes int
+	exact     bool
+}
+
 type indentCountWriter struct {
 	bytes    int
 	newlines int
@@ -178,12 +186,12 @@ func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, sc
 		return cmp.Compare(b.windows[0].count, a.windows[0].count)
 	})
 	summarized := retained
-	metaSizes, retainedLineBytes, exactSizes := measureRetainedMetadata(summarized)
+	sizes := measureRetainedMetadata(summarized)
 	base := newLogSummary(entries, scope)
 	for topN, samples := maxSummaryPatterns, maxSummaryPatternSamples; ; {
 		summary := base.withRankedPatterns(ranked, topN, samples)
 		summarized["summary"] = summary
-		if summaryWithinBudget(summarized, summary, retainedLineBytes, exactSizes) {
+		if summaryWithinBudget(summarized, summary, sizes) {
 			return summarized, true
 		}
 		if topN == 1 && samples == 0 {
@@ -192,7 +200,7 @@ func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, sc
 				base.DroppedFields = append(base.DroppedFields, "matched_term_counts")
 				continue
 			}
-			return dropLargestMetadataCached(summarized, summary, metaSizes, retainedLineBytes, exactSizes), true
+			return dropLargestMetadataCached(summarized, summary, sizes), true
 		}
 		if samples > 1 || topN == 1 {
 			samples--
@@ -202,27 +210,26 @@ func summarizeLogEntries(retained map[string]interface{}, entries []LogEntry, sc
 	}
 }
 
-func measureRetainedMetadata(summarized map[string]interface{}) ([]metadataKeySize, int, bool) {
-	sizes := make([]metadataKeySize, 0, len(summarized))
-	retainedLineBytes := 0
+func measureRetainedMetadata(summarized map[string]interface{}) retainedMetadataSizes {
+	sizes := retainedMetadataSizes{keys: make([]metadataKeySize, 0, len(summarized)), exact: true}
 	for key, val := range summarized {
 		if key == "summary" {
 			continue
 		}
 		flatLen, entryLen, ok := jsonEntryLineBytes(key, val)
 		if !ok {
-			return nil, 0, false
+			return retainedMetadataSizes{}
 		}
-		sizes = append(sizes, metadataKeySize{key: key, flatSize: flatLen, entryLen: entryLen})
-		retainedLineBytes += entryLen + 2
+		sizes.keys = append(sizes.keys, metadataKeySize{key: key, flatSize: flatLen, entryLen: entryLen})
+		sizes.lineBytes += entryLen + 2
 	}
-	return sizes, retainedLineBytes, true
+	return sizes
 }
 
-func summaryWithinBudget(summarized map[string]interface{}, summary logSummary, retainedLineBytes int, exactSizes bool) bool {
-	if exactSizes {
+func summaryWithinBudget(summarized map[string]interface{}, summary logSummary, sizes retainedMetadataSizes) bool {
+	if sizes.exact {
 		if _, entryLen, ok := jsonEntryLineBytes("summary", summary); ok {
-			return 2+retainedLineBytes+entryLen+2 <= maxSummaryChars
+			return 2+sizes.lineBytes+entryLen+2 <= maxSummaryChars
 		}
 	}
 	return len(formatJSON(summarized)) <= maxSummaryChars
@@ -231,12 +238,11 @@ func summaryWithinBudget(summarized map[string]interface{}, summary logSummary, 
 // dropLargestMetadata removes retained top-level keys, largest first, until
 // the result fits; the summary names each one so the caller can ask for raw.
 func dropLargestMetadata(summarized map[string]interface{}, summary logSummary) map[string]interface{} {
-	metaSizes, retainedLineBytes, exactSizes := measureRetainedMetadata(summarized)
-	return dropLargestMetadataCached(summarized, summary, metaSizes, retainedLineBytes, exactSizes)
+	return dropLargestMetadataCached(summarized, summary, measureRetainedMetadata(summarized))
 }
 
-func dropLargestMetadataCached(summarized map[string]interface{}, summary logSummary, metaSizes []metadataKeySize, retainedLineBytes int, exactSizes bool) map[string]interface{} {
-	if !exactSizes {
+func dropLargestMetadataCached(summarized map[string]interface{}, summary logSummary, sizes retainedMetadataSizes) map[string]interface{} {
+	if !sizes.exact {
 		keys := slices.DeleteFunc(slices.Collect(maps.Keys(summarized)), func(key string) bool { return key == "summary" })
 		sizes := make(map[string]int, len(keys))
 		for _, key := range keys {
@@ -253,15 +259,15 @@ func dropLargestMetadataCached(summarized map[string]interface{}, summary logSum
 		}
 		return summarized
 	}
-	slices.SortFunc(metaSizes, func(a, b metadataKeySize) int {
+	slices.SortFunc(sizes.keys, func(a, b metadataKeySize) int {
 		return cmp.Or(cmp.Compare(b.flatSize, a.flatSize), strings.Compare(a.key, b.key))
 	})
-	for _, item := range metaSizes {
-		if summaryWithinBudget(summarized, summary, retainedLineBytes, true) {
+	for _, item := range sizes.keys {
+		if summaryWithinBudget(summarized, summary, sizes) {
 			break
 		}
 		delete(summarized, item.key)
-		retainedLineBytes -= item.entryLen + 2
+		sizes.lineBytes -= item.entryLen + 2
 		summary.DroppedFields = append(summary.DroppedFields, item.key)
 		summarized["summary"] = summary
 	}
