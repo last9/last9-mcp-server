@@ -64,7 +64,7 @@ func TestListLoopRunbooks_DropsLoopsNotOptedIn(t *testing.T) {
 
 func TestInvokeLoopRunbook_DryRunHappyPath(t *testing.T) {
 	api, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
-		"GET /loops/loops":              {body: fakeRunbooksListBody},
+		"GET /loops/loops":                {body: fakeRunbooksListBody},
 		"POST /loops/loops/loop-dry/runs": {body: `{"run":{"id":"run-rb-1","status":"completed","dryRun":true}}`},
 	})
 	result, _, err := NewInvokeLoopRunbookHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, InvokeLoopRunbookArgs{
@@ -85,7 +85,7 @@ func TestInvokeLoopRunbook_DryRunHappyPath(t *testing.T) {
 
 func TestInvokeLoopRunbook_ValidatesInputsAndGovernance(t *testing.T) {
 	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
-		"GET /loops/loops":               {body: fakeRunbooksListBody},
+		"GET /loops/loops":                 {body: fakeRunbooksListBody},
 		"POST /loops/loops/loop-live/runs": {body: `{"run":{"id":"run-rb-2","status":"running","dryRun":false}}`},
 	})
 	handler := NewInvokeLoopRunbookHandler(srv.Client(), testCfg(srv.URL))
