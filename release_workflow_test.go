@@ -341,3 +341,16 @@ func TestDockerBuildCacheGoesThroughBuildPushAction(t *testing.T) {
 		}
 	}
 }
+
+// Cache mounts are not exported to the gha cache, and release runners start
+// empty. A mount at /go/pkg/mod would keep downloaded modules out of the
+// cached `go mod download` layer and hide them from the build step.
+func TestDockerfileKeepsModulesInCachedLayer(t *testing.T) {
+	raw, err := os.ReadFile("Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "target=/go/pkg/mod") {
+		t.Error("Dockerfile must not cache-mount /go/pkg/mod; modules belong in the layer the gha cache restores")
+	}
+}
