@@ -134,6 +134,9 @@ func parse(index string) (parsedIndex, error) {
 		if id == "" {
 			return parsedIndex{}, fmt.Errorf("index must include a physical index id after %q", physicalIDPrefix)
 		}
+		if id == utils.DefaultLogIndexName {
+			return parsedIndex{}, nil
+		}
 		return parsedIndex{
 			kind:        kindPhysical,
 			name:        id,

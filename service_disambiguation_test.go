@@ -121,7 +121,7 @@ func TestRegisteredServiceDisambiguationRoundTrip(t *testing.T) {
 		Name: "get_service_logs", Arguments: map[string]any{"service_name": "checkout"}, RequestState: first.RequestState,
 		InputResponses: mcp.InputResponseMap{serviceChoiceRequest: &mcp.ElicitResult{Action: "accept", Content: map[string]any{serviceChoiceRequest: "checkout-api"}}},
 	})
-	if err != nil || second.NeedsInput() || !strings.Contains(toolResultText(second), `"count": 1`) {
+	if err != nil || second.NeedsInput() || !strings.Contains(toolResultText(second), `"count":1`) {
 		t.Fatalf("second=%#v err=%v", second, err)
 	}
 }
