@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -155,7 +154,7 @@ func fetchKPI(
 		return kpiResponse{}, utils.NewUpstreamHTTPError(resp, "kpi lookup")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return kpiResponse{}, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -234,7 +233,7 @@ func fetchAlertConfig(
 		return nil, utils.NewUpstreamHTTPError(resp, "alert config")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -289,7 +288,7 @@ func fetchAlertGroupEntities(
 		return nil, utils.NewUpstreamHTTPError(resp, "entity lookup")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
