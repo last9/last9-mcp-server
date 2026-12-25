@@ -3,10 +3,16 @@ package events
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"last9-mcp/internal/models"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 )
@@ -106,5 +112,150 @@ func TestAPISubscriptionStoreReportsUncertainWriteOutcome(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestAPISubscriptionStoreListActiveReportsUnavailable(t *testing.T) {
+	client := &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		}),
+	}
+	store := NewAPISubscriptionStore(client, testConfig("https://api.example.test"))
+	_, err := store.ListActive(context.Background())
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("error = %v, want JSON-RPC error", err)
+	}
+	if rpcErr.Code != CodeUnsupported || !strings.Contains(rpcErr.Message, "unavailable") {
+		t.Fatalf("error = %v, want unavailable capability error", rpcErr)
+	}
+}
+
+func TestNextWebhookPollInterval(t *testing.T) {
+	base := 10 * time.Second
+	unsupported := NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", webhookUnavailableErrorData())
+	transient := errors.New("temporary failure")
+
+	cases := []struct {
+		name    string
+		current time.Duration
+		active  int
+		err     error
+		want    time.Duration
+	}{
+		{"active resets backoff", 60 * time.Second, 2, nil, base},
+		{"active with delivery error keeps base", base, 1, transient, base},
+		{"empty doubles", base, 0, nil, 20 * time.Second},
+		{"empty caps at 6x", 40 * time.Second, 0, nil, 60 * time.Second},
+		{"transient error caps at 6x", 40 * time.Second, 0, transient, 60 * time.Second},
+		{"unsupported doubles past 6x", 40 * time.Second, 0, unsupported, 80 * time.Second},
+		{"unsupported caps at 60x", 320 * time.Second, 0, unsupported, 600 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := nextWebhookPollInterval(base, tc.current, tc.active, tc.err); got != tc.want {
+				t.Fatalf("nextWebhookPollInterval = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+type countingListStore struct {
+	calls atomic.Int32
+	subs  []SubscriptionRecord
+	err   error
+}
+
+func (s *countingListStore) CreateOrRefresh(_ context.Context, r SubscriptionRecord) (SubscriptionRecord, error) {
+	return r, nil
+}
+func (s *countingListStore) Delete(context.Context, string) error { return nil }
+func (s *countingListStore) ListActive(context.Context) ([]SubscriptionRecord, error) {
+	s.calls.Add(1)
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.subs, nil
+}
+func (s *countingListStore) Deliver(context.Context, SubscriptionRecord, EventOccurrence, string) error {
+	return nil
+}
+func (s *countingListStore) CommitCursor(context.Context, SubscriptionRecord, string) error {
+	return nil
+}
+
+func TestWebhookDispatcherKeepsBaseIntervalWhenOneDeliveryFails(t *testing.T) {
+	store := &countingListStore{subs: []SubscriptionRecord{{ID: "sub-1", EventName: "unknown_event"}}}
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(store)
+
+	active, err := mgr.dispatchScheduledWebhooks(context.Background())
+	if active != 1 || err == nil {
+		t.Fatalf("dispatch = (%d, %v), want 1 active subscription and a delivery error", active, err)
+	}
+	base := 10 * time.Second
+	if got := nextWebhookPollInterval(base, base, active, err); got != base {
+		t.Fatalf("nextWebhookPollInterval = %v, want %v while subscriptions are active", got, base)
+	}
+}
+
+func TestWebhookDispatcher404BacksOffWithoutErrorLogs(t *testing.T) {
+	previousLogger := slog.Default()
+	handler := &webhookLogHandler{records: make(chan slog.Record, 16)}
+	slog.SetDefault(slog.New(handler))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
+	store := &countingListStore{
+		err: NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", webhookUnavailableErrorData()),
+	}
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(store)
+	mgr.SetWebhookTimingForTests(5)
+	mgr.StartWebhookDispatcher()
+	time.Sleep(120 * time.Millisecond)
+	mgr.Close()
+
+	if got := len(handler.records); got != 0 {
+		t.Fatalf("404 webhook poll logged %d errors, want 0", got)
+	}
+	calls := store.calls.Load()
+	if calls < 1 || calls > 6 {
+		t.Fatalf("404 webhook poll calls over 120ms (5ms base) = %d, want between 1 and 6 with backoff", calls)
+	}
+}
+
+func TestStartWebhookDispatcherWakesBackedOffPoller(t *testing.T) {
+	store := &countingListStore{}
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(store)
+	// An hour-long base interval means only a wake can trigger the second poll.
+	mgr.SetWebhookTimingForTests(time.Hour.Milliseconds())
+	mgr.StartWebhookDispatcher()
+	t.Cleanup(mgr.Close)
+	waitForListCalls(t, store, 1)
+
+	mgr.StartWebhookDispatcher()
+	waitForListCalls(t, store, 2)
+}
+
+func waitForListCalls(t *testing.T, store *countingListStore, want int32) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for store.calls.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("ListActive calls = %d, want %d", store.calls.Load(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
