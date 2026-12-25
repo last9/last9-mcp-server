@@ -301,6 +301,22 @@ func TestPatternTextMatchesJSONUnmarshal(t *testing.T) {
 	}
 }
 
+func TestExtractPatternJSONMessageCoversEveryMessageKey(t *testing.T) {
+	fields := make([]string, 0, len(patternJSONMessageKeys))
+	for _, key := range patternJSONMessageKeys {
+		got, ok := extractPatternJSONMessage(`{"` + key + `":"value of ` + key + `"}`)
+		if !ok || got != "value of "+key {
+			t.Errorf("key %q: got (%q, %v), want fast-path value", key, got, ok)
+		}
+		fields = append([]string{`"` + key + `":"value of ` + key + `"`}, fields...)
+	}
+	// Listed in reverse, so the first key of patternJSONMessageKeys must still win.
+	want := "value of " + patternJSONMessageKeys[0]
+	if got, ok := extractPatternJSONMessage("{" + strings.Join(fields, ",") + "}"); !ok || got != want {
+		t.Errorf("priority: got (%q, %v), want %q", got, ok, want)
+	}
+}
+
 func TestTruncatePatternTextMatchesRuneSlice(t *testing.T) {
 	cases := []string{
 		"",

@@ -39,7 +39,7 @@ var patternMasks = []struct {
 	{"", regexp.MustCompile(`\b\d+(\.\d+)?\b`)},
 }
 
-var patternJSONMessageKeys = []string{"message", "msg", "log", "event", "error", "err"}
+var patternJSONMessageKeys = [...]string{"message", "msg", "log", "event", "error", "err"}
 
 // LogPatternStats is one pattern's footprint in one sampled window.
 type LogPatternStats struct {
@@ -306,25 +306,6 @@ func patternText(message string) string {
 	return message
 }
 
-func patternMessageKeyIndex(key string) int {
-	switch key {
-	case "message":
-		return 0
-	case "msg":
-		return 1
-	case "log":
-		return 2
-	case "event":
-		return 3
-	case "error":
-		return 4
-	case "err":
-		return 5
-	default:
-		return -1
-	}
-}
-
 // extractPatternJSONMessage scans top-level JSON fields without allocating a
 // map; ok=false delegates escapes, non-ASCII, deep nesting, and errors to encoding/json.
 func extractPatternJSONMessage(s string) (string, bool) {
@@ -338,7 +319,7 @@ func extractPatternJSONMessage(s string) (string, bool) {
 	if s[i] == '}' {
 		return "", skipJSONSpace(s, i+1) == len(s)
 	}
-	var values [6]string
+	var values [len(patternJSONMessageKeys)]string
 	for {
 		key, next, ok := scanSimpleJSONString(s, i)
 		if !ok {
@@ -352,7 +333,7 @@ func extractPatternJSONMessage(s string) (string, bool) {
 		if i >= len(s) {
 			return "", false
 		}
-		if idx := patternMessageKeyIndex(key); idx >= 0 {
+		if idx := slices.Index(patternJSONMessageKeys[:], key); idx >= 0 {
 			if s[i] == '"' {
 				val, vnext, ok := scanSimpleJSONString(s, i)
 				if !ok {
