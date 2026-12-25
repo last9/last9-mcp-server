@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 
 const (
 	IndexURL      = "https://last9.io/docs-index.json"
+	IndexURLEnv   = "LAST9_DOCS_INDEX_URL"
 	maxIndexBytes = 16 << 20
 	fetchTimeout  = 10 * time.Second
 )
@@ -66,7 +68,15 @@ type SearchDocsArgs struct {
 }
 
 func NewSearchDocsHandler(client *http.Client, _ models.Config) func(context.Context, *mcp.CallToolRequest, SearchDocsArgs) (*mcp.CallToolResult, any, error) {
-	return newSearchDocsHandler(NewFetcher(client, IndexURL))
+	return newSearchDocsHandler(NewFetcher(client, indexURL()))
+}
+
+// indexURL lets QA point search_docs at a fault-injecting proxy; production leaves it unset.
+func indexURL() string {
+	if v := strings.TrimSpace(os.Getenv(IndexURLEnv)); v != "" {
+		return v
+	}
+	return IndexURL
 }
 
 func newSearchDocsHandler(fetcher *Fetcher) func(context.Context, *mcp.CallToolRequest, SearchDocsArgs) (*mcp.CallToolResult, any, error) {

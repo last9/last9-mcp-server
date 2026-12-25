@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/models"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -63,6 +65,35 @@ func TestSearchDocsHandlerOutputAndValidation(t *testing.T) {
 	}
 	if _, _, err := handler(context.Background(), nil, SearchDocsArgs{Query: "  "}); err == nil {
 		t.Fatal("empty query accepted")
+	}
+}
+
+func TestSearchDocsHandlerIndexURLOverride(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, fixtureIndex)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv(IndexURLEnv, " "+srv.URL+" ")
+
+	handler := NewSearchDocsHandler(srv.Client(), models.Config{})
+	result, _, err := handler(context.Background(), nil, SearchDocsArgs{Query: "promql"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := result.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "https://last9.io/docs/prometheus/#promql") {
+		t.Fatalf("result = %s", text)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("override server got %d requests, want 1", got)
+	}
+
+	for _, v := range []string{"", "  "} {
+		t.Setenv(IndexURLEnv, v)
+		if got := indexURL(); got != IndexURL {
+			t.Errorf("indexURL() with %s=%q = %q, want %q", IndexURLEnv, v, got, IndexURL)
+		}
 	}
 }
 
