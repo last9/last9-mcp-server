@@ -29,7 +29,7 @@ const (
 // are the only description size budgets; add none elsewhere.
 var descriptionBudgetOverrides = map[string]int{
 	"get_logs":         3858,
-	"get_service_logs": 2735,
+	"get_service_logs": 2742,
 	"get_traces":       3156,
 }
 

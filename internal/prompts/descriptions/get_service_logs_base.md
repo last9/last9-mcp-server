@@ -12,7 +12,7 @@ Fetch log lines for one named service, including HTTP errors by status code or c
 
 **Severity-less exceptions:** Do not use this tool when `get_exceptions` returns client-side exception symptoms and the service logs a level in JSON Body because SeverityText is empty. Use `get_logs` to parse the level, filter ERROR/FATAL/CRITICAL, and aggregate.
 
-**Lines:** For last/first N lines, use `response_mode: "raw"` with `limit: N`; for exact text requests, use `raw`; for other requests, omit `response_mode`. Max 32KB; >20→summary.
+**Lines:** For last/first N lines, use `response_mode: "raw"` with `limit: N`; for exact text requests, use `raw`; for other requests, omit `response_mode`. Max 32000 bytes; >20→summary.
 
 Body search requires lookback_minutes or start_time_iso. Use `start_time_iso`+`end_time_iso` (RFC3339) for absolute windows. Query indexes matching log_index_envs separately. Omit unknown index.
 
