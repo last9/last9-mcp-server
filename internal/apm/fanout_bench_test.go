@@ -457,19 +457,21 @@ func runErrorAndCancelSuite(
 		srv.CloseClientConnections()
 		srv.Close()
 		client.CloseIdleConnections()
-		deadline := time.Now().Add(500 * time.Millisecond)
-		for runtime.NumGoroutine() > baseGoroutines+4 && time.Now().Before(deadline) {
+		// Transport connection goroutines exit asynchronously after Close, so
+		// assert on the settled sample rather than a fresh, racy reading.
+		after := runtime.NumGoroutine()
+		for deadline := time.Now().Add(2 * time.Second); after > baseGoroutines+4 && time.Now().Before(deadline); after = runtime.NumGoroutine() {
 			time.Sleep(10 * time.Millisecond)
 		}
 		mu.Lock()
 		gotCanceled := canceled
 		mu.Unlock()
 		t.Logf("%s cancelled_ctx: server_canceled=%d goroutines_before=%d goroutines_after=%d",
-			name, gotCanceled, baseGoroutines, runtime.NumGoroutine())
+			name, gotCanceled, baseGoroutines, after)
 		if gotCanceled == 0 {
 			t.Fatal("expected at least one server handler to observe cancellation")
 		}
-		if after := runtime.NumGoroutine(); after > baseGoroutines+4 {
+		if after > baseGoroutines+4 {
 			t.Fatalf("possible goroutine leak: before=%d after=%d", baseGoroutines, after)
 		}
 	})
