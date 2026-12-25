@@ -68,6 +68,15 @@ func newIndexCache() *indexCache {
 	return &indexCache{entries: make(map[indexCacheKey]cachedIndexes)}
 }
 
+// ResetCache drops every cached index list. Tests in other packages call it so
+// each test sees its own upstream lookups instead of another test's entries.
+func ResetCache() {
+	c := defaultIndexCache
+	c.mu.Lock()
+	clear(c.entries)
+	c.mu.Unlock()
+}
+
 func makeIndexCacheKey(ctx context.Context, cfg models.Config, k kind) (indexCacheKey, bool) {
 	if strings.TrimSpace(cfg.APIBaseURL) == "" || strings.TrimSpace(cfg.Region) == "" || cfg.TokenManager == nil {
 		return indexCacheKey{}, false
