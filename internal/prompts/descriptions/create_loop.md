@@ -8,4 +8,4 @@ Job shortcuts: `create_alert_investigation_loop`, `create_dashboard_report_loop`
 
 Without `template_slug`, `name` is required and the loop graph is empty. Never invent Slack channels or recipients; missing params surface as `setup_gaps`.
 
-Returns `loop_id`, `name`, `status`, `enabled`, `action_mode`, `setup_gaps`, `next_steps`. On a timeout or connection error the create may or may not have been applied; check by name with get_loop before retrying.
+Returns `loop_id`, `name`, `status`, `enabled`, `action_mode`, `setup_gaps`, `next_steps`. On a timeout or connection error the create may or may not have been applied; check by name with list_loops (query) before retrying.
