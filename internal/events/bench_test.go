@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -444,6 +445,11 @@ func TestSanitizeTextMatchesLegacyRegex(t *testing.T) {
 		"a < b > c",
 		"a <script> <script> nested </script> rest",
 		"</script>stray close",
+		"<a <script>x</script> b>",
+		"<b <script>x</script>",
+		"a <script>x</style> b> c",
+		"<ſcript>x</ſcript>after",
+		"<script>x</ſtyle>after",
 		"\u00a0hello\u00a0world\u00a0",
 		strings.Repeat("x", 512) + "   ",
 		strings.Repeat("x", 512) + "   y",
@@ -458,6 +464,28 @@ func TestSanitizeTextMatchesLegacyRegex(t *testing.T) {
 			want := legacy(raw, limit)
 			if got != want {
 				t.Fatalf("case %d limit=%d: got %q, want %q", i, limit, got, want)
+			}
+		}
+	}
+
+	// Random markup built from the tokens the scanner branches on, so tag, block
+	// and whitespace interactions the fixed cases miss are still compared.
+	tokens := []string{
+		"<", ">", "<>", "<b>", "</b>", "<script>", "<SCRIPT x>", "<style>", "<ſcript>",
+		"</script>", "</STYLE>", "</ſtyle>", "x", "ok", " ", "  ", "\t", "\n", "\v", " ", "é",
+	}
+	rng := rand.New(rand.NewPCG(990, 1))
+	for i := range 20000 {
+		var sb strings.Builder
+		for range rng.IntN(12) {
+			sb.WriteString(tokens[rng.IntN(len(tokens))])
+		}
+		raw := sb.String()
+		for _, limit := range []int{0, 3} {
+			got := sanitizeText(raw, limit)
+			want := legacy(raw, limit)
+			if got != want {
+				t.Fatalf("random case %d limit=%d %q: got %q, want %q", i, limit, raw, got, want)
 			}
 		}
 	}
