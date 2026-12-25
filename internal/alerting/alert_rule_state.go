@@ -317,7 +317,7 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 				finalResults[ruleID] = dps
 			}
 		}
-		formattedBytes, err := json.MarshalIndent(finalResults, "", "  ")
+		formattedBytes, err := json.Marshal(finalResults)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal results: %w", err)
 		}

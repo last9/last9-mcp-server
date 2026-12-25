@@ -186,7 +186,7 @@ func TestErrorWorkflowsRenderTheSharedLogNoveltyText(t *testing.T) {
 	if err := partials.ExecuteTemplate(&shared, "logNovelty", args); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(shared.String(), "get_emerging_log_patterns(service_name=checkout, env=prod)") {
+	if !strings.Contains(shared.String(), "get_emerging_log_patterns(service_name=checkout, env=prod, FILTER)") {
 		t.Fatalf("logNovelty should render the scoped novelty call:\n%s", shared.String())
 	}
 
@@ -201,6 +201,56 @@ func TestErrorWorkflowsRenderTheSharedLogNoveltyText(t *testing.T) {
 	} {
 		if !strings.Contains(got, shared.String()) {
 			t.Errorf("%s should render the shared logNovelty text verbatim:\n%s", name, got)
+		}
+	}
+}
+
+// A service's log env label can differ from its trace env, so an env-scoped
+// pattern call can sample zero lines. Without a retry the model reports
+// "no new or changed log templates" for a window it never read.
+func TestLogNoveltyRetriesWithoutEnvWhenNothingWasSampled(t *testing.T) {
+	partials := template.Must(template.New("partials").Parse(prompts.WorkflowPartials))
+	render := func(args map[string]string) string {
+		var out bytes.Buffer
+		if err := partials.ExecuteTemplate(&out, "logNovelty", args); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+
+	const retry = "If both calls return sampled_lines 0, repeat them once without env"
+	withEnv := render(map[string]string{"service": "checkout", "env": "prod", "time": "1h"})
+	retryAt, reportAt := strings.Index(withEnv, retry), strings.Index(withEnv, `"no new or changed log templates"`)
+	if retryAt < 0 || reportAt < 0 || retryAt > reportAt {
+		t.Errorf("with env, the env-less retry should come before the empty-result report:\n%s", withEnv)
+	}
+	if withoutEnv := render(map[string]string{"service": "checkout", "time": "1h"}); strings.Contains(withoutEnv, retry) {
+		t.Errorf("without env there is nothing to drop, so no retry:\n%s", withoutEnv)
+	}
+}
+
+// Splicing a multi-line define into a sentence leaks template whitespace into
+// the served text: a line that starts mid-sentence with a space, or a doubled
+// blank line where the define's trailing newline meets the template's own.
+func TestErrorWorkflowsRenderCleanLayout(t *testing.T) {
+	args := map[string]string{"service": "checkout", "env": "prod", "time": "1h"}
+	diagnose, err := DiagnoseErrorRate.Handler(context.Background(), &mcp.GetPromptRequest{Params: &mcp.GetPromptParams{Arguments: args}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]string{
+		"diagnose-error-rate":    diagnose.Messages[0].Content.(*mcp.TextContent).Text,
+		"on-call-runbook errors": renderOnCallRunbook(t, map[string]string{"symptom": "errors", "service": "checkout", "env": "prod", "time": "1h"}),
+		"on-call-runbook weird":  renderOnCallRunbook(t, map[string]string{"symptom": "weird", "service": "checkout", "env": "prod", "time": "1h"}),
+	} {
+		if strings.Contains(got, "\n\n\n") {
+			t.Errorf("%s renders a doubled blank line:\n%s", name, got)
+		}
+		for _, ln := range strings.Split(got, "\n") {
+			// Indented lines are list items or step continuations: three spaces.
+			if strings.HasPrefix(ln, " ") && !strings.HasPrefix(ln, "   ") {
+				t.Errorf("%s renders a line with a stray leading space: %.60q", name, ln)
+			}
 		}
 	}
 }
