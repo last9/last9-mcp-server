@@ -33,8 +33,10 @@ import (
 )
 
 const (
-	defaultSubscriptionTTLMs = int64(3600000)
-	webhookHTTPTimeout       = 10 * time.Second
+	defaultSubscriptionTTLMs               = int64(3600000)
+	webhookHTTPTimeout                     = 10 * time.Second
+	webhookIdleBackoffMaxMultiplier        = 6
+	webhookUnsupportedBackoffMaxMultiplier = 60
 )
 
 // SubscriptionRecord holds a webhook subscription managed by SubscriptionStore.
@@ -166,6 +168,10 @@ func uncertainWriteError(method, cause, recovery string) *jsonrpc.Error {
 func (s *APISubscriptionStore) ListActive(ctx context.Context) ([]SubscriptionRecord, error) {
 	items, err := apievents.ListSubscriptions(ctx, s.client())
 	if err != nil {
+		var upstreamErr *utils.UpstreamHTTPError
+		if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
+			return nil, NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", webhookUnavailableErrorData())
+		}
 		return nil, err
 	}
 	records := make([]SubscriptionRecord, 0, len(items))
@@ -470,32 +476,81 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	}, nil
 }
 
+func isWebhookUnsupportedError(err error) bool {
+	var rpcErr *jsonrpc.Error
+	if errors.As(err, &rpcErr) && rpcErr.Code == CodeUnsupported {
+		return true
+	}
+	var upstreamErr *utils.UpstreamHTTPError
+	return errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound
+}
+
+func nextWebhookPollInterval(base, current time.Duration, active int, err error) time.Duration {
+	if err == nil && active > 0 {
+		return base
+	}
+	maxInterval := base * webhookIdleBackoffMaxMultiplier
+	if isWebhookUnsupportedError(err) {
+		maxInterval = base * webhookUnsupportedBackoffMaxMultiplier
+	}
+	next := current * 2
+	if next < base {
+		next = base
+	}
+	if next > maxInterval {
+		return maxInterval
+	}
+	return next
+}
+
 func (m *Manager) startWebhookDispatcher() {
+	started := false
 	m.dispatchOnce.Do(func() {
+		started = true
 		ctx, cancel := context.WithCancel(context.Background())
 		m.dispatchCancel = cancel
 		m.dispatchDone = make(chan struct{})
 		go func() {
 			defer close(m.dispatchDone)
-			ticker := time.NewTicker(time.Duration(max(m.webhookPollMs, 1)) * time.Millisecond)
-			defer ticker.Stop()
-			m.dispatchScheduledWebhooks(ctx)
+			baseInterval := time.Duration(max(m.webhookPollMs, 1)) * time.Millisecond
+			active, err := m.dispatchScheduledWebhooks(ctx)
+			interval := nextWebhookPollInterval(baseInterval, baseInterval, active, err)
+			timer := time.NewTimer(interval)
+			defer timer.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case <-ticker.C:
-					m.dispatchScheduledWebhooks(ctx)
+				case <-m.dispatchWake:
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					interval = baseInterval
+				case <-timer.C:
 				}
+				active, err = m.dispatchScheduledWebhooks(ctx)
+				interval = nextWebhookPollInterval(baseInterval, interval, active, err)
+				timer.Reset(interval)
 			}
 		}()
 	})
+	if !started && m.dispatchWake != nil {
+		select {
+		case m.dispatchWake <- struct{}{}:
+		default:
+		}
+	}
 }
 
-func (m *Manager) dispatchScheduledWebhooks(ctx context.Context) {
-	if err := m.DispatchWebhooksOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
+func (m *Manager) dispatchScheduledWebhooks(ctx context.Context) (int, error) {
+	active, err := m.dispatchWebhooksPass(ctx)
+	if err != nil && !errors.Is(err, context.Canceled) && !isWebhookUnsupportedError(err) {
 		slog.ErrorContext(ctx, "scheduled webhook dispatch failed", "error", err)
 	}
+	return active, err
 }
 
 // StartWebhookDispatcher resumes webhook delivery for persisted subscriptions.
@@ -525,14 +580,19 @@ func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsPara
 
 // DispatchWebhooksOnce polls active webhook subscriptions and delivers pending occurrences.
 func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
+	_, err := m.dispatchWebhooksPass(ctx)
+	return err
+}
+
+func (m *Manager) dispatchWebhooksPass(ctx context.Context) (int, error) {
 	subs, err := m.store.ListActive(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var dispatchErr error
 	for _, sub := range subs {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return len(subs), ctx.Err()
 		}
 		dispatchCtx, err := m.subscriptionContext(ctx, sub.AuthorizationContext)
 		if err != nil {
@@ -577,7 +637,7 @@ func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
 			}
 		}
 	}
-	return dispatchErr
+	return len(subs), dispatchErr
 }
 
 func (m *Manager) durableCursor(raw, eventName string) (string, error) {
