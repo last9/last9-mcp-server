@@ -323,3 +323,21 @@ func TestRegistryPublishWaitsForNpmPropagation(t *testing.T) {
 		t.Error("publish-mcp-registry must authenticate after the npm wait and before publishing; a token from before the wait can expire")
 	}
 }
+
+// The gha cache backend needs the runner's cache URL and token, which only
+// actions receive; a `docker buildx build --cache-to type=gha` in a run: step
+// fails the build and so blocks the image push.
+func TestDockerBuildCacheGoesThroughBuildPushAction(t *testing.T) {
+	job := requireJobContains(t, releaseWorkflowJobs(t), "build-docker",
+		"uses: docker/setup-buildx-action@v3",
+		"uses: docker/build-push-action@v6",
+		"cache-from: type=gha,scope=mcp-${{ matrix.arch }}",
+		"cache-to: type=gha,mode=max,scope=mcp-${{ matrix.arch }}",
+		"push: true",
+	)
+	for _, flag := range []string{"--cache-from", "--cache-to"} {
+		if strings.Contains(job, flag) {
+			t.Errorf("build-docker passes %s on the CLI; run: steps have no gha cache credentials", flag)
+		}
+	}
+}
