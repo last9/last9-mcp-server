@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -65,8 +66,10 @@ func TestPreviewPanelsStatusesAndResolvedQueries(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(queries) != 3 || queries[0] != first["resolved_query"] {
-		t.Fatalf("executed queries=%v", queries)
+	// Targets execute in parallel, so compare the executed set, not arrival order.
+	slices.Sort(queries)
+	if want := []string{"broken", "empty", `up{env="prod"}`}; !slices.Equal(queries, want) {
+		t.Fatalf("executed queries=%v want %v", queries, want)
 	}
 	if report["validation"].(map[string]any)["overall"] != "fail" {
 		t.Fatalf("validation=%v", report["validation"])
