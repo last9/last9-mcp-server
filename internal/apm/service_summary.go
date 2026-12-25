@@ -240,12 +240,14 @@ type serviceCountScope struct {
 // merged in serviceSummaryQueried order, and errors name the failing class.
 func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models.Config, scope serviceCountScope) (map[string]*ServiceSummaryRow, error) {
 	seriesList := make([]apiPromInstantResp, len(serviceSummaryQueried))
-	g, gctx := errgroup.WithContext(ctx)
+	errList := make([]error, len(serviceSummaryQueried))
+	var g errgroup.Group
 	g.SetLimit(promInstantQueryLimit)
 	for i, class := range serviceSummaryQueried {
 		g.Go(func() error {
-			series, err := fetchPromInstantSeries(gctx, client, cfg, "service summary "+class.key, class.query(scope.matcher, scope.windowMin), scope.end)
+			series, err := fetchPromInstantSeries(ctx, client, cfg, "service summary "+class.key, class.query(scope.matcher, scope.windowMin), scope.end)
 			if err != nil {
+				errList[i] = err
 				return err
 			}
 			seriesList[i] = series
@@ -253,6 +255,11 @@ func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models
 		})
 	}
 	if err := g.Wait(); err != nil {
+		for _, slotErr := range errList {
+			if slotErr != nil {
+				return nil, slotErr
+			}
+		}
 		return nil, err
 	}
 	joined := map[string]*ServiceSummaryRow{}

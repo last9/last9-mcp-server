@@ -617,13 +617,13 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 			topErrChunks    [][]map[string]int64
 			topErrorsChunks [][]map[string]int64
 			metricErrs      [9][]string
+			metricFatalErrs [9]error
 		)
-		g, gctx := errgroup.WithContext(ctx)
+		var g errgroup.Group
 
 		// Get Apdex Score over time range as a vector
 		g.Go(func() error {
-			var ferr error
-			apdexScore, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+			apdexScore, metricFatalErrs[0] = fetchChunkedRangeSeries(ctx, run, perfRangeQuery{
 				build: func(c perfDetailsChunk) string {
 					return fmt.Sprintf(
 						`sum(trace_service_apdex_score{service_name="%s", env=~"%s"})`,
@@ -633,13 +633,12 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				label:       "service performance details apdex",
 				parseErrMsg: "apdex score",
 			}, &metricErrs[0])
-			return ferr
+			return metricFatalErrs[0]
 		})
 
 		// Get Response Times - keep vector output
 		g.Go(func() error {
-			var ferr error
-			responseTimes, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+			responseTimes, metricFatalErrs[1] = fetchChunkedRangeSeries(ctx, run, perfRangeQuery{
 				build: func(c perfDetailsChunk) string {
 					return fmt.Sprintf(
 						`sum by (quantile) (trace_service_response_time{service_name="%s", env=~"%s"}[$__rate_interval])`,
@@ -649,13 +648,12 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				label:       "service performance details response_times",
 				parseErrMsg: "response times",
 			}, &metricErrs[1])
-			return ferr
+			return metricFatalErrs[1]
 		})
 
 		// Get Availability over time range as a vector
 		g.Go(func() error {
-			var ferr error
-			availability, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+			availability, metricFatalErrs[2] = fetchChunkedRangeSeries(ctx, run, perfRangeQuery{
 				build: func(c perfDetailsChunk) string {
 					return fmt.Sprintf(
 						`(1 - (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) or 0) / (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) + 0.0000001)) * 100 default %d`,
@@ -665,13 +663,12 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				label:       "service performance details availability",
 				parseErrMsg: "availability response",
 			}, &metricErrs[2])
-			return ferr
+			return metricFatalErrs[2]
 		})
 
 		// Get Throughput by status code - keep vector output
 		g.Go(func() error {
-			var ferr error
-			throughput, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+			throughput, metricFatalErrs[3] = fetchChunkedRangeSeries(ctx, run, perfRangeQuery{
 				build: func(c perfDetailsChunk) string {
 					return fmt.Sprintf(
 						`sum by (http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 60 default 0`,
@@ -681,13 +678,12 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				label:       "service performance details throughput",
 				parseErrMsg: "throughput response",
 			}, &metricErrs[3])
-			return ferr
+			return metricFatalErrs[3]
 		})
 
 		// Get Error Rate by status code - keep vector output
 		g.Go(func() error {
-			var ferr error
-			errorRate, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+			errorRate, metricFatalErrs[4] = fetchChunkedRangeSeries(ctx, run, perfRangeQuery{
 				build: func(c perfDetailsChunk) string {
 					return fmt.Sprintf(
 						`sum by (service_name, http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) * 60 default 0`,
@@ -697,13 +693,12 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				label:       "service performance details error_rate",
 				parseErrMsg: "error rate response",
 			}, &metricErrs[4])
-			return ferr
+			return metricFatalErrs[4]
 		})
 
 		// Calculate Error Percentage over time range as a vector
 		g.Go(func() error {
-			var ferr error
-			errorPercent, ferr = fetchChunkedRangeSeries(gctx, run, perfRangeQuery{
+			errorPercent, metricFatalErrs[5] = fetchChunkedRangeSeries(ctx, run, perfRangeQuery{
 				build: func(c perfDetailsChunk) string {
 					return fmt.Sprintf(
 						`(sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) / sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 100) default 0`,
@@ -713,7 +708,7 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				label:       "service performance details error_percent",
 				parseErrMsg: "error percent response",
 			}, &metricErrs[5])
-			return ferr
+			return metricFatalErrs[5]
 		})
 
 		// Get Top Operations by Response Time - keep vector output. This is
@@ -722,8 +717,7 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 		// above) it must stay at the chunk's own width, not the step-derived
 		// $__rate_interval the range queries use.
 		g.Go(func() error {
-			var ferr error
-			topRTChunks, ferr = fetchChunkedTopK(gctx, run, perfTopKQuery[float64]{
+			topRTChunks, metricFatalErrs[6] = fetchChunkedTopK(ctx, run, perfTopKQuery[float64]{
 				build: func(c perfDetailsChunk, windowSelector string) string {
 					return fmt.Sprintf(
 						`topk(%d, quantile_over_time(0.95, sum by (span_name, messaging_system, rpc_system, span_kind,net_peer_name,process_runtime_name,db_system)(trace_endpoint_duration{service_name="%s", span_kind!='SPAN_KIND_INTERNAL', env=~"%s", quantile='p95'}[%s])))`,
@@ -734,7 +728,7 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				parseVal: parseFloatOK,
 				label:    "service performance details top_operations_by_response_time",
 			}, &metricErrs[6])
-			return ferr
+			return metricFatalErrs[6]
 		})
 
 		// Get Top Operations by Error Rate - keep vector output. Unlike
@@ -742,8 +736,7 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 		// returns every matching series unbounded); mergeTopInt64 sorts and
 		// truncates to topN uniformly, whether there's one chunk or many.
 		g.Go(func() error {
-			var ferr error
-			topErrChunks, ferr = fetchChunkedTopK(gctx, run, perfTopKQuery[int64]{
+			topErrChunks, metricFatalErrs[7] = fetchChunkedTopK(ctx, run, perfTopKQuery[int64]{
 				build: func(c perfDetailsChunk, windowSelector string) string {
 					return fmt.Sprintf(
 						`sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
@@ -757,15 +750,14 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				parseVal: parseIntOK,
 				label:    "service performance details top_operations_by_error_rate",
 			}, &metricErrs[7])
-			return ferr
+			return metricFatalErrs[7]
 		})
 
 		// Get Top Errors - keep vector output. Same unbounded (no topk)
 		// shape as topErrQuery above; mergeTopInt64 sorts and truncates to
 		// topN uniformly, whether there's one chunk or many.
 		g.Go(func() error {
-			var ferr error
-			topErrorsChunks, ferr = fetchChunkedTopK(gctx, run, perfTopKQuery[int64]{
+			topErrorsChunks, metricFatalErrs[8] = fetchChunkedTopK(ctx, run, perfTopKQuery[int64]{
 				build: func(c perfDetailsChunk, windowSelector string) string {
 					return fmt.Sprintf(
 						`sum by (exception_type)(sum by (exception_type, span_kind)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
@@ -779,10 +771,15 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				parseVal: parseIntOK,
 				label:    "service performance details top_errors",
 			}, &metricErrs[8])
-			return ferr
+			return metricFatalErrs[8]
 		})
 
 		if err := g.Wait(); err != nil {
+			for _, slotErr := range metricFatalErrs {
+				if slotErr != nil {
+					return nil, nil, slotErr
+				}
+			}
 			return nil, nil, err
 		}
 

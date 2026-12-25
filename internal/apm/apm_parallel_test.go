@@ -223,3 +223,60 @@ func TestServicePerformanceDetails_PartialErrorsDeterministicOrder(t *testing.T)
 		}
 	}
 }
+
+type truncatedDelayRoundTripper struct {
+	counter atomic.Int32
+}
+
+func (rt *truncatedDelayRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	n := rt.counter.Add(1)
+	// Reverse delay so later-started requests fail first in time.
+	delay := time.Duration(max(0, 10-int(n))) * 10 * time.Millisecond
+	select {
+	case <-time.After(delay):
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"status":"success","data":`)),
+		Request:    req,
+	}, nil
+}
+
+func TestServiceSummary_DeterministicErrorOrder(t *testing.T) {
+	client := &http.Client{Transport: &truncatedDelayRoundTripper{}}
+	cfg := apmTestConfig("http://prom.test.invalid")
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	_, _, err := NewServiceSummaryHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, ServiceSummaryArgs{
+		StartTimeISO: now.Add(-1 * time.Hour).Format(time.RFC3339),
+		EndTimeISO:   now.Format(time.RFC3339),
+	})
+	if err == nil {
+		t.Fatal("expected error when all class responses are truncated")
+	}
+	if !strings.Contains(err.Error(), "service summary request_count") {
+		t.Fatalf("error = %q, want first class in order %q", err.Error(), "service summary request_count")
+	}
+}
+
+func TestServicePerformanceDetails_FatalErrorDeterministicOrder(t *testing.T) {
+	client := &http.Client{Transport: &truncatedDelayRoundTripper{}}
+	cfg := apmTestConfig("http://prom.test.invalid")
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	_, _, err := NewServicePerformanceDetailsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, ServicePerformanceDetailsArgs{
+		ServiceName:   "checkout",
+		StartTimeISO:  now.Add(-1 * time.Hour).Format(time.RFC3339),
+		EndTimeISO:    now.Format(time.RFC3339),
+		IncludeSeries: true,
+	})
+	if err == nil {
+		t.Fatal("expected error when all single-chunk responses are truncated")
+	}
+	if !strings.Contains(err.Error(), "apdex") {
+		t.Fatalf("error = %q, want first metric in order %q", err.Error(), "apdex")
+	}
+}
