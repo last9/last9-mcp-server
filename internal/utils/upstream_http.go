@@ -13,10 +13,10 @@ import (
 )
 
 const (
-	UpstreamBodyLimit              = 512
-	DefaultMaxResponseBytes  int64 = 32 << 20
-	MetricsTooManySamplesErrorCode = "METRICS_QUERY_TOO_MANY_SAMPLES"
-	AlertingNotEnabledMessage      = "Alerting is not enabled for this org, so there is no alert data. Enable alerting in the Last9 app to use alert tools."
+	UpstreamBodyLimit                    = 512
+	DefaultMaxResponseBytes        int64 = 32 << 20
+	MetricsTooManySamplesErrorCode       = "METRICS_QUERY_TOO_MANY_SAMPLES"
+	AlertingNotEnabledMessage            = "Alerting is not enabled for this org, so there is no alert data. Enable alerting in the Last9 app to use alert tools."
 
 	timeoutNarrowingAdvice = "Try narrowing the time range, such as a smaller time window, or adding a service filter. Do not retry the same request unchanged."
 )
