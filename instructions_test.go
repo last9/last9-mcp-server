@@ -549,7 +549,7 @@ func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 			},
 		},
 		{
-			// delete_loop stays on the Loops line: growing the shared confirmation
+			// delete_loop stays on its own line: growing the shared confirmation
 			// line moved log_query evals (#845).
 			name:  "delete_loop with an overwriting tool",
 			tools: []string{"delete_loop", "delete_dashboard"},
@@ -582,8 +582,11 @@ func TestServerInstructionsLoopLineNamesOnlyServedTools(t *testing.T) {
 		want  string
 	}{
 		{name: "create only", tools: []string{"create_loop"}, want: "- Loops: create with `create_loop`."},
-		{name: "change only", tools: []string{"run_loop", "delete_loop"}, want: "- Loops: change with `run_loop`, `delete_loop`."},
-		{name: "both", tools: []string{"create_loop", "update_loop"}, want: "- Loops: create with `create_loop`; change with `update_loop`."},
+		{name: "create and update", tools: []string{"create_loop", "update_loop"}, want: "- Loops: create with `create_loop`; change with `update_loop`."},
+		{name: "run only", tools: []string{"run_loop"}, want: "- Dry-run a loop with `run_loop`."},
+		{name: "delete only", tools: []string{"delete_loop"}, want: "- Before `delete_loop` removes a loop, ask the user and wait for a yes; the request itself is not a yes."},
+		{name: "lifecycle only", tools: []string{"set_loop_lifecycle"}, want: "- Before `set_loop_lifecycle` makes a loop live, ask the user and wait for a yes; the request itself is not a yes."},
+		{name: "run, lifecycle and delete", tools: []string{"run_loop", "set_loop_lifecycle", "delete_loop"}, want: "- Dry-run a loop with `run_loop`. Before `set_loop_lifecycle` makes it live or `delete_loop` removes it, ask the user and wait for a yes; the request itself is not a yes."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
