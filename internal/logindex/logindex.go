@@ -282,6 +282,9 @@ func parse(index string) (parsedIndex, error) {
 		if name == "" {
 			return parsedIndex{}, fmt.Errorf("index must include a physical index name after %q", physicalPrefix)
 		}
+		if name == utils.DefaultLogIndexName {
+			return parsedIndex{}, nil
+		}
 		return parsedIndex{
 			kind:        kindPhysical,
 			name:        name,
@@ -303,6 +306,9 @@ func parse(index string) (parsedIndex, error) {
 		id := strings.TrimSpace(strings.TrimPrefix(trimmed, physicalIDPrefix))
 		if id == "" {
 			return parsedIndex{}, fmt.Errorf("index must include a physical index id after %q", physicalIDPrefix)
+		}
+		if id == utils.DefaultLogIndexName {
+			return parsedIndex{}, nil
 		}
 		return parsedIndex{
 			kind:        kindPhysical,

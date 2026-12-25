@@ -662,7 +662,7 @@
                         ]
                       },
                       "index_type": {
-                        "description": "physical/rehydration.",
+                        "description": "Only with index_name: physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -702,6 +702,14 @@
                         ],
                         "type": "string"
                       },
+                      "stages": {
+                        "description": "JSON pipeline, instead of expr.",
+                        "items": {
+                          "properties": {},
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
                       "telemetry": {
                         "type": "string"
                       },
@@ -719,7 +727,6 @@
                       "type",
                       "query_type",
                       "telemetry",
-                      "expr",
                       "legend"
                     ],
                     "type": "object"
@@ -737,7 +744,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for logs visualization.",
+                      "description": "Only for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -1851,7 +1858,7 @@
                         ]
                       },
                       "index_type": {
-                        "description": "physical/rehydration.",
+                        "description": "Only with index_name: physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -1891,6 +1898,14 @@
                         ],
                         "type": "string"
                       },
+                      "stages": {
+                        "description": "JSON pipeline, instead of expr.",
+                        "items": {
+                          "properties": {},
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
                       "telemetry": {
                         "type": "string"
                       },
@@ -1908,7 +1923,6 @@
                       "type",
                       "query_type",
                       "telemetry",
-                      "expr",
                       "legend"
                     ],
                     "type": "object"
@@ -1926,7 +1940,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for logs visualization.",
+                      "description": "Only for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {

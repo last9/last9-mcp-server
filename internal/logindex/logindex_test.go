@@ -114,6 +114,18 @@ func TestResolve(t *testing.T) {
 			wantCalls: 0,
 		},
 		{
+			name:      "default physical index is the omitted index",
+			index:     "physical_index:default",
+			want:      Resolved{},
+			wantCalls: 0,
+		},
+		{
+			name:      "default physical index with the ID prefix is the omitted index",
+			index:     " physical: default ",
+			want:      Resolved{},
+			wantCalls: 0,
+		},
+		{
 			name:      "named physical index passes through without lookup",
 			index:     "physical_index:payments",
 			want:      Resolved{QueryParam: "physical_index:payments"},
