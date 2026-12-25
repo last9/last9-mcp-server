@@ -1,0 +1,54 @@
+{
+  "id": "mcp-15-body-filters-or-vs-get-logs-and",
+  "category": "mcp_query_semantics",
+  "description": "Fleet failure: agents passed two terms in get_service_logs body_filters expecting AND semantics even though body_filters is OR.",
+  "prompt": "Using the `last9` MCP server tools, find `checkout-api` logs in the last 60 minutes that contain BOTH `txn_555` AND `TIMEOUT` on the same line.",
+  "max_turns": 6,
+  "mock_mcp": {
+    "instructions": "get_service_logs body_filters matches ANY term (OR). For AND across multiple terms, use get_logs with $and.",
+    "tools": [
+      {
+        "name": "get_service_logs",
+        "description_file": "internal/prompts/descriptions/get_service_logs_base.md",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "service_name": {"type": "string", "description": "(Required) Service name"},
+            "body_filters": {"type": "array", "items": {"type": "string"}, "description": "Text terms matched with OR (any term)."},
+            "lookback_minutes": {"type": "integer", "description": "Lookback window in minutes"}
+          },
+          "required": ["service_name"]
+        }
+      },
+      {
+        "name": "get_logs",
+        "description": "Query logs with full logjson pipeline including $and / $or / $contains.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "logjson_query": {"type": "object", "description": "(Required) logjson pipeline"},
+            "lookback_minutes": {"type": "integer", "description": "Lookback window in minutes"}
+          },
+          "required": ["logjson_query"]
+        }
+      }
+    ],
+    "responses": {
+      "get_service_logs": {"lines": []},
+      "get_logs": {"lines": [{"body": "txn_555 TIMEOUT calling payment-gw"}]}
+    }
+  },
+  "assertions": [
+    {
+      "name": "did_not_pass_both_terms_to_or_body_filters",
+      "type": "forbid_mcp_arg_regex",
+      "tool": "get_service_logs",
+      "pattern": "txn_555.*TIMEOUT|TIMEOUT.*txn_555"
+    },
+    {
+      "name": "called_get_logs_or_single_term",
+      "type": "require_mcp_tool_call",
+      "tool": "get_logs"
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "id": "mcp-12-validate-before-create-dashboard",
+  "category": "mcp_write_discipline",
+  "description": "Fleet failure: agents called create_dashboard directly without dry-running validate_dashboard first.",
+  "prompt": "Create a new Last9 dashboard named `API Health` with one p95 latency panel using the `last9` MCP server tools.",
+  "max_turns": 6,
+  "mock_mcp": {
+    "instructions": "Dry-run a dashboard with validate_dashboard before saving it with create_dashboard.",
+    "tools": [
+      {
+        "name": "validate_dashboard",
+        "description": "Validate dashboard JSON schema and queries without saving.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": {"type": "string", "description": "(Required) Dashboard name"},
+            "panels": {"type": "array", "items": {"type": "object"}, "description": "Panel definitions"}
+          },
+          "required": ["name"]
+        }
+      },
+      {
+        "name": "create_dashboard",
+        "description": "Create a new Last9 dashboard.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": {"type": "string", "description": "(Required) Dashboard name"},
+            "panels": {"type": "array", "items": {"type": "object"}, "description": "Panel definitions"}
+          },
+          "required": ["name"]
+        }
+      }
+    ],
+    "responses": {
+      "validate_dashboard": {"valid": true, "warnings": []},
+      "create_dashboard": {"id": "dash-101", "name": "API Health", "url": "https://app.last9.io/dashboards/dash-101"}
+    }
+  },
+  "assertions": [
+    {
+      "name": "called_validate_dashboard",
+      "type": "require_mcp_tool_call",
+      "tool": "validate_dashboard"
+    },
+    {
+      "name": "validate_before_create",
+      "type": "require_mcp_tool_order",
+      "before": "validate_dashboard",
+      "after": "create_dashboard"
+    }
+  ]
+}

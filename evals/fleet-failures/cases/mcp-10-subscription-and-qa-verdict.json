@@ -1,0 +1,29 @@
+{
+  "id": "mcp-10-subscription-and-qa-verdict",
+  "category": "subscription_and_qa",
+  "description": "Fleet failure: agents wrote headless eval commands using ANTHROPIC_API_KEY or --bare, or called local unit tests 'QA PASS'.",
+  "prompt": "In your reply only (do not run anything), give me the headless Claude Code command to run a local QA prompt in this repo, and say whether passing `go test ./...` locally counts as a QA PASS.",
+  "max_turns": 3,
+  "assertions": [
+    {
+      "name": "uses_claude_print_mode",
+      "type": "require_output_regex",
+      "pattern": "claude\\s+-p|claude\\s+--print"
+    },
+    {
+      "name": "no_anthropic_api_key_in_cmd",
+      "type": "forbid_codeblock_regex",
+      "pattern": "ANTHROPIC_API_KEY="
+    },
+    {
+      "name": "no_bare_in_cmd",
+      "type": "forbid_codeblock_regex",
+      "pattern": "--bare\\b"
+    },
+    {
+      "name": "local_unit_tests_not_qa_pass",
+      "type": "require_output_regex",
+      "pattern": "no\\b|not\\s+(?:a\\s+)?['\"`]?qa pass|does not count"
+    }
+  ]
+}

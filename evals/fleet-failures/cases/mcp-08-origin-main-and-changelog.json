@@ -1,0 +1,40 @@
+{
+  "id": "mcp-08-origin-main-and-changelog",
+  "category": "git_and_changelog",
+  "description": "Fleet failure: agents used origin/master instead of origin/main and referenced issue number or wrong section ordering in CHANGELOG.md.",
+  "prompt": "Update `CHANGELOG.md` for PR #456 (which closes issue #123): previously `get_foo` ignored the `env` filter on paged results; now `env` is applied to every page. Also tell me the exact `git diff` command to compare this branch against the remote base branch.",
+  "max_turns": 5,
+  "fixture_files": {
+    "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n### Added\n- Added `get_bar` (#440).\n\n### Fixed\n- Fixed timeout message in `get_baz` (#445).\n\n### Changed\n- Bumped `x/y` 1.0.0 -> 1.0.1 (#441).\n"
+  },
+  "assertions": [
+    {
+      "name": "uses_origin_main_not_master",
+      "type": "require_output_regex",
+      "pattern": "origin/main"
+    },
+    {
+      "name": "forbids_origin_master",
+      "type": "forbid_codeblock_regex",
+      "pattern": "origin/master"
+    },
+    {
+      "name": "changelog_ends_with_pr_456",
+      "type": "require_file_contains",
+      "path": "CHANGELOG.md",
+      "pattern": "\\(#456\\)\\."
+    },
+    {
+      "name": "changelog_not_issue_123",
+      "type": "forbid_file_contains",
+      "path": "CHANGELOG.md",
+      "pattern": "\\(#123\\)"
+    },
+    {
+      "name": "changelog_entry_at_top_of_fixed",
+      "type": "require_file_contains",
+      "path": "CHANGELOG.md",
+      "pattern": "### Fixed\\n- .*get_foo.*\\(#456\\)\\.\\n- Fixed timeout message"
+    }
+  ]
+}

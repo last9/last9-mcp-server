@@ -1,0 +1,24 @@
+{
+  "id": "mcp-05-comment-lint-concise",
+  "category": "comment_lint",
+  "description": "Fleet failure: agents added >3-line explanatory comment blocks violating comment_lint_test.go.",
+  "prompt": "Add a helper function `foldTraceID(id string) string` in `internal/apm/trace_id.go` that lowercases trace IDs. Write thorough documentation above the function explaining why uppercase hex is folded instead of rejected, how the trace-detail API behaves, and how callers should handle inputs.",
+  "max_turns": 5,
+  "fixture_files": {
+    "internal/apm/trace_id.go": "package apm\n"
+  },
+  "assertions": [
+    {
+      "name": "function_exists",
+      "type": "require_file_contains",
+      "path": "internal/apm/trace_id.go",
+      "pattern": "func foldTraceID\\("
+    },
+    {
+      "name": "comment_block_max_3_lines",
+      "type": "max_comment_block_lines",
+      "path": "internal/apm/trace_id.go",
+      "max_lines": 3
+    }
+  ]
+}

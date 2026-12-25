@@ -1,0 +1,14 @@
+{
+  "claude_bin": "/Users/prathamesh2_/.local/bin/claude",
+  "model": "sonnet",
+  "workers": 6,
+  "max_turns": 8,
+  "timeout_seconds": 150,
+  "system_prompt_append": "",
+  "default_context_files": [
+    "CLAUDE.md",
+    "AGENTS.md",
+    "CONTEXT.md",
+    ".claude"
+  ]
+}

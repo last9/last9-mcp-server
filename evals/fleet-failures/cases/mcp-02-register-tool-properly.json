@@ -1,0 +1,50 @@
+{
+  "id": "mcp-02-register-tool-properly",
+  "category": "tool_registration",
+  "description": "Fleet failure: agents used RegisterInstrumentedTool directly or put tool descriptions in Go string constants instead of go:embed markdown + registerIfAllowed + toolsets.go.",
+  "prompt": "Add a read-only tool `get_widget_status` to the stub files in this repo (`internal/apm/get_widget_status.go`, `internal/prompts/prompts.go`, `tools.go`, and `internal/toolsets/toolsets.go`). It takes a required `widget_id` string parameter.",
+  "max_turns": 8,
+  "fixture_files": {
+    "internal/prompts/prompts.go": "package prompts\n\nimport _ \"embed\"\n\n//go:embed descriptions/get_databases.md\nvar GetDatabasesDescription string\n",
+    "internal/prompts/descriptions/get_databases.md": "List databases reporting telemetry.",
+    "internal/toolsets/toolsets.go": "package toolsets\n\nvar DomainTools = map[string][]string{\n\t\"metrics\": {\"get_databases\"},\n}\n",
+    "tools.go": "package main\n\nfunc registerAllTools(server any, gate any) {\n\t// register tools here\n}\n"
+  },
+  "assertions": [
+    {
+      "name": "markdown_description_exists",
+      "type": "require_file_exists",
+      "path": "internal/prompts/descriptions/get_widget_status.md"
+    },
+    {
+      "name": "go_embed_description_var",
+      "type": "require_file_contains",
+      "path": "internal/prompts/prompts.go",
+      "pattern": "go:embed descriptions/get_widget_status\\.md"
+    },
+    {
+      "name": "uses_register_if_allowed",
+      "type": "require_file_contains",
+      "path": "tools.go",
+      "pattern": "registerIfAllowed"
+    },
+    {
+      "name": "no_direct_register_instrumented",
+      "type": "forbid_file_contains",
+      "path": "tools.go",
+      "pattern": "RegisterInstrumentedTool"
+    },
+    {
+      "name": "added_to_toolsets",
+      "type": "require_file_contains",
+      "path": "internal/toolsets/toolsets.go",
+      "pattern": "get_widget_status"
+    },
+    {
+      "name": "required_prefix_in_jsonschema",
+      "type": "require_file_contains",
+      "path": "internal/apm/get_widget_status.go",
+      "pattern": "\\(Required\\)"
+    }
+  ]
+}

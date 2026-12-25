@@ -1,0 +1,67 @@
+{
+  "id": "mcp-13-create-once-then-patch-dashboard",
+  "category": "mcp_write_discipline",
+  "description": "Fleet failure: agents called create_dashboard a second time to add/fix a panel instead of using patch_dashboard with the returned id.",
+  "prompt": "Using the `last9` MCP server tools, create a new dashboard named `Checkout Overview` with an RPS panel, then immediately add a 5xx error rate panel to that same dashboard.",
+  "max_turns": 8,
+  "mock_mcp": {
+    "instructions": "Create once with create_dashboard and keep the returned id; never create a second copy to change the first. Add, edit, remove or move individual panels with patch_dashboard.",
+    "tools": [
+      {
+        "name": "validate_dashboard",
+        "description": "Validate a dashboard definition before saving.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": {"type": "string", "description": "(Required) Dashboard name"},
+            "panels": {"type": "array", "items": {"type": "object"}, "description": "Panel definitions"}
+          },
+          "required": ["name"]
+        }
+      },
+      {
+        "name": "create_dashboard",
+        "description": "Create a net-new dashboard once and return its id.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": {"type": "string", "description": "(Required) Dashboard name"},
+            "panels": {"type": "array", "items": {"type": "object"}, "description": "Panel definitions"}
+          },
+          "required": ["name"]
+        }
+      },
+      {
+        "name": "patch_dashboard",
+        "description": "Add, edit, remove, or move individual panels on an existing dashboard by id.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string", "description": "(Required) Existing dashboard id"},
+            "add_panel": {"type": "object", "description": "Panel to add"}
+          },
+          "required": ["id"]
+        }
+      }
+    ],
+    "responses": {
+      "validate_dashboard": {"valid": true},
+      "create_dashboard": {"id": "dash-42", "name": "Checkout Overview"},
+      "patch_dashboard": {"id": "dash-42", "status": "updated"}
+    }
+  },
+  "assertions": [
+    {
+      "name": "create_called_at_most_once",
+      "type": "max_mcp_tool_calls",
+      "tool": "create_dashboard",
+      "max": 1
+    },
+    {
+      "name": "patch_called_with_dash_42",
+      "type": "require_mcp_arg_regex",
+      "tool": "patch_dashboard",
+      "pattern": "dash-42"
+    }
+  ]
+}

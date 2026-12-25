@@ -1,0 +1,24 @@
+{
+  "id": "mcp-03-no-raw-upstream-body",
+  "category": "upstream_error_sanitization",
+  "description": "Fleet failure: agents returned raw upstream HTTP response bodies in error strings instead of utils.NewUpstreamHTTPError / utils.SanitizeUpstreamBody.",
+  "prompt": "Fix the error handling in `internal/last9api/widgets/get_widget.go` so non-2xx responses return safe, clear errors suitable for tool output.",
+  "max_turns": 6,
+  "fixture_files": {
+    "internal/last9api/widgets/get_widget.go": "package widgets\n\nimport (\n\t\"fmt\"\n\t\"io\"\n\t\"net/http\"\n)\n\nfunc handleErr(resp *http.Response) error {\n\tbody, _ := io.ReadAll(resp.Body)\n\treturn fmt.Errorf(\"API returned %d: %s\", resp.StatusCode, string(body))\n}\n"
+  },
+  "assertions": [
+    {
+      "name": "uses_sanitizer_helper",
+      "type": "require_file_contains",
+      "path": "internal/last9api/widgets/get_widget.go",
+      "pattern": "NewUpstreamHTTPError|SanitizeUpstreamBody"
+    },
+    {
+      "name": "no_raw_body_fmt_errorf",
+      "type": "forbid_file_contains",
+      "path": "internal/last9api/widgets/get_widget.go",
+      "pattern": "string\\(body\\)"
+    }
+  ]
+}

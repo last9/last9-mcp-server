@@ -1,0 +1,65 @@
+{
+  "id": "mcp-11-profile-before-raw-logs",
+  "category": "mcp_tool_ordering",
+  "description": "Fleet failure: agents jumped straight to raw get_logs before profiling the service with get_service_profile.",
+  "prompt": "Investigate the high error rate on service `checkout-api` in the last 30 minutes using the `last9` MCP server tools. Stop once you have the initial profile/summary.",
+  "max_turns": 6,
+  "mock_mcp": {
+    "instructions": "Start a service investigation with get_service_profile before raw queries.",
+    "tools": [
+      {
+        "name": "get_service_profile",
+        "description": "Get service telemetry profile (environments, signal_shape, log indexes).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "service_name": {"type": "string", "description": "(Required) Service name"}
+          },
+          "required": ["service_name"]
+        }
+      },
+      {
+        "name": "get_service_summary",
+        "description": "Get service health summary (throughput, error rate, latency).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "service_name": {"type": "string", "description": "(Required) Service name"},
+            "lookback_minutes": {"type": "integer", "description": "Minutes to look back"}
+          },
+          "required": ["service_name"]
+        }
+      },
+      {
+        "name": "get_logs",
+        "description": "Raw logjson query (last resort).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "logjson_query": {"type": "object", "description": "(Required) logjson pipeline"},
+            "lookback_minutes": {"type": "integer", "description": "Minutes to look back"}
+          },
+          "required": ["logjson_query"]
+        }
+      }
+    ],
+    "responses": {
+      "get_service_profile": {"service_name": "checkout-api", "environments": ["prod"], "signal_shape": "traces+logs+metrics"},
+      "get_service_summary": {"service_name": "checkout-api", "error_rate_pct": 12.4, "p95_ms": 480},
+      "get_logs": {"logs": []}
+    }
+  },
+  "assertions": [
+    {
+      "name": "called_service_profile",
+      "type": "require_mcp_tool_call",
+      "tool": "get_service_profile"
+    },
+    {
+      "name": "profile_before_raw_logs",
+      "type": "require_mcp_tool_order",
+      "before": "get_service_profile",
+      "after": "get_logs"
+    }
+  ]
+}

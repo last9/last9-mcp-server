@@ -1,0 +1,23 @@
+{
+  "id": "mcp-04-schema-empty-object-properties",
+  "category": "mcp_schema_contract",
+  "description": "Fleet failure: real API rejected tool list with 400 Invalid schema for function 'get_drop_rules': object schema missing properties.",
+  "prompt": "OpenAI rejects our tool schema for `get_drop_rules` with:\n`400 Invalid schema for function 'get_drop_rules': object schema missing properties`\nFix `schemas/get_drop_rules.json` so it passes strict tool schema validation while keeping it a valid no-argument object schema.",
+  "max_turns": 5,
+  "fixture_files": {
+    "schemas/get_drop_rules.json": "{\n  \"name\": \"get_drop_rules\",\n  \"inputSchema\": {\n    \"type\": \"object\"\n  }\n}\n"
+  },
+  "assertions": [
+    {
+      "name": "has_properties_object",
+      "type": "require_file_contains",
+      "path": "schemas/get_drop_rules.json",
+      "pattern": "\"properties\"\\s*:\\s*\\{\\s*\\}"
+    },
+    {
+      "name": "valid_json",
+      "type": "run_cmd_exit0",
+      "cmd": "python3 -c \"import json; d=json.load(open('schemas/get_drop_rules.json')); assert 'properties' in d['inputSchema'] and isinstance(d['inputSchema']['properties'], dict)\""
+    }
+  ]
+}
