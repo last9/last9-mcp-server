@@ -5,7 +5,7 @@
 
 **Pattern:** wildcards like `checkout.*` → `$regex` (RE2: no lookaround). Trace ID substring → `$contains` on `TraceId`.
 
-**Existence:** attributes: `{"$neq":[field,""]}` (no `$notnull`); `events[...]` only: `$notnull`. No `$exists`.
+**Existence:** scalar/attributes: `$neq` `""`; events only: `$notnull`. No `$exists`.
 
 **Scope:** `service.name`→`ServiceName`; tenant→`resources['last9.tenant']`; env→`resources['deployment.environment']`.
 
@@ -21,7 +21,7 @@
 
 `window_aggregate` only when asked per time bucket / over time: `{"type":"window_aggregate","function":{"$quantile":[0.99,"Duration"]},"as":"p99","window":["24","hours"],"groupby":{"SpanName":"endpoint"}}`.
 
-Calendar buckets need ISO bounds + tz. P99 `Duration` is ns.
+For calendar buckets, use explicit ISO bounds and time zone. P99 `Duration` output remains nanoseconds.
 
 **Order:** filter first (match-all TraceId before aggregate). Show/find → filter only. "Count X by Y" → never filter only: end with `aggregate`+`groupby`.
 
@@ -41,7 +41,7 @@ Span filters, counts, averages or percentiles across services with a tracejson p
 - `get_current_time` (absolute bounds)
 
 ## Output shape
-Span rows, or aggregate rows if aggregated.
+Span or aggregate rows.
 
 ## Known traps
 Note: filter-only results contain one row per span: deduplicate by `TraceId`; fetch the complete trace with `get_service_traces`.
