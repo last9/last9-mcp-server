@@ -24,6 +24,7 @@ var pinnedInstructionLines = []string{
 	"For today's date or dated bounds (\"since 9am IST\"), call <tools>.",
 	"## Discover before you query",
 	"Never guess service, environment, attribute, metric or label names, or dashboard ids; look them up and reuse the exact values.",
+	"If the user names the exact datasource, pass it without listing datasources.",
 	"- Services, environments and datasources: <tools>.",
 	"- Log and trace attributes: <tools>.",
 	"- Metric and label names: <tools>.",
