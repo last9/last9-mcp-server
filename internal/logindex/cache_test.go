@@ -3,7 +3,6 @@ package logindex
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -538,5 +537,4 @@ func BenchmarkResolveCached(b *testing.B) {
 	}
 	b.ReportMetric(float64(calls.Load()), "http_calls")
 	b.ReportMetric(float64(calls.Load())/float64(b.N), "http_calls/op")
-	_ = fmt.Sprintf("calls=%d", calls.Load())
 }
