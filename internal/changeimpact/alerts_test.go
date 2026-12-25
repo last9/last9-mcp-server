@@ -237,11 +237,13 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestFetchStartedAlertsParallelSpeedupAndLatestFirstDedup(t *testing.T) {
+// Every slice request waits until all are in flight, so the peak count proves
+// overlap without a wall-clock threshold. The latest slice answers last, so
+// dedup must follow slice order, not completion order.
+func TestFetchStartedAlertsOverlapsSlicesAndDedupsLatestFirst(t *testing.T) {
 	change := time.Now().UTC().Truncate(time.Minute).Add(-5 * time.Hour)
 	end := change.Add(4 * time.Hour)
 	since := change.Add(30 * time.Minute).Unix()
-	sliceDelay := 50 * time.Millisecond
 
 	slices := alertMonitorSlices(apm.TimeWindow{Start: change, End: end})
 	if len(slices) != 4 {
@@ -249,17 +251,40 @@ func TestFetchStartedAlertsParallelSpeedupAndLatestFirstDedup(t *testing.T) {
 	}
 	latestTS := slices[0].Timestamp
 
+	var (
+		mu         sync.Mutex
+		inFlight   int
+		peak       int
+		olderDone  int
+		allArrived = make(chan struct{})
+		olderSent  = make(chan struct{})
+	)
+	// A sequential fetch never fills the barrier; time out instead of hanging
+	// so it fails on the peak assertion.
+	wait := func(ch <-chan struct{}) {
+		select {
+		case <-ch:
+		case <-time.After(time.Second):
+		}
+	}
+
 	client := &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			ts, _ := strconv.ParseInt(r.URL.Query().Get("timestamp"), 10, 64)
-			// Return the latest slice slightly slower so completion order is reversed.
-			delay := sliceDelay
+			mu.Lock()
+			inFlight++
+			peak = max(peak, inFlight)
+			if inFlight == len(slices) {
+				close(allArrived)
+			}
+			mu.Unlock()
+			wait(allArrived)
+
 			state := "firing"
 			if ts == latestTS {
-				delay = sliceDelay + 20*time.Millisecond
 				state = "normal"
+				wait(olderSent)
 			}
-			time.Sleep(delay)
 			body, _ := json.Marshal(alerting.AlertsResponse{
 				AlertRules: []alerting.AlertRuleData{
 					{
@@ -274,6 +299,16 @@ func TestFetchStartedAlertsParallelSpeedupAndLatestFirstDedup(t *testing.T) {
 					},
 				},
 			})
+
+			mu.Lock()
+			inFlight--
+			if ts != latestTS {
+				olderDone++
+				if olderDone == len(slices)-1 {
+					close(olderSent)
+				}
+			}
+			mu.Unlock()
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -283,15 +318,15 @@ func TestFetchStartedAlertsParallelSpeedupAndLatestFirstDedup(t *testing.T) {
 		}),
 	}
 
-	start := time.Now()
 	got, err := fetchStartedAlerts(context.Background(), client, testConfig("https://example.invalid"),
 		alertScope{window: apm.TimeWindow{Start: change, End: end}, services: []string{"checkout"}})
-	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("4 slices (50ms RTT, latest +20ms) completed in %v", elapsed)
 
+	if peak != len(slices) {
+		t.Fatalf("peak in-flight slice requests = %d, want %d (all slices overlapping)", peak, len(slices))
+	}
 	if len(got) != 5 {
 		t.Fatalf("got %d alerts (%+v), want 5 (1 deduped r1 + 4 tie alerts)", len(got), got)
 	}
@@ -302,8 +337,5 @@ func TestFetchStartedAlertsParallelSpeedupAndLatestFirstDedup(t *testing.T) {
 		if got[i].RuleID >= got[i+1].RuleID {
 			t.Fatalf("tie-breaking order wrong at %d: %s >= %s", i, got[i].RuleID, got[i+1].RuleID)
 		}
-	}
-	if elapsed >= 150*time.Millisecond {
-		t.Fatalf("expected parallel fetch (<150ms for 4x50ms slices), took %v", elapsed)
 	}
 }
