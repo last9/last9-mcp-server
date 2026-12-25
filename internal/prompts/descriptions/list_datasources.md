@@ -1,7 +1,7 @@
 List Last9 datasources.
 
 ## When to use
-Choose a Prometheus datasource.
+Discover datasources when the exact name is unknown; skip if given or default.
 
 ## When not to use
 - Grafana: `grafana_list_datasources`
