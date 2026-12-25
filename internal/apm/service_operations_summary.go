@@ -70,101 +70,50 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 		// Escape once per handler: every PromQL label matcher below must use
 		// escSvc/escEnv, never the raw values, to prevent label-matcher injection.
 		escSvc, escEnv := utils.EscapePromQLLabel(serviceName), utils.EscapePromQLLabel(envForQuery)
-		timeRange := fmt.Sprintf("%dm", int((endTimeParam-startTimeParam)/60))
-		// Prepare the Prometheus query for throughput of endpoint operations
-		throughputQuery := fmt.Sprintf(
-			`sum by (span_name, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		// Prepare instant query request to Prometheus
-		httpResp, err := utils.MakePromInstantAPIQuery(ctx, client, throughputQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var promResp apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&promResp); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// Prepare the Prometheus query for response times of endpoint operations
-		respTimeQuery := fmt.Sprintf(
-			`quantile_over_time(0.95, sum by (quantile, span_name, span_kind) (trace_endpoint_duration{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s]))`,
-			escSvc, escEnv, timeRange,
-		)
-		// Prepare request to Prometheus (or your metrics backend)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, respTimeQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var respTimeRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&respTimeRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// Prepare the Prometheus query for error rate of endpoint operations
-		errorRateQuery := fmt.Sprintf(
-			`100 * (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s", http_status_code=~'4.*|5.*'}[%s])) / %d) / (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d)`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		// Prepare request to Prometheus (or your metrics backend)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, errorRateQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var errorRateRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&errorRateRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// Prepare the Prometheus query for throughput of database operations
-		dbThroughputQuery := fmt.Sprintf(
-			`sum by (span_name, db_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", span_kind='SPAN_KIND_CLIENT', db_system!='', env=~"%s"}[%s])) / %d`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		// Prepare request to Prometheus (or your metrics backend)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, dbThroughputQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var dbThroughputRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&dbThroughputRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// Prepare the Prometheus query for response times of database operations
-		dbRespTimeQuery := fmt.Sprintf(
-			`quantile_over_time(0.95, sum by (quantile, span_name, db_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', db_system!='', env=~"%s"}[%s]))`,
-			escSvc, escEnv, timeRange,
-		)
-		// Prepare request to Prometheus (or your metrics backend)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, dbRespTimeQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var dbRespTimeRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&dbRespTimeRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// Prepare the Prometheus query for error rate of database operations
-		dbErrorRateQuery := fmt.Sprintf(
-			`
+		windowMin := int((endTimeParam - startTimeParam) / 60)
+		timeRange := fmt.Sprintf("%dm", windowMin)
+		const opName = "service operations summary"
+		queries := []promInstantQuery{
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`sum by (span_name, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d`,
+					escSvc, escEnv, timeRange, windowMin,
+				),
+			},
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`quantile_over_time(0.95, sum by (quantile, span_name, span_kind) (trace_endpoint_duration{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s]))`,
+					escSvc, escEnv, timeRange,
+				),
+			},
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`100 * (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s", http_status_code=~'4.*|5.*'}[%s])) / %d) / (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d)`,
+					escSvc, escEnv, timeRange, windowMin,
+					escSvc, escEnv, timeRange, windowMin,
+				),
+			},
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`sum by (span_name, db_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", span_kind='SPAN_KIND_CLIENT', db_system!='', env=~"%s"}[%s])) / %d`,
+					escSvc, escEnv, timeRange, windowMin,
+				),
+			},
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`quantile_over_time(0.95, sum by (quantile, span_name, db_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', db_system!='', env=~"%s"}[%s]))`,
+					escSvc, escEnv, timeRange,
+				),
+			},
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`
 			    100 * 
     			(
 					sum by(span_name, db_system, messaging_system, net_peer_name, rpc_system, span_kind)
@@ -179,62 +128,29 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 						(sum_over_time(trace_client_count{service_name="%s", db_system!="",env=~"%s"} [%s]) / %d)
 				)
 			`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		// Prepare request to Prometheus (or your metrics backend)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, dbErrorRateQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var dbErrorRateRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&dbErrorRateRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// Prepare query for http operations
-		httpThroughputQuery := fmt.Sprintf(
-			`sum by(span_name, db_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", span_kind='SPAN_KIND_CLIENT', env=~"%s"}[%s])) / %d`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		// Prepare request to Prometheus (or your metrics backend)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, httpThroughputQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var httpThroughputRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&httpThroughputRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// Prepare the Prometheus query for response times of http operations
-		httpRespTimeQuery := fmt.Sprintf(
-			`quantile_over_time(0.95, sum by (quantile, span_name, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', env=~"%s"}[%s]))`,
-			escSvc, escEnv, timeRange,
-		)
-		// Prepare request to Prometheus (or your metrics backend)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, httpRespTimeQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var httpRespTimeRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&httpRespTimeRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// Prepare the Prometheus query for error rate of http operations
-		httpErrorRateQuery := fmt.Sprintf(
-			`			100 * 
+					escSvc, escEnv, timeRange, windowMin,
+					escSvc, escEnv, timeRange, windowMin,
+					escSvc, escEnv, timeRange, windowMin,
+				),
+			},
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`sum by(span_name, db_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", span_kind='SPAN_KIND_CLIENT', env=~"%s"}[%s])) / %d`,
+					escSvc, escEnv, timeRange, windowMin,
+				),
+			},
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`quantile_over_time(0.95, sum by (quantile, span_name, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', env=~"%s"}[%s]))`,
+					escSvc, escEnv, timeRange,
+				),
+			},
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`			100 * 
 			(
 				sum by(span_name, db_system, messaging_system, net_peer_name, rpc_system, span_kind)
 					(sum_over_time(trace_client_count{service_name="%s", env=~"%s", status_code=~"STATUS_CODE_ERROR"} [%s]) / %d)
@@ -247,62 +163,29 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				sum by(span_name, db_system, messaging_system, net_peer_name, rpc_system, span_kind)
 					(sum_over_time(trace_client_count{service_name="%s", env=~"%s"} [%s]) / %d)
 			)`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		// Prepare request to Prometheus (or your metrics backend)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, httpErrorRateQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var httpErrorRateRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&httpErrorRateRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// Prepare query for messaging operations
-		messagingThroughputQuery := fmt.Sprintf(
-			`sum by(span_name, messaging_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", messaging_system!='', span_kind='SPAN_KIND_PRODUCER', env=~"%s"}[%s])) / %d`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		// Prepare request to Prometheus (or your metrics backend)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, messagingThroughputQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var messagingThroughputRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&messagingThroughputRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// Prepare the Prometheus query for response times of messaging operations
-		messagingRespTimeQuery := fmt.Sprintf(
-			`quantile_over_time(0.95, sum by (quantile, span_name, messaging_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", messaging_system!='', span_kind='SPAN_KIND_PRODUCER', env=~"%s"}[%s]))`,
-			escSvc, escEnv, timeRange,
-		)
-		// Prepare request to Prometheus (or your metrics backend)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, messagingRespTimeQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var messagingRespTimeRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&messagingRespTimeRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// Prepare the Prometheus query for error rate of messaging operations
-		messagingErrorRateQuery := fmt.Sprintf(
-			`			100 * 
+					escSvc, escEnv, timeRange, windowMin,
+					escSvc, escEnv, timeRange, windowMin,
+					escSvc, escEnv, timeRange, windowMin,
+				),
+			},
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`sum by(span_name, messaging_system, net_peer_name, rpc_system, span_kind)(sum_over_time(trace_client_count{service_name="%s", messaging_system!='', span_kind='SPAN_KIND_PRODUCER', env=~"%s"}[%s])) / %d`,
+					escSvc, escEnv, timeRange, windowMin,
+				),
+			},
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`quantile_over_time(0.95, sum by (quantile, span_name, messaging_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", messaging_system!='', span_kind='SPAN_KIND_PRODUCER', env=~"%s"}[%s]))`,
+					escSvc, escEnv, timeRange,
+				),
+			},
+			{
+				op: opName,
+				query: fmt.Sprintf(
+					`			100 * 
 			(
 				sum by(span_name, messaging_system, net_peer_name, rpc_system, span_kind)
 					(sum_over_time(trace_client_count{service_name="%s", messaging_system!="", env=~"%s", status_code=~"STATUS_CODE_ERROR", span_kind='SPAN_KIND_PRODUCER'} [%s]) / %d)
@@ -315,23 +198,24 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				sum by(span_name, messaging_system, net_peer_name, rpc_system, span_kind)
 					(sum_over_time(trace_client_count{service_name="%s", messaging_system!="", env=~"%s", span_kind='SPAN_KIND_PRODUCER'} [%s]) / %d)
 			)`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		// Prepare request to Prometheus (or your metrics backend)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, messagingErrorRateQuery, endTimeParam, cfg)
+					escSvc, escEnv, timeRange, windowMin,
+					escSvc, escEnv, timeRange, windowMin,
+					escSvc, escEnv, timeRange, windowMin,
+				),
+			},
+		}
+		results, err := fetchPromInstantBatch(ctx, client, promInstantBatchInput{
+			cfg:     cfg,
+			endTime: endTimeParam,
+			queries: queries,
+		})
 		if err != nil {
 			return nil, nil, err
 		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service operations summary")
-		}
-		var messagingErrorRateRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&messagingErrorRateRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
+		promResp, respTimeRaw, errorRateRaw := results[0], results[1], results[2]
+		dbThroughputRaw, dbRespTimeRaw, dbErrorRateRaw := results[3], results[4], results[5]
+		httpThroughputRaw, httpRespTimeRaw, httpErrorRateRaw := results[6], results[7], results[8]
+		messagingThroughputRaw, messagingRespTimeRaw, messagingErrorRateRaw := results[9], results[10], results[11]
 		// Prepare the response structure
 		operationsSummary := make([]ServiceOperationSummary, 0)
 		for _, r := range promResp {

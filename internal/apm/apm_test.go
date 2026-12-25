@@ -434,8 +434,8 @@ func TestServicePerformanceDetailsReadParseFailureHardAbortsSingleChunkWindow(t 
 	if err == nil {
 		t.Fatal("expected a hard error for a single-chunk window's sub-query parse failure, got nil")
 	}
-	if !strings.Contains(err.Error(), "failed to parse") {
-		t.Fatalf("expected a parse-failure error, got %v", err)
+	if !strings.Contains(err.Error(), "failed to parse") && !strings.Contains(err.Error(), "failed to decode") {
+		t.Fatalf("expected a parse/decode-failure error, got %v", err)
 	}
 	if strings.Contains(err.Error(), "chunk ") {
 		t.Fatalf("single-chunk failure must not carry a chunk-bounds prefix, got %v", err)

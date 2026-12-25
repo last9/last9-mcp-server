@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"last9-mcp/internal/constants"
@@ -18,6 +19,7 @@ import (
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 )
 
 // get_service_performance_details used to reuse the full requested
@@ -198,15 +200,43 @@ func mergeChunkedSeries(chunkResults [][]TimeSeries) []TimeSeries {
 	return result
 }
 
-// toUtilsChunks converts our seconds-based perfDetailsChunk into the
-// milliseconds-based utils.TimeChunk RunChunksParallel expects. Order is
-// preserved so result index still maps 1:1 back to the original chunk.
-func toUtilsChunks(chunks []perfDetailsChunk) []utils.TimeChunk {
-	out := make([]utils.TimeChunk, len(chunks))
+type perfChunkResult[T any] struct {
+	index int
+	value T
+	err   error
+}
+
+// runPerfChunks executes fn for each chunk using a caller-owned semaphore so
+// concurrent metrics share one in-flight bound across all (metric, chunk) pairs.
+func runPerfChunks[T any](
+	ctx context.Context,
+	chunks []perfDetailsChunk,
+	sem chan struct{},
+	fn func(ctx context.Context, c perfDetailsChunk) (T, error),
+) []perfChunkResult[T] {
+	results := make([]perfChunkResult[T], len(chunks))
+	var wg sync.WaitGroup
 	for i, c := range chunks {
-		out[i] = utils.TimeChunk{StartMs: c.start * 1000, EndMs: c.end * 1000}
+		wg.Add(1)
+		go func(i int, c perfDetailsChunk) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				results[i] = perfChunkResult[T]{index: i, err: ctx.Err()}
+				return
+			}
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				results[i] = perfChunkResult[T]{index: i, err: ctx.Err()}
+				return
+			}
+			val, err := fn(ctx, c)
+			results[i] = perfChunkResult[T]{index: i, value: val, err: err}
+		}(i, c)
 	}
-	return out
+	wg.Wait()
+	return results
 }
 
 // chunkWindowSelector renders a chunk's own width as a PromQL range-vector
@@ -250,11 +280,10 @@ func (e *chunkStatusError) Unwrap() error { return e.err }
 // chunked (>1 chunk) call, all three failure kinds on any one chunk are
 // recorded in partialErrors (with that chunk's time bounds) and skipped so
 // the rest keep merging.
-func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg models.Config, chunks []perfDetailsChunk, buildQuery func(perfDetailsChunk) string, label, parseErrMsg string, partialErrors *[]string) ([]TimeSeries, error) {
+func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg models.Config, chunks []perfDetailsChunk, sem chan struct{}, buildQuery func(perfDetailsChunk) string, label, parseErrMsg string, partialErrors *[]string) ([]TimeSeries, error) {
 	singleChunk := len(chunks) == 1
-	results := utils.RunChunksParallel(ctx, toUtilsChunks(chunks), perfDetailsMaxConcurrency,
-		func(cctx context.Context, idx int, _ utils.TimeChunk) ([]TimeSeries, error) {
-			c := chunks[idx]
+	results := runPerfChunks(ctx, chunks, sem,
+		func(cctx context.Context, c perfDetailsChunk) ([]TimeSeries, error) {
 			chunkCtx := cctx
 			if !singleChunk {
 				var cancel context.CancelFunc
@@ -287,19 +316,19 @@ func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg model
 
 	var chunkResults [][]TimeSeries
 	for _, r := range results {
-		if r.Err != nil {
+		if r.err != nil {
 			var statusErr *chunkStatusError
 			if singleChunk {
-				if !errors.As(r.Err, &statusErr) {
-					return nil, r.Err
+				if !errors.As(r.err, &statusErr) {
+					return nil, r.err
 				}
-				*partialErrors = append(*partialErrors, r.Err.Error())
+				*partialErrors = append(*partialErrors, r.err.Error())
 				continue
 			}
-			*partialErrors = append(*partialErrors, fmt.Sprintf("%s: %s", chunkBoundsLabel(chunks[r.Index]), r.Err.Error()))
+			*partialErrors = append(*partialErrors, fmt.Sprintf("%s: %s", chunkBoundsLabel(chunks[r.index]), r.err.Error()))
 			continue
 		}
-		chunkResults = append(chunkResults, r.Value)
+		chunkResults = append(chunkResults, r.value)
 	}
 	return mergeChunkedSeries(chunkResults), nil
 }
@@ -325,6 +354,7 @@ func fetchChunkedTopK[V float64 | int64](
 	client *http.Client,
 	cfg models.Config,
 	chunks []perfDetailsChunk,
+	sem chan struct{},
 	buildQuery func(c perfDetailsChunk, windowSelector string) string,
 	keyFn func(m map[string]string) (string, bool),
 	parseVal func(s string) (V, bool),
@@ -332,9 +362,8 @@ func fetchChunkedTopK[V float64 | int64](
 	partialErrors *[]string,
 ) ([][]map[string]V, error) {
 	singleChunk := len(chunks) == 1
-	results := utils.RunChunksParallel(ctx, toUtilsChunks(chunks), perfDetailsMaxConcurrency,
-		func(cctx context.Context, idx int, _ utils.TimeChunk) ([]map[string]V, error) {
-			c := chunks[idx]
+	results := runPerfChunks(ctx, chunks, sem,
+		func(cctx context.Context, c perfDetailsChunk) ([]map[string]V, error) {
 			chunkCtx := cctx
 			if !singleChunk {
 				var cancel context.CancelFunc
@@ -373,19 +402,19 @@ func fetchChunkedTopK[V float64 | int64](
 
 	var chunkItems [][]map[string]V
 	for _, r := range results {
-		if r.Err != nil {
+		if r.err != nil {
 			var statusErr *chunkStatusError
 			if singleChunk {
-				if !errors.As(r.Err, &statusErr) {
-					return nil, r.Err
+				if !errors.As(r.err, &statusErr) {
+					return nil, r.err
 				}
-				*partialErrors = append(*partialErrors, r.Err.Error())
+				*partialErrors = append(*partialErrors, r.err.Error())
 				continue
 			}
-			*partialErrors = append(*partialErrors, fmt.Sprintf("%s: %s", chunkBoundsLabel(chunks[r.Index]), r.Err.Error()))
+			*partialErrors = append(*partialErrors, fmt.Sprintf("%s: %s", chunkBoundsLabel(chunks[r.index]), r.err.Error()))
 			continue
 		}
-		chunkItems = append(chunkItems, r.Value)
+		chunkItems = append(chunkItems, r.value)
 	}
 	return chunkItems, nil
 }
@@ -526,72 +555,6 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 			EnvRequested: envRequested(args.Env, envDisplay),
 		}
 
-		// Get Apdex Score over time range as a vector
-		details.ApdexScore, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`sum(trace_service_apdex_score{service_name="%s", env=~"%s"})`,
-				escSvc, escEnv,
-			)
-		}, "service performance details apdex", "apdex score", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Get Response Times - keep vector output
-		details.ResponseTimes, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`sum by (quantile) (trace_service_response_time{service_name="%s", env=~"%s"}[$__rate_interval])`,
-				escSvc, escEnv,
-			)
-		}, "service performance details response_times", "response times", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Get Availability over time range as a vector
-		details.Availability, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`(1 - (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) or 0) / (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) + 0.0000001)) * 100 default %d`,
-				escSvc, escEnv, escSvc, escEnv, perfAvailabilityNoData,
-			)
-		}, "service performance details availability", "availability response", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Get Throughput by status code - keep vector output
-		details.Throughput, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`sum by (http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 60 default 0`,
-				escSvc, escEnv,
-			)
-		}, "service performance details throughput", "throughput response", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Get Error Rate by status code - keep vector output
-		details.ErrorRate, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`sum by (service_name, http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) * 60 default 0`,
-				escSvc, escEnv,
-			)
-		}, "service performance details error_rate", "error rate response", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Calculate Error Percentage over time range as a vector
-		details.ErrorPercent, err = fetchChunkedRangeSeries(ctx, client, cfg, chunks, func(c perfDetailsChunk) string {
-			return fmt.Sprintf(
-				`(sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) / sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 100) default 0`,
-				escSvc, escEnv, escSvc, escEnv,
-			)
-		}, "service performance details error_percent", "error percent response", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-
 		// spanKindKeyFn builds the unique key topRTQuery/topErrQuery use
 		// (span_name plus its co-selected label fields); every row from
 		// those queries carries all of them, so it never skips a row.
@@ -610,58 +573,6 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 			v, err := strconv.ParseInt(s, 10, 64)
 			return v, err == nil
 		}
-
-		// Get Top Operations by Response Time - keep vector output. This is
-		// an instant query whose only windowing mechanism is the inner
-		// quantile_over_time([...]) selector, so (unlike the rate() queries
-		// above) it must stay at the chunk's own width, not the step-derived
-		// $__rate_interval the range queries use.
-		topRTLimit := topN
-		if multiChunk {
-			topRTLimit = 2 * topN // over-fetch per chunk so the cross-chunk merge still has topN real candidates
-		}
-		topRTChunks, err := fetchChunkedTopK(ctx, client, cfg, chunks,
-			func(c perfDetailsChunk, windowSelector string) string {
-				return fmt.Sprintf(
-					`topk(%d, quantile_over_time(0.95, sum by (span_name, messaging_system, rpc_system, span_kind,net_peer_name,process_runtime_name,db_system)(trace_endpoint_duration{service_name="%s", span_kind!='SPAN_KIND_INTERNAL', env=~"%s", quantile='p95'}[%s])))`,
-					topRTLimit, escSvc, escEnv, windowSelector,
-				)
-			},
-			spanKindKeyFn, parseFloatOK,
-			"service performance details top_operations_by_response_time", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(topRTChunks) > 0 {
-			details.TopOperations.ByResponseTime = mergeTopFloat(topRTChunks, topN)
-		}
-
-		// Get Top Operations by Error Rate - keep vector output. Unlike
-		// topRTQuery, this query is not wrapped in topk() (it already
-		// returns every matching series unbounded); mergeTopInt64 sorts and
-		// truncates to topN uniformly, whether there's one chunk or many.
-		topErrChunks, err := fetchChunkedTopK(ctx, client, cfg, chunks,
-			func(c perfDetailsChunk, windowSelector string) string {
-				return fmt.Sprintf(
-					`sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
-					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
-					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, http_status_code)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s])) or
-					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, http_status_code)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s]))`,
-					escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector,
-				)
-			},
-			spanKindKeyFn, parseIntOK,
-			"service performance details top_operations_by_error_rate", &details.PartialErrors)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(topErrChunks) > 0 {
-			details.TopOperations.ByErrorRate = mergeTopInt64(topErrChunks, topN)
-		}
-
-		// Get Top Errors - keep vector output. Same unbounded (no topk)
-		// shape as topErrQuery above; mergeTopInt64 sorts and truncates to
-		// topN uniformly, whether there's one chunk or many.
 		topErrorsKeyFn := func(m map[string]string) (string, bool) {
 			if exceptionType := m["exception_type"]; exceptionType != "" {
 				return exceptionType, true
@@ -671,23 +582,180 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 			}
 			return "", false // skip if neither is present
 		}
-		topErrorsChunks, err := fetchChunkedTopK(ctx, client, cfg, chunks,
-			func(c perfDetailsChunk, windowSelector string) string {
+
+		topRTLimit := topN
+		if multiChunk {
+			topRTLimit = 2 * topN // over-fetch per chunk so the cross-chunk merge still has topN real candidates
+		}
+
+		sem := make(chan struct{}, perfDetailsMaxConcurrency)
+		var (
+			apdexScore      []TimeSeries
+			responseTimes   []TimeSeries
+			availability    []TimeSeries
+			throughput      []TimeSeries
+			errorRate       []TimeSeries
+			errorPercent    []TimeSeries
+			topRTChunks     [][]map[string]float64
+			topErrChunks    [][]map[string]int64
+			topErrorsChunks [][]map[string]int64
+			metricErrs      [9][]string
+		)
+		g, gctx := errgroup.WithContext(ctx)
+
+		// Get Apdex Score over time range as a vector
+		g.Go(func() error {
+			var ferr error
+			apdexScore, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
 				return fmt.Sprintf(
-					`sum by (exception_type)(sum by (exception_type, span_kind)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
+					`sum(trace_service_apdex_score{service_name="%s", env=~"%s"})`,
+					escSvc, escEnv,
+				)
+			}, "service performance details apdex", "apdex score", &metricErrs[0])
+			return ferr
+		})
+
+		// Get Response Times - keep vector output
+		g.Go(func() error {
+			var ferr error
+			responseTimes, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
+				return fmt.Sprintf(
+					`sum by (quantile) (trace_service_response_time{service_name="%s", env=~"%s"}[$__rate_interval])`,
+					escSvc, escEnv,
+				)
+			}, "service performance details response_times", "response times", &metricErrs[1])
+			return ferr
+		})
+
+		// Get Availability over time range as a vector
+		g.Go(func() error {
+			var ferr error
+			availability, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
+				return fmt.Sprintf(
+					`(1 - (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) or 0) / (sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) + 0.0000001)) * 100 default %d`,
+					escSvc, escEnv, escSvc, escEnv, perfAvailabilityNoData,
+				)
+			}, "service performance details availability", "availability response", &metricErrs[2])
+			return ferr
+		})
+
+		// Get Throughput by status code - keep vector output
+		g.Go(func() error {
+			var ferr error
+			throughput, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
+				return fmt.Sprintf(
+					`sum by (http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 60 default 0`,
+					escSvc, escEnv,
+				)
+			}, "service performance details throughput", "throughput response", &metricErrs[3])
+			return ferr
+		})
+
+		// Get Error Rate by status code - keep vector output
+		g.Go(func() error {
+			var ferr error
+			errorRate, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
+				return fmt.Sprintf(
+					`sum by (service_name, http_status_code)(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) * 60 default 0`,
+					escSvc, escEnv,
+				)
+			}, "service performance details error_rate", "error rate response", &metricErrs[4])
+			return ferr
+		})
+
+		// Calculate Error Percentage over time range as a vector
+		g.Go(func() error {
+			var ferr error
+			errorPercent, ferr = fetchChunkedRangeSeries(gctx, client, cfg, chunks, sem, func(c perfDetailsChunk) string {
+				return fmt.Sprintf(
+					`(sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER', http_status_code=~'4.*|5.*'}[$__rate_interval])) / sum(rate(trace_endpoint_count{service_name="%s", env=~"%s", span_kind='SPAN_KIND_SERVER'}[$__rate_interval])) * 100) default 0`,
+					escSvc, escEnv, escSvc, escEnv,
+				)
+			}, "service performance details error_percent", "error percent response", &metricErrs[5])
+			return ferr
+		})
+
+		// Get Top Operations by Response Time - keep vector output. This is
+		// an instant query whose only windowing mechanism is the inner
+		// quantile_over_time([...]) selector, so (unlike the rate() queries
+		// above) it must stay at the chunk's own width, not the step-derived
+		// $__rate_interval the range queries use.
+		g.Go(func() error {
+			var ferr error
+			topRTChunks, ferr = fetchChunkedTopK(gctx, client, cfg, chunks, sem,
+				func(c perfDetailsChunk, windowSelector string) string {
+					return fmt.Sprintf(
+						`topk(%d, quantile_over_time(0.95, sum by (span_name, messaging_system, rpc_system, span_kind,net_peer_name,process_runtime_name,db_system)(trace_endpoint_duration{service_name="%s", span_kind!='SPAN_KIND_INTERNAL', env=~"%s", quantile='p95'}[%s])))`,
+						topRTLimit, escSvc, escEnv, windowSelector,
+					)
+				},
+				spanKindKeyFn, parseFloatOK,
+				"service performance details top_operations_by_response_time", &metricErrs[6])
+			return ferr
+		})
+
+		// Get Top Operations by Error Rate - keep vector output. Unlike
+		// topRTQuery, this query is not wrapped in topk() (it already
+		// returns every matching series unbounded); mergeTopInt64 sorts and
+		// truncates to topN uniformly, whether there's one chunk or many.
+		g.Go(func() error {
+			var ferr error
+			topErrChunks, ferr = fetchChunkedTopK(gctx, client, cfg, chunks, sem,
+				func(c perfDetailsChunk, windowSelector string) string {
+					return fmt.Sprintf(
+						`sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
+					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, exception_type)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
+					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, http_status_code)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s])) or
+					 sum by (span_name, span_kind, net_peer_name, db_system, rpc_system, messaging_system, process_runtime_name, http_status_code)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s]))`,
+						escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector,
+					)
+				},
+				spanKindKeyFn, parseIntOK,
+				"service performance details top_operations_by_error_rate", &metricErrs[7])
+			return ferr
+		})
+
+		// Get Top Errors - keep vector output. Same unbounded (no topk)
+		// shape as topErrQuery above; mergeTopInt64 sorts and truncates to
+		// topN uniformly, whether there's one chunk or many.
+		g.Go(func() error {
+			var ferr error
+			topErrorsChunks, ferr = fetchChunkedTopK(gctx, client, cfg, chunks, sem,
+				func(c perfDetailsChunk, windowSelector string) string {
+					return fmt.Sprintf(
+						`sum by (exception_type)(sum by (exception_type, span_kind)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", exception_type!=''}[%s])) or
 					 sum by (exception_type, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", exception_type!=''}[%s]))) or
 					 sum by (http_status_code)(sum by (http_status_code, span_kind)(sum_over_time(trace_client_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s])) or
 					 sum by (http_status_code, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", env=~"%s", http_status_code=~"^[45].*"}[%s])))`,
-					escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector,
-				)
-			},
-			topErrorsKeyFn, parseIntOK,
-			"service performance details top_errors", &details.PartialErrors)
-		if err != nil {
+						escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector, escSvc, escEnv, windowSelector,
+					)
+				},
+				topErrorsKeyFn, parseIntOK,
+				"service performance details top_errors", &metricErrs[8])
+			return ferr
+		})
+
+		if err := g.Wait(); err != nil {
 			return nil, nil, err
+		}
+
+		details.ApdexScore = apdexScore
+		details.ResponseTimes = responseTimes
+		details.Availability = availability
+		details.Throughput = throughput
+		details.ErrorRate = errorRate
+		details.ErrorPercent = errorPercent
+		if len(topRTChunks) > 0 {
+			details.TopOperations.ByResponseTime = mergeTopFloat(topRTChunks, topN)
+		}
+		if len(topErrChunks) > 0 {
+			details.TopOperations.ByErrorRate = mergeTopInt64(topErrChunks, topN)
 		}
 		if len(topErrorsChunks) > 0 {
 			details.TopErrors = mergeTopInt64(topErrorsChunks, topN)
+		}
+		for _, errs := range metricErrs {
+			details.PartialErrors = append(details.PartialErrors, errs...)
 		}
 
 		var payload any = details
