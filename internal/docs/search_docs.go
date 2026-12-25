@@ -272,8 +272,7 @@ func prepareIndex(index *Index) *preparedIndex {
 	docLens := make([]int32, 0, totalDocs)
 	pageIDs := make(map[string]int32, len(index.Pages))
 	postings := make(map[string][]posting)
-	counts := make(map[string]int32)
-	var lowerBuf []byte
+	counter := termCounter{counts: make(map[string]int32)}
 	totalLength := 0
 
 	for i := range index.Pages {
@@ -288,11 +287,11 @@ func prepareIndex(index *Index) *preparedIndex {
 		}
 		for j := range page.Sections {
 			section := &page.Sections[j]
-			clear(counts)
-			docLen := countWeightedTokens(counts, page.Title, 3, &lowerBuf)
-			docLen += countWeightedTokens(counts, section.Heading, 2, &lowerBuf)
-			docLen += countWeightedTokens(counts, page.Description, 1, &lowerBuf)
-			docLen += countWeightedTokens(counts, section.Text, 1, &lowerBuf)
+			clear(counter.counts)
+			docLen := counter.add(page.Title, 3)
+			docLen += counter.add(section.Heading, 2)
+			docLen += counter.add(page.Description, 1)
+			docLen += counter.add(section.Text, 1)
 			totalLength += int(docLen)
 
 			docID := int32(len(docs))
@@ -307,7 +306,7 @@ func prepareIndex(index *Index) *preparedIndex {
 				pageID: pageID,
 			})
 			docLens = append(docLens, docLen)
-			for term, tf := range counts {
+			for term, tf := range counter.counts {
 				postings[term] = append(postings[term], posting{docID: docID, tf: tf})
 			}
 		}
@@ -453,11 +452,20 @@ func search(index *Index, query string, limit int) []Hit {
 	return prepareIndex(index).search(query, limit)
 }
 
-func countWeightedTokens(dst map[string]int32, s string, weight int32, buf *[]byte) int32 {
+// termCounter accumulates weighted term frequencies for one document, reusing
+// lower as scratch so lowercasing ASCII tokens does not allocate per token.
+type termCounter struct {
+	counts map[string]int32
+	lower  []byte
+}
+
+// add tokenizes s, adds weight to each token's count and returns the weighted
+// token count.
+func (c *termCounter) add(s string, weight int32) int32 {
 	if !isASCII(s) {
 		tokens := tokenize(s)
 		for _, tok := range tokens {
-			dst[tok] += weight
+			c.counts[tok] += weight
 		}
 		return int32(len(tokens)) * weight
 	}
@@ -478,18 +486,18 @@ func countWeightedTokens(dst map[string]int32, s string, weight int32, buf *[]by
 			break
 		}
 		if !hasUpper {
-			dst[s[start:i]] += weight
+			c.counts[s[start:i]] += weight
 		} else {
-			b := (*buf)[:0]
+			b := c.lower[:0]
 			for j := start; j < i; j++ {
-				c := s[j]
-				if c >= 'A' && c <= 'Z' {
-					c += 'a' - 'A'
+				ch := s[j]
+				if ch >= 'A' && ch <= 'Z' {
+					ch += 'a' - 'A'
 				}
-				b = append(b, c)
+				b = append(b, ch)
 			}
-			*buf = b
-			dst[string(b)] += weight
+			c.lower = b
+			c.counts[string(b)] += weight
 		}
 		count++
 	}
