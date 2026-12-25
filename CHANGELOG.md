@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `set_loop_lifecycle` now makes clients with MCP form elicitation ask the user before a loop goes live, even when the agent already passed `confirm_live: true`; declining changes nothing. Other lifecycle changes do not prompt, and clients without elicitation keep relying on `confirm_live` (#1016).
 - QA-only `LAST9_DOCS_INDEX_URL` overrides the docs index URL `search_docs` reads; unset keeps `https://last9.io/docs-index.json` (#989).
 - `otel-instrumentation-audit` skill and MCP workflow prompt (optional `service` and `env` arguments): audits a backend service's OpenTelemetry setup against what Last9 reads (region endpoints and `Basic` auth, `service.name`, both `deployment.environment` keys, older semantic convention names, span kinds, exception events, propagation, sampling, and trace IDs on logs), with per-language traps, then confirms each finding against received telemetry with trace, metrics and log tools. Served through the skills extension and plugin bundles under the `traces`, `metrics` and `logs` toolsets together, and under `investigate` (#952).
 - `last9.changelog.published` MCP event announces new Last9 product changelog entries (`title`, `url`, `excerpt`) over `poll`, `push`, and `webhook`, under every toolset. It reads the public last9.io feed without credentials, at most once every 15 minutes per server, and its cursors stay valid for 30 days so daily or weekly pollers miss nothing (#964).
