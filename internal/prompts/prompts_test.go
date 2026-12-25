@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "a758010171e4f3342f7709ea19c19d2d82c2cec110aff382027892aa5099247a"
+	const want = "be894a1488e42a8adaabfffc742b9aef93b0cc112957a8c6ed7655df2f011ba4"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -398,7 +398,7 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 		{"excludes non-matching values; disclose that", "must disclose the numeric filter's effect"},
 		{"Use a discovered normalized route", "must discover normalized route semantics before aggregation"},
 		{"ANY→`$or`: `{\"$or\":[{\"$containsWords\":[\"Body\",\"a\"]},{\"$containsWords\":[\"Body\",\"b\"]}]}`", "must show the any-word shape: models copied the $and example"},
-		{"any other name: response_time→`attributes['response_time']`", "must show how to reference a custom field"},
+		{"any other field: response_time→`attributes['response_time']`", "must show how to reference a custom field"},
 		{"Function args are arrays: `{\"$max\":[\"attributes['ms']\"]}`", "must show the function argument shape"},
 		{"If `l9_result.partial=true`, preserve rows and disclose partial coverage", "must tie partial disclosure to result metadata"},
 		{"Units: report source; never convert", "must prevent inferred latency units"},
@@ -422,8 +422,13 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 	if strings.Contains(desc, "window_minutes") {
 		t.Error("GetLogsDescription must NOT contain deprecated 'window_minutes' key")
 	}
-	if !strings.Contains(desc, `[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","svc"]},{"$eq":["SeverityText","ERROR"]}]}}]`) {
+	if !strings.Contains(desc, `[{"type":"filter","query":{"$and":[{"$eq":["SeverityText","ERROR"]}]}}]`) {
 		t.Error("GetLogsDescription must include its canonical JSON stage-array example")
+	}
+	// Models copy example filters literally: a ServiceName placeholder in the
+	// canonical example pulled bare-ID lookups out of Body (lq-005).
+	if strings.Contains(desc, `{"$eq":["ServiceName","svc"]}`) {
+		t.Error("GetLogsDescription canonical example must not carry a ServiceName placeholder")
 	}
 }
 

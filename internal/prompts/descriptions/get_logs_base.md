@@ -4,7 +4,7 @@ Pass JSON stages in `logjson_query`, never `pipeline`.
 
 **Order:** filter (`ServiceName` if a service is named, env/tenant)→parse→filter→aggregate. Stage types: only filter/parse/aggregate/window_aggregate; parsed labels: attributes['key'].
 
-**Filter:** `[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","svc"]},{"$eq":["SeverityText","ERROR"]}]}}]`. Predicates: one standalone, many in `$and`. Ops: `$and`/`$or`/`$not`, `$eq`/`$neq` (is not X; never `$not`+`$eq`)/`$gt/$gte/$lt/$lte`, `$regex` (RE2: no lookaround). Body words: `$containsWords` args `[field,word]` (e.g. `["Body","timeout"]`); ALL→`$and`; ANY→`$or`: `{"$or":[{"$containsWords":["Body","a"]},{"$containsWords":["Body","b"]}]}`; never `$icontainsWords`.
+**Filter:** `[{"type":"filter","query":{"$and":[{"$eq":["SeverityText","ERROR"]}]}}]`. Predicates: one standalone, many in `$and`. Ops: `$and`/`$or`/`$not`, `$eq`/`$neq` (is not X; never `$not`+`$eq`)/`$gt/$gte/$lt/$lte`, `$regex` (RE2: no lookaround). Body words: `$containsWords` args `[field,word]` (e.g. `["Body","timeout"]`); ALL→`$and`; ANY→`$or`: `{"$or":[{"$containsWords":["Body","a"]},{"$containsWords":["Body","b"]}]}`; never `$icontainsWords`.
 
 **Parse:** required when the request puts a field in Body, even after discovery. JSON `{"type":"parse","parser":"json","field":"Body","labels":{"key":"key"}}`; also logfmt/regexp. Parse Body-derived fields before filtering, grouping, or aggregation, then reference labels as `attributes['key']`.
 
@@ -14,7 +14,7 @@ Pass JSON stages in `logjson_query`, never `pipeline`.
 
 **Percentiles:** Day-wise: ONE get_logs call over the full half-open range with one window_aggregate, NEVER one call per day; honor requested timezone. Filter `ServiceName`, parse, then use the canonical anchored numeric `$regex` shown: `^[0-9]+(?:\\.[0-9]+)?$`. It excludes non-matching values; disclose that. Only report returned P99 values; empty result→say unavailable and stop. Never template/merge/recombine aggregated percentile rows. Use a discovered normalized route. If `l9_result.partial=true`, preserve rows and disclose partial coverage. Units: report source; never convert.
 
-**Attrs:** exists→neq(field,"") (not `$exists`). `community_member_id`→`attributes['key']`, `resource_attributes['key']`→`resources['key']`; bare: only ServiceName/Body/SeverityText/Timestamp; any other name: response_time→`attributes['response_time']`.
+**Attrs:** exists→neq(field,"") (not `$exists`). `community_member_id`→`attributes['key']`, `resource_attributes['key']`→`resources['key']`; bare: only ServiceName/Body/SeverityText/Timestamp; any other field: response_time→`attributes['response_time']`.
 
 **Scope:** no `service_name` arg; filter ServiceName in query. tenant/env→`resources['last9.tenant']`/`resources['deployment.environment']`; k8s.*→`resources['k8s.…']`.
 
