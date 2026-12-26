@@ -641,6 +641,8 @@ func TestGetServiceLogsDescriptionCriticalRules(t *testing.T) {
 		{"body_filters", "must explicitly label body_filters as last resort"},
 		{"last9://reference/service_logs", "must point at the service_logs resource"},
 		{"multiple HTTP statuses in one `$or`", "must direct multiple status alternatives to get_logs"},
+		{"Pass one `http_status_code` (`500`; one call per code)", "must stop agents passing several codes in one argument"},
+		{"Keep every filter given: \"method POST, status 500\" needs `http_status_code` and `attribute_filters`", "must stop agents dropping the method filter next to a status code"},
 	}
 	for _, c := range checks {
 		if !strings.Contains(desc, c.phrase) {
