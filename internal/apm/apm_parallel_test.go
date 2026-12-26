@@ -164,6 +164,23 @@ func TestAPMParallelPromQLLatency(t *testing.T) {
 	}
 }
 
+// analyze_change_impact runs two QueryGoldenSignals windows concurrently, so
+// its class queries stay sequential to keep that caller's combined burst at two.
+func TestQueryGoldenSignalsKeepsCountQueriesSequential(t *testing.T) {
+	client, rt, cfg := newDelayedTestClient(20 * time.Millisecond)
+	end := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	_, err := QueryGoldenSignals(context.Background(), client, cfg, GoldenSignalsQuery{
+		Services: []string{"checkout"},
+		Window:   TimeWindow{Start: end.Add(-time.Hour), End: end},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.maxInFlight.Load(); got != 1 {
+		t.Fatalf("golden-signals max in flight = %d, want 1", got)
+	}
+}
+
 type failingDelayRoundTripper struct {
 	counter atomic.Int32
 }
