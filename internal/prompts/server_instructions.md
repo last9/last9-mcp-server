@@ -55,6 +55,9 @@ For today's date or dated bounds ("since 9am IST"), call {{.}}.
 
 ## Discover before you query
 Never guess service, environment, attribute, metric or label names, or dashboard ids; look them up and reuse the exact values.
+{{- if has "list_datasources"}}
+If the user names the exact datasource, pass it without listing datasources.
+{{- end}}
 {{- with $docs}}
 - Last9 documentation: {{.}}.
 {{- end}}
@@ -117,7 +120,7 @@ They return computed answers with the right scoping; reach for them before writi
 - Profiles: {{.}}.
 {{- end}}
 {{- with $rum}}
-- Frontend apps (RUM): {{.}}.
+- Frontend apps (RUM): {{.}}. RUM apps are not APM services; list them first.
 {{- end}}
 {{- with $coverage}}
 - Alert coverage gaps: {{.}}.
