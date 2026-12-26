@@ -42,10 +42,10 @@ func (a CreateDynamicProbeArgs) validate() error {
 		errs = append(errs, fmt.Errorf("min_duration_ms must not be negative, got %v", a.MinDurationMs))
 	}
 	if a.MaxCaptures < 0 || a.MaxCaptures > maxProbeCaptures {
-		errs = append(errs, fmt.Errorf("max_captures must be from 1 to %d (omit for the default), got %d", maxProbeCaptures, a.MaxCaptures))
+		errs = append(errs, fmt.Errorf("max_captures must be from 0 to %d (0 or omitted uses the default), got %d", maxProbeCaptures, a.MaxCaptures))
 	}
 	if a.TTLSeconds < 0 || a.TTLSeconds > maxProbeTTLSeconds {
-		errs = append(errs, fmt.Errorf("ttl_seconds must be from 1 to %d (omit for the default), got %d", maxProbeTTLSeconds, a.TTLSeconds))
+		errs = append(errs, fmt.Errorf("ttl_seconds must be from 0 to %d (0 or omitted uses the default), got %d", maxProbeTTLSeconds, a.TTLSeconds))
 	}
 	return errors.Join(errs...)
 }

@@ -27,7 +27,7 @@ func TestCreateDynamicProbeRejectsOutOfRangeArgsBeforeCalling(t *testing.T) {
 		{name: "status above range", args: CreateDynamicProbeArgs{MinStatus: 600}, want: "min_status"},
 		{name: "negative latency", args: CreateDynamicProbeArgs{MinDurationMs: -5}, want: "min_duration_ms"},
 		{name: "negative captures", args: CreateDynamicProbeArgs{MaxCaptures: -1}, want: "max_captures"},
-		{name: "captures over cap", args: CreateDynamicProbeArgs{MaxCaptures: 101}, want: "max_captures"},
+		{name: "captures over cap", args: CreateDynamicProbeArgs{MaxCaptures: 101}, want: "max_captures must be from 0 to 100 (0 or omitted uses the default)"},
 		{name: "negative ttl", args: CreateDynamicProbeArgs{TTLSeconds: -1}, want: "ttl_seconds"},
 		{name: "ttl over cap", args: CreateDynamicProbeArgs{TTLSeconds: 601}, want: "ttl_seconds"},
 	}
