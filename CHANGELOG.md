@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- CI no longer runs twice for a pull request push and cancels superseded PR runs, the release `test` job runs only for merged PRs, every CI and release job has a `timeout-minutes` deadline, and release images build through `docker/build-push-action` with a per-arch GitHub Actions layer cache. A rerun of a timed-out release resumes when the version tag already marks the merge commit (#994).
+
 ### Fixed
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
