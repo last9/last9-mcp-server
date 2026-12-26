@@ -86,6 +86,7 @@ var named = map[string][]string{
 		"describe_alert_chart",
 		"create_alert_from_chart",
 		"get_alert_rule_state",
+		"get_alert_evidence",
 		"get_change_events",
 		"analyze_change_impact",
 		"get_notification_channels",
@@ -113,6 +114,14 @@ var named = map[string][]string{
 		"list_loop_templates",
 		"list_loops",
 		"get_loop",
+		"create_loop",
+		"create_alert_investigation_loop",
+		"create_dashboard_report_loop",
+		"create_alert_health_loop",
+		"update_loop",
+		"set_loop_lifecycle",
+		"run_loop",
+		"delete_loop",
 	},
 	"profiles": {
 		"get_profile_services",
@@ -169,6 +178,7 @@ var investigateExtras = []string{
 	"list_datasources",
 	"get_entity_kpis",
 	"get_alert_coverage",
+	"get_alert_evidence",
 }
 
 // ValidNames returns sorted valid toolset tokens for error messages.

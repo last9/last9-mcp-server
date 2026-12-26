@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	deviationResultCap             = 10
+	// DeviationResultCap bounds max_services and max_operations for every deviation caller.
+	DeviationResultCap             = 10
 	deviationQueryStep             = time.Minute
 	operationCorrelationDisclaimer = "Correlated operation movement is supporting evidence only; it does not establish contribution, attribution, cause, or root cause."
 	operationApdexDisclaimer       = "Request-weighted operation deltas explain only the reported coverage; unexplained_delta includes unreported operations and metric-population differences and is not causal attribution."
@@ -247,10 +248,10 @@ func runAPMServiceDeviations(ctx context.Context, client *http.Client, baseCfg m
 
 func deviationLimit(name string, value int) (int, error) {
 	if value == 0 {
-		return deviationResultCap, nil
+		return DeviationResultCap, nil
 	}
-	if value < 1 || value > deviationResultCap {
-		return 0, fmt.Errorf("%s must be between 1 and %d", name, deviationResultCap)
+	if value < 1 || value > DeviationResultCap {
+		return 0, fmt.Errorf("%s must be between 1 and %d", name, DeviationResultCap)
 	}
 	return value, nil
 }
@@ -767,7 +768,7 @@ func recommendedDeviationFollowups(result apmDeviationResult, args DeviationArgs
 		base["env"] = identity.Env
 		maxOperations := args.MaxOperations
 		if maxOperations == 0 {
-			maxOperations = deviationResultCap
+			maxOperations = DeviationResultCap
 		}
 		base["max_operations"] = fmt.Sprintf("%d", maxOperations)
 		return []deviationFollowup{{Tool: "get_apm_service_deviations", Reason: "Continue from the leading fleet deviation into a bounded service and operation comparison.", Arguments: base}}

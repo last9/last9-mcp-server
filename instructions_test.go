@@ -463,7 +463,10 @@ func TestDiscoverSectionListsOnlyNameLookups(t *testing.T) {
 		t.Errorf("Discover before you query must list name lookups only, not get_current_time:\n%s", discover)
 	}
 	if !strings.Contains(start, "`get_current_time`") {
-		t.Errorf("Start here must point to get_current_time for dates and relative windows:\n%s", start)
+		t.Errorf("Start here must point to get_current_time for dates and dated bounds:\n%s", start)
+	}
+	if strings.Contains(start, "or a relative window") {
+		t.Errorf("Start here must not require get_current_time for relative windows accepted as lookback_minutes:\n%s", start)
 	}
 }
 
@@ -480,7 +483,7 @@ func TestSearchDocsInstructionStaysRoutingOnly(t *testing.T) {
 // maxInvestigateInstructionsBytes caps the policy automation sessions receive,
 // near its size: it precedes every tool description and growing it moved
 // log_query evals, so each increase is a reviewed decision.
-const maxInvestigateInstructionsBytes = 3442
+const maxInvestigateInstructionsBytes = 3566
 
 func TestInvestigateInstructionsBounded(t *testing.T) {
 	instructions, _ := initializeOver(t, "investigate")
@@ -545,6 +548,15 @@ func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 				dropRuleLine,
 			},
 		},
+		{
+			// delete_loop stays on its own line: growing the shared confirmation
+			// line moved log_query evals (#845).
+			name:  "delete_loop with an overwriting tool",
+			tools: []string{"delete_loop", "delete_dashboard"},
+			want: []string{
+				"- Confirm with the user before overwriting or removing data with `delete_dashboard`.",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -560,6 +572,57 @@ func TestServerInstructionsDestructiveLinesMatchEachToolsEffect(t *testing.T) {
 				t.Errorf("confirmation lines = %q, want %q:\n%s", got, tt.want, instructions)
 			}
 		})
+	}
+}
+
+func TestServerInstructionsLoopLineNamesOnlyServedTools(t *testing.T) {
+	tests := []struct {
+		name  string
+		tools []string
+		want  string
+	}{
+		{name: "create only", tools: []string{"create_loop"}, want: "- Loops: create with `create_loop`."},
+		{name: "create and update", tools: []string{"create_loop", "update_loop"}, want: "- Loops: create with `create_loop`; change with `update_loop`."},
+		{name: "run only", tools: []string{"run_loop"}, want: "- Dry-run a loop with `run_loop`."},
+		{name: "delete only", tools: []string{"delete_loop"}, want: "- Before `delete_loop` removes a loop, ask the user and wait for a yes; the request itself is not a yes."},
+		{name: "lifecycle only", tools: []string{"set_loop_lifecycle"}, want: "- Before `set_loop_lifecycle` makes a loop live, ask the user and wait for a yes; the request itself is not a yes."},
+		{name: "run, lifecycle and delete", tools: []string{"run_loop", "set_loop_lifecycle", "delete_loop"}, want: "- Dry-run a loop with `run_loop`. Before `set_loop_lifecycle` makes it live or `delete_loop` removes it, ask the user and wait for a yes; the request itself is not a yes."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			instructions := renderInstructions(t, tt.tools...)
+			if !slices.Contains(strings.Split(instructions, "\n"), tt.want) {
+				t.Errorf("instructions lack %q:\n%s", tt.want, instructions)
+			}
+		})
+	}
+}
+
+// The instructions only name these tools, so each description must carry its own rules.
+func TestLoopAndRUMDescriptionsCarryTheirOwnRules(t *testing.T) {
+	for _, tt := range []struct{ name, description, want string }{
+		{"create_loop", prompts.CreateLoopDescription, "Create once and keep the returned `loop_id`"},
+		{"create_loop", prompts.CreateLoopDescription, "disabled, simulated draft"},
+		{"create_alert_investigation_loop", prompts.CreateAlertInvestigationLoopDescription, "disabled, simulated draft"},
+		{"create_alert_investigation_loop", prompts.CreateAlertInvestigationLoopDescription, "Create once, keep `loop_id`, and change it with `update_loop`"},
+		{"create_alert_investigation_loop", prompts.CreateAlertInvestigationLoopDescription, "do not enable or go live here"},
+		{"create_dashboard_report_loop", prompts.CreateDashboardReportLoopDescription, "disabled, simulated draft"},
+		{"create_dashboard_report_loop", prompts.CreateDashboardReportLoopDescription, "Create once, keep `loop_id`, and change it with `update_loop`"},
+		{"create_dashboard_report_loop", prompts.CreateDashboardReportLoopDescription, "do not enable or go live here"},
+		{"create_alert_health_loop", prompts.CreateAlertHealthLoopDescription, "disabled, simulated draft"},
+		{"create_alert_health_loop", prompts.CreateAlertHealthLoopDescription, "Create once, keep `loop_id`, and change it with `update_loop`"},
+		{"create_alert_health_loop", prompts.CreateAlertHealthLoopDescription, "do not enable or go live here"},
+		{"update_loop", prompts.UpdateLoopDescription, "never delete and recreate a loop"},
+		{"set_loop_lifecycle", prompts.SetLoopLifecycleDescription, "Ask the user first"},
+		{"set_loop_lifecycle", prompts.SetLoopLifecycleDescription, "`run_loop` (dry run)"},
+		{"run_loop", prompts.RunLoopDescription, "`dry_run: false` only when the user wants a real run"},
+		{"delete_loop", prompts.DeleteLoopDescription, "ask the user first"},
+		{"list_rum_applications", prompts.ListRUMApplicationsDescription, "not APM services"},
+		{"list_rum_applications", prompts.ListRUMApplicationsDescription, "Call this first"},
+	} {
+		if !strings.Contains(tt.description, tt.want) {
+			t.Errorf("%s description lacks %q", tt.name, tt.want)
+		}
 	}
 }
 
@@ -850,6 +913,28 @@ func TestServerInstructionsAlertsLineKeepsItsWording(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServerInstructionsRouteAlertEvidenceByPurpose(t *testing.T) {
+	t.Run("alert listing and rule state", func(t *testing.T) {
+		instructions := renderInstructions(t, "get_alerts", "get_alert_rule_state", "get_alert_evidence")
+		const alertsRoute = "- Firing alerts and rule state: `get_alerts`, `get_alert_rule_state`."
+		const evidenceRoute = "- Alert evidence attribution: `get_alert_evidence`."
+		if !strings.Contains(instructions, alertsRoute+"\n"+evidenceRoute) {
+			t.Errorf("alert routes are not adjacent by purpose:\n%s", instructions)
+		}
+	})
+
+	t.Run("investigate evidence attribution", func(t *testing.T) {
+		instructions, _ := initializeOver(t, "investigate")
+		const want = "- Alert evidence attribution: `get_alert_evidence`."
+		if got := lineNaming(instructions, "get_alert_evidence"); got != want {
+			t.Errorf("alert evidence line = %q, want %q", got, want)
+		}
+		if strings.Contains(instructions, "Firing alerts and rule state: `get_alert_evidence`") {
+			t.Errorf("alert evidence is routed as alert enumeration:\n%s", instructions)
+		}
+	})
 }
 
 // "; alerts are created as drafts" on this line repeated the created-disabled

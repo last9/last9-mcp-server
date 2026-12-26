@@ -39,9 +39,9 @@ type GetTracesArgs struct {
 // NewGetTracesHandler creates a handler for getting traces using tracejson_query parameter
 func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTracesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetTracesArgs) (*mcp.CallToolResult, any, error) {
-		requestCfg := cfg
-		if region := strings.TrimSpace(args.Region); region != "" {
-			requestCfg.Region = region
+		requestCfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
 		}
 		// Check if tracejson_query is provided
 		if len(args.TracejsonQuery) == 0 {
@@ -709,7 +709,7 @@ func parseTimeRangeFromArgs(args GetTracesArgs) (int64, int64, error) {
 
 // formatJSON formats JSON for display
 func formatJSON(data interface{}) string {
-	bytes, err := json.MarshalIndent(data, "", "  ")
+	bytes, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Sprintf("%v", data)
 	}

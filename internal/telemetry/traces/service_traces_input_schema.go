@@ -11,6 +11,7 @@ func GetServiceTracesInputSchema() map[string]interface{} {
 			"end_time_iso":     map[string]interface{}{"type": []string{"string", "null"}, "description": "RFC3339 end, default now"},
 			"limit":            map[string]interface{}{"type": []string{"number", "null"}, "description": "Maximum traces to return (default: 10)."},
 			"env":              map[string]interface{}{"type": []string{"string", "null"}, "description": "Environment to filter by; omit when unknown."},
+			"region":           map[string]interface{}{"type": []string{"string", "null"}, "description": "Region to query; defaults to the configured region."},
 		},
 	}
 }

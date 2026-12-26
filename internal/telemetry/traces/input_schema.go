@@ -38,6 +38,9 @@ func GetTraceWaterfallInputSchema() map[string]interface{} {
 				"type":        []string{"integer", "null"},
 				"description": "Maximum spans; default 500, maximum 1000",
 			},
+			"region": map[string]interface{}{
+				"type": []string{"string", "null"}, "description": "Region to query. Defaults to the configured region.",
+			},
 		},
 	}
 }
@@ -161,6 +164,7 @@ func windowAggregateStageSchema() map[string]interface{} {
 			},
 			"window": map[string]interface{}{
 				"type":        "array",
+				"items":       map[string]interface{}{"type": "string"},
 				"description": "Duration e.g. [\"5\",\"minutes\"]. Units: seconds, minutes, hours, days.",
 			},
 			"groupby": map[string]interface{}{

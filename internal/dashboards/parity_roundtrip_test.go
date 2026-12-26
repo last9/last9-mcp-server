@@ -13,7 +13,7 @@ import (
 
 const parityDefinition = `{
 	"name":"Gateway",
-	"variables":[{"target":"env","type":"label","source":"env","regex":"prod.*","include_all":true,"all_value":".*"}],
+	"variables":[{"id":"env","display_name":"Environment","target":"env","type":"label","source":"env","multiple":false,"matches":["example_metric"]}],
 	"links":[{"title":"Docs","url":"https://example.test"}],
 	"panels":[{
 		"id":"logs-panel","name":"Request logs","version":1,

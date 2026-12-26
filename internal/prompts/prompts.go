@@ -40,6 +40,7 @@ var MetricsReference = agentskills.MustBody("last9-query-languages/references/me
 var InvestigationReference = agentskills.MustBody("investigate-latency-spike/references/investigation.md")
 var AlertingReference = agentskills.MustBody("author-alert/references/alerting.md")
 var ToolRecipesReference = agentskills.MustBody("on-call-runbook/references/tool_recipes.md")
+var EventsReference = agentskills.MustBody("on-call-runbook/references/events.md")
 
 //go:embed descriptions/get_service_summary.md
 var GetServiceSummaryDescription string
@@ -167,6 +168,9 @@ var GetAlertHygieneDescription string
 //go:embed descriptions/describe_alert_chart.md
 var DescribeAlertChartDescription string
 
+//go:embed descriptions/get_alert_evidence.md
+var GetAlertEvidenceDescription string
+
 //go:embed descriptions/create_alert_from_chart.md
 var CreateAlertFromChartDescription string
 
@@ -238,6 +242,30 @@ var ListLoopsDescription string
 
 //go:embed descriptions/get_loop.md
 var GetLoopDescription string
+
+//go:embed descriptions/create_loop.md
+var CreateLoopDescription string
+
+//go:embed descriptions/create_alert_investigation_loop.md
+var CreateAlertInvestigationLoopDescription string
+
+//go:embed descriptions/create_dashboard_report_loop.md
+var CreateDashboardReportLoopDescription string
+
+//go:embed descriptions/create_alert_health_loop.md
+var CreateAlertHealthLoopDescription string
+
+//go:embed descriptions/set_loop_lifecycle.md
+var SetLoopLifecycleDescription string
+
+//go:embed descriptions/update_loop.md
+var UpdateLoopDescription string
+
+//go:embed descriptions/run_loop.md
+var RunLoopDescription string
+
+//go:embed descriptions/delete_loop.md
+var DeleteLoopDescription string
 
 //go:embed descriptions/get_dashboard.md
 var GetDashboardDescription string
@@ -356,6 +384,7 @@ var OnCallRunbookWorkflow = agentskills.MustBody("on-call-runbook/SKILL.md")
 var AuthorAlertWorkflow = agentskills.MustBody("author-alert/SKILL.md")
 var RUMSetupWorkflow = agentskills.MustBody("rum-setup/SKILL.md")
 var FrontendPerformanceInvestigationWorkflow = agentskills.MustBody("frontend-performance-investigation/SKILL.md")
+var OTelInstrumentationAuditWorkflow = agentskills.MustBody("otel-instrumentation-audit/SKILL.md")
 
 // WorkflowPartials holds the {{define}} blocks workflow templates share.
 var WorkflowPartials = agentskills.MustBody("scoped-log-attribute-discovery/references/partials.md")

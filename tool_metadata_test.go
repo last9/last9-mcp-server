@@ -19,8 +19,8 @@ const defaultDescriptionBudget = 2500
 
 const (
 	defaultServedSizeBudget     = 5600
-	catalogSubtotalSizeBudget   = 170000
-	serializedCatalogSizeBudget = 205000
+	catalogSubtotalSizeBudget   = 182100
+	serializedCatalogSizeBudget = 218900
 )
 
 // descriptionBudgetOverrides lists the tools allowed past the default, each
@@ -28,8 +28,9 @@ const (
 // the PR that grows the description, and say why. These and servedSizeBudgets
 // are the only description size budgets; add none elsewhere.
 var descriptionBudgetOverrides = map[string]int{
-	"get_logs":   3844,
-	"get_traces": 3156,
+	"get_logs":         3844,
+	"get_service_logs": 2742,
+	"get_traces":       3156,
 }
 
 // servedSizeBudgets allow exceptional definitions above the catalog default.
@@ -46,7 +47,7 @@ var toolNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 var toolNameVerbs = []string{
 	"get", "list", "create", "update", "patch", "delete", "add", "validate", "search",
-	"describe", "recommend", "acknowledge", "reassign", "mute", "attach", "detach", "analyze", "send", "preview", "set",
+	"describe", "recommend", "acknowledge", "reassign", "mute", "attach", "detach", "analyze", "send", "preview", "set", "run",
 }
 
 // toolNamespaces prefix a verb-first name with the product it reads.

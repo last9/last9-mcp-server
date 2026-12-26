@@ -126,7 +126,7 @@ func TestAlertsToolsetMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"get_alerts", "add_drop_rule", "describe_alert_chart", "create_alert_from_chart", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "get_entity_kpis", "create_kpi", "get_alert_groups", "create_alert_group", "prometheus_range_query", "get_dashboard"} {
+	for _, tool := range []string{"get_alerts", "get_alert_evidence", "add_drop_rule", "describe_alert_chart", "create_alert_from_chart", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "get_entity_kpis", "create_kpi", "get_alert_groups", "create_alert_group", "prometheus_range_query", "get_dashboard"} {
 		if !set.Allows(tool) {
 			t.Errorf("alerts toolset must include %q", tool)
 		}
@@ -308,13 +308,17 @@ func TestParseLoops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"get_loops_status", "list_loop_templates", "list_loops", "get_loop"} {
+	for _, want := range []string{
+		"get_loops_status", "list_loop_templates", "list_loops", "get_loop",
+		"create_loop", "create_alert_investigation_loop", "create_dashboard_report_loop", "create_alert_health_loop",
+		"set_loop_lifecycle", "run_loop", "delete_loop",
+	} {
 		if !set.Allows(want) {
 			t.Errorf("loops missing %q", want)
 		}
 	}
 	if set.Allows("get_logs") || set.Allows("create_dashboard") {
-		t.Fatal("loops should stay read-only discovery")
+		t.Fatal("loops must not include unrelated tools")
 	}
 }
 

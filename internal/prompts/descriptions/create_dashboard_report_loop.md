@@ -1,0 +1,3 @@
+Create a daily dashboard-report Loop (`daily-last9-dashboard-report`): disabled, simulated draft. Create once, keep `loop_id`, and change it with `update_loop`.
+
+Optional: `name`, `params` (`list_loop_templates`), `client_request_id`. Never invent channels/recipients. Review with `get_loop`; do not enable or go live here. Returns `loop_id`, status, `setup_gaps`, `next_steps`. On a timeout or connection error the create may or may not have been applied; check by name with list_loops (query) before retrying.

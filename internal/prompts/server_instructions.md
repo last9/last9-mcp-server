@@ -13,6 +13,7 @@
 {{- $serviceProfile := tools "get_service_profile" -}}
 {{- $health := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" -}}
 {{- $alerts := tools "get_alerts" "get_alert_rule_state" -}}
+{{- $alertEvidence := tools "get_alert_evidence" -}}
 {{- $coverage := tools "get_alert_coverage" -}}
 {{- $changes := tools "get_change_events" "analyze_change_impact" -}}
 {{- $deviations := tools "get_apm_service_deviations" "get_trace_attribute_deviations" -}}
@@ -34,6 +35,11 @@
 {{- $addDropRule := tools "add_drop_rule" -}}
 {{- $addRemappingRule := tools "add_remapping_rule" -}}
 {{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
+{{- $loopCreate := tools "create_loop" "create_alert_investigation_loop" "create_dashboard_report_loop" "create_alert_health_loop" -}}
+{{- $updateLoop := tools "update_loop" -}}
+{{- $runLoop := tools "run_loop" -}}
+{{- $loopLifecycle := tools "set_loop_lifecycle" -}}
+{{- $deleteLoop := tools "delete_loop" -}}
 Last9 observability for the caller's organization. Discover names first, answer with the most specific tool, and treat writes with care.
 {{- if or $overview $time}}
 
@@ -42,13 +48,16 @@ Last9 observability for the caller's organization. Discover names first, answer 
 When a request names no service or tool, call {{.}} first: it returns environments, signals seen in the last hour, service and alert-group counts, firing alerts and the current time. Otherwise go straight to the most specific tool. A signal it reports absent was only not observed in that hour: still query it for the user's requested time range, index or datasource.
 {{- end}}
 {{- with $time}}
-For today's date or a relative window ("since 9am IST"), call {{.}}.
+For today's date or dated bounds ("since 9am IST"), call {{.}}.
 {{- end}}
 {{- end}}
 {{- if or $docs $resourceLinks $services $attributes $metricNames $metricLookups $logInventory $alertRules $dashboards $dashboardReads $loops}}
 
 ## Discover before you query
 Never guess service, environment, attribute, metric or label names, or dashboard ids; look them up and reuse the exact values.
+{{- if has "list_datasources"}}
+If the user names the exact datasource, pass it without listing datasources.
+{{- end}}
 {{- with $docs}}
 - Last9 documentation: {{.}}.
 {{- end}}
@@ -79,7 +88,7 @@ Never guess service, environment, attribute, metric or label names, or dashboard
 - Resource links: {{.}}.
 {{- end}}
 {{- end}}
-{{- if or $serviceProfile $health $alerts $coverage $changes $deviations $scoped $databases $profiles $rum}}
+{{- if or $serviceProfile $health $alerts $alertEvidence $coverage $changes $deviations $scoped $databases $profiles $rum}}
 
 ## Prefer dedicated tools
 They return computed answers with the right scoping; reach for them before writing a query.
@@ -91,6 +100,9 @@ They return computed answers with the right scoping; reach for them before writi
 {{- end}}
 {{- with $alerts}}
 - Firing alerts and rule state: {{.}}.
+{{- end}}
+{{- with $alertEvidence}}
+- Alert evidence attribution: {{.}}.
 {{- end}}
 {{- with $changes}}
 - Deploys and other changes: {{.}}.
@@ -108,7 +120,7 @@ They return computed answers with the right scoping; reach for them before writi
 - Profiles: {{.}}.
 {{- end}}
 {{- with $rum}}
-- Frontend apps (RUM): web vitals, page routes, browser errors, sessions, requests and SDK setup: {{.}}. RUM apps are not APM services; list them first.
+- Frontend apps (RUM): {{.}}. RUM apps are not APM services; list them first.
 {{- end}}
 {{- with $coverage}}
 - Alert coverage gaps: {{.}}.
@@ -192,7 +204,7 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 - List existing remapping rules of the same type with {{.}} before adding one.
 {{- end}}
 {{- end}}
-{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule}}
+{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule $loopCreate $updateLoop $runLoop $loopLifecycle $deleteLoop}}
 
 ## Write tools
 {{- with $create}}
@@ -200,6 +212,12 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 {{- end}}
 {{- with tools "create_alert" "create_alert_from_chart"}}
 - Alert rules from {{.}} are created disabled{{with tools "patch_alert"}}; enable them with {{.}} after validating{{end}}.
+{{- end}}
+{{- if or $loopCreate $updateLoop}}
+- Loops: {{with $loopCreate}}create with {{.}}{{end}}{{if and $loopCreate $updateLoop}}; {{end}}{{with $updateLoop}}change with {{.}}{{end}}.
+{{- end}}
+{{- if or $runLoop $loopLifecycle $deleteLoop}}
+- {{with $runLoop}}Dry-run a loop with {{.}}.{{end}}{{if and $runLoop (or $loopLifecycle $deleteLoop)}} {{end}}{{if or $loopLifecycle $deleteLoop}}Before {{with $loopLifecycle}}{{.}} makes {{if $runLoop}}it{{else}}a loop{{end}} live{{end}}{{if and $loopLifecycle $deleteLoop}} or {{end}}{{with $deleteLoop}}{{.}} removes {{if or $runLoop $loopLifecycle}}it{{else}}a loop{{end}}{{end}}, ask the user and wait for a yes; the request itself is not a yes.{{end}}
 {{- end}}
 {{- with tools "create_alert_from_chart"}}
 - An alert on a Discover chart uses {{.}} with a catalog signal_key{{with tools "create_alert" "create_kpi"}}; never {{.}} even if the user pastes PromQL{{end}}.

@@ -38,6 +38,8 @@ type Request struct {
 	Body   any
 }
 
+const maxErrorBodyBytes = 64 << 10
+
 type options struct {
 	query            url.Values
 	deadlineHeader   time.Duration
@@ -47,11 +49,18 @@ type options struct {
 	requiredBody     bool
 	maxResponseBytes int64
 	successStatus    int
+	errorHandler     func(status int, body []byte) error
 }
 
 type Option func(*options)
 
 func WithSuccessStatus(status int) Option { return func(o *options) { o.successStatus = status } }
+
+// WithErrorHandler inspects a non-success response body (up to 64 KiB) before
+// Do truncates it for UpstreamHTTPError. Returning nil falls back to standard handling.
+func WithErrorHandler(fn func(status int, body []byte) error) Option {
+	return func(o *options) { o.errorHandler = fn }
+}
 
 func WithQuery(q url.Values) Option { return func(o *options) { o.query = q } }
 
@@ -102,6 +111,13 @@ func (c *Client) Do(ctx context.Context, op string, r Request, out any, opts ...
 	defer resp.Body.Close()
 
 	if !isSuccess(resp.StatusCode) || (o.successStatus != 0 && resp.StatusCode != o.successStatus) {
+		if o.errorHandler != nil {
+			rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+			if handled := o.errorHandler(resp.StatusCode, rawBody); handled != nil {
+				return utils.MarkUnknownWriteOutcome(resp.Request, resp, handled)
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(rawBody))
+		}
 		return utils.MarkUnknownWriteOutcome(resp.Request, resp, utils.NewUpstreamHTTPError(resp, op))
 	}
 	return utils.MarkUnknownWriteOutcome(resp.Request, resp, decodeResponse(resp, op, out, o.requiredBody, o.maxResponseBytes))
@@ -248,15 +264,14 @@ func decodeResponse(resp *http.Response, op string, out any, required bool, maxB
 		}
 		return nil
 	}
-	var src io.Reader = resp.Body
-	if maxBytes > 0 {
-		src = io.LimitReader(resp.Body, maxBytes+1)
+	if maxBytes <= 0 {
+		maxBytes = utils.DefaultMaxResponseBytes
 	}
-	raw, err := io.ReadAll(src)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return &ResponseReadError{Op: op, Err: err}
 	}
-	if maxBytes > 0 && int64(len(raw)) > maxBytes {
+	if int64(len(raw)) > maxBytes {
 		return &ResponseTooLargeError{Op: op, MaxBytes: maxBytes}
 	}
 	if required {

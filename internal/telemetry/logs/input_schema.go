@@ -33,7 +33,7 @@ func GetLogsInputSchema() map[string]interface{} {
 			},
 			"index": map[string]interface{}{
 				"type":        []string{"string", "null"},
-				"description": "From get_service_profile: physical_index:<name>, rehydration_index:<block>, physical:<id> or rehydration:<id>. UUID-shaped names are IDs. Omit default/unknown.",
+				"description": "From get_service_profile: physical_index:<name>, rehydration_index:<block>, physical:<id> or rehydration:<id>. UUID-shaped names are IDs. Omit if unknown.",
 			},
 			// No schema enum: a nullable enum fails as an opaque anyOf, so
 			// validateLogResponseMode rejects unknown values, quoting them.
@@ -165,6 +165,7 @@ func logWindowAggregateStageSchema() map[string]interface{} {
 			},
 			"window": map[string]interface{}{
 				"type":        "array",
+				"items":       map[string]interface{}{"type": "string"},
 				"description": "Duration e.g. [\"1\",\"minutes\"]. Units: seconds, minutes, hours, days.",
 			},
 			"groupby": map[string]interface{}{
