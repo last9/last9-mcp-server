@@ -14,10 +14,16 @@ import (
 	"time"
 )
 
+// burstTarget is the client and URL a connection-reuse burst exercises.
+type burstTarget struct {
+	client *http.Client
+	url    string
+}
+
 // runConcurrentBurst returns how many requests dialed instead of reusing a
 // pooled connection. It waits for PutIdleConn because the transport parks
 // connections asynchronously, and the next burst could dial before that.
-func runConcurrentBurst(tb testing.TB, client *http.Client, url string, concurrency int) (elapsed time.Duration, dialed int64) {
+func runConcurrentBurst(tb testing.TB, target burstTarget, concurrency int) (elapsed time.Duration, dialed int64) {
 	tb.Helper()
 	startGate := make(chan struct{})
 	idled := make(chan error, concurrency)
@@ -37,12 +43,12 @@ func runConcurrentBurst(tb testing.TB, client *http.Client, url string, concurre
 		go func() {
 			defer wg.Done()
 			<-startGate
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.url, nil)
 			if err != nil {
 				errCh <- err
 				return
 			}
-			resp, err := client.Do(req)
+			resp, err := target.client.Do(req)
 			if err != nil {
 				errCh <- err
 				return
@@ -75,10 +81,10 @@ func runConcurrentBurst(tb testing.TB, client *http.Client, url string, concurre
 // assertSecondBurstReuses allows a quarter of the second burst to dial: the
 // transport occasionally dials while an idle conn is briefly unavailable, and
 // Go's default two-per-host pool still dials concurrency-2 times, far above it.
-func assertSecondBurstReuses(t *testing.T, client *http.Client, url string, concurrency int) {
+func assertSecondBurstReuses(t *testing.T, target burstTarget, concurrency int) {
 	t.Helper()
-	wave1Elapsed, wave1Dials := runConcurrentBurst(t, client, url, concurrency)
-	wave2Elapsed, wave2Dials := runConcurrentBurst(t, client, url, concurrency)
+	wave1Elapsed, wave1Dials := runConcurrentBurst(t, target, concurrency)
+	wave2Elapsed, wave2Dials := runConcurrentBurst(t, target, concurrency)
 	t.Logf("c=%d: wave1=%v (dials=%d), wave2=%v (dials=%d)",
 		concurrency, wave1Elapsed, wave1Dials, wave2Elapsed, wave2Dials)
 	if maxDials := int64(concurrency / 4); wave2Dials > maxDials {
@@ -109,7 +115,7 @@ func TestHTTPClient_HTTP11BurstConnReuse(t *testing.T) {
 	for _, concurrency := range []int{12, 24} {
 		t.Run(fmt.Sprintf("plain_c%d", concurrency), func(t *testing.T) {
 			srv := newHTTP11Server(t, false)
-			assertSecondBurstReuses(t, GetHTTPClient(), srv.URL, concurrency)
+			assertSecondBurstReuses(t, burstTarget{client: GetHTTPClient(), url: srv.URL}, concurrency)
 		})
 	}
 }
@@ -128,7 +134,7 @@ func TestHTTPTransport_TLSHTTP11BurstConnReuse(t *testing.T) {
 		t.Run(fmt.Sprintf("tls_c%d", concurrency), func(t *testing.T) {
 			srv := newHTTP11Server(t, true)
 			client := tlsBurstClient(t, srv, newHTTPTransport())
-			assertSecondBurstReuses(t, client, srv.URL, concurrency)
+			assertSecondBurstReuses(t, burstTarget{client: client, url: srv.URL}, concurrency)
 		})
 	}
 }
@@ -294,14 +300,14 @@ func BenchmarkHTTPTransport_TLSHTTP11Burst(b *testing.B) {
 
 			tr := newHTTPTransport().Clone()
 			tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-			client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+			target := burstTarget{client: &http.Client{Transport: tr, Timeout: 10 * time.Second}, url: srv.URL}
 
 			// Warm up one burst so b.N measures steady-state reuse vs churn.
-			runConcurrentBurst(b, client, srv.URL, concurrency)
+			runConcurrentBurst(b, target, concurrency)
 			var dials int64
 			b.ResetTimer()
 			for range b.N {
-				_, n := runConcurrentBurst(b, client, srv.URL, concurrency)
+				_, n := runConcurrentBurst(b, target, concurrency)
 				dials += n
 			}
 			b.StopTimer()
