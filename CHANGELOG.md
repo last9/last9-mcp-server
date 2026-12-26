@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Log tools now derive their chunk, search, and call deadlines from one 55-second budget and tell log APIs the remaining milliseconds, so downstream work stops before its caller times out (#935).
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
+### Changed
+- Log index lookups by ID (`get_logs`, `get_service_logs`, `get_log_attributes`, `get_log_patterns`, `get_service_profile`, dashboard preview/validation) cache successful index lists for 60 seconds per endpoint, region, org, token and caller, so a newly created or deleted index can take up to 60 seconds to resolve; timezone lookups for local timestamps are cached in process (#1005).
+
 ## [0.27.0] - 2026-12-26
 
 ### Added

@@ -2,9 +2,13 @@ package logindex
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -334,4 +338,344 @@ func TestResolve(t *testing.T) {
 			}
 		})
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func jsonResponse(r *http.Request, status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    r,
+	}
+}
+
+func resetIndexCacheForTest(t *testing.T) {
+	t.Helper()
+	prevCache := defaultIndexCache
+	prevNow := cacheNow
+	defaultIndexCache = newIndexCache()
+	t.Cleanup(func() {
+		defaultIndexCache = prevCache
+		cacheNow = prevNow
+	})
+}
+
+func TestLogIndexCacheHitAndExpiry(t *testing.T) {
+	resetIndexCacheForTest(t)
+
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	cacheNow = func() time.Time { return now }
+
+	var physCalls, rehydCalls atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/logs_settings/physical_indexes":
+				n := physCalls.Add(1)
+				return jsonResponse(r, http.StatusOK, fmt.Sprintf(`{"properties":[{"id":"idx-%d","name":"payments"}]}`, n)), nil
+			case "/logs_settings/rehydration":
+				n := rehydCalls.Add(1)
+				return jsonResponse(r, http.StatusOK, fmt.Sprintf(`{"properties":[{"id":"rehyd-%d","block_name":"block-a","status":"success"}]}`, n)), nil
+			default:
+				return jsonResponse(r, http.StatusNotFound, `{}`), nil
+			}
+		}),
+	}
+	cfg := testLogIndexConfig("https://cache-hit.invalid")
+	ctx := context.Background()
+
+	got, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:payments")
+	if err != nil || got != "physical:idx-1" {
+		t.Fatalf("first physical lookup = (%q, %v), want (physical:idx-1, nil)", got, err)
+	}
+
+	now = now.Add(indexCacheTTL - time.Second)
+	got, err = ResolveDashboardParam(ctx, client, cfg, "physical_index:payments")
+	if err != nil || got != "physical:idx-1" {
+		t.Fatalf("cached physical lookup = (%q, %v), want (physical:idx-1, nil)", got, err)
+	}
+	resolved, err := Resolve(ctx, client, cfg, "physical:idx-1")
+	if err != nil || resolved.QueryParam != "physical_index:payments" {
+		t.Fatalf("Resolve(physical:idx-1) = (%+v, %v), want cached physical_index:payments", resolved, err)
+	}
+	if physCalls.Load() != 1 {
+		t.Fatalf("physical upstream calls before expiry = %d, want 1", physCalls.Load())
+	}
+
+	got, err = ResolveDashboardParam(ctx, client, cfg, "rehydration_index:block-a")
+	if err != nil || got != "rehydration:rehyd-1" {
+		t.Fatalf("first rehydration lookup = (%q, %v), want (rehydration:rehyd-1, nil)", got, err)
+	}
+	if rehydCalls.Load() != 1 {
+		t.Fatalf("rehydration upstream calls = %d, want 1", rehydCalls.Load())
+	}
+
+	now = now.Add(time.Second)
+	got, err = ResolveDashboardParam(ctx, client, cfg, "physical_index:payments")
+	if err != nil || got != "physical:idx-2" {
+		t.Fatalf("post-expiry physical lookup = (%q, %v), want (physical:idx-2, nil)", got, err)
+	}
+	if physCalls.Load() != 2 {
+		t.Fatalf("physical upstream calls after expiry = %d, want 2", physCalls.Load())
+	}
+}
+
+func TestLogIndexCacheErrorsNotCached(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    int
+		useDashFn bool
+	}{
+		{"dashboard 500 not cached", http.StatusInternalServerError, true},
+		{"dashboard 404 not cached", http.StatusNotFound, true},
+		{"resolve 404 not cached", http.StatusNotFound, false},
+		{"resolve 500 not cached", http.StatusInternalServerError, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetIndexCacheForTest(t)
+			var calls atomic.Int32
+			client := &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if calls.Add(1) == 1 {
+						return jsonResponse(r, tt.status, `{"error":"boom"}`), nil
+					}
+					return jsonResponse(r, http.StatusOK, `{"properties":[{"id":"idx-ok","name":"payments"}]}`), nil
+				}),
+			}
+			cfg := testLogIndexConfig("https://cache-err.invalid")
+			ctx := context.Background()
+
+			if tt.useDashFn {
+				if _, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:payments"); err == nil {
+					t.Fatal("expected error on first call")
+				}
+				got, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:payments")
+				if err != nil || got != "physical:idx-ok" {
+					t.Fatalf("second call = (%q, %v), want (physical:idx-ok, nil)", got, err)
+				}
+			} else {
+				if _, err := Resolve(ctx, client, cfg, "physical:idx-ok"); err == nil {
+					t.Fatal("expected error on first call")
+				}
+				got, err := Resolve(ctx, client, cfg, "physical:idx-ok")
+				if err != nil || got.QueryParam != "physical_index:payments" {
+					t.Fatalf("second call = (%+v, %v), want physical_index:payments", got, err)
+				}
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("upstream calls = %d, want 2", calls.Load())
+			}
+		})
+	}
+}
+
+func TestLogIndexCacheIsolation(t *testing.T) {
+	resetIndexCacheForTest(t)
+
+	var calls atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			n := calls.Add(1)
+			region := r.URL.Query().Get("region")
+			token := r.Header.Get("X-Last9-API-Token")
+			id := fmt.Sprintf("call-%d-%s-%s", n, region, strings.TrimPrefix(token, "Bearer "))
+			return jsonResponse(r, http.StatusOK, fmt.Sprintf(`{"properties":[{"id":%q,"name":"payments"}]}`, id)), nil
+		}),
+	}
+
+	baseCfg := testLogIndexConfig("https://iso-a.invalid")
+	baseCfg.OrgSlug = "org-a"
+
+	cases := []struct {
+		name string
+		ctx  context.Context
+		cfg  models.Config
+	}{
+		{"baseline", context.Background(), baseCfg},
+		{"different region", context.Background(), func() models.Config { c := baseCfg; c.Region = "ap-south-1"; return c }()},
+		{"different base URL", context.Background(), func() models.Config { c := baseCfg; c.APIBaseURL = "https://iso-b.invalid"; return c }()},
+		{"different org slug", context.Background(), func() models.Config { c := baseCfg; c.OrgSlug = "org-b"; return c }()},
+		{"different org token", context.Background(), func() models.Config {
+			c := baseCfg
+			c.TokenManager = &auth.TokenManager{AccessToken: "org-token-b", ExpiresAt: time.Now().Add(time.Hour)}
+			return c
+		}()},
+		{"request token user-a", auth.WithRequestToken(context.Background(), "user-a"), baseCfg},
+		{"request token user-b", auth.WithRequestToken(context.Background(), "user-b"), baseCfg},
+		{"caller identity user-a", auth.WithCallerIdentity(context.Background(), "user-a"), baseCfg},
+		{"caller identity user-b", auth.WithCallerIdentity(context.Background(), "user-b"), baseCfg},
+		// Strict mode carries the verified token as both identity and request
+		// token; shadow mode carries only the identity, as in the cases above.
+		{"strict caller user-a", auth.WithRequestToken(auth.WithCallerIdentity(context.Background(), "user-a"), "user-a"), baseCfg},
+		{"strict caller user-b", auth.WithRequestToken(auth.WithCallerIdentity(context.Background(), "user-b"), "user-b"), baseCfg},
+	}
+
+	seen := make(map[string]string)
+	for i, tc := range cases {
+		got, err := ResolveDashboardParam(tc.ctx, client, tc.cfg, "physical_index:payments")
+		if err != nil {
+			t.Fatalf("%s: ResolveDashboardParam() error = %v", tc.name, err)
+		}
+		if prev, dup := seen[got]; dup {
+			t.Fatalf("%s reused cached value %q from %s", tc.name, got, prev)
+		}
+		seen[got] = tc.name
+		if want := int32(i + 1); calls.Load() != want {
+			t.Fatalf("%s: upstream calls = %d, want %d", tc.name, calls.Load(), want)
+		}
+	}
+}
+
+func TestLogIndexCacheSingleflightCoalescing(t *testing.T) {
+	resetIndexCacheForTest(t)
+
+	var calls atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			time.Sleep(30 * time.Millisecond)
+			return jsonResponse(r, http.StatusOK, `{"properties":[{"id":"idx-shared","name":"payments"}]}`), nil
+		}),
+	}
+	cfg := testLogIndexConfig("https://singleflight.invalid")
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := ResolveDashboardParam(context.Background(), client, cfg, "physical_index:payments")
+			if err != nil {
+				errs <- err
+				return
+			}
+			if got != "physical:idx-shared" {
+				errs <- fmt.Errorf("got %q, want physical:idx-shared", got)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("upstream calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestLogIndexCacheWaiterCancelDoesNotCancelLeader(t *testing.T) {
+	resetIndexCacheForTest(t)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			close(started)
+			<-release
+			return jsonResponse(r, http.StatusOK, `{"properties":[{"id":"idx-live","name":"payments"}]}`), nil
+		}),
+	}
+	cfg := testLogIndexConfig("https://waiter-cancel.invalid")
+
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	cancelErrCh := make(chan error, 1)
+	liveResCh := make(chan string, 1)
+	liveErrCh := make(chan error, 1)
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err := ResolveDashboardParam(cancelCtx, client, cfg, "physical_index:payments")
+		cancelErrCh <- err
+	}()
+	<-started
+	go func() {
+		defer wg.Done()
+		got, err := ResolveDashboardParam(context.Background(), client, cfg, "physical_index:payments")
+		liveResCh <- got
+		liveErrCh <- err
+	}()
+	cancel()
+	if err := <-cancelErrCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled waiter err = %v, want context.Canceled", err)
+	}
+	close(release)
+	wg.Wait()
+	if err := <-liveErrCh; err != nil {
+		t.Fatalf("live waiter err = %v", err)
+	}
+	if got := <-liveResCh; got != "physical:idx-live" {
+		t.Fatalf("live waiter got %q, want physical:idx-live", got)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("upstream calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestLogIndexCacheBoundedEviction(t *testing.T) {
+	resetIndexCacheForTest(t)
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return jsonResponse(r, http.StatusOK, `{"properties":[{"id":"idx-1","name":"payments"}]}`), nil
+		}),
+	}
+	for i := range maxIndexCacheEntries + 20 {
+		cfg := testLogIndexConfig("https://bounded.invalid")
+		cfg.Region = fmt.Sprintf("region-%d", i)
+		if _, err := ResolveDashboardParam(context.Background(), client, cfg, "physical_index:payments"); err != nil {
+			t.Fatalf("region-%d: %v", i, err)
+		}
+	}
+	defaultIndexCache.mu.Lock()
+	got := len(defaultIndexCache.entries)
+	defaultIndexCache.mu.Unlock()
+	if got > maxIndexCacheEntries {
+		t.Fatalf("cache size = %d, want <= %d", got, maxIndexCacheEntries)
+	}
+}
+
+func BenchmarkLogIndexResolveDashboardParam(b *testing.B) {
+	var upstreamCalls atomic.Int64
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls.Add(1)
+			time.Sleep(20 * time.Millisecond)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"properties":[{"id":"idx-123","name":"payments"}]}`)),
+				Request:    r,
+			}, nil
+		}),
+	}
+	cfg := testLogIndexConfig(fmt.Sprintf("https://bench-%d.invalid", time.Now().UnixNano()))
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		got, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:payments")
+		if err != nil {
+			b.Fatalf("ResolveDashboardParam() error = %v", err)
+		}
+		if got != "physical:idx-123" {
+			b.Fatalf("ResolveDashboardParam() = %q, want %q", got, "physical:idx-123")
+		}
+	}
+	b.ReportMetric(float64(upstreamCalls.Load())/float64(b.N), "upstream_calls/op")
 }

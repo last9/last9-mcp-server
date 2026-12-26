@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/utils"
 )
 
@@ -105,6 +106,7 @@ func TestDashboardLogQueryIndex_ResolvesRehydrationUUID(t *testing.T) {
 	query["index_type"], query["index_name"] = "rehydration", rehydUUID
 	doc := map[string]any{"name": "Rehydration Dashboard", "panels": []any{panel}}
 
+	logindex.ResetCache()
 	var settingsCalls, queryCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -148,7 +150,8 @@ func TestDashboardLogQueryIndex_ResolvesRehydrationUUID(t *testing.T) {
 		t.Fatalf("validate report = %s", report)
 	}
 
-	if settingsCalls.Load() != 2 || queryCalls.Load() != 2 {
-		t.Fatalf("calls settings=%d query=%d, want 2 and 2", settingsCalls.Load(), queryCalls.Load())
+	// Validate reuses the index list preview cached; both queries still use the resolved block.
+	if settingsCalls.Load() != 1 || queryCalls.Load() != 2 {
+		t.Fatalf("calls settings=%d query=%d, want 1 and 2", settingsCalls.Load(), queryCalls.Load())
 	}
 }
