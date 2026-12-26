@@ -76,24 +76,31 @@ func TestDynamicProbeReadsRejectUnusableSuccess(t *testing.T) {
 }
 
 // A 404 on /debug/probes/<id> is ambiguous: the probe may be gone, or the sensor may not
-// serve the probes API at all. Only a working collection endpoint proves the former.
+// serve the probes API at all. Only a collection endpoint answering with usable JSON
+// proves the former.
 func testProbeItemNotFound(t *testing.T, newHandler func(*http.Client, models.Config) mcp.ToolHandlerFor[ProbeIDArgs, any]) {
 	t.Helper()
+	const unavailable = "capability may be unavailable"
 	tests := []struct {
 		name           string
 		collectionCode int
+		collectionBody string
 		want           string
 		wantNot        string
 	}{
-		{name: "probe gone", collectionCode: http.StatusOK, want: `dynamic probe "probe-1" not found`, wantNot: "capability"},
-		{name: "probes API missing", collectionCode: http.StatusNotFound, want: "capability may be unavailable", wantNot: "probe-1"},
+		{name: "probe gone", collectionCode: http.StatusOK, collectionBody: `[]`, want: `dynamic probe "probe-1" not found`, wantNot: "capability"},
+		{name: "probes API missing", collectionCode: http.StatusNotFound, collectionBody: `[]`, want: unavailable, wantNot: "probe-1"},
+		{name: "collection no content", collectionCode: http.StatusNoContent, want: unavailable, wantNot: "probe-1"},
+		{name: "collection empty body", collectionCode: http.StatusOK, want: unavailable, wantNot: "probe-1"},
+		{name: "collection whitespace body", collectionCode: http.StatusOK, collectionBody: " \n", want: unavailable, wantNot: "probe-1"},
+		{name: "collection malformed", collectionCode: http.StatusOK, collectionBody: `{"probes":[`, want: unavailable, wantNot: "probe-1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/debug/probes" && r.Method == http.MethodGet {
 					w.WriteHeader(tt.collectionCode)
-					_, _ = w.Write([]byte(`[]`))
+					_, _ = w.Write([]byte(tt.collectionBody))
 					return
 				}
 				http.NotFound(w, r)
