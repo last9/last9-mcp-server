@@ -74,9 +74,9 @@ onset conclusions (a narrow raw sample is not a trend):
 
 **CRITICAL INDEX RULES:**
 - Pass `index` when the user names a log index or `get_service_profile` reports a matching non-default physical index. Select indexes using `log_index_envs` for the requested environment; query separately when several indexes match.
-- Accepted `index` values are `physical_index:<name>` and `rehydration_index:<block_name>`.
-- If the user says "rehydration index X", use `rehydration_index:X`.
-- If the user says "physical index X" or just "index X", use `physical_index:X`.
+- Accepted `index` values are `physical_index:<name>`, `rehydration_index:<block_name>`, `physical:<id>`, and `rehydration:<id>`. UUID-shaped names are treated as IDs; pass any other ID only as `physical:<id>` or `rehydration:<id>`.
+- If the user names "rehydration index X", use `rehydration_index:X`; if X is a non-UUID ID, use `rehydration:X`.
+- If the user names "physical index X" or just "index X", use `physical_index:X`; if X is a non-UUID ID, use `physical:X`.
 - If the index came from `physical_index_service_count`, use the metric label `name` as the physical index name.
 - Do not pass `index` for the default physical index (`name="default"`); omit the parameter instead.
 - Do not guess or invent an `index`; omit it when neither the user nor the profile identifies one. Missing profile routing fields do not establish a default index; never infer index environments from `deployment.envs`.

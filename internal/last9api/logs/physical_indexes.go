@@ -22,7 +22,7 @@ type listPhysicalIndexesResponse struct {
 func ListPhysicalIndexes(ctx context.Context, c *last9api.Client) ([]PhysicalIndex, error) {
 	var resp listPhysicalIndexesResponse
 	req := last9api.Request{Method: http.MethodGet, Path: pathPhysicalIndexes}
-	if err := c.Do(ctx, "physical index settings", req, &resp, last9api.WithRegionQuery()); err != nil {
+	if err := c.Do(ctx, "physical index settings", req, &resp, last9api.WithRegionQuery(), last9api.WithRequiredBody()); err != nil {
 		return nil, err
 	}
 	return resp.Properties, nil

@@ -134,6 +134,12 @@ func TestResolve(t *testing.T) {
 			wantCalls: 0,
 		},
 		{
+			name:      "qualified non-UUID ID is a block name, not an ID lookup",
+			index:     "rehydration_index:rehyd-1",
+			want:      Resolved{QueryParam: "rehydration_index:rehyd-1"},
+			wantCalls: 0,
+		},
+		{
 			name:       "rehydration_index UUID resolves to block name",
 			index:      "rehydration_index:" + rehydUUID,
 			endpoint:   "/logs_settings/rehydration",

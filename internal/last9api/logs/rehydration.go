@@ -23,7 +23,7 @@ type listRehydrationIndexesResponse struct {
 func ListRehydrationIndexes(ctx context.Context, c *last9api.Client) ([]RehydrationIndex, error) {
 	var resp listRehydrationIndexesResponse
 	req := last9api.Request{Method: http.MethodGet, Path: pathRehydration}
-	if err := c.Do(ctx, "rehydration index settings", req, &resp, last9api.WithRegionQuery()); err != nil {
+	if err := c.Do(ctx, "rehydration index settings", req, &resp, last9api.WithRegionQuery(), last9api.WithRequiredBody()); err != nil {
 		return nil, err
 	}
 	return resp.Properties, nil

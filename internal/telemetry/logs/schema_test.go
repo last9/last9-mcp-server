@@ -472,3 +472,25 @@ func TestGetLogsInputSchema_DocumentsIndexIDForms(t *testing.T) {
 		}
 	}
 }
+
+func TestLogAttributeSchemas_DocumentIndexIDForms(t *testing.T) {
+	descriptions := map[string]string{}
+	attributes, err := jsonschema.For[GetLogAttributesArgs](nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptions["get_log_attributes"] = attributes.Properties["index"].Description
+	forPipeline, err := jsonschema.For[GetLogAttributesForPipelineArgs](nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptions["get_log_attributes_for_pipeline"] = forPipeline.Properties["index"].Description
+
+	for tool, description := range descriptions {
+		for _, want := range []string{"physical:<id>", "rehydration:<id>", "UUID-shaped names are IDs"} {
+			if !strings.Contains(description, want) {
+				t.Errorf("%s index description missing %q: %q", tool, want, description)
+			}
+		}
+	}
+}

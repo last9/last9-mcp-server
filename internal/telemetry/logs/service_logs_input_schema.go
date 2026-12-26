@@ -23,7 +23,7 @@ func GetServiceLogsInputSchema() map[string]interface{} {
 				},
 			}},
 			"env":    map[string]interface{}{"type": []string{"string", "null"}, "description": "Environment to filter by; omit when unknown."},
-			"index":  map[string]interface{}{"type": []string{"string", "null"}, "description": "physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit if unknown."},
+			"index":  map[string]interface{}{"type": []string{"string", "null"}, "description": "physical_index:<name>, rehydration_index:<block>, physical:<id>, or rehydration:<id> (UUID=ID). Omit default/unknown."},
 			"region": map[string]interface{}{"type": []string{"string", "null"}, "description": "Region override; defaults to configured region."},
 			// No schema enum: a nullable enum fails as an opaque anyOf, so
 			// validateLogResponseMode rejects unknown values, quoting them.
