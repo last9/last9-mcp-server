@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- `get_logs` now states the 4-stage pipeline for JSON `Body` percentiles (filter `ServiceName`, parse JSON `Body`, filter `attributes` with the anchored numeric `$regex`, then `window_aggregate` for buckets instead of `aggregate`).
+- `get_logs` now states the 4-stage pipeline for JSON `Body` percentiles (filter, parse, filter with the anchored numeric `$regex`, then `window_aggregate` instead of `aggregate`). Agents used to skip the parse stage or the time buckets (#1040).
 - Log tools now derive their chunk, search, and call deadlines from one 55-second budget and tell log APIs the remaining milliseconds, so downstream work stops before its caller times out (#935).
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
