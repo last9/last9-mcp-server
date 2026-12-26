@@ -273,11 +273,15 @@ func normalizeLogOTelID(operator, fieldRef, value, path string) (string, error) 
 		return value, nil
 	}
 	if err != nil {
+		message := err.Error()
 		var idErr *otelids.Error
 		if errors.As(err, &idErr) {
 			slog.Warn("tool input rejected", "tool", "logs", "category", idErr.Category)
+			if idErr.Category == otelids.CategorySpanIDAsTraceID {
+				message += `; logs keep span IDs in an attribute: {"$eq":["attributes['span_id']","<span id>"]}`
+			}
 		}
-		return "", newLogValidationError(LogValidationInvalidField, path, err.Error())
+		return "", newLogValidationError(LogValidationInvalidField, path, message)
 	}
 	return normalized, nil
 }
