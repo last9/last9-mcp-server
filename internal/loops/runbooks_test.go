@@ -135,6 +135,53 @@ func TestRunLoopRunbook_DryRunHappyPath(t *testing.T) {
 	}
 }
 
+// Slugs may look like loop IDs, so an exact ID must win over an earlier
+// runbook whose slug happens to equal it; otherwise the wrong Loop runs.
+func TestRunLoopRunbook_ExactIDWinsOverEarlierSlug(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, wantPath string
+		body                   string
+	}{
+		{
+			name:     "slug collides with later loop id",
+			target:   "loop-target",
+			wantPath: "/loops/loops/loop-target/runs",
+			body: `{"loops":[
+				{"id":"loop-wrong","name":"Wrong","status":"published","enabled":true,"runbook":{"enabled":true,"slug":"loop-target","allowLiveRun":true}},
+				{"id":"loop-target","name":"Target","status":"published","enabled":true,"runbook":{"enabled":true,"slug":"target","allowLiveRun":true}}
+			]}`,
+		},
+		{
+			name:     "unique slug still resolves",
+			target:   "Target",
+			wantPath: "/loops/loops/loop-target/runs",
+			body: `{"loops":[
+				{"id":"loop-wrong","name":"Wrong","status":"published","enabled":true,"runbook":{"enabled":true,"slug":"wrong","allowLiveRun":true}},
+				{"id":"loop-target","name":"Target","status":"published","enabled":true,"runbook":{"enabled":true,"slug":"target","allowLiveRun":true}}
+			]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+				"GET /loops/loops":                   {body: tc.body},
+				"POST /loops/loops/loop-target/runs": {body: `{"run":{"id":"run-t","status":"running","dryRun":true}}`},
+				"POST /loops/loops/loop-wrong/runs":  {body: `{"run":{"id":"run-w","status":"running","dryRun":true}}`},
+			})
+			result, _, err := NewRunLoopRunbookHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, RunLoopRunbookArgs{Runbook: tc.target})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.IsError {
+				t.Fatalf("unexpected error: %s", resultText(t, result))
+			}
+			reqs := api.seen()
+			if len(reqs) != 2 || reqs[1].Path != tc.wantPath {
+				t.Fatalf("want POST %s, got %+v", tc.wantPath, reqs)
+			}
+		})
+	}
+}
+
 func TestRunLoopRunbook_ValidatesInputsAndGovernance(t *testing.T) {
 	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
 		"GET /loops/loops":                 {body: fakeRunbooksListBody},
