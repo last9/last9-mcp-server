@@ -385,6 +385,56 @@ func TestProjectTraceTimesProjectsRawScalarsBesideRowsLikeLegacy(t *testing.T) {
 	}
 }
 
+// Each row holds one instant that survives map decoding, so legacy l9_time is
+// deterministic; the raw path must not leak an instant read before it fell back.
+func TestProjectTraceTimesFallbackKeepsLegacyMetadata(t *testing.T) {
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "America/New_York"}}}
+	const july, january = `"2026-07-01T12:00:00Z"`, `"2026-01-15T12:00:00Z"`
+	deep := strings.Repeat("[", maxJSONScanDepth+1) + strings.Repeat("]", maxJSONScanDepth+1)
+	cases := []struct {
+		name   string
+		scalar json.RawMessage
+		row    string
+	}{
+		{name: "raw scalar time beside rows", scalar: json.RawMessage(january), row: `{"TraceId":"abc"}`},
+		{name: "duplicate key after valid time", row: `{"Timestamp":` + july + `,"Timestamp":` + january + `}`},
+		{name: "duplicate key before valid time", row: `{"Timestamp":"not-a-time","Timestamp":` + january + `}`},
+		{name: "duplicate nested key after valid time", row: `{"events":[{"start":` + july + `,"start":` + january + `}]}`},
+		{name: "escaped key after valid time", row: `{"start":` + january + `,"xA":1}`},
+		{name: "existing local sibling", row: `{"start":` + january + `,"start_local":"stale"}`},
+		{name: "depth fallback after valid time", row: `{"start":` + january + `,"deep":` + deep + `}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			build := func() map[string]any {
+				data := map[string]any{"result": []json.RawMessage{json.RawMessage(tc.row)}}
+				if tc.scalar != nil {
+					data["created_at"] = tc.scalar
+				}
+				return map[string]any{"data": data}
+			}
+			gotMap, wantMap := build(), build()
+			projectTraceTimes(req, gotMap)
+			legacyProjectTraceTimes(req, wantMap)
+
+			if got, want := gotMap["l9_time"], wantMap["l9_time"]; !reflect.DeepEqual(got, want) {
+				t.Fatalf("l9_time = %v, want %v", got, want)
+			}
+			gotJSON, err := json.Marshal(gotMap)
+			if err != nil {
+				t.Fatalf("marshal got: %v", err)
+			}
+			wantJSON, err := json.Marshal(wantMap)
+			if err != nil {
+				t.Fatalf("marshal want: %v", err)
+			}
+			if got, want := canonicalizeJSON(t, gotJSON), canonicalizeJSON(t, wantJSON); !bytes.Equal(got, want) {
+				t.Fatalf("mismatch:\ngot:  %s\nwant: %s", got, want)
+			}
+		})
+	}
+}
+
 func TestMarshalServiceTraceResponseByteIdenticalToLegacy(t *testing.T) {
 	reqKolkata := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}
 	reqNY := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "America/New_York"}}}
