@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- `get_alert_rule_state` now makes `step` optional (defaulting to ~25 samples across the window), accepts duration strings like `"5m"`, auto-coarsens steps that exceed the 100-sample cap, clamps minor future `end_time` skew (<=15m) to `now`, returns empty filtered results as `{}` with a guidance note instead of an error, and returns partial results with a note when sampling times out after fetching some samples (#1039).
+- `get_alert_rule_state` now makes `step` optional (defaulting to ~25 samples, but no wider than the 3600s lookback while the 100-sample cap allows), notes any step that leaves gaps past the lookback, accepts duration strings like `"5m"`, auto-coarsens steps that exceed the 100-sample cap, clamps minor future `end_time` skew (<=15m) to `now`, returns empty filtered results as `{}` with a guidance note instead of an error, and returns partial results with a note when sampling times out after fetching some samples (#1039).
 - Log tools now derive their chunk, search, and call deadlines from one 55-second budget and tell log APIs the remaining milliseconds, so downstream work stops before its caller times out (#935).
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
