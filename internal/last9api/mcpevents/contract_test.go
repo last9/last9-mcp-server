@@ -20,7 +20,7 @@ const (
 	subscriptionContractPath = "../../../contracts/mcp-event-subscriptions-v1.json"
 	// The API vendors the same file and pins the same hash, so neither side can
 	// change the shape alone. Update both together.
-	subscriptionContractSHA256 = "b1d8331607e996aea12da3914bb71662ec75ba2e3bebe5c51413a629629aa8b1"
+	subscriptionContractSHA256 = "e8d8a91c9e2f73af1f2fd9992630a73139a890c8cd1e011bc43e30b55796b828"
 )
 
 type contractCall struct {
@@ -148,7 +148,7 @@ func TestDeliverEventMatchesContract(t *testing.T) {
 	if err := json.Unmarshal(call.Request, &in); err != nil {
 		t.Fatal(err)
 	}
-	in.SubscriptionID = "sub-1"
+	in.SubscriptionID = "11111111-1111-4111-8111-111111111111"
 	_, err := DeliverEvent(context.Background(), client, in)
 	if !errors.Is(err, ErrCallbackReplaced) {
 		t.Fatalf("DeliverEvent error = %v, want ErrCallbackReplaced", err)

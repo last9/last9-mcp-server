@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -259,5 +260,27 @@ func waitForListCalls(t *testing.T, store *countingListStore, want int32) {
 			t.Fatalf("ListActive calls = %d, want %d", store.calls.Load(), want)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestAPISubscriptionStoreSendsSealedTokenOnCreate(t *testing.T) {
+	sealed := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AuthorizationContext string `json:"authorization_context"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		sealed <- body.AuthorizationContext
+		_, _ = w.Write([]byte(`{"id":"sub"}`))
+	}))
+	defer server.Close()
+	store := NewAPISubscriptionStore(server.Client(), testConfig(server.URL))
+	if _, err := store.CreateOrRefresh(context.Background(), SubscriptionRecord{AuthorizationContext: "sealed-token"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-sealed; got != "sealed-token" {
+		t.Fatalf("authorization_context = %q, want the sealed token", got)
 	}
 }
