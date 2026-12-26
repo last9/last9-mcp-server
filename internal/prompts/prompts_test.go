@@ -55,6 +55,21 @@ func TestGetAlertRuleStateDescriptionSteersDidItFireToSmallestStep(t *testing.T)
 	}
 }
 
+// The handler defaults an omitted step, coarsens past 100 samples and returns
+// partial results on timeout; callers must learn each from the description.
+func TestGetAlertRuleStateDescriptionStatesStepDefaultAndPartialResults(t *testing.T) {
+	for _, want := range []string{
+		"Optional step defaults to ~25 samples, at most 3600s apart",
+		"finer steps are coarsened",
+		"firings between samples can be missed",
+		"After 60s, returns fetched samples with a partial-result Note, or an error if none",
+	} {
+		if !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
+			t.Errorf("get_alert_rule_state description missing %q", want)
+		}
+	}
+}
+
 func TestCreateAlertGroupDescriptionDoesNotRouteDatasourceIDDiscovery(t *testing.T) {
 	if strings.Contains(prompts.CreateAlertGroupDescription, "`list_datasources`") {
 		t.Fatal("create_alert_group must not route data_source_id discovery to list_datasources, which does not return IDs")
