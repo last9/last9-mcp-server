@@ -15,6 +15,10 @@ import (
 const (
 	pathLoopRuns = pathLoopByID + "/runs"
 	pathRuns     = "/loops/runs"
+
+	// The service fits run responses under 3 MiB, and nothing above 4 MiB gets
+	// through upstream, so a full step drilldown needs more than the 1 MiB default.
+	maxRunResponseBytes = 4 << 20
 )
 
 // RunLoopInput is the POST body; Event is the trigger payload the run starts from.
@@ -158,7 +162,7 @@ func GetLoopRun(ctx context.Context, c *last9api.Client, runID, stepID string) (
 		q.Set("view", "summary")
 	}
 	var raw json.RawMessage
-	if err := c.Do(ctx, op, last9api.Request{Method: http.MethodGet, Path: pathRuns + "?" + q.Encode()}, &raw, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(maxResponseBytes)); err != nil {
+	if err := c.Do(ctx, op, last9api.Request{Method: http.MethodGet, Path: pathRuns + "?" + q.Encode()}, &raw, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(maxRunResponseBytes)); err != nil {
 		return nil, mapError(err)
 	}
 	var wire struct {
