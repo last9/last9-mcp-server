@@ -311,7 +311,7 @@ func TestParseLoops(t *testing.T) {
 	for _, want := range []string{
 		"get_loops_status", "list_loop_templates", "list_loops", "get_loop",
 		"create_loop", "create_alert_investigation_loop", "create_dashboard_report_loop", "create_alert_health_loop",
-		"set_loop_lifecycle", "run_loop", "delete_loop",
+		"set_loop_lifecycle", "preview_loop", "run_loop", "delete_loop",
 	} {
 		if !set.Allows(want) {
 			t.Errorf("loops missing %q", want)

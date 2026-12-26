@@ -108,8 +108,9 @@ var writeToolFixtures = map[string]writeToolFixture{
 		args:  `{"loop_id":"loop-1","status":"published"}`,
 		reads: map[string]string{"/loops/loops/loop-1": `{"id":"loop-1","name":"triage","version":3}`},
 	},
-	"run_loop":    {args: `{"loop_id":"loop-1"}`},
-	"delete_loop": {args: `{"loop_id":"loop-1","confirm":true}`},
+	"preview_loop": {args: `{"template_slug":"daily-digest"}`},
+	"run_loop":     {args: `{"loop_id":"loop-1"}`},
+	"delete_loop":  {args: `{"loop_id":"loop-1","confirm":true}`},
 }
 
 func writeToolTestConfig(baseURL string) models.Config {
@@ -315,6 +316,7 @@ func TestWriteToolsReportUnusableSuccessBodyAsUnknownOutcome(t *testing.T) {
 		"create_alert_health_loop":        {"", "{}", `{"loop":{}}`},
 		"update_loop":                     {"", "{}", "<html>ok</html>"},
 		"set_loop_lifecycle":              {"", "{}", "<html>ok</html>"},
+		"preview_loop":                    {"", "{}", "<html>ok</html>"},
 		"run_loop":                        {"", "{}", "<html>ok</html>"},
 	}
 	for name, bodies := range cases {

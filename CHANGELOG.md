@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `preview_loop` (`loops` toolset) dry-runs a starter template (`template_slug` plus optional `inputs`) or an unsaved `graph` and returns per-step status with a bounded, sanitized `output_preview`, without creating a draft loop or saving runs. In `user_token_fallback` mode it requires a verified caller token like the other Loops write tools (#1020).
+
 ### Fixed
 - `get_alert_rule_state` now makes `step` optional (defaulting to ~25 samples ending at `end_time`, but no wider than the 3600s lookback while the 100-sample cap allows), notes any step that leaves gaps past the lookback, accepts duration strings like `"5m"`, auto-coarsens steps that exceed the 100-sample cap, clamps minor future `end_time` skew (<=15m) to `now`, returns empty filtered results as `{}` with a guidance note instead of an error, and returns partial results with a note when sampling times out after fetching some samples (#1039).
 - `get_logs` now states the 4-stage pipeline for JSON `Body` percentiles (filter, parse, filter with the anchored numeric `$regex`, then `aggregate`, or `window_aggregate` when time buckets are asked for). Agents used to skip the parse stage or the time buckets (#1040).

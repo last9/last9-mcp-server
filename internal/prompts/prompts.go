@@ -264,6 +264,9 @@ var UpdateLoopDescription string
 //go:embed descriptions/run_loop.md
 var RunLoopDescription string
 
+//go:embed descriptions/preview_loop.md
+var PreviewLoopDescription string
+
 //go:embed descriptions/delete_loop.md
 var DeleteLoopDescription string
 

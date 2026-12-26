@@ -644,6 +644,7 @@ func TestDumpToolsLoopsToolset(t *testing.T) {
 		"create_alert_health_loop":        prompts.CreateAlertHealthLoopDescription,
 		"update_loop":                     prompts.UpdateLoopDescription,
 		"set_loop_lifecycle":              prompts.SetLoopLifecycleDescription,
+		"preview_loop":                    prompts.PreviewLoopDescription,
 		"run_loop":                        prompts.RunLoopDescription,
 		"delete_loop":                     prompts.DeleteLoopDescription,
 	}

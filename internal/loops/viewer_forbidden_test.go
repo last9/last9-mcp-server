@@ -49,6 +49,15 @@ func TestLoopsWriteTools_ViewerForbiddenFailsClosed(t *testing.T) {
 			want: []string{"role", "nothing was run"},
 		},
 		{
+			name:  "preview_loop",
+			route: "POST /loops/loops/test",
+			call: func(ctx context.Context, client *http.Client, url string) (*mcp.CallToolResult, error) {
+				result, _, err := NewPreviewLoopHandler(client, testCfg(url))(ctx, nil, PreviewLoopArgs{TemplateSlug: "investigate-last9-alert"})
+				return result, err
+			},
+			want: []string{"role", "nothing was previewed"},
+		},
+		{
 			name:  "delete_loop",
 			route: "DELETE /loops/loops/loop-1",
 			call: func(ctx context.Context, client *http.Client, url string) (*mcp.CallToolResult, error) {
