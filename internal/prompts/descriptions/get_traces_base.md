@@ -5,7 +5,7 @@
 
 **Pattern:** wildcards like `checkout.*` → `$regex` (RE2: no lookaround). Trace ID substring → `$contains` on `TraceId`.
 
-**Existence:** scalar: `$neq` `""`; event: `$notnull` not `$neq`. No `$exists`.
+**Existence:** scalar/attributes: `$neq` `""`; events only: `$notnull`. No `$exists`.
 
 **Scope:** `service.name`→`ServiceName`; tenant→`resources['last9.tenant']`; env→`resources['deployment.environment']`.
 
@@ -41,7 +41,7 @@ Span filters, counts, averages or percentiles across services with a tracejson p
 - `get_current_time` (absolute bounds)
 
 ## Output shape
-Span rows, or aggregate rows if aggregated.
+Span or aggregate rows.
 
 ## Known traps
 Note: filter-only results contain one row per span: deduplicate by `TraceId`; fetch the complete trace with `get_service_traces`.
