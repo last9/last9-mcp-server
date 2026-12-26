@@ -47,6 +47,9 @@ func NewPreviewLoopHandler(client *http.Client, cfg models.Config) func(context.
 			if apiloops.IsNotEnabled(err) {
 				return utils.ToolErrorResult(err.Error()), nil, nil
 			}
+			if slug != "" && isUpstreamStatus(err, http.StatusNotFound) {
+				return utils.ToolErrorResult(fmt.Sprintf("Starter template %q was not found; nothing was previewed. Pick a slug from list_loop_templates.", slug)), nil, nil
+			}
 			if rejection, ok := apiloops.RejectionOf(err); ok {
 				switch rejection.StatusCode {
 				case http.StatusForbidden:

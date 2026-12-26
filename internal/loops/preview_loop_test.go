@@ -198,6 +198,23 @@ func TestPreviewLoopOutputPreviewCap(t *testing.T) {
 	}
 }
 
+func TestPreviewLoopUnknownTemplateNamesSlug(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"template not found"}}`))
+	}))
+	defer srv.Close()
+
+	res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, PreviewLoopArgs{TemplateSlug: "no-such-template"})
+	if err != nil {
+		t.Fatalf("err = %v, want an isError result", err)
+	}
+	text := previewText(t, res)
+	if !res.IsError || !strings.Contains(text, `"no-such-template"`) || !strings.Contains(text, "list_loop_templates") {
+		t.Fatalf("expected an error naming the slug and list_loop_templates, got %q", text)
+	}
+}
+
 func TestPreviewLoopValidationErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("handler should not call upstream for invalid args: %s", r.URL.Path)
