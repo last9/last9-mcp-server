@@ -155,8 +155,9 @@ func TestPreviewLoopRejectsNonDryRunResponse(t *testing.T) {
 	}
 }
 
-// The documented bound is 1000 runes, so it must not be pre-empted by the shorter
-// error-body cap; a string output is shown as text, not as a JSON-quoted literal.
+// The documented bound is 1000 runes including the truncation marker, so it must not
+// be pre-empted by the shorter error-body cap; a string output is shown as text, not
+// as a JSON-quoted literal.
 func TestPreviewLoopOutputPreviewCap(t *testing.T) {
 	const maxRunes = 1000
 	cases := []struct {
@@ -166,7 +167,7 @@ func TestPreviewLoopOutputPreviewCap(t *testing.T) {
 	}{
 		{"limit-1", maxRunes - 1, strings.Repeat("é", maxRunes-1)},
 		{"limit", maxRunes, strings.Repeat("é", maxRunes)},
-		{"limit+1", maxRunes + 1, strings.Repeat("é", maxRunes) + "…"},
+		{"limit+1", maxRunes + 1, strings.Repeat("é", maxRunes-1) + "…"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
