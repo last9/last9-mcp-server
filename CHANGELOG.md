@@ -7,11 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
 ### Added
 - QA-only `LAST9_DOCS_INDEX_URL` overrides the docs index URL `search_docs` reads; unset keeps `https://last9.io/docs-index.json` (#989).
 
 ### Fixed
 - `search_docs` no longer fails coalesced callers waiting on an in-flight docs index refresh when the caller that started the refresh cancels its context (#989).
+- `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
 ## [0.27.0] - 2026-12-26
 
