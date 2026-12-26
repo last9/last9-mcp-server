@@ -13,8 +13,10 @@ span errors may be a downstream symptom rather than the root cause.
 Do not repeat a successful call or broaden an empty query. If a call fails, correct its arguments once; stop after the bounded line read and report what the data supports.
 
 Steps:
-1. Call `get_exceptions` to identify the hottest aggregate service and exception
-   type group. Its rows are metric aggregates, not trace samples or exact time bounds.
+1. Always call `get_exceptions` (even when the service and exception type are
+   already named) to get counts, affected spans, and `first_seen`/`last_seen`
+   bounds before calling `get_service_traces`. Its rows are metric aggregates,
+   not trace samples or exact time bounds.
 2. Call `get_service_profile(service_name=<service from step 1>)`. Use the
    result for all routing below — do not re-derive telemetry shape via PromQL
    or attribute probing.
