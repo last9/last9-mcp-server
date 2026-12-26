@@ -1393,19 +1393,37 @@ func TestDispatchRefusesSubscriptionsNotSealedForTheirCallback(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			previousLogger := slog.Default()
+			handler := &webhookLogHandler{records: make(chan slog.Record, 16)}
+			slog.SetDefault(slog.New(handler))
+			t.Cleanup(func() { slog.SetDefault(previousLogger) })
 			polls.Store(0)
 			mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1, record: SubscriptionRecord{
 				ID: "sub-42", EventName: EventAlertStateChanged, CallbackURL: tc.callbackURL, AuthorizationContext: tc.sealed,
 			}})
-			err := mgr.DispatchWebhooksOnce(context.Background())
-			if refused := err != nil; refused != (tc.wantPolls == 0) {
+			// A refused subscription must not fail the whole pass, which would
+			// log an ERROR every cycle for every other subscription too.
+			if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
 				t.Fatalf("dispatch error = %v", err)
-			}
-			if err != nil && !strings.Contains(err.Error(), "sub-42") {
-				t.Fatalf("dispatch error %q does not name the skipped subscription", err)
 			}
 			if got := polls.Load(); got != tc.wantPolls {
 				t.Fatalf("polls = %d, want %d", got, tc.wantPolls)
+			}
+			var skipped []string
+			for len(handler.records) > 0 {
+				record := <-handler.records
+				if record.Level != slog.LevelWarn || record.Message != "skipped webhook subscription" {
+					continue
+				}
+				record.Attrs(func(attr slog.Attr) bool {
+					if attr.Key == "subscription_id" {
+						skipped = append(skipped, attr.Value.String())
+					}
+					return true
+				})
+			}
+			if wantSkipped := tc.wantPolls == 0; wantSkipped != slices.Equal(skipped, []string{"sub-42"}) {
+				t.Fatalf("skip warnings for subscription ids %q, want skipped=%v", skipped, wantSkipped)
 			}
 		})
 	}

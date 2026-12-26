@@ -604,7 +604,9 @@ func (m *Manager) dispatchWebhooksPass(ctx context.Context) (int, error) {
 		}
 		dispatchCtx, err := m.subscriptionContext(ctx, sub)
 		if err != nil {
-			dispatchErr = errors.Join(dispatchErr, fmt.Errorf("skipped webhook subscription %q: %w", sub.ID, err))
+			// A refused subscription is its owner's problem, not a dispatcher
+			// failure: one WARN line per subscription keeps it searchable by ID.
+			slog.WarnContext(ctx, "skipped webhook subscription", "subscription_id", sub.ID, "reason", err.Error())
 			continue
 		}
 		cursor := sub.Cursor

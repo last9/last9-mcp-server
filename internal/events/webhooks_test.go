@@ -196,8 +196,10 @@ func (s *countingListStore) CommitCursor(context.Context, SubscriptionRecord, st
 }
 
 func TestWebhookDispatcherKeepsBaseIntervalWhenOneDeliveryFails(t *testing.T) {
-	store := &countingListStore{subs: []SubscriptionRecord{{ID: "sub-1", EventName: "unknown_event"}}}
 	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	store := &countingListStore{subs: []SubscriptionRecord{
+		{ID: "sub-1", EventName: "unknown_event", AuthorizationContext: sealedTestToken(t, mgr, "", "")},
+	}}
 	mgr.SetSubscriptionStoreForTests(store)
 
 	active, err := mgr.dispatchScheduledWebhooks(context.Background())
