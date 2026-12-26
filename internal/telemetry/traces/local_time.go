@@ -137,13 +137,13 @@ type rawTimeProjector struct {
 	dst      []byte
 	copied   int
 	loc      *time.Location
-	first    *time.Time
+	first    time.Time
 	fallback bool
 }
 
-// projectRawJSONTimes injects *_local siblings directly into raw JSON bytes;
-// returns ok=false when map decoding is required (escaped keys, existing
-// _local keys, duplicate time keys, or deep nesting).
+// projectRawJSONTimes injects *_local siblings into raw JSON bytes; ok=false
+// asks for map decoding (escaped/duplicate/_local keys, deep nesting). first is
+// set only with returned bytes, so a fallback never keeps a discarded instant.
 func projectRawJSONTimes(raw json.RawMessage, loc *time.Location, first *time.Time) (json.RawMessage, bool) {
 	if !isRawJSONContainer(raw) {
 		return raw, true
@@ -152,7 +152,7 @@ func projectRawJSONTimes(raw json.RawMessage, loc *time.Location, first *time.Ti
 	if bytes.Contains(raw, localSuffixBytes) {
 		return nil, false
 	}
-	p := rawTimeProjector{src: raw, loc: loc, first: first}
+	p := rawTimeProjector{src: raw, loc: loc}
 	end, ok := p.projectValue(i, 0)
 	if p.fallback {
 		return nil, false
@@ -164,6 +164,9 @@ func projectRawJSONTimes(raw json.RawMessage, loc *time.Location, first *time.Ti
 		return raw, true
 	}
 	p.dst = append(p.dst, raw[p.copied:end]...)
+	if first.IsZero() {
+		*first = p.first
+	}
 	return json.RawMessage(p.dst), true
 }
 
@@ -300,7 +303,7 @@ func (p *rawTimeProjector) insertLocalSibling(valEnd int, key []byte, instant ti
 	p.dst = append(p.dst, '"')
 	p.copied = valEnd
 	if p.first.IsZero() {
-		*p.first = instant
+		p.first = instant
 	}
 }
 
