@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -403,10 +404,11 @@ func TestServicePerformanceDetailsPromFailureSoftOnSingleChunkWindow(t *testing.
 // failure on the single-chunk path still hard-aborts the whole call,
 // matching the pre-chunking behavior exactly.
 func TestServicePerformanceDetailsReadParseFailureHardAbortsSingleChunkWindow(t *testing.T) {
-	var n atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		if n.Add(1) == 1 {
+		// Only range queries fail: the pooled sub-queries arrive in any order,
+		// so every hard error the handler can pick must be a parse failure.
+		if strings.HasSuffix(r.URL.Path, constants.EndpointPromQueryInstant) {
 			_, _ = io.WriteString(w, `[]`)
 			return
 		}
