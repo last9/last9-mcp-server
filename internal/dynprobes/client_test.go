@@ -140,8 +140,7 @@ func TestDynamicProbeReadsRequireProbeShape(t *testing.T) {
 }
 
 // A 404 on /debug/probes/<id> is ambiguous: the probe may be gone, or the sensor may not
-// serve the probes API at all. Only a collection endpoint answering with usable JSON
-// proves the former.
+// serve the probes API at all. Only a usable collection that omits the ID proves the former.
 func testProbeItemNotFound(t *testing.T, newHandler func(*http.Client, models.Config) mcp.ToolHandlerFor[ProbeIDArgs, any]) {
 	t.Helper()
 	const unavailable = "capability may be unavailable"
@@ -154,6 +153,7 @@ func testProbeItemNotFound(t *testing.T, newHandler func(*http.Client, models.Co
 	}{
 		{name: "probe gone", collectionCode: http.StatusOK, collectionBody: `{"probes":[]}`, want: `dynamic probe "probe-1" not found`, wantNot: "capability"},
 		{name: "probe gone, others listed", collectionCode: http.StatusOK, collectionBody: `{"probes":[{"id":"probe-2"}]}`, want: `dynamic probe "probe-1" not found`, wantNot: "capability"},
+		{name: "probe still listed", collectionCode: http.StatusOK, collectionBody: `{"probes":[{"id":"probe-2"},{"id":"probe-1"}]}`, want: `the sensor still lists dynamic probe "probe-1"`, wantNot: "not found"},
 		{name: "probes API missing", collectionCode: http.StatusNotFound, collectionBody: `{"probes":[]}`, want: unavailable, wantNot: "probe-1"},
 		{name: "collection null", collectionCode: http.StatusOK, collectionBody: `null`, want: unavailable, wantNot: "probe-1"},
 		{name: "collection scalar", collectionCode: http.StatusOK, collectionBody: `"ok"`, want: unavailable, wantNot: "probe-1"},
