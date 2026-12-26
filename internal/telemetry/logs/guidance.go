@@ -136,13 +136,14 @@ func addServiceLogsGuidance(response *ServiceLogsResponse, args GetServiceLogsAr
 			MaxLimit: utils.LogSearchMaxSampleSize,
 		})
 	}
-	if serviceLogsIsUnfiltered(args) {
-		if response.Hint == "" {
-			response.Hint = unfilteredServiceLogsHint
-		} else {
-			response.Hint += " " + unfilteredServiceLogsHint
-		}
+	response.Hint = withUnfilteredServiceLogsHint(response.Hint, args)
+}
+
+func withUnfilteredServiceLogsHint(hint string, args GetServiceLogsArgs) string {
+	if !serviceLogsIsUnfiltered(args) {
+		return hint
 	}
+	return strings.TrimSpace(hint + " " + unfilteredServiceLogsHint)
 }
 
 // logWindowPhrase names a window anchored by a caller-supplied boundary by its

@@ -256,7 +256,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			truncated := true
 			limited.LogsTruncated = &truncated
 			limited.RawLimit = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
-			limited.Hint = rawLimitHint(n, count, limit)
+			limited.Hint = withUnfilteredServiceLogsHint(rawLimitHint(n, count, limit), args)
 			limited.coverageStatus = "partial"
 			encodedMap, err := json.Marshal(&limited)
 			if err != nil {
