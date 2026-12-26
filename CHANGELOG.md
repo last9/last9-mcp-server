@@ -7,10 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- QA-only `LAST9_DOCS_INDEX_URL` overrides the docs index URL `search_docs` reads; unset keeps `https://last9.io/docs-index.json` (#989).
+
+### Fixed
+- `search_docs` no longer fails coalesced callers waiting on an in-flight docs index refresh when the caller that started the refresh cancels its context (#989).
+
 ## [0.27.0] - 2026-12-26
 
 ### Added
-- QA-only `LAST9_DOCS_INDEX_URL` overrides the docs index URL `search_docs` reads; unset keeps `https://last9.io/docs-index.json` (#989).
 - `set_loop_lifecycle` now makes clients with MCP form elicitation ask the user before a loop goes live, even when the agent already passed `confirm_live: true`; declining changes nothing. Other lifecycle changes do not prompt. Clients without elicitation cannot make a loop live (see #1023 below) (#1016).
 - `otel-instrumentation-audit` skill and MCP workflow prompt (optional `service` and `env` arguments): audits a backend service's OpenTelemetry setup against what Last9 reads (region endpoints and `Basic` auth, `service.name`, both `deployment.environment` keys, older semantic convention names, span kinds, exception events, propagation, sampling, and trace IDs on logs), with per-language traps, then confirms each finding against received telemetry with trace, metrics and log tools. Served through the skills extension and plugin bundles under the `traces`, `metrics` and `logs` toolsets together, and under `investigate` (#952).
 - `last9.changelog.published` MCP event announces new Last9 product changelog entries (`title`, `url`, `excerpt`) over `poll`, `push`, and `webhook`, under every toolset. It reads the public last9.io feed without credentials, at most once every 15 minutes per server, and its cursors stay valid for 30 days so daily or weekly pollers miss nothing (#964).
@@ -35,7 +40,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
-- `search_docs` no longer fails coalesced callers waiting on an in-flight docs index refresh when the caller that started the refresh cancels its context (#989).
 - `create_dashboard` now tells agents that a panel count given by the user is exact. Asked for five panels, agents sometimes created six or more (#1034).
 - `get_service_operations_summary` now returns a `hint` when `limit` cuts the list. The kept operations are the busiest by requests per minute, so an agent asked for the slowest ones could report the busiest instead; the hint tells it to omit `limit` and sort all operations (#1033).
 - `get_alerts` again says how to ask for all states and how to turn a past interval into `time_iso` and `window`. The shortened description made agents send `state: "all"`, which the server rejects, or decline an interval that one call can answer (#1030).
