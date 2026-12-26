@@ -3,6 +3,7 @@ package logs
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"sort"
@@ -137,6 +138,138 @@ func TestRawResultSizeMatchesJSONMarshal(t *testing.T) {
 		}
 	}
 }
+
+func refRawResultSize(result *mcp.CallToolResult, info *mcp.Implementation) (int, error) {
+	projected := *result
+	if info != nil {
+		projected.Meta = mapsClone(result.Meta)
+		if _, ok := projected.Meta[mcp.MetaKeyServerInfo]; !ok {
+			projected.Meta[mcp.MetaKeyServerInfo] = info
+		}
+	}
+	encoded, err := json.Marshal(&projected)
+	return len(encoded) + sdkResultTypeBytes, err
+}
+
+// refBoundRawResult is boundRawResult before this PR: it always sizes full and has no upper bound.
+func refBoundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.Implementation, prefix func(int) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
+	n, err := refRawResultSize(full, info)
+	if err != nil {
+		return nil, err
+	}
+	if n <= maxRawResultBytes {
+		return full, nil
+	}
+	var best *mcp.CallToolResult
+	first := full
+	for low, high := 1, budget.count; low <= high; {
+		mid := low + (high-low)/2
+		candidate, err := prefix(mid)
+		if err != nil {
+			return nil, err
+		}
+		if mid == 1 {
+			first = candidate
+		}
+		n, err := refRawResultSize(candidate, info)
+		if err != nil {
+			return nil, err
+		}
+		if n <= maxRawResultBytes {
+			best = candidate
+			low = mid + 1
+		} else {
+			high = mid - 1
+		}
+	}
+	if best != nil {
+		return best, nil
+	}
+	contentOnly := *first
+	contentOnly.Meta = nil
+	contentSize, err := refRawResultSize(&contentOnly, nil)
+	if err != nil {
+		return nil, err
+	}
+	message := "No log entries returned because response metadata exceeds the 32000-byte response limit. Open logs in the UI."
+	if contentSize > maxRawResultBytes {
+		message = fmt.Sprintf("No log entries returned because a single fetched log entry is larger than the 32000-byte response limit (fetched entries: %d). ", budget.count)
+		if budget.responseMode == logResponseModeRaw {
+			message += `Retry with response_mode: "summary". `
+		}
+		message += "To avoid returning whole log bodies, use get_logs with a pipeline that parses and aggregates or selects specific fields. You can also open logs in the UI."
+	}
+	fallback := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
+	n, err = refRawResultSize(fallback, info)
+	if err != nil {
+		return nil, err
+	}
+	if n > maxRawResultBytes {
+		return nil, fmt.Errorf("server metadata exceeds the 32000-byte log response limit")
+	}
+	return fallback, nil
+}
+
+// Pins boundRawResult's shortcuts (skip sizing full when its text is over the cap,
+// no Meta clone when server info is present) to the legacy result. Prefixes grow
+// one byte per entry, so a one-byte size error changes which prefix wins.
+func TestBoundRawResultMatchesLegacy(t *testing.T) {
+	info := &mcp.Implementation{Name: "last9-mcp", Version: "1.2.3"}
+	ownInfo := &mcp.Implementation{Name: "custom-" + strings.Repeat("s", 200), Version: "0.0.1"}
+	refMeta := mcp.Meta{"reference_url": "https://app.last9.io/v2/organizations/last9/logs"}
+	ownInfoMeta := mcp.Meta{"reference_url": refMeta["reference_url"], mcp.MetaKeyServerInfo: ownInfo}
+
+	for _, tc := range []struct {
+		name      string
+		meta      mcp.Meta
+		entryText func(n int) string
+		extra     []mcp.Content
+		count     int
+	}{
+		{"text_alone_over_cap", refMeta, oneBytePerEntry, nil, 40000},
+		{"text_at_cap", refMeta, oneBytePerEntry, nil, maxRawResultBytes},
+		{"text_under_cap_fits", refMeta, oneBytePerEntry, nil, 31000},
+		{"text_under_cap_meta_pushes_over", refMeta, oneBytePerEntry, nil, 31950},
+		{"second_block_over_cap", refMeta, oneBytePerEntry, []mcp.Content{&mcp.TextContent{Text: strings.Repeat("b", 33000)}}, 10},
+		{"own_server_info_over_cap", ownInfoMeta, oneBytePerEntry, nil, 40000},
+		{"own_server_info_at_boundary", ownInfoMeta, oneBytePerEntry, nil, 31700},
+		{"own_server_info_fits", ownInfoMeta, oneBytePerEntry, nil, 31000},
+		{"nil_meta_over_cap", nil, oneBytePerEntry, nil, 40000},
+		{"every_prefix_over_cap", refMeta, func(n int) string { return strings.Repeat("é", 17000+n) }, nil, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := func(n int) (*mcp.CallToolResult, error) {
+				content := append([]mcp.Content{&mcp.TextContent{Text: tc.entryText(n)}}, tc.extra...)
+				return &mcp.CallToolResult{Meta: tc.meta, Content: content}, nil
+			}
+			full, _ := prefix(tc.count)
+			budget := rawResultBudget{count: tc.count, responseMode: logResponseModeRaw}
+			metaBefore := maps.Clone(tc.meta)
+
+			got, err := boundRawResult(full, budget, info, prefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := refBoundRawResult(full, budget, info, prefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got == full) != (want == full) {
+				t.Fatalf("returned full: got %v, want %v", got == full, want == full)
+			}
+			gotEnc, _ := json.Marshal(got)
+			wantEnc, _ := json.Marshal(want)
+			if string(gotEnc) != string(wantEnc) {
+				t.Fatalf("bound result mismatch (got %d bytes, want %d bytes)", len(gotEnc), len(wantEnc))
+			}
+			if !reflect.DeepEqual(tc.meta, metaBefore) {
+				t.Fatalf("caller meta mutated: got %v, want %v", tc.meta, metaBefore)
+			}
+		})
+	}
+}
+
+func oneBytePerEntry(n int) string { return strings.Repeat("a", n) }
 
 func TestBoundServiceLogsRawResultMatchesLegacy(t *testing.T) {
 	base := benchServiceLogsResponse(400)
