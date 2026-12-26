@@ -34,6 +34,7 @@ func testConfig(baseURL string) models.Config {
 		PrometheusReadURL: baseURL + "/prom",
 		OrgSlug:           "test-org",
 		ClusterID:         "cluster-1",
+		Region:            "us-east-1",
 		TokenManager: &auth.TokenManager{
 			AccessToken: "test-token",
 			ExpiresAt:   time.Now().Add(time.Hour),
