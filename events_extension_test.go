@@ -394,19 +394,34 @@ func TestHTTPEventsStreamEnforcesUserTokenInHTTPMode(t *testing.T) {
 	ts := httptest.NewServer(httpSrv.Handler())
 	defer ts.Close()
 
-	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var body bytes.Buffer
-	_, _ = body.ReadFrom(resp.Body)
-	if !strings.Contains(body.String(), `"code":-32001`) {
-		t.Fatalf("expected -32001 user token error on HTTP events/stream, got %s", body.String())
+	// A Mcp-Method naming another method skips our events/stream inspection; that
+	// is safe only because the SDK then rejects the header/body mismatch itself.
+	for _, tc := range []struct {
+		name, mcpMethod, wantCode string
+	}{
+		{"no Mcp-Method", "", `"code":-32001`},
+		{"Mcp-Method events/stream", "events/stream", `"code":-32001`},
+		{"Mcp-Method contradicting the body", "tools/call", `"code":-32020`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"events/stream","params":{"name":"last9.alert.state_changed","_meta":{"io.modelcontextprotocol/protocolVersion":"`+eventsProtocolVersion+`"}}}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+			if tc.mcpMethod != "" {
+				req.Header.Set("Mcp-Method", tc.mcpMethod)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var body bytes.Buffer
+			_, _ = body.ReadFrom(resp.Body)
+			if !strings.Contains(body.String(), tc.wantCode) {
+				t.Fatalf("status=%d body=%s, want %s", resp.StatusCode, body.String(), tc.wantCode)
+			}
+		})
 	}
 }
 
