@@ -761,3 +761,60 @@ func TestRunAdaptiveDefersTaskCreationAndPreservesCancellation(t *testing.T) {
 		t.Fatalf("cancelled fast call touched store: now=%d create=%d", store.nowCalls.Load(), store.createCalls.Load())
 	}
 }
+
+func TestRunAdaptiveHandsOffNonHeavyCallAfterThreshold(t *testing.T) {
+	store := &countingTaskStore{memoryTaskStore: newMemoryTaskStore(4, time.Now)}
+	call := &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{Name: "slow_read"},
+		Extra:  &mcp.RequestExtra{Header: http.Header{"X-Last9-User": []string{"alice"}}},
+	}
+	release := make(chan struct{})
+	d := taskDispatcher{
+		opts: tasksOptions{
+			Store:             store,
+			AdaptiveThreshold: 10 * time.Millisecond,
+			TaskTimeout:       time.Minute,
+			PollInterval:      time.Second,
+			TTL:               time.Minute,
+		},
+		next: func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			<-release
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow-done"}}}, nil
+		},
+	}
+
+	res, err := d.runAdaptive(context.Background(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, ok := res.(*createTaskResult)
+	if !ok || created.Status != taskStatusWorking {
+		t.Fatalf("result = %#v, want working CreateTaskResult", res)
+	}
+	if got := store.createCalls.Load(); got != 1 {
+		t.Fatalf("Create calls = %d, want 1", got)
+	}
+	owner := taskOwnerKey(context.Background(), call.Extra)
+	if _, ok := store.Get(created.TaskID, "usr:"+sha256Hex("bob")); ok {
+		t.Fatal("another identity can read the handed-off task")
+	}
+
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rec, ok := store.Get(created.TaskID, owner)
+		if !ok {
+			t.Fatal("owner cannot read the handed-off task")
+		}
+		if rec.Status == taskStatusCompleted {
+			if rec.ToolName != "slow_read" || rec.Result == nil {
+				t.Fatalf("completed record = %+v", rec)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task status = %q, want completed", rec.Status)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
