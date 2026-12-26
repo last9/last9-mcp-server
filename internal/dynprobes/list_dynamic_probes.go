@@ -17,7 +17,7 @@ func NewListDynamicProbesHandler(client *http.Client, cfg models.Config) mcp.Too
 		if err != nil {
 			return errResult(err), nil, nil
 		}
-		data, _, err := api.getJSON(ctx, "/debug/probes")
+		data, _, err := api.getJSON(ctx, "/debug/probes", isProbeList)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
