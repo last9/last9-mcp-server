@@ -258,5 +258,4 @@ main.go	4	// dump-tools runs before full config parsing: it needs no credentials
 schema_validation_test.go	5	// TestSchemaValidationSurfacesAsToolError is the ENG-1319 regression guard:
 tool_metadata_test.go	4	// descriptionBudgetOverrides lists the tools allowed past the default, each
 tools.go	4	// toolGate applies the served-tool filter and records every tool offered to
-tools.go	5	// registerTool registers one admitted tool, keeping only the description
 tools.go	4	// registerWriteTool registers a tool that changes Last9 state. verify is the read call

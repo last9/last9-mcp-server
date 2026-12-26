@@ -488,11 +488,9 @@ func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, 
 	return registerToolWith(toolRegistrar{server: server, served: served}, tool, handler)
 }
 
-// registerToolWith registers one admitted tool, keeping only the description
-// routes to tools served alongside it.
-// The MCP SDK panics on invalid tool schemas; recover and return an error so
-// registerAllTools can fail fast instead of crashing the process. Number-like strings
-// sent for the tool's integer arguments are accepted as numbers.
+// registerToolWith registers one admitted tool, trimming description routes to
+// unserved tools. The SDK panics on invalid schemas; recover into an error so
+// registerAllTools fails fast instead of crashing.
 func registerToolWith[In, Out any](r toolRegistrar, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out]) (err error) {
 	// Serve the annotation title as the tool's title too, so clients that read
 	// either field show the same name.
