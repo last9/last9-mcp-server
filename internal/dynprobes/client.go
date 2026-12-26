@@ -23,7 +23,10 @@ const (
 	maxRespBytes   = 1 << 20
 )
 
-var errNotConfigured = errors.New("dynamic probes endpoint not configured: set LAST9_DYNAMIC_PROBES_URL")
+var (
+	errNotConfigured    = errors.New("dynamic probes endpoint not configured: set LAST9_DYNAMIC_PROBES_URL")
+	errUnusableResponse = errors.New("dynamic probes returned an empty or malformed response")
+)
 
 type apiClient struct {
 	baseURL string
@@ -84,13 +87,27 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]by
 	return data, resp.StatusCode, nil
 }
 
+// getJSON reads path and returns its trimmed body, or errUnusableResponse when the success
+// body is not a JSON document: an empty or malformed success is not usable probe data.
+func (c *apiClient) getJSON(ctx context.Context, path string) ([]byte, int, error) {
+	data, status, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, status, err
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || !json.Valid(data) {
+		return nil, status, errUnusableResponse
+	}
+	return data, status, nil
+}
+
 // probeLookupError rewrites a 404 on /debug/probes/<id> as "probe not found" once the
-// collection endpoint answers, since a sensor without the probes API also returns 404.
+// collection endpoint answers with usable JSON, since a sensor without the probes API also returns 404.
 func (c *apiClient) probeLookupError(ctx context.Context, id string, status int, err error) error {
 	if status != http.StatusNotFound {
 		return err
 	}
-	if _, _, listErr := c.do(ctx, http.MethodGet, "/debug/probes", nil); listErr != nil {
+	if _, _, listErr := c.getJSON(ctx, "/debug/probes"); listErr != nil {
 		return err
 	}
 	return fmt.Errorf("dynamic probe %q not found: it was deleted, has expired, or never existed", id)

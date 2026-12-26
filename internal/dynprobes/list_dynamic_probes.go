@@ -17,10 +17,10 @@ func NewListDynamicProbesHandler(client *http.Client, cfg models.Config) mcp.Too
 		if err != nil {
 			return errResult(err), nil, nil
 		}
-		data, _, err := api.do(ctx, http.MethodGet, "/debug/probes", nil)
+		data, _, err := api.getJSON(ctx, "/debug/probes")
 		if err != nil {
 			return errResult(err), nil, nil
 		}
-		return jsonTextResult(data), nil, nil
+		return textResult(data), nil, nil
 	}
 }

@@ -1,6 +1,7 @@
 package dynprobes
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -76,6 +77,6 @@ func NewCreateDynamicProbeHandler(client *http.Client, cfg models.Config) mcp.To
 		if strings.TrimSpace(created.ID) == "" {
 			return nil, nil, utils.MarkUnusableWriteResponse(errors.New("invalid create dynamic probe response: API response is missing id"))
 		}
-		return jsonTextResult(data), nil, nil
+		return textResult(bytes.TrimSpace(data)), nil, nil
 	}
 }

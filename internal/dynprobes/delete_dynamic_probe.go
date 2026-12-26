@@ -33,6 +33,6 @@ func NewDeleteDynamicProbeHandler(client *http.Client, cfg models.Config) mcp.To
 			return errResult(api.probeLookupError(ctx, id, status, err)), nil, nil
 		}
 		out, _ := json.Marshal(map[string]any{"deleted": true, "probe_id": id})
-		return jsonTextResult(out), nil, nil
+		return textResult(out), nil, nil
 	}
 }
