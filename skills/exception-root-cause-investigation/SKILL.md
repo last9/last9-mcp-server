@@ -14,9 +14,9 @@ Do not repeat a successful call or broaden an empty query. If a call fails, corr
 
 Steps:
 1. Always call `get_exceptions` (even when the service and exception type are
-   already named) to get counts, affected spans, and `first_seen`/`last_seen`
-   bounds before calling `get_service_traces`. Its rows are metric aggregates,
-   not trace samples or exact time bounds.
+   already named) to get counts, affected spans, and approximate
+   `first_seen`/`last_seen` times before calling `get_service_traces`. Its rows
+   are metric aggregates, not trace samples or exact time bounds.
 2. Call `get_service_profile(service_name=<service from step 1>)`. Use the
    result for all routing below — do not re-derive telemetry shape via PromQL
    or attribute probing.

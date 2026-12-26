@@ -5,7 +5,7 @@ Rows aggregate server-side exception heat by type, service, span and environment
 - Optional first_seen/last_seen mark the first and last query step inside the window with occurrences (up to 60 steps). Base steps round up to whole minutes. A shorter tail bucket is evaluated at the window end.
 
 ## When to use
-Rank exception hotspots and start exception investigations (even for a named service/type) before `get_service_traces`.
+Rank exception hotspots. Call first, even for a named service/type.
 
 ## When not to use
 - Stacks: `get_logs`
