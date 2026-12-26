@@ -88,6 +88,13 @@ type Summary struct {
 	Version    *int64         `json:"version,omitempty"`
 }
 
+// IsRunbook reports whether the loop may be listed and invoked as a runbook:
+// published, enabled, and opted in with runbook.enabled. Every runbook tool
+// checks this one rule so a backend that skips its own filter cannot widen it.
+func (s Summary) IsRunbook() bool {
+	return s.Status == "published" && s.Enabled && s.Runbook != nil && s.Runbook.Enabled
+}
+
 // Throttle limits how often a loop runs for the same key within a window.
 type Throttle struct {
 	Key           string `json:"key"`

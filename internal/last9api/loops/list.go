@@ -28,9 +28,9 @@ func ListLoops(ctx context.Context, c *last9api.Client, query string) ([]Summary
 	return filterSummaries(items, query), nil
 }
 
-// ListRunbooks calls GET /loops/loops?runbooks=true and keeps loops whose
-// runbook is enabled, filtered by id, name, slug, or summary. The opt-in check
-// is repeated here because a backend that ignores ?runbooks=true returns every loop.
+// ListRunbooks calls GET /loops/loops?runbooks=true and keeps loops that pass
+// Summary.IsRunbook, filtered by id, name, slug, or summary. The check is
+// repeated here because a backend that ignores ?runbooks=true returns every loop.
 func ListRunbooks(ctx context.Context, c *last9api.Client, query string) ([]Summary, error) {
 	const op = "list loop runbooks"
 	var raw json.RawMessage
@@ -44,7 +44,7 @@ func ListRunbooks(ctx context.Context, c *last9api.Client, query string) ([]Summ
 	q := strings.ToLower(strings.TrimSpace(query))
 	out := make([]Summary, 0, len(items))
 	for _, item := range items {
-		if item.Runbook == nil || !item.Runbook.Enabled {
+		if !item.IsRunbook() {
 			continue
 		}
 		if q == "" ||

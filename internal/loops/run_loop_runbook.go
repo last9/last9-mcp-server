@@ -40,7 +40,7 @@ func NewRunLoopRunbookHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		matched := findRunbook(runbooks, target)
-		if matched == nil || matched.Runbook == nil || !matched.Runbook.Enabled {
+		if matched == nil || !matched.IsRunbook() {
 			return utils.ToolErrorResult(fmt.Sprintf(
 				"Runbook %q not found. Only published, enabled Loops with runbook.enabled=true can be invoked. Call list_loop_runbooks to see available runbooks.",
 				target,
