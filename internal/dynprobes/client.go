@@ -114,10 +114,13 @@ type probeRef struct {
 
 func (p probeRef) valid() bool { return strings.TrimSpace(p.ID) != "" }
 
-// isProbe accepts a probe object with an id, the shape of GET /debug/probes/<id>.
-func isProbe(data []byte) bool {
-	var p probeRef
-	return json.Unmarshal(data, &p) == nil && p.valid()
+// isProbeWithID accepts a probe object whose id is exactly id, the shape of GET
+// /debug/probes/<id>: another probe's body would hand the caller the wrong captures.
+func isProbeWithID(id string) func([]byte) bool {
+	return func(data []byte) bool {
+		var p probeRef
+		return json.Unmarshal(data, &p) == nil && p.ID == id
+	}
 }
 
 // parseProbeList decodes {"probes": [...]} whose entries are all probes, the shape of GET /debug/probes.
