@@ -87,13 +87,16 @@ func NewRunLoopRunbookHandler(client *http.Client, cfg models.Config) func(conte
 	}
 }
 
+// findRunbook resolves exact IDs before slugs: a slug may equal another Loop's
+// ID, and matching it first would run the wrong Loop under the wrong policy.
 func findRunbook(items []apiloops.Summary, target string) *apiloops.Summary {
-	lower := strings.ToLower(target)
 	for i := range items {
 		if items[i].ID == target {
 			return &items[i]
 		}
-		if items[i].Runbook != nil && items[i].Runbook.Slug != "" && strings.ToLower(items[i].Runbook.Slug) == lower {
+	}
+	for i := range items {
+		if items[i].Runbook != nil && items[i].Runbook.Slug != "" && strings.EqualFold(items[i].Runbook.Slug, target) {
 			return &items[i]
 		}
 	}
