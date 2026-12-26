@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - MCP Events webhooks poll with a subscriber's access only for the callback that subscriber registered. Each sealed caller token is now bound to its callback URL, and the server skips a subscription whose token was sealed for another callback or that has none. Without this, someone else in the same organization could reuse a stored token, or store none, to receive events read with another caller's or the server's access. The callback must match the subscribed URL byte for byte, and each skipped subscription is logged as a warning naming it (#983).
+- `get_service_operations_summary` now returns a `hint` when `limit` cuts the list. The kept operations are the busiest by requests per minute, so an agent asked for the slowest ones could report the busiest instead; the hint tells it to omit `limit` and sort all operations (#1033).
 - `get_alerts` again says how to ask for all states and how to turn a past interval into `time_iso` and `window`. The shortened description made agents send `state: "all"`, which the server rejects, or decline an interval that one call can answer (#1030).
 - Server instructions now tell the agent to pass an exact datasource name the user gave without calling `list_datasources` first. The general "never guess names" rule made some models list datasources before every such query (#1029).
 - Restored the RUM guidance note in server instructions clarifying that RUM apps are not APM services and should be listed first (#1025).
