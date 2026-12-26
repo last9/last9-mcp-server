@@ -469,8 +469,6 @@ type termCounter struct {
 	lower  []byte
 }
 
-// add tokenizes s, adds weight to each token's count and returns the weighted
-// token count.
 func (c *termCounter) add(s string, weight int32) int32 {
 	if !isASCII(s) {
 		tokens := tokenize(s)
