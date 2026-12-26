@@ -19,6 +19,7 @@ import (
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -143,7 +144,7 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 		// not only the caller-requested bounds.
 		queriedStart := endTimeParam - int64(windowMin)*60
 
-		joined, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: endTimeParam})
+		joined, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: endTimeParam, concurrency: promInstantQueryLimit})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -232,18 +233,41 @@ type serviceCountScope struct {
 	matcher   string
 	windowMin int
 	end       int64
+	// concurrency caps in-flight class queries. Each caller picks it: a
+	// caller that already fans out keeps this at 1 so its total stays bounded.
+	concurrency int
 }
 
 // summarizeServiceCounts runs every serviceSummaryQueried class over scope and
-// joins the results per (service, env).
+// joins the results per (service, env), fetching up to scope.concurrency at a
+// time. Results and the first error follow serviceSummaryQueried order.
 func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models.Config, scope serviceCountScope) (map[string]*ServiceSummaryRow, error) {
-	joined := map[string]*ServiceSummaryRow{}
-	for _, class := range serviceSummaryQueried {
-		series, err := fetchPromInstantSeries(ctx, client, cfg, "service summary "+class.key, class.query(scope.matcher, scope.windowMin), scope.end)
-		if err != nil {
-			return nil, err
+	seriesList := make([]apiPromInstantResp, len(serviceSummaryQueried))
+	errList := make([]error, len(serviceSummaryQueried))
+	var g errgroup.Group
+	g.SetLimit(max(1, scope.concurrency))
+	for i, class := range serviceSummaryQueried {
+		g.Go(func() error {
+			series, err := fetchPromInstantSeries(ctx, client, cfg, "service summary "+class.key, class.query(scope.matcher, scope.windowMin), scope.end)
+			if err != nil {
+				errList[i] = err
+				return err
+			}
+			seriesList[i] = series
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		for _, slotErr := range errList {
+			if slotErr != nil {
+				return nil, slotErr
+			}
 		}
-		if err := mergeServiceSummarySeries(joined, series, class.set); err != nil {
+		return nil, err
+	}
+	joined := map[string]*ServiceSummaryRow{}
+	for i, class := range serviceSummaryQueried {
+		if err := mergeServiceSummarySeries(joined, seriesList[i], class.set); err != nil {
 			return nil, err
 		}
 	}

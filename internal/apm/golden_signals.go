@@ -64,7 +64,9 @@ func QueryGoldenSignals(ctx context.Context, client *http.Client, cfg models.Con
 	windowMin := intervalMinutes(q.Window.Start.Unix(), q.Window.End.Unix())
 	end := q.Window.End.Unix()
 
-	rows, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: end})
+	// Sequential: analyze_change_impact runs two windows of this concurrently
+	// alongside its other queries, and the per-call limit would not cap that.
+	rows, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: end, concurrency: 1})
 	if err != nil {
 		return nil, err
 	}
