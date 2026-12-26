@@ -55,20 +55,41 @@ func PrepareAlertRuleStateArguments(raw json.RawMessage) (json.RawMessage, error
 		return nil, fmt.Errorf("missing required %s: get_alert_rule_state has no default window. For \"since T\", set start_time to T and end_time to now. %s.",
 			strings.Join(missing, " and "), timestampFormatHint)
 	}
-	if rawStep, ok := fields["step"]; ok {
-		var s string
-		if json.Unmarshal(rawStep, &s) == nil {
-			if d, err := time.ParseDuration(strings.TrimSpace(s)); err == nil && d >= time.Second {
-				sec := int64(d / time.Second)
-				encoded, err := json.Marshal(sec)
-				if err == nil {
-					fields["step"] = encoded
-					return json.Marshal(fields)
-				}
-			}
-		}
+	rawStep, ok := fields["step"]
+	if !ok {
+		return raw, nil
 	}
-	return raw, nil
+	step, err := normalizeAlertRuleStateStep(rawStep)
+	if err != nil {
+		return nil, err
+	}
+	if step == nil {
+		return raw, nil
+	}
+	fields["step"] = step
+	return json.Marshal(fields)
+}
+
+// normalizeAlertRuleStateStep rewrites a duration string such as "5m" to
+// seconds, returning nil to leave other values to schema validation. An
+// explicit 0 is rejected because only an omitted step selects the default.
+func normalizeAlertRuleStateStep(raw json.RawMessage) (json.RawMessage, error) {
+	var n json.Number
+	if json.Unmarshal(raw, &n) == nil {
+		if f, err := n.Float64(); err == nil && f == 0 {
+			return nil, errors.New("step must be greater than 0; omit step to use the default")
+		}
+		return nil, nil
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return nil, nil
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(s))
+	if err != nil || d < time.Second {
+		return nil, nil
+	}
+	return json.Marshal(int64(d / time.Second))
 }
 
 // TimestampArg is a time argument as the caller sent it: a JSON integer or string.
