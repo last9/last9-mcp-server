@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -226,7 +227,12 @@ func TestMarketplaceRejectsConnectionSettings(t *testing.T) {
 
 func releaseWorkflowJobs(t *testing.T) map[string]string {
 	t.Helper()
-	raw, err := os.ReadFile(".github/workflows/release.yaml")
+	return workflowJobs(t, ".github/workflows/release.yaml")
+}
+
+func workflowJobs(t *testing.T, path string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,6 +328,44 @@ func TestRegistryPublishWaitsForNpmPropagation(t *testing.T) {
 	if login < 0 || login < wait || login > publish {
 		t.Error("publish-mcp-registry must authenticate after the npm wait and before publishing; a token from before the wait can expire")
 	}
+}
+
+// Setup steps share the job budget with `go test`, so a job deadline at or
+// near the Go timeout kills a stalled suite before Go dumps goroutine stacks.
+func TestJobDeadlinesLeaveHeadroomAboveGoTestTimeouts(t *testing.T) {
+	const headroomMinutes = 5
+	jobTimeout := regexp.MustCompile(`(?m)^    timeout-minutes: (\d+)$`)
+	goTestTimeout := regexp.MustCompile(`go test [^\n]*-timeout (\d+)m`)
+	for _, path := range []string{".github/workflows/release.yaml", ".github/workflows/test.yaml"} {
+		for name, job := range workflowJobs(t, path) {
+			goTests := goTestTimeout.FindAllStringSubmatch(job, -1)
+			if len(goTests) == 0 {
+				continue
+			}
+			deadline := jobTimeout.FindStringSubmatch(job)
+			if deadline == nil {
+				t.Errorf("%s: job %s runs go test without timeout-minutes", path, name)
+				continue
+			}
+			var testMinutes int
+			for _, m := range goTests {
+				testMinutes += atoiOrFatal(t, m[1])
+			}
+			if limit := atoiOrFatal(t, deadline[1]); limit < testMinutes+headroomMinutes {
+				t.Errorf("%s: job %s has timeout-minutes %d; go test timeouts total %dm, so it needs at least %d",
+					path, name, limit, testMinutes, testMinutes+headroomMinutes)
+			}
+		}
+	}
+}
+
+func atoiOrFatal(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // The gha cache backend needs the runner's cache URL and token, which only
