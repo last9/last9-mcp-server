@@ -102,6 +102,14 @@ type toolGate struct {
 	callTimeout time.Duration // overall deadline of one tool call
 }
 
+var boundedLogTools = toolsets.Set{
+	"get_emerging_log_patterns":       {},
+	"get_log_attributes_for_pipeline": {},
+	"get_log_patterns":                {},
+	"get_logs":                        {},
+	"get_service_logs":                {},
+}
+
 func newToolGate(filter toolsets.Filter) *toolGate {
 	return &toolGate{
 		filter:      filter,
@@ -123,6 +131,13 @@ func (g *toolGate) admit(tool *mcp.Tool) bool {
 	g.served[tool.Name] = struct{}{}
 	g.servedOrder = append(g.servedOrder, tool.Name)
 	return true
+}
+
+func (g *toolGate) callTimeoutFor(name string) time.Duration {
+	if boundedLogTools.Allows(name) && g.callTimeout > constants.LogToolTimeoutBudget {
+		return constants.LogToolTimeoutBudget
+	}
+	return g.callTimeout
 }
 
 // checkAllowWrite fails when an --allow-write-tools name is not a registered
@@ -227,7 +242,7 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 	gate.pending = append(gate.pending, func() error {
 		readOnly := gate.readOnly[tool.Name]
 		if gate.codeMode && readOnly {
-			wrapped := withCallDeadline(gate.callTimeout, true, handler)
+			wrapped := withCallDeadline(gate.callTimeoutFor(tool.Name), true, handler)
 			entry, err := buildCodeModeEntry(tool, wrapped, gate.served.Allows)
 			if err != nil {
 				return err
@@ -238,7 +253,7 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 			}
 			return registerTool(server, tool, wrapped, gate.served.Allows)
 		}
-		wrapped := withCallDeadline(gate.callTimeout, readOnly, handler)
+		wrapped := withCallDeadline(gate.callTimeoutFor(tool.Name), readOnly, handler)
 		_, prompted := any(new(In)).(promptedWrite)
 		deletes := tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_")
 		if prompted || (!gate.disableElicitation && deletes) {
