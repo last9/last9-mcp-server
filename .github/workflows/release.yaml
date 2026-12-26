@@ -98,11 +98,26 @@ jobs:
 
       - name: Create tag if version changed
         if: steps.version_change.outputs.changed == 'true'
+        env:
+          TAG: v${{ steps.version_change.outputs.new_version }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        # A rerun after a timeout finds the tag already pushed: resume the
+        # release only if it marks this merge commit.
         run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+            TAGGED="$(git rev-parse "$TAG^{commit}")"
+            if [ "$TAGGED" != "$MERGE_SHA" ]; then
+              echo "::error::$TAG already exists at $TAGGED, not merge commit $MERGE_SHA"
+              exit 1
+            fi
+            echo "$TAG already marks $MERGE_SHA; resuming the release"
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag v${{ steps.version_change.outputs.new_version }}
-          git push origin v${{ steps.version_change.outputs.new_version }}
+          git tag "$TAG"
+          git push origin "$TAG"
 
       - name: Run GoReleaser
         if: steps.version_change.outputs.changed == 'true'
