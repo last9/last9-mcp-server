@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Log tools now derive their chunk, search, and call deadlines from one 55-second budget and tell log APIs the remaining milliseconds, so downstream work stops before its caller times out (#935).
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
 ## [0.27.0] - 2026-12-26
@@ -79,6 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `get_traces` and `get_service_traces` decode, scan and project trace responses with far less work: `*_local` time fields are added in place without decoding unrelated nested objects, trace IDs are read with a top-level field scanner, and the response body is decoded in one pass. Output is unchanged (#1000).
+- `get_alert_config` and `get_entity_alert_rules` resolve KPI queries with one entity KPI list request when an entity's rules reference two or more KPIs, instead of one request per KPI, with up to 6 entities resolved concurrently. For those entities a KPI missing from the list reads `PromQL: [lookup failed: kpi not found]` instead of the upstream HTTP 404 text, and a failed list request repeats its one error on every KPI of that entity; entities with a single KPI still show the per-KPI HTTP error. A lookup cut short by cancellation now always reads `[lookup failed: context cancelled]`, including requests already in flight, which used to show the raw HTTP client error (#988).
 - `get_alert_operations_summary` fetches the health summary and rule hygiene concurrently when `include_rules` is set; `get_alert_rule_state` resolves the request timezone once per call instead of per datapoint; the chart query guard behind `create_kpi` and `create_alert` no longer holds its lock while parsing queries and caps session-close watchers at 256 (#1008).
 - Switched `get_alerts` text formatting from quadratic string concatenation to `strings.Builder` and bounded remaining upstream response reads at 32 MiB with an explicit size-exceeded error instead of unbounded `io.ReadAll` (#1018).
 - Parallelized independent metadata fetches in `get_alert_config`, `get_alert_groups`, and `get_alert_hygiene`, and bounded concurrent deduplicated KPI lookups in `get_alert_config` (up to 6 in flight) to reduce alert-inspection latency (#1017).
