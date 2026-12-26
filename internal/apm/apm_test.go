@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -403,10 +404,11 @@ func TestServicePerformanceDetailsPromFailureSoftOnSingleChunkWindow(t *testing.
 // failure on the single-chunk path still hard-aborts the whole call,
 // matching the pre-chunking behavior exactly.
 func TestServicePerformanceDetailsReadParseFailureHardAbortsSingleChunkWindow(t *testing.T) {
-	var n atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		if n.Add(1) == 1 {
+		// Only range queries fail: the pooled sub-queries arrive in any order,
+		// so every hard error the handler can pick must be a parse failure.
+		if strings.HasSuffix(r.URL.Path, constants.EndpointPromQueryInstant) {
 			_, _ = io.WriteString(w, `[]`)
 			return
 		}
@@ -434,8 +436,8 @@ func TestServicePerformanceDetailsReadParseFailureHardAbortsSingleChunkWindow(t 
 	if err == nil {
 		t.Fatal("expected a hard error for a single-chunk window's sub-query parse failure, got nil")
 	}
-	if !strings.Contains(err.Error(), "failed to parse") && !strings.Contains(err.Error(), "failed to decode") {
-		t.Fatalf("expected a parse/decode-failure error, got %v", err)
+	if !strings.Contains(err.Error(), "failed to parse") {
+		t.Fatalf("expected a parse-failure error, got %v", err)
 	}
 	if strings.Contains(err.Error(), "chunk ") {
 		t.Fatalf("single-chunk failure must not carry a chunk-bounds prefix, got %v", err)

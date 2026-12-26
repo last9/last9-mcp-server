@@ -30,9 +30,14 @@ type describedChartMetrics struct {
 	mu       sync.Mutex
 	sessions map[*mcp.ServerSession]map[string]string // metric -> "surface/chart_key"
 	order    []*mcp.ServerSession
+	watched  map[*mcp.ServerSession]struct{}
+	watchers int
 }
 
-var chartMetrics = describedChartMetrics{sessions: map[*mcp.ServerSession]map[string]string{}}
+var chartMetrics = describedChartMetrics{
+	sessions: map[*mcp.ServerSession]map[string]string{},
+	watched:  map[*mcp.ServerSession]struct{}{},
+}
 
 func resetDescribedChartMetrics() {
 	chartMetrics.mu.Lock()
@@ -49,6 +54,12 @@ func requestSession(req *mcp.CallToolRequest) *mcp.ServerSession {
 }
 
 func recordDescribedChart(session *mcp.ServerSession, chart string, signals []alerts.Signal) {
+	var names []string
+	for _, signal := range signals {
+		names = append(names, metricNames(signal.EvalQuery)...)
+		names = append(names, metricNames(signal.CanonicalQuery)...)
+	}
+
 	chartMetrics.mu.Lock()
 	defer chartMetrics.mu.Unlock()
 	metrics, ok := chartMetrics.sessions[session]
@@ -58,27 +69,61 @@ func recordDescribedChart(session *mcp.ServerSession, chart string, signals []al
 			chartMetrics.order = chartMetrics.order[1:]
 		}
 		metrics = map[string]string{}
-		chartMetrics.sessions[session] = metrics
 		chartMetrics.order = append(chartMetrics.order, session)
-		if session != nil {
-			go forgetWhenClosed(session)
-		}
-	}
-	for _, signal := range signals {
-		for _, metric := range slices.Concat(metricNames(signal.EvalQuery), metricNames(signal.CanonicalQuery)) {
-			if _, seen := metrics[metric]; !seen && len(metrics) < maxGuardedChartMetrics {
-				metrics[metric] = chart
+		// ServerSession.Wait has no cancel path, so cap watchers at the LRU size.
+		if session != nil && chartMetrics.watchers < maxGuardedSessions {
+			if _, watched := chartMetrics.watched[session]; !watched {
+				chartMetrics.watched[session] = struct{}{}
+				chartMetrics.watchers++
+				go forgetWhenClosed(session)
 			}
 		}
+	}
+	// Copy-on-write keeps published session maps immutable for lock-free reads.
+	cloned := !ok
+	for _, metric := range names {
+		if _, seen := metrics[metric]; !seen && len(metrics) < maxGuardedChartMetrics {
+			if !cloned {
+				metrics = maps.Clone(metrics)
+				cloned = true
+			}
+			metrics[metric] = chart
+		}
+	}
+	if cloned {
+		chartMetrics.sessions[session] = metrics
 	}
 }
 
 func forgetWhenClosed(session *mcp.ServerSession) {
-	_ = session.Wait()
-	chartMetrics.mu.Lock()
-	defer chartMetrics.mu.Unlock()
-	delete(chartMetrics.sessions, session)
-	chartMetrics.order = slices.DeleteFunc(chartMetrics.order, func(s *mcp.ServerSession) bool { return s == session })
+	for {
+		_ = session.Wait()
+		chartMetrics.mu.Lock()
+		delete(chartMetrics.watched, session)
+		delete(chartMetrics.sessions, session)
+		chartMetrics.order = slices.DeleteFunc(chartMetrics.order, func(s *mcp.ServerSession) bool { return s == session })
+		next := nextUnwatchedSessionLocked()
+		if next == nil {
+			chartMetrics.watchers--
+			chartMetrics.mu.Unlock()
+			return
+		}
+		chartMetrics.watched[next] = struct{}{}
+		chartMetrics.mu.Unlock()
+		session = next
+	}
+}
+
+func nextUnwatchedSessionLocked() *mcp.ServerSession {
+	for _, s := range chartMetrics.order {
+		if s == nil {
+			continue
+		}
+		if _, ok := chartMetrics.watched[s]; !ok {
+			return s
+		}
+	}
+	return nil
 }
 
 func hasDescribedChart(session *mcp.ServerSession) bool {
@@ -89,8 +134,8 @@ func hasDescribedChart(session *mcp.ServerSession) bool {
 
 func chartQueryRefusal(session *mcp.ServerSession, what, query string) string {
 	chartMetrics.mu.Lock()
-	defer chartMetrics.mu.Unlock()
 	metrics := chartMetrics.sessions[session]
+	chartMetrics.mu.Unlock()
 	if len(metrics) == 0 {
 		return ""
 	}
