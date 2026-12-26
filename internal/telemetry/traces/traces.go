@@ -977,7 +977,7 @@ func parseTimeRangeFromArgs(args GetTracesArgs) (int64, int64, error) {
 
 // formatJSON formats JSON for display
 func formatJSON(data interface{}) string {
-	bytes, err := json.MarshalIndent(data, "", "  ")
+	bytes, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Sprintf("%v", data)
 	}
