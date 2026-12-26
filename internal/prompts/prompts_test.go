@@ -710,6 +710,11 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 			description: prompts.GetExceptionsInstructions,
 			phrases:     []string{"Call first, even for a named service/type."},
 		},
+		{
+			name:        "get_service_operations_summary latency ranking omits limit",
+			description: prompts.GetServiceOperationsSummaryDescription,
+			phrases:     []string{"Slowest by latency (p95/p99): ALWAYS omit `limit`", "descending locally, then take the requested count", "Busiest by throughput: pass `limit: N`"},
+		},
 	}
 
 	for _, check := range checks {
