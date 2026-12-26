@@ -87,6 +87,15 @@ func TestAlertRuleStateCallShapes(t *testing.T) {
 			name: "omitted step uses default",
 			args: `{` + window + `,"alert_group_id":"g"}`,
 		},
+		{
+			name: "duration string step",
+			args: `{"step":"5m",` + window + `}`,
+		},
+		{
+			name:      "explicit zero step",
+			args:      `{"step":0,` + window + `}`,
+			wantError: []string{"step must be greater than 0", "omit step"},
+		},
 	}
 	relays := map[string]func(t *testing.T, upstream *httptest.Server, args string) *mcp.CallToolResult{
 		"mcp": func(t *testing.T, upstream *httptest.Server, args string) *mcp.CallToolResult {
@@ -144,20 +153,5 @@ func TestAlertRuleStateCallShapes(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestAlertRuleStateDurationStringStep(t *testing.T) {
-	upstream, _ := monitorUpstream(t)
-	cfg := testToolRegistrationConfig()
-	cfg.APIBaseURL = upstream.URL
-	cfg.ToolFilter.Tools = toolsets.Set{"get_alert_rule_state": {}}
-	session := connectTestSession(t, cfg, upstream.Client())
-	result := callRegisteredTool(t, session, &mcp.CallToolParams{
-		Name:      "get_alert_rule_state",
-		Arguments: json.RawMessage(`{"start_time":1718000000,"end_time":1718000600,"step":"5m"}`),
-	})
-	if result.IsError {
-		t.Fatalf("unexpected tool error for duration step: %s", toolResultText(result))
 	}
 }
