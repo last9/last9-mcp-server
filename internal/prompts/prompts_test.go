@@ -1085,6 +1085,7 @@ func TestWriteToolDescriptionSteerability(t *testing.T) {
 		reason string
 	}{
 		{"net-new", "must name net-new write intent"},
+		{"If the user gives a panel count, `panels` has exactly that many.", "must not add panels beyond a requested count"},
 		{"Create once", "must say create once"},
 		{"update_dashboard", "must name the refine tool"},
 		{"do not call create_dashboard again", "must forbid same-turn re-create"},
