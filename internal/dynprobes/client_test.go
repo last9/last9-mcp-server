@@ -3,6 +3,7 @@ package dynprobes
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -318,7 +319,8 @@ func testProbeItemNotFound(t *testing.T, newHandler func(*http.Client, models.Co
 
 // Writes must not follow redirects: Go re-sends a 301/302 as GET, so a redirected delete
 // could report success while the probe stays armed, and a 307/308 would replay the write
-// against an address nobody configured.
+// against an address nobody configured. The endpoint already received the write, so a
+// redirect is an unknown outcome: the caller must check list_dynamic_probes before retrying.
 func TestDynamicProbeWritesRejectRedirects(t *testing.T) {
 	handlers := map[string]func(*http.Client, models.Config) (*mcp.CallToolResult, error){
 		"create": func(c *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
@@ -356,10 +358,49 @@ func TestDynamicProbeWritesRejectRedirects(t *testing.T) {
 				res, err := call(srv.Client(), models.Config{DynamicProbesURL: srv.URL})
 				srv.Close()
 
-				wantFailed := tt.redirect != 0
-				if failed := err != nil || res.IsError; failed != wantFailed || targetCalls != 0 {
-					t.Fatalf("failed = %v (err %v, res %+v), redirect target calls = %d; want failed = %v and no target calls",
-						failed, err, res, targetCalls, wantFailed)
+				if targetCalls != 0 {
+					t.Fatalf("redirect target calls = %d, want 0", targetCalls)
+				}
+				if tt.redirect == 0 {
+					if err != nil || res == nil || res.IsError {
+						t.Fatalf("err = %v, res = %+v; want success", err, res)
+					}
+					return
+				}
+				var unknown *utils.WriteOutcomeUnknownError
+				if !errors.As(err, &unknown) || !strings.Contains(err.Error(), "LAST9_DYNAMIC_PROBES_URL") {
+					t.Fatalf("err = %v, res = %+v; want an unknown write outcome naming LAST9_DYNAMIC_PROBES_URL", err, res)
+				}
+			})
+		}
+	}
+}
+
+// Read redirects are ordinary tool errors: nothing was written, so a retry is safe.
+func TestDynamicProbeReadsRejectRedirects(t *testing.T) {
+	handlers := map[string]func(*http.Client, models.Config) (*mcp.CallToolResult, error){
+		"list": func(c *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+			res, _, err := NewListDynamicProbesHandler(c, cfg)(context.Background(), nil, ListDynamicProbesArgs{})
+			return res, err
+		},
+		"get": func(c *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+			res, _, err := NewGetDynamicProbeHandler(c, cfg)(context.Background(), nil, ProbeIDArgs{ProbeID: "probe-1"})
+			return res, err
+		},
+	}
+	for handlerName, call := range handlers {
+		for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+			t.Run(fmt.Sprintf("%s/%d", handlerName, code), func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, "/elsewhere", code)
+				}))
+				res, err := call(srv.Client(), models.Config{DynamicProbesURL: srv.URL})
+				srv.Close()
+				if err != nil || res == nil || !res.IsError {
+					t.Fatalf("err = %v, res = %+v; want a tool error", err, res)
+				}
+				if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "LAST9_DYNAMIC_PROBES_URL") {
+					t.Fatalf("text = %q, want it to name LAST9_DYNAMIC_PROBES_URL", text)
 				}
 			})
 		}
