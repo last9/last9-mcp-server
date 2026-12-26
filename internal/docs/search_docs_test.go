@@ -2,14 +2,21 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"last9-mcp/internal/models"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -58,6 +65,35 @@ func TestSearchDocsHandlerOutputAndValidation(t *testing.T) {
 	}
 	if _, _, err := handler(context.Background(), nil, SearchDocsArgs{Query: "  "}); err == nil {
 		t.Fatal("empty query accepted")
+	}
+}
+
+func TestSearchDocsHandlerIndexURLOverride(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, fixtureIndex)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv(IndexURLEnv, " "+srv.URL+" ")
+
+	handler := NewSearchDocsHandler(srv.Client(), models.Config{})
+	result, _, err := handler(context.Background(), nil, SearchDocsArgs{Query: "promql"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := result.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "https://last9.io/docs/prometheus/#promql") {
+		t.Fatalf("result = %s", text)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("override server got %d requests, want 1", got)
+	}
+
+	for _, v := range []string{"", "  "} {
+		t.Setenv(IndexURLEnv, v)
+		if got := indexURL(); got != IndexURL {
+			t.Errorf("indexURL() with %s=%q = %q, want %q", IndexURLEnv, v, got, IndexURL)
+		}
 	}
 }
 
@@ -191,6 +227,252 @@ func TestFetcherRejectsInitialFailureAndOversizeBody(t *testing.T) {
 				t.Fatal("expected error")
 			}
 		})
+	}
+}
+
+func TestConcurrentFetchLeaderCancelDoesNotFailWaiter(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		fmt.Fprint(w, fixtureIndex)
+	}))
+	defer srv.Close()
+	defer unblock()
+
+	f := NewFetcher(srv.Client(), srv.URL)
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	defer cancelLeader()
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, err := f.Search(leaderCtx, "promql", 5)
+		leaderErr <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("leader fetch did not start")
+	}
+
+	waiterCtx, cancelWaiter := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelWaiter()
+	waiter := &waitingContext{Context: waiterCtx, waiting: make(chan struct{})}
+	waiterResult := make(chan error, 1)
+	go func() {
+		hits, err := f.Search(waiter, "promql", 5)
+		if err == nil && len(hits) != 1 {
+			err = fmt.Errorf("got %d hits, want 1", len(hits))
+		}
+		waiterResult <- err
+	}()
+	select {
+	case <-waiter.waiting:
+	case <-waiterCtx.Done():
+		t.Fatal(waiterCtx.Err())
+	}
+
+	cancelLeader()
+	unblock()
+
+	if err := <-waiterResult; err != nil {
+		t.Fatalf("waiter failed after leader cancelled: %v", err)
+	}
+	if err := <-leaderErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("leader err = %v, want context.Canceled", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("calls = %d, want 1", got)
+	}
+}
+
+func referenceSearch(index *Index, query string, limit int) []Hit {
+	terms := expand(tokenize(query))
+	type document struct {
+		page    Page
+		section Section
+		terms   []string
+	}
+	var docs []document
+	for _, page := range index.Pages {
+		for _, section := range page.Sections {
+			weighted := strings.Repeat(page.Title+" ", 3) + strings.Repeat(section.Heading+" ", 2) + page.Description + " " + section.Text
+			docs = append(docs, document{page: page, section: section, terms: tokenize(weighted)})
+		}
+	}
+	if len(docs) == 0 {
+		return nil
+	}
+	df := make(map[string]int)
+	totalLength := 0
+	for _, doc := range docs {
+		totalLength += len(doc.terms)
+		seen := make(map[string]bool)
+		for _, term := range doc.terms {
+			if !seen[term] {
+				df[term]++
+				seen[term] = true
+			}
+		}
+	}
+	avgLength := float64(totalLength) / float64(len(docs))
+	type scoredHit struct {
+		Hit
+		score float64
+	}
+	best := make(map[string]scoredHit)
+	for _, doc := range docs {
+		counts := make(map[string]int)
+		for _, term := range doc.terms {
+			counts[term]++
+		}
+		score := 0.0
+		for _, term := range terms {
+			tf := float64(counts[term])
+			if tf == 0 {
+				continue
+			}
+			idf := math.Log(1 + (float64(len(docs)-df[term])+0.5)/(float64(df[term])+0.5))
+			score += idf * tf * 2.2 / (tf + 1.2*(0.25+0.75*float64(len(doc.terms))/avgLength))
+		}
+		if score == 0 {
+			continue
+		}
+		url := doc.page.URL
+		if doc.section.Anchor != "" {
+			url += "#" + doc.section.Anchor
+		}
+		hit := scoredHit{Hit: Hit{Title: doc.page.Title, URL: url, Excerpt: referenceExcerpt(doc.section.Text)}, score: score}
+		if old, ok := best[doc.page.URL]; !ok || hit.score > old.score {
+			best[doc.page.URL] = hit
+		}
+	}
+	ranked := make([]scoredHit, 0, len(best))
+	for _, hit := range best {
+		ranked = append(ranked, hit)
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].score == ranked[j].score {
+			return ranked[i].URL < ranked[j].URL
+		}
+		return ranked[i].score > ranked[j].score
+	})
+	if len(ranked) > limit {
+		ranked = ranked[:limit]
+	}
+	if len(ranked) == 0 {
+		return nil
+	}
+	hits := make([]Hit, len(ranked))
+	for i := range ranked {
+		hits[i] = ranked[i].Hit
+	}
+	return hits
+}
+
+func referenceExcerpt(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	runes := []rune(text)
+	if len(runes) <= 800 {
+		return text
+	}
+	cut := strings.LastIndex(string(runes[:801]), " ")
+	if cut <= 0 {
+		return string(runes[:800])
+	}
+	return string(runes)[:cut]
+}
+
+func TestPreparedIndexMatchesReference(t *testing.T) {
+	var fixture Index
+	if err := json.Unmarshal([]byte(fixtureIndex), &fixture); err != nil {
+		t.Fatal(err)
+	}
+	edge := &Index{
+		Pages: []Page{
+			{
+				URL:         "https://last9.io/docs/dup/",
+				Title:       "Café Metrics",
+				Description: "Naïve setup",
+				Sections: []Section{
+					{Heading: "Alpha", Anchor: "a", Text: "otel collector résumé café"},
+					{Heading: "Alpha", Anchor: "b", Text: "otel collector résumé café"},
+				},
+			},
+			{
+				URL:         "https://last9.io/docs/dup/",
+				Title:       "Café Metrics",
+				Description: "Naïve setup",
+				Sections: []Section{
+					{Heading: "Alpha", Anchor: "c", Text: "otel collector résumé café"},
+				},
+			},
+			{
+				URL:         "https://last9.io/docs/tie-1/",
+				Title:       "Same",
+				Description: "Desc",
+				Sections:    []Section{{Heading: "H", Anchor: "x", Text: "promql k8s"}},
+			},
+			{
+				URL:         "https://last9.io/docs/tie-2/",
+				Title:       "Same",
+				Description: "Desc",
+				Sections:    []Section{{Heading: "H", Anchor: "x", Text: "promql k8s"}},
+			},
+			{
+				URL:      "https://last9.io/docs/empty/",
+				Title:    "Empty page",
+				Sections: nil,
+			},
+		},
+	}
+	_, synth := buildSyntheticIndex(30, 5, 40)
+
+	queries := []string{"k8s", "k8s kubernetes", "otel otlp", "café", "résumé", "promql", "!!!", "missing"}
+	for _, tc := range []struct {
+		name string
+		idx  *Index
+	}{
+		{"fixture", &fixture},
+		{"edge", edge},
+		{"synth", synth},
+	} {
+		prep := prepareIndex(tc.idx)
+		for _, q := range queries {
+			for _, limit := range []int{1, 3, 5, 10} {
+				want := referenceSearch(tc.idx, q, limit)
+				got := prep.search(q, limit)
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s q=%q limit=%d:\ngot:  %#v\nwant: %#v", tc.name, q, limit, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestExcerptMatchesReference(t *testing.T) {
+	cases := []string{
+		strings.Repeat("a", 800),
+		strings.Repeat("a", 801),
+		strings.Repeat("a", 800) + " tail",
+		strings.Repeat("a", 799) + " tail",
+		strings.Repeat("é", 500),
+		strings.Repeat("é", 800) + " tail",
+		strings.Repeat("é", 805),
+		strings.Repeat("word ", 200),
+		"  multiple   spaces\nand\ttabs  ",
+	}
+	for i, text := range cases {
+		want := referenceExcerpt(text)
+		got := excerpt(text)
+		if got != want {
+			t.Errorf("case %d: len(got)=%d len(want)=%d\ngot:  %q\nwant: %q", i, len(got), len(want), got, want)
+		}
 	}
 }
 
