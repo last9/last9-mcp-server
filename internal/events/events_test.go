@@ -2454,3 +2454,49 @@ func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerReadOnlyWebhookMutationsReturnUnsupported(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "unexpected upstream call", http.StatusInternalServerError)
+	}))
+	defer upstream.Close()
+
+	cfg := testConfig(upstream.URL)
+	cfg.ToolFilter.ReadOnly = true
+	mgr := NewManager(upstream.Client(), cfg, nil)
+
+	_, subErr := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name:     EventAlertStateChanged,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://example.com/webhook"},
+	})
+	_, unsubErr := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{ID: "sub-1"})
+
+	for name, err := range map[string]error{"Subscribe": subErr, "Unsubscribe": unsubErr} {
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeUnsupported {
+			t.Fatalf("%s error = %v, want code %d", name, err, CodeUnsupported)
+		}
+		var data struct {
+			Feature          string   `json:"feature"`
+			FallbackDelivery []string `json:"fallbackDelivery"`
+			Hint             string   `json:"hint"`
+		}
+		if err := json.Unmarshal(rpcErr.Data, &data); err != nil {
+			t.Fatalf("%s error data = %s, unmarshal failed: %v", name, rpcErr.Data, err)
+		}
+		if data.Feature != DeliveryModeWebhook {
+			t.Fatalf("%s feature = %q, want %q", name, data.Feature, DeliveryModeWebhook)
+		}
+		if !slices.Equal(data.FallbackDelivery, []string{DeliveryModePoll, DeliveryModePush}) {
+			t.Fatalf("%s fallbackDelivery = %v, want [poll push]", name, data.FallbackDelivery)
+		}
+		if data.Hint == "" {
+			t.Fatalf("%s hint is empty, want actionable guidance", name)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 upstream HTTP calls in read-only mode, got %d", hits.Load())
+	}
+}

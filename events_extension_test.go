@@ -151,14 +151,127 @@ func TestReadOnlyEventsOmitWebhookDelivery(t *testing.T) {
 	_, subscribeErr := mcp.CallCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](
 		context.Background(), cs, "events/subscribe", &events.SubscribeEventsParams{},
 	)
+	_, subscribeRealErr := mcp.CallCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](
+		context.Background(), cs, "events/subscribe", &events.SubscribeEventsParams{
+			Name:     events.EventAlertStateChanged,
+			Delivery: events.DeliveryConfig{Mode: events.DeliveryModeWebhook, URL: "https://example.com/webhook"},
+		},
+	)
 	_, unsubscribeErr := mcp.CallCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](
 		context.Background(), cs, "events/unsubscribe", &events.UnsubscribeEventsParams{},
 	)
-	for method, err := range map[string]error{"events/subscribe": subscribeErr, "events/unsubscribe": unsubscribeErr} {
+	for method, err := range map[string]error{
+		"events/subscribe":            subscribeErr,
+		"events/subscribe (concrete)": subscribeRealErr,
+		"events/unsubscribe":          unsubscribeErr,
+	} {
 		var rpcErr *jsonrpc.Error
-		if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeMethodNotFound {
-			t.Errorf("%s error = %v, want Method not found", method, err)
+		if !errors.As(err, &rpcErr) || rpcErr.Code != events.CodeUnsupported {
+			t.Errorf("%s error = %v, want code %d", method, err, events.CodeUnsupported)
+			continue
 		}
+		var data struct {
+			Feature          string   `json:"feature"`
+			FallbackDelivery []string `json:"fallbackDelivery"`
+			Hint             string   `json:"hint"`
+		}
+		if err := json.Unmarshal(rpcErr.Data, &data); err != nil {
+			t.Errorf("%s error data = %s, unmarshal failed: %v", method, rpcErr.Data, err)
+			continue
+		}
+		if data.Feature != events.DeliveryModeWebhook {
+			t.Errorf("%s feature = %q, want %q", method, data.Feature, events.DeliveryModeWebhook)
+		}
+		if !slices.Equal(data.FallbackDelivery, []string{events.DeliveryModePoll, events.DeliveryModePush}) {
+			t.Errorf("%s fallbackDelivery = %v, want [poll push]", method, data.FallbackDelivery)
+		}
+		if data.Hint == "" {
+			t.Errorf("%s hint is empty, want actionable guidance", method)
+		}
+	}
+}
+
+func TestUserScopesGateWebhookMutationsOverHTTP(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		readOnly     bool
+		scopes       string
+		wantRefusals bool
+	}{
+		{name: "no header keeps webhook mutations"},
+		{name: "write scope keeps webhook mutations", scopes: "read write"},
+		{name: "read scope refuses webhook mutations", scopes: "read", wantRefusals: true},
+		{name: "write scope never widens a read-only startup", readOnly: true, scopes: "write", wantRefusals: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var webhookCalls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "subscription") {
+					webhookCalls.Add(1)
+				}
+				http.Error(w, "unexpected upstream call", http.StatusInternalServerError)
+			}))
+			t.Cleanup(upstream.Close)
+
+			cfg := testToolRegistrationConfig()
+			cfg.APIBaseURL = upstream.URL
+			cfg.ToolFilter.ReadOnly = tt.readOnly
+			registry := newSessionRegistry()
+			build := toolsetServerBuilderWithSharedRegistry(cfg, registry)
+			startup, err := build(cfg.ToolFilter.Tools)
+			if err != nil {
+				t.Fatalf("build startup server: %v", err)
+			}
+			server := httptest.NewServer(servingHTTPServer(cfg, startup, build, registry).Handler())
+			t.Cleanup(server.Close)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			t.Cleanup(cancel)
+			client := mcp.NewClient(&mcp.Implementation{Name: "scope-events", Version: "1"}, nil)
+			if err := mcp.AddSendingCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](client, "events/subscribe"); err != nil {
+				t.Fatal(err)
+			}
+			if err := mcp.AddSendingCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](client, "events/unsubscribe"); err != nil {
+				t.Fatal(err)
+			}
+			headers := map[string]string{}
+			if tt.scopes != "" {
+				headers[userScopesHeader] = tt.scopes
+			}
+			session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+				Endpoint:   server.URL + "/mcp",
+				HTTPClient: &http.Client{Transport: headerTransport(headers)},
+			}, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { _ = session.Close() })
+
+			_, subscribeErr := mcp.CallCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](
+				ctx, session, "events/subscribe", &events.SubscribeEventsParams{
+					Name:     events.EventAlertStateChanged,
+					Delivery: events.DeliveryConfig{Mode: events.DeliveryModeWebhook, URL: "https://example.com/webhook"},
+				},
+			)
+			_, unsubscribeErr := mcp.CallCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](
+				ctx, session, "events/unsubscribe", &events.UnsubscribeEventsParams{ID: "sub-1"},
+			)
+			for method, err := range map[string]error{"events/subscribe": subscribeErr, "events/unsubscribe": unsubscribeErr} {
+				var rpcErr *jsonrpc.Error
+				want := events.WebhookReadOnlyError()
+				refused := errors.As(err, &rpcErr) && rpcErr.Code == want.Code && rpcErr.Message == want.Message
+				if refused != tt.wantRefusals {
+					t.Errorf("%s error = %v, want read-only refusal %v", method, err, tt.wantRefusals)
+				}
+			}
+			upstream.Close()
+			if calls := webhookCalls.Load(); (calls == 0) != tt.wantRefusals {
+				t.Errorf("upstream subscription calls = %d, want none only for read-only refusals", calls)
+			}
+		})
 	}
 }
 
