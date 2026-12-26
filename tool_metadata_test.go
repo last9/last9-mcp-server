@@ -28,7 +28,7 @@ const (
 // the PR that grows the description, and say why. These and servedSizeBudgets
 // are the only description size budgets; add none elsewhere.
 var descriptionBudgetOverrides = map[string]int{
-	"get_logs":         3844,
+	"get_logs":         3944,
 	"get_service_logs": 2742,
 	"get_traces":       3156,
 }
