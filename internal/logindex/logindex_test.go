@@ -512,6 +512,10 @@ func TestLogIndexCacheIsolation(t *testing.T) {
 		{"request token user-b", auth.WithRequestToken(context.Background(), "user-b"), baseCfg},
 		{"caller identity user-a", auth.WithCallerIdentity(context.Background(), "user-a"), baseCfg},
 		{"caller identity user-b", auth.WithCallerIdentity(context.Background(), "user-b"), baseCfg},
+		// Strict mode carries the verified token as both identity and request
+		// token; shadow mode carries only the identity, as in the cases above.
+		{"strict caller user-a", auth.WithRequestToken(auth.WithCallerIdentity(context.Background(), "user-a"), "user-a"), baseCfg},
+		{"strict caller user-b", auth.WithRequestToken(auth.WithCallerIdentity(context.Background(), "user-b"), "user-b"), baseCfg},
 	}
 
 	seen := make(map[string]string)
