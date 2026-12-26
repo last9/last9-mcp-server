@@ -379,7 +379,6 @@ func TestCacheBoundedLRUEvictionAndTTLExpiry(t *testing.T) {
 		return names, fromCache
 	}
 
-	// Fill capacity=2 with r1 and r2.
 	_, fromCache := fetch("r1")
 	if fromCache {
 		t.Fatal("r1 should be a cold fetch")
@@ -392,13 +391,11 @@ func TestCacheBoundedLRUEvictionAndTTLExpiry(t *testing.T) {
 		t.Fatalf("cache.len() = %d, want 2", cache.len())
 	}
 
-	// Touch r1 so r2 becomes least-recently-used.
 	_, fromCache = fetch("r1")
 	if !fromCache {
 		t.Fatal("r1 should hit cache")
 	}
 
-	// Insert r3 -> evicts r2 (LRU), keeps r1 and r3.
 	_, fromCache = fetch("r3")
 	if fromCache {
 		t.Fatal("r3 should be a cold fetch")
@@ -414,7 +411,6 @@ func TestCacheBoundedLRUEvictionAndTTLExpiry(t *testing.T) {
 		t.Fatal("r2 should have been evicted")
 	}
 
-	// Advance past TTL -> r2 expires and re-fetches; inserting r4 sweeps expired r1 while keeping live r2.
 	now = now.Add(61 * time.Second)
 	if _, hit := fetch("r2"); hit {
 		t.Fatal("r2 should be expired after TTL")
