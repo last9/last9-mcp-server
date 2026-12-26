@@ -310,10 +310,9 @@ jobs:
       # `--platform linux/${arch}` and the resulting binary are native — nothing
       # is emulated. Pushed under a per-arch staging tag keyed on the commit sha;
       # the docker-manifest job merges the two into the real tags.
-      # The gha layer cache needs the runner's cache URL and token, which only
-      # actions receive, so the build must go through build-push-action rather
-      # than a `docker buildx build` run: step. provenance is off so each
-      # staging tag stays a plain single-platform manifest for imagetools.
+      # Only actions get the gha cache token, so build-push-action, not a run:
+      # step. provenance: false keeps each staging tag single-platform for
+      # imagetools.
       - name: Build and push (${{ matrix.arch }})
         uses: docker/build-push-action@v6
         with:
