@@ -168,12 +168,16 @@ func TestRedactAndBoundOversized10MiBPayload(t *testing.T) {
 }
 
 func TestParallelFailureCancelsContextAwareSiblings(t *testing.T) {
-	canceled := make(chan struct{}, 2)
+	// Latency is measured from the failure to each sibling's cancellation, not
+	// over the whole run: a -race worker sleeps ~1s at exit before Run returns.
+	var failedAt atomic.Int64
+	cancelLatencies := make(chan time.Duration, 2)
 	reg := NewRegistry([]ToolEntry{
 		{
 			Name: "fail_now",
 			Call: func(context.Context, map[string]any) (*mcp.CallToolResult, error) {
 				time.Sleep(10 * time.Millisecond)
+				failedAt.Store(time.Now().UnixNano())
 				return errResult("boom"), nil
 			},
 		},
@@ -183,7 +187,7 @@ func TestParallelFailureCancelsContextAwareSiblings(t *testing.T) {
 				select {
 				case <-ctx.Done():
 					if errors.Is(ctx.Err(), context.Canceled) {
-						canceled <- struct{}{}
+						cancelLatencies <- time.Since(time.Unix(0, failedAt.Load()))
 					}
 					return nil, ctx.Err()
 				case <-time.After(5 * time.Second):
@@ -193,7 +197,6 @@ func TestParallelFailureCancelsContextAwareSiblings(t *testing.T) {
 		},
 	})
 	exec := NewExecutor(reg, Limits{MaxConcurrency: 3})
-	start := time.Now()
 	_, err := exec.Run(context.Background(), `return last9.parallel([
 		{tool: "fail_now", args: {}},
 		{tool: "wait_ctx", args: {}},
@@ -202,11 +205,13 @@ func TestParallelFailureCancelsContextAwareSiblings(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("parallel error = %v, want boom", err)
 	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("parallel failure waited %s instead of canceling siblings", elapsed)
-	}
-	if got := len(canceled); got != 2 {
+	if got := len(cancelLatencies); got != 2 {
 		t.Fatalf("canceled siblings = %d, want 2", got)
+	}
+	for range 2 {
+		if latency := <-cancelLatencies; latency > time.Second {
+			t.Fatalf("sibling canceled %s after the failure, want well under the 5s it would otherwise wait", latency)
+		}
 	}
 }
 
