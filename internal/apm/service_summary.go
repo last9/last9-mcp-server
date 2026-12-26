@@ -35,6 +35,7 @@ const (
 	serviceSummarySortGRPC       = "grpc_error_count"
 	serviceSummaryFingerprintEnv = "<env>"
 	serviceSummaryMetric         = "trace_endpoint_count"
+	serviceSummaryScopedHint     = "These are counts for one service. For its latency, apdex and error rate, call get_service_performance_details with the same service_name."
 )
 
 // ServiceSummarySeries selects the server-span series get_service_summary
@@ -71,6 +72,7 @@ type ServiceSummaryResult struct {
 }
 
 type ServiceSummaryArgs struct {
+	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Exact service. Omit for all."`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start. Both bounds override lookback."`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end. A single bound uses lookback for the other."`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Relative minutes (min 1, default 60)"`
@@ -108,6 +110,11 @@ var serviceSummarySortSpecs = []serviceSummarySortSpec{
 
 func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ServiceSummaryArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args ServiceSummaryArgs) (*mcp.CallToolResult, any, error) {
+		serviceName, err := resolveServiceSummaryServiceName(args.ServiceName)
+		if err != nil {
+			return nil, nil, err
+		}
+		args.ServiceName = serviceName
 		sortSpec, err := resolveServiceSummarySortBy(args.SortBy)
 		if err != nil {
 			return nil, nil, err
@@ -126,12 +133,17 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, err
 		}
+		matcher, fingerprintMatcher := envMatcher, fmt.Sprintf(`env=~"%s"`, serviceSummaryFingerprintEnv)
+		if args.ServiceName != "" {
+			matcher += fmt.Sprintf(`,service_name="%s"`, utils.EscapePromQLLabel(args.ServiceName))
+			fingerprintMatcher += `,service_name="<service>"`
+		}
 		windowMin := intervalMinutes(startTimeParam, endTimeParam)
 		// Stamp the interval that was actually summed (PromQL [Nm] rounds up),
 		// not only the caller-requested bounds.
 		queriedStart := endTimeParam - int64(windowMin)*60
 
-		joined, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: envMatcher, windowMin: windowMin, end: endTimeParam})
+		joined, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: endTimeParam})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -176,14 +188,14 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 			WindowMinutes:    windowMin,
 			EnvScope:         envScope,
 			SortKeyUnit:      sortSpec.unit,
-			QueryFingerprint: serviceSummaryFingerprint(windowMin),
+			QueryFingerprint: serviceSummaryFingerprint(fingerprintMatcher, windowMin),
 			Coverage:         serviceSummaryCoverage,
 		}
 		if len(rows) == 0 {
+			// envScope is never empty, so the shared advice already asks to verify env.
 			result.Hint = apmEmptyAdvice(
 				"APM services",
-				apmGuidanceArgs{env: envScope, startUnix: queriedStart, endUnix: endTimeParam},
-				"verify the environment param",
+				apmGuidanceArgs{serviceName: args.ServiceName, env: envScope, startUnix: queriedStart, endUnix: endTimeParam},
 				"confirm services emit APM server spans",
 			)
 		} else if truncated {
@@ -193,6 +205,8 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 				Total:    matchedCount,
 				MaxLimit: serviceSummaryMaxLimit,
 			})
+		} else if args.ServiceName != "" {
+			result.Hint = serviceSummaryScopedHint
 		}
 
 		returnText, err := json.Marshal(result)
@@ -201,7 +215,7 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		// Regex env → literal only for ^name$; BuildAPMServiceLink treats env as exact.
-		dashboardURL := dlBuilder.BuildAPMServiceLink(queriedStart*1000, endTimeParam*1000, "", deeplink.APMCatalogEnvFromRegex(envScope), "")
+		dashboardURL := dlBuilder.BuildAPMServiceLink(queriedStart*1000, endTimeParam*1000, args.ServiceName, deeplink.APMCatalogEnvFromRegex(envScope), "")
 
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),
@@ -238,6 +252,16 @@ func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models
 
 func (c serviceSummaryClass) query(envMatcher string, windowMin int) string {
 	return serviceSummaryCountQuery(envMatcher, windowMin, c.extraMatcher)
+}
+
+// resolveServiceSummaryServiceName trims a pasted service name. A blank one is
+// refused rather than read as "all services", so a scoped call never ranks the fleet.
+func resolveServiceSummaryServiceName(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" && name != "" {
+		return "", fmt.Errorf("service_name is blank; omit it to rank all services")
+	}
+	return trimmed, nil
 }
 
 func resolveServiceSummarySortBy(sortBy string) (serviceSummarySortSpec, error) {
@@ -291,11 +315,10 @@ func serviceSummaryCountQuery(envMatcher string, windowMin int, extraMatcher str
 	return fmt.Sprintf("sum by (service_name, env)(sum_over_time(%s{%s}[%dm]))", serviceSummaryMetric, matchers, windowMin)
 }
 
-func serviceSummaryFingerprint(windowMin int) string {
-	envMatcher := fmt.Sprintf(`env=~"%s"`, serviceSummaryFingerprintEnv)
+func serviceSummaryFingerprint(matcher string, windowMin int) string {
 	parts := make([]string, 0, len(serviceSummaryQueried))
 	for _, class := range serviceSummaryQueried {
-		parts = append(parts, class.query(envMatcher, windowMin))
+		parts = append(parts, class.query(matcher, windowMin))
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
 	return hex.EncodeToString(sum[:])

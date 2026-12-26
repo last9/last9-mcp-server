@@ -148,6 +148,7 @@ func preparePreviewDashboard(ctx context.Context, api *last9api.Client, args Pre
 			return nil, nil, errors.New("get dashboard returned no dashboard object")
 		}
 		dashboard = current.Dashboard
+		dropDashboardVariableDefaults(dashboard)
 		if err := checkPreviewDashboardSize(dashboard); err != nil {
 			return nil, nil, err
 		}
