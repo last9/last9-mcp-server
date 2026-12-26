@@ -1,0 +1,66 @@
+{
+  "contract_version": "mcp-event-subscriptions/v1",
+  "create_subscription": {
+    "method": "POST",
+    "path": "/mcp_event_subscriptions",
+    "request": {
+      "id": "sub-1",
+      "event_name": "last9.alert.state_changed",
+      "arguments": {"alert_rule_id": "rule-1"},
+      "callback_url": "https://client.example.com/hook",
+      "secret": "whsec_c2VjcmV0",
+      "cursor": "cur-0",
+      "ttl_ms": 3600000,
+      "authorization_context": "sealed-caller-token-bound-to-callback"
+    },
+    "response": {
+      "id": "sub-1",
+      "event_name": "last9.alert.state_changed",
+      "arguments": {"alert_rule_id": "rule-1"},
+      "callback_url": "https://client.example.com/hook",
+      "cursor": "cur-0",
+      "status": "active",
+      "delivery_status": "healthy",
+      "refresh_before": "2026-12-17T10:58:00Z",
+      "expires_at": "2026-12-17T11:00:00Z",
+      "last_delivered_at": "2026-12-17T10:30:00Z",
+      "last_error": "callback returned 503",
+      "failure_count": 1,
+      "authorization_context": "sealed-caller-token-bound-to-callback"
+    }
+  },
+  "list_subscriptions": {
+    "method": "GET",
+    "path": "/mcp_event_subscriptions",
+    "response": {
+      "subscriptions": [
+        {
+          "id": "sub-1",
+          "event_name": "last9.alert.state_changed",
+          "arguments": {"alert_rule_id": "rule-1"},
+          "callback_url": "https://client.example.com/hook",
+          "cursor": "cur-1",
+          "status": "active",
+          "delivery_status": "healthy",
+          "refresh_before": "2026-12-17T10:58:00Z",
+          "expires_at": "2026-12-17T11:00:00Z",
+          "last_delivered_at": "2026-12-17T10:30:00Z",
+          "last_error": "callback returned 503",
+          "failure_count": 1,
+          "authorization_context": "sealed-caller-token-bound-to-callback"
+        }
+      ]
+    }
+  },
+  "deliver_event": {
+    "method": "POST",
+    "path": "/mcp_event_subscriptions/sub-1/deliver",
+    "request": {
+      "callback_url": "https://client.example.com/hook",
+      "event_id": "evt-1",
+      "payload": {"eventId": "evt-1"},
+      "cursor": "cur-1"
+    },
+    "conflict_status": 409
+  }
+}
