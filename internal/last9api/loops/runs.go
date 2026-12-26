@@ -217,6 +217,10 @@ func GetLoopRun(ctx context.Context, c *last9api.Client, runID, stepID string) (
 	if wire.Run.Error != nil {
 		out.Error = utils.SanitizeUpstreamBody(*wire.Run.Error)
 	}
+	// A backend without step drilldown ignores stepId and returns the summary.
+	if stepID != "" && wire.Step == nil {
+		return nil, fmt.Errorf("%s: response did not contain step %q; omit step_id to get the run summary", op, stepID)
+	}
 	if wire.Step != nil {
 		st := &LoopRunStepDetail{
 			ID:         wire.Step.ID,
