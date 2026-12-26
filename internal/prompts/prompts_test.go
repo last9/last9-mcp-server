@@ -47,6 +47,30 @@ func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 	}
 }
 
+// Each sample is an instant, so short firings need the smallest step the
+// 100-sample cap allows; alert_state_since evals fail without this advice.
+func TestGetAlertRuleStateDescriptionSteersDidItFireToSmallestStep(t *testing.T) {
+	if want := "For “did it fire” use step = floor((end_time - start_time) / 100) + 1"; !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
+		t.Errorf("get_alert_rule_state description missing %q", want)
+	}
+}
+
+// The handler defaults an omitted step, coarsens past 100 samples and returns
+// partial results on timeout; callers must learn each from the description.
+func TestGetAlertRuleStateDescriptionStatesStepDefaultAndPartialResults(t *testing.T) {
+	for _, want := range []string{
+		"set `step` (seconds) too",
+		"Default step: ~25 samples, more for long ranges",
+		"finer steps are coarsened",
+		"Samples can miss firings between steps",
+		"After 60s: partial samples with a Note, or an error if none",
+	} {
+		if !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
+			t.Errorf("get_alert_rule_state description missing %q", want)
+		}
+	}
+}
+
 func TestCreateAlertGroupDescriptionDoesNotRouteDatasourceIDDiscovery(t *testing.T) {
 	if strings.Contains(prompts.CreateAlertGroupDescription, "`list_datasources`") {
 		t.Fatal("create_alert_group must not route data_source_id discovery to list_datasources, which does not return IDs")
