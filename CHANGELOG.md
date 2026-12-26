@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Clarified in `get_traces` that scalar attributes use `$neq` `""` while `$notnull` is reserved for `events[...]` (#1026).
+- `create_dashboard` now tells agents that a panel count given by the user is exact. Asked for five panels, agents sometimes created six or more (#1034).
 - `get_service_operations_summary` now returns a `hint` when `limit` cuts the list. The kept operations are the busiest by requests per minute, so an agent asked for the slowest ones could report the busiest instead; the hint tells it to omit `limit` and sort all operations (#1033).
 - `get_alerts` again says how to ask for all states and how to turn a past interval into `time_iso` and `window`. The shortened description made agents send `state: "all"`, which the server rejects, or decline an interval that one call can answer (#1030).
 - Server instructions now tell the agent to pass an exact datasource name the user gave without calling `list_datasources` first. The general "never guess names" rule made some models list datasources before every such query (#1029).
