@@ -1,6 +1,7 @@
 package dashboards
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,7 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/sync/singleflight"
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/last9api"
@@ -39,6 +44,99 @@ var syntaxErrorMarkers = []string{
 	"unexpected token",
 	"bad_data",
 	"invalid parameter",
+}
+
+var (
+	errorPrefixBytes = []byte("error")
+	nullJSONBytes    = []byte("null")
+	falseJSONBytes   = []byte("false")
+)
+
+type logIndexEntry struct {
+	resolved logindex.Resolved
+	err      error
+}
+
+type logIndexCache struct {
+	mu      sync.Mutex
+	entries map[string]logIndexEntry
+	group   singleflight.Group
+}
+
+func newLogIndexCache() *logIndexCache {
+	return &logIndexCache{entries: make(map[string]logIndexEntry)}
+}
+
+func (c *logIndexCache) resolve(ctx context.Context, exec *validateExecutor, index string) (logindex.Resolved, error) {
+	key := strings.TrimSpace(index)
+	if key == "" {
+		return logindex.Resolved{}, nil
+	}
+	c.mu.Lock()
+	if entry, ok := c.entries[key]; ok {
+		c.mu.Unlock()
+		return entry.resolved, entry.err
+	}
+	c.mu.Unlock()
+
+	val, err, _ := c.group.Do(key, func() (any, error) {
+		c.mu.Lock()
+		if entry, ok := c.entries[key]; ok {
+			c.mu.Unlock()
+			return entry.resolved, entry.err
+		}
+		c.mu.Unlock()
+
+		resolved, err := logindex.Resolve(ctx, exec.client, exec.cfg, index)
+		// Cache successes and deterministic failures, leaving transient system errors retryable.
+		if ctx.Err() == nil && (err == nil || !utils.IsSystemError(err)) {
+			c.mu.Lock()
+			c.entries[key] = logIndexEntry{resolved: resolved, err: err}
+			c.mu.Unlock()
+		}
+		return resolved, err
+	})
+	if err != nil {
+		return logindex.Resolved{}, err
+	}
+	return val.(logindex.Resolved), nil
+}
+
+type parsedWindow struct {
+	start    time.Time
+	end      time.Time
+	startErr error
+	endErr   error
+	builtins map[string]string
+}
+
+func newParsedWindow(parsed *validatedDashboardArgs) *parsedWindow {
+	w := &parsedWindow{}
+	if !parsed.startTime.IsZero() && !parsed.endTime.IsZero() {
+		w.start = parsed.startTime
+		w.end = parsed.endTime
+	} else {
+		w.start, w.startErr = parseValidateISO(parsed.window["start"])
+		w.end, w.endErr = parseValidateISO(parsed.window["end"])
+	}
+	if w.startErr == nil && w.endErr == nil {
+		w.builtins = windowRangeBuiltins(w.start, w.end)
+	} else {
+		w.builtins = windowRangeBuiltins(time.Time{}, time.Time{})
+	}
+	return w
+}
+
+type validateRun struct {
+	exec       *validateExecutor
+	window     *parsedWindow
+	indexCache *logIndexCache
+}
+
+type rawRowsPayload struct {
+	rows         []json.RawMessage
+	truncated    bool
+	totalEntries any
 }
 
 type executionOutcome struct {
@@ -87,12 +185,11 @@ func (e *validateExecutor) fetchDashboard(ctx context.Context, dashboardID strin
 	return dashboard, ""
 }
 
-func (e *validateExecutor) runPromQL(ctx context.Context, expr string, window map[string]string, vizType string) executionOutcome {
-	end, err := parseValidateISO(window["end"])
-	if err != nil {
-		return executionOutcome{status: "execution_error", tool: "prometheus_range_query", errorText: err.Error()}
+func (r *validateRun) runPromQL(ctx context.Context, expr, vizType string) executionOutcome {
+	if r.window.endErr != nil {
+		return executionOutcome{status: "execution_error", tool: "prometheus_range_query", errorText: r.window.endErr.Error()}
 	}
-	endUnix := end.Unix()
+	endUnix := r.window.end.Unix()
 
 	var tool string
 	var httpResp *http.Response
@@ -101,14 +198,13 @@ func (e *validateExecutor) runPromQL(ctx context.Context, expr string, window ma
 
 	if _, ok := instantVizTypes[strings.ToLower(vizType)]; ok {
 		tool = "prometheus_instant_query"
-		httpResp, callErr = utils.MakePromInstantAPIQuery(ctx, e.client, expr, endUnix, e.cfg)
+		httpResp, callErr = utils.MakePromInstantAPIQuery(ctx, r.exec.client, expr, endUnix, r.exec.cfg)
 	} else {
 		tool = "prometheus_range_query"
-		start, err := parseValidateISO(window["start"])
-		if err != nil {
-			return executionOutcome{status: "execution_error", tool: tool, errorText: err.Error()}
+		if r.window.startErr != nil {
+			return executionOutcome{status: "execution_error", tool: tool, errorText: r.window.startErr.Error()}
 		}
-		httpResp, callErr = utils.MakePromRangeAPIQuery(ctx, e.client, expr, start.Unix(), endUnix, e.cfg, utils.PromResolution{})
+		httpResp, callErr = utils.MakePromRangeAPIQuery(ctx, r.exec.client, expr, r.window.start.Unix(), endUnix, r.exec.cfg, utils.PromResolution{})
 	}
 	duration := int(time.Since(started).Milliseconds())
 	if callErr != nil {
@@ -123,23 +219,21 @@ func (e *validateExecutor) runPromQL(ctx context.Context, expr string, window ma
 		return executionOutcome{status: "source_unavailable", tool: tool, errorText: clipError(err.Error()), durationMs: duration}
 	}
 	if httpResp.StatusCode != http.StatusOK {
-		return outcomeFromHTTPError(tool, string(rawBody), httpResp.StatusCode, duration)
+		return outcomeFromHTTPError(tool, rawBody, httpResp.StatusCode, duration)
 	}
 	return outcomeFromResult(tool, rawBody, "", duration)
 }
 
-func (e *validateExecutor) runLogJSON(ctx context.Context, pipeline any, window map[string]string, index string) executionOutcome {
+func (r *validateRun) runLogJSON(ctx context.Context, pipeline any, index string) executionOutcome {
 	tool := "get_logs"
-	start, err := parseValidateISO(window["start"])
-	if err != nil {
-		return executionOutcome{status: "execution_error", tool: tool, errorText: err.Error()}
+	if r.window.startErr != nil {
+		return executionOutcome{status: "execution_error", tool: tool, errorText: r.window.startErr.Error()}
 	}
-	end, err := parseValidateISO(window["end"])
-	if err != nil {
-		return executionOutcome{status: "execution_error", tool: tool, errorText: err.Error()}
+	if r.window.endErr != nil {
+		return executionOutcome{status: "execution_error", tool: tool, errorText: r.window.endErr.Error()}
 	}
 	started := time.Now()
-	resolvedIndex, indexErr := logindex.Resolve(ctx, e.client, e.cfg, index)
+	resolvedIndex, indexErr := r.indexCache.resolve(ctx, r.exec, index)
 	if indexErr != nil {
 		status := "execution_error"
 		if utils.IsSystemError(indexErr) {
@@ -153,10 +247,10 @@ func (e *validateExecutor) runLogJSON(ctx context.Context, pipeline any, window 
 		}
 	}
 	in := apilogs.QueryRangeInput{
-		Pipeline: pipeline, StartMs: start.UnixMilli(), EndMs: end.UnixMilli(),
+		Pipeline: pipeline, StartMs: r.window.start.UnixMilli(), EndMs: r.window.end.UnixMilli(),
 		Limit: logsExecutionLimit, Index: resolvedIndex.QueryParam,
 	}
-	httpResp, callErr := apilogs.QueryRange(ctx, last9api.NewClient(e.client, e.cfg), in)
+	httpResp, callErr := apilogs.QueryRange(ctx, last9api.NewClient(r.exec.client, r.exec.cfg), in)
 	duration := int(time.Since(started).Milliseconds())
 	if callErr != nil {
 		return executionOutcome{status: "source_unavailable", tool: tool, errorText: clipError(callErr.Error()), durationMs: duration}
@@ -170,7 +264,7 @@ func (e *validateExecutor) runLogJSON(ctx context.Context, pipeline any, window 
 		return executionOutcome{status: "source_unavailable", tool: tool, errorText: clipError(err.Error()), durationMs: duration}
 	}
 	if httpResp.StatusCode != http.StatusOK {
-		return outcomeFromHTTPError(tool, string(rawBody), httpResp.StatusCode, duration)
+		return outcomeFromHTTPError(tool, rawBody, httpResp.StatusCode, duration)
 	}
 	return outcomeFromResult(tool, rawBody, "", duration)
 }
@@ -188,8 +282,13 @@ func readCappedResponseBody(r io.Reader) ([]byte, error) {
 	return rawBody, nil
 }
 
-func outcomeFromHTTPError(tool, body string, statusCode, durationMs int) executionOutcome {
-	errText := clipError(fmt.Sprintf("HTTP %d: %s", statusCode, body))
+func outcomeFromHTTPError(tool string, body []byte, statusCode, durationMs int) executionOutcome {
+	sanitized := utils.SanitizeUpstreamBody(string(body))
+	errText := clipError(fmt.Sprintf("HTTP %d: %s", statusCode, sanitized))
+	return classifyErrorOutcome(tool, errText, durationMs)
+}
+
+func classifyErrorOutcome(tool, errText string, durationMs int) executionOutcome {
 	lowered := strings.ToLower(errText)
 	status := "execution_error"
 	for _, marker := range syntaxErrorMarkers {
@@ -205,20 +304,31 @@ func outcomeFromResult(tool string, raw []byte, transportErr string, durationMs 
 	if transportErr != "" {
 		return executionOutcome{status: "source_unavailable", tool: tool, errorText: transportErr, durationMs: durationMs}
 	}
-	payload, err := parseJSONPayload(raw)
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return executionOutcome{status: "execution_error", tool: tool, errorText: "upstream returned an empty response body", durationMs: durationMs}
+	}
+	if bytes.Equal(trimmed, nullJSONBytes) {
+		return executionOutcome{status: "execution_error", tool: tool, errorText: "upstream returned a null payload", durationMs: durationMs}
+	}
+	if isKnownQueryTool(tool) {
+		if trimmed[0] == '[' {
+			var rows []json.RawMessage
+			if err := json.Unmarshal(trimmed, &rows); err != nil {
+				return executionOutcome{status: "execution_error", tool: tool, errorText: clipError("upstream returned malformed JSON: " + err.Error()), durationMs: durationMs}
+			}
+			return executionOutcome{status: "executed", tool: tool, payload: &rawRowsPayload{rows: rows}, durationMs: durationMs}
+		}
+		if trimmed[0] == '{' {
+			return outcomeFromJSONObject(tool, trimmed, durationMs)
+		}
+	}
+	payload, err := parseJSONPayload(trimmed)
 	if err != nil {
 		return executionOutcome{status: "execution_error", tool: tool, errorText: clipError(err.Error()), durationMs: durationMs}
 	}
-	if errText := errorTextFromPayload(payload, string(raw)); errText != "" {
-		lowered := strings.ToLower(errText)
-		status := "execution_error"
-		for _, marker := range syntaxErrorMarkers {
-			if strings.Contains(lowered, marker) {
-				status = "invalid_query"
-				break
-			}
-		}
-		return executionOutcome{status: status, tool: tool, errorText: errText, durationMs: durationMs}
+	if errText := errorTextFromPayload(payload, trimmed); errText != "" {
+		return classifyErrorOutcome(tool, errText, durationMs)
 	}
 	if shapeErr := responseShapeError(tool, payload); shapeErr != "" {
 		return executionOutcome{status: "execution_error", tool: tool, errorText: clipError(shapeErr), durationMs: durationMs}
@@ -226,8 +336,33 @@ func outcomeFromResult(tool string, raw []byte, transportErr string, durationMs 
 	return executionOutcome{status: "executed", tool: tool, payload: payload, durationMs: durationMs}
 }
 
+func isKnownQueryTool(tool string) bool {
+	return tool == "prometheus_instant_query" || tool == "prometheus_range_query" || tool == "get_logs"
+}
+
+func outcomeFromJSONObject(tool string, trimmed []byte, durationMs int) executionOutcome {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return executionOutcome{status: "execution_error", tool: tool, errorText: clipError("upstream returned malformed JSON: " + err.Error()), durationMs: durationMs}
+	}
+	if errText := errorTextFromRawObject(obj); errText != "" {
+		return classifyErrorOutcome(tool, errText, durationMs)
+	}
+	rows, shapeErr := extractRawShapeRows(tool, obj)
+	if shapeErr != "" {
+		return executionOutcome{status: "execution_error", tool: tool, errorText: clipError(shapeErr), durationMs: durationMs}
+	}
+	truncated, totalEntries := rawTruncation(obj)
+	return executionOutcome{
+		status:     "executed",
+		tool:       tool,
+		payload:    &rawRowsPayload{rows: rows, truncated: truncated, totalEntries: totalEntries},
+		durationMs: durationMs,
+	}
+}
+
 func parseJSONPayload(raw []byte) (any, error) {
-	if len(strings.TrimSpace(string(raw))) == 0 {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, fmt.Errorf("upstream returned an empty response body")
 	}
 	var payload any
@@ -238,6 +373,128 @@ func parseJSONPayload(raw []byte) (any, error) {
 		return nil, fmt.Errorf("upstream returned a null payload")
 	}
 	return payload, nil
+}
+
+func rawJSONString(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+func rawJSONAny(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil
+	}
+	return v
+}
+
+func rawJSONArray(raw json.RawMessage) ([]json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, false
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(trimmed, &rows); err != nil {
+		return nil, false
+	}
+	return rows, true
+}
+
+func rawJSONObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, false
+	}
+	return obj, true
+}
+
+func extractRawShapeRows(tool string, obj map[string]json.RawMessage) ([]json.RawMessage, string) {
+	switch tool {
+	case "prometheus_instant_query", "prometheus_range_query":
+		if status, _ := rawJSONString(obj["status"]); status != "success" {
+			return nil, `unrecognized Prometheus response: missing "status":"success"`
+		}
+		data, ok := rawJSONObject(obj["data"])
+		if !ok {
+			return nil, `unrecognized Prometheus response: missing "data" object`
+		}
+		rows, ok := rawJSONArray(data["result"])
+		if !ok {
+			return nil, `unrecognized Prometheus response: missing "data.result" array`
+		}
+		return rows, ""
+	case "get_logs":
+		if data, ok := rawJSONObject(obj["data"]); ok {
+			if rows, ok := rawJSONArray(data["result"]); ok {
+				return rows, ""
+			}
+			resultRaw := bytes.TrimSpace(data["result"])
+			isNilResult := len(resultRaw) == 0 || bytes.Equal(resultRaw, nullJSONBytes)
+			if resultType, _ := rawJSONString(data["resultType"]); resultType == "streams" && isNilResult {
+				return []json.RawMessage{}, ""
+			}
+		}
+		for _, key := range []string{"logs", "entries", "rows", "result"} {
+			if rows, ok := rawJSONArray(obj[key]); ok {
+				return rows, ""
+			}
+		}
+		return nil, "unrecognized logs response: missing a result array"
+	default:
+		return nil, ""
+	}
+}
+
+func errorTextFromRawObject(obj map[string]json.RawMessage) string {
+	if isTruthy(rawJSONAny(obj["is_error"])) || isTruthy(rawJSONAny(obj["isError"])) {
+		if v := rawJSONAny(obj["error"]); v != nil {
+			return fmt.Sprint(v)
+		}
+		if v := rawJSONAny(obj["message"]); v != nil {
+			return fmt.Sprint(v)
+		}
+		return "tool error"
+	}
+	if errVal := rawJSONAny(obj["error"]); errVal != nil && errVal != "" {
+		return fmt.Sprint(errVal)
+	}
+	if status, _ := rawJSONString(obj["status"]); status == "error" {
+		if v := rawJSONAny(obj["errorType"]); v != nil {
+			return fmt.Sprint(v)
+		}
+		if v := rawJSONAny(obj["message"]); v != nil {
+			return fmt.Sprint(v)
+		}
+		return "backend error"
+	}
+	if bytes.Equal(bytes.TrimSpace(obj["ok"]), falseJSONBytes) {
+		if v := rawJSONAny(obj["detail"]); v != nil {
+			return fmt.Sprint(v)
+		}
+		return "tool error"
+	}
+	return ""
+}
+
+func rawTruncation(obj map[string]json.RawMessage) (bool, any) {
+	if !isTruthy(rawJSONAny(obj["truncated"])) {
+		return false, nil
+	}
+	return true, rawJSONAny(obj["total_entries"])
 }
 
 // responseShapeError verifies the recognized success contract for the executed
@@ -292,7 +549,7 @@ func responseShapeError(tool string, payload any) string {
 	}
 }
 
-func errorTextFromPayload(payload any, raw string) string {
+func errorTextFromPayload(payload any, raw []byte) string {
 	if obj, ok := payload.(map[string]any); ok {
 		if isTruthy(obj["is_error"]) || isTruthy(obj["isError"]) {
 			if v := obj["error"]; v != nil {
@@ -322,9 +579,9 @@ func errorTextFromPayload(payload any, raw string) string {
 			return "tool error"
 		}
 	}
-	trimmed := strings.TrimSpace(raw)
-	if strings.HasPrefix(strings.ToLower(trimmed), "error") {
-		return clipError(trimmed)
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) >= len(errorPrefixBytes) && bytes.EqualFold(trimmed[:len(errorPrefixBytes)], errorPrefixBytes) {
+		return clipErrorBytes(trimmed)
 	}
 	return ""
 }
@@ -348,6 +605,9 @@ func extractResultRows(payload any) []any {
 	if payload == nil {
 		return nil
 	}
+	if r, ok := payload.(*rawRowsPayload); ok {
+		return decodeRawRows(r.rows)
+	}
 	if list, ok := payload.([]any); ok {
 		return list
 	}
@@ -368,12 +628,59 @@ func extractResultRows(payload any) []any {
 	return nil
 }
 
+func decodeRawRows(raw []json.RawMessage) []any {
+	out := make([]any, len(raw))
+	for i, item := range raw {
+		_ = json.Unmarshal(item, &out[i])
+	}
+	return out
+}
+
 func hasData(payload any) bool {
+	if r, ok := payload.(*rawRowsPayload); ok {
+		return len(r.rows) > 0
+	}
 	rows := extractResultRows(payload)
 	return len(rows) > 0
 }
 
+func evidenceTotal(total int, truncated bool, totalEntries any) int {
+	if !truncated {
+		return total
+	}
+	switch t := totalEntries.(type) {
+	case float64:
+		return int(t)
+	case int:
+		return t
+	case map[string]any:
+		max := total
+		for _, v := range t {
+			if n := asInt(v); n > max {
+				max = n
+			}
+		}
+		return max
+	default:
+		return total
+	}
+}
+
 func boundedEvidence(payload any) map[string]any {
+	if r, ok := payload.(*rawRowsPayload); ok {
+		total := evidenceTotal(len(r.rows), r.truncated, r.totalEntries)
+		n := headSampleN
+		if n > len(r.rows) {
+			n = len(r.rows)
+		}
+		samples := compactSamples(decodeRawRows(r.rows[:n]))
+		return map[string]any{
+			"sample_count": len(samples),
+			"total_count":  total,
+			"truncated":    r.truncated || total > len(samples),
+			"samples":      samples,
+		}
+	}
 	rows := extractResultRows(payload)
 	if rows == nil {
 		return map[string]any{
@@ -388,20 +695,7 @@ func boundedEvidence(payload any) map[string]any {
 	alreadyTruncated := false
 	if obj, ok := payload.(map[string]any); ok && isTruthy(obj["truncated"]) {
 		alreadyTruncated = true
-		switch t := obj["total_entries"].(type) {
-		case float64:
-			total = int(t)
-		case int:
-			total = t
-		case map[string]any:
-			max := total
-			for _, v := range t {
-				if n := asInt(v); n > max {
-					max = n
-				}
-			}
-			total = max
-		}
+		total = evidenceTotal(total, true, obj["total_entries"])
 	}
 	n := headSampleN
 	if n > len(rows) {
@@ -452,5 +746,20 @@ func clipError(text string) string {
 	if len(text) <= errorClipLimit {
 		return text
 	}
-	return text[:errorClipLimit] + "…"
+	cut := errorClipLimit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "…"
+}
+
+func clipErrorBytes(text []byte) string {
+	if len(text) <= errorClipLimit {
+		return string(text)
+	}
+	cut := errorClipLimit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return string(text[:cut]) + "…"
 }
