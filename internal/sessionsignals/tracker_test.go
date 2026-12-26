@@ -525,7 +525,6 @@ func legacyEmptyResult(result *mcp.CallToolResult) bool {
 	return false
 }
 
-// nestedObjects wraps inner in n single-key objects.
 func nestedObjects(n int, inner string) string {
 	return strings.Repeat(`{"a":`, n) + inner + strings.Repeat(`}`, n)
 }
