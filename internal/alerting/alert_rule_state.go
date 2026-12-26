@@ -30,9 +30,9 @@ type AlertRuleStateRequest struct {
 	AlertGroupName string       `json:"alert_group_name,omitempty" jsonschema:"Optional regex filter by alert group name"`
 	LabelFilters   string       `json:"label_filters,omitempty" jsonschema:"Optional exact matches, comma-separated key=value, e.g. cluster=prod"`
 	State          string       `json:"state,omitempty" jsonschema:"Optional state filter (e.g. firing)"`
-	StartTime      TimestampArg `json:"start_time" jsonschema:"(Required) Inclusive RFC3339 or Unix seconds. Also converts ms, µs and ns."`
+	StartTime      TimestampArg `json:"start_time" jsonschema:"(Required) Inclusive RFC3339 or Unix seconds."`
 	EndTime        TimestampArg `json:"end_time" jsonschema:"(Required) Inclusive end, same formats as start_time"`
-	Step           int64        `json:"step" jsonschema:"(Required) Resolution step in seconds"`
+	Step           int64        `json:"step,omitempty" jsonschema:"Optional seconds between samples"`
 }
 
 func PrepareAlertRuleStateArguments(raw json.RawMessage) (json.RawMessage, error) {
@@ -55,7 +55,41 @@ func PrepareAlertRuleStateArguments(raw json.RawMessage) (json.RawMessage, error
 		return nil, fmt.Errorf("missing required %s: get_alert_rule_state has no default window. For \"since T\", set start_time to T and end_time to now. %s.",
 			strings.Join(missing, " and "), timestampFormatHint)
 	}
-	return raw, nil
+	rawStep, ok := fields["step"]
+	if !ok {
+		return raw, nil
+	}
+	step, err := normalizeAlertRuleStateStep(rawStep)
+	if err != nil {
+		return nil, err
+	}
+	if step == nil {
+		return raw, nil
+	}
+	fields["step"] = step
+	return json.Marshal(fields)
+}
+
+// normalizeAlertRuleStateStep rewrites a duration string such as "5m" to
+// seconds, returning nil to leave other values to schema validation. An
+// explicit 0 is rejected because only an omitted step selects the default.
+func normalizeAlertRuleStateStep(raw json.RawMessage) (json.RawMessage, error) {
+	var n json.Number
+	if json.Unmarshal(raw, &n) == nil {
+		if f, err := n.Float64(); err == nil && f == 0 {
+			return nil, errors.New("step must be greater than 0; omit step to use the default")
+		}
+		return nil, nil
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return nil, nil
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(s))
+	if err != nil || d < time.Second {
+		return nil, nil
+	}
+	return json.Marshal(int64(d / time.Second))
 }
 
 // TimestampArg is a time argument as the caller sent it: a JSON integer or string.
@@ -90,9 +124,26 @@ func AlertRuleStateInputSchema() *jsonschema.Schema {
 }
 
 const (
-	alertRuleStateMaxPoints   = 100
-	alertRuleStateConcurrency = 5
+	alertRuleStateMaxPoints           = 100
+	alertRuleStateConcurrency         = 5
+	alertRuleStateDefaultSamples      = 25
+	alertRuleStateFutureSkewAllowance = 15 * time.Minute
 )
+
+// defaultAlertRuleStateStep aims for ~25 samples (end_time included) to keep the
+// fan-out small, but never steps past the monitor lookback unless the sample cap
+// forces it, since a wider step leaves gaps no sample observes.
+func defaultAlertRuleStateStep(span int64) int64 {
+	if span < 60 {
+		return max(1, span)
+	}
+	step := min(max(60, ceilDiv(span, alertRuleStateDefaultSamples-1)), MaxAlertsMonitorWindowSeconds)
+	return max(step, ceilDiv(span, alertRuleStateMaxPoints-1))
+}
+
+func ceilDiv(a, b int64) int64 {
+	return (a + b - 1) / b
+}
 
 // alertRuleStateTimeout bounds the whole sampling run well below the clients'
 // 3-minute tool-call timeout, so a slow upstream gets guidance instead of silence.
@@ -191,7 +242,7 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 		if startTime >= endTime {
 			return utils.ToolErrorResult("start_time must be less than end_time"), nil, nil
 		}
-		if args.Step <= 0 {
+		if args.Step < 0 {
 			return utils.ToolErrorResult("step must be greater than 0"), nil, nil
 		}
 		labelFilters, err := labelFiltersQuery(args.LabelFilters)
@@ -199,18 +250,38 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			return utils.ToolErrorResult(err.Error()), nil, nil
 		}
 
+		var notes []string
+		now := utils.Now().Unix()
+		if startTime < now && endTime > now && endTime-now <= int64(alertRuleStateFutureSkewAllowance/time.Second) {
+			origEnd := endTime
+			endTime = now
+			notes = append(notes, fmt.Sprintf("end_time was clamped from %s to current time %s (upstream only answers for past instants).", formatUnixUTC(origEnd), formatUnixUTC(now)))
+		}
+
 		// Cannot overflow: parseTimestampArg rejects times before 2000, so both ends are positive.
 		span := endTime - startTime
 
-		// Inclusive sample count: t iterates start, start+step, ..., end.
-		// Compare before the +1 so the count can never wrap: with span >= 0 and
-		// step >= 1, span/step itself cannot overflow.
-		if span/args.Step >= alertRuleStateMaxPoints {
-			minStep := span/alertRuleStateMaxPoints + 1
-			return utils.ToolErrorResult(fmt.Sprintf("time range and step result in too many points. Maximum is %d samples; set step to at least %d seconds or narrow the range", alertRuleStateMaxPoints, minStep)), nil, nil
+		step := args.Step
+		var points int64
+		if step == 0 {
+			// Each sample looks back from its timestamp, so the default schedule
+			// ends exactly at end_time rather than up to one step before it.
+			step = defaultAlertRuleStateStep(span)
+			points = ceilDiv(span, step) + 1
+		} else {
+			if span/step >= alertRuleStateMaxPoints {
+				minStep := span/alertRuleStateMaxPoints + 1
+				notes = append(notes, fmt.Sprintf("step was increased from %d to %d seconds to stay within the %d-sample limit.", step, minStep, alertRuleStateMaxPoints))
+				step = minStep
+			}
+			points = span/step + 1
 		}
-		points := span/args.Step + 1
-		if msg := futureSampleError(startTime, startTime+(points-1)*args.Step, utils.Now().Unix()); msg != "" {
+		if step > MaxAlertsMonitorWindowSeconds {
+			notes = append(notes, fmt.Sprintf("samples are %d seconds apart but each looks back only %d seconds, so firings between samples are missed; split the range for full coverage.", step, MaxAlertsMonitorWindowSeconds))
+		}
+		// The last default sample is clamped to end_time; explicit steps never pass it.
+		sampleTime := func(i int64) int64 { return min(startTime+i*step, endTime) }
+		if msg := futureSampleError(startTime, sampleTime(points-1), now); msg != "" {
 			return utils.ToolErrorResult(msg), nil, nil
 		}
 
@@ -223,7 +294,7 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 		api := last9api.NewClient(client, cfg)
 		query := alerts.GetMonitorInput{
 			// One monitor call answers for at most MaxAlertsMonitorWindowSeconds.
-			Window:         min(args.Step, MaxAlertsMonitorWindowSeconds),
+			Window:         min(step, MaxAlertsMonitorWindowSeconds),
 			AlertGroupID:   args.AlertGroupID,
 			RuleName:       args.RuleName,
 			AlertGroupName: args.AlertGroupName,
@@ -231,6 +302,7 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			State:          args.State,
 		}
 		samples := make([][]ruleState, points)
+		fetchedMask := make([]bool, points)
 		var fetched atomic.Int64
 
 		sampleCtx, cancel := context.WithTimeout(ctx, alertRuleStateTimeout)
@@ -246,29 +318,38 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 					return err
 				}
 				sample := query
-				sample.Timestamp = startTime + i*args.Step
+				sample.Timestamp = sampleTime(i)
 				rules, err := fetchRuleStates(gctx, api, sample, args.RuleID)
 				if err != nil {
 					return err
 				}
 				samples[i] = rules
+				fetchedMask[i] = true
 				fetched.Add(1)
 				return nil
 			})
 		}
 		if err := g.Wait(); err != nil {
 			if ctx.Err() == nil && errors.Is(sampleCtx.Err(), context.DeadlineExceeded) {
-				return utils.ToolErrorResult(fmt.Sprintf(
-					"get_alert_rule_state timed out after %s with %d of %d samples fetched; each sample is one upstream call. Retry with fewer samples: increase step or narrow start_time/end_time, and filter by alert_group_id or rule_name.",
-					alertRuleStateTimeout, fetched.Load(), points)), nil, nil
+				got := fetched.Load()
+				if got == 0 {
+					return utils.ToolErrorResult(fmt.Sprintf(
+						"get_alert_rule_state timed out after %s with 0 of %d samples fetched; each sample is one upstream call. Retry with fewer samples: increase step or narrow start_time/end_time, and filter by alert_group_id or rule_name.",
+						alertRuleStateTimeout, points)), nil, nil
+				}
+				notes = append(notes, fmt.Sprintf("partial result: timed out after %s with %d of %d samples fetched; unfetched timestamps are omitted. Increase step or narrow start_time/end_time for complete coverage.", alertRuleStateTimeout, got, points))
+			} else {
+				return nil, nil, err
 			}
-			return nil, nil, err
 		}
 
 		// results is a map of rule_id -> timestamp -> is_firing
 		results := make(map[string]map[int64]int)
 		for i, rules := range samples {
-			t := startTime + int64(i)*args.Step
+			if !fetchedMask[i] {
+				continue
+			}
+			t := sampleTime(int64(i))
 			for _, rule := range rules {
 				if _, exists := results[rule.ruleID]; !exists {
 					results[rule.ruleID] = make(map[int64]int)
@@ -282,29 +363,32 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		if len(results) == 0 && (args.RuleID != "" || args.AlertGroupID != "" || args.RuleName != "" || args.AlertGroupName != "") {
-			return utils.ToolErrorResult("No alert rules matched the supplied filters in the sampled time range. Check rule_id, alert_group_id, rule_name and alert_group_name with get_alert_config; broaden the time range or remove other filters. An empty history does not establish whether the group or rule exists."), nil, nil
+			notes = append(notes, "No alert rules matched the supplied filters in the sampled time range. Check rule_id, alert_group_id, rule_name and alert_group_name with get_alert_config; broaden the time range or remove other filters. An empty history does not establish whether the group or rule exists.")
 		}
 
-		// Construct final continuous timeseries for all seen rules. Gaps are zero-filled; see tool description for caveats.
+		// Construct a timeseries over the fetched samples for all seen rules. A rule absent from a
+		// fetched sample is zero-filled; unfetched samples (partial timeout) are omitted.
 		finalResults := make(map[string][]Datapoint, len(results))
 		if len(results) > 0 {
-			timestamps := make([]int64, points)
+			timestamps := make([]int64, 0, points)
 			var localTimes []string
 			_, loc := utils.RequestLocation(req)
 			if loc != nil {
-				localTimes = make([]string, points)
+				localTimes = make([]string, 0, points)
 			}
 			for i := int64(0); i < points; i++ {
-				t := startTime + i*args.Step
-				timestamps[i] = t
+				if !fetchedMask[i] {
+					continue
+				}
+				t := sampleTime(i)
+				timestamps = append(timestamps, t)
 				if loc != nil {
-					localTimes[i] = time.Unix(t, 0).In(loc).Format(time.RFC3339)
+					localTimes = append(localTimes, time.Unix(t, 0).In(loc).Format(time.RFC3339))
 				}
 			}
 			for ruleID, tsMap := range results {
-				dps := make([]Datapoint, points)
-				for i := int64(0); i < points; i++ {
-					t := timestamps[i]
+				dps := make([]Datapoint, len(timestamps))
+				for i, t := range timestamps {
 					dp := Datapoint{
 						Timestamp: t,
 						IsFiring:  tsMap[t],
@@ -322,13 +406,20 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("failed to marshal results: %w", err)
 		}
 
-		return &mcp.CallToolResult{
-			Meta: deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildAlertRuleLink(args.RuleID, args.AlertGroupID)),
-			Content: []mcp.Content{
-				&mcp.TextContent{
-					Text: string(formattedBytes),
-				},
+		content := []mcp.Content{
+			&mcp.TextContent{
+				Text: string(formattedBytes),
 			},
+		}
+		if len(notes) > 0 {
+			content = append(content, &mcp.TextContent{
+				Text: "Note: " + strings.Join(notes, " "),
+			})
+		}
+
+		return &mcp.CallToolResult{
+			Meta:    deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildAlertRuleLink(args.RuleID, args.AlertGroupID)),
+			Content: content,
 		}, nil, nil
 	}
 }
