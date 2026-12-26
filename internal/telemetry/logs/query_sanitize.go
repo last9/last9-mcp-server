@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -505,14 +506,16 @@ func sanitizeLogFieldRef(fieldRef, path string) (string, error) {
 	}
 }
 
-func isCanonicalLogFieldRef(fieldRef string) bool {
-	switch fieldRef {
-	case "Body", "ServiceName", "SeverityText", "Timestamp",
-		"TraceId", "SpanId", "ParentSpanId":
-		return true
-	}
+// canonicalLogFields are the top-level log columns referenced bare; every
+// other field must be wrapped in attributes['…'] or resources['…'].
+var canonicalLogFields = []string{
+	"ServiceName", "Body", "SeverityText", "Timestamp",
+	"TraceId", "SpanId", "ParentSpanId",
+}
 
-	return logAttributeFieldRefPattern.MatchString(fieldRef) ||
+func isCanonicalLogFieldRef(fieldRef string) bool {
+	return slices.Contains(canonicalLogFields, fieldRef) ||
+		logAttributeFieldRefPattern.MatchString(fieldRef) ||
 		logResourceFieldRefPattern.MatchString(fieldRef)
 }
 
