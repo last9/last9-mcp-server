@@ -2,6 +2,7 @@ package dynprobes
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,6 +51,78 @@ func TestInvalidDynamicProbesURLIsNotEchoed(t *testing.T) {
 				t.Fatalf("invalid URL error leaked the configured value: %s", text)
 			}
 		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// probeToolErrors runs every probe tool against cfg and returns each one's error text,
+// whether it surfaced as a tool error result or as a handler error (unknown write outcome).
+func probeToolErrors(t *testing.T, client *http.Client, cfg models.Config) map[string]string {
+	t.Helper()
+	text := func(res *mcp.CallToolResult, err error) string {
+		if err != nil {
+			return err.Error()
+		}
+		if !res.IsError {
+			t.Fatalf("tool succeeded, want an error: %+v", res)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+	ctx := context.Background()
+	out := map[string]string{}
+	res, _, err := NewListDynamicProbesHandler(client, cfg)(ctx, nil, ListDynamicProbesArgs{})
+	out["list"] = text(res, err)
+	res, _, err = NewGetDynamicProbeHandler(client, cfg)(ctx, nil, ProbeIDArgs{ProbeID: "probe-1"})
+	out["get"] = text(res, err)
+	res, _, err = NewCreateDynamicProbeHandler(client, cfg)(ctx, nil, CreateDynamicProbeArgs{ServiceName: "checkout"})
+	out["create"] = text(res, err)
+	res, _, err = NewDeleteDynamicProbeHandler(client, cfg)(ctx, nil, ProbeIDArgs{ProbeID: "probe-1"})
+	out["delete"] = text(res, err)
+	return out
+}
+
+// Credentials belong in LAST9_DYNAMIC_PROBES_TOKEN: Go keeps a URL's username in
+// transport errors, so a base URL with userinfo, a query or a fragment is rejected
+// before any request is sent.
+func TestDynamicProbesURLRejectsUserinfoQueryAndFragment(t *testing.T) {
+	for _, raw := range []string{
+		"https://url-secret@example.invalid",
+		"https://url-secret:@example.invalid",
+		"https://user:url-secret@example.invalid",
+		"https://example.invalid?token=url-secret",
+		"https://example.invalid/#url-secret",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			calls := 0
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				return nil, errors.New("unexpected request")
+			})}
+			for tool, text := range probeToolErrors(t, client, models.Config{DynamicProbesURL: raw}) {
+				if !strings.Contains(text, "invalid LAST9_DYNAMIC_PROBES_URL") || strings.Contains(text, "url-secret") {
+					t.Errorf("%s: %q; want the invalid-URL error without the configured value", tool, text)
+				}
+			}
+			if calls != 0 {
+				t.Fatalf("sent %d requests, want none", calls)
+			}
+		})
+	}
+}
+
+// A transport failure must not repeat the request URL, whose path may carry a secret
+// (an accepted base URL such as https://host/<secret>), in read or write tool output.
+func TestDynamicProbeTransportErrorsDoNotEchoURL(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("injected dial failure")
+	})}
+	for tool, text := range probeToolErrors(t, client, models.Config{DynamicProbesURL: "https://sensor.invalid/url-secret"}) {
+		if !strings.Contains(text, "injected dial failure") || strings.Contains(text, "url-secret") {
+			t.Errorf("%s: %q; want the transport failure without the request URL", tool, text)
+		}
 	}
 }
 
