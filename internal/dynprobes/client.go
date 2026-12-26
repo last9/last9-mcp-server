@@ -120,30 +120,43 @@ func isProbe(data []byte) bool {
 	return json.Unmarshal(data, &p) == nil && p.valid()
 }
 
-// isProbeList accepts {"probes": [...]} whose entries are all probes, the shape of GET /debug/probes.
-func isProbeList(data []byte) bool {
+// parseProbeList decodes {"probes": [...]} whose entries are all probes, the shape of GET /debug/probes.
+func parseProbeList(data []byte) ([]probeRef, bool) {
 	var list struct {
 		Probes *[]probeRef `json:"probes"`
 	}
 	if json.Unmarshal(data, &list) != nil || list.Probes == nil {
-		return false
+		return nil, false
 	}
 	for _, p := range *list.Probes {
 		if !p.valid() {
-			return false
+			return nil, false
 		}
 	}
-	return true
+	return *list.Probes, true
 }
 
-// probeLookupError rewrites a 404 on /debug/probes/<id> as "probe not found" once the
-// collection endpoint answers with a probe list, since a sensor without the probes API also returns 404.
+func isProbeList(data []byte) bool {
+	_, ok := parseProbeList(data)
+	return ok
+}
+
+// probeLookupError rewrites a 404 on /debug/probes/<id> as "probe not found" only when the
+// collection answers with a probe list that omits id: a sensor without the probes API also
+// returns 404, and a listed probe may still be armed.
 func (c *apiClient) probeLookupError(ctx context.Context, id string, status int, err error) error {
 	if status != http.StatusNotFound {
 		return err
 	}
-	if _, _, listErr := c.getJSON(ctx, "/debug/probes", isProbeList); listErr != nil {
+	data, _, listErr := c.getJSON(ctx, "/debug/probes", isProbeList)
+	if listErr != nil {
 		return err
+	}
+	probes, _ := parseProbeList(data)
+	for _, p := range probes {
+		if p.ID == id {
+			return fmt.Errorf("%w; the sensor still lists dynamic probe %q, so it may still be active: check list_dynamic_probes", err, id)
+		}
 	}
 	return fmt.Errorf("dynamic probe %q not found: it was deleted, has expired, or never existed", id)
 }
