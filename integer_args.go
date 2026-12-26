@@ -2,11 +2,8 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 
@@ -18,7 +15,24 @@ import (
 // arguments strictly before a handler runs, so such strings become numbers first.
 // The SDK also round-trips arguments through float64, so an integer under a property
 // that accepts strings too is passed as a string, keeping 19-digit values exact.
-var integerString = regexp.MustCompile(`^-?\d+$`)
+func isIntegerString(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	i := 0
+	if s[0] == '-' {
+		if len(s) == 1 {
+			return false
+		}
+		i = 1
+	}
+	for ; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
 
 var integerCoercionExclusions = map[string]map[string]bool{
 	"get_alerts": {"limit": true},
@@ -49,18 +63,6 @@ func inputSchemaFor[In any](tool *mcp.Tool) (*jsonschema.Schema, error) {
 			return nil, err
 		}
 		return &schema, nil
-	}
-}
-
-// integerArgsMiddleware rewrites tool's arguments with coerceIntegerArguments.
-func integerArgsMiddleware(tool string, schema *jsonschema.Schema) mcp.Middleware {
-	return func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil && call.Params.Name == tool {
-				call.Params.Arguments = coerceIntegerArgumentsExcept(schema, call.Params.Arguments, integerCoercionExclusions[tool])
-			}
-			return next(ctx, method, req)
-		}
 	}
 }
 
@@ -100,7 +102,7 @@ func coerceIntegerStringsExcept(schema *jsonschema.Schema, value any, excluded m
 	}
 	switch v := value.(type) {
 	case string:
-		if !acceptsOnlyInteger(schema) || !integerString.MatchString(v) {
+		if !acceptsOnlyInteger(schema) || !isIntegerString(v) {
 			return value, false
 		}
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -109,7 +111,7 @@ func coerceIntegerStringsExcept(schema *jsonschema.Schema, value any, excluded m
 		}
 		return n, true
 	case json.Number:
-		if !acceptsIntegerAndString(schema) || !integerString.MatchString(string(v)) {
+		if !acceptsIntegerAndString(schema) || !isIntegerString(string(v)) {
 			return value, false
 		}
 		return string(v), true
@@ -163,17 +165,4 @@ func hasIntegerProperty(schema *jsonschema.Schema) bool {
 		}
 	}
 	return false
-}
-
-// addIntegerArgsCoercion installs integerArgsMiddleware for tool when its input schema
-// has an integer property anywhere.
-func addIntegerArgsCoercion[In any](server *mcp.Server, tool *mcp.Tool) error {
-	schema, err := inputSchemaFor[In](tool)
-	if err != nil {
-		return fmt.Errorf("input schema: %w", err)
-	}
-	if hasIntegerProperty(schema) {
-		server.AddReceivingMiddleware(integerArgsMiddleware(tool.Name, schema))
-	}
-	return nil
 }

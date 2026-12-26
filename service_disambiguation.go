@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"last9-mcp/internal/telemetry/logs"
 	"last9-mcp/internal/utils"
 )
 
@@ -107,13 +109,285 @@ func emptyServiceResult(result *mcp.CallToolResult) bool {
 	if !ok {
 		return false
 	}
-	var body struct {
-		Count int `json:"count"`
+	return hasZeroCount(text.Text)
+}
+
+func hasZeroCount(s string) bool {
+	sc := countScanner{s: s}
+	sc.skipWS()
+	if sc.i >= len(sc.s) {
+		return false
 	}
-	return json.Unmarshal([]byte(text.Text), &body) == nil && body.Count == 0
+	if sc.consumeLiteral("null") {
+		sc.skipWS()
+		return sc.i == len(sc.s)
+	}
+	if sc.s[sc.i] != '{' {
+		return false
+	}
+	sc.i++
+	sc.skipWS()
+	count := 0
+	if sc.i < len(sc.s) && sc.s[sc.i] == '}' {
+		sc.i++
+		sc.skipWS()
+		return sc.i == len(sc.s)
+	}
+	for {
+		rawKey, hasEscape, ok := sc.scanString()
+		if !ok {
+			return false
+		}
+		sc.skipWS()
+		if sc.i >= len(sc.s) || sc.s[sc.i] != ':' {
+			return false
+		}
+		sc.i++
+		sc.skipWS()
+		if isCountKey(rawKey, hasEscape) {
+			if sc.consumeLiteral("null") {
+				count = 0
+			} else {
+				tok, isInt, ok := sc.scanNumber()
+				if !ok || !isInt {
+					return false
+				}
+				n, err := strconv.ParseInt(tok, 10, strconv.IntSize)
+				if err != nil {
+					return false
+				}
+				count = int(n)
+			}
+		} else if !sc.skipValue(1) {
+			return false
+		}
+		sc.skipWS()
+		if sc.i >= len(sc.s) {
+			return false
+		}
+		if sc.s[sc.i] == '}' {
+			sc.i++
+			sc.skipWS()
+			return sc.i == len(sc.s) && count == 0
+		}
+		if sc.s[sc.i] != ',' {
+			return false
+		}
+		sc.i++
+		sc.skipWS()
+	}
+}
+
+func isCountKey(raw string, hasEscape bool) bool {
+	if !hasEscape {
+		return len(raw) == len("count") && strings.EqualFold(raw, "count")
+	}
+	var decoded string
+	return json.Unmarshal([]byte(`"`+raw+`"`), &decoded) == nil && strings.EqualFold(decoded, "count")
+}
+
+type countScanner struct {
+	s string
+	i int
+}
+
+func (sc *countScanner) skipWS() {
+	for sc.i < len(sc.s) {
+		switch sc.s[sc.i] {
+		case ' ', '\t', '\r', '\n':
+			sc.i++
+		default:
+			return
+		}
+	}
+}
+
+func (sc *countScanner) consumeLiteral(lit string) bool {
+	if strings.HasPrefix(sc.s[sc.i:], lit) {
+		sc.i += len(lit)
+		return true
+	}
+	return false
+}
+
+func (sc *countScanner) scanString() (inner string, hasEscape, ok bool) {
+	if sc.i >= len(sc.s) || sc.s[sc.i] != '"' {
+		return "", false, false
+	}
+	sc.i++
+	start := sc.i
+	for sc.i < len(sc.s) {
+		c := sc.s[sc.i]
+		if c == '"' {
+			inner = sc.s[start:sc.i]
+			sc.i++
+			return inner, hasEscape, true
+		}
+		if c == '\\' {
+			hasEscape = true
+			sc.i++
+			if sc.i >= len(sc.s) {
+				return "", false, false
+			}
+			switch sc.s[sc.i] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				sc.i++
+			case 'u':
+				if sc.i+5 > len(sc.s) {
+					return "", false, false
+				}
+				for j := 1; j <= 4; j++ {
+					if !isHexDigit(sc.s[sc.i+j]) {
+						return "", false, false
+					}
+				}
+				sc.i += 5
+			default:
+				return "", false, false
+			}
+			continue
+		}
+		if c < 0x20 {
+			return "", false, false
+		}
+		sc.i++
+	}
+	return "", false, false
+}
+
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func (sc *countScanner) scanNumber() (tok string, isInt, ok bool) {
+	start := sc.i
+	isInt = true
+	if sc.i < len(sc.s) && sc.s[sc.i] == '-' {
+		sc.i++
+	}
+	if sc.i >= len(sc.s) {
+		return "", false, false
+	}
+	if sc.s[sc.i] == '0' {
+		sc.i++
+	} else if sc.s[sc.i] >= '1' && sc.s[sc.i] <= '9' {
+		sc.i++
+		for sc.i < len(sc.s) && sc.s[sc.i] >= '0' && sc.s[sc.i] <= '9' {
+			sc.i++
+		}
+	} else {
+		return "", false, false
+	}
+	if sc.i < len(sc.s) && sc.s[sc.i] == '.' {
+		isInt = false
+		sc.i++
+		if sc.i >= len(sc.s) || sc.s[sc.i] < '0' || sc.s[sc.i] > '9' {
+			return "", false, false
+		}
+		for sc.i < len(sc.s) && sc.s[sc.i] >= '0' && sc.s[sc.i] <= '9' {
+			sc.i++
+		}
+	}
+	if sc.i < len(sc.s) && (sc.s[sc.i] == 'e' || sc.s[sc.i] == 'E') {
+		isInt = false
+		sc.i++
+		if sc.i < len(sc.s) && (sc.s[sc.i] == '+' || sc.s[sc.i] == '-') {
+			sc.i++
+		}
+		if sc.i >= len(sc.s) || sc.s[sc.i] < '0' || sc.s[sc.i] > '9' {
+			return "", false, false
+		}
+		for sc.i < len(sc.s) && sc.s[sc.i] >= '0' && sc.s[sc.i] <= '9' {
+			sc.i++
+		}
+	}
+	return sc.s[start:sc.i], isInt, true
+}
+
+func (sc *countScanner) skipValue(depth int) bool {
+	if depth > 10000 || sc.i >= len(sc.s) {
+		return false
+	}
+	switch sc.s[sc.i] {
+	case '"':
+		_, _, ok := sc.scanString()
+		return ok
+	case '{':
+		sc.i++
+		sc.skipWS()
+		if sc.i < len(sc.s) && sc.s[sc.i] == '}' {
+			sc.i++
+			return true
+		}
+		for {
+			if _, _, ok := sc.scanString(); !ok {
+				return false
+			}
+			sc.skipWS()
+			if sc.i >= len(sc.s) || sc.s[sc.i] != ':' {
+				return false
+			}
+			sc.i++
+			sc.skipWS()
+			if !sc.skipValue(depth + 1) {
+				return false
+			}
+			sc.skipWS()
+			if sc.i >= len(sc.s) {
+				return false
+			}
+			if sc.s[sc.i] == '}' {
+				sc.i++
+				return true
+			}
+			if sc.s[sc.i] != ',' {
+				return false
+			}
+			sc.i++
+			sc.skipWS()
+		}
+	case '[':
+		sc.i++
+		sc.skipWS()
+		if sc.i < len(sc.s) && sc.s[sc.i] == ']' {
+			sc.i++
+			return true
+		}
+		for {
+			if !sc.skipValue(depth + 1) {
+				return false
+			}
+			sc.skipWS()
+			if sc.i >= len(sc.s) {
+				return false
+			}
+			if sc.s[sc.i] == ']' {
+				sc.i++
+				return true
+			}
+			if sc.s[sc.i] != ',' {
+				return false
+			}
+			sc.i++
+			sc.skipWS()
+		}
+	case 't':
+		return sc.consumeLiteral("true")
+	case 'f':
+		return sc.consumeLiteral("false")
+	case 'n':
+		return sc.consumeLiteral("null")
+	default:
+		_, _, ok := sc.scanNumber()
+		return ok
+	}
 }
 
 func replaceServiceName[In any](in In, choice string) (In, error) {
+	if args, ok := any(in).(logs.GetServiceLogsArgs); ok {
+		args.ServiceName = choice
+		return any(args).(In), nil
+	}
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return in, err
