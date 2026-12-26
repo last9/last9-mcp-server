@@ -54,3 +54,25 @@ func TestGetLoopRunResponseCap(t *testing.T) {
 		})
 	}
 }
+
+// A backend that ignores stepId answers with the run summary; that must not
+// pass as the requested step's full payload.
+func TestGetLoopRunRejectsSummaryForStepRequest(t *testing.T) {
+	const summary = `{"run":{"id":"run_1"},"steps":[{"nodeId":"other_1","status":"succeeded"}]}`
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(summary))
+	})
+
+	detail, err := GetLoopRun(context.Background(), client, "run_1", "")
+	if err != nil || len(detail.Steps) != 1 {
+		t.Fatalf("summary request: detail=%+v err=%v", detail, err)
+	}
+
+	detail, err = GetLoopRun(context.Background(), client, "run_1", "agent_1")
+	if err == nil {
+		t.Fatalf("step request returned success with summary: %+v", detail)
+	}
+	if !strings.Contains(err.Error(), "agent_1") {
+		t.Fatalf("error should name the requested step: %v", err)
+	}
+}
