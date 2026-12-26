@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Log tools now derive their chunk, search, and call deadlines from one 55-second budget and tell log APIs the remaining milliseconds, so downstream work stops before its caller times out (#935).
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
+### Changed
+- `get_logs` caches attribute discovery for unparsed `attributes['...']` references in 1-minute buckets and checks only the last 60 minutes first, rechecking the full requested window before rejecting a field, so repeated rolling lookbacks reuse one discovery (#1011).
+
 ## [0.27.0] - 2026-12-26
 
 ### Added

@@ -230,14 +230,17 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 
 	serialized := result
 	summarized := false
+	var text string
 	if args.ResponseMode != logResponseModeRaw {
 		kind, items, extractErr := extractResultItems(result)
 		rawResultOverBudget := false
 		var rawSerialized map[string]interface{}
+		var rawText string
 		if extractErr == nil && summaryModeNeedsRawSize(kind, countLogEntriesInResultItems(items)) {
 			rawSerialized = mapsClone(result)
 			projectLogTimes(req, rawSerialized)
-			rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(rawSerialized)}}}
+			rawText = formatJSON(rawSerialized)
+			rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: rawText}}}
 			rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
 			rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
 		}
@@ -250,6 +253,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 			summarized = true
 		} else if rawSerialized != nil {
 			serialized = rawSerialized
+			text = rawText
 		} else {
 			serialized = mapsClone(result)
 			projectLogTimes(req, serialized)
@@ -258,7 +262,9 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 		serialized = mapsClone(result)
 		projectLogTimes(req, serialized)
 	}
-	text := formatJSON(serialized)
+	if text == "" {
+		text = formatJSON(serialized)
+	}
 	endProcess(nil)
 
 	// Return the result in MCP format with deep link
