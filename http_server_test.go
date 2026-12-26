@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1266,5 +1267,17 @@ func TestReadBoundedBodyCapsPreallocation(t *testing.T) {
 	body, err = readBoundedBody(httptest.NewRecorder(), req)
 	if err != nil || string(body) != large {
 		t.Fatalf("large body: len=%d err=%v, want len %d", len(body), err, len(large))
+	}
+}
+
+// net/http accepts Content-Length up to MaxInt64; sizing from it must not overflow.
+func TestReadBoundedBodyHandlesMaxContentLength(t *testing.T) {
+	for _, contentLength := range []int64{math.MaxInt64, math.MaxInt64 - 1, 10} {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("0123456789"))
+		req.ContentLength = contentLength
+		body, err := readBoundedBody(httptest.NewRecorder(), req)
+		if err != nil || string(body) != "0123456789" {
+			t.Fatalf("Content-Length %d: body=%q err=%v", contentLength, body, err)
+		}
 	}
 }
