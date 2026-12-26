@@ -43,8 +43,7 @@ func withDashboardLockState(body []byte) []byte {
 // <, > and & so tool output shows the literal characters.
 // Any other body is served byte for byte.
 func normalizeEscapedHTML(body []byte) []byte {
-	lower := bytes.ToLower(body)
-	if !bytes.Contains(lower, []byte(`\u003c`)) && !bytes.Contains(lower, []byte(`\u003e`)) && !bytes.Contains(lower, []byte(`\u0026`)) {
+	if !containsEscapedHTML(body) {
 		return body
 	}
 	var value any
@@ -52,6 +51,27 @@ func normalizeEscapedHTML(body []byte) []byte {
 		return body
 	}
 	return encodeJSON(value)
+}
+
+func containsEscapedHTML(body []byte) bool {
+	for i := 0; i+6 <= len(body); {
+		j := bytes.IndexByte(body[i:], '\\')
+		if j < 0 {
+			return false
+		}
+		k := i + j
+		if k+6 <= len(body) &&
+			(body[k+1] == 'u' || body[k+1] == 'U') &&
+			body[k+2] == '0' && body[k+3] == '0' {
+			b4, b5 := body[k+4], body[k+5]
+			if (b4 == '3' && (b5 == 'c' || b5 == 'C' || b5 == 'e' || b5 == 'E')) ||
+				(b4 == '2' && b5 == '6') {
+				return true
+			}
+		}
+		i = k + 1
+	}
+	return false
 }
 
 func encodeJSON(v any) []byte {

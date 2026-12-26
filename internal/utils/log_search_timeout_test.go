@@ -36,15 +36,22 @@ func stalledLogSearchServer(t *testing.T, writeHeaders bool) (*httptest.Server, 
 
 func searchLogsWithBudget(t *testing.T, ctx context.Context, srv *httptest.Server, budget time.Duration) (time.Duration, error) {
 	t.Helper()
-	cfg := logSearchTestCfg(t, srv.URL)
+	cfg := retryLogSearchTestCfg(t, srv.URL)
 	cfg.LogSearchTimeout = budget
 	started := time.Now()
-	_, err := SearchLogs(ctx, srv.Client(), cfg, LogSearchRequest{
+	post := func(ctx context.Context, _ LogSearchRequest) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, nil)
+		if err != nil {
+			return nil, err
+		}
+		return srv.Client().Do(req)
+	}
+	_, err := SearchLogs(ctx, cfg, LogSearchRequest{
 		Op:       "logs query",
 		Pipeline: []map[string]any{{"type": "filter"}},
 		StartMs:  1_700_000_000_000,
 		EndMs:    1_700_000_600_000,
-	})
+	}, post)
 	return time.Since(started), err
 }
 
@@ -130,13 +137,13 @@ func TestSearchLogs_CallerDeadlineBeforeBudgetIsReportedAsCallerDeadline(t *test
 }
 
 func TestLogSearchBudget(t *testing.T) {
-	cfg := logSearchTestCfg(t, "http://unused")
+	cfg := retryLogSearchTestCfg(t, "http://unused")
 	if got := logSearchBudget(cfg); got != constants.LogSearchTimeout {
 		t.Errorf("unset budget = %s, want constants.LogSearchTimeout (%s)", got, constants.LogSearchTimeout)
 	}
-	if constants.LogSearchTimeout >= constants.DefaultHTTPTimeout {
-		t.Errorf("LogSearchTimeout %s must stay under the shared client timeout %s",
-			constants.LogSearchTimeout, constants.DefaultHTTPTimeout)
+	if constants.PerChunkHTTPTimeout >= constants.LogSearchTimeout || constants.LogSearchTimeout >= constants.ToolCallTimeout {
+		t.Errorf("timeouts must leave increasing margins: chunk=%s search=%s tool=%s",
+			constants.PerChunkHTTPTimeout, constants.LogSearchTimeout, constants.ToolCallTimeout)
 	}
 	cfg.LogSearchTimeout = 7 * time.Second
 	if got := logSearchBudget(cfg); got != 7*time.Second {
