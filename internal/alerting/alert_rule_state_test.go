@@ -425,7 +425,7 @@ func TestAlertRuleStateHandler_RejectsMissingOrMalformedSample(t *testing.T) {
 func TestAlertRuleStateHandler_DefaultStepWhenOmitted(t *testing.T) {
 	srv, seen := sampledTimestamps(t)
 	handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
-	// 24h window -> default step = 86400/25 + 1 = 3457s -> 25 samples.
+	// 24h window -> default step = ceil(86400/24) = 3600s -> 25 samples ending at end_time.
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
 		StartTime: ts(1718000000), EndTime: ts(1718086400),
 	})
