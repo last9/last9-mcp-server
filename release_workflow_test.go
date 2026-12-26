@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -397,4 +398,120 @@ func TestDockerfileKeepsModulesInCachedLayer(t *testing.T) {
 	if strings.Contains(string(raw), "target=/go/pkg/mod") {
 		t.Error("Dockerfile must not cache-mount /go/pkg/mod; modules belong in the layer the gha cache restores")
 	}
+}
+
+// stepRunScript returns the block `run: |` script of the named step in job,
+// with the step's indentation removed.
+func stepRunScript(t *testing.T, job, step string) string {
+	t.Helper()
+	start := strings.Index(job, "- name: "+step+"\n")
+	if start < 0 {
+		t.Fatalf("job has no %q step", step)
+	}
+	body := job[start+len("- name: "):]
+	if next := strings.Index(body, "- name: "); next >= 0 {
+		body = body[:next]
+	}
+	_, script, ok := strings.Cut(body, "run: |\n")
+	if !ok {
+		t.Fatalf("step %q has no block run: script", step)
+	}
+	const indent = "          "
+	var lines []string
+	for _, line := range strings.Split(script, "\n") {
+		if line != "" && !strings.HasPrefix(line, indent) {
+			break
+		}
+		lines = append(lines, strings.TrimPrefix(line, indent))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// tag-and-release pushes the version tag before GoReleaser runs, so a rerun
+// after a timeout reaches the tag step with the tag already on the remote.
+// It must resume when that tag marks the merge commit and refuse otherwise.
+func TestReleaseTagStepResumesOnlyAtMergeCommit(t *testing.T) {
+	for _, tool := range []string{"bash", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed: %v", tool, err)
+		}
+	}
+	script := stepRunScript(t, releaseWorkflowJobs(t)["tag-and-release"], "Create tag if version changed")
+	if strings.Contains(script, "${{") {
+		t.Fatal("tag step must read TAG and MERGE_SHA from env, not interpolate expressions into the script")
+	}
+
+	const tag = "v9.9.9"
+	cases := []struct {
+		name       string
+		existingAt string // "", "merge" or "other": where the remote tag points before the step runs
+		wantErr    bool
+	}{
+		{name: "first run creates the tag"},
+		{name: "rerun resumes at the merge commit", existingAt: "merge"},
+		{name: "rerun refuses a tag on another commit", existingAt: "other", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			git := func(wd string, args ...string) string {
+				t.Helper()
+				cmd := exec.Command("git", args...)
+				cmd.Dir = wd
+				cmd.Env = isolatedGitEnv()
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			src := filepath.Join(dir, "src")
+			remote := filepath.Join(dir, "remote.git")
+			work := filepath.Join(dir, "work")
+			git(dir, "init", "-q", "-b", "main", src)
+			git(src, "commit", "-q", "--allow-empty", "-m", "other")
+			other := git(src, "rev-parse", "HEAD")
+			git(src, "commit", "-q", "--allow-empty", "-m", "merge")
+			merge := git(src, "rev-parse", "HEAD")
+			switch tc.existingAt {
+			case "merge":
+				git(src, "tag", tag, merge)
+			case "other":
+				git(src, "tag", tag, other)
+			}
+			git(dir, "clone", "-q", "--bare", src, remote)
+			git(dir, "clone", "-q", remote, work)
+			git(work, "checkout", "-q", merge)
+
+			cmd := exec.Command("bash", "-e", "-c", script)
+			cmd.Dir = work
+			cmd.Env = append(isolatedGitEnv(), "TAG="+tag, "MERGE_SHA="+merge)
+			out, err := cmd.CombinedOutput()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("tag step accepted %s on a commit other than the merge commit\n%s", tag, out)
+				}
+				if got := git(remote, "rev-parse", tag+"^{commit}"); got != other {
+					t.Errorf("remote %s moved to %s; the step must not rewrite an existing tag", tag, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("tag step failed: %v\n%s", err, out)
+			}
+			if got := git(remote, "rev-parse", tag+"^{commit}"); got != merge {
+				t.Errorf("remote %s points to %s, want merge commit %s", tag, got, merge)
+			}
+		})
+	}
+}
+
+// isolatedGitEnv keeps the developer's git config and hooks out of the test.
+func isolatedGitEnv() []string {
+	return append(os.Environ(),
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+	)
 }
