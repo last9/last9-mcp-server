@@ -211,7 +211,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 				rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
 				rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
 			}
-			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, matchedTermCounts: matchedTermCounts, rawResultOverBudget: rawResultOverBudget}
+			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, unfiltered: serviceLogsIsUnfiltered(args), matchedTermCounts: matchedTermCounts, rawResultOverBudget: rawResultOverBudget}
 			if summary, ok := summarizeServiceLogs(logs, scope); ok {
 				response = summary
 				projectSummaryTimes(req, summary)
@@ -312,6 +312,7 @@ type serviceLogsScope struct {
 type serviceLogsSummaryScope struct {
 	bounds              serviceLogsScope
 	limit               int
+	unfiltered          bool
 	matchedTermCounts   map[string]int
 	rawResultOverBudget bool
 }
@@ -335,6 +336,7 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummarySco
 		startMs:             scope.bounds.start.UnixMilli(),
 		endMs:               scope.bounds.end.UnixMilli(),
 		truncated:           logs.mayMissLines(scope.limit),
+		unfiltered:          scope.unfiltered,
 		matchedTermCounts:   scope.matchedTermCounts,
 		rawResultOverBudget: scope.rawResultOverBudget,
 	}

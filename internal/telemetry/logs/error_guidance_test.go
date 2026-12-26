@@ -169,6 +169,69 @@ func TestGetServiceLogsHandler_TruncatedResultIncludesNextStepGuidance(t *testin
 			t.Fatalf("hint %q missing %q", response.Hint, want)
 		}
 	}
+	if !strings.Contains(response.Hint, unfilteredServiceLogsHint) {
+		t.Fatalf("unfiltered truncated hint %q missing %q", response.Hint, unfilteredServiceLogsHint)
+	}
+}
+
+func TestAddServiceLogsGuidance_UnfilteredHint(t *testing.T) {
+	tests := []struct {
+		name     string
+		count    int
+		args     GetServiceLogsArgs
+		wantHint bool
+	}{
+		{name: "unfiltered non-empty", count: 5, args: GetServiceLogsArgs{ServiceName: "checkout"}, wantHint: true},
+		{name: "unfiltered empty", count: 0, args: GetServiceLogsArgs{ServiceName: "checkout"}, wantHint: false},
+		{name: "blank filters still unfiltered", count: 5, args: GetServiceLogsArgs{ServiceName: "checkout", SeverityFilters: []string{" "}, BodyFilters: []string{""}}, wantHint: true},
+		{name: "severity filter", count: 5, args: GetServiceLogsArgs{ServiceName: "checkout", SeverityFilters: []string{"ERROR"}}, wantHint: false},
+		{name: "body filter", count: 5, args: GetServiceLogsArgs{ServiceName: "checkout", BodyFilters: []string{"timeout"}}, wantHint: false},
+		{name: "http status code", count: 5, args: GetServiceLogsArgs{ServiceName: "checkout", HTTPStatusCode: "500"}, wantHint: false},
+		{name: "http status class", count: 5, args: GetServiceLogsArgs{ServiceName: "checkout", HTTPStatusClass: "5xx"}, wantHint: false},
+		{name: "attribute filter", count: 5, args: GetServiceLogsArgs{ServiceName: "checkout", AttributeFilters: []ServiceLogAttributeFilter{{Field: "attributes['route']", Value: "/pay"}}}, wantHint: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			response := &ServiceLogsResponse{
+				Service:   "checkout",
+				StartTime: "2026-01-01T00:00:00Z",
+				EndTime:   "2026-01-01T01:00:00Z",
+				Count:     tt.count,
+				Logs:      make([]LogEntry, tt.count),
+			}
+			addServiceLogsGuidance(response, tt.args, 100)
+			got := strings.Contains(response.Hint, unfilteredServiceLogsHint)
+			if got != tt.wantHint {
+				t.Fatalf("hint %q: contains unfiltered hint = %v, want %v", response.Hint, got, tt.wantHint)
+			}
+		})
+	}
+}
+
+func TestSummarizeServiceLogs_UnfilteredHint(t *testing.T) {
+	entries := make([]LogEntry, maxRawLinesInSummaryMode+1)
+	for i := range entries {
+		entries[i] = LogEntry{Timestamp: "2026-01-01T00:00:00Z", Severity: "INFO", Message: "request handled"}
+	}
+	logs := &ServiceLogsResponse{Service: "checkout", Count: len(entries), Logs: entries, Hint: unfilteredServiceLogsHint}
+	bounds := serviceLogsScope{start: parseServiceLogTime("2026-01-01T00:00:00Z"), end: parseServiceLogTime("2026-01-01T00:30:00Z")}
+
+	for _, unfiltered := range []bool{true, false} {
+		out, ok := summarizeServiceLogs(logs, serviceLogsSummaryScope{bounds: bounds, limit: 100, unfiltered: unfiltered})
+		if !ok {
+			t.Fatalf("expected summary response for unfiltered=%v", unfiltered)
+		}
+		if _, hasTop := out["hint"]; hasTop {
+			t.Fatalf("summary response must not carry top-level hint")
+		}
+		summary, ok := out["summary"].(logSummary)
+		if !ok {
+			t.Fatalf("expected logSummary, got %T", out["summary"])
+		}
+		if got := strings.Contains(summary.Hint, unfilteredServiceLogsHint); got != unfiltered {
+			t.Fatalf("unfiltered=%v: summary.Hint %q contains unfiltered hint = %v", unfiltered, summary.Hint, got)
+		}
+	}
 }
 
 func TestGetLogsHandler_LogSearchAggregateTruncationIncludesNextStepGuidance(t *testing.T) {

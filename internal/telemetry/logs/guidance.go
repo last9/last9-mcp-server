@@ -79,6 +79,16 @@ func addGetLogsAggregateGuidance(result map[string]interface{}, guidance utils.T
 	l9Result["hint"] = utils.TruncatedResultAdvice(guidance)
 }
 
+const unfilteredServiceLogsHint = "unfiltered log sample; for what is new or changed use get_emerging_log_patterns, or get_log_patterns for a single-window overview"
+
+func serviceLogsIsUnfiltered(args GetServiceLogsArgs) bool {
+	return len(normalizeServiceLogsFilters(args.SeverityFilters)) == 0 &&
+		len(normalizeServiceLogsFilters(args.BodyFilters)) == 0 &&
+		strings.TrimSpace(args.HTTPStatusCode) == "" &&
+		strings.TrimSpace(args.HTTPStatusClass) == "" &&
+		len(args.AttributeFilters) == 0
+}
+
 func addServiceLogsGuidance(response *ServiceLogsResponse, args GetServiceLogsArgs, limit int) {
 	opts := utils.ResultGuidanceOptions{
 		Window: logWindowPhrase(
@@ -105,29 +115,33 @@ func addServiceLogsGuidance(response *ServiceLogsResponse, args GetServiceLogsAr
 		}
 		return
 	}
-	if response.TotalMatchingLines != nil && *response.TotalMatchingLines > response.Count {
+	switch {
+	case response.TotalMatchingLines != nil && *response.TotalMatchingLines > response.Count:
 		response.Hint = utils.TruncatedResultAdvice(utils.TruncatedResultOptions{
 			Subject:  "logs",
 			Returned: response.Count,
 			Total:    *response.TotalMatchingLines,
 			MaxLimit: utils.LogSearchMaxSampleSize,
 		})
-		return
-	}
-	if response.LogsTruncated != nil && *response.LogsTruncated {
+	case response.LogsTruncated != nil && *response.LogsTruncated:
 		response.Hint = utils.TruncatedResultAdvice(utils.TruncatedResultOptions{
 			Subject:  "logs",
 			Returned: response.Count,
 			MaxLimit: utils.LogSearchMaxSampleSize,
 		})
-		return
-	}
-	if response.coverageStatus == "partial" || (limit > 0 && response.Count >= limit) {
+	case response.coverageStatus == "partial" || (limit > 0 && response.Count >= limit):
 		response.Hint = utils.TruncatedResultAdvice(utils.TruncatedResultOptions{
 			Subject:  "logs",
 			Returned: response.Count,
 			MaxLimit: utils.LogSearchMaxSampleSize,
 		})
+	}
+	if serviceLogsIsUnfiltered(args) {
+		if response.Hint == "" {
+			response.Hint = unfilteredServiceLogsHint
+		} else {
+			response.Hint += " " + unfilteredServiceLogsHint
+		}
 	}
 }
 
