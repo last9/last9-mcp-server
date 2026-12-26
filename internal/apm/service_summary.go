@@ -144,7 +144,7 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 		// not only the caller-requested bounds.
 		queriedStart := endTimeParam - int64(windowMin)*60
 
-		joined, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: endTimeParam})
+		joined, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: endTimeParam, concurrency: promInstantQueryLimit})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -233,16 +233,20 @@ type serviceCountScope struct {
 	matcher   string
 	windowMin int
 	end       int64
+	// concurrency caps in-flight class queries. Each caller picks it: a
+	// caller that already fans out keeps this at 1 so its total stays bounded.
+	concurrency int
 }
 
 // summarizeServiceCounts runs every serviceSummaryQueried class over scope and
-// joins the results per (service, env). Classes are fetched concurrently,
-// merged in serviceSummaryQueried order, and errors name the failing class.
+// joins the results per (service, env). Classes are fetched up to
+// scope.concurrency at a time, merged in serviceSummaryQueried order, and
+// errors name the first failing class in that order.
 func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models.Config, scope serviceCountScope) (map[string]*ServiceSummaryRow, error) {
 	seriesList := make([]apiPromInstantResp, len(serviceSummaryQueried))
 	errList := make([]error, len(serviceSummaryQueried))
 	var g errgroup.Group
-	g.SetLimit(promInstantQueryLimit)
+	g.SetLimit(max(1, scope.concurrency))
 	for i, class := range serviceSummaryQueried {
 		g.Go(func() error {
 			series, err := fetchPromInstantSeries(ctx, client, cfg, "service summary "+class.key, class.query(scope.matcher, scope.windowMin), scope.end)
