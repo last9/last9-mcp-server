@@ -109,6 +109,9 @@ func TestDynamicProbeReadsRequireProbeShape(t *testing.T) {
 		{handler: "get", name: "missing id", response: `{"captures":[]}`, wantError: true},
 		{handler: "get", name: "blank id", response: `{"id":""}`, wantError: true},
 		{handler: "get", name: "non-string id", response: `{"id":7}`, wantError: true},
+		{handler: "get", name: "other probe", response: `{"id":"probe-2","captures":[]}`, wantError: true},
+		{handler: "get", name: "id differs by case", response: `{"id":"Probe-1","captures":[]}`, wantError: true},
+		{handler: "get", name: "id padded", response: `{"id":" probe-1 ","captures":[]}`, wantError: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.handler+"/"+tt.name, func(t *testing.T) {
