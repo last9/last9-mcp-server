@@ -1484,7 +1484,7 @@
         "type": "string"
       },
       "confirm_live": {
-        "description": "Must be true to set action_mode=live, and only after the user confirmed. Default false",
+        "description": "True only after the user confirmed; the server still asks the user itself. Default false",
         "type": "boolean"
       },
       "enabled": {

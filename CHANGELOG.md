@@ -7,10 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.27.0] - 2026-12-25
+## [0.27.0] - 2026-12-26
 
 ### Added
-- `set_loop_lifecycle` now makes clients with MCP form elicitation ask the user before a loop goes live, even when the agent already passed `confirm_live: true`; declining changes nothing. Other lifecycle changes do not prompt, and clients without elicitation keep relying on `confirm_live` (#1016).
+- `set_loop_lifecycle` now makes clients with MCP form elicitation ask the user before a loop goes live, even when the agent already passed `confirm_live: true`; declining changes nothing. Other lifecycle changes do not prompt. Clients without elicitation cannot make a loop live (see #1023 below) (#1016).
 - `otel-instrumentation-audit` skill and MCP workflow prompt (optional `service` and `env` arguments): audits a backend service's OpenTelemetry setup against what Last9 reads (region endpoints and `Basic` auth, `service.name`, both `deployment.environment` keys, older semantic convention names, span kinds, exception events, propagation, sampling, and trace IDs on logs), with per-language traps, then confirms each finding against received telemetry with trace, metrics and log tools. Served through the skills extension and plugin bundles under the `traces`, `metrics` and `logs` toolsets together, and under `investigate` (#952).
 - `last9.changelog.published` MCP event announces new Last9 product changelog entries (`title`, `url`, `excerpt`) over `poll`, `push`, and `webhook`, under every toolset. It reads the public last9.io feed without credentials, at most once every 15 minutes per server, and its cursors stay valid for 30 days so daily or weekly pollers miss nothing (#964).
 - QA-only `LAST9_CHANGELOG_FEED_URL` overrides the changelog feed URL; unset keeps `https://last9.io/rss.xml` (#964).
@@ -34,7 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
-- Idle `stdio` and `--read-only` servers no longer start the background webhook subscription poller at startup: `stdio` now starts it lazily when `events/subscribe` succeeds, `--read-only` never starts it, event/signal HTTP calls use the shared timeout-bounded client, and the poller backs off on empty, transient-error, and HTTP 404 responses without logging repeated 404 errors (#1002).
+- `get_service_operations_summary` now returns a `hint` when `limit` cuts the list. The kept operations are the busiest by requests per minute, so an agent asked for the slowest ones could report the busiest instead; the hint tells it to omit `limit` and sort all operations (#1033).
+- `get_alerts` again says how to ask for all states and how to turn a past interval into `time_iso` and `window`. The shortened description made agents send `state: "all"`, which the server rejects, or decline an interval that one call can answer (#1030).
+- Server instructions now tell the agent to pass an exact datasource name the user gave without calling `list_datasources` first. The general "never guess names" rule made some models list datasources before every such query (#1029).
+- Restored the RUM guidance note in server instructions clarifying that RUM apps are not APM services and should be listed first (#1025).
+- `set_loop_lifecycle` now refuses `action_mode=live` (even when `confirm_live: true`) in clients without MCP form elicitation and when `--disable_elicitation` is set, returning the loop's Last9 UI link so the user can switch it to live directly. Non-live changes (`status`, `enabled`, `action_mode=simulated`) still work (#1023, #1028).
+- Idle `stdio` and `--read-only` servers no longer start the background webhook subscription poller at startup: `stdio` now starts it lazily when `events/subscribe` succeeds, `--read-only` never starts it, event/signal HTTP calls use the shared timeout-bounded client, and the poller backs off on empty, transient-error, and HTTP 404 responses without logging repeated 404 errors. After a restart, a `stdio` server does not deliver webhooks for subscriptions saved by an earlier session until a client calls `events/subscribe` again (#1002).
 - `get_service_operations_summary` tells agents to rank by `response_time["p95"]`, the key it returns. It named a `"0.95"` key that is never in the response (#1007).
 - Log tools that accept `physical:<id>` now also accept `physical:default` as the default index, like `physical_index:default`. It used to be looked up as an index ID and fail with `physical index "default" not found` (#991).
 - The `diagnose-error-rate` and `on-call-runbook` workflows make both log pattern calls before any raw log read. The calls and their filter rule sat in one long sentence, so agents often stopped once exceptions explained the errors, or left the severity filter off. The filter is now chosen from `severity_set` first, both calls are numbered, and the report must say when there are no new or changed log templates. When both calls sample no lines with `env` set, the agent retries them without `env`, since a service's log env label can differ from its trace env (#976).
@@ -69,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- Switched `get_alerts` text formatting from quadratic string concatenation to `strings.Builder` and bounded remaining upstream response reads at 32 MiB with an explicit size-exceeded error instead of unbounded `io.ReadAll` (#1018).
 - Parallelized independent metadata fetches in `get_alert_config`, `get_alert_groups`, and `get_alert_hygiene`, and bounded concurrent deduplicated KPI lookups in `get_alert_config` (up to 6 in flight) to reduce alert-inspection latency (#1017).
 - `get_service_operations_summary` and `get_service_dependency_graph` run their Prometheus queries concurrently, up to 12 at a time, instead of one after another, so they return sooner. The queries and results are unchanged (#986).
 - Tool responses for logs, service logs, log patterns, log attributes, traces, alert rule state, profiles, Grafana, and resource links are now serialized as compact JSON (`json.Marshal`) instead of pretty-printed JSON, reducing response bytes and token usage; `get_service_logs` also reuses the marshaled raw payload instead of marshaling it twice when returning raw mode (#993).
