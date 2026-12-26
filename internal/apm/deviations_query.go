@@ -403,8 +403,21 @@ func executeDeviationQueryGroup(ctx context.Context, runner deviationQueryRunner
 	for _, query := range queries {
 		query := query
 		go func() {
-			sem <- struct{}{}
+			if err := ctx.Err(); err != nil {
+				results <- queryResult{query: query, err: err}
+				return
+			}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				results <- queryResult{query: query, err: ctx.Err()}
+				return
+			}
 			defer func() { <-sem }()
+			if err := ctx.Err(); err != nil {
+				results <- queryResult{query: query, err: err}
+				return
+			}
 			vectors, err := runner.Query(ctx, query.Text, end)
 			results <- queryResult{query: query, vectors: vectors, err: err}
 		}()
