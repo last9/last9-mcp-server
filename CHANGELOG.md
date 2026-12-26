@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - MCP Events webhooks poll with a subscriber's access only for the callback that subscriber registered. Each sealed caller token is now bound to its callback URL, and the server skips a subscription whose token was sealed for another callback or that has none. Without this, someone else in the same organization could reuse a stored token, or store none, to receive events read with another caller's or the server's access. The callback must match the subscribed URL byte for byte, and each skipped subscription is logged as a warning naming it. Webhook subscriptions made with 0.27.0 are skipped and must subscribe again (#983).
+- `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
 ## [0.27.0] - 2026-12-26
 
