@@ -342,11 +342,12 @@ const maxBodyPrealloc = 64 << 10
 
 // readBoundedBody is io.ReadAll under the SDK body limit, pre-sized from
 // Content-Length (+1 so a body of exactly that length needs no regrowth to see EOF).
+// The cap applies before the +1: net/http accepts Content-Length up to MaxInt64.
 func readBoundedBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	limited := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 	size := int64(512)
 	if r.ContentLength > 0 {
-		size = min(r.ContentLength+1, maxBodyPrealloc)
+		size = min(r.ContentLength, maxBodyPrealloc-1) + 1
 	}
 	buf := make([]byte, 0, size)
 	for {
