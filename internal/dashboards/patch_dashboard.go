@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
@@ -242,10 +243,77 @@ func opError(i int, op PatchDashboardOp, err error) error {
 	return fmt.Errorf("%s: %w; nothing was written", prefix, err)
 }
 
+type panelIndex struct {
+	panels   []any
+	byID     map[string]int
+	hasDupes bool
+	dirty    bool
+}
+
+func newPanelIndex(panels []any) *panelIndex {
+	idx := &panelIndex{panels: panels}
+	idx.rebuild()
+	return idx
+}
+
+func (p *panelIndex) rebuild() {
+	if p.byID == nil {
+		p.byID = make(map[string]int, len(p.panels))
+	} else {
+		clear(p.byID)
+	}
+	p.hasDupes = false
+	for i, raw := range p.panels {
+		panel, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, ok := panel["id"].(string)
+		if !ok || id == "" {
+			continue
+		}
+		if _, exists := p.byID[id]; exists {
+			p.hasDupes = true
+			continue
+		}
+		p.byID[id] = i
+	}
+	p.dirty = false
+}
+
+func (p *panelIndex) find(id string) int {
+	if id == "" {
+		return findPanel(p.panels, id)
+	}
+	if p.dirty {
+		p.rebuild()
+	}
+	if at, ok := p.byID[id]; ok {
+		return at
+	}
+	return -1
+}
+
+func (p *panelIndex) updateRange(lo, hi int) {
+	if p.hasDupes {
+		p.dirty = true
+		return
+	}
+	for i := lo; i < hi; i++ {
+		if panel, ok := p.panels[i].(map[string]any); ok {
+			if id, ok := panel["id"].(string); ok && id != "" {
+				p.byID[id] = i
+			}
+		}
+	}
+}
+
 func applyPatchOps(doc map[string]any, ops []PatchDashboardOp) ([]patchChange, error) {
+	panels, _ := doc["panels"].([]any)
+	idx := newPanelIndex(panels)
 	changes := make([]patchChange, 0, len(ops))
 	for i, op := range ops {
-		change, changed, err := applyPatchOp(doc, op)
+		change, changed, err := applyPatchOp(doc, idx, op)
 		if err != nil {
 			return nil, opError(i, op, err)
 		}
@@ -258,30 +326,39 @@ func applyPatchOps(doc map[string]any, ops []PatchDashboardOp) ([]patchChange, e
 
 // applyPatchOp reports changed=false for an op the dashboard already satisfies, so it
 // neither shows up in the diff nor causes a write.
-func applyPatchOp(doc map[string]any, op PatchDashboardOp) (change patchChange, changed bool, err error) {
-	panels, _ := doc["panels"].([]any)
+func applyPatchOp(doc map[string]any, idx *panelIndex, op PatchDashboardOp) (change patchChange, changed bool, err error) {
 	change = patchChange{Op: op.Op, PanelID: op.PanelID}
 	switch op.Op {
 	case "add_panel":
 		id, _ := op.Panel["id"].(string)
-		if id != "" && findPanel(panels, id) >= 0 {
+		if id != "" && idx.find(id) >= 0 {
 			return change, false, fmt.Errorf("a panel with id %q already exists; use update_panel", id)
 		}
-		at := len(panels)
+		at := len(idx.panels)
 		if op.Index != nil {
 			at = *op.Index
 		}
-		if at < 0 || at > len(panels) {
-			return change, false, fmt.Errorf("index %d out of range 0..%d", at, len(panels))
+		if at < 0 || at > len(idx.panels) {
+			return change, false, fmt.Errorf("index %d out of range 0..%d", at, len(idx.panels))
 		}
-		doc["panels"] = append(panels[:at], append([]any{op.Panel}, panels[at:]...)...)
+		idx.panels = slices.Insert(idx.panels, at, any(op.Panel))
+		doc["panels"] = idx.panels
+		if !idx.dirty {
+			if at == len(idx.panels)-1 {
+				if id != "" {
+					idx.byID[id] = at
+				}
+			} else {
+				idx.updateRange(at, len(idx.panels))
+			}
+		}
 		change.PanelID, change.Index, change.added = id, &at, op.Panel
 	case "update_panel", "remove_panel", "move_panel":
-		at := findPanel(panels, op.PanelID)
+		at := idx.find(op.PanelID)
 		if at < 0 {
 			return change, false, fmt.Errorf("no panel with id %q; get_dashboard lists panel ids", op.PanelID)
 		}
-		panel, _ := panels[at].(map[string]any)
+		panel, _ := idx.panels[at].(map[string]any)
 		switch op.Op {
 		case "update_panel":
 			change.Fields = updatePanelFields(panel, op.Fields)
@@ -289,16 +366,36 @@ func applyPatchOp(doc map[string]any, op PatchDashboardOp) (change patchChange, 
 		case "remove_panel":
 			name, _ := panel["name"].(string)
 			change.Name = truncateDiffText(name)
-			doc["panels"] = append(panels[:at:at], panels[at+1:]...)
+			idx.panels = slices.Delete(idx.panels, at, at+1)
+			doc["panels"] = idx.panels
+			if idx.hasDupes {
+				idx.dirty = true
+			} else if !idx.dirty {
+				delete(idx.byID, op.PanelID)
+				idx.updateRange(at, len(idx.panels))
+			}
 		case "move_panel":
 			to := *op.Index
-			if to < 0 || to >= len(panels) {
-				return change, false, fmt.Errorf("index %d out of range 0..%d", to, len(panels)-1)
+			if to < 0 || to >= len(idx.panels) {
+				return change, false, fmt.Errorf("index %d out of range 0..%d", to, len(idx.panels)-1)
 			}
-			rest := append(panels[:at:at], panels[at+1:]...)
-			doc["panels"] = append(rest[:to:to], append([]any{panel}, rest[to:]...)...)
 			change.From, change.To = &at, &to
-			return change, at != to, nil
+			if at == to {
+				return change, false, nil
+			}
+			if at < to {
+				copy(idx.panels[at:to], idx.panels[at+1:to+1])
+				idx.panels[to] = panel
+				if !idx.dirty {
+					idx.updateRange(at, to+1)
+				}
+			} else {
+				copy(idx.panels[to+1:at+1], idx.panels[to:at])
+				idx.panels[to] = panel
+				if !idx.dirty {
+					idx.updateRange(to, at+1)
+				}
+			}
 		}
 	case "set_title":
 		before := doc["name"]
@@ -365,20 +462,29 @@ func updatePanelFields(panel map[string]any, fields map[string]any) map[string]f
 }
 
 func reconcileStored(changes []patchChange, sent, stored map[string]any) (note string) {
+	sentPanels, _ := sent["panels"].([]any)
+	storedPanels, _ := stored["panels"].([]any)
+	sentByID := indexPanelsByID(sentPanels)
+	storedByID := indexPanelsByID(storedPanels)
+	var sentPtrIndex map[unsafe.Pointer]int
+
 	var notStored, notRemoved bool
 	for i := range changes {
 		c := &changes[i]
-		sentPanel := panelByID(sent, c.PanelID)
+		sentPanel := sentByID[c.PanelID]
 		if c.Op == "add_panel" {
 			sentPanel = c.added
-			if c.PanelID == "" {
-				c.PanelID = assignedPanelID(sent, stored, c.added)
+			if c.PanelID == "" && len(sentPanels) == len(storedPanels) {
+				if sentPtrIndex == nil {
+					sentPtrIndex = indexPanelsByPtr(sentPanels)
+				}
+				c.PanelID = assignedPanelID(sentPtrIndex, sentByID, storedPanels, c.added)
 			}
 		}
 		if c.PanelID == "" || sentPanel == nil || (c.Op != "update_panel" && c.Op != "add_panel") {
 			continue
 		}
-		storedPanel := panelByID(stored, c.PanelID)
+		storedPanel := storedByID[c.PanelID]
 		keys := slices.Sorted(maps.Keys(c.Fields))
 		if c.Op == "add_panel" {
 			keys = slices.Sorted(maps.Keys(sentPanel))
@@ -411,34 +517,54 @@ func reconcileStored(changes []patchChange, sent, stored map[string]any) (note s
 	return ""
 }
 
-// assignedPanelID returns the id the API gave a panel sent without one. Panels are matched
-// by position, so it gives up unless the stored panel at that position is a new one.
-func assignedPanelID(sent, stored, panel map[string]any) string {
-	sentPanels, _ := sent["panels"].([]any)
-	storedPanels, _ := stored["panels"].([]any)
-	if len(sentPanels) != len(storedPanels) {
-		return ""
-	}
-	for i, p := range sentPanels {
-		if m, ok := p.(map[string]any); !ok || reflect.ValueOf(m).UnsafePointer() != reflect.ValueOf(panel).UnsafePointer() {
+func indexPanelsByID(panels []any) map[string]map[string]any {
+	index := make(map[string]map[string]any, len(panels))
+	for _, raw := range panels {
+		panel, ok := raw.(map[string]any)
+		if !ok {
 			continue
 		}
-		storedPanel, _ := storedPanels[i].(map[string]any)
-		if id, _ := storedPanel["id"].(string); id != "" && panelByID(sent, id) == nil {
-			return id
+		id, ok := panel["id"].(string)
+		if !ok || id == "" {
+			continue
 		}
-		return ""
+		if _, exists := index[id]; !exists {
+			index[id] = panel
+		}
 	}
-	return ""
+	return index
 }
 
-func panelByID(doc map[string]any, id string) map[string]any {
-	panels, _ := doc["panels"].([]any)
-	if at := findPanel(panels, id); at >= 0 {
-		panel, _ := panels[at].(map[string]any)
-		return panel
+func indexPanelsByPtr(panels []any) map[unsafe.Pointer]int {
+	index := make(map[unsafe.Pointer]int, len(panels))
+	for i, raw := range panels {
+		m, ok := raw.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		ptr := reflect.ValueOf(m).UnsafePointer()
+		if _, exists := index[ptr]; !exists {
+			index[ptr] = i
+		}
 	}
-	return nil
+	return index
+}
+
+// assignedPanelID returns the id the API gave a panel sent without one. Panels are matched
+// by position, so it gives up unless the stored panel at that position is a new one.
+func assignedPanelID(sentPtrIndex map[unsafe.Pointer]int, sentByID map[string]map[string]any, storedPanels []any, panel map[string]any) string {
+	if panel == nil {
+		return ""
+	}
+	i, ok := sentPtrIndex[reflect.ValueOf(panel).UnsafePointer()]
+	if !ok {
+		return ""
+	}
+	storedPanel, _ := storedPanels[i].(map[string]any)
+	if id, _ := storedPanel["id"].(string); id != "" && sentByID[id] == nil {
+		return id
+	}
+	return ""
 }
 
 func setVariable(doc map[string]any, variable map[string]any) (target, action string) {

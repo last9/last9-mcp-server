@@ -69,12 +69,8 @@ internal/apm/service_performance_details.go	5	// Caps output timestamps per seri
 internal/apm/service_performance_details.go	12	// splitIntoPerfDetailsChunks splits [start, end) into as-close-to-equal-width
 internal/apm/service_performance_details.go	10	// mergeChunkedSeries stitches per-chunk TimeSeries results (in chunk order)
 internal/apm/service_performance_details.go	4	// chunkWindowSelector renders a chunk's own width as a PromQL range-vector
-internal/apm/service_performance_details.go	21	// fetchChunkedRangeSeries runs a range-vector query once per chunk (via
-internal/apm/service_performance_details.go	16	// fetchChunkedTopK runs an instant-query top-k-style query once per chunk
 internal/apm/service_performance_details.go	7	// mergeTopInt64 merges topk-style instant-query results for count-style
 internal/apm/service_performance_details.go	5	// Ceiling-divide so the reported "got X days" is always strictly
-internal/apm/service_performance_details.go	5	// Get Top Operations by Response Time - keep vector output. This is
-internal/apm/service_performance_details.go	4	// Get Top Operations by Error Rate - keep vector output. Unlike
 internal/apm/service_performance_details_window_test.go	4	// Chunks must be as-close-to-equal-width as possible (all widths within
 internal/apm/service_performance_details_window_test.go	5	// splitIntoPerfDetailsChunks currently never produces a chunk narrower than
 internal/apm/service_performance_details_window_test.go	5	// TestMergeChunkedSeries_MisalignedGridBoundary_NoDuplicatesMonotonic covers
