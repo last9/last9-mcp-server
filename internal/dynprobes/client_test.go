@@ -75,6 +75,70 @@ func TestDynamicProbeReadsRejectUnusableSuccess(t *testing.T) {
 	}
 }
 
+// Valid JSON is not enough: a sensor or proxy answering `null`, a scalar, or the other
+// operation's shape must not reach the agent as a probe list or probe.
+func TestDynamicProbeReadsRequireProbeShape(t *testing.T) {
+	tests := []struct {
+		handler   string
+		name      string
+		response  string
+		wantError bool
+	}{
+		{handler: "list", name: "empty list", response: `{"probes":[]}`},
+		{handler: "list", name: "probes", response: `{"probes":[{"id":"probe-1","state":"armed"},{"id":"probe-2"}]}`},
+		{handler: "list", name: "null", response: `null`, wantError: true},
+		{handler: "list", name: "string", response: `"ok"`, wantError: true},
+		{handler: "list", name: "number", response: `1`, wantError: true},
+		{handler: "list", name: "boolean", response: `true`, wantError: true},
+		{handler: "list", name: "bare array", response: `[]`, wantError: true},
+		{handler: "list", name: "probe object", response: `{"id":"probe-1","captures":[]}`, wantError: true},
+		{handler: "list", name: "null probes", response: `{"probes":null}`, wantError: true},
+		{handler: "list", name: "probes not array", response: `{"probes":{"id":"probe-1"}}`, wantError: true},
+		{handler: "list", name: "null entry", response: `{"probes":[null]}`, wantError: true},
+		{handler: "list", name: "scalar entry", response: `{"probes":["probe-1"]}`, wantError: true},
+		{handler: "list", name: "entry missing id", response: `{"probes":[{"state":"armed"}]}`, wantError: true},
+		{handler: "list", name: "entry blank id", response: `{"probes":[{"id":" "}]}`, wantError: true},
+		{handler: "get", name: "probe", response: `{"id":"probe-1","captures":[]}`},
+		{handler: "get", name: "probe without captures", response: `{"id":"probe-1","state":"armed"}`},
+		{handler: "get", name: "null", response: `null`, wantError: true},
+		{handler: "get", name: "string", response: `"ok"`, wantError: true},
+		{handler: "get", name: "number", response: `1`, wantError: true},
+		{handler: "get", name: "boolean", response: `false`, wantError: true},
+		{handler: "get", name: "array", response: `[{"id":"probe-1"}]`, wantError: true},
+		{handler: "get", name: "list object", response: `{"probes":[{"id":"probe-1"}]}`, wantError: true},
+		{handler: "get", name: "missing id", response: `{"captures":[]}`, wantError: true},
+		{handler: "get", name: "blank id", response: `{"id":""}`, wantError: true},
+		{handler: "get", name: "non-string id", response: `{"id":7}`, wantError: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.handler+"/"+tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.response))
+			}))
+			defer srv.Close()
+
+			cfg := models.Config{DynamicProbesURL: srv.URL}
+			var res *mcp.CallToolResult
+			var err error
+			if tt.handler == "list" {
+				res, _, err = NewListDynamicProbesHandler(srv.Client(), cfg)(context.Background(), nil, ListDynamicProbesArgs{})
+			} else {
+				res, _, err = NewGetDynamicProbeHandler(srv.Client(), cfg)(context.Background(), nil, ProbeIDArgs{ProbeID: "probe-1"})
+			}
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			if res.IsError != tt.wantError {
+				t.Fatalf("IsError = %v, want %v (text %q)", res.IsError, tt.wantError, text)
+			}
+			if !tt.wantError && text != tt.response {
+				t.Fatalf("text = %q, want the sensor's body %q", text, tt.response)
+			}
+		})
+	}
+}
+
 // A 404 on /debug/probes/<id> is ambiguous: the probe may be gone, or the sensor may not
 // serve the probes API at all. Only a collection endpoint answering with usable JSON
 // proves the former.
@@ -88,8 +152,14 @@ func testProbeItemNotFound(t *testing.T, newHandler func(*http.Client, models.Co
 		want           string
 		wantNot        string
 	}{
-		{name: "probe gone", collectionCode: http.StatusOK, collectionBody: `[]`, want: `dynamic probe "probe-1" not found`, wantNot: "capability"},
-		{name: "probes API missing", collectionCode: http.StatusNotFound, collectionBody: `[]`, want: unavailable, wantNot: "probe-1"},
+		{name: "probe gone", collectionCode: http.StatusOK, collectionBody: `{"probes":[]}`, want: `dynamic probe "probe-1" not found`, wantNot: "capability"},
+		{name: "probe gone, others listed", collectionCode: http.StatusOK, collectionBody: `{"probes":[{"id":"probe-2"}]}`, want: `dynamic probe "probe-1" not found`, wantNot: "capability"},
+		{name: "probes API missing", collectionCode: http.StatusNotFound, collectionBody: `{"probes":[]}`, want: unavailable, wantNot: "probe-1"},
+		{name: "collection null", collectionCode: http.StatusOK, collectionBody: `null`, want: unavailable, wantNot: "probe-1"},
+		{name: "collection scalar", collectionCode: http.StatusOK, collectionBody: `"ok"`, want: unavailable, wantNot: "probe-1"},
+		{name: "collection bare array", collectionCode: http.StatusOK, collectionBody: `[]`, want: unavailable, wantNot: "probe-1"},
+		{name: "collection probe object", collectionCode: http.StatusOK, collectionBody: `{"id":"probe-2"}`, want: unavailable, wantNot: "probe-1"},
+		{name: "collection entry missing id", collectionCode: http.StatusOK, collectionBody: `{"probes":[{}]}`, want: unavailable, wantNot: "probe-1"},
 		{name: "collection no content", collectionCode: http.StatusNoContent, want: unavailable, wantNot: "probe-1"},
 		{name: "collection empty body", collectionCode: http.StatusOK, want: unavailable, wantNot: "probe-1"},
 		{name: "collection whitespace body", collectionCode: http.StatusOK, collectionBody: " \n", want: unavailable, wantNot: "probe-1"},
