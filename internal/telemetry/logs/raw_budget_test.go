@@ -187,6 +187,46 @@ func TestDefaultSmallOversizedResponsesAreSummarized(t *testing.T) {
 	}
 }
 
+func TestRawServiceLogsByteLimitKeepsUnfilteredHint(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		severity []string
+		wantHint bool
+	}{
+		{name: "unfiltered", wantHint: true},
+		{name: "severity filter", severity: []string{"ERROR"}, wantHint: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lines := repeatedLines(30, "ERROR", func(int) string { return strings.Repeat("x", 2000) })
+			srv, _ := streamSearchServer(t, lines)
+			result, _, err := NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", SeverityFilters: tt.severity, Limit: 50, ResponseMode: "raw", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(result)
+			if err != nil || len(encoded) > maxRawResultBytes || result.IsError {
+				t.Fatalf("invalid bounded result: %d bytes, %v", len(encoded), err)
+			}
+			var out struct {
+				Rows []any  `json:"rows"`
+				Hint string `json:"hint"`
+			}
+			if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Rows) == 0 || len(out.Rows) >= len(lines) {
+				t.Fatalf("returned %d of %d rows, want a byte-trimmed prefix", len(out.Rows), len(lines))
+			}
+			if !strings.Contains(out.Hint, "Response limited to 32000 bytes") {
+				t.Fatalf("hint %q missing the byte-limit advice", out.Hint)
+			}
+			if got := strings.Contains(out.Hint, unfilteredServiceLogsHint); got != tt.wantHint {
+				t.Fatalf("hint %q: contains unfiltered hint = %v, want %v", out.Hint, got, tt.wantHint)
+			}
+		})
+	}
+}
+
 func TestRawDefaultFiveThousandLines(t *testing.T) {
 	lines := repeatedLines(5000, "ERROR", func(int) string { return strings.Repeat("x", 100) })
 	srv, _ := streamSearchServer(t, lines)
