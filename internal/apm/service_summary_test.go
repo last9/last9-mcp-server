@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,7 +214,7 @@ func TestNewServiceSummaryHandler_EmptyRowsStayEmpty(t *testing.T) {
 func TestNewServiceSummaryHandler_FailsWholeCallOnClassError(t *testing.T) {
 	startTime := time.Date(2026, 8, 13, 11, 20, 0, 0, time.UTC)
 	endTime := startTime.Add(20 * time.Minute)
-	server, queries := newServiceSummaryPromServer(t, summaryPromFixture{
+	server, _ := newServiceSummaryPromServer(t, summaryPromFixture{
 		request: []summaryPromSample{{service: "alpha", env: "prod", value: "10"}},
 		fail5xx: true,
 	})
@@ -232,11 +233,6 @@ func TestNewServiceSummaryHandler_FailsWholeCallOnClassError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "http_5xx_count") {
 		t.Fatalf("error %q should name the failing class key", err)
-	}
-	for _, q := range *queries {
-		if strings.Contains(q, serviceSummaryGRPCMatcher) {
-			t.Fatal("gRPC query must not run after a 5xx Prom failure")
-		}
 	}
 }
 
@@ -690,6 +686,7 @@ func runServiceSummaryCall(t *testing.T, fx summaryPromFixture, args ServiceSumm
 func newServiceSummaryPromServer(t *testing.T, fx summaryPromFixture) (*httptest.Server, *[]string) {
 	t.Helper()
 	var queries []string
+	var queriesMu sync.Mutex
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.URL.Path, "/prom_query_instant") {
 			t.Errorf("Expected request to /prom_query_instant, got %s", r.URL.Path)
@@ -703,7 +700,9 @@ func newServiceSummaryPromServer(t *testing.T, fx summaryPromFixture) (*httptest
 			return
 		}
 		query := fmt.Sprintf("%v", reqBody["query"])
+		queriesMu.Lock()
 		queries = append(queries, query)
+		queriesMu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
 		switch {

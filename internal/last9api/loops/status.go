@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"sync"
 
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/utils"
@@ -35,20 +36,45 @@ func ProbeEnabled(ctx context.Context, c *last9api.Client) (bool, error) {
 // GET /github/installation/repositories on a best-effort basis: a failed
 // lookup is logged and named in Readiness.Unavailable, never fatal.
 func FetchReadiness(ctx context.Context, c *last9api.Client) Readiness {
+	var (
+		connectors  []string
+		connErr     error
+		slackCount  *int
+		slackErr    error
+		githubCount *int
+		githubErr   error
+		wg          sync.WaitGroup
+	)
+	wg.Go(func() {
+		connectors, connErr = fetchConnectedConnectors(ctx, c)
+	})
+	wg.Go(func() {
+		slackCount, slackErr = fetchSlackChannelsCount(ctx, c)
+	})
+	wg.Go(func() {
+		githubCount, githubErr = fetchGitHubReposCount(ctx, c)
+	})
+	wg.Wait()
+
 	var r Readiness
 	unavailable := func(field string, err error) {
 		slog.WarnContext(ctx, "loops readiness lookup failed", "field", field, "error", err)
 		r.Unavailable = append(r.Unavailable, field)
 	}
-	var err error
-	if r.ConnectedConnectors, err = fetchConnectedConnectors(ctx, c); err != nil {
-		unavailable("connected_connectors", err)
+	if connErr != nil {
+		unavailable("connected_connectors", connErr)
+	} else {
+		r.ConnectedConnectors = connectors
 	}
-	if r.SlackChannelsCount, err = fetchSlackChannelsCount(ctx, c); err != nil {
-		unavailable("slack_channels_count", err)
+	if slackErr != nil {
+		unavailable("slack_channels_count", slackErr)
+	} else {
+		r.SlackChannelsCount = slackCount
 	}
-	if r.GitHubReposCount, err = fetchGitHubReposCount(ctx, c); err != nil {
-		unavailable("github_repos_count", err)
+	if githubErr != nil {
+		unavailable("github_repos_count", githubErr)
+	} else {
+		r.GitHubReposCount = githubCount
 	}
 	return r
 }

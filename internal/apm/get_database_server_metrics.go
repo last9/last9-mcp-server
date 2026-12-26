@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/sync/errgroup"
+
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/prom"
@@ -17,6 +19,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// Cap outbound PromQL fan-out when db_system is omitted (all 8 exporters total 71 queries).
+const maxDBMetricConcurrency = 12
 
 type GetDatabaseServerMetricsArgs struct {
 	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Database type from get_databases"`
@@ -237,12 +242,11 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 		}
 		probeResults := make([]probeResult, 0, len(configsToCheck))
 		var probeMu sync.Mutex
-		var probeWg sync.WaitGroup
+		var probeGroup errgroup.Group
+		probeGroup.SetLimit(maxDBMetricConcurrency)
 
 		for dbSys, exporterCfg := range configsToCheck {
-			probeWg.Add(1)
-			go func(dbSys string, exporterCfg dbExporterConfig) {
-				defer probeWg.Done()
+			probeGroup.Go(func() error {
 				variants := metricVariants(exporterCfg)
 				var selected dbMetricVariant
 				var probeErrors []error
@@ -265,14 +269,22 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 					probeError: errors.Join(probeErrors...), prefixes: prefixes,
 				})
 				probeMu.Unlock()
-			}(dbSys, exporterCfg)
+				return nil
+			})
 		}
-		probeWg.Wait()
+		_ = probeGroup.Wait()
 
-		// For available exporters, query all key metrics in parallel
+		// For available exporters, query key metrics with bounded concurrency.
+		type pendingDB struct {
+			pr      probeResult
+			metrics map[string]any
+			missing []string
+			mu      sync.Mutex
+		}
 		var results []dbResult
-		var resultsMu sync.Mutex
-		var metricsWg sync.WaitGroup
+		var pending []*pendingDB
+		var metricGroup errgroup.Group
+		metricGroup.SetLimit(maxDBMetricConcurrency)
 
 		for _, pr := range probeResults {
 			if pr.variant.Name == "" {
@@ -291,47 +303,44 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 				continue
 			}
 
-			metricsWg.Add(1)
-			go func(pr probeResult) {
-				defer metricsWg.Done()
-				metrics := make(map[string]any, len(pr.variant.KeyMetrics))
-				var missing []string
-				var metricMu sync.Mutex
-				var mWg sync.WaitGroup
-
-				for _, km := range pr.variant.KeyMetrics {
-					mWg.Add(1)
-					go func(km dbKeyMetric) {
-						defer mWg.Done()
-						val := keyMetricValue(km, queryPromInstantSeries(ctx, client, cfg, km.Query, endTime))
-						metricMu.Lock()
-						metrics[km.Name] = val
-						if val == nil {
-							missing = append(missing, km.Name)
-						}
-						metricMu.Unlock()
-					}(km)
-				}
-				mWg.Wait()
-				sort.Strings(missing)
-
-				result := dbResult{
-					DBSystem:       pr.dbSys,
-					DisplayName:    pr.exporterCfg.DisplayName,
-					Available:      true,
-					Metrics:        metrics,
-					MissingMetrics: missing,
-					Variant:        pr.variant.Name,
-				}
-				if pr.probeError != nil {
-					result.ProbeError = "metric prefix probe failed: " + pr.probeError.Error()
-				}
-				resultsMu.Lock()
-				results = append(results, result)
-				resultsMu.Unlock()
-			}(pr)
+			pdb := &pendingDB{
+				pr:      pr,
+				metrics: make(map[string]any, len(pr.variant.KeyMetrics)),
+			}
+			pending = append(pending, pdb)
+			for _, km := range pr.variant.KeyMetrics {
+				metricGroup.Go(func() error {
+					var val any
+					if ctx.Err() == nil {
+						val = keyMetricValue(km, queryPromInstantSeries(ctx, client, cfg, km.Query, endTime))
+					}
+					pdb.mu.Lock()
+					pdb.metrics[km.Name] = val
+					if val == nil {
+						pdb.missing = append(pdb.missing, km.Name)
+					}
+					pdb.mu.Unlock()
+					return nil
+				})
+			}
 		}
-		metricsWg.Wait()
+		_ = metricGroup.Wait()
+
+		for _, pdb := range pending {
+			sort.Strings(pdb.missing)
+			result := dbResult{
+				DBSystem:       pdb.pr.dbSys,
+				DisplayName:    pdb.pr.exporterCfg.DisplayName,
+				Available:      true,
+				Metrics:        pdb.metrics,
+				MissingMetrics: pdb.missing,
+				Variant:        pdb.pr.variant.Name,
+			}
+			if pdb.pr.probeError != nil {
+				result.ProbeError = "metric prefix probe failed: " + pdb.pr.probeError.Error()
+			}
+			results = append(results, result)
+		}
 
 		dbLinkMeta := deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildDatabasesLink())
 		if len(results) == 0 {
@@ -397,7 +406,7 @@ func probeMetricPrefix(ctx context.Context, client *http.Client, cfg models.Conf
 			Username: cfg.PrometheusUsername,
 			Password: cfg.PrometheusPassword,
 		},
-		Label: "__name__", Matches: []string{matchFilter}, Timestamp: endTime, Window: endTime - startTime,
+		Label: "__name__", Matches: []string{matchFilter}, Timestamp: endTime, Window: endTime - startTime, Limit: 1,
 	})
 	if err != nil {
 		return false, err
