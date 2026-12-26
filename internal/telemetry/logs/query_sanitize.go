@@ -269,8 +269,6 @@ func normalizeLogOTelID(operator, fieldRef, value, path string) (string, error) 
 	switch fieldRef {
 	case "TraceId":
 		normalized, err = otelids.NormalizeTraceID(value)
-	case "SpanId", "ParentSpanId":
-		normalized, err = otelids.NormalizeSpanID(value)
 	default:
 		return value, nil
 	}
@@ -467,7 +465,7 @@ func sanitizeLogFieldRef(fieldRef, path string) (string, error) {
 			LogValidationWrongDomainField,
 			path,
 			fmt.Sprintf(
-				"invalid log field reference %q at %s: %q is a trace-only field and is not valid in logs — use ServiceName, SeverityText, Body, attributes['…'], or resources['…']; call get_log_attributes if you need the exact field name",
+				"invalid log field reference %q at %s: %q is a trace-only field and is not valid in logs — use ServiceName, SeverityText, Body, attributes['…'] (span IDs: attributes['span_id']), or resources['…']; call get_log_attributes if you need the exact field name",
 				trimmed, path, trimmed,
 			),
 		)
@@ -489,8 +487,8 @@ func sanitizeLogFieldRef(fieldRef, path string) (string, error) {
 			LogValidationInvalidField,
 			path,
 			fmt.Sprintf(
-				"invalid log field reference %q at %s: never emit bare field names (dotted or single-token) — use attributes['%s'] or resources['%s']; only ServiceName, Body, SeverityText, Timestamp may be bare; call get_log_attributes if you need the exact field name",
-				trimmed, path, trimmed, trimmed,
+				"invalid log field reference %q at %s: never emit bare field names (dotted or single-token) — use attributes['%s'] or resources['%s']; only %s may be bare; call get_log_attributes if you need the exact field name",
+				trimmed, path, trimmed, trimmed, strings.Join(canonicalLogFields, ", "),
 			),
 		)
 	default:
@@ -509,8 +507,7 @@ func sanitizeLogFieldRef(fieldRef, path string) (string, error) {
 // canonicalLogFields are the top-level log columns referenced bare; every
 // other field must be wrapped in attributes['…'] or resources['…'].
 var canonicalLogFields = []string{
-	"ServiceName", "Body", "SeverityText", "Timestamp",
-	"TraceId", "SpanId", "ParentSpanId",
+	"ServiceName", "Body", "SeverityText", "Timestamp", "TraceId",
 }
 
 func isCanonicalLogFieldRef(fieldRef string) bool {

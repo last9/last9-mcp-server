@@ -163,7 +163,6 @@ internal/telemetry/logs/query_sanitize_test.go	5	// The count-sanity guardrail (
 internal/telemetry/logs/query_sanitize_test.go	7	// TestPrepareLogJSONQueryNonMapAggregateItemRejected verifies that a non-map
 internal/telemetry/logs/query_sanitize_test.go	4	// TestPrepareLogJSONQueryNonMapAggregateNoHTTPFanOut verifies that a get_logs
 internal/telemetry/logs/query_sanitize_test.go	4	// TestPrepareLogJSONQueryCatchAllTips verifies that inputs which pass schema
-internal/telemetry/logs/query_validate.go	5	// traceOnlyLogFields are span/trace fields that have no meaning as top-level
 internal/telemetry/logs/query_validate.go	6	// prepareLogJSONQuery validates then sanitizes a logjson pipeline, then
 internal/telemetry/logs/query_validate.go	4	// validateQuantileNumericDataflow makes one ordered pass over the sanitized
 internal/telemetry/logs/sample_body_test.go	4	// TestGetLogAttributesForPipeline_PlaintextFallbackFiveDistinctSamplesCappedAtThree
