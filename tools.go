@@ -251,7 +251,7 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 			if _, direct := gate.codeModeDirect[tool.Name]; !direct {
 				return nil
 			}
-			return registerToolInto(server, gate.argMiddleware, tool, wrapped, gate.served.Allows)
+			return registerToolWith(gate.registrar(server), tool, wrapped)
 		}
 		wrapped := withCallDeadline(gate.callTimeout, readOnly, handler)
 		_, prompted := any(new(In)).(promptedWrite)
@@ -259,7 +259,7 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 		if prompted || (!gate.disableElicitation && deletes) {
 			wrapped = confirmDestructiveWrite(gate.confirmer, tool.Name, wrapped, targetResolvers...)
 		}
-		return registerToolInto(server, gate.argMiddleware, tool, wrapped, gate.served.Allows)
+		return registerToolWith(gate.registrar(server), tool, wrapped)
 	})
 	return nil
 }
@@ -396,11 +396,6 @@ func withCallDeadline[In, Out any](timeout time.Duration, readOnly bool, handler
 	}
 }
 
-// registerTool registers one admitted tool, keeping only the description
-// routes to tools served alongside it.
-// The MCP SDK panics on invalid tool schemas; recover and return an error so
-// registerAllTools can fail fast instead of crashing the process. Number-like strings
-// sent for the tool's integer arguments are accepted as numbers.
 type toolArgPreprocessor struct {
 	envCanonical string
 	envAlias     string
@@ -475,20 +470,39 @@ func buildToolArgPreprocessor[In any](tool *mcp.Tool, served func(string) bool) 
 	return prep, active, nil
 }
 
-func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out], served func(string) bool) error {
-	return registerToolInto(server, nil, tool, handler, served)
+// toolRegistrar is what every registration of one server shares: argsMW, when
+// set, collects the tools' argument preprocessors into one middleware;
+// otherwise each tool attaches its own.
+type toolRegistrar struct {
+	server *last9mcp.Last9MCPServer
+	argsMW *toolArgMiddleware
+	served func(string) bool
 }
 
-func registerToolInto[In, Out any](server *last9mcp.Last9MCPServer, argsMW *toolArgMiddleware, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out], served func(string) bool) (err error) {
+func (g *toolGate) registrar(server *last9mcp.Last9MCPServer) toolRegistrar {
+	return toolRegistrar{server: server, argsMW: g.argMiddleware, served: g.served.Allows}
+}
+
+// registerTool registers one tool with its own argument middleware.
+func registerTool[In, Out any](server *last9mcp.Last9MCPServer, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out], served func(string) bool) error {
+	return registerToolWith(toolRegistrar{server: server, served: served}, tool, handler)
+}
+
+// registerToolWith registers one admitted tool, keeping only the description
+// routes to tools served alongside it.
+// The MCP SDK panics on invalid tool schemas; recover and return an error so
+// registerAllTools can fail fast instead of crashing the process. Number-like strings
+// sent for the tool's integer arguments are accepted as numbers.
+func registerToolWith[In, Out any](r toolRegistrar, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out]) (err error) {
 	// Serve the annotation title as the tool's title too, so clients that read
 	// either field show the same name.
 	if tool.Title == "" && tool.Annotations != nil {
 		tool.Title = tool.Annotations.Title
 	}
-	tool.Description = prompts.TrimRoutes(tool.Description, served)
+	tool.Description = prompts.TrimRoutes(tool.Description, r.served)
 	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("register %q: %v", tool.Name, r)
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("register %q: %v", tool.Name, rec)
 		}
 	}()
 	if normErr := normalizeToolInputSchema[In](tool); normErr != nil {
@@ -514,20 +528,20 @@ func registerToolInto[In, Out any](server *last9mcp.Last9MCPServer, argsMW *tool
 		nullableMaps(normalized, true)
 		tool.OutputSchema = normalized
 	}
-	if regErr := last9mcp.RegisterInstrumentedTool(server, tool, tagSystemErrors(tool.Name, withInstallRefSpan(handler))); regErr != nil {
+	if regErr := last9mcp.RegisterInstrumentedTool(r.server, tool, tagSystemErrors(tool.Name, withInstallRefSpan(handler))); regErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, regErr)
 	}
-	prep, active, prepErr := buildToolArgPreprocessor[In](tool, served)
+	prep, active, prepErr := buildToolArgPreprocessor[In](tool, r.served)
 	if prepErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, prepErr)
 	}
 	if active {
-		if argsMW != nil {
-			argsMW.byTool[tool.Name] = prep
+		if r.argsMW != nil {
+			r.argsMW.byTool[tool.Name] = prep
 		} else {
 			single := newToolArgMiddleware()
 			single.byTool[tool.Name] = prep
-			server.Server.AddReceivingMiddleware(single.middleware())
+			r.server.Server.AddReceivingMiddleware(single.middleware())
 		}
 	}
 	return nil

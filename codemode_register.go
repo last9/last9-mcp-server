@@ -166,7 +166,7 @@ func registerCodeModeTools(server *last9mcp.Last9MCPServer, gate *toolGate) erro
 		Description: prompts.SearchToolsDescription,
 		InputSchema: searchSchema,
 	}
-	if err := registerToolInto(server, gate.argMiddleware, searchTool, codemode.NewSearchToolsHandler(reg), gate.served.Allows); err != nil {
+	if err := registerToolWith(gate.registrar(server), searchTool, codemode.NewSearchToolsHandler(reg)); err != nil {
 		return err
 	}
 
@@ -176,7 +176,7 @@ func registerCodeModeTools(server *last9mcp.Last9MCPServer, gate *toolGate) erro
 		Description:  prompts.ExecuteCodeDescription,
 		OutputSchema: codemode.ExecuteCodeOutputSchema(),
 	}
-	return registerToolInto(server, gate.argMiddleware, execTool, newExecuteCodeHandler(exec), gate.served.Allows)
+	return registerToolWith(gate.registrar(server), execTool, newExecuteCodeHandler(exec))
 }
 
 func searchToolsInputSchema() (*jsonschema.Schema, error) {
