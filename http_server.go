@@ -304,6 +304,67 @@ func reject(w http.ResponseWriter, r *http.Request, msg string, status int) {
 	http.Error(w, msg, status)
 }
 
+type cachedPostBodyKey struct{}
+
+type cachedPostBody struct {
+	body          []byte
+	methodChecked bool
+	method        string
+}
+
+var (
+	initializeNeedle   = []byte("initialize")
+	eventsStreamNeedle = []byte("events/stream")
+	jsonUnicodeEscape  = []byte(`\u`)
+	jsonSlashEscape    = []byte(`\/`)
+)
+
+// In valid JSON, neither target can appear without its raw ASCII bytes unless
+// escaped with \uXXXX (or \/ for the slash in events/stream).
+func mayContainMethod(body, needle []byte, allowSlashEscape bool) bool {
+	if bytes.Contains(body, needle) {
+		return true
+	}
+	if allowSlashEscape && bytes.Contains(body, jsonSlashEscape) {
+		return true
+	}
+	return bytes.Contains(body, jsonUnicodeEscape)
+}
+
+func wantsEventsStreamCheck(r *http.Request) bool {
+	mcpMethod := strings.TrimSpace(r.Header.Get("Mcp-Method"))
+	return mcpMethod == "" || mcpMethod == "events/stream"
+}
+
+// maxBodyPrealloc caps the buffer reserved from Content-Length: this runs before
+// auth, so a client must not pin the full body limit without sending the bytes.
+const maxBodyPrealloc = 64 << 10
+
+// readBoundedBody is io.ReadAll under the SDK body limit, pre-sized from
+// Content-Length (+1 so a body of exactly that length needs no regrowth to see EOF).
+// The cap applies before the +1: net/http accepts Content-Length up to MaxInt64.
+func readBoundedBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	limited := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	size := int64(512)
+	if r.ContentLength > 0 {
+		size = min(r.ContentLength, maxBodyPrealloc-1) + 1
+	}
+	buf := make([]byte, 0, size)
+	for {
+		if len(buf) == cap(buf) {
+			buf = append(buf, 0)[:len(buf)]
+		}
+		n, err := limited.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			return buf, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
 // withClientSessions keeps initialize metadata that the stateless SDK drops:
 // initialize gets a session ID encoding it, and later requests restore it.
 func withClientSessions(next http.Handler) http.Handler {
@@ -313,7 +374,7 @@ func withClientSessions(next http.Handler) http.Handler {
 			return
 		}
 		if r.Method == http.MethodPost {
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
+			body, err := readBoundedBody(w, r)
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
 				http.Error(w, fmt.Sprintf("request body exceeds %d bytes", tooLarge.Limit), http.StatusRequestEntityTooLarge)
@@ -324,9 +385,18 @@ func withClientSessions(next http.Handler) http.Handler {
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
-			if info, apps := initializeClientSession(body); info != nil {
-				w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info, apps, requestInstallRef(r)))
+			cached := &cachedPostBody{body: body}
+			needInit := mayContainMethod(body, initializeNeedle, false)
+			needEvents := wantsEventsStreamCheck(r) && mayContainMethod(body, eventsStreamNeedle, true)
+			if needInit || needEvents {
+				method, info, apps := parsePostSessionEnvelope(body)
+				cached.methodChecked = true
+				cached.method = method
+				if info != nil {
+					w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info, apps, requestInstallRef(r)))
+				}
 			}
+			r = r.WithContext(context.WithValue(r.Context(), cachedPostBodyKey{}, cached))
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -371,8 +441,7 @@ func cancelHTTPRequestsOn(shutdown context.Context, next http.Handler) http.Hand
 	})
 }
 
-// initializeClientSession returns metadata from a single initialize request, else nil.
-func initializeClientSession(body []byte) (*mcp.Implementation, bool) {
+func parsePostSessionEnvelope(body []byte) (string, *mcp.Implementation, bool) {
 	var msg struct {
 		Method string `json:"method"`
 		Params struct {
@@ -380,10 +449,19 @@ func initializeClientSession(body []byte) (*mcp.Implementation, bool) {
 			Capabilities *mcp.ClientCapabilities `json:"capabilities"`
 		} `json:"params"`
 	}
-	if json.Unmarshal(body, &msg) != nil || msg.Method != "initialize" || msg.Params.ClientInfo == nil || msg.Params.ClientInfo.Name == "" {
-		return nil, false
+	if json.Unmarshal(body, &msg) != nil {
+		return "", nil, false
 	}
-	return msg.Params.ClientInfo, hasAppsCapability(msg.Params.Capabilities)
+	if msg.Method != "initialize" || msg.Params.ClientInfo == nil || msg.Params.ClientInfo.Name == "" {
+		return msg.Method, nil, false
+	}
+	return msg.Method, msg.Params.ClientInfo, hasAppsCapability(msg.Params.Capabilities)
+}
+
+// initializeClientSession returns metadata from a single initialize request, else nil.
+func initializeClientSession(body []byte) (*mcp.Implementation, bool) {
+	_, info, apps := parsePostSessionEnvelope(body)
+	return info, apps
 }
 
 // streamableOptions ties a tool call to its POST, so a client that cancels or
@@ -573,20 +651,42 @@ type rawStreamEnvelope struct {
 }
 
 func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request, allowed toolsets.Set) bool {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost || !wantsEventsStreamCheck(r) {
 		return false
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			http.Error(w, fmt.Sprintf("request body exceeds %d bytes", tooLarge.Limit), http.StatusRequestEntityTooLarge)
+	cached, hasCached := r.Context().Value(cachedPostBodyKey{}).(*cachedPostBody)
+	var body []byte
+	if hasCached {
+		body = cached.body
+	} else {
+		var err error
+		body, err = readBoundedBody(w, r)
+		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, fmt.Sprintf("request body exceeds %d bytes", tooLarge.Limit), http.StatusRequestEntityTooLarge)
+				return true
+			}
+			reject(w, r, "failed to read body", http.StatusBadRequest)
 			return true
 		}
-		reject(w, r, "failed to read body", http.StatusBadRequest)
-		return true
+		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
+	if hasCached && cached.methodChecked {
+		if cached.method != "events/stream" {
+			return false
+		}
+	} else {
+		if !mayContainMethod(body, eventsStreamNeedle, true) {
+			return false
+		}
+		var probe struct {
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(body, &probe) != nil || probe.Method != "events/stream" {
+			return false
+		}
+	}
 
 	var envelope rawStreamEnvelope
 	if json.Unmarshal(body, &envelope) != nil || envelope.Method != "events/stream" {

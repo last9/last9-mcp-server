@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1159,4 +1161,123 @@ func postMCP(t *testing.T, url, sessionID, body string) (int, string, string) {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, resp.Header.Get("Mcp-Session-Id"), string(raw)
+}
+
+func TestHTTPPostFastPathPreservesSemantics(t *testing.T) {
+	server := newRegisterTestServer(t)
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	handler := NewHTTPServer(server, models.Config{}, nil).Handler()
+
+	t.Run("escaped initialize mints session id", func(t *testing.T) {
+		body := `{"jsonrpc":"2.0","id":1,"method":"\u0069nitialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"esc-client","version":"1"}}}`
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || w.Header().Get(sessionIDHeader) == "" {
+			t.Fatalf("status=%d session=%q body=%s", w.Code, w.Header().Get(sessionIDHeader), w.Body.String())
+		}
+	})
+
+	for _, tc := range []struct {
+		name, sessionID, body string
+	}{
+		{"slash escape stateless", "", `{"jsonrpc":"2.0","id":2,"method":"events\/stream","params":{"name":"last9.alert.state_changed"}}`},
+		{"unicode escape session", "s1", `{"jsonrpc":"2.0","id":2,"method":"\u0065vents/stream","params":{"name":"last9.alert.state_changed"}}`},
+		{"duplicate method key", "", `{"jsonrpc":"2.0","id":2,"method":"tools/call","method":"events/stream","params":{"name":"last9.alert.state_changed"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "text/event-stream")
+			req.Header.Set("Mcp-Protocol-Version", "2025-06-18")
+			if tc.sessionID != "" {
+				req.Header.Set(sessionIDHeader, tc.sessionID)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if !strings.Contains(w.Body.String(), `"code":-32601`) {
+				t.Fatalf("status=%d body=%s, want -32601", w.Code, w.Body.String())
+			}
+		})
+	}
+
+	t.Run("oversized body with smaller content length returns 413", func(t *testing.T) {
+		body := &countingBody{Reader: strings.NewReader(strings.Repeat(" ", 2*mcp.DefaultMaxRequestBodyBytes))}
+		req := httptest.NewRequest(http.MethodPost, "/mcp", body)
+		req.ContentLength = 64
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status=%d, want 413", w.Code)
+		}
+		if body.read > mcp.DefaultMaxRequestBodyBytes+1 {
+			t.Fatalf("read %d bytes, want at most %d", body.read, mcp.DefaultMaxRequestBodyBytes+1)
+		}
+	})
+
+	// The control case shows the counting body would catch a read; only a header
+	// naming another method may skip the events/stream inspection.
+	httpServer := NewHTTPServer(server, models.Config{}, nil)
+	for _, tc := range []struct {
+		name, mcpMethod string
+		wantRead        bool
+	}{
+		{"Mcp-Method tools/call skips events/stream body read", "tools/call", false},
+		{"missing Mcp-Method reads body", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := &countingBody{Reader: strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`)}
+			req := httptest.NewRequest(http.MethodPost, "/mcp", body)
+			req.Header.Set(sessionIDHeader, "s1")
+			if tc.mcpMethod != "" {
+				req.Header.Set("Mcp-Method", tc.mcpMethod)
+			}
+			served := httpServer.tryServeEventsStream(httptest.NewRecorder(), req, nil)
+			if tc.wantRead != (body.read > 0) {
+				t.Fatalf("read %d bytes, want read=%v", body.read, tc.wantRead)
+			}
+			if !tc.wantRead && served {
+				t.Fatal("served events/stream despite Mcp-Method naming another method")
+			}
+		})
+	}
+}
+
+// A Content-Length the client never fulfils must not reserve the whole body limit up front.
+func TestReadBoundedBodyCapsPreallocation(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("0123456789"))
+	req.ContentLength = maxRequestBodyBytes
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	body, err := readBoundedBody(httptest.NewRecorder(), req)
+	runtime.ReadMemStats(&after)
+	if err != nil || string(body) != "0123456789" {
+		t.Fatalf("body=%q err=%v", body, err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
+		t.Fatalf("allocated %d bytes for a 10-byte body, want under 1 MiB", allocated)
+	}
+
+	large := strings.Repeat("x", 3*maxBodyPrealloc+7)
+	req = httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(large))
+	body, err = readBoundedBody(httptest.NewRecorder(), req)
+	if err != nil || string(body) != large {
+		t.Fatalf("large body: len=%d err=%v, want len %d", len(body), err, len(large))
+	}
+}
+
+// net/http accepts Content-Length up to MaxInt64; sizing from it must not overflow.
+func TestReadBoundedBodyHandlesMaxContentLength(t *testing.T) {
+	for _, contentLength := range []int64{math.MaxInt64, math.MaxInt64 - 1, 10} {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("0123456789"))
+		req.ContentLength = contentLength
+		body, err := readBoundedBody(httptest.NewRecorder(), req)
+		if err != nil || string(body) != "0123456789" {
+			t.Fatalf("Content-Length %d: body=%q err=%v", contentLength, body, err)
+		}
+	}
 }
