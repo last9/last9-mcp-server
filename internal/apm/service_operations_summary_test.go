@@ -126,6 +126,10 @@ func TestServiceOperationsLimit(t *testing.T) {
 		if !slices.Equal(names, tc.names) || (tc.limit == nil) != (got.TotalOperations == nil) || got.TotalOperations != nil && *got.TotalOperations != 3 {
 			t.Fatalf("unexpected response: %+v", got)
 		}
+		cut := tc.limit != nil && *tc.limit < 3
+		if cut != strings.Contains(got.Hint, "omit limit") || !cut && got.Hint != "" {
+			t.Fatalf("limit %v: hint = %q, want one only when operations were cut", tc.limit, got.Hint)
+		}
 	}
 	before := calls.Load()
 	for _, limit := range []int{0, -1} {
