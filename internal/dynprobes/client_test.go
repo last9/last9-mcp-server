@@ -28,6 +28,31 @@ func TestDynamicProbeClientRedactsUpstreamErrors(t *testing.T) {
 	}
 }
 
+// A rejected sensor URL may carry credentials in its userinfo or anywhere in an
+// unparseable string, so the configuration error must never echo the value back.
+func TestInvalidDynamicProbesURLIsNotEchoed(t *testing.T) {
+	for _, raw := range []string{
+		"ftp://u:url-secret@x.invalid",
+		"http://u:url-secret@",
+		"http://u:url-secret@[::bad",
+		"url-secret",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			res, _, err := NewListDynamicProbesHandler(nil, models.Config{DynamicProbesURL: raw})(context.Background(), nil, ListDynamicProbesArgs{})
+			if err != nil {
+				t.Fatalf("list returned handler error: %v", err)
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			if !res.IsError || !strings.Contains(text, "invalid LAST9_DYNAMIC_PROBES_URL") {
+				t.Fatalf("IsError = %v, text %q; want the invalid-URL error", res.IsError, text)
+			}
+			if strings.Contains(text, "url-secret") {
+				t.Fatalf("invalid URL error leaked the configured value: %s", text)
+			}
+		})
+	}
+}
+
 // Read tools must only report success for a usable JSON body: an empty, malformed or
 // truncated success would let an agent treat a missing list or probe as valid data.
 func TestDynamicProbeReadsRejectUnusableSuccess(t *testing.T) {
