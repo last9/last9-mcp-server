@@ -142,31 +142,35 @@ func TestBoundServiceLogsRawResultMatchesLegacy(t *testing.T) {
 	base := benchServiceLogsResponse(400)
 	base.coverageStatus = "complete"
 	base.Logs[2].Timestamp = "not-a-timestamp"
-	query := buildServiceLogsQuery("api", []string{"ERROR"}, nil)
 	bounds := serviceLogsScope{
 		start: time.UnixMilli(summaryTestStartMs).UTC(),
 		end:   time.UnixMilli(summaryTestEndMs).UTC(),
 	}
 	info := &mcp.Implementation{Name: "last9-mcp", Version: "1.0.0"}
 	meta := mcp.Meta{"reference_url": "https://app.last9.io/v2/organizations/last9/logs"}
+	envQueryHashes := map[string]string{}
 
 	for _, tc := range []struct {
 		name string
 		logs *ServiceLogsResponse
 		req  *mcp.CallToolRequest
+		env  string
 	}{
-		{"all_valid_no_tz", benchServiceLogsResponse(400), &mcp.CallToolRequest{}},
-		{"with_invalid_timestamp", base, &mcp.CallToolRequest{}},
-		{"with_timezone", benchServiceLogsResponse(400), timezoneRequest()},
+		{"all_valid_no_tz", benchServiceLogsResponse(400), &mcp.CallToolRequest{}, ""},
+		{"with_invalid_timestamp", base, &mcp.CallToolRequest{}, ""},
+		{"with_timezone", benchServiceLogsResponse(400), timezoneRequest(), ""},
 		{"oversized_first_entry", &ServiceLogsResponse{
 			Service: "api", Count: 2,
 			Logs: []LogEntry{
 				{Timestamp: "2023-11-14T22:13:20Z", Message: strings.Repeat("é", 40000)},
 				{Timestamp: "2023-11-14T22:13:21Z", Message: "small"},
 			},
-		}, &mcp.CallToolRequest{}},
+		}, &mcp.CallToolRequest{}, ""},
+		{"env_production", benchServiceLogsResponse(400), &mcp.CallToolRequest{}, "production"},
+		{"env_staging", benchServiceLogsResponse(400), &mcp.CallToolRequest{}, "staging"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			query := addServiceLogsEnvFilter(buildServiceLogsQuery("api", []string{"ERROR"}, nil), tc.env)
 			rawMap, rawRows, rawRowsComplete := buildServiceLogsProjection(tc.req, tc.logs)
 			rawJSON, err := json.Marshal(rawMap)
 			if err != nil {
@@ -214,7 +218,14 @@ func TestBoundServiceLogsRawResultMatchesLegacy(t *testing.T) {
 			if string(gotEnc) != string(wantEnc) {
 				t.Fatalf("bound result mismatch:\ngot:  %s\nwant: %s", gotEnc, wantEnc)
 			}
+			if coverage, ok := got.Meta["last9/coverage"].(map[string]any); ok {
+				envQueryHashes[tc.env] = coverage["attempted_scope"].(map[string]any)["query_sha256"].(string)
+			}
 		})
+	}
+	// Coverage is computed once per call, so it must still carry the env-scoped query.
+	if len(envQueryHashes) != 3 || envQueryHashes[""] == envQueryHashes["production"] || envQueryHashes["production"] == envQueryHashes["staging"] {
+		t.Fatalf("coverage query hashes not distinct per env: %v", envQueryHashes)
 	}
 }
 
