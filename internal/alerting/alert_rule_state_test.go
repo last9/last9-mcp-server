@@ -436,6 +436,50 @@ func TestAlertRuleStateHandler_DefaultStepWhenOmitted(t *testing.T) {
 	}
 }
 
+// Each sample looks back at most MaxAlertsMonitorWindowSeconds, so a wider step
+// leaves unobserved gaps: the default stays within it until the sample cap forces
+// more, and any step past it carries a note.
+func TestAlertRuleStateHandler_StepBeyondLookbackIsNoted(t *testing.T) {
+	const hour = MaxAlertsMonitorWindowSeconds
+	cases := []struct {
+		name        string
+		span, step  int64
+		wantSamples int
+		wantNote    bool
+	}{
+		{"default 24h", 24 * hour, 0, 25, false},
+		{"default 3d keeps full coverage", 72 * hour, 0, 73, false},
+		{"default 99h", 99 * hour, 0, 100, false},
+		{"default 100h needs more than the sample cap", 100 * hour, 0, 100, true},
+		{"default 7d hits sample cap", 168 * hour, 0, 100, true},
+		{"step at lookback", 10 * hour, hour, 11, false},
+		{"step past lookback", 10 * (hour + 1), hour + 1, 11, true},
+		{"coarsened past lookback", 168 * hour, 60, 100, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, seen := sampledTimestamps(t)
+			handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+				StartTime: ts(1718000000), EndTime: ts(1718000000 + tc.span), Step: tc.step,
+			})
+			if err != nil || result.IsError {
+				t.Fatalf("unexpected failure: err=%v result=%+v", err, result)
+			}
+			if n := len(seen()); n != tc.wantSamples {
+				t.Errorf("sampled %d points, want %d", n, tc.wantSamples)
+			}
+			var note string
+			if len(result.Content) > 1 {
+				note = result.Content[1].(*mcp.TextContent).Text
+			}
+			if got := strings.Contains(note, "firings between samples are missed"); got != tc.wantNote {
+				t.Errorf("lookback-gap note present = %v, want %v; note %q", got, tc.wantNote, note)
+			}
+		})
+	}
+}
+
 func TestAlertRuleStateHandler_AutoCoarsensStepAboveMaxPoints(t *testing.T) {
 	srv, seen := sampledTimestamps(t)
 	handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
