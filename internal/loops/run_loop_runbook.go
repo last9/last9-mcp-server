@@ -39,13 +39,17 @@ func NewRunLoopRunbookHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, err
 		}
 
-		matched := findRunbook(runbooks, target)
-		if matched == nil || !matched.IsRunbook() {
+		matches := findRunbooks(runbooks, target)
+		if len(matches) > 1 {
+			return ambiguousRunbookResult(target, matches), nil, nil
+		}
+		if len(matches) == 0 || !matches[0].IsRunbook() {
 			return utils.ToolErrorResult(fmt.Sprintf(
 				"Runbook %q not found. Only published, enabled Loops with runbook.enabled=true can be invoked. Call list_loop_runbooks to see available runbooks.",
 				target,
 			)), nil, nil
 		}
+		matched := matches[0]
 
 		if validationErr := validateRunbookInputs(matched.Runbook.Inputs, args.Inputs); validationErr != "" {
 			return utils.ToolErrorResult(fmt.Sprintf("Invalid inputs for runbook %q: %s", target, validationErr)), nil, nil
@@ -87,20 +91,33 @@ func NewRunLoopRunbookHandler(client *http.Client, cfg models.Config) func(conte
 	}
 }
 
-// findRunbook resolves exact IDs before slugs: a slug may equal another Loop's
-// ID, and matching it first would run the wrong Loop under the wrong policy.
-func findRunbook(items []apiloops.Summary, target string) *apiloops.Summary {
-	for i := range items {
-		if items[i].ID == target {
-			return &items[i]
+// findRunbooks resolves exact IDs before slugs, since a slug may equal another
+// Loop's ID. Slugs are not unique upstream, so every slug match is returned and
+// the caller refuses more than one instead of running whichever came first.
+func findRunbooks(items []apiloops.Summary, target string) []apiloops.Summary {
+	for _, item := range items {
+		if item.ID == target {
+			return []apiloops.Summary{item}
 		}
 	}
-	for i := range items {
-		if items[i].Runbook != nil && items[i].Runbook.Slug != "" && strings.EqualFold(items[i].Runbook.Slug, target) {
-			return &items[i]
+	var matches []apiloops.Summary
+	for _, item := range items {
+		if item.Runbook != nil && item.Runbook.Slug != "" && strings.EqualFold(item.Runbook.Slug, target) {
+			matches = append(matches, item)
 		}
 	}
-	return nil
+	return matches
+}
+
+func ambiguousRunbookResult(target string, matches []apiloops.Summary) *mcp.CallToolResult {
+	ids := make([]string, len(matches))
+	for i, m := range matches {
+		ids[i] = m.ID
+	}
+	return utils.ToolErrorResult(fmt.Sprintf(
+		"Runbook %q is ambiguous: %d runbooks share that slug (loop ids: %s). Re-run with the loop id of the one you mean.",
+		target, len(matches), strings.Join(ids, ", "),
+	))
 }
 
 func validateRunbookInputs(defs []apiloops.RunbookInput, inputs map[string]any) string {
