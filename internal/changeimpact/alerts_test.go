@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -181,12 +183,17 @@ func TestFetchStartedAlertsPagesHourSlicesAndDedups(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.after.String(), func(t *testing.T) {
-			var calls []alerting.AlertsMonitorQuery
+			var (
+				mu    sync.Mutex
+				calls []alerting.AlertsMonitorQuery
+			)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				ts, _ := strconv.ParseInt(r.URL.Query().Get("timestamp"), 10, 64)
 				win, _ := strconv.ParseInt(r.URL.Query().Get("window"), 10, 64)
+				mu.Lock()
 				calls = append(calls, alerting.AlertsMonitorQuery{Timestamp: ts, Window: win})
+				mu.Unlock()
 				// Every slice reports the same instance, as a rule still firing across slices does.
 				rule := alerting.AlertRuleData{RuleID: "r1", AlertGroupName: "checkout",
 					Alerts: []alerting.AlertInstance{{Since: change.Add(20 * time.Minute).Unix()}}}
@@ -199,16 +206,23 @@ func TestFetchStartedAlertsPagesHourSlicesAndDedups(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			mu.Lock()
 			if len(calls) != len(tc.wantSpans) {
+				mu.Unlock()
 				t.Fatalf("monitor calls = %+v, want %d slices", calls, len(tc.wantSpans))
 			}
+			sort.Slice(calls, func(i, j int) bool {
+				return calls[i].Timestamp > calls[j].Timestamp
+			})
 			wantEnd := end.Unix()
 			for i, c := range calls {
 				if c.Timestamp != wantEnd || c.Window != tc.wantSpans[i] {
+					mu.Unlock()
 					t.Fatalf("slice %d = %+v, want ending %d spanning %d", i, c, wantEnd, tc.wantSpans[i])
 				}
 				wantEnd -= c.Window
 			}
+			mu.Unlock()
 			if wantEnd != change.Unix() {
 				t.Fatalf("slices stop at %d, want the window start %d", wantEnd, change.Unix())
 			}
@@ -216,5 +230,189 @@ func TestFetchStartedAlertsPagesHourSlicesAndDedups(t *testing.T) {
 				t.Fatalf("started = %+v, want one deduped alert", got)
 			}
 		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Every slice request waits until all are in flight, so the peak count proves
+// overlap without a wall-clock threshold. The latest slice answers last, so
+// dedup must follow slice order, not completion order.
+func TestFetchStartedAlertsOverlapsSlicesAndDedupsLatestFirst(t *testing.T) {
+	change := time.Now().UTC().Truncate(time.Minute).Add(-5 * time.Hour)
+	end := change.Add(4 * time.Hour)
+	since := change.Add(30 * time.Minute).Unix()
+
+	slices := alertMonitorSlices(apm.TimeWindow{Start: change, End: end})
+	if len(slices) != 4 {
+		t.Fatalf("expected 4 slices, got %d", len(slices))
+	}
+	latestTS := slices[0].Timestamp
+
+	var (
+		mu         sync.Mutex
+		inFlight   int
+		peak       int
+		olderDone  int
+		allArrived = make(chan struct{})
+		olderSent  = make(chan struct{})
+	)
+	// A sequential fetch never fills the barrier; time out instead of hanging
+	// so it fails on the peak assertion.
+	wait := func(ch <-chan struct{}) {
+		select {
+		case <-ch:
+		case <-time.After(time.Second):
+		}
+	}
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			ts, _ := strconv.ParseInt(r.URL.Query().Get("timestamp"), 10, 64)
+			mu.Lock()
+			inFlight++
+			peak = max(peak, inFlight)
+			if inFlight == len(slices) {
+				close(allArrived)
+			}
+			mu.Unlock()
+			wait(allArrived)
+
+			state := "firing"
+			if ts == latestTS {
+				state = "normal"
+				wait(olderSent)
+			}
+			body, _ := json.Marshal(alerting.AlertsResponse{
+				AlertRules: []alerting.AlertRuleData{
+					{
+						RuleID:         "r1",
+						AlertGroupName: "checkout",
+						Alerts:         []alerting.AlertInstance{{State: state, LabelHash: "h1", Since: since}},
+					},
+					{
+						RuleID:         fmt.Sprintf("tie-%d", ts),
+						AlertGroupName: "checkout",
+						Alerts:         []alerting.AlertInstance{{State: "firing", LabelHash: fmt.Sprintf("t-%d", ts), Since: since + 60}},
+					},
+				},
+			})
+
+			mu.Lock()
+			inFlight--
+			if ts != latestTS {
+				olderDone++
+				if olderDone == len(slices)-1 {
+					close(olderSent)
+				}
+			}
+			mu.Unlock()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(string(body))),
+				Request:    r,
+			}, nil
+		}),
+	}
+
+	got, err := fetchStartedAlerts(context.Background(), client, testConfig("https://example.invalid"),
+		alertScope{window: apm.TimeWindow{Start: change, End: end}, services: []string{"checkout"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if peak != len(slices) {
+		t.Fatalf("peak in-flight slice requests = %d, want %d (all slices overlapping)", peak, len(slices))
+	}
+	if len(got) != 5 {
+		t.Fatalf("got %d alerts (%+v), want 5 (1 deduped r1 + 4 tie alerts)", len(got), got)
+	}
+	if got[0].RuleID != "r1" || got[0].State != "normal" {
+		t.Fatalf("got[0] = %+v, want r1 with latest slice state %q", got[0], "normal")
+	}
+	for i := 1; i < len(got)-1; i++ {
+		if got[i].RuleID >= got[i+1].RuleID {
+			t.Fatalf("tie-breaking order wrong at %d: %s >= %s", i, got[i].RuleID, got[i+1].RuleID)
+		}
+	}
+}
+
+// TestFetchStartedAlertsSliceFailureCancelsOthers fails the latest slice once
+// the others are blocked on their request context: the fetch must return that
+// error, cancel the blocked slices and wait for every request to finish.
+func TestFetchStartedAlertsSliceFailureCancelsOthers(t *testing.T) {
+	change := time.Now().UTC().Truncate(time.Minute).Add(-5 * time.Hour)
+	end := change.Add(4 * time.Hour)
+	slices := alertMonitorSlices(apm.TimeWindow{Start: change, End: end})
+	if len(slices) != 4 {
+		t.Fatalf("expected 4 slices, got %d", len(slices))
+	}
+	latestTS := slices[0].Timestamp
+
+	var (
+		mu         sync.Mutex
+		blocked    int
+		cancelled  int
+		returned   int
+		othersWait = make(chan struct{})
+	)
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			defer func() {
+				mu.Lock()
+				returned++
+				mu.Unlock()
+			}()
+			ts, _ := strconv.ParseInt(r.URL.Query().Get("timestamp"), 10, 64)
+			if ts == latestTS {
+				select {
+				case <-othersWait:
+				case <-time.After(time.Second):
+					t.Errorf("other slices were not in flight before the failing one")
+				}
+				return &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":"bad slice"}`)),
+					Request:    r,
+				}, nil
+			}
+			mu.Lock()
+			blocked++
+			if blocked == len(slices)-1 {
+				close(othersWait)
+			}
+			mu.Unlock()
+			select {
+			case <-r.Context().Done():
+				mu.Lock()
+				cancelled++
+				mu.Unlock()
+				return nil, r.Context().Err()
+			case <-time.After(5 * time.Second):
+				return nil, fmt.Errorf("slice %d was never cancelled", ts)
+			}
+		}),
+	}
+
+	got, err := fetchStartedAlerts(context.Background(), client, testConfig("https://example.invalid"),
+		alertScope{window: apm.TimeWindow{Start: change, End: end}, services: []string{"checkout"}})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if err == nil || !strings.Contains(err.Error(), "400") {
+		t.Fatalf("err = %v, want the failing slice's 400", err)
+	}
+	if got != nil {
+		t.Fatalf("got %+v, want no alerts on error", got)
+	}
+	if cancelled != len(slices)-1 {
+		t.Fatalf("cancelled slices = %d, want %d", cancelled, len(slices)-1)
+	}
+	if returned != len(slices) {
+		t.Fatalf("slice requests finished before return = %d, want %d (no leftover goroutines)", returned, len(slices))
 	}
 }
