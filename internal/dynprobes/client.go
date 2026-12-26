@@ -123,7 +123,9 @@ type probeRef struct {
 	ID string `json:"id"`
 }
 
-func (p probeRef) valid() bool { return strings.TrimSpace(p.ID) != "" }
+// valid requires a canonical ID: handlers trim the requested ID, so a padded one could
+// never match it and would let a still-listed probe pass for deleted.
+func (p probeRef) valid() bool { return p.ID != "" && p.ID == strings.TrimSpace(p.ID) }
 
 // isProbeWithID accepts a probe object whose id is exactly id, the shape of GET
 // /debug/probes/<id>: another probe's body would hand the caller the wrong captures.
