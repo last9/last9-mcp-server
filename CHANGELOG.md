@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_logs` now tells agents to wrap every named field in `attributes['…']` or `resources['…']`, never leave it bare or swap in `Body`; only top-level columns (`ServiceName`, `Body`, `SeverityText`, `Timestamp`, `TraceId`, `SpanId`, `ParentSpanId`) stay bare. Agents sometimes filtered on bare `response_time` or matched the value in `Body` instead (#1035).
+- `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
 ## [0.27.0] - 2026-12-26
 
