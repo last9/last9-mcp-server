@@ -53,7 +53,7 @@ func NewPreviewLoopHandler(client *http.Client, cfg models.Config) func(context.
 			if rejection, ok := apiloops.RejectionOf(err); ok {
 				switch rejection.StatusCode {
 				case http.StatusForbidden:
-					return roleRefusedResult("preview", "previewed",rejection.Message), nil, nil
+					return roleRefusedResult("preview", "previewed", rejection.Message), nil, nil
 				case http.StatusConflict, http.StatusUnprocessableEntity:
 					return utils.ToolErrorResult(fmt.Sprintf("Preview failed: %s", rejection.Message)), nil, nil
 				}
