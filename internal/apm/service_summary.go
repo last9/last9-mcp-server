@@ -239,9 +239,8 @@ type serviceCountScope struct {
 }
 
 // summarizeServiceCounts runs every serviceSummaryQueried class over scope and
-// joins the results per (service, env). Classes are fetched up to
-// scope.concurrency at a time, merged in serviceSummaryQueried order, and
-// errors name the first failing class in that order.
+// joins the results per (service, env), fetching up to scope.concurrency at a
+// time. Results and the first error follow serviceSummaryQueried order.
 func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models.Config, scope serviceCountScope) (map[string]*ServiceSummaryRow, error) {
 	seriesList := make([]apiPromInstantResp, len(serviceSummaryQueried))
 	errList := make([]error, len(serviceSummaryQueried))
