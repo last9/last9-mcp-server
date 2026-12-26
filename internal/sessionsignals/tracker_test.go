@@ -525,6 +525,11 @@ func legacyEmptyResult(result *mcp.CallToolResult) bool {
 	return false
 }
 
+// nestedObjects wraps inner in n single-key objects.
+func nestedObjects(n int, inner string) string {
+	return strings.Repeat(`{"a":`, n) + inner + strings.Repeat(`}`, n)
+}
+
 func TestEmptyResultMatchesLegacyDecoder(t *testing.T) {
 	payloads := []struct {
 		name string
@@ -571,6 +576,11 @@ func TestEmptyResultMatchesLegacyDecoder(t *testing.T) {
 		{"scalar_false", `false`},
 		{"empty_string", ``},
 		{"whitespace_only", "   \t\n"},
+		// encoding/json counts every container, root and arrays included, toward its 10,000 limit.
+		{"array_at_depth_limit", nestedObjects(9999, `[]`)},
+		{"array_past_depth_limit", nestedObjects(10000, `[]`)},
+		{"object_at_depth_limit", `{"x":[],"a":` + nestedObjects(9998, `{}`) + `}`},
+		{"object_past_depth_limit", `{"x":[],"a":` + nestedObjects(9999, `{}`) + `}`},
 	}
 
 	for _, tc := range payloads {
