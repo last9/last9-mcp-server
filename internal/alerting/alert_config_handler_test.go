@@ -806,11 +806,21 @@ func newAlertConfigTestServer(
 			}
 			_, _ = w.Write([]byte(`{"error":"entity lookup failed"}`))
 		default:
+			// KPI list: /entities/{entity_id}/kpis
 			// KPI lookup: /entities/{entity_id}/kpis/{kpi_id}
-			if strings.HasPrefix(r.URL.Path, "/entities/") && strings.Contains(r.URL.Path, "/kpis/") {
+			if strings.HasPrefix(r.URL.Path, "/entities/") {
 				parts := strings.Split(r.URL.Path, "/")
-				// path: ["", "entities", entityID, "kpis", kpiID]
-				if len(parts) == 5 {
+				if len(parts) == 4 && parts[3] == "kpis" {
+					kpis := make([]kpiResponse, 0, len(state.kpiResponses))
+					for _, kpi := range state.kpiResponses {
+						kpis = append(kpis, kpi)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_ = json.NewEncoder(w).Encode(kpis)
+					return
+				}
+				if len(parts) == 5 && parts[3] == "kpis" {
 					kpiID := parts[4]
 					if kpi, ok := state.kpiResponses[kpiID]; ok {
 						w.Header().Set("Content-Type", "application/json")
