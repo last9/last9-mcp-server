@@ -518,6 +518,51 @@ func TestOutcomeFromResult_EquivalenceAndEdgeCases(t *testing.T) {
 	}
 }
 
+// legacyOutcome is the generic map[string]any decode path that main ran for every
+// tool before the raw-row fast path; keys there matched case-sensitively too.
+func legacyOutcome(tool string, raw []byte) (string, string) {
+	payload, err := parseJSONPayload(raw)
+	if err != nil {
+		return "execution_error", err.Error()
+	}
+	if errText := errorTextFromPayload(payload, raw); errText != "" {
+		out := classifyErrorOutcome(tool, errText, 0)
+		return out.status, out.errorText
+	}
+	if shapeErr := responseShapeError(tool, payload); shapeErr != "" {
+		return "execution_error", shapeErr
+	}
+	return "executed", ""
+}
+
+func TestOutcomeFromResult_EnvelopeKeyCaseMatchesLegacyDecode(t *testing.T) {
+	cases := []struct {
+		tool string
+		raw  string
+	}{
+		{"prometheus_range_query", `{"Status":"success","data":{"result":[]}}`},
+		{"prometheus_range_query", `{"status":"success","Data":{"result":[]}}`},
+		{"prometheus_instant_query", `{"status":"success","data":{"Result":[{"metric":{}}]}}`},
+		{"prometheus_instant_query", `{"STATUS":"error","errorType":"bad_data"}`},
+		{"prometheus_range_query", `{"status":"error","ErrorType":"bad_data","message":"parse error"}`},
+		{"prometheus_range_query", `{"status":"success","Error":"boom","data":{"result":[]}}`},
+		{"get_logs", `{"Data":{"resultType":"streams","result":null}}`},
+		{"get_logs", `{"data":{"ResultType":"streams","result":null}}`},
+		{"get_logs", `{"Logs":[{"Body":"a"}]}`},
+		{"get_logs", `{"IsError":true,"message":"failed","logs":[]}`},
+		{"get_logs", `{"OK":false,"detail":"denied","logs":[]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.tool+" "+tc.raw, func(t *testing.T) {
+			wantStatus, wantErr := legacyOutcome(tc.tool, []byte(tc.raw))
+			out := outcomeFromResult(tc.tool, []byte(tc.raw), "", 0)
+			if out.status != wantStatus || out.errorText != wantErr {
+				t.Fatalf("got (%q, %q), legacy decode gave (%q, %q)", out.status, out.errorText, wantStatus, wantErr)
+			}
+		})
+	}
+}
+
 func TestValidatePreviewSchema_DoesNotMutateCallerMap(t *testing.T) {
 	logsPanel := map[string]any{
 		"name":   "Logs",
