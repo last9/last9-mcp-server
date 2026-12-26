@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Log tools now derive their chunk, search, and call deadlines from one 55-second budget and tell log APIs the remaining milliseconds, so downstream work stops before its caller times out (#935).
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
+### Changed
+- Log index lookups by ID (`get_logs`, `get_service_logs`, `get_log_attributes`, `get_log_patterns`, `get_service_profile`, dashboard preview/validation) cache successful index lists for 60 seconds per endpoint, region, org, token and caller, so a newly created or deleted index can take up to 60 seconds to resolve; timezone lookups for local timestamps are cached in process (#1005).
+
 ## [0.27.0] - 2026-12-26
 
 ### Added
@@ -79,7 +82,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
-- Log index lookups by ID (`get_logs`, `get_service_logs`, `get_log_attributes`, `get_log_patterns`, `get_service_profile`, dashboard preview/validation) cache successful index lists for 60 seconds per endpoint, region, org, token and caller, so a newly created or deleted index can take up to 60 seconds to resolve; timezone lookups for local timestamps are cached in process (#1005).
 - `get_alert_config` and `get_entity_alert_rules` resolve KPI queries with one entity KPI list request when an entity's rules reference two or more KPIs, instead of one request per KPI, with up to 6 entities resolved concurrently. For those entities a KPI missing from the list reads `PromQL: [lookup failed: kpi not found]` instead of the upstream HTTP 404 text, and a failed list request repeats its one error on every KPI of that entity; entities with a single KPI still show the per-KPI HTTP error. A lookup cut short by cancellation now always reads `[lookup failed: context cancelled]`, including requests already in flight, which used to show the raw HTTP client error (#988).
 - `get_alert_operations_summary` fetches the health summary and rule hygiene concurrently when `include_rules` is set; `get_alert_rule_state` resolves the request timezone once per call instead of per datapoint; the chart query guard behind `create_kpi` and `create_alert` no longer holds its lock while parsing queries and caps session-close watchers at 256 (#1008).
 - Switched `get_alerts` text formatting from quadratic string concatenation to `strings.Builder` and bounded remaining upstream response reads at 32 MiB with an explicit size-exceeded error instead of unbounded `io.ReadAll` (#1018).
