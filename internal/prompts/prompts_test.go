@@ -59,10 +59,11 @@ func TestGetAlertRuleStateDescriptionSteersDidItFireToSmallestStep(t *testing.T)
 // partial results on timeout; callers must learn each from the description.
 func TestGetAlertRuleStateDescriptionStatesStepDefaultAndPartialResults(t *testing.T) {
 	for _, want := range []string{
-		"Optional step defaults to ~25 samples, at most 3600s apart",
+		"set `step` (seconds) too",
+		"Default step: ~25 samples, more for long ranges",
 		"finer steps are coarsened",
-		"firings between samples can be missed",
-		"After 60s, returns fetched samples with a partial-result Note, or an error if none",
+		"Samples can miss firings between steps",
+		"After 60s: partial samples with a Note, or an error if none",
 	} {
 		if !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
 			t.Errorf("get_alert_rule_state description missing %q", want)

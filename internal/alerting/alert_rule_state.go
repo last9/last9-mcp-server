@@ -30,7 +30,7 @@ type AlertRuleStateRequest struct {
 	AlertGroupName string       `json:"alert_group_name,omitempty" jsonschema:"Optional regex filter by alert group name"`
 	LabelFilters   string       `json:"label_filters,omitempty" jsonschema:"Optional exact matches, comma-separated key=value, e.g. cluster=prod"`
 	State          string       `json:"state,omitempty" jsonschema:"Optional state filter (e.g. firing)"`
-	StartTime      TimestampArg `json:"start_time" jsonschema:"(Required) Inclusive RFC3339 or Unix seconds. Also converts ms, µs and ns."`
+	StartTime      TimestampArg `json:"start_time" jsonschema:"(Required) Inclusive RFC3339 or Unix seconds."`
 	EndTime        TimestampArg `json:"end_time" jsonschema:"(Required) Inclusive end, same formats as start_time"`
 	Step           int64        `json:"step,omitempty" jsonschema:"Optional seconds between samples"`
 }
