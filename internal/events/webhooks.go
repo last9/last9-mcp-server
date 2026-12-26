@@ -143,8 +143,6 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 	return err
 }
 
-// WebhookReadOnlyError returns an actionable unsupported-feature error when
-// webhook mutations are called on a read-only server.
 func WebhookReadOnlyError() *jsonrpc.Error {
 	return NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable in read-only mode", webhookUnavailableErrorData())
 }
