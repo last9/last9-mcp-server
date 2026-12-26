@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - User-token checks share the pooled outbound HTTP client instead of opening their own connections. While a token is still valid, the token manager returns it at once and refreshes in the background; callers wait only in its last 10 seconds or after it expires. Failed refreshes back off from 5 to 60 seconds, so an OAuth outage no longer causes a refresh attempt on every call. The user-token cache drops expired entries at most once a minute instead of scanning up to 10,000 entries on every cache miss (#996).
+- `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
 ## [0.27.0] - 2026-12-26
 
