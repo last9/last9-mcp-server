@@ -171,6 +171,10 @@ func PreviewLoop(ctx context.Context, c *last9api.Client, in PreviewLoopInput) (
 	if out.RunID == "" {
 		out.RunID = wire.ID
 	}
+	// The preview contract is dry-run only; never relabel a real run as a preview.
+	if (wire.DryRun != nil && !*wire.DryRun) || (wire.DryRunSnake != nil && !*wire.DryRunSnake) {
+		return nil, fmt.Errorf("%s: the API reported run %s as not a dry run; its steps may have taken real actions, so check its runs before retrying", op, out.RunID)
+	}
 	for _, s := range steps {
 		nodeID := s.NodeID
 		if nodeID == "" {
