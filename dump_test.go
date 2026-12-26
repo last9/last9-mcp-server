@@ -633,6 +633,7 @@ func TestDumpToolsRUMToolset(t *testing.T) {
 func TestDumpToolsLoopsToolset(t *testing.T) {
 	wantRead := map[string]string{
 		"get_loop":            prompts.GetLoopDescription,
+		"get_loop_run":        prompts.GetLoopRunDescription,
 		"get_loops_status":    prompts.GetLoopsStatusDescription,
 		"list_loop_templates": prompts.ListLoopTemplatesDescription,
 		"list_loops":          prompts.ListLoopsDescription,
