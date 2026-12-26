@@ -347,7 +347,8 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			notes = append(notes, "No alert rules matched the supplied filters in the sampled time range. Check rule_id, alert_group_id, rule_name and alert_group_name with get_alert_config; broaden the time range or remove other filters. An empty history does not establish whether the group or rule exists.")
 		}
 
-		// Construct final continuous timeseries for all seen rules. Gaps are zero-filled; see tool description for caveats.
+		// Construct a timeseries over the fetched samples for all seen rules. A rule absent from a
+		// fetched sample is zero-filled; unfetched samples (partial timeout) are omitted.
 		finalResults := make(map[string][]Datapoint, len(results))
 		if len(results) > 0 {
 			timestamps := make([]int64, 0, points)
