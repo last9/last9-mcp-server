@@ -43,11 +43,14 @@ func newAPIClient(client *http.Client, cfg models.Config) (*apiClient, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("invalid LAST9_DYNAMIC_PROBES_URL %q: must be an http(s) URL", cfg.DynamicProbesURL)
 	}
-	hc := client
-	if hc == nil {
-		hc = &http.Client{Timeout: defaultTimeout}
+	hc := http.Client{Timeout: defaultTimeout}
+	if client != nil {
+		hc = *client
 	}
-	return &apiClient{baseURL: base, token: strings.TrimSpace(cfg.DynamicProbesToken), http: hc}, nil
+	// Never follow redirects: Go re-sends a redirected POST or DELETE as GET, whose success
+	// would be reported as a completed write while nothing was created or deleted.
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &apiClient{baseURL: base, token: strings.TrimSpace(cfg.DynamicProbesToken), http: &hc}, nil
 }
 
 func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]byte, int, error) {
@@ -74,7 +77,10 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]by
 		return nil, 0, utils.MarkUnknownWriteOutcome(req, nil, fmt.Errorf("dynamic probes request failed: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 300 {
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, resp.StatusCode, fmt.Errorf("dynamic probes endpoint answered HTTP %d (redirect): set LAST9_DYNAMIC_PROBES_URL to the sensor's direct address", resp.StatusCode)
+	}
+	if resp.StatusCode >= 400 {
 		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, utils.NewUpstreamHTTPError(resp, "dynamic probes"))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes+1))
