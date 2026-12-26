@@ -54,6 +54,23 @@ func TestSanitizeLogJSONQueryRejectsMalformedTraceIdentifiers(t *testing.T) {
 	}
 }
 
+// Models asked for "logs for span ID …" filter TraceId on the span ID; the
+// rejection must name the log field that holds span IDs so the retry lands.
+func TestSanitizeLogJSONQuerySpanIDAsTraceIDPointsToSpanIDAttribute(t *testing.T) {
+	_, err := sanitizeLogJSONQuery(logFilterStage(map[string]interface{}{
+		"$eq": []interface{}{"TraceId", logTestSpanIDAsTraceID},
+	}))
+	if err == nil {
+		t.Fatal("expected a validation error, got nil")
+	}
+	if !strings.Contains(err.Error(), `{"$eq":["attributes['span_id']",`) {
+		t.Fatalf("error does not point to attributes['span_id']: %v", err)
+	}
+	if strings.Contains(err.Error(), logTestSpanIDAsTraceID) {
+		t.Fatalf("error leaks the identifier: %v", err)
+	}
+}
+
 func TestSanitizeLogJSONQueryLowercasesTraceIdentifiers(t *testing.T) {
 	sanitized, err := sanitizeLogJSONQuery(logFilterStage(map[string]interface{}{
 		"$eq": []interface{}{"TraceId", strings.ToUpper(logTestValidTraceID)},
