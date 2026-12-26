@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `list_loop_runbooks` lists published, enabled Loops that opted in as runbooks (`runbook.enabled`), with slug, summary, declared inputs and whether live runs are allowed. `run_loop_runbook` runs one by slug or loop id: it checks required inputs and their declared types before calling the API, defaults to `dry_run=true`, and refuses `dry_run=false` unless the runbook sets `allowLiveRun`. It is a write tool, hidden in read-only mode (#1022).
+
 ### Fixed
 - `get_logs` now tells agents to wrap every named field in `attributes['…']` or `resources['…']`, never leave it bare or swap in `Body`; only top-level columns (`ServiceName`, `Body`, `SeverityText`, `Timestamp`, `TraceId`) stay bare. Agents sometimes filtered on bare `response_time` or matched the value in `Body` instead. Bare `SpanId` and `ParentSpanId` log filters are now rejected locally with a pointer to `attributes['span_id']`, instead of passing validation and failing upstream with HTTP 400 "invalid JSON pipeline". A span ID filtered as `TraceId` is now rejected with the same pointer (#1035).
 - Log tools now derive their chunk, search, and call deadlines from one 55-second budget and tell log APIs the remaining milliseconds, so downstream work stops before its caller times out (#935).
@@ -15,7 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.27.0] - 2026-12-26
 
 ### Added
-- `list_loop_runbooks` lists published, enabled Loops that opted in as runbooks (`runbook.enabled`), with slug, summary, declared inputs and whether live runs are allowed. `run_loop_runbook` runs one by slug or loop id: it checks required inputs and their declared types before calling the API, defaults to `dry_run=true`, and refuses `dry_run=false` unless the runbook sets `allowLiveRun`. It is a write tool, hidden in read-only mode (#1022).
 - `set_loop_lifecycle` now makes clients with MCP form elicitation ask the user before a loop goes live, even when the agent already passed `confirm_live: true`; declining changes nothing. Other lifecycle changes do not prompt. Clients without elicitation cannot make a loop live (see #1023 below) (#1016).
 - `otel-instrumentation-audit` skill and MCP workflow prompt (optional `service` and `env` arguments): audits a backend service's OpenTelemetry setup against what Last9 reads (region endpoints and `Basic` auth, `service.name`, both `deployment.environment` keys, older semantic convention names, span kinds, exception events, propagation, sampling, and trace IDs on logs), with per-language traps, then confirms each finding against received telemetry with trace, metrics and log tools. Served through the skills extension and plugin bundles under the `traces`, `metrics` and `logs` toolsets together, and under `investigate` (#952).
 - `last9.changelog.published` MCP event announces new Last9 product changelog entries (`title`, `url`, `excerpt`) over `poll`, `push`, and `webhook`, under every toolset. It reads the public last9.io feed without credentials, at most once every 15 minutes per server, and its cursors stay valid for 30 days so daily or weekly pollers miss nothing (#964).
