@@ -249,6 +249,9 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				return cmp.Or(cmp.Compare(b.Throughput, a.Throughput), cmp.Compare(a.Name, b.Name), cmp.Compare(a.DBSystem, b.DBSystem), cmp.Compare(a.MessagingSystem, b.MessagingSystem), cmp.Compare(a.RPCSystem, b.RPCSystem), cmp.Compare(a.NetPeerName, b.NetPeerName))
 			})
 			details.Operations = details.Operations[:min(*args.Limit, total)]
+			if *args.Limit < total {
+				details.Hint = "limit kept the busiest operations by requests per minute; to rank by latency or errors, omit limit and sort all operations"
+			}
 		}
 		if len(operationsSummary) == 0 {
 			details.Hint = apmEmptyAdvice(
