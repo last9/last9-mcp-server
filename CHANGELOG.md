@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- User-token checks share the pooled outbound HTTP client instead of opening their own connections. While a token is still valid, the token manager returns it at once and refreshes in the background; callers wait only in its last 10 seconds or after it expires. Failed refreshes back off from 5 to 60 seconds, so an OAuth outage no longer causes a refresh attempt on every call. The user-token cache drops expired entries at most once a minute instead of scanning up to 10,000 entries on every cache miss (#996).
+
 ## [0.27.0] - 2026-12-26
 
 ### Added
@@ -34,7 +37,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
-- User-token checks share the pooled outbound HTTP client instead of opening their own connections. While a token is still valid, the token manager returns it at once and refreshes in the background; callers wait only in its last 10 seconds or after it expires. Failed refreshes back off from 5 to 60 seconds, so an OAuth outage no longer causes a refresh attempt on every call. The user-token cache drops expired entries at most once a minute instead of scanning up to 10,000 entries on every cache miss (#996).
 - `create_dashboard` now tells agents that a panel count given by the user is exact. Asked for five panels, agents sometimes created six or more (#1034).
 - `get_service_operations_summary` now returns a `hint` when `limit` cuts the list. The kept operations are the busiest by requests per minute, so an agent asked for the slowest ones could report the busiest instead; the hint tells it to omit `limit` and sort all operations (#1033).
 - `get_alerts` again says how to ask for all states and how to turn a past interval into `time_iso` and `window`. The shortened description made agents send `state: "all"`, which the server rejects, or decline an interval that one call can answer (#1030).
