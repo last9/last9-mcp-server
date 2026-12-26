@@ -166,6 +166,10 @@ func TestIsChangelogLinkEdgeCases(t *testing.T) {
 		{"https://last9.io/changelog/entry/#../../blog", true},
 		{"https://last9.io/changelog/@x", true},
 		{"https://last9.io/changelog/./", true},
+		// Boundaries: the exact prefix and one segment below it are kept; a look-alike sibling is not.
+		{"https://last9.io/changelog/", true},
+		{"https://last9.io/changelog/x", true},
+		{"https://last9.io/changelog-evil/", false},
 		// The prefix check is literal, so these spellings of the changelog are skipped.
 		{"https://last9.io/changelog", false},
 		{"https://last9.io:443/changelog/entry/", false},
