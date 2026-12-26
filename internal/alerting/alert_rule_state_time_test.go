@@ -191,7 +191,7 @@ func TestAlertRuleStateHandler_RejectsFutureSampleBeforePolling(t *testing.T) {
 	upstream := countUpstream(&hits)
 	defer upstream.Close()
 	handler := NewAlertRuleStateHandler(upstream.Client(), newAlertRuleStateTestConfig(upstream.URL))
-	start, end := now.Add(-time.Minute).Unix(), now.Add(time.Minute).Unix()
+	start, end := now.Add(-time.Minute).Unix(), now.Add(30*time.Minute).Unix()
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{StartTime: ts(start), EndTime: ts(end), Step: 60})
 	if err != nil {
 		t.Fatalf("expected IsError result, got error: %v", err)
@@ -201,7 +201,7 @@ func TestAlertRuleStateHandler_RejectsFutureSampleBeforePolling(t *testing.T) {
 	}
 	text := result.Content[0].(*mcp.TextContent).Text
 	for _, want := range []string{
-		"sample at 1718020860 (2024-06-10T12:01:00Z) is in the future",
+		"sample at 1718022600 (2024-06-10T12:30:00Z) is in the future",
 		"current time is 1718020800 (2024-06-10T12:00:00Z)",
 		"set end_time to 1718020800 or earlier",
 		"get_current_time",
@@ -243,6 +243,28 @@ func TestAlertRuleStateHandler_FutureStartRemedyMovesStartTime(t *testing.T) {
 	}
 	if got := atomic.LoadInt64(&hits); got != 0 {
 		t.Errorf("made %d upstream calls for a future window, want 0", got)
+	}
+}
+
+func TestAlertRuleStateHandler_ClampsMinorFutureEndTimeToNow(t *testing.T) {
+	now := time.Date(2024, 6, 10, 12, 0, 0, 0, time.UTC)
+	pinAlertRuleStateClock(t, now)
+
+	srv, seen := sampledTimestamps(t)
+	handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+	start, end := now.Add(-time.Minute).Unix(), now.Add(2*time.Minute).Unix()
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{StartTime: ts(start), EndTime: ts(end), Step: 60})
+	if err != nil || result.IsError {
+		t.Fatalf("unexpected failure: err=%v result=%+v", err, result)
+	}
+	if got, want := seen(), []string{"1718020740", "1718020800"}; !slices.Equal(got, want) {
+		t.Errorf("sampled timestamps = %v, want %v", got, want)
+	}
+	if len(result.Content) != 2 {
+		t.Fatalf("expected clamp note in Content[1], got %d blocks", len(result.Content))
+	}
+	if note := result.Content[1].(*mcp.TextContent).Text; !strings.Contains(note, "end_time was clamped from 2024-06-10T12:02:00Z to current time 2024-06-10T12:00:00Z") {
+		t.Errorf("unexpected clamp note: %q", note)
 	}
 }
 

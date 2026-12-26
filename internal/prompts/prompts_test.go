@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "d5db85f623fab8cdf904832dabbe646aadfbdcfbce6f1aa937ff8f4bfd6457da"
+	const want = "47d39aad5910ea358a0b9095581c556a884bc6e44fc7a39fde762037b4d390ce"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -43,6 +43,30 @@ func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 	} {
 		if !strings.Contains(prompts.GetChangeEventsDescription, want) {
 			t.Errorf("get_change_events description missing %q", want)
+		}
+	}
+}
+
+// Each sample is an instant, so short firings need the smallest step the
+// 100-sample cap allows; alert_state_since evals fail without this advice.
+func TestGetAlertRuleStateDescriptionSteersDidItFireToSmallestStep(t *testing.T) {
+	if want := "For “did it fire” use step = floor((end_time - start_time) / 100) + 1"; !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
+		t.Errorf("get_alert_rule_state description missing %q", want)
+	}
+}
+
+// The handler defaults an omitted step, coarsens past 100 samples and returns
+// partial results on timeout; callers must learn each from the description.
+func TestGetAlertRuleStateDescriptionStatesStepDefaultAndPartialResults(t *testing.T) {
+	for _, want := range []string{
+		"set `step` (seconds) too",
+		"Default step: ~25 samples, more for long ranges",
+		"finer steps are coarsened",
+		"Samples can miss firings between steps",
+		"After 60s: partial samples with a Note, or an error if none",
+	} {
+		if !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
+			t.Errorf("get_alert_rule_state description missing %q", want)
 		}
 	}
 }
@@ -397,6 +421,8 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 		{"\"function\":{\"$quantile\":[0.99,\"attributes['latency_ms']\"]},\"as\":\"p99\",\"window\":[\"24\",\"hours\"]", "must show a complete day-wise percentile window"},
 		{"\"type\":\"window_aggregate\",\"function\":{\"$quantile\":[0.99,\"attributes['latency_ms']\"]}", "must include the required stage type in the windowed percentile example"},
 		{"Day-wise: exactly ONE get_logs call over the full half-open start_time_iso/end_time_iso range with one window_aggregate; NEVER one call per day; honor requested timezone.", "must require one timezone-aware full-range day-wise call"},
+		{"Bucketed JSON Body ALWAYS: filter→parse→filter→window_aggregate", "must limit the window_aggregate rule to bucketed percentiles"},
+		{"→parse→filter→aggregate.", "must keep aggregate as the path for unbucketed percentiles"},
 		{"Never template/merge/recombine aggregated percentile rows", "must forbid client-side percentile reconstruction"},
 		{"use the canonical anchored numeric `$regex` shown", "must require the deliberate canonical numeric allowlist"},
 		{"excludes non-matching values from percentile calculations; disclose that exclusion in the answer", "must disclose the numeric filter's effect"},
@@ -704,6 +730,11 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 			name:        "get_exceptions first for a named service",
 			description: prompts.GetExceptionsInstructions,
 			phrases:     []string{"Call first, even for a named service/type."},
+		},
+		{
+			name:        "get_service_operations_summary latency ranking omits limit",
+			description: prompts.GetServiceOperationsSummaryDescription,
+			phrases:     []string{"Slowest by latency (p95/p99): ALWAYS omit `limit`", "descending locally, then take the requested count", "Busiest by throughput: pass `limit: N`"},
 		},
 	}
 
