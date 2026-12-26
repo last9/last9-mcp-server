@@ -151,8 +151,17 @@ func refRawResultSize(result *mcp.CallToolResult, info *mcp.Implementation) (int
 	return len(encoded) + sdkResultTypeBytes, err
 }
 
+// refBoundRequest holds boundRawResult's inputs for the legacy reference.
+type refBoundRequest struct {
+	full   *mcp.CallToolResult
+	budget rawResultBudget
+	info   *mcp.Implementation
+	prefix func(int) (*mcp.CallToolResult, error)
+}
+
 // refBoundRawResult is boundRawResult before this PR: it always sizes full and has no upper bound.
-func refBoundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.Implementation, prefix func(int) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
+func refBoundRawResult(req refBoundRequest) (*mcp.CallToolResult, error) {
+	full, budget, info, prefix := req.full, req.budget, req.info, req.prefix
 	n, err := refRawResultSize(full, info)
 	if err != nil {
 		return nil, err
@@ -250,7 +259,7 @@ func TestBoundRawResultMatchesLegacy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, err := refBoundRawResult(full, budget, info, prefix)
+			want, err := refBoundRawResult(refBoundRequest{full: full, budget: budget, info: info, prefix: prefix})
 			if err != nil {
 				t.Fatal(err)
 			}
