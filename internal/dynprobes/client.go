@@ -89,7 +89,13 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]by
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return nil, resp.StatusCode, fmt.Errorf("dynamic probes endpoint answered HTTP %d (redirect): set LAST9_DYNAMIC_PROBES_URL to the sensor's direct address", resp.StatusCode)
+		err := fmt.Errorf("dynamic probes endpoint answered HTTP %d (redirect): set LAST9_DYNAMIC_PROBES_URL to the sensor's direct address", resp.StatusCode)
+		if method == http.MethodGet {
+			return nil, resp.StatusCode, err
+		}
+		// The endpoint received the write and may have applied it before redirecting.
+		cause := fmt.Sprintf("the endpoint answered HTTP %d (redirect) after receiving the write", resp.StatusCode)
+		return nil, resp.StatusCode, &utils.WriteOutcomeUnknownError{Cause: cause, Err: err}
 	}
 	if resp.StatusCode >= 400 {
 		return nil, resp.StatusCode, utils.MarkUnknownWriteOutcome(req, resp, utils.NewUpstreamHTTPError(resp, "dynamic probes"))
