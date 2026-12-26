@@ -182,6 +182,39 @@ func TestRunLoopRunbook_ExactIDWinsOverEarlierSlug(t *testing.T) {
 	}
 }
 
+// The backend does not enforce unique slugs and list order shifts with edits,
+// so a slug shared by several runbooks must be refused, never resolved to one.
+func TestRunLoopRunbook_AmbiguousSlugDoesNotStartARun(t *testing.T) {
+	for _, slugs := range [][2]string{{"triage", "triage"}, {"triage", "Triage"}} {
+		t.Run(slugs[0]+"/"+slugs[1], func(t *testing.T) {
+			api, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+				"GET /loops/loops": {body: `{"loops":[
+					{"id":"loop-first","name":"First","status":"published","enabled":true,"runbook":{"enabled":true,"slug":"` + slugs[0] + `","allowLiveRun":true}},
+					{"id":"loop-second","name":"Second","status":"published","enabled":true,"runbook":{"enabled":true,"slug":"` + slugs[1] + `","allowLiveRun":true}}
+				]}`},
+				"POST /loops/loops/loop-first/runs":  {body: `{"run":{"id":"run-1","status":"running","dryRun":true}}`},
+				"POST /loops/loops/loop-second/runs": {body: `{"run":{"id":"run-2","status":"running","dryRun":true}}`},
+			})
+			result, _, err := NewRunLoopRunbookHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, RunLoopRunbookArgs{Runbook: "triage"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !result.IsError {
+				t.Fatalf("want ambiguity error, got success: %s", resultText(t, result))
+			}
+			text := resultText(t, result)
+			for _, want := range []string{"ambiguous", "loop-first", "loop-second"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("error %q missing %q", text, want)
+				}
+			}
+			if reqs := api.seen(); len(reqs) != 1 {
+				t.Fatalf("want only the list request, got %+v", reqs)
+			}
+		})
+	}
+}
+
 func TestRunLoopRunbook_ValidatesInputsAndGovernance(t *testing.T) {
 	_, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
 		"GET /loops/loops":                 {body: fakeRunbooksListBody},
