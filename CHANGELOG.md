@@ -7,7 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-
 ### Added
 - QA-only `LAST9_DOCS_INDEX_URL` overrides the docs index URL `search_docs` reads; unset keeps `https://last9.io/docs-index.json` (#989).
 
