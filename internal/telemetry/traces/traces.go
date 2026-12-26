@@ -1,6 +1,7 @@
 package traces
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -239,20 +240,46 @@ func pinnedTraceID(condition map[string]interface{}) (string, bool) {
 	return pinned, true
 }
 
+var (
+	traceIDKeyBytes      = []byte("TraceId")
+	traceIDSnakeKeyBytes = []byte("trace_id")
+	jsonUnicodeEscape    = []byte(`\u`)
+)
+
 func extractUniqueTraceIDs(result map[string]interface{}, limit int) []string {
 	data, ok := result["data"].(map[string]interface{})
 	if !ok {
 		return nil
 	}
-	seen := make(map[string]struct{})
-	var ids []string
+	var (
+		seen map[string]struct{}
+		ids  []string
+	)
+	addIDBytes := func(raw []byte) {
+		raw = bytes.TrimSpace(raw)
+		if len(raw) == 0 {
+			return
+		}
+		if seen != nil {
+			if _, exists := seen[string(raw)]; exists {
+				return
+			}
+		} else {
+			seen = make(map[string]struct{}, min(limit, 16))
+		}
+		id := string(raw)
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
 	addID := func(raw any) {
 		id, _ := raw.(string)
 		id = strings.TrimSpace(id)
 		if id == "" {
 			return
 		}
-		if _, exists := seen[id]; exists {
+		if seen == nil {
+			seen = make(map[string]struct{}, min(limit, 16))
+		} else if _, exists := seen[id]; exists {
 			return
 		}
 		seen[id] = struct{}{}
@@ -271,9 +298,8 @@ func extractUniqueTraceIDs(result map[string]interface{}, limit int) []string {
 			if len(ids) >= limit {
 				break
 			}
-			var row map[string]any
-			if json.Unmarshal(raw, &row) == nil {
-				inspectItem(row)
+			if id, ok := extractTraceIDBytesFromRaw(raw); ok {
+				addIDBytes(id)
 			}
 		}
 	case []any:
@@ -281,12 +307,123 @@ func extractUniqueTraceIDs(result map[string]interface{}, limit int) []string {
 			if len(ids) >= limit {
 				break
 			}
-			if row, ok := item.(map[string]any); ok {
+			switch row := item.(type) {
+			case map[string]any:
 				inspectItem(row)
+			case json.RawMessage:
+				if id, ok := extractTraceIDBytesFromRaw(row); ok {
+					addIDBytes(id)
+				}
 			}
 		}
 	}
 	return ids
+}
+
+func extractTraceIDBytesFromRaw(raw json.RawMessage) ([]byte, bool) {
+	if !bytes.Contains(raw, traceIDKeyBytes) &&
+		!bytes.Contains(raw, traceIDSnakeKeyBytes) &&
+		!bytes.Contains(raw, jsonUnicodeEscape) {
+		return nil, false
+	}
+	i := skipJSONWS(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
+		return nil, false
+	}
+	i = skipJSONWS(raw, i+1)
+	if i >= len(raw) || raw[i] == '}' {
+		return nil, false
+	}
+	var (
+		hasPrimary  bool
+		primaryVal  []byte
+		primaryEsc  bool
+		hasFallback bool
+		fallbackVal []byte
+		fallbackEsc bool
+	)
+	for {
+		keyEnd, keyEsc, ok := scanJSONString(raw, i)
+		if !ok {
+			return nil, false
+		}
+		if keyEsc {
+			return extractTraceIDViaMap(raw)
+		}
+		key := raw[i+1 : keyEnd-1]
+		i = skipJSONWS(raw, keyEnd)
+		if i >= len(raw) || raw[i] != ':' {
+			return nil, false
+		}
+		valStart := skipJSONWS(raw, i+1)
+		if valStart >= len(raw) {
+			return nil, false
+		}
+		var (
+			valEnd int
+			valEsc bool
+		)
+		if raw[valStart] == '"' {
+			valEnd, valEsc, ok = scanJSONString(raw, valStart)
+		} else {
+			valEnd, ok = scanJSONValue(raw, valStart, 1)
+		}
+		if !ok {
+			return nil, false
+		}
+		if bytes.Equal(key, traceIDKeyBytes) {
+			hasPrimary, primaryVal, primaryEsc = true, raw[valStart:valEnd], valEsc
+		} else if bytes.Equal(key, traceIDSnakeKeyBytes) {
+			hasFallback, fallbackVal, fallbackEsc = true, raw[valStart:valEnd], valEsc
+		}
+		i = skipJSONWS(raw, valEnd)
+		if i >= len(raw) {
+			return nil, false
+		}
+		if raw[i] == '}' {
+			break
+		}
+		if raw[i] != ',' {
+			return nil, false
+		}
+		i = skipJSONWS(raw, i+1)
+	}
+	var val []byte
+	var valEsc bool
+	if hasPrimary {
+		val, valEsc = primaryVal, primaryEsc
+	} else if hasFallback {
+		val, valEsc = fallbackVal, fallbackEsc
+	} else {
+		return nil, false
+	}
+	if len(val) < 2 || val[0] != '"' {
+		return nil, false
+	}
+	if !valEsc {
+		return val[1 : len(val)-1], true
+	}
+	var id string
+	if json.Unmarshal(val, &id) != nil {
+		return nil, false
+	}
+	return []byte(id), true
+}
+
+func extractTraceIDViaMap(raw json.RawMessage) ([]byte, bool) {
+	var row map[string]any
+	if json.Unmarshal(raw, &row) != nil {
+		return nil, false
+	}
+	if v, ok := row["TraceId"]; ok {
+		id, ok := v.(string)
+		return []byte(id), ok
+	}
+	if v, ok := row["trace_id"]; ok {
+		id, ok := v.(string)
+		return []byte(id), ok
+	}
+	return nil, false
 }
 
 func addDefaultTraceWindowMetadata(result map[string]interface{}, args GetTracesArgs) {
@@ -600,34 +737,165 @@ func isHexByte(value byte) bool {
 	return value >= '0' && value <= '9' || value >= 'a' && value <= 'f' || value >= 'A' && value <= 'F'
 }
 
-// decodeTraceQueryResponse leaves every field, and each trace in data.result,
-// as raw JSON: generic maps retain several times the wire size per trace and
-// round integers past 2^53, such as nanosecond timestamps.
+// decodeTraceQueryResponse slices fields and data.result items out of one
+// buffer: copying through intermediate RawMessage maps multiplies peak heap
+// and rounds integers past 2^53 if decoded into generic maps.
 func decodeTraceQueryResponse(body io.Reader) (map[string]interface{}, error) {
-	var fields map[string]json.RawMessage
-	if err := json.NewDecoder(body).Decode(&fields); err != nil {
+	buf, err := io.ReadAll(body)
+	if err != nil {
 		return nil, err
 	}
-	result := make(map[string]interface{}, len(fields))
-	for key, value := range fields {
-		result[key] = value
+	if cap(buf)-len(buf) > len(buf)/4 {
+		trimmed := make([]byte, len(buf))
+		copy(trimmed, buf)
+		buf = trimmed
 	}
-
-	var dataFields map[string]json.RawMessage
-	if json.Unmarshal(fields["data"], &dataFields) != nil || dataFields == nil {
+	i := skipJSONWS(buf, 0)
+	if i >= len(buf) {
+		return nil, io.EOF
+	}
+	if buf[i] != '{' {
+		return nil, fmt.Errorf("traces API response is not a JSON object")
+	}
+	result := make(map[string]interface{})
+	i = skipJSONWS(buf, i+1)
+	if i >= len(buf) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if buf[i] == '}' {
 		return result, nil
 	}
-	data := make(map[string]interface{}, len(dataFields))
-	for key, value := range dataFields {
-		data[key] = value
+	for {
+		keyEnd, keyEsc, ok := scanJSONString(buf, i)
+		if !ok {
+			return nil, fmt.Errorf("invalid traces API JSON key")
+		}
+		key, ok := decodeJSONStringToken(buf[i:keyEnd], keyEsc)
+		if !ok {
+			return nil, fmt.Errorf("invalid traces API JSON key")
+		}
+		i = skipJSONWS(buf, keyEnd)
+		if i >= len(buf) || buf[i] != ':' {
+			return nil, fmt.Errorf("invalid traces API JSON object")
+		}
+		valStart := skipJSONWS(buf, i+1)
+		if valStart >= len(buf) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		var valEnd int
+		if key == "data" && buf[valStart] == '{' {
+			var data map[string]interface{}
+			data, valEnd, ok = decodeTraceDataObject(buf, valStart)
+			if !ok {
+				return nil, fmt.Errorf("invalid traces API data object")
+			}
+			result[key] = data
+		} else {
+			valEnd, ok = scanJSONValue(buf, valStart, 1)
+			if !ok {
+				return nil, fmt.Errorf("invalid traces API JSON value")
+			}
+			result[key] = json.RawMessage(buf[valStart:valEnd:valEnd])
+		}
+		i = skipJSONWS(buf, valEnd)
+		if i >= len(buf) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		if buf[i] == '}' {
+			return result, nil
+		}
+		if buf[i] != ',' {
+			return nil, fmt.Errorf("invalid traces API JSON object")
+		}
+		i = skipJSONWS(buf, i+1)
 	}
-	result["data"] = data
+}
 
-	var items []json.RawMessage
-	if json.Unmarshal(dataFields["result"], &items) == nil {
-		data["result"] = items
+func decodeTraceDataObject(buf []byte, start int) (map[string]interface{}, int, bool) {
+	data := make(map[string]interface{})
+	i := skipJSONWS(buf, start+1)
+	if i >= len(buf) {
+		return nil, 0, false
 	}
-	return result, nil
+	if buf[i] == '}' {
+		return data, i + 1, true
+	}
+	for {
+		keyEnd, keyEsc, ok := scanJSONString(buf, i)
+		if !ok {
+			return nil, 0, false
+		}
+		key, ok := decodeJSONStringToken(buf[i:keyEnd], keyEsc)
+		if !ok {
+			return nil, 0, false
+		}
+		i = skipJSONWS(buf, keyEnd)
+		if i >= len(buf) || buf[i] != ':' {
+			return nil, 0, false
+		}
+		valStart := skipJSONWS(buf, i+1)
+		if valStart >= len(buf) {
+			return nil, 0, false
+		}
+		var valEnd int
+		if key == "result" && buf[valStart] == '[' {
+			var items []json.RawMessage
+			items, valEnd, ok = decodeTraceResultArray(buf, valStart)
+			if !ok {
+				return nil, 0, false
+			}
+			data[key] = items
+		} else if key == "result" && bytes.HasPrefix(buf[valStart:], []byte("null")) {
+			valEnd = valStart + 4
+			data[key] = ([]json.RawMessage)(nil)
+		} else {
+			valEnd, ok = scanJSONValue(buf, valStart, 2)
+			if !ok {
+				return nil, 0, false
+			}
+			data[key] = json.RawMessage(buf[valStart:valEnd:valEnd])
+		}
+		i = skipJSONWS(buf, valEnd)
+		if i >= len(buf) {
+			return nil, 0, false
+		}
+		if buf[i] == '}' {
+			return data, i + 1, true
+		}
+		if buf[i] != ',' {
+			return nil, 0, false
+		}
+		i = skipJSONWS(buf, i+1)
+	}
+}
+
+func decodeTraceResultArray(buf []byte, start int) ([]json.RawMessage, int, bool) {
+	items := make([]json.RawMessage, 0)
+	i := skipJSONWS(buf, start+1)
+	if i >= len(buf) {
+		return nil, 0, false
+	}
+	if buf[i] == ']' {
+		return items, i + 1, true
+	}
+	for {
+		valEnd, ok := scanJSONValue(buf, i, 3)
+		if !ok {
+			return nil, 0, false
+		}
+		items = append(items, json.RawMessage(buf[i:valEnd:valEnd]))
+		i = skipJSONWS(buf, valEnd)
+		if i >= len(buf) {
+			return nil, 0, false
+		}
+		if buf[i] == ']' {
+			return items, i + 1, true
+		}
+		if buf[i] != ',' {
+			return nil, 0, false
+		}
+		i = skipJSONWS(buf, i+1)
+	}
 }
 
 // extractTraceResultItems pulls the result array from a traces API response.
