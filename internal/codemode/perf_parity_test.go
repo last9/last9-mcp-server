@@ -194,7 +194,7 @@ func TestParallelFailureCancelsContextAwareSiblings(t *testing.T) {
 	})
 	exec := NewExecutor(reg, Limits{MaxConcurrency: 3})
 	start := time.Now()
-	_, err := exec.runInProcess(context.Background(), `return last9.parallel([
+	_, err := exec.Run(context.Background(), `return last9.parallel([
 		{tool: "fail_now", args: {}},
 		{tool: "wait_ctx", args: {}},
 		{tool: "wait_ctx", args: {}},
