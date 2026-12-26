@@ -192,6 +192,7 @@ func TestReadOnlyEventsOmitWebhookDelivery(t *testing.T) {
 }
 
 func TestUserScopesGateWebhookMutationsOverHTTP(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		readOnly     bool
@@ -205,6 +206,7 @@ func TestUserScopesGateWebhookMutationsOverHTTP(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			var webhookCalls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.Contains(r.URL.Path, "subscription") {
