@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `list_loop_runbooks` lists published, enabled Loops that opted in as runbooks (`runbook.enabled`), with slug, summary, declared inputs and whether live runs are allowed. `run_loop_runbook` runs one by slug or loop id: it checks required inputs and their declared types before calling the API, defaults to `dry_run=true`, and refuses `dry_run=false` unless the runbook sets `allowLiveRun`. It is a write tool, hidden in read-only mode (#1022).
+
 ### Fixed
 - `get_alert_rule_state` now makes `step` optional (defaulting to ~25 samples ending at `end_time`, but no wider than the 3600s lookback while the 100-sample cap allows), notes any step that leaves gaps past the lookback, accepts duration strings like `"5m"`, auto-coarsens steps that exceed the 100-sample cap, clamps minor future `end_time` skew (<=15m) to `now`, returns empty filtered results as `{}` with a guidance note instead of an error, and returns partial results with a note when sampling times out after fetching some samples (#1039).
 - `get_logs` now states the 4-stage pipeline for JSON `Body` percentiles (filter, parse, filter with the anchored numeric `$regex`, then `aggregate`, or `window_aggregate` when time buckets are asked for). Agents used to skip the parse stage or the time buckets (#1040).

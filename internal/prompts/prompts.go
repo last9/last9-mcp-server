@@ -240,6 +240,12 @@ var ListLoopTemplatesDescription string
 //go:embed descriptions/list_loops.md
 var ListLoopsDescription string
 
+//go:embed descriptions/list_loop_runbooks.md
+var ListLoopRunbooksDescription string
+
+//go:embed descriptions/run_loop_runbook.md
+var RunLoopRunbookDescription string
+
 //go:embed descriptions/get_loop.md
 var GetLoopDescription string
 
