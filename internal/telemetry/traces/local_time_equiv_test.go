@@ -599,3 +599,17 @@ func TestDecodeTraceQueryResponseMatchesLegacyAndRetainsNearBodySize(t *testing.
 		t.Fatalf("retained %d bytes for %d-byte body, want <= %d", retained, len(bigBody), limit)
 	}
 }
+
+// A connection cut mid-body must surface as an error, never as a shorter
+// result that looks complete.
+func TestDecodeTraceQueryResponseRejectsEveryTruncatedPrefix(t *testing.T) {
+	body := `{"status":"success","data":{"resultType":"traces","result":[{"TraceId":"abc","Name":"a\"bé","Duration":1.5e3,"Events":[[1,{"k":null}]]},{"b":true}]}}`
+	for n := 0; n < len(body); n++ {
+		prefix := body[:n]
+		_, gotErr := decodeTraceQueryResponse(strings.NewReader(prefix))
+		_, wantErr := legacyDecodeTraceQueryResponse(strings.NewReader(prefix))
+		if gotErr == nil || wantErr == nil {
+			t.Fatalf("prefix %q: gotErr=%v legacyErr=%v, want both non-nil", prefix, gotErr, wantErr)
+		}
+	}
+}
