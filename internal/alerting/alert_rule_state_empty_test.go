@@ -14,17 +14,17 @@ import (
 
 func TestAlertRuleStateHandler_EmptyIdentityFiltersThroughTransport(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		filter    string
-		value     string
-		match     bool
-		wantError bool
+		name     string
+		filter   string
+		value    string
+		match    bool
+		wantNote bool
 	}{
-		{name: "unknown group", filter: "alert_group_id", value: "missing-group", wantError: true},
-		{name: "missing exact ID", filter: "rule_id", value: "missing-rule", wantError: true},
+		{name: "unknown group", filter: "alert_group_id", value: "missing-group", wantNote: true},
+		{name: "missing exact ID", filter: "rule_id", value: "missing-rule", wantNote: true},
 		{name: "same name distinct IDs", filter: "rule_id", value: "r", match: true},
-		{name: "unknown rule", filter: "rule_name", value: "^missing-rule$", wantError: true},
-		{name: "unmatched group name", filter: "alert_group_name", value: "^missing-group$", wantError: true},
+		{name: "unknown rule", filter: "rule_name", value: "^missing-rule$", wantNote: true},
+		{name: "unmatched group name", filter: "alert_group_name", value: "^missing-group$", wantNote: true},
 		{name: "unfiltered empty"},
 		{name: "no firing rules", filter: "state", value: "firing"},
 		{name: "no matching labels", filter: "label_filters", value: "env:test"},
@@ -77,14 +77,21 @@ func TestAlertRuleStateHandler_EmptyIdentityFiltersThroughTransport(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.IsError != tc.wantError {
-				t.Fatalf("IsError = %v, want %v: %+v", res.IsError, tc.wantError, res.Content)
+			if res.IsError {
+				t.Fatalf("IsError = true, want false: %+v", res.Content)
 			}
 			if hits.Load() != 2 {
 				t.Fatalf("upstream calls = %d, want 2", hits.Load())
 			}
-			if tc.wantError {
-				text := res.Content[0].(*mcp.TextContent).Text
+			got := decodeAlertRuleStateResult(t, res)
+			if tc.wantNote {
+				if len(got) != 0 {
+					t.Fatalf("want empty result, got %v", got)
+				}
+				if len(res.Content) != 2 {
+					t.Fatalf("want 2 content blocks (empty JSON + note), got %d: %+v", len(res.Content), res.Content)
+				}
+				text := res.Content[1].(*mcp.TextContent).Text
 				for _, want := range []string{"No alert rules matched", "sampled time range", "get_alert_config", "filters"} {
 					if !strings.Contains(text, want) {
 						t.Errorf("message %q lacks %q", text, want)
@@ -92,7 +99,6 @@ func TestAlertRuleStateHandler_EmptyIdentityFiltersThroughTransport(t *testing.T
 				}
 				return
 			}
-			got := decodeAlertRuleStateResult(t, res)
 			if !tc.match {
 				if len(got) != 0 {
 					t.Fatalf("want empty result, got %v", got)
