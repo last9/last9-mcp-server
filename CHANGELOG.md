@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Log tools now derive their chunk, search, and call deadlines from one 55-second budget and tell log APIs the remaining milliseconds, so downstream work stops before its caller times out (#935).
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
+### Changed
+- Code Mode is faster: `search_tools` and `execute_code` reuse precomputed tool signatures, each inner call is prepared once, and oversized evidence is redacted and truncated without a full re-parse; in `parallel`, the first failing call now cancels context-aware sibling calls (#1006).
+
 ## [0.27.0] - 2026-12-26
 
 ### Added

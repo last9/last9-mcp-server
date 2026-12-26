@@ -145,8 +145,14 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 	dec := json.NewDecoder(stdout)
 	var writeMu sync.Mutex
 	relay := parentRelay{executor: e}
+	// cancels holds each in-flight call's cancel so the worker can stop a call
+	// whose parallel sibling failed. The worker sends a call's "cancel" only
+	// after its "call", and this loop reads them in order.
+	var cancelsMu sync.Mutex
+	cancels := make(map[int64]context.CancelFunc)
 	if err := enc.Encode(workerMessage{Type: "run", Code: code, Names: e.registry.Names(), Signatures: e.registry.Signatures(), Limits: e.limits}); err != nil {
 		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		return nil, fmt.Errorf("send script to worker: %w", err)
 	}
 	for {
@@ -168,12 +174,27 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 				writeMu.Unlock()
 				continue
 			}
+			callCtx, cancelCall := context.WithCancel(execCtx)
+			cancelsMu.Lock()
+			cancels[msg.ID] = cancelCall
+			cancelsMu.Unlock()
 			go func(msg workerMessage) {
-				response := relay.call(execCtx, msg, true)
+				response := relay.call(callCtx, msg, true)
+				cancelsMu.Lock()
+				delete(cancels, msg.ID)
+				cancelsMu.Unlock()
+				cancelCall()
 				writeMu.Lock()
 				_ = enc.Encode(response)
 				writeMu.Unlock()
 			}(msg)
+		case "cancel":
+			cancelsMu.Lock()
+			cancelCall := cancels[msg.ID]
+			cancelsMu.Unlock()
+			if cancelCall != nil {
+				cancelCall()
+			}
 		case "done":
 			_ = stdin.Close()
 			if err := cmd.Wait(); err != nil {
@@ -188,6 +209,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			return msg.Run, nil
 		default:
 			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
 			return nil, fmt.Errorf("script worker sent unknown message %q", msg.Type)
 		}
 	}
@@ -224,12 +246,12 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 		if response.Result != nil {
 			evidence = response.Result
 		}
-		evidence, evidenceTruncated := boundEvidence(redactValue(evidence), DefaultMaxEvidenceBytes)
+		evidence, evidenceTruncated := redactAndBoundEvidence(evidence, DefaultMaxEvidenceBytes)
 		refURL, links := extractMetaLinks(response.Meta)
 		r.trace.add(CallRecord{
 			Sequence:          int(msg.ID),
 			Tool:              msg.Tool,
-			Arguments:         boundArguments(redactMap(args)),
+			Arguments:         redactAndBoundMap(args, DefaultMaxArgumentsBytes),
 			Executed:          response.Executed,
 			DurationMs:        time.Since(started).Milliseconds(),
 			IsError:           response.Error != "",
@@ -253,18 +275,18 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 		response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
 		return response
 	}
-	prepared, err := entry.prepare(msg.Args)
+	prepared, err := entry.prepareCall(msg.Args)
 	if err != nil {
 		response.Error = err.Error()
 		return response
 	}
-	res, err := entry.call(ctx, prepared)
+	res, err := entry.callPrepared(ctx, prepared)
 	response.Executed = true
 	if err != nil {
 		response.Error = err.Error()
 		return response
 	}
-	response.Args = prepared
+	response.Args = prepared.Args
 	value, raw := toolResultValue(res)
 	if res != nil && len(res.Meta) > 0 {
 		refURL, links := extractMetaLinks(res.Meta)
@@ -383,7 +405,7 @@ func RunWorker(in io.Reader, out io.Writer) error {
 	var sendMu sync.Mutex
 	for _, name := range init.Names {
 		toolName := name
-		entries = append(entries, ToolEntry{Name: toolName, Signature: init.Signatures[toolName], Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+		entries = append(entries, ToolEntry{Name: toolName, Signature: init.Signatures[toolName], Call: func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
 			id := nextID.Add(1)
 			ch := make(chan workerMessage, 1)
 			pendingMu.Lock()
@@ -395,7 +417,20 @@ func RunWorker(in io.Reader, out io.Writer) error {
 			if err != nil {
 				return nil, err
 			}
-			response := <-ch
+			var response workerMessage
+			select {
+			case response = <-ch:
+			case <-ctx.Done():
+				// Ask the parent to cancel the handler, then still wait for its
+				// response so the call's outcome and validated arguments come back.
+				sendMu.Lock()
+				err := enc.Encode(workerMessage{Type: "cancel", ID: id})
+				sendMu.Unlock()
+				if err != nil {
+					return nil, err
+				}
+				response = <-ch
+			}
 			if response.Args != nil {
 				clear(args)
 				for key, value := range response.Args {
