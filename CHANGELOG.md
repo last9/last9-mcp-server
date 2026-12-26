@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `search_docs` no longer fails coalesced callers waiting on an in-flight docs index refresh when the caller that started the refresh cancels its context (#989).
+- `get_logs` now tells agents to wrap every named field in `attributes['…']` or `resources['…']`, never leave it bare or swap in `Body`; only top-level columns (`ServiceName`, `Body`, `SeverityText`, `Timestamp`, `TraceId`) stay bare. Agents sometimes filtered on bare `response_time` or matched the value in `Body` instead. Bare `SpanId` and `ParentSpanId` log filters are now rejected locally with a pointer to `attributes['span_id']`, instead of passing validation and failing upstream with HTTP 400 "invalid JSON pipeline". A span ID filtered as `TraceId` is now rejected with the same pointer (#1035).
 - Log tools now derive their chunk, search, and call deadlines from one 55-second budget and tell log APIs the remaining milliseconds, so downstream work stops before its caller times out (#935).
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
