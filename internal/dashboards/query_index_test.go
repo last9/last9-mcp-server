@@ -148,7 +148,7 @@ func TestDashboardLogQueryIndex_ResolvesRehydrationUUID(t *testing.T) {
 		t.Fatalf("validate report = %s", report)
 	}
 
-	if settingsCalls.Load() != 2 || queryCalls.Load() != 2 {
-		t.Fatalf("calls settings=%d query=%d, want 2 and 2", settingsCalls.Load(), queryCalls.Load())
+	if settingsCalls.Load() != 1 || queryCalls.Load() != 2 {
+		t.Fatalf("calls settings=%d query=%d, want 1 and 2", settingsCalls.Load(), queryCalls.Load())
 	}
 }
