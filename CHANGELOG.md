@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - User-token checks share the pooled outbound HTTP client instead of opening their own connections. While a token is still valid, the token manager returns it at once and refreshes in the background; callers wait only in its last 10 seconds or after it expires. Failed refreshes back off from 5 to 60 seconds, so an OAuth outage no longer causes a refresh attempt on every call. The user-token cache drops expired entries at most once a minute instead of scanning up to 10,000 entries on every cache miss (#996).
+- `get_alerts` again says how to ask for all states and how to turn a past interval into `time_iso` and `window`. The shortened description made agents send `state: "all"`, which the server rejects, or decline an interval that one call can answer (#1030).
 - Server instructions now tell the agent to pass an exact datasource name the user gave without calling `list_datasources` first. The general "never guess names" rule made some models list datasources before every such query (#1029).
 - Restored the RUM guidance note in server instructions clarifying that RUM apps are not APM services and should be listed first (#1025).
 - `set_loop_lifecycle` now refuses `action_mode=live` (even when `confirm_live: true`) in clients without MCP form elicitation and when `--disable_elicitation` is set, returning the loop's Last9 UI link so the user can switch it to live directly. Non-live changes (`status`, `enabled`, `action_mode=simulated`) still work (#1023).
