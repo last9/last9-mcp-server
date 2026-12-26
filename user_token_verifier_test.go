@@ -66,6 +66,11 @@ func TestUserTokenVerifierTTLStopsAtTokenExpiry(t *testing.T) {
 		t.Fatalf("checks = %d, want 1 before exp", calls.Load())
 	}
 	clock.t = exp
+	// Still inside the sweep cooldown: the expired entry is in the map, so
+	// only the lookup's own expiry check keeps it from being served.
+	if _, ok := v.entries[userTokenKey("token")]; !ok {
+		t.Fatal("expired entry was swept early; this test needs it unswept")
+	}
 	v.verify(context.Background(), "token", exp)
 	if calls.Load() != 2 {
 		t.Fatalf("checks = %d, want a re-check at exp", calls.Load())
@@ -177,11 +182,32 @@ func TestUserTokenVerifierCapsCachedTokens(t *testing.T) {
 	if calls.Load() != 4 {
 		t.Fatalf("checks = %d, want the over-cap token re-checked", calls.Load())
 	}
-	// Expired entries are swept on the next successful write, freeing room.
+	// Expired entries are swept once the sweep cooldown elapses, freeing room.
 	clock.t = clock.t.Add(userTokenVerifyTTL)
 	v.verify(context.Background(), "d", clock.t.Add(time.Hour))
 	if _, ok := v.entries[userTokenKey("d")]; !ok || len(v.entries) != 1 {
 		t.Fatalf("entries after sweep = %d, want only d", len(v.entries))
+	}
+}
+
+func TestUserTokenVerifierSweepRespectsCooldown(t *testing.T) {
+	v, _, clock := newCountingVerifier(nil)
+	v.limit = 2
+	v.verify(context.Background(), "short", clock.t.Add(5*time.Second))
+	v.verify(context.Background(), "long", clock.t.Add(time.Hour))
+
+	// Within cooldown, a miss at capacity skips the full-map sweep.
+	clock.t = clock.t.Add(10 * time.Second)
+	v.verify(context.Background(), "third", clock.t.Add(time.Hour))
+	if _, ok := v.entries[userTokenKey("third")]; ok || len(v.entries) != 2 {
+		t.Fatalf("expected cooldown to skip sweep; entries=%d", len(v.entries))
+	}
+
+	// After cooldown elapses (also past long's 1m verify TTL), expired entries are swept and third fits.
+	clock.t = clock.t.Add(userTokenSweepInterval)
+	v.verify(context.Background(), "third", clock.t.Add(time.Hour))
+	if _, ok := v.entries[userTokenKey("third")]; !ok || len(v.entries) != 1 {
+		t.Fatalf("expected sweep after cooldown to evict expired entries and keep third; entries=%d", len(v.entries))
 	}
 }
 
@@ -213,5 +239,46 @@ func TestAPIUserTokenCheck(t *testing.T) {
 	}
 	if gotToken != constants.BearerPrefix+"forged" {
 		t.Fatalf("token sent = %q, want the delegated one", gotToken)
+	}
+}
+
+// The verifier copies the shared client to set its own timeout; writing
+// through the pointer instead would shorten every tool call's timeout.
+func TestAPIUserTokenCheckLeavesSharedClientTimeout(t *testing.T) {
+	apiUserTokenCheck(models.Config{APIBaseURL: "http://127.0.0.1"})
+	if got := auth.GetHTTPClient().Timeout; got != constants.DefaultHTTPTimeout {
+		t.Fatalf("shared client Timeout = %v, want %v", got, constants.DefaultHTTPTimeout)
+	}
+}
+
+type recordingRoundTripper struct {
+	next  http.RoundTripper
+	calls atomic.Int32
+}
+
+func (r *recordingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.calls.Add(1)
+	return r.next.RoundTrip(req)
+}
+
+// A verifier with its own client would open one connection pool per verifier
+// and churn connections on every cache miss.
+func TestAPIUserTokenCheckUsesSharedTransport(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer api.Close()
+	shared := auth.GetHTTPClient()
+	recorder := &recordingRoundTripper{next: shared.Transport}
+	shared.Transport = recorder
+	t.Cleanup(func() { shared.Transport = recorder.next })
+
+	cfg := models.Config{APIBaseURL: api.URL, TokenManager: &auth.TokenManager{AccessToken: "configured", ExpiresAt: time.Now().Add(time.Hour)}}
+	check := apiUserTokenCheck(cfg)
+	if err := check(context.Background(), "delegated"); err != nil {
+		t.Fatalf("check = %v", err)
+	}
+	if recorder.calls.Load() != 1 {
+		t.Fatalf("shared transport calls = %d, want 1", recorder.calls.Load())
 	}
 }
