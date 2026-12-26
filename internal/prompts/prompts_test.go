@@ -700,6 +700,11 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 			description: prompts.GetLogsDescription,
 			phrases:     []string{"Before any percentile aggregation, filter `ServiceName` to an exact service named by the user"},
 		},
+		{
+			name:        "get_exceptions first for a named service",
+			description: prompts.GetExceptionsInstructions,
+			phrases:     []string{"Call first, even for a named service/type."},
+		},
 	}
 
 	for _, check := range checks {

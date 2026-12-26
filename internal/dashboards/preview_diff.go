@@ -30,17 +30,39 @@ func checkPreviewPanelIDs(dashboard map[string]any) error {
 	return nil
 }
 
+func indexPanelPositions(panels []any) map[string]int {
+	index := make(map[string]int, len(panels))
+	for i, raw := range panels {
+		panel, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, ok := panel["id"].(string)
+		if !ok {
+			continue
+		}
+		if _, exists := index[id]; !exists {
+			index[id] = i
+		}
+	}
+	return index
+}
+
 func previewPanelDiff(before, after map[string]any, changes []patchChange) *previewDiff {
 	diff := &previewDiff{PanelsAdded: []previewPanelRef{}, PanelsChanged: []previewPanelRef{}, PanelsRemoved: []previewPanelRef{}, Changes: changes}
 	oldPanels := asAnySlice(before["panels"])
 	newPanels := asAnySlice(after["panels"])
+	oldByID := indexPanelPositions(oldPanels)
+	newByID := indexPanelPositions(newPanels)
 	for index, raw := range newPanels {
 		panel, _ := raw.(map[string]any)
 		id, _ := panel["id"].(string)
 		ref := previewPanelRef{ID: id, Index: index}
 		oldIndex := -1
 		if id != "" {
-			oldIndex = findPanel(oldPanels, id)
+			if idx, ok := oldByID[id]; ok {
+				oldIndex = idx
+			}
 		}
 		if oldIndex < 0 {
 			diff.PanelsAdded = append(diff.PanelsAdded, ref)
@@ -51,7 +73,7 @@ func previewPanelDiff(before, after map[string]any, changes []patchChange) *prev
 	for index, raw := range oldPanels {
 		panel, _ := raw.(map[string]any)
 		id, _ := panel["id"].(string)
-		if findPanel(newPanels, id) < 0 {
+		if _, ok := newByID[id]; !ok {
 			diff.PanelsRemoved = append(diff.PanelsRemoved, previewPanelRef{ID: id, Index: index})
 		}
 	}
