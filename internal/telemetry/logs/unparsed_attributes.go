@@ -54,7 +54,6 @@ type unparsedAttributeCheck struct {
 	index          string
 }
 
-// unparsedAttributeQuery is what discovery needs from one check, independent of window.
 type unparsedAttributeQuery struct {
 	unparsedAttributeCheck
 	references []string
