@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -122,6 +124,26 @@ func TestDynamicProbeTransportErrorsDoNotEchoURL(t *testing.T) {
 	for tool, text := range probeToolErrors(t, client, models.Config{DynamicProbesURL: "https://sensor.invalid/url-secret"}) {
 		if !strings.Contains(text, "injected dial failure") || strings.Contains(text, "url-secret") {
 			t.Errorf("%s: %q; want the transport failure without the request URL", tool, text)
+		}
+	}
+}
+
+// Unwrapping *url.Error must keep a client timeout classifiable: a write that timed out
+// may have been applied, so it stays an unknown outcome.
+func TestDynamicProbeWriteTimeoutIsUnknownOutcome(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+
+	client := &http.Client{Timeout: 50 * time.Millisecond}
+	cfg := models.Config{DynamicProbesURL: srv.URL}
+	_, _, createErr := NewCreateDynamicProbeHandler(client, cfg)(context.Background(), nil, CreateDynamicProbeArgs{ServiceName: "checkout"})
+	_, _, deleteErr := NewDeleteDynamicProbeHandler(client, cfg)(context.Background(), nil, ProbeIDArgs{ProbeID: "probe-1"})
+	for tool, err := range map[string]error{"create": createErr, "delete": deleteErr} {
+		var unknown *utils.WriteOutcomeUnknownError
+		if !errors.As(err, &unknown) || unknown.Cause != "the request timed out" {
+			t.Errorf("%s: err = %v; want an unknown outcome caused by the timeout", tool, err)
 		}
 	}
 }

@@ -44,6 +44,11 @@ func newAPIClient(client *http.Client, cfg models.Config) (*apiClient, error) {
 		// The value is not quoted back: it may carry credentials in its userinfo.
 		return nil, errors.New("invalid LAST9_DYNAMIC_PROBES_URL: must be an http(s) URL with a host")
 	}
+	// Go keeps a URL's username in transport errors, and a query or fragment would swallow
+	// the API path appended to the base URL.
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("invalid LAST9_DYNAMIC_PROBES_URL: must not contain userinfo, a query or a fragment; set credentials in LAST9_DYNAMIC_PROBES_TOKEN")
+	}
 	hc := http.Client{Timeout: defaultTimeout}
 	if client != nil {
 		hc = *client
@@ -75,7 +80,12 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]by
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, 0, utils.MarkUnknownWriteOutcome(req, nil, fmt.Errorf("dynamic probes request failed: %w", err))
+		// Drop the *url.Error wrapper, which quotes the request URL: the base path may carry a secret.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, 0, utils.MarkUnknownWriteOutcome(req, nil, fmt.Errorf("dynamic probes request failed: %s %s: %w", method, path, err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
