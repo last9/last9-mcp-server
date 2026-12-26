@@ -4,10 +4,15 @@ name: Tests
 on:
   push:
     branches:
-      - "**"
+      - main
+      - "release-**"
   pull_request:
     branches:
       - "**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release-') }}
 
 permissions:
   contents: read
@@ -16,6 +21,7 @@ jobs:
   tare:
     name: MCP tool token budget
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       data: ${{ steps.measure.outputs.comment-data }}
     steps:
@@ -93,6 +99,7 @@ jobs:
       github.event.pull_request.user.login != 'dependabot[bot]' &&
       github.actor != 'dependabot[bot]' && needs.tare.outputs.data != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       pull-requests: write
     concurrency: tare-comment-${{ github.event.pull_request.number }}
@@ -105,6 +112,7 @@ jobs:
     name: MCP tool contract
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -153,6 +161,7 @@ jobs:
   skill-validation:
     name: Validate Agent Skills
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -181,6 +190,7 @@ jobs:
   test:
     name: Run Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@v4

@@ -4,10 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func validatePluginManifestKeys(raw []byte) error {
@@ -226,7 +231,12 @@ func TestMarketplaceRejectsConnectionSettings(t *testing.T) {
 
 func releaseWorkflowJobs(t *testing.T) map[string]string {
 	t.Helper()
-	raw, err := os.ReadFile(".github/workflows/release.yaml")
+	return workflowJobs(t, ".github/workflows/release.yaml")
+}
+
+func workflowJobs(t *testing.T, path string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,4 +332,256 @@ func TestRegistryPublishWaitsForNpmPropagation(t *testing.T) {
 	if login < 0 || login < wait || login > publish {
 		t.Error("publish-mcp-registry must authenticate after the npm wait and before publishing; a token from before the wait can expire")
 	}
+}
+
+// Setup steps share the job budget with `go test`, so a job deadline at or
+// near the Go timeout kills a stalled suite before Go dumps goroutine stacks.
+func TestJobDeadlinesLeaveHeadroomAboveGoTestTimeouts(t *testing.T) {
+	const headroomMinutes = 5
+	jobTimeout := regexp.MustCompile(`(?m)^    timeout-minutes: (\d+)$`)
+	goTestTimeout := regexp.MustCompile(`go test [^\n]*-timeout (\d+)m`)
+	for _, path := range []string{".github/workflows/release.yaml", ".github/workflows/test.yaml"} {
+		for name, job := range workflowJobs(t, path) {
+			goTests := goTestTimeout.FindAllStringSubmatch(job, -1)
+			if len(goTests) == 0 {
+				continue
+			}
+			deadline := jobTimeout.FindStringSubmatch(job)
+			if deadline == nil {
+				t.Errorf("%s: job %s runs go test without timeout-minutes", path, name)
+				continue
+			}
+			var testMinutes int
+			for _, m := range goTests {
+				testMinutes += atoiOrFatal(t, m[1])
+			}
+			if limit := atoiOrFatal(t, deadline[1]); limit < testMinutes+headroomMinutes {
+				t.Errorf("%s: job %s has timeout-minutes %d; go test timeouts total %dm, so it needs at least %d",
+					path, name, limit, testMinutes, testMinutes+headroomMinutes)
+			}
+		}
+	}
+}
+
+// workflowValue decodes the workflow at path and returns the value at keys.
+func workflowValue(t *testing.T, path string, keys ...string) any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var value any
+	if err := yaml.Unmarshal(raw, &value); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	for _, key := range keys {
+		node, ok := value.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: %s is not a mapping", path, key)
+		}
+		if value, ok = node[key]; !ok {
+			t.Fatalf("%s: missing %s", path, strings.Join(keys, "."))
+		}
+	}
+	return value
+}
+
+// Reverting any of these gates leaves the workflows valid while closed
+// unmerged PRs regain the release suite or PR pushes regain duplicate runs.
+func TestWorkflowRunGates(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+		keys []string
+		want any
+	}{
+		{
+			name: "release tests run only for merged PRs and release branch pushes",
+			path: ".github/workflows/release.yaml",
+			keys: []string{"jobs", "test", "if"},
+			want: "(github.event_name == 'pull_request' && github.event.pull_request.merged == true) || " +
+				"(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release-'))",
+		},
+		{
+			name: "CI push runs only on branches without a PR run",
+			path: ".github/workflows/test.yaml",
+			keys: []string{"on", "push", "branches"},
+			want: []any{"main", "release-**"},
+		},
+		{
+			name: "CI runs share one group per PR or ref",
+			path: ".github/workflows/test.yaml",
+			keys: []string{"concurrency", "group"},
+			want: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}",
+		},
+		{
+			name: "CI cancels superseded runs except on main and release branches",
+			path: ".github/workflows/test.yaml",
+			keys: []string{"concurrency", "cancel-in-progress"},
+			want: "${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release-') }}",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := workflowValue(t, tc.path, tc.keys...); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s: %s = %#v, want %#v", tc.path, strings.Join(tc.keys, "."), got, tc.want)
+			}
+		})
+	}
+}
+
+func atoiOrFatal(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The gha cache backend needs the runner's cache URL and token, which only
+// actions receive; a `docker buildx build --cache-to type=gha` in a run: step
+// fails the build and so blocks the image push.
+func TestDockerBuildCacheGoesThroughBuildPushAction(t *testing.T) {
+	job := requireJobContains(t, releaseWorkflowJobs(t), "build-docker",
+		"uses: docker/setup-buildx-action@v3",
+		"uses: docker/build-push-action@v6",
+		"cache-from: type=gha,scope=mcp-${{ matrix.arch }}",
+		"cache-to: type=gha,mode=max,scope=mcp-${{ matrix.arch }}",
+		"push: true",
+	)
+	for _, flag := range []string{"--cache-from", "--cache-to"} {
+		if strings.Contains(job, flag) {
+			t.Errorf("build-docker passes %s on the CLI; run: steps have no gha cache credentials", flag)
+		}
+	}
+}
+
+// Cache mounts are not exported to the gha cache, and release runners start
+// empty. A mount at /go/pkg/mod would keep downloaded modules out of the
+// cached `go mod download` layer and hide them from the build step.
+func TestDockerfileKeepsModulesInCachedLayer(t *testing.T) {
+	raw, err := os.ReadFile("Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "target=/go/pkg/mod") {
+		t.Error("Dockerfile must not cache-mount /go/pkg/mod; modules belong in the layer the gha cache restores")
+	}
+}
+
+// stepRunScript returns the block `run: |` script of the named step in job,
+// with the step's indentation removed.
+func stepRunScript(t *testing.T, job, step string) string {
+	t.Helper()
+	start := strings.Index(job, "- name: "+step+"\n")
+	if start < 0 {
+		t.Fatalf("job has no %q step", step)
+	}
+	body := job[start+len("- name: "):]
+	if next := strings.Index(body, "- name: "); next >= 0 {
+		body = body[:next]
+	}
+	_, script, ok := strings.Cut(body, "run: |\n")
+	if !ok {
+		t.Fatalf("step %q has no block run: script", step)
+	}
+	const indent = "          "
+	var lines []string
+	for _, line := range strings.Split(script, "\n") {
+		if line != "" && !strings.HasPrefix(line, indent) {
+			break
+		}
+		lines = append(lines, strings.TrimPrefix(line, indent))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// tag-and-release pushes the version tag before GoReleaser runs, so a rerun
+// after a timeout reaches the tag step with the tag already on the remote.
+// It must resume when that tag marks the merge commit and refuse otherwise.
+func TestReleaseTagStepResumesOnlyAtMergeCommit(t *testing.T) {
+	for _, tool := range []string{"bash", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed: %v", tool, err)
+		}
+	}
+	script := stepRunScript(t, releaseWorkflowJobs(t)["tag-and-release"], "Create tag if version changed")
+	if strings.Contains(script, "${{") {
+		t.Fatal("tag step must read TAG and MERGE_SHA from env, not interpolate expressions into the script")
+	}
+
+	const tag = "v9.9.9"
+	cases := []struct {
+		name       string
+		existingAt string // "", "merge" or "other": where the remote tag points before the step runs
+		wantErr    bool
+	}{
+		{name: "first run creates the tag"},
+		{name: "rerun resumes at the merge commit", existingAt: "merge"},
+		{name: "rerun refuses a tag on another commit", existingAt: "other", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			git := func(wd string, args ...string) string {
+				t.Helper()
+				cmd := exec.Command("git", args...)
+				cmd.Dir = wd
+				cmd.Env = isolatedGitEnv()
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			src := filepath.Join(dir, "src")
+			remote := filepath.Join(dir, "remote.git")
+			work := filepath.Join(dir, "work")
+			git(dir, "init", "-q", "-b", "main", src)
+			git(src, "commit", "-q", "--allow-empty", "-m", "other")
+			other := git(src, "rev-parse", "HEAD")
+			git(src, "commit", "-q", "--allow-empty", "-m", "merge")
+			merge := git(src, "rev-parse", "HEAD")
+			switch tc.existingAt {
+			case "merge":
+				git(src, "tag", tag, merge)
+			case "other":
+				git(src, "tag", tag, other)
+			}
+			git(dir, "clone", "-q", "--bare", src, remote)
+			git(dir, "clone", "-q", remote, work)
+			git(work, "checkout", "-q", merge)
+
+			cmd := exec.Command("bash", "-e", "-c", script)
+			cmd.Dir = work
+			cmd.Env = append(isolatedGitEnv(), "TAG="+tag, "MERGE_SHA="+merge)
+			out, err := cmd.CombinedOutput()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("tag step accepted %s on a commit other than the merge commit\n%s", tag, out)
+				}
+				if got := git(remote, "rev-parse", tag+"^{commit}"); got != other {
+					t.Errorf("remote %s moved to %s; the step must not rewrite an existing tag", tag, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("tag step failed: %v\n%s", err, out)
+			}
+			if got := git(remote, "rev-parse", tag+"^{commit}"); got != merge {
+				t.Errorf("remote %s points to %s, want merge commit %s", tag, got, merge)
+			}
+		})
+	}
+}
+
+// isolatedGitEnv keeps the developer's git config and hooks out of the test.
+func isolatedGitEnv() []string {
+	return append(os.Environ(),
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+	)
 }
