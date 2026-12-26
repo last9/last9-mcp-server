@@ -409,7 +409,7 @@ func panelFailureRecord(panel map[string]any, err error) map[string]any {
 		"name":               name,
 		"visualization_type": panelVizType(panel),
 		"classification":     "query",
-		"targets":            []map[string]any{failureTarget(0, err)},
+		"targets":            []any{failureTarget(0, err)},
 	}
 }
 
@@ -430,7 +430,7 @@ func malformedPanelRecord(index int, raw any) map[string]any {
 		"name":               nil,
 		"visualization_type": nil,
 		"classification":     "query",
-		"targets": []map[string]any{invalidQueryTarget(
+		"targets": []any{invalidQueryTarget(
 			0, fmt.Sprintf("panels[%d] must be an object, got %T", index, raw),
 		)},
 	}

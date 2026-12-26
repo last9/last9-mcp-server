@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sync/singleflight"
 
@@ -88,7 +89,7 @@ func (c *logIndexCache) resolve(ctx context.Context, exec *validateExecutor, ind
 
 		resolved, err := logindex.Resolve(ctx, exec.client, exec.cfg, index)
 		// Cache successes and deterministic failures, leaving transient system errors retryable.
-		if err == nil || !utils.IsSystemError(err) {
+		if ctx.Err() == nil && (err == nil || !utils.IsSystemError(err)) {
 			c.mu.Lock()
 			c.entries[key] = logIndexEntry{resolved: resolved, err: err}
 			c.mu.Unlock()
@@ -282,10 +283,8 @@ func readCappedResponseBody(r io.Reader) ([]byte, error) {
 }
 
 func outcomeFromHTTPError(tool string, body []byte, statusCode, durationMs int) executionOutcome {
-	if len(body) > errorClipLimit {
-		body = body[:errorClipLimit]
-	}
-	errText := clipError(fmt.Sprintf("HTTP %d: %s", statusCode, body))
+	sanitized := utils.SanitizeUpstreamBody(string(body))
+	errText := clipError(fmt.Sprintf("HTTP %d: %s", statusCode, sanitized))
 	return classifyErrorOutcome(tool, errText, durationMs)
 }
 
@@ -747,12 +746,20 @@ func clipError(text string) string {
 	if len(text) <= errorClipLimit {
 		return text
 	}
-	return text[:errorClipLimit] + "…"
+	cut := errorClipLimit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "…"
 }
 
 func clipErrorBytes(text []byte) string {
 	if len(text) <= errorClipLimit {
 		return string(text)
 	}
-	return string(text[:errorClipLimit]) + "…"
+	cut := errorClipLimit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return string(text[:cut]) + "…"
 }

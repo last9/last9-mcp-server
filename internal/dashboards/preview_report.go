@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -26,7 +25,8 @@ const (
 )
 
 func previewPanels(ctx context.Context, exec *validateExecutor, parsed *validatedDashboardArgs) (map[string]any, error) {
-	definitionErr := validateDashboardVariables(parsed.definition)
+	normDash := normalizePreviewDashboard(parsed.definition)
+	definitionErr := validateDashboardVariables(normDash)
 	if definitionErr != nil {
 		return invalidPreviewReport(parsed, definitionErr), nil
 	}
@@ -45,14 +45,23 @@ func previewPanels(ctx context.Context, exec *validateExecutor, parsed *validate
 		panel["status"] = previewPanelStatus(panel)
 		definition := asAnySlice(parsed.definition["panels"])[index]
 		panelDefinition, _ := definition.(map[string]any)
-		if err := errors.Join(validatePreviewPanel(definition), checkQueriesQueryTypes(panelDefinition["queries"])); err != nil {
+		var schemaErr, typeErr error
+		if panelDefinition != nil {
+			normPanel := normalizePreviewPanel(panelDefinition)
+			schemaErr = validateNormalizedPreviewPanel(normPanel)
+			typeErr = checkQueriesQueryTypes(normPanel["queries"])
+		} else {
+			schemaErr = validatePreviewPanel(definition)
+			typeErr = checkQueriesQueryTypes(nil)
+		}
+		if err := errors.Join(schemaErr, typeErr); err != nil {
 			panel["status"] = "error"
 			panel["definition_error"] = err.Error()
 		}
 	}
 	validation := report["summary"].(map[string]any)
 	validation["definition_error"] = nil
-	if err := errors.Join(validatePreviewDashboard(parsed.definition), checkDashboardQueryTypes(parsed.definition)); err != nil {
+	if err := errors.Join(validateNormalizedPreviewDashboard(normDash), checkDashboardQueryTypes(normDash)); err != nil {
 		validation["overall"] = "fail"
 		validation["definition_error"] = err.Error()
 	}
@@ -155,113 +164,69 @@ func compilePreviewSchema(definition map[string]any) (*jsonschema.Resolved, erro
 }
 
 func validatePreviewDashboard(value any) error {
+	if dashboard, ok := value.(map[string]any); ok {
+		return validateNormalizedPreviewDashboard(normalizePreviewDashboard(dashboard))
+	}
+	return validateNormalizedPreviewDashboard(value)
+}
+
+func validateNormalizedPreviewDashboard(value any) error {
 	resolved, err := resolvedDashboardSchema()
 	if err != nil {
 		return err
-	}
-	if dashboard, ok := value.(map[string]any); ok {
-		value = normalizedDashboardForPreview(dashboard)
 	}
 	return resolved.Validate(value)
 }
 
 func validatePreviewPanel(value any) error {
+	if panel, ok := value.(map[string]any); ok {
+		return validateNormalizedPreviewPanel(normalizePreviewPanel(panel))
+	}
+	return validateNormalizedPreviewPanel(value)
+}
+
+func validateNormalizedPreviewPanel(value any) error {
 	resolved, err := resolvedPanelSchema()
 	if err != nil {
 		return err
 	}
-	if panel, ok := value.(map[string]any); ok {
-		value = normalizedPanelForPreview(panel)
-	}
 	return resolved.Validate(value)
 }
 
-func normalizedDashboardForPreview(dashboard map[string]any) map[string]any {
-	if panels, set := dashboard["panels"]; set && panels == nil {
-		out := maps.Clone(dashboard)
-		out["panels"] = []any{}
-		return out
-	}
-	panels, _ := dashboard["panels"].([]any)
-	var outPanels []any
-	for i, raw := range panels {
-		panel, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		norm, changed := normalizedPanelCopy(panel)
-		if !changed {
-			continue
-		}
-		if outPanels == nil {
-			outPanels = make([]any, len(panels))
-			copy(outPanels, panels)
-		}
-		outPanels[i] = norm
-	}
-	if outPanels != nil {
-		out := maps.Clone(dashboard)
-		out["panels"] = outPanels
-		return out
-	}
-	return dashboard
+func normalizePreviewDashboard(dashboard map[string]any) map[string]any {
+	cloned := cloneJSONMap(dashboard)
+	normalizeDashboardShape(cloned)
+	return cloned
 }
 
-func normalizedPanelForPreview(panel map[string]any) map[string]any {
-	norm, _ := normalizedPanelCopy(panel)
-	return norm
+func normalizePreviewPanel(panel map[string]any) map[string]any {
+	cloned := cloneJSONMap(panel)
+	normalizeDashboardShape(map[string]any{"panels": []any{cloned}})
+	return cloned
 }
 
-func normalizedPanelCopy(panel map[string]any) (map[string]any, bool) {
-	var out map[string]any
-	clonePanel := func() map[string]any {
-		if out == nil {
-			out = maps.Clone(panel)
+func cloneJSONMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = cloneJSONValue(v)
+	}
+	return out
+}
+
+func cloneJSONValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneJSONMap(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = cloneJSONValue(item)
 		}
 		return out
+	default:
+		return v
 	}
-	if layout, set := panel["layout"]; set && layout == nil {
-		delete(clonePanel(), "layout")
-	}
-	if queries, set := panel["queries"]; set && queries == nil {
-		clonePanel()["queries"] = []any{}
-	}
-	if viz, ok := panel["visualization"].(map[string]any); ok {
-		if logsCfg, ok := viz["logs_config"].(map[string]any); ok && logsCfg["sort_order"] == "" {
-			newLogsCfg := maps.Clone(logsCfg)
-			newLogsCfg["sort_order"] = "desc"
-			newViz := maps.Clone(viz)
-			newViz["logs_config"] = newLogsCfg
-			clonePanel()["visualization"] = newViz
-		}
-	}
-	if queries, ok := panel["queries"].([]any); ok {
-		var outQueries []any
-		for i, raw := range queries {
-			query, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			legend, ok := query["legend"].(map[string]any)
-			if !ok || legend["type"] != "" {
-				continue
-			}
-			newLegend := maps.Clone(legend)
-			newLegend["type"] = "auto"
-			newQuery := maps.Clone(query)
-			newQuery["legend"] = newLegend
-			if outQueries == nil {
-				outQueries = make([]any, len(queries))
-				copy(outQueries, queries)
-			}
-			outQueries[i] = newQuery
-		}
-		if outQueries != nil {
-			clonePanel()["queries"] = outQueries
-		}
-	}
-	if out != nil {
-		return out, true
-	}
-	return panel, false
 }

@@ -146,3 +146,101 @@ func TestPreviewSampleByteBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviewPanelsNormalizesDashboardShape(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/prom_query_instant":
+			_, _ = io.WriteString(w, `{"status":"success","data":{"result":[{"metric":{},"value":[1,"2"]}]}}`)
+		case "/logs/api/v2/query_range/json":
+			_, _ = io.WriteString(w, `{"status":"success","data":{"result":[]}}`)
+		default:
+			http.Error(w, "unexpected path", 404)
+		}
+	}))
+	defer srv.Close()
+
+	definition := map[string]any{
+		"name": "Normalized Preview",
+		"variables": []any{
+			map[string]any{
+				"target":   "env",
+				"type":     "label",
+				"source":   "env",
+				"internal": false,
+				"values":   nil,
+			},
+		},
+		"panels": []any{
+			map[string]any{
+				"id":     "stat-with-logs-cfg",
+				"name":   "Stat",
+				"layout": map[string]any{"x": 0, "y": 0, "w": 12, "h": 4},
+				"visualization": map[string]any{
+					"type":        "stat",
+					"logs_config": map[string]any{"sort_order": "desc"},
+				},
+				"queries": []any{
+					map[string]any{
+						"name":       "A",
+						"type":       "range",
+						"query_type": "promql",
+						"telemetry":  "metrics",
+						"legend":     map[string]any{"type": "auto", "value": ""},
+						"expr":       "up",
+						"index_type": "physical",
+						"index_name": "",
+					},
+				},
+			},
+			map[string]any{
+				"id":            "logs-with-stages",
+				"name":          "Logs",
+				"layout":        map[string]any{"x": 0, "y": 4, "w": 12, "h": 6},
+				"visualization": map[string]any{"type": "logs", "logs_config": map[string]any{"columns": []any{"body"}, "sort_order": ""}},
+				"queries": []any{
+					map[string]any{
+						"name":       "B",
+						"type":       "range",
+						"query_type": "log_json",
+						"telemetry":  "logs",
+						"legend":     map[string]any{"type": "auto", "value": ""},
+						"expr": []any{
+							map[string]any{"type": "filter", "query": map[string]any{"$eq": []any{"ServiceName", "api"}}},
+						},
+						"index_type": "physical",
+						"index_name": "physical_index:foo",
+					},
+				},
+			},
+		},
+	}
+
+	parsed, errs := validateDashboardInput(ValidateDashboardArgs{
+		DashboardDefinition: definition,
+		StartTimeISO:        "2026-09-10T08:00:00Z",
+		EndTimeISO:          "2026-09-10T09:00:00Z",
+	})
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	report, err := previewPanels(context.Background(), &validateExecutor{client: srv.Client(), cfg: testDashboardConfig(srv.URL)}, parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validation := report["validation"].(map[string]any)
+	if defErr := validation["definition_error"]; defErr != nil {
+		t.Fatalf("expected nil dashboard definition_error, got %v", defErr)
+	}
+	for i, raw := range report["panels"].([]any) {
+		p := raw.(map[string]any)
+		if defErr := p["definition_error"]; defErr != nil {
+			t.Errorf("panel %d definition_error=%v", i, defErr)
+		}
+	}
+	// Ensure previewPanels did not mutate the caller's definition map.
+	vars := parsed.definition["variables"].([]any)[0].(map[string]any)
+	if _, hasInternal := vars["internal"]; !hasInternal {
+		t.Errorf("previewPanels mutated caller variables map")
+	}
+}
