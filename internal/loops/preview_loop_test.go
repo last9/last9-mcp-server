@@ -155,6 +155,49 @@ func TestPreviewLoopRejectsNonDryRunResponse(t *testing.T) {
 	}
 }
 
+// The documented bound is 1000 runes, so it must not be pre-empted by the shorter
+// error-body cap; a string output is shown as text, not as a JSON-quoted literal.
+func TestPreviewLoopOutputPreviewCap(t *testing.T) {
+	const maxRunes = 1000
+	cases := []struct {
+		name  string
+		runes int
+		want  string
+	}{
+		{"limit-1", maxRunes - 1, strings.Repeat("é", maxRunes-1)},
+		{"limit", maxRunes, strings.Repeat("é", maxRunes)},
+		{"limit+1", maxRunes + 1, strings.Repeat("é", maxRunes) + "…"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"run":   map[string]any{"id": "run_cap", "status": "completed", "dryRun": true},
+					"steps": []map[string]any{{"nodeId": "llm", "status": "simulated", "output": strings.Repeat("é", tc.runes)}},
+				})
+			}))
+			defer srv.Close()
+
+			res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, PreviewLoopArgs{TemplateSlug: "cap"})
+			if err != nil || res.IsError {
+				t.Fatalf("unexpected failure: err=%v res=%+v", err, res)
+			}
+			var out struct {
+				Steps []struct {
+					OutputPreview string `json:"output_preview"`
+				} `json:"steps"`
+			}
+			if err := json.Unmarshal([]byte(previewText(t, res)), &out); err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Steps) != 1 || out.Steps[0].OutputPreview != tc.want {
+				t.Fatalf("output_preview = %q (%d runes), want %d runes", out.Steps[0].OutputPreview, len([]rune(out.Steps[0].OutputPreview)), len([]rune(tc.want)))
+			}
+		})
+	}
+}
+
 func TestPreviewLoopValidationErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("handler should not call upstream for invalid args: %s", r.URL.Path)

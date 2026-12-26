@@ -195,12 +195,18 @@ func PreviewLoop(ctx context.Context, c *last9api.Client, in PreviewLoopInput) (
 	return out, nil
 }
 
+// compactOutputPreview redacts a step output and bounds it to maxOutputPreviewRunes.
+// A string output is decoded first, so it reads as text and escapes cannot hide secrets.
 func compactOutputPreview(raw json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
 		return ""
 	}
-	sanitized := utils.SanitizeUpstreamBody(trimmed)
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		trimmed = text
+	}
+	sanitized := utils.RedactUpstreamText(trimmed)
 	if utf8.RuneCountInString(sanitized) <= maxOutputPreviewRunes {
 		return sanitized
 	}
