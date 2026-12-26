@@ -12,7 +12,7 @@ Pass JSON stages in `logjson_query`, never `pipeline`.
 
 **window_aggregate:** type+function+as+window (not `aggregates`). Count: `{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["5","minutes"]}`. P99: `{"type":"window_aggregate","function":{"$quantile":[0.99,"attributes['latency_ms']"]},"as":"p99","window":["24","hours"],"groupby":{"attributes['route']":"route"}}`.
 
-**Percentiles:** Before any percentile aggregation, filter `ServiceName` to an exact service named by the user. JSON Body ALWAYS needs 4 stages: that filter, parse, filter (use the canonical anchored numeric `$regex` shown: `^[0-9]+(?:\\.[0-9]+)?$`), window_aggregate for buckets. The regex excludes non-matching values from percentile calculations; disclose that exclusion in the answer. Day-wise: exactly ONE get_logs call over the full half-open start_time_iso/end_time_iso range with one window_aggregate; NEVER one call per day; honor requested timezone. Only report returned P99 values; empty result→say unavailable and stop. Never template/merge/recombine aggregated percentile rows. Use a discovered normalized route. Raw URI: aggregate exact values; never normalize/merge later. If `l9_result.partial=true`, preserve rows and disclose partial coverage. Units: report source; never convert.
+**Percentiles:** Before any percentile aggregation, filter `ServiceName` to an exact service named by the user. Day-wise: exactly ONE get_logs call over the full half-open start_time_iso/end_time_iso range with one window_aggregate; NEVER one call per day; honor requested timezone. JSON Body ALWAYS: filter→parse→filter→window_aggregate (not aggregate): use the canonical anchored numeric `$regex` shown: `^[0-9]+(?:\\.[0-9]+)?$`. It excludes non-matching values from percentile calculations; disclose that exclusion in the answer. Only report returned P99 values; empty result→say unavailable and stop. Never template/merge/recombine aggregated percentile rows. Use a discovered normalized route. Raw URI: aggregate exact values; never normalize/merge later. If `l9_result.partial=true`, preserve rows and disclose partial coverage. Units: report source; never convert.
 
 **Attrs:** exists→neq(field,"") (not `$exists`). `community_member_id`→`attributes['key']`, `resource_attributes['key']`→`resources['key']`; bare: ServiceName/Body/SeverityText/Timestamp.
 
@@ -20,7 +20,7 @@ Pass JSON stages in `logjson_query`, never `pipeline`.
 
 **Free-text:** word/ID (even service-like)→`Body` `$containsWords`; `$contains` only for substrings. Service known/findable→scope `ServiceName` + narrow window first.
 
-**HTTP counts:** `get_logs`; status from Body, not SeverityText.
+**HTTP counts:** `get_logs`; status from Body, not SeverityText. `get_service_logs` for lines.
 
 **Time:** `lookback_minutes` default **5**, min 1; absolute→top-level `start_time_iso`+`end_time_iso` (NEVER filter `Timestamp` in `logjson_query`). Body contains searches require `lookback_minutes` or `start_time_iso`.
 
