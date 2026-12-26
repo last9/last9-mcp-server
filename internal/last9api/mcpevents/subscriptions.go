@@ -3,6 +3,7 @@ package mcpevents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -14,6 +15,11 @@ const (
 	pathEventSubscriptions = "/mcp_event_subscriptions"
 	maxResponseBytes       = 1 << 20
 )
+
+// ErrCallbackReplaced is the API's 409 refusal of a delivery whose callback_url
+// no longer matches the subscription, so events read for one callback never
+// reach another.
+var ErrCallbackReplaced = errors.New("deliver event occurrence: refused because the subscription's callback URL was replaced after its events were read; nothing was delivered")
 
 // CreateSubscriptionInput holds parameters for creating or refreshing a webhook subscription.
 type CreateSubscriptionInput struct {
@@ -135,6 +141,12 @@ func DeliverEvent(ctx context.Context, client *last9api.Client, in DeliverEventI
 		&out,
 		last9api.WithRequiredBody(),
 		last9api.WithMaxResponseBytes(maxResponseBytes),
+		last9api.WithErrorHandler(func(status int, _ []byte) error {
+			if status == http.StatusConflict {
+				return ErrCallbackReplaced
+			}
+			return nil
+		}),
 	)
 	if err != nil {
 		return DeliverEventResponse{}, err
