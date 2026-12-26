@@ -945,6 +945,44 @@
     },
     "type": "object"
   },
+  "create_dynamic_probe": {
+    "additionalProperties": false,
+    "properties": {
+      "capture_bodies": {
+        "description": "Opt-in redacted request/response body prefix capture (default false)",
+        "type": "boolean"
+      },
+      "max_captures": {
+        "description": "Maximum exchanges to capture before auto-disarm (default 25, server max 100)",
+        "type": "integer"
+      },
+      "method": {
+        "description": "Optional HTTP method filter (e.g. GET, POST)",
+        "type": "string"
+      },
+      "min_duration_ms": {
+        "description": "Optional minimum latency filter in milliseconds",
+        "type": "number"
+      },
+      "min_status": {
+        "description": "Optional minimum HTTP status code filter (e.g. 500)",
+        "type": "integer"
+      },
+      "path_prefix": {
+        "description": "Optional HTTP path prefix filter (e.g. /v1/orders)",
+        "type": "string"
+      },
+      "service_name": {
+        "description": "Optional service name filter",
+        "type": "string"
+      },
+      "ttl_seconds": {
+        "description": "Probe lifetime in seconds (default 120, server max 600)",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
   "create_kpi": {
     "additionalProperties": false,
     "properties": {
@@ -1096,6 +1134,19 @@
     },
     "required": [
       "id"
+    ],
+    "type": "object"
+  },
+  "delete_dynamic_probe": {
+    "additionalProperties": false,
+    "properties": {
+      "probe_id": {
+        "description": "(Required) Dynamic probe ID",
+        "type": "string"
+      }
+    },
+    "required": [
+      "probe_id"
     ],
     "type": "object"
   },

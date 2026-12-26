@@ -36,6 +36,10 @@ var named = map[string][]string{
 		"get_trace_attribute_deviations",
 		"get_trace_waterfall",
 		"get_exceptions",
+		"create_dynamic_probe",
+		"list_dynamic_probes",
+		"get_dynamic_probe",
+		"delete_dynamic_probe",
 	},
 	"metrics": {
 		"did_you_mean",
@@ -181,6 +185,13 @@ var investigateExtras = []string{
 	"get_alert_evidence",
 }
 
+var investigateExcluded = map[string]struct{}{
+	"create_dynamic_probe": {},
+	"list_dynamic_probes":  {},
+	"get_dynamic_probe":    {},
+	"delete_dynamic_probe": {},
+}
+
 // ValidNames returns sorted valid toolset tokens for error messages.
 func ValidNames() []string {
 	names := make([]string, 0, len(named)+2)
@@ -281,6 +292,9 @@ func Parse(spec string) (Set, error) {
 		case "investigate":
 			for _, domain := range []string{"logs", "traces", "metrics", "profiles"} {
 				for _, tool := range named[domain] {
+					if _, excluded := investigateExcluded[tool]; excluded {
+						continue
+					}
 					out[tool] = struct{}{}
 				}
 			}

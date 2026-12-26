@@ -22,6 +22,7 @@ import (
 	"last9-mcp/internal/dashboards"
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/docs"
+	"last9-mcp/internal/dynprobes"
 	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/grafana"
 	"last9-mcp/internal/knowledge"
@@ -1375,6 +1376,32 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: readOnlyTool("List Grafana Datasources"),
 		Description: prompts.GrafanaListDatasourcesDescription,
 	}, grafana.NewListDatasourcesHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "create_dynamic_probe",
+		Annotations: writeTool("Create Dynamic Probe", false, false),
+		Description: prompts.CreateDynamicProbeDescription,
+	}, "list_dynamic_probes to verify the probe is armed",
+		dynprobes.NewCreateDynamicProbeHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "list_dynamic_probes",
+		Annotations: readOnlyTool("List Dynamic Probes"),
+		Description: prompts.ListDynamicProbesDescription,
+	}, dynprobes.NewListDynamicProbesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_dynamic_probe",
+		Annotations: readOnlyTool("Get Dynamic Probe"),
+		Description: prompts.GetDynamicProbeDescription,
+	}, dynprobes.NewGetDynamicProbeHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "delete_dynamic_probe",
+		Annotations: writeTool("Delete Dynamic Probe", true, true),
+		Description: prompts.DeleteDynamicProbeDescription,
+	}, "get_dynamic_probe for probe_id; a not-found error means the delete landed",
+		dynprobes.NewDeleteDynamicProbeHandler(client, cfg)))
 
 	reg(gate.checkAllowWrite())
 	reg(gate.checkCodeModeDirect())

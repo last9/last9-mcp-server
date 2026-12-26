@@ -21,10 +21,11 @@
 {{- $databases := tools "get_databases" "get_database_slow_queries" "get_database_queries" "get_database_server_metrics" -}}
 {{- $profiles := tools "get_profile_summary" "get_top_functions" "get_flamegraph" -}}
 {{- $rum := tools "list_rum_applications" "get_rum_summary" "get_rum_vitals_breakdown" "get_rum_errors" "search_rum_sessions" "get_rum_session" "get_rum_network" "get_rum_setup" -}}
+{{- $probes := tools "list_dynamic_probes" "get_dynamic_probe" -}}
 {{- $raw := tools "get_logs" "get_traces" -}}
 {{- $logInventory := "" -}}
 {{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{else}}{{$logInventory = tools "prometheus_instant_query"}}{{end -}}
-{{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" "create_alert_group" -}}
+{{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" "create_alert_group" "create_dynamic_probe" -}}
 {{- $validate := tools "validate_dashboard" "preview_dashboard" -}}
 {{- $alertValidate := tools "validate_alert_expression" -}}
 {{- $alertDesign := tools "recommend_alert_config" "describe_alert_chart" -}}
@@ -34,7 +35,7 @@
 {{- $claim := tools "acknowledge_alert" "reassign_alert" -}}
 {{- $addDropRule := tools "add_drop_rule" -}}
 {{- $addRemappingRule := tools "add_remapping_rule" -}}
-{{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
+{{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" "delete_dynamic_probe" -}}
 {{- $loopCreate := tools "create_loop" "create_alert_investigation_loop" "create_dashboard_report_loop" "create_alert_health_loop" -}}
 {{- $updateLoop := tools "update_loop" -}}
 {{- $runLoop := tools "run_loop" -}}
@@ -88,7 +89,7 @@ If the user names the exact datasource, pass it without listing datasources.
 - Resource links: {{.}}.
 {{- end}}
 {{- end}}
-{{- if or $serviceProfile $health $alerts $alertEvidence $coverage $changes $deviations $scoped $databases $profiles $rum}}
+{{- if or $serviceProfile $health $alerts $alertEvidence $coverage $changes $deviations $scoped $databases $profiles $rum $probes}}
 
 ## Prefer dedicated tools
 They return computed answers with the right scoping; reach for them before writing a query.
@@ -121,6 +122,9 @@ They return computed answers with the right scoping; reach for them before writi
 {{- end}}
 {{- with $rum}}
 - Frontend apps (RUM): {{.}}. RUM apps are not APM services; list them first.
+{{- end}}
+{{- with $probes}}
+- Dynamic probes and captures: {{.}}.
 {{- end}}
 {{- with $coverage}}
 - Alert coverage gaps: {{.}}.

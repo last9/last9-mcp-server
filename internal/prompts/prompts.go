@@ -375,6 +375,18 @@ var GetRUMSessionDescription string
 //go:embed descriptions/get_rum_network.md
 var GetRUMNetworkDescription string
 
+//go:embed descriptions/create_dynamic_probe.md
+var CreateDynamicProbeDescription string
+
+//go:embed descriptions/list_dynamic_probes.md
+var ListDynamicProbesDescription string
+
+//go:embed descriptions/get_dynamic_probe.md
+var GetDynamicProbeDescription string
+
+//go:embed descriptions/delete_dynamic_probe.md
+var DeleteDynamicProbeDescription string
+
 var ScopedLogAttributeDiscoveryWorkflow = agentskills.MustBody("scoped-log-attribute-discovery/SKILL.md")
 var ExceptionRootCauseInvestigationWorkflow = agentskills.MustBody("exception-root-cause-investigation/SKILL.md")
 var InvestigateLatencySpikeWorkflow = agentskills.MustBody("investigate-latency-spike/SKILL.md")
