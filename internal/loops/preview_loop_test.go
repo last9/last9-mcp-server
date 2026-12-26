@@ -132,6 +132,29 @@ func TestPreviewLoopGraphRedactsOutputPreview(t *testing.T) {
 	}
 }
 
+func TestPreviewLoopRejectsNonDryRunResponse(t *testing.T) {
+	for _, key := range []string{"dryRun", "dry_run"} {
+		t.Run(key, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"run":   map[string]any{"id": "run_live_1", "status": "completed", key: false},
+					"steps": []map[string]any{{"nodeId": "email", "status": "completed"}},
+				})
+			}))
+			defer srv.Close()
+
+			res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, PreviewLoopArgs{TemplateSlug: "daily-last9-metrics-report"})
+			if err == nil {
+				t.Fatalf("expected an error for a non-dry-run response, got result %q", previewText(t, res))
+			}
+			if !strings.Contains(err.Error(), "not a dry run") || !strings.Contains(err.Error(), "run_live_1") {
+				t.Fatalf("expected error naming the non-dry run and its id, got %v", err)
+			}
+		})
+	}
+}
+
 func TestPreviewLoopValidationErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("handler should not call upstream for invalid args: %s", r.URL.Path)
