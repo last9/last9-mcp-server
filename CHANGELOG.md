@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Log tools now derive their chunk, search, and call deadlines from one 55-second budget and tell log APIs the remaining milliseconds, so downstream work stops before its caller times out (#935).
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
+### Changed
+- Every `tools/call` spends less time in server bookkeeping: the session-signal tracker checks whether a result is empty by scanning its JSON instead of decoding it (a large non-empty result no longer allocates a decoded copy) and expires idle sessions from a list ordered by last use; the async task store skips its expiry sweep until a task can have expired and runs expired tasks' cancellations after releasing its lock; an adaptive tool that finishes before the task threshold no longer builds a task record; and issuing a destructive-confirmation prompt no longer scans every outstanding prompt. Responses are unchanged (#1004).
+
 ## [0.27.0] - 2026-12-26
 
 ### Added

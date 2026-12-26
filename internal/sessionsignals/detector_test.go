@@ -73,3 +73,24 @@ func TestDetectorNonEmptyResultResetsEmptyStreak(t *testing.T) {
 		t.Fatalf("signals after third empty since reset = %+v, want count 3", got)
 	}
 }
+
+func TestDetectorRingBufferWrapsPreservingWindowAndOrder(t *testing.T) {
+	d := newDetector(3, 20)
+	d.add(Call{ToolName: "t", Outcome: OutcomeOK, TraceID: "1"})
+	d.add(Call{ToolName: "t", Outcome: OutcomeOK, TraceID: "2"})
+	d.add(Call{ToolName: "t", Outcome: OutcomeToolError, ErrorClass: ErrorClassTool, TraceID: "3"})
+	d.add(Call{ToolName: "t", Outcome: OutcomeToolError, ErrorClass: ErrorClassTool, TraceID: "4"})
+	got := d.add(Call{ToolName: "t", Outcome: OutcomeToolError, ErrorClass: ErrorClassTool, TraceID: "5"})
+	if len(got) != 1 || got[0].Signal != SignalRepeatedToolError || got[0].Count != 3 {
+		t.Fatalf("wrapped error streak = %+v, want repeated_tool_error count 3", got)
+	}
+	if len(d.calls) != 3 {
+		t.Fatalf("window length = %d, want 3", len(d.calls))
+	}
+	wantTraceIDs := []string{"5", "4", "3"}
+	for i, want := range wantTraceIDs {
+		if gotID := d.latest(i).TraceID; gotID != want {
+			t.Fatalf("latest(%d).TraceID = %q, want %q", i, gotID, want)
+		}
+	}
+}
