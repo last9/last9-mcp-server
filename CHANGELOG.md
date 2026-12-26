@@ -78,6 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- `get_alert_operations_summary` fetches the health summary and rule hygiene concurrently when `include_rules` is set; `get_alert_rule_state` resolves the request timezone once per call instead of per datapoint; the chart query guard behind `create_kpi` and `create_alert` no longer holds its lock while parsing queries and caps session-close watchers at 256 (#1008).
 - Switched `get_alerts` text formatting from quadratic string concatenation to `strings.Builder` and bounded remaining upstream response reads at 32 MiB with an explicit size-exceeded error instead of unbounded `io.ReadAll` (#1018).
 - Parallelized independent metadata fetches in `get_alert_config`, `get_alert_groups`, and `get_alert_hygiene`, and bounded concurrent deduplicated KPI lookups in `get_alert_config` (up to 6 in flight) to reduce alert-inspection latency (#1017).
 - `get_service_operations_summary` and `get_service_dependency_graph` run their Prometheus queries concurrently, up to 12 at a time, instead of one after another, so they return sooner. The queries and results are unchanged (#986).
