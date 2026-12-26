@@ -54,6 +54,13 @@ type unparsedAttributeCheck struct {
 	index          string
 }
 
+// unparsedAttributeQuery is what discovery needs from one check, independent of window.
+type unparsedAttributeQuery struct {
+	unparsedAttributeCheck
+	references []string
+	service    string
+}
+
 func newAttributeDiscoveryCache() *attributeDiscoveryCache {
 	return &attributeDiscoveryCache{entries: make(map[attributeDiscoveryKey]discoveredAttributes)}
 }
@@ -86,52 +93,56 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 		return nil
 	}
 
+	query := unparsedAttributeQuery{
+		unparsedAttributeCheck: input,
+		references:             references,
+		service:                mandatoryServiceEquality(input.stages),
+	}
 	startSec, endSec := input.startMs/1000, input.endMs/1000
 	cappedStartSec := cappedAttributeDiscoveryStart(startSec, endSec)
-	service := mandatoryServiceEquality(input.stages)
-	result := c.checkWindow(ctx, input, references, service, cappedStartSec, endSec)
+	result := c.checkWindow(ctx, query, cappedStartSec, endSec)
 	if result == nil || cappedStartSec == startSec {
 		return result
 	}
 	// The capped window covers only the most recent hour; a field seen earlier in
 	// the requested range is still valid, so confirm the miss before blocking.
-	return c.checkWindow(ctx, input, references, service, startSec, endSec)
+	return c.checkWindow(ctx, query, startSec, endSec)
 }
 
 // checkWindow lets a cached entry from a nearby window allow a query, but rejects
 // only from a discovery that spanned the whole window. A failed discovery lets the
 // query run unchecked.
-func (c *attributeDiscoveryCache) checkWindow(ctx context.Context, input unparsedAttributeCheck, references []string, service string, startSec, endSec int64) *mcp.CallToolResult {
-	cacheKey := newAttributeDiscoveryKey(ctx, input, service, startSec, endSec)
+func (c *attributeDiscoveryCache) checkWindow(ctx context.Context, query unparsedAttributeQuery, startSec, endSec int64) *mcp.CallToolResult {
+	cacheKey := newAttributeDiscoveryKey(ctx, query, startSec, endSec)
 	if cached, ok := c.get(cacheKey); ok {
-		result := unparsedAttributeError(references, cached.attributes)
+		result := unparsedAttributeError(query.references, cached.attributes)
 		if result == nil || cached.covers(startSec, endSec) {
 			return result
 		}
 	}
 	queryParams := url.Values{}
-	queryParams.Set("region", input.cfg.Region)
+	queryParams.Set("region", query.cfg.Region)
 	queryParams.Set("start", fmt.Sprintf("%d", startSec))
 	queryParams.Set("end", fmt.Sprintf("%d", endSec))
-	if input.index != "" {
-		queryParams.Set("index", input.index)
+	if query.index != "" {
+		queryParams.Set("index", query.index)
 	}
-	attributes, err := discoverLogAttributes(ctx, input.client, input.cfg, attributeDiscoveryScope(service), startSec, endSec, input.index, queryParams)
+	attributes, err := discoverLogAttributes(ctx, query.client, query.cfg, attributeDiscoveryScope(query.service), startSec, endSec, query.index, queryParams)
 	if err != nil {
 		return nil
 	}
 	c.put(cacheKey, discoveredAttributes{attributes: attributes, startSec: startSec, endSec: endSec})
-	return unparsedAttributeError(references, attributes)
+	return unparsedAttributeError(query.references, attributes)
 }
 
-func newAttributeDiscoveryKey(ctx context.Context, input unparsedAttributeCheck, service string, startSec, endSec int64) attributeDiscoveryKey {
+func newAttributeDiscoveryKey(ctx context.Context, query unparsedAttributeQuery, startSec, endSec int64) attributeDiscoveryKey {
 	keyStartSec, keyEndSec := attributeDiscoveryKeyWindow(startSec, endSec)
 	key := attributeDiscoveryKey{
 		startSec: keyStartSec,
 		endSec:   keyEndSec,
-		index:    input.index,
-		service:  service,
-		region:   input.cfg.Region,
+		index:    query.index,
+		service:  query.service,
+		region:   query.cfg.Region,
 	}
 	if token, ok := auth.RequestTokenFromContext(ctx); ok {
 		key.requestToken = sha256.Sum256([]byte(token))
