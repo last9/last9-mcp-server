@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "47d39aad5910ea358a0b9095581c556a884bc6e44fc7a39fde762037b4d390ce"
+	const want = "91316bb74adec9db4a7dbe58f9c9878911328e63b0ea38ea60533183cf61aac9"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -416,14 +416,16 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 		{"`$quantile` is the general/default percentile operator", "must default to approximate percentile aggregation"},
 		{"\"function\":{\"$quantile\":[0.99,\"attributes['latency_ms']\"]},\"as\":\"p99\",\"window\":[\"24\",\"hours\"]", "must show a complete day-wise percentile window"},
 		{"\"type\":\"window_aggregate\",\"function\":{\"$quantile\":[0.99,\"attributes['latency_ms']\"]}", "must include the required stage type in the windowed percentile example"},
-		{"Day-wise: exactly ONE get_logs call over the full half-open start_time_iso/end_time_iso range with one window_aggregate; NEVER one call per day; honor requested timezone.", "must require one timezone-aware full-range day-wise call"},
+		{"Day-wise: ONE get_logs call over the full half-open range with one window_aggregate, NEVER one call per day; honor requested timezone.", "must require one timezone-aware full-range day-wise call"},
 		{"Bucketed JSON Body ALWAYS: filter→parse→filter→window_aggregate", "must limit the window_aggregate rule to bucketed percentiles"},
 		{"→parse→filter→aggregate.", "must keep aggregate as the path for unbucketed percentiles"},
 		{"Never template/merge/recombine aggregated percentile rows", "must forbid client-side percentile reconstruction"},
 		{"use the canonical anchored numeric `$regex` shown", "must require the deliberate canonical numeric allowlist"},
-		{"excludes non-matching values from percentile calculations; disclose that exclusion in the answer", "must disclose the numeric filter's effect"},
+		{"excludes non-matching values; disclose that", "must disclose the numeric filter's effect"},
 		{"Use a discovered normalized route", "must discover normalized route semantics before aggregation"},
-		{"Raw URI: aggregate exact values; never normalize/merge later", "must allow exact raw URI aggregation without unsafe normalization"},
+		{"ANY→`$or`: `{\"$or\":[{\"$containsWords\":[\"Body\",\"a\"]},{\"$containsWords\":[\"Body\",\"b\"]}]}`", "must show the any-word shape: models copied the $and example"},
+		{"response_time→`attributes['response_time']`", "must show how to reference a custom field"},
+		{"Function args are arrays: `{\"$max\":[\"attributes['ms']\"]}`", "must show the function argument shape"},
 		{"If `l9_result.partial=true`, preserve rows and disclose partial coverage", "must tie partial disclosure to result metadata"},
 		{"Units: report source; never convert", "must prevent inferred latency units"},
 		{"Only report returned P99 values; empty result→say unavailable and stop", "must prevent fallback counts from replacing an empty percentile result"},
@@ -448,6 +450,11 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 	}
 	if !strings.Contains(desc, `[{"type":"filter","query":{"$and":[{"$eq":["SeverityText","ERROR"]}]}}]`) {
 		t.Error("GetLogsDescription must include its canonical JSON stage-array example")
+	}
+	// Models copy example filters literally: a ServiceName placeholder in the
+	// canonical example pulled bare-ID lookups out of Body (lq-005).
+	if strings.Contains(desc, `{"$eq":["ServiceName","svc"]}`) {
+		t.Error("GetLogsDescription canonical example must not carry a ServiceName placeholder")
 	}
 }
 
@@ -660,6 +667,8 @@ func TestGetServiceLogsDescriptionCriticalRules(t *testing.T) {
 		{"body_filters", "must explicitly label body_filters as last resort"},
 		{"last9://reference/service_logs", "must point at the service_logs resource"},
 		{"multiple HTTP statuses in one `$or`", "must direct multiple status alternatives to get_logs"},
+		{"Pass one `http_status_code` (`500`; one call per code)", "must stop agents passing several codes in one argument"},
+		{"Keep every filter given: \"method POST, status 500\" needs `http_status_code` and `attribute_filters`", "must stop agents dropping the method filter next to a status code"},
 	}
 	for _, c := range checks {
 		if !strings.Contains(desc, c.phrase) {
@@ -720,7 +729,7 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 		{
 			name:        "get_logs percentile service scope",
 			description: prompts.GetLogsDescription,
-			phrases:     []string{"Before any percentile aggregation, filter `ServiceName` to an exact service named by the user"},
+			phrases:     []string{"filter (`ServiceName` if a service is named, env/tenant)→parse", "Filter `ServiceName`, parse, then use the canonical anchored numeric"},
 		},
 		{
 			name:        "get_exceptions first for a named service",
