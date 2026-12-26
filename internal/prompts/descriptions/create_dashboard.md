@@ -1,4 +1,4 @@
-Create one net-new dashboard. When the user provides only a name, use `panels: []`. Panels use `layout: {x, y, w, h}`; queries use `legend: {type, value}`. Do not use `gridPos` or a panel-level `type`. For `log_json` line, timeseries, or bar panels, use one `window_aggregate`, not a plain `aggregate`; grouping by service or environment does not replace the window.
+Create one net-new dashboard. If the user gives a panel count, `panels` has exactly that many. When the user provides only a name, use `panels: []`. Panels use `layout: {x, y, w, h}`; queries use `legend: {type, value}`. Do not use `gridPos` or a panel-level `type`. For `log_json` line, timeseries, or bar panels, use one `window_aggregate`, not a plain `aggregate`; grouping by service or environment does not replace the window.
 
 Example: [{"type":"filter","query":{"$and":[{"$eq":["ServiceName","checkout"]},{"$eq":["resources['deployment.environment']","prod"]}]}},{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["1","minutes"]}]. A `logs` panel takes one filter-only `log_raw` query.
 

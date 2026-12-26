@@ -15,6 +15,8 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/last9api"
+	apilogs "last9-mcp/internal/last9api/logs"
 	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
@@ -243,11 +245,11 @@ func (r *validateRun) runLogJSON(ctx context.Context, pipeline any, index string
 			durationMs: int(time.Since(started).Milliseconds()),
 		}
 	}
-	httpResp, callErr := utils.MakeLogsJSONQueryAPI(
-		ctx, r.exec.client, r.exec.cfg, pipeline,
-		r.window.start.UnixMilli(), r.window.end.UnixMilli(),
-		logsExecutionLimit, resolvedIndex.QueryParam,
-	)
+	in := apilogs.QueryRangeInput{
+		Pipeline: pipeline, StartMs: r.window.start.UnixMilli(), EndMs: r.window.end.UnixMilli(),
+		Limit: logsExecutionLimit, Index: resolvedIndex.QueryParam,
+	}
+	httpResp, callErr := apilogs.QueryRange(ctx, last9api.NewClient(r.exec.client, r.exec.cfg), in)
 	duration := int(time.Since(started).Milliseconds())
 	if callErr != nil {
 		return executionOutcome{status: "source_unavailable", tool: tool, errorText: clipError(callErr.Error()), durationMs: duration}
