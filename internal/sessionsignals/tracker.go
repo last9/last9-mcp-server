@@ -268,7 +268,8 @@ func scanEmptyJSON[B ~[]byte | ~string](data B, allowTrailing bool) (empty, isNu
 }
 
 func scanEmptyJSONObject[B ~[]byte | ~string](data B, i int) (end int, hasCollection, ok bool) {
-	depth := 0
+	// depth counts open containers, root included, as encoding/json does for its limit.
+	depth := 1
 	inObjectStart := true
 	for {
 		i = skipJSONWS(data, i)
@@ -278,7 +279,7 @@ func scanEmptyJSONObject[B ~[]byte | ~string](data B, i int) (end int, hasCollec
 		if inObjectStart {
 			if data[i] == '}' {
 				i++
-				if depth == 0 {
+				if depth == 1 {
 					return i, hasCollection, true
 				}
 				depth--
@@ -289,7 +290,7 @@ func scanEmptyJSONObject[B ~[]byte | ~string](data B, i int) (end int, hasCollec
 		} else {
 			if data[i] == '}' {
 				i++
-				if depth == 0 {
+				if depth == 1 {
 					return i, hasCollection, true
 				}
 				depth--
@@ -327,6 +328,9 @@ func scanEmptyJSONObject[B ~[]byte | ~string](data B, i int) (end int, hasCollec
 			i++
 			inObjectStart = true
 		case '[':
+			if depth+1 > jsonMaxNestingDepth {
+				return 0, false, false
+			}
 			i = skipJSONWS(data, i+1)
 			if i >= len(data) || data[i] != ']' {
 				return 0, false, false
