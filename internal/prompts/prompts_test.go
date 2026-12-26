@@ -696,6 +696,11 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 			description: prompts.GetLogsDescription,
 			phrases:     []string{"Before any percentile aggregation, filter `ServiceName` to an exact service named by the user"},
 		},
+		{
+			name:        "get_exceptions first for a named service",
+			description: prompts.GetExceptionsInstructions,
+			phrases:     []string{"Call first, even for a named service/type."},
+		},
 	}
 
 	for _, check := range checks {
@@ -1085,6 +1090,7 @@ func TestWriteToolDescriptionSteerability(t *testing.T) {
 		reason string
 	}{
 		{"net-new", "must name net-new write intent"},
+		{"If the user gives a panel count, `panels` has exactly that many.", "must not add panels beyond a requested count"},
 		{"Create once", "must say create once"},
 		{"update_dashboard", "must name the refine tool"},
 		{"do not call create_dashboard again", "must forbid same-turn re-create"},
