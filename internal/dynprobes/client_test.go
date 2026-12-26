@@ -119,3 +119,53 @@ func testProbeItemNotFound(t *testing.T, newHandler func(*http.Client, models.Co
 		})
 	}
 }
+
+// Writes must not follow redirects: Go re-sends a 301/302 as GET, so a redirected delete
+// could report success while the probe stays armed, and a 307/308 would replay the write
+// against an address nobody configured.
+func TestDynamicProbeWritesRejectRedirects(t *testing.T) {
+	handlers := map[string]func(*http.Client, models.Config) (*mcp.CallToolResult, error){
+		"create": func(c *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+			res, _, err := NewCreateDynamicProbeHandler(c, cfg)(context.Background(), nil, CreateDynamicProbeArgs{ServiceName: "checkout"})
+			return res, err
+		},
+		"delete": func(c *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+			res, _, err := NewDeleteDynamicProbeHandler(c, cfg)(context.Background(), nil, ProbeIDArgs{ProbeID: "probe-1"})
+			return res, err
+		},
+	}
+	tests := []struct {
+		name     string
+		redirect int
+	}{
+		{name: "direct success"},
+		{name: "301", redirect: http.StatusMovedPermanently},
+		{name: "302", redirect: http.StatusFound},
+		{name: "307", redirect: http.StatusTemporaryRedirect},
+		{name: "308", redirect: http.StatusPermanentRedirect},
+	}
+	for handlerName, call := range handlers {
+		for _, tt := range tests {
+			t.Run(handlerName+"/"+tt.name, func(t *testing.T) {
+				targetCalls := 0
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/elsewhere" {
+						targetCalls++
+					} else if tt.redirect != 0 {
+						http.Redirect(w, r, "/elsewhere", tt.redirect)
+						return
+					}
+					_, _ = w.Write([]byte(`{"id":"probe-1"}`))
+				}))
+				res, err := call(srv.Client(), models.Config{DynamicProbesURL: srv.URL})
+				srv.Close()
+
+				wantFailed := tt.redirect != 0
+				if failed := err != nil || res.IsError; failed != wantFailed || targetCalls != 0 {
+					t.Fatalf("failed = %v (err %v, res %+v), redirect target calls = %d; want failed = %v and no target calls",
+						failed, err, res, targetCalls, wantFailed)
+				}
+			})
+		}
+	}
+}
