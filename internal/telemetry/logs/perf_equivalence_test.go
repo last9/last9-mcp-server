@@ -151,7 +151,6 @@ func refRawResultSize(result *mcp.CallToolResult, info *mcp.Implementation) (int
 	return len(encoded) + sdkResultTypeBytes, err
 }
 
-// refBoundRequest holds boundRawResult's inputs for the legacy reference.
 type refBoundRequest struct {
 	full   *mcp.CallToolResult
 	budget rawResultBudget
