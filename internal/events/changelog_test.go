@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/toolsets"
 )
 
 func changelogItem(path, title string, publishedAt time.Time) string {
@@ -127,6 +128,22 @@ func TestChangelogBootstrapHintSaysPublishedEntriesAreNotAnnounced(t *testing.T)
 	}
 	if hint, _ := alerts.Meta["bootstrapBehavior"].(string); strings.Contains(hint, changelogPageURL) {
 		t.Fatalf("alert bootstrapBehavior = %q, must not name the changelog page", hint)
+	}
+}
+
+// The changelog has no backing tool, so a --toolsets filter must not hide it
+// from either the catalog or a direct lookup.
+func TestChangelogIsOfferedUnderRestrictedToolsets(t *testing.T) {
+	served := toolsets.Set{"get_alerts": {}}
+	if _, ok := LookupDescriptor(served, false, EventChangelogPublished); !ok {
+		t.Fatal("LookupDescriptor hid the changelog event under a restricted toolset")
+	}
+	var listed bool
+	for _, descriptor := range CatalogFor(served, false) {
+		listed = listed || descriptor.Name == EventChangelogPublished
+	}
+	if !listed {
+		t.Fatal("CatalogFor hid the changelog event under a restricted toolset")
 	}
 }
 

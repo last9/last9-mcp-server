@@ -120,17 +120,17 @@ func (m *Manager) pollChangelog(ctx context.Context, in pollSourceInput) ([]Even
 		return nil, in.previous, err
 	}
 	next := cloneCursorState(in.previous, in.now)
+	seen := newSeenTracker(next.Seen, maxSeenIDs)
 	var events []EventOccurrence
 	for _, entry := range entries {
+		if in.now.Sub(entry.publishedAt) > changelogLookback {
+			continue
+		}
 		eventID := deterministicID("clg", entry.url)
-		if in.now.Sub(entry.publishedAt) > changelogLookback || hasSeenID(next.Seen, eventID) {
+		if !seen.add(eventID) || in.bootstrap {
 			continue
 		}
-		next.Seen = appendSeenID(next.Seen, eventID)
-		if in.bootstrap {
-			continue
-		}
-		events = appendOccurrence(events, next, EventOccurrence{
+		events = appendOccurrenceWithDelta(events, nil, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventChangelogPublished,
 			Timestamp: entry.publishedAt.Format(time.RFC3339),
@@ -141,5 +141,6 @@ func (m *Manager) pollChangelog(ctx context.Context, in pollSourceInput) ([]Even
 			},
 		})
 	}
+	next.Seen = seen.slice()
 	return events, next, nil
 }

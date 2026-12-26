@@ -3,7 +3,9 @@ package events
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
+	"sync"
 
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/toolsets"
@@ -32,7 +34,153 @@ func allDeliveryModes() []string {
 	return []string{DeliveryModePoll, DeliveryModePush, DeliveryModeWebhook}
 }
 
+type cachedCatalogEntry struct {
+	descriptor EventDescriptor
+	resolved   *jsonschema.Resolved
+}
+
+type cachedCatalog struct {
+	entries []cachedCatalogEntry
+	byName  map[string]int
+}
+
+var (
+	baseCatalogOnce sync.Once
+	baseCatalogData cachedCatalog
+)
+
+func getBaseCatalog() *cachedCatalog {
+	baseCatalogOnce.Do(func() {
+		descriptors := buildFullCatalog()
+		entries := make([]cachedCatalogEntry, len(descriptors))
+		byName := make(map[string]int, len(descriptors))
+		for i, desc := range descriptors {
+			resolved, _ := compileInputSchema(desc.InputSchema)
+			entries[i] = cachedCatalogEntry{descriptor: desc, resolved: resolved}
+			byName[desc.Name] = i
+		}
+		baseCatalogData = cachedCatalog{entries: entries, byName: byName}
+	})
+	return &baseCatalogData
+}
+
+func compileInputSchema(inputSchema map[string]any) (*jsonschema.Resolved, error) {
+	schemaBytes, err := json.Marshal(inputSchema)
+	if err != nil {
+		return nil, fmt.Errorf("marshal event inputSchema: %w", err)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(schemaBytes, &schema); err != nil {
+		return nil, fmt.Errorf("unmarshal event inputSchema: %w", err)
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		return nil, fmt.Errorf("resolve event inputSchema: %w", err)
+	}
+	return resolved, nil
+}
+
+func cloneAny(v any) any {
+	switch typed := v.(type) {
+	case map[string]any:
+		return cloneMap(typed)
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = cloneAny(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func cloneMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = cloneAny(v)
+	}
+	return dst
+}
+
+func cloneDescriptor(base EventDescriptor) EventDescriptor {
+	base.Delivery = slices.Clone(base.Delivery)
+	base.DiscoveryTools = slices.Clone(base.DiscoveryTools)
+	base.InvestigateWith = slices.Clone(base.InvestigateWith)
+	base.InputSchema = cloneMap(base.InputSchema)
+	base.PayloadSchema = cloneMap(base.PayloadSchema)
+	base.Meta = cloneMap(base.Meta)
+	return base
+}
+
+func schemaValueEqual(a, b any) bool {
+	switch av := a.(type) {
+	case map[string]any:
+		bv, ok := b.(map[string]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		for k, val := range av {
+			bval, exists := bv[k]
+			if !exists || !schemaValueEqual(val, bval) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		bv, ok := b.([]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		for i := range av {
+			if !schemaValueEqual(av[i], bv[i]) {
+				return false
+			}
+		}
+		return true
+	case string:
+		bv, ok := b.(string)
+		return ok && av == bv
+	case bool:
+		bv, ok := b.(bool)
+		return ok && av == bv
+	case int:
+		bv, ok := b.(int)
+		return ok && av == bv
+	case float64:
+		bv, ok := b.(float64)
+		return ok && av == bv
+	case nil:
+		return b == nil
+	default:
+		return reflect.DeepEqual(a, b)
+	}
+}
+
+// baseDescriptor returns the cached descriptor for name. Callers must not
+// mutate its slices or maps; use fullCatalog or LookupDescriptor for a copy.
+func baseDescriptor(name string) (EventDescriptor, bool) {
+	cat := getBaseCatalog()
+	idx, ok := cat.byName[name]
+	if !ok {
+		return EventDescriptor{}, false
+	}
+	return cat.entries[idx].descriptor, true
+}
+
 func fullCatalog() []EventDescriptor {
+	cat := getBaseCatalog()
+	out := make([]EventDescriptor, len(cat.entries))
+	for i, entry := range cat.entries {
+		out[i] = cloneDescriptor(entry.descriptor)
+	}
+	return out
+}
+
+func buildFullCatalog() []EventDescriptor {
 	return []EventDescriptor{
 		{
 			Name:            EventAlertStateChanged,
@@ -264,6 +412,12 @@ func (d EventDescriptor) bootstrapBehavior() string {
 	return watermark
 }
 
+// servedUnder reports whether the event is offered under served. An event with
+// no backing tool (the changelog) is always offered.
+func (d EventDescriptor) servedUnder(served toolsets.Set) bool {
+	return d.RequiredTool == "" || served.Allows(d.RequiredTool)
+}
+
 func filterAllowedTools(tools []string, served toolsets.Set) []string {
 	if served == nil {
 		return slices.Clone(tools)
@@ -277,36 +431,49 @@ func filterAllowedTools(tools []string, served toolsets.Set) []string {
 	return allowed
 }
 
+func buildServedDescriptor(base EventDescriptor, served toolsets.Set, readOnly bool) EventDescriptor {
+	descriptor := base
+	if readOnly {
+		delivery := make([]string, 0, len(base.Delivery))
+		for _, mode := range base.Delivery {
+			if mode != DeliveryModeWebhook {
+				delivery = append(delivery, mode)
+			}
+		}
+		descriptor.Delivery = delivery
+	} else {
+		descriptor.Delivery = slices.Clone(base.Delivery)
+	}
+	descriptor.InputSchema = cloneMap(base.InputSchema)
+	descriptor.PayloadSchema = cloneMap(base.PayloadSchema)
+	descriptor.DiscoveryTools = filterAllowedTools(base.DiscoveryTools, served)
+	descriptor.InvestigateWith = filterAllowedTools(base.InvestigateWith, served)
+	meta := map[string]any{
+		"deliveryGuarantee": "at-least-once",
+		"deduplicateBy":     "eventId",
+		"ordering":          "timestamp,eventId",
+		"bootstrapBehavior": base.bootstrapBehavior(),
+		"referenceUri":      "last9://reference/events",
+	}
+	if len(descriptor.DiscoveryTools) > 0 {
+		meta["discoveryTools"] = descriptor.DiscoveryTools
+	}
+	if len(descriptor.InvestigateWith) > 0 {
+		meta["investigateWith"] = descriptor.InvestigateWith
+	}
+	descriptor.Meta = meta
+	return descriptor
+}
+
 // CatalogFor returns all event descriptors allowed under the served toolset.
 // A read-only server cannot create webhook subscriptions, so it does not offer
 // webhook delivery.
 func CatalogFor(served toolsets.Set, readOnly bool) []EventDescriptor {
-	all := fullCatalog()
-	allowed := make([]EventDescriptor, 0, len(all))
-	for _, descriptor := range all {
-		if descriptor.RequiredTool == "" || served.Allows(descriptor.RequiredTool) {
-			if readOnly {
-				descriptor.Delivery = slices.DeleteFunc(descriptor.Delivery, func(mode string) bool {
-					return mode == DeliveryModeWebhook
-				})
-			}
-			descriptor.DiscoveryTools = filterAllowedTools(descriptor.DiscoveryTools, served)
-			descriptor.InvestigateWith = filterAllowedTools(descriptor.InvestigateWith, served)
-			meta := map[string]any{
-				"deliveryGuarantee": "at-least-once",
-				"deduplicateBy":     "eventId",
-				"ordering":          "timestamp,eventId",
-				"bootstrapBehavior": descriptor.bootstrapBehavior(),
-				"referenceUri":      "last9://reference/events",
-			}
-			if len(descriptor.DiscoveryTools) > 0 {
-				meta["discoveryTools"] = descriptor.DiscoveryTools
-			}
-			if len(descriptor.InvestigateWith) > 0 {
-				meta["investigateWith"] = descriptor.InvestigateWith
-			}
-			descriptor.Meta = meta
-			allowed = append(allowed, descriptor)
+	cat := getBaseCatalog()
+	allowed := make([]EventDescriptor, 0, len(cat.entries))
+	for _, entry := range cat.entries {
+		if entry.descriptor.servedUnder(served) {
+			allowed = append(allowed, buildServedDescriptor(entry.descriptor, served, readOnly))
 		}
 	}
 	return allowed
@@ -314,12 +481,16 @@ func CatalogFor(served toolsets.Set, readOnly bool) []EventDescriptor {
 
 // LookupDescriptor returns the descriptor for name if allowed under served.
 func LookupDescriptor(served toolsets.Set, readOnly bool, name string) (EventDescriptor, bool) {
-	for _, descriptor := range CatalogFor(served, readOnly) {
-		if descriptor.Name == name {
-			return descriptor, true
-		}
+	cat := getBaseCatalog()
+	idx, ok := cat.byName[name]
+	if !ok {
+		return EventDescriptor{}, false
 	}
-	return EventDescriptor{}, false
+	base := cat.entries[idx].descriptor
+	if !base.servedUnder(served) {
+		return EventDescriptor{}, false
+	}
+	return buildServedDescriptor(base, served, readOnly), true
 }
 
 // SupportsDelivery reports whether descriptor supports the requested delivery mode.
@@ -335,17 +506,17 @@ func ValidateEventArguments(descriptor EventDescriptor, raw json.RawMessage) (ma
 			return nil, fmt.Errorf("arguments must be a JSON object: %w", err)
 		}
 	}
-	schemaBytes, err := json.Marshal(descriptor.InputSchema)
-	if err != nil {
-		return nil, fmt.Errorf("marshal event inputSchema: %w", err)
-	}
-	var schema jsonschema.Schema
-	if err := json.Unmarshal(schemaBytes, &schema); err != nil {
-		return nil, fmt.Errorf("unmarshal event inputSchema: %w", err)
-	}
-	resolved, err := schema.Resolve(nil)
-	if err != nil {
-		return nil, fmt.Errorf("resolve event inputSchema: %w", err)
+	var resolved *jsonschema.Resolved
+	cat := getBaseCatalog()
+	if idx, ok := cat.byName[descriptor.Name]; ok && cat.entries[idx].resolved != nil &&
+		schemaValueEqual(descriptor.InputSchema, cat.entries[idx].descriptor.InputSchema) {
+		resolved = cat.entries[idx].resolved
+	} else {
+		var err error
+		resolved, err = compileInputSchema(descriptor.InputSchema)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := resolved.Validate(payload); err != nil {
 		return nil, fmt.Errorf("invalid arguments for %s: %w", descriptor.Name, err)
