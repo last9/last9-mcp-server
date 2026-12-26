@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "d5db85f623fab8cdf904832dabbe646aadfbdcfbce6f1aa937ff8f4bfd6457da"
+	const want = "fc4e0b7367e76c39d69a5a9e525cb0bfeb08642712385f3856e9608d293e05be"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -700,6 +700,11 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 			name:        "get_exceptions first for a named service",
 			description: prompts.GetExceptionsInstructions,
 			phrases:     []string{"Call first, even for a named service/type."},
+		},
+		{
+			name:        "get_service_operations_summary latency ranking omits limit",
+			description: prompts.GetServiceOperationsSummaryDescription,
+			phrases:     []string{"Slowest by latency (p95/p99): ALWAYS omit `limit`", "descending locally, then take the requested count", "Busiest by throughput: pass `limit: N`"},
 		},
 	}
 
