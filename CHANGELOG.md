@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Server startup, skill resource reads, server instructions and workflow prompts reuse skills and templates parsed once per process instead of re-parsing them on every build or read; their output is unchanged. `--http` POSTs read the request body once and skip JSON decoding when the body cannot name `initialize` or `events/stream`, and body pre-allocation is capped at 64 KiB (#999).
 
+### Fixed
+- `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
+
 ## [0.27.0] - 2026-12-26
 
 ### Added
