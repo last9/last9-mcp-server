@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "bb36d04cc6de4874ec10e445fb94a21c1593d9982b5d1cb8e3c8554dd39326c1"
+	const want = "a242a94b15109911ff0c31709e6b4a561caced27ac8622c48bde2fd58e6c7a91"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -398,7 +398,7 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 		{"excludes non-matching values; disclose that", "must disclose the numeric filter's effect"},
 		{"Use a discovered normalized route", "must discover normalized route semantics before aggregation"},
 		{"ANY→`$or`: `{\"$or\":[{\"$containsWords\":[\"Body\",\"a\"]},{\"$containsWords\":[\"Body\",\"b\"]}]}`", "must show the any-word shape: models copied the $and example"},
-		{"any other field: response_time→`attributes['response_time']`", "must show how to reference a custom field"},
+		{"response_time→`attributes['response_time']`", "must show how to reference a custom field"},
 		{"Function args are arrays: `{\"$max\":[\"attributes['ms']\"]}`", "must show the function argument shape"},
 		{"If `l9_result.partial=true`, preserve rows and disclose partial coverage", "must tie partial disclosure to result metadata"},
 		{"Units: report source; never convert", "must prevent inferred latency units"},
@@ -702,6 +702,11 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 			name:        "get_logs percentile service scope",
 			description: prompts.GetLogsDescription,
 			phrases:     []string{"filter (`ServiceName` if a service is named, env/tenant)→parse", "Filter `ServiceName`, parse, then use the canonical anchored numeric"},
+		},
+		{
+			name:        "get_exceptions first for a named service",
+			description: prompts.GetExceptionsInstructions,
+			phrases:     []string{"Call first, even for a named service/type."},
 		},
 	}
 

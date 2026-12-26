@@ -14,7 +14,7 @@ Pass JSON stages in `logjson_query`, never `pipeline`.
 
 **Percentiles:** Day-wise: ONE get_logs call over the full half-open range with one window_aggregate, NEVER one call per day; honor requested timezone. Filter `ServiceName`, parse, then use the canonical anchored numeric `$regex` shown: `^[0-9]+(?:\\.[0-9]+)?$`. It excludes non-matching values; disclose that. Only report returned P99 values; empty result→say unavailable and stop. Never template/merge/recombine aggregated percentile rows. Use a discovered normalized route. If `l9_result.partial=true`, preserve rows and disclose partial coverage. Units: report source; never convert.
 
-**Attrs:** exists→neq(field,"") (not `$exists`). `community_member_id`→`attributes['key']`, `resource_attributes['key']`→`resources['key']`; bare: only ServiceName/Body/SeverityText/Timestamp; any other field: response_time→`attributes['response_time']`.
+**Attrs:** exists→neq(field,"") (not `$exists`). Any named field (`community_member_id`→`attributes['key']`, `resource_attributes['key']`→`resources['key']`, response_time→`attributes['response_time']`): ALWAYS wrap, never bare or `Body`. Bare ONLY: ServiceName/Body/SeverityText/Timestamp/TraceId.
 
 **Scope:** no `service_name` arg; filter ServiceName in query. tenant/env→`resources['last9.tenant']`/`resources['deployment.environment']`; k8s.*→`resources['k8s.…']`.
 
