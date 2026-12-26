@@ -6,10 +6,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func validatePluginManifestKeys(raw []byte) error {
@@ -357,6 +360,73 @@ func TestJobDeadlinesLeaveHeadroomAboveGoTestTimeouts(t *testing.T) {
 					path, name, limit, testMinutes, testMinutes+headroomMinutes)
 			}
 		}
+	}
+}
+
+// workflowValue decodes the workflow at path and returns the value at keys.
+func workflowValue(t *testing.T, path string, keys ...string) any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var value any
+	if err := yaml.Unmarshal(raw, &value); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	for _, key := range keys {
+		node, ok := value.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: %s is not a mapping", path, key)
+		}
+		if value, ok = node[key]; !ok {
+			t.Fatalf("%s: missing %s", path, strings.Join(keys, "."))
+		}
+	}
+	return value
+}
+
+// Reverting any of these gates leaves the workflows valid while closed
+// unmerged PRs regain the release suite or PR pushes regain duplicate runs.
+func TestWorkflowRunGates(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+		keys []string
+		want any
+	}{
+		{
+			name: "release tests run only for merged PRs and release branch pushes",
+			path: ".github/workflows/release.yaml",
+			keys: []string{"jobs", "test", "if"},
+			want: "(github.event_name == 'pull_request' && github.event.pull_request.merged == true) || " +
+				"(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release-'))",
+		},
+		{
+			name: "CI push runs only on branches without a PR run",
+			path: ".github/workflows/test.yaml",
+			keys: []string{"on", "push", "branches"},
+			want: []any{"main", "release-**"},
+		},
+		{
+			name: "CI runs share one group per PR or ref",
+			path: ".github/workflows/test.yaml",
+			keys: []string{"concurrency", "group"},
+			want: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}",
+		},
+		{
+			name: "CI cancels superseded runs except on main and release branches",
+			path: ".github/workflows/test.yaml",
+			keys: []string{"concurrency", "cancel-in-progress"},
+			want: "${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release-') }}",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := workflowValue(t, tc.path, tc.keys...); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s: %s = %#v, want %#v", tc.path, strings.Join(tc.keys, "."), got, tc.want)
+			}
+		})
 	}
 }
 
