@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - The `get_logs` description shows the shapes agents got wrong: a `ServiceName` filter when a service is named, one `$containsWords` per word under `$or` for any-word searches, `attributes['name']` for custom fields, and array arguments for functions such as `$max`. It also says that how many, max and average questions end with an aggregate. `get_service_logs` says to pass one status code per call and to keep every filter given. Agents left out the count step, the service filter or the HTTP method, or sent bare field names (#979).
+- `get_service_operations_summary` now returns a `hint` when `limit` cuts the list. The kept operations are the busiest by requests per minute, so an agent asked for the slowest ones could report the busiest instead; the hint tells it to omit `limit` and sort all operations (#1033).
 - `get_alerts` again says how to ask for all states and how to turn a past interval into `time_iso` and `window`. The shortened description made agents send `state: "all"`, which the server rejects, or decline an interval that one call can answer (#1030).
 - Server instructions now tell the agent to pass an exact datasource name the user gave without calling `list_datasources` first. The general "never guess names" rule made some models list datasources before every such query (#1029).
 - Restored the RUM guidance note in server instructions clarifying that RUM apps are not APM services and should be listed first (#1025).
