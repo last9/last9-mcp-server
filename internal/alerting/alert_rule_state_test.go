@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -433,6 +434,50 @@ func TestAlertRuleStateHandler_DefaultStepWhenOmitted(t *testing.T) {
 	}
 	if n := len(seen()); n != 25 {
 		t.Fatalf("sampled %d points with omitted step, want 25", n)
+	}
+}
+
+// Each sample looks back from its timestamp, so a default schedule that stops
+// short of end_time silently drops the tail of the window.
+func TestAlertRuleStateHandler_DefaultStepSamplesEndTime(t *testing.T) {
+	const (
+		start = int64(1718000000)
+		hour  = MaxAlertsMonitorWindowSeconds
+	)
+	cases := []struct {
+		name       string
+		span, step int64
+	}{
+		{"default 59s", 59, 0},
+		{"default 1000s", 1000, 0},
+		{"default 24h", 24 * hour, 0},
+		{"default 24h unaligned", 24*hour + 1000, 0},
+		{"default 3d unaligned", 72*hour + 1, 0},
+		{"default 99h", 99 * hour, 0},
+		{"default 99h unaligned", 99*hour + 1, 0},
+		{"default 7d", 168 * hour, 0},
+		{"aligned hourly step", 24 * hour, hour},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, seen := sampledTimestamps(t)
+			handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+				StartTime: ts(start), EndTime: ts(start + tc.span), Step: tc.step,
+			})
+			if err != nil || result.IsError {
+				t.Fatalf("unexpected failure: err=%v result=%+v", err, result)
+			}
+			got := seen()
+			if len(got) > alertRuleStateMaxPoints {
+				t.Fatalf("sampled %d points, want at most %d", len(got), alertRuleStateMaxPoints)
+			}
+			first, _ := strconv.ParseInt(got[0], 10, 64)
+			last, _ := strconv.ParseInt(got[len(got)-1], 10, 64)
+			if first != start || last != start+tc.span {
+				t.Errorf("sampled %d..%d, want %d..%d", first, last, start, start+tc.span)
+			}
+		})
 	}
 }
 
