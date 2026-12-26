@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- `get_logs` now tells agents to wrap every named field in `attributes['…']` or `resources['…']`, never leave it bare or swap in `Body`; only `ServiceName`, `Body`, `SeverityText` and `Timestamp` stay bare. Agents sometimes filtered on bare `response_time` or matched the value in `Body` instead (#1035).
+- `get_logs` now tells agents to wrap every named field in `attributes['…']` or `resources['…']`, never leave it bare or swap in `Body`; only top-level columns (`ServiceName`, `Body`, `SeverityText`, `Timestamp`, `TraceId`, `SpanId`, `ParentSpanId`) stay bare. Agents sometimes filtered on bare `response_time` or matched the value in `Body` instead (#1035).
 
 ## [0.27.0] - 2026-12-26
 
