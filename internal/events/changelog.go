@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -94,7 +96,7 @@ func fetchChangelog(ctx context.Context, client *http.Client, feedURL string) ([
 	for _, item := range feed.Items {
 		// The site feed also carries blog posts and event pages.
 		link := strings.TrimSpace(item.Link)
-		if !strings.HasPrefix(link, changelogPageURL) {
+		if !isChangelogLink(link) {
 			continue
 		}
 		publishedAt, err := http.ParseTime(strings.TrimSpace(item.PubDate))
@@ -112,6 +114,16 @@ func fetchChangelog(ctx context.Context, client *http.Client, feedURL string) ([
 		return nil, errors.New("the Last9 changelog feed has no dated entries")
 	}
 	return entries, nil
+}
+
+// isChangelogLink reports whether link stays under the changelog once dot segments resolve.
+func isChangelogLink(link string) bool {
+	if !strings.HasPrefix(link, changelogPageURL) || strings.Contains(link, `\`) {
+		return false
+	}
+	u, err := url.Parse(link)
+	// An encoded %5c decodes to a backslash, which some servers also treat as "/".
+	return err == nil && !strings.Contains(u.Path, `\`) && strings.HasPrefix(path.Clean(u.Path)+"/", "/changelog/")
 }
 
 func (m *Manager) pollChangelog(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
