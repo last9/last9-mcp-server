@@ -41,7 +41,8 @@ func newAPIClient(client *http.Client, cfg models.Config) (*apiClient, error) {
 	}
 	u, err := url.Parse(base)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("invalid LAST9_DYNAMIC_PROBES_URL %q: must be an http(s) URL", cfg.DynamicProbesURL)
+		// The value is not quoted back: it may carry credentials in its userinfo.
+		return nil, errors.New("invalid LAST9_DYNAMIC_PROBES_URL: must be an http(s) URL with a host")
 	}
 	hc := http.Client{Timeout: defaultTimeout}
 	if client != nil {
