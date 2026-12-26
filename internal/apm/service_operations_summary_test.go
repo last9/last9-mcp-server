@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,7 +110,7 @@ func TestServiceOperationsLimit(t *testing.T) {
 		limit *int
 		names []string
 	}{
-		{nil, []string{"quiet", "z", "a"}}, {new(1), []string{"a"}}, {new(2), []string{"a", "z"}}, {new(8), []string{"a", "z", "quiet"}},
+		{nil, []string{"quiet", "z", "a"}}, {new(1), []string{"a"}}, {new(2), []string{"a", "z"}}, {new(3), []string{"a", "z", "quiet"}}, {new(8), []string{"a", "z", "quiet"}},
 	} {
 		result, _, err := handler(context.Background(), nil, ServiceOperationsSummaryArgs{ServiceName: "example", Limit: tc.limit})
 		if err != nil {
@@ -126,9 +127,13 @@ func TestServiceOperationsLimit(t *testing.T) {
 		if !slices.Equal(names, tc.names) || (tc.limit == nil) != (got.TotalOperations == nil) || got.TotalOperations != nil && *got.TotalOperations != 3 {
 			t.Fatalf("unexpected response: %+v", got)
 		}
+		limit := "none"
+		if tc.limit != nil {
+			limit = strconv.Itoa(*tc.limit)
+		}
 		cut := tc.limit != nil && *tc.limit < 3
 		if cut != strings.Contains(got.Hint, "omit limit") || !cut && got.Hint != "" {
-			t.Fatalf("limit %v: hint = %q, want one only when operations were cut", tc.limit, got.Hint)
+			t.Fatalf("limit %s: hint = %q, want one only when operations were cut", limit, got.Hint)
 		}
 	}
 	before := calls.Load()
