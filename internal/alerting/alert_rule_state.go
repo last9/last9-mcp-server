@@ -130,11 +130,15 @@ const (
 	alertRuleStateFutureSkewAllowance = 15 * time.Minute
 )
 
+// defaultAlertRuleStateStep aims for ~25 samples to keep the fan-out small, but
+// never steps past the monitor lookback unless the sample cap forces it, since a
+// wider step leaves gaps no sample observes.
 func defaultAlertRuleStateStep(span int64) int64 {
 	if span < 60 {
 		return max(1, span)
 	}
-	return max(60, span/alertRuleStateDefaultSamples+1)
+	step := min(max(60, span/alertRuleStateDefaultSamples+1), MaxAlertsMonitorWindowSeconds)
+	return max(step, span/alertRuleStateMaxPoints+1)
 }
 
 // alertRuleStateTimeout bounds the whole sampling run well below the clients'
@@ -260,6 +264,9 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			minStep := span/alertRuleStateMaxPoints + 1
 			notes = append(notes, fmt.Sprintf("step was increased from %d to %d seconds to stay within the %d-sample limit.", step, minStep, alertRuleStateMaxPoints))
 			step = minStep
+		}
+		if step > MaxAlertsMonitorWindowSeconds {
+			notes = append(notes, fmt.Sprintf("samples are %d seconds apart but each looks back only %d seconds, so firings between samples are missed; split the range for full coverage.", step, MaxAlertsMonitorWindowSeconds))
 		}
 		points := span/step + 1
 		if msg := futureSampleError(startTime, startTime+(points-1)*step, now); msg != "" {
