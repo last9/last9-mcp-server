@@ -29,7 +29,7 @@ type GetLogAttributesForPipelineArgs struct {
 	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
 	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 	Region          string                   `json:"region,omitempty" jsonschema:"Region override, default configured region"`
-	Index           string                   `json:"index,omitempty" jsonschema:"physical_index:<name>, rehydration_index:<block>, physical:<id>, or rehydration:<id>. Omit default/unknown."`
+	Index           string                   `json:"index,omitempty" jsonschema:"physical_index:<name>, rehydration_index:<block>, physical:<id>, or rehydration:<id>. UUID-shaped names are IDs. Omit default/unknown."`
 }
 
 // logSeriesResponse represents the /logs/api/v2/series/json response. Each entry
