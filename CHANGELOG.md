@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Log index resolution now reports unavailable upstream settings when a successful physical or rehydration settings response has no body, instead of misreporting explicitly requested indexes as unknown (#873).
+- `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
 ## [0.27.0] - 2026-12-26
 
