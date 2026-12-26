@@ -34,8 +34,23 @@ type destructiveConfirmationStore struct {
 }
 
 type destructiveConfirmer struct {
-	key    []byte
-	states *destructiveConfirmationStore
+	key                 []byte
+	states              *destructiveConfirmationStore
+	disableElicitation  bool
+	noElicitationRefuse map[string]func(json.RawMessage) *mcp.CallToolResult
+}
+
+// promptConfirmable is implemented by arguments that carry their own
+// confirmation flag for clients without elicitation; an accepted prompt sets
+// it, so the user is not asked a second time.
+type promptConfirmable interface {
+	ConfirmedByPrompt()
+}
+
+// promptedWrite is implemented by arguments of a non-delete tool that asks the
+// user first; an empty message means this call needs no prompt.
+type promptedWrite interface {
+	ConfirmationMessage() string
 }
 
 type destructiveTargetResolver func(context.Context, json.RawMessage) (*mcp.CallToolResult, string, error)
@@ -68,7 +83,8 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 		// A retry carrying confirmation state is never a legacy call, whatever
 		// capabilities it now claims; otherwise a declined delete could run.
 		retry := req.Params.RequestState != "" || req.Params.InputResponses != nil
-		if !retry && !supportsFormElicitation(req) {
+		prompted, isPrompted := any(&in).(promptedWrite)
+		if !retry && isPrompted && prompted.ConfirmationMessage() == "" {
 			return next(ctx, req, in)
 		}
 		// Sign the validated arguments rather than the wire bytes, so member
@@ -76,6 +92,12 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 		arguments, err := json.Marshal(in)
 		if err != nil {
 			return nil, *new(Out), fmt.Errorf("encode destructive-write arguments: %w", err)
+		}
+		if !retry && (confirmer.disableElicitation || !supportsFormElicitation(req)) {
+			if refuse := confirmer.noElicitationRefuse[toolName]; refuse != nil {
+				return refuse(arguments), *new(Out), nil
+			}
+			return next(ctx, req, in)
 		}
 		if !retry {
 			state, err := newDestructiveState(toolName, arguments, confirmer.key)
@@ -91,6 +113,9 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 				target = resolved
 			}
 			confirmer.states.issue(state, utils.Now())
+			if isPrompted {
+				return confirmationResult(prompted.ConfirmationMessage(), "Confirm", state), *new(Out), nil
+			}
 			return destructiveConfirmationResult(toolName, arguments, state, target), *new(Out), nil
 		}
 		if !validDestructiveState(req.Params.RequestState, toolName, arguments, confirmer.key) || !confirmer.states.consume(req.Params.RequestState, utils.Now()) {
@@ -102,7 +127,14 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 		}
 		confirmed, _ := response.Content[destructiveConfirmationRequest].(bool)
 		if response.Action != "accept" || !confirmed {
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Deletion declined; nothing was changed."}}}, *new(Out), nil
+			declined := "Deletion declined; nothing was changed."
+			if isPrompted {
+				declined = "The user declined; nothing was changed."
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: declined}}}, *new(Out), nil
+		}
+		if confirmable, ok := any(&in).(promptConfirmable); ok {
+			confirmable.ConfirmedByPrompt()
 		}
 		return next(ctx, req, in)
 	}
@@ -192,19 +224,26 @@ func destructiveConfirmationResult(toolName string, arguments json.RawMessage, s
 	if id, ok := fields["id"].(string); ok && id != "" {
 		target += fmt.Sprintf(" (ID %s)", id)
 	}
+	if loopID, ok := fields["loop_id"].(string); ok && loopID != "" {
+		target += fmt.Sprintf(" (loop_id %s)", loopID)
+	}
 	if entityID, ok := fields["entity_id"].(string); ok && entityID != "" {
 		target += fmt.Sprintf(" (entity_id %s)", entityID)
 	}
 	if channelID, ok := fields["channel_id"].(json.Number); ok && channelID != "0" {
 		target += fmt.Sprintf(" (channel_id %s)", channelID)
 	}
+	return confirmationResult("Permanently delete "+target+"?", "Confirm permanent deletion", state)
+}
+
+func confirmationResult(message, title, state string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
 		InputRequests: mcp.InputRequestMap{destructiveConfirmationRequest: &mcp.ElicitParams{
 			Mode:    "form",
-			Message: "Permanently delete " + target + "?",
+			Message: message,
 			RequestedSchema: map[string]any{
 				"type":       "object",
-				"properties": map[string]any{destructiveConfirmationRequest: map[string]any{"type": "boolean", "title": "Confirm permanent deletion"}},
+				"properties": map[string]any{destructiveConfirmationRequest: map[string]any{"type": "boolean", "title": title}},
 				"required":   []string{destructiveConfirmationRequest},
 			},
 		}},

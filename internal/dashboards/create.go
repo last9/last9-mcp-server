@@ -12,8 +12,10 @@ import (
 )
 
 func NewCreateDashboardHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, CreateDashboardArgs) (*mcp.CallToolResult, any, error) {
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args CreateDashboardArgs) (*mcp.CallToolResult, any, error) {
+		var changeNote string
+		args.Dashboard, changeNote = bucketTimeCharts(args.Dashboard)
 		if err := validateDashboardRequest(args.Dashboard); err != nil {
 			return nil, nil, err
 		}
@@ -37,7 +39,7 @@ func NewCreateDashboardHandler(client *http.Client, cfg models.Config) func(cont
 
 		id := dashboardIDFromResponse(body)
 		// No fallback id: the helper re-extracts from the same body.
-		result := textResultWithDashboardLink(dlBuilder, body, "")
+		result := textResultWithDashboardLink(dlBuilder, withChangeNote(body, changeNote), "")
 		if id != "" {
 			result.Content = append(result.Content, &mcp.TextContent{Text: refineNudge(cfg, id)})
 		}

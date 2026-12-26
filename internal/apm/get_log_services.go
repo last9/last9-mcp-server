@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/prom"
 	"last9-mcp/internal/models"
@@ -28,14 +29,14 @@ const (
 )
 
 type GetLogServicesArgs struct {
-	Query           string  `json:"query,omitempty" jsonschema:"Service name to rank by: each row gets a similarity percent (word order ignored) and rows sort by it, then name. Omitted sorts by name."`
-	Env             string  `json:"env,omitempty" jsonschema:"Only services sending logs from this environment (exact)."`
-	Index           string  `json:"index,omitempty" jsonschema:"Only services sending logs to this physical index name (exact, e.g. default)."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back from now (default: 60, minimum: 1). When no window is given and nothing is found, the lookup is retried once over the last 4 days."`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start of the window, RFC3339. Takes precedence over lookback_minutes."`
+	Query           string  `json:"query,omitempty" jsonschema:"Rank by service name similarity"`
+	Env             string  `json:"env,omitempty" jsonschema:"Exact environment"`
+	Index           string  `json:"index,omitempty" jsonschema:"Exact physical index name"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Omit for automatic retry."`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start overrides lookback_minutes"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End of the window, RFC3339 (default: now)."`
-	Limit           *int    `json:"limit,omitempty" jsonschema:"Rows to return, 1-100 (default: 10). total always counts every matching service."`
-	Datasource      string  `json:"datasource,omitempty" jsonschema:"Datasource name; omitted uses the default, a near miss its closest match (named in an additional content block)."`
+	Limit           *int    `json:"limit,omitempty" jsonschema:"Rows (1–100, default 10). total counts all matches."`
+	Datasource      string  `json:"datasource,omitempty" jsonschema:"Omit for default. Near misses use the closest match, reported separately."`
 }
 
 type logServiceRow struct {
@@ -66,6 +67,10 @@ func NewGetLogServicesHandler(client *http.Client, cfg models.Config) func(conte
 		if limit < 1 || limit > maxLogServicesLimit {
 			return nil, nil, fmt.Errorf("limit must be between 1 and %d, got %d", maxLogServicesLimit, limit)
 		}
+		index, err := logServicesIndexName(args.Index)
+		if err != nil {
+			return nil, nil, err
+		}
 		window, err := resolveLabelWindow(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
 		if err != nil {
 			return nil, nil, err
@@ -79,7 +84,7 @@ func NewGetLogServicesHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		api := last9api.NewClient(client, choice.cfg)
-		selector := logServicesSelector(strings.TrimSpace(args.Env), strings.TrimSpace(args.Index))
+		selector := logServicesSelector(strings.TrimSpace(args.Env), index)
 		fetch := func(start, end int64) ([]logServiceRow, error) {
 			series, err := prom.QueryInstant(ctx, api, prom.QueryInstantInput{
 				Datasource: promDatasource(choice.cfg),
@@ -125,11 +130,40 @@ func NewGetLogServicesHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, err
 		}
-		return textResult(body, choice.note), nil, nil
+		res := textResult(body, choice.note)
+		res.Meta = deeplink.ToMeta(deeplink.NewBuilderForConfig(choice.cfg).BuildLogsLink(
+			window.start*1000, window.end*1000, logServicesPipeline(strings.TrimSpace(args.Env)), "",
+		))
+		return res, nil, nil
 	}
 }
 
+func logServicesPipeline(env string) any {
+	if env == "" {
+		return nil
+	}
+	return []map[string]any{{
+		"type":  "filter",
+		"query": map[string]any{"$and": []any{map[string]any{"$eq": []any{"resources['deployment.environment']", env}}}},
+	}}
+}
+
 const logServicesAbsenceNote = "This is not proof a service sends no logs: the metric may not cover it, or env/index filters may exclude it; check with get_logs before saying it does not exist."
+
+// logServicesIndexName returns the metric's bare index name. It also accepts the
+// `physical_index:<name>` form the other log tools take.
+func logServicesIndexName(index string) (string, error) {
+	trimmed := strings.TrimSpace(index)
+	if strings.HasPrefix(trimmed, "rehydration_index:") {
+		return "", fmt.Errorf("index must be a physical index, because log services are counted per physical index: got %q", trimmed)
+	}
+	name, prefixed := strings.CutPrefix(trimmed, "physical_index:")
+	name = strings.TrimSpace(name)
+	if prefixed && name == "" {
+		return "", errors.New(`index must include a physical index name after "physical_index:"`)
+	}
+	return name, nil
+}
 
 func logServicesSelector(env, index string) string {
 	matchers := []string{`destination="logs"`}

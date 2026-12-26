@@ -24,14 +24,14 @@ import (
 )
 
 type AlertRuleStateRequest struct {
-	RuleID         string       `json:"rule_id,omitempty" jsonschema:"Exact alert rule ID from get_alert_config or get_alerts. Omit to include all matching rules."`
+	RuleID         string       `json:"rule_id,omitempty" jsonschema:"Exact rule ID, default all"`
 	AlertGroupID   string       `json:"alert_group_id,omitempty" jsonschema:"Optional filter by alert group ID"`
 	RuleName       string       `json:"rule_name,omitempty" jsonschema:"Optional regex filter by rule name"`
 	AlertGroupName string       `json:"alert_group_name,omitempty" jsonschema:"Optional regex filter by alert group name"`
 	LabelFilters   string       `json:"label_filters,omitempty" jsonschema:"Optional exact matches, comma-separated key=value, e.g. cluster=prod"`
 	State          string       `json:"state,omitempty" jsonschema:"Optional state filter (e.g. firing)"`
-	StartTime      TimestampArg `json:"start_time" jsonschema:"(Required) Start of the range (inclusive): Unix epoch seconds like 1718000000, or RFC3339 like 2024-06-10T06:13:20Z. Epoch milliseconds, microseconds and nanoseconds are converted to seconds."`
-	EndTime        TimestampArg `json:"end_time" jsonschema:"(Required) End of the range (inclusive), in the same formats as start_time"`
+	StartTime      TimestampArg `json:"start_time" jsonschema:"(Required) Inclusive RFC3339 or Unix seconds. Also converts ms, µs and ns."`
+	EndTime        TimestampArg `json:"end_time" jsonschema:"(Required) Inclusive end, same formats as start_time"`
 	Step           int64        `json:"step" jsonschema:"(Required) Resolution step in seconds"`
 }
 
@@ -299,13 +299,13 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			}
 			finalResults[ruleID] = dps
 		}
-		formattedBytes, err := json.MarshalIndent(finalResults, "", "  ")
+		formattedBytes, err := json.Marshal(finalResults)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal results: %w", err)
 		}
 
 		return &mcp.CallToolResult{
-			Meta: deeplink.ToMeta(deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAlertingGroupsLink()),
+			Meta: deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildAlertRuleLink(args.RuleID, args.AlertGroupID)),
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: string(formattedBytes),

@@ -21,9 +21,10 @@ var pinnedInstructionLines = []string{
 	"Last9 observability for the caller's organization. Discover names first, answer with the most specific tool, and treat writes with care.",
 	"## Start here",
 	"When a request names no service or tool, call <tools> first: it returns environments, signals seen in the last hour, service and alert-group counts, firing alerts and the current time. Otherwise go straight to the most specific tool. A signal it reports absent was only not observed in that hour: still query it for the user's requested time range, index or datasource.",
-	"For today's date or a relative window (\"since 9am IST\"), call <tools>.",
+	"For today's date or dated bounds (\"since 9am IST\"), call <tools>.",
 	"## Discover before you query",
 	"Never guess service, environment, attribute, metric or label names, or dashboard ids; look them up and reuse the exact values.",
+	"If the user names the exact datasource, pass it without listing datasources.",
 	"- Services, environments and datasources: <tools>.",
 	"- Log and trace attributes: <tools>.",
 	"- Metric and label names: <tools>.",
@@ -40,6 +41,7 @@ var pinnedInstructionLines = []string{
 	"- One service's logs, traces and errors: <tools>.",
 	"- Databases: <tools>.",
 	"- Profiles: <tools>.",
+	"- Frontend apps (RUM): <tools>. RUM apps are not APM services; list them first.",
 	"## Raw queries are the last resort",
 	"Use <tools> only when no dedicated tool answers the question, and build each query from discovered names.",
 	"Put the time window in `start_time_iso`/`end_time_iso` (or `lookback_minutes`), never as `Timestamp` filters in the pipeline.",
@@ -78,19 +80,18 @@ func TestServerInstructionsKeepExistingWording(t *testing.T) {
 	}
 }
 
-func TestFeedbackCopyDoesNotInviteRoutineInvestigationReports(t *testing.T) {
-	for name, copy := range map[string]string{
-		"server instructions": prompts.ServerInstructions,
-		"tool description":    prompts.SendFeedbackDescription,
-	} {
-		t.Run(name, func(t *testing.T) {
-			if !strings.Contains(copy, "Do not report routine query errors, empty results, or uncertainty about how to use a tool") {
-				t.Fatal("feedback copy does not exclude routine investigation outcomes")
-			}
-			if !strings.Contains(copy, "clear Last9 MCP server defect or missing capability") {
-				t.Fatal("feedback copy does not require evidence of a server defect or missing capability")
-			}
-		})
+func TestFeedbackInstructionsKeepOnlyRoutingGuidance(t *testing.T) {
+	if !strings.Contains(prompts.ServerInstructions, "Report a clear Last9 MCP server defect or missing capability once with {{.}}, then continue the task.") {
+		t.Fatal("server instructions do not route clear defects to send_feedback")
+	}
+	if strings.Contains(prompts.ServerInstructions, "Do not report routine query errors") {
+		t.Fatal("server instructions duplicate detailed feedback guidance")
+	}
+	if !strings.Contains(prompts.SendFeedbackDescription, "Do not report routine query errors, empty results, or uncertainty about how to use a tool") {
+		t.Fatal("tool description does not exclude routine investigation outcomes")
+	}
+	if !strings.Contains(prompts.SendFeedbackDescription, "clear Last9 MCP server defect or missing capability") {
+		t.Fatal("tool description does not require evidence of a server defect or missing capability")
 	}
 }
 

@@ -84,7 +84,7 @@ func TestPreviewPatchMatchesSavedPayloadAndNetDiff(t *testing.T) {
 		{Op: "remove_panel", PanelID: "p2"},
 		{Op: "add_panel", Panel: map[string]any{"id": "p3", "name": "Added", "visualization": map[string]any{"type": "stat"}}},
 		{Op: "set_title", Title: "Preview title"},
-		{Op: "set_variable", Variable: map[string]any{"target": "env", "values": []any{"prod"}}},
+		{Op: "set_variable", Variable: map[string]any{"target": "env", "type": "static", "values": []any{"prod"}}},
 	}
 	cfg := testDashboardConfig(ps.srv.URL)
 	candidate, diff, err := preparePreviewDashboard(context.Background(), last9api.NewClient(ps.srv.Client(), cfg), args)
@@ -99,6 +99,39 @@ func TestPreviewPatchMatchesSavedPayloadAndNetDiff(t *testing.T) {
 	}
 	if len(diff.PanelsChanged) != 2 || diff.PanelsChanged[0].ID != "p1" || diff.PanelsChanged[1].ID != "s1" {
 		t.Fatalf("changed=%+v", diff.PanelsChanged)
+	}
+	_, _, err = NewPatchDashboardHandler(ps.srv.Client(), cfg)(context.Background(), nil, PatchDashboardArgs{ID: args.ID, Ops: args.Ops})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ps.sentDashboard(t); !reflect.DeepEqual(candidate, got) {
+		t.Fatalf("preview=%v\nsaved=%v", candidate, got)
+	}
+}
+
+func TestPreviewPatchAcceptsStoredVariablesAsReturned(t *testing.T) {
+	ps := newPatchServerServing(t, strings.Replace(patchFixture, `{"target":"env","type":"label","source":"env"}`, returnedVariable, 1))
+	args := previewTestArgs()
+	args.ID = "dash-1"
+	args.Ops = []PatchDashboardOp{{Op: "set_title", Title: "Preview title"}}
+	cfg := testDashboardConfig(ps.srv.URL)
+	candidate, _, err := preparePreviewDashboard(context.Background(), last9api.NewClient(ps.srv.Client(), cfg), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, _, err := NewPreviewDashboardHandler(ps.srv.Client(), cfg)(context.Background(), nil, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Validation map[string]any `json:"validation"`
+	}
+	if err := json.Unmarshal([]byte(utils.GetTextContent(t, result)), &report); err != nil {
+		t.Fatal(err)
+	}
+	// The fixture's panels have no layout, so only variable errors are this test's concern.
+	if got, _ := report.Validation["definition_error"].(string); strings.Contains(got, "variables") {
+		t.Fatalf("preview reports the stored variable as invalid: %v", got)
 	}
 	_, _, err = NewPatchDashboardHandler(ps.srv.Client(), cfg)(context.Background(), nil, PatchDashboardArgs{ID: args.ID, Ops: args.Ops})
 	if err != nil {

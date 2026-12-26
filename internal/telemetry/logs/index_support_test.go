@@ -762,7 +762,9 @@ func TestLogTools_ResolveRehydrationUUID(t *testing.T) {
 			}))
 			defer server.Close()
 
-			result, _, err := NewGetLogsHandler(server.Client(), testLogsConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+			cfg := testLogsConfig(server.URL)
+			cfg.Datasources = []models.DatasourceInfo{{Name: "eu-ds", Region: "eu-west-1", ClusterID: "cluster-eu"}}
+			result, _, err := NewGetLogsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
 				LogjsonQuery:    []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
 				LookbackMinutes: 5,
 				Index:           inputIndex,
@@ -813,6 +815,7 @@ func TestLogTools_ResolveRehydrationUUID(t *testing.T) {
 
 			cfg := testLogsConfig(server.URL)
 			cfg.UseLogSearchAPI = true
+			cfg.Datasources = []models.DatasourceInfo{{Name: "eu-ds", Region: "eu-west-1", ClusterID: "cluster-eu"}}
 			result, _, err := NewGetLogsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
 				LogjsonQuery:    []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
 				LookbackMinutes: 5,
@@ -984,14 +987,15 @@ func TestLogTools_ResolveRehydrationUUID(t *testing.T) {
 
 			cfg := apiModeCfg(server.URL)
 			cfg.OrgSlug = "last9"
+			cfg.Datasources = []models.DatasourceInfo{{Name: "eu-ds", Region: "eu-west-1", ClusterID: "cluster-eu"}}
 			result, _, err := NewGetLogPatternsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
 				LogPatternScopeArgs: LogPatternScopeArgs{
 					ServiceName:  "api",
 					StartTimeISO: patternWindowStartISO,
 					EndTimeISO:   patternWindowEndISO,
 					Index:        inputIndex,
+					Region:       "eu-west-1",
 				},
-				Region: "eu-west-1",
 			})
 			if err != nil {
 				t.Fatalf("handler returned error: %v", err)

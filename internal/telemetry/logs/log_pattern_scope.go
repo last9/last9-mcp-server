@@ -19,15 +19,16 @@ import (
 // LogPatternScopeArgs selects the lines a pattern tool clusters. Both pattern
 // tools embed it, so their scope parameters cannot drift apart.
 type LogPatternScopeArgs struct {
-	ServiceName     string   `json:"service_name" jsonschema:"(Required) Service whose logs to cluster (e.g. checkout)"`
-	Env             string   `json:"env,omitempty" jsonschema:"Environment to filter by (e.g. production). Omit when unknown."`
-	StartTimeISO    string   `json:"start_time_iso,omitempty" jsonschema:"Window start, RFC3339 (e.g. 2026-10-16T10:00:00Z). If omitted, lookback_minutes is used."`
+	ServiceName     string   `json:"service_name" jsonschema:"(Required) Service to cluster"`
+	Env             string   `json:"env,omitempty" jsonschema:"Environment if known"`
+	StartTimeISO    string   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start or use lookback_minutes"`
 	EndTimeISO      string   `json:"end_time_iso,omitempty" jsonschema:"Window end, RFC3339. Defaults to now."`
-	LookbackMinutes int      `json:"lookback_minutes,omitempty" jsonschema:"Window length in minutes when start_time_iso is omitted (default: 60, minimum: 1)"`
-	SeverityFilters []string `json:"severity_filters,omitempty" jsonschema:"Severities to keep, OR logic, case-insensitive (e.g. [error warn]). Set it only when get_service_profile reports severity_set \"all\"; with none or partial, severity lives in the message body and this filter drops those lines. Omit to cluster every severity."`
-	BodyFilters     []string `json:"body_filters,omitempty" jsonschema:"Message substrings to keep, OR logic, case-insensitive (e.g. [timeout])"`
-	Index           string   `json:"index,omitempty" jsonschema:"Optional log index, physical_index:<name> or rehydration_index:<block_name>, as discovered by get_service_profile. Omit for the default index."`
-	SampleSize      int      `json:"sample_size,omitempty" jsonschema:"Maximum log lines sampled per window, newest first (default: 1000, maximum: 5000). Counts and first/last seen are within the sample, so a capped sample covers only the window's newest lines."`
+	LookbackMinutes int      `json:"lookback_minutes,omitempty" jsonschema:"Minutes without start_time_iso (min 1, default 60)"`
+	SeverityFilters []string `json:"severity_filters,omitempty" jsonschema:"Case-insensitive OR, default all. Filter only when get_service_profile reports severity_set \"all\". Otherwise parse Body."`
+	BodyFilters     []string `json:"body_filters,omitempty" jsonschema:"Case-insensitive message substrings (OR)"`
+	Index           string   `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from get_service_profile. Omit for default."`
+	SampleSize      int      `json:"sample_size,omitempty" jsonschema:"Lines per window, newest first (default 1000, max 5000). Counts and times cover the sample only."`
+	Region          string   `json:"region,omitempty" jsonschema:"Region override; defaults to configured region."`
 }
 
 const (

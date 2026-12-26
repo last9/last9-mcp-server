@@ -1,32 +1,23 @@
-Return ranked rows that aggregate server-side exception heat by exception type, service, span name/kind, environment, and count. Data comes from metrics, not raw spans: rows are not verified samples and have no trace/span ids, timestamps, messages, stacks, durations, or status. Never present contextual traces as matches.
+Rows aggregate server-side exception heat by type, service, span and environment. Counts are summed from trace-derived exception counters. These are not verified samples. Never present contextual traces as matches. For known services call `get_service_profile` first. Verify spelling with `did_you_mean`.
 
-Rows carry:
-- `fingerprint`: 8 lowercase hex chars hashing `exception_type:service_name:span_name`, identical to the fingerprint Discover Exceptions shows. It ignores message, stack and environment, so it stays stable across deploys. Use it to deduplicate.
-- `exception_id`: the Discover Exceptions row id, `<fingerprint>-<service_name>-<span_name>`, plus `-<env>` only when `env` is not given (one row per environment).
-- `url`: relative link to the row for this window.
-- `count`: occurrences summed from trace-derived exception counters over the window, not counted spans.
-- `first_seen` / `last_seen` (optional): RFC3339 times of the first and last query step inside the window with occurrences, using at most 60 steps. Base steps round up to whole minutes to keep the cap; a shorter tail bucket is evaluated at the window end. Query and reported window are normalized inward to whole seconds so row links cover the same evidence. These are not lifetime bounds; omitted when unavailable.
-
-For a known `service_name`, call `get_service_profile` first to decide whether span exceptions are likely the answer or a symptom. Use `did_you_mean` if service or environment spelling is uncertain.
-
-`limit` defaults to 20. `lookback_minutes` defaults to 60 and is preferred for relative windows. For an absolute window set RFC3339 `start_time_iso` and `end_time_iso`; its maximum span is 2562047h47m16.854775807s (about 292 years). Legacy `YYYY-MM-DD HH:MM:SS` is compatibility-only. Optional filters: `service_name`, `span_name`, and `env`.
+- Deduplicate by fingerprint hashing `exception_type:service_name:span_name`, identical to the fingerprint Discover Exceptions shows. It stays stable across deploys.
+- exception_id is `<fingerprint>-<service_name>-<span_name>` plus `-<env>` only when `env` is not given. Use url for the row link.
+- Optional first_seen/last_seen mark the first and last query step inside the window with occurrences (up to 60 steps). Base steps round up to whole minutes. A shorter tail bucket is evaluated at the window end.
 
 ## When to use
-Find the hottest service, span, and exception type in a window.
+Rank exception hotspots.
 
 ## When not to use
-- Exception text, stack traces, or root cause: `get_logs`
-- HTTP status ranking: `get_service_summary`
-- Exact or contextual traces: `get_service_traces`
+- Stacks: `get_logs`
+- HTTP ranking: `get_service_summary`
+- Traces: `get_service_traces`
 
 ## Pairs well with
 - `get_service_profile`
 - `get_service_traces`
-- `get_logs`
 
 ## Output shape
-Ranked aggregate rows with the fields above.
+Ranked aggregates.
 
 ## Known traps
-Read `last9://reference/tool_recipes` before following an exception into traces or logs; rows are aggregates, never exact samples.
-For HTTP `http_status` searches, use `get_service_logs`; Do not write a `get_logs` pipeline.
+Read `last9://reference/tool_recipes` before drill-down. For `http_status` use `get_service_logs`. Do not write a `get_logs` pipeline.

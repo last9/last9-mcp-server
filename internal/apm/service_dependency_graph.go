@@ -59,62 +59,58 @@ func NewServiceDependencyGraphHandler(client *http.Client, cfg models.Config) fu
 		// Escape once per handler: every PromQL label matcher below must use
 		// escSvc/escEnv, never the raw values, to prevent label-matcher injection.
 		escSvc, escEnv := utils.EscapePromQLLabel(serviceName), utils.EscapePromQLLabel(envForQuery)
-		timeRange := fmt.Sprintf("%dm", int((endTimeParam-startTimeParam)/60))
+		windowMin := int((endTimeParam - startTimeParam) / 60)
+		timeRange := fmt.Sprintf("%dm", windowMin)
 
 		incoming := make(map[string]RedMetrics)
 		outgoing := make(map[string]RedMetrics)
 		databases := make(map[string]RedMetrics)
 		messagingSystems := make(map[string]RedMetrics)
 
-		// Incoming requests (HTTP server operations):
-		// throughput
-		incomingThroughputQuery := incomingCallersQuery(escSvc, escEnv, int((endTimeParam-startTimeParam)/60))
-		httpResp, err := utils.MakePromInstantAPIQuery(ctx, client, incomingThroughputQuery, endTimeParam, cfg)
+		queries := []string{
+			incomingCallersQuery(escSvc, escEnv, windowMin),
+			fmt.Sprintf(
+				`quantile_over_time(0.95 ,sum by (client, quantile) (trace_call_graph_duration{server="%s", env=~"%s"}[%s]))`,
+				escSvc, escEnv, timeRange,
+			),
+			fmt.Sprintf(
+				`sum by (client)(sum_over_time(trace_call_graph_count{server="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`sum by (server)(sum_over_time(trace_call_graph_count{client="%s", env=~"%s"}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`quantile_over_time(0.95 ,sum by (server, quantile) (trace_call_graph_duration{client="%s", env=~"%s"}[%s]))`,
+				escSvc, escEnv, timeRange,
+			),
+			fmt.Sprintf(
+				`sum by (server)(sum_over_time(trace_call_graph_count{client="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service) (sum_over_time(trace_internal_call_graph_count{client="%s", env=~"%s"}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+			fmt.Sprintf(
+				`quantile_over_time(0.95 ,sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service, quantile) (trace_internal_call_graph_duration{client="%s", env=~"%s"}[%s]))`,
+				escSvc, escEnv, timeRange,
+			),
+			fmt.Sprintf(
+				`sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service) (sum_over_time(trace_internal_call_graph_count{client="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`,
+				escSvc, escEnv, timeRange, windowMin,
+			),
+		}
+		fetcher := promInstantFetcher{client: client, cfg: cfg, op: "service dependency graph", endTime: endTimeParam}
+		results, err := fetcher.fetchAll(ctx, queries)
 		if err != nil {
 			return nil, nil, err
 		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service dependency graph")
-		}
-		var incomingThroughputRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&incomingThroughputRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// response times
-		incomingRespTimeQuery := fmt.Sprintf(
-			`quantile_over_time(0.95 ,sum by (client, quantile) (trace_call_graph_duration{server="%s", env=~"%s"}[%s]))`,
-			escSvc, escEnv, timeRange,
-		)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, incomingRespTimeQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service dependency graph")
-		}
-		var incomingRespTimeRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&incomingRespTimeRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// error rate
-		incomingErrorRateQuery := fmt.Sprintf(
-			`sum by (client)(sum_over_time(trace_call_graph_count{server="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, incomingErrorRateQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service dependency graph")
-		}
-		var incomingErrorRateRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&incomingErrorRateRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
+		incomingThroughputRaw, incomingRespTimeRaw, incomingErrorRateRaw := results[0], results[1], results[2]
+		outgoingThroughputRaw, outgoingRespTimeRaw, outgoingErrorRateRaw := results[3], results[4], results[5]
+		infrastructureThroughputRaw, infrastructureRespTimeRaw, infrastructureErrorRateRaw := results[6], results[7], results[8]
+
 		// Process incoming data
 		for _, r := range incomingThroughputRaw {
 			client := r.Metric["client"]
@@ -172,58 +168,6 @@ func NewServiceDependencyGraphHandler(client *http.Client, cfg models.Config) fu
 				metrics.ErrorPercent = (metrics.ErrorRate / metrics.Throughput) * 100
 			}
 			incoming[client] = metrics
-		}
-		// Outgoing requests (HTTP client operations):
-		// throughput
-		outgoingThroughputQuery := fmt.Sprintf(
-			`sum by (server)(sum_over_time(trace_call_graph_count{client="%s", env=~"%s"}[%s])) / %d`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, outgoingThroughputQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service dependency graph")
-		}
-		var outgoingThroughputRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&outgoingThroughputRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// response times
-		outgoingRespTimeQuery := fmt.Sprintf(
-			`quantile_over_time(0.95 ,sum by (server, quantile) (trace_call_graph_duration{client="%s", env=~"%s"}[%s]))`,
-			escSvc, escEnv, timeRange,
-		)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, outgoingRespTimeQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service dependency graph")
-		}
-		var outgoingRespTimeRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&outgoingRespTimeRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// error rate
-		outgoingErrorRateQuery := fmt.Sprintf(
-			`sum by (server)(sum_over_time(trace_call_graph_count{client="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, outgoingErrorRateQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service dependency graph")
-		}
-		var outgoingErrorRateRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&outgoingErrorRateRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
 		}
 		// Process outgoing data
 
@@ -283,58 +227,6 @@ func NewServiceDependencyGraphHandler(client *http.Client, cfg models.Config) fu
 				metrics.ErrorPercent = (metrics.ErrorRate / metrics.Throughput) * 100
 			}
 			outgoing[server] = metrics
-		}
-		// Infrastructure services:
-		// throughput
-		infrastructureThroughputQuery := fmt.Sprintf(
-			`sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service) (sum_over_time(trace_internal_call_graph_count{client="%s", env=~"%s"}[%s])) / %d`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, infrastructureThroughputQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service dependency graph")
-		}
-		var infrastructureThroughputRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&infrastructureThroughputRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// response times
-		infrastructureRespTimeQuery := fmt.Sprintf(
-			`quantile_over_time(0.95 ,sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service, quantile) (trace_internal_call_graph_duration{client="%s", env=~"%s"}[%s]))`,
-			escSvc, escEnv, timeRange,
-		)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, infrastructureRespTimeQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service dependency graph")
-		}
-		var infrastructureRespTimeRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&infrastructureRespTimeRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
-		}
-		// error rate
-		infrastructureErrorRateQuery := fmt.Sprintf(
-			`sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service) (sum_over_time(trace_internal_call_graph_count{client="%s", env=~"%s", client_status=~'4.*|5.*'}[%s])) / %d`,
-			escSvc, escEnv, timeRange, int((endTimeParam-startTimeParam)/60),
-		)
-		httpResp, err = utils.MakePromInstantAPIQuery(ctx, client, infrastructureErrorRateQuery, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, nil, promErr(httpResp, "service dependency graph")
-		}
-		var infrastructureErrorRateRaw apiPromInstantResp
-		if err := json.NewDecoder(httpResp.Body).Decode(&infrastructureErrorRateRaw); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
 		}
 		// Process infrastructure data
 		for _, r := range infrastructureThroughputRaw {
@@ -473,7 +365,7 @@ func NewServiceDependencyGraphHandler(client *http.Client, cfg models.Config) fu
 		}
 
 		// Build deep link URL
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildAPMServiceLink(startTimeParam*1000, endTimeParam*1000, serviceName, deeplink.APMCatalogEnvExact(literalEnv), "dependency")
 
 		return &mcp.CallToolResult{

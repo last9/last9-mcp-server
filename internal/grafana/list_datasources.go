@@ -50,11 +50,12 @@ func NewListDatasourcesHandler(client *http.Client, cfg models.Config) func(cont
 				IsReadOnly: ds.IsReadOnly,
 			})
 		}
-		encoded, err := json.MarshalIndent(out, "", "  ")
+		encoded, err := json.Marshal(out)
 		if err != nil {
 			return nil, nil, err
 		}
 		return &mcp.CallToolResult{
+			Meta:    grafanaLinkMeta(cfg, "/connections/datasources"),
 			Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}},
 		}, nil, nil
 	}

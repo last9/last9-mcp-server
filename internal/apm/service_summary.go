@@ -35,6 +35,7 @@ const (
 	serviceSummarySortGRPC       = "grpc_error_count"
 	serviceSummaryFingerprintEnv = "<env>"
 	serviceSummaryMetric         = "trace_endpoint_count"
+	serviceSummaryScopedHint     = "These are counts for one service. For its latency, apdex and error rate, call get_service_performance_details with the same service_name."
 )
 
 // ServiceSummarySeries selects the server-span series get_service_summary
@@ -50,6 +51,7 @@ type ServiceSummaryRow struct {
 	HTTP4xxCount   float64 `json:"http_4xx_count" jsonschema:"HTTP 4xx responses in the query window"`
 	HTTP5xxCount   float64 `json:"http_5xx_count" jsonschema:"HTTP 5xx responses in the query window"`
 	GRPCErrorCount float64 `json:"grpc_error_count" jsonschema:"gRPC error responses in the query window"`
+	URL            string  `json:"url,omitempty" jsonschema:"Deep link to this service in the Last9 APM catalog"`
 }
 
 type ServiceSummaryResult struct {
@@ -70,12 +72,13 @@ type ServiceSummaryResult struct {
 }
 
 type ServiceSummaryArgs struct {
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start of the interval in RFC3339/ISO8601 (e.g. 2024-06-01T12:00:00Z). When both start and end are set they beat lookback."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End of the interval in RFC3339/ISO8601 (e.g. 2024-06-01T13:00:00Z). When both start and end are set they beat lookback. A single bound fills the other with lookback_minutes."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
+	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Exact service. Omit for all."`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start. Both bounds override lookback."`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end. A single bound uses lookback for the other."`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Relative minutes (min 1, default 60)"`
 	Env             string  `json:"env,omitempty" jsonschema:"Environment PromQL regex (default: .*). Exact one-env match needs anchors (e.g. ^prod$). Invalid regex is rejected before querying."`
 	SortBy          string  `json:"sort_by,omitempty" jsonschema:"Sort key. Allowed: request_count (default), throughput_rpm, http_4xx_count, http_5xx_count, grpc_error_count. throughput_rpm ranks identically to request_count. Unknown values including errors, error_rate, and 5xx are rejected."`
-	Limit           int     `json:"limit,omitempty" jsonschema:"Max ranked rows. Omit or 0 means 10. Other values below 1 are an error. Values above 100 clamp to 100."`
+	Limit           int     `json:"limit,omitempty" jsonschema:"Max rows (default 10 for omitted or 0, negative invalid, clamps to 100)"`
 }
 
 type serviceSummaryClass struct {
@@ -107,6 +110,11 @@ var serviceSummarySortSpecs = []serviceSummarySortSpec{
 
 func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ServiceSummaryArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args ServiceSummaryArgs) (*mcp.CallToolResult, any, error) {
+		serviceName, err := resolveServiceSummaryServiceName(args.ServiceName)
+		if err != nil {
+			return nil, nil, err
+		}
+		args.ServiceName = serviceName
 		sortSpec, err := resolveServiceSummarySortBy(args.SortBy)
 		if err != nil {
 			return nil, nil, err
@@ -125,12 +133,17 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, err
 		}
+		matcher, fingerprintMatcher := envMatcher, fmt.Sprintf(`env=~"%s"`, serviceSummaryFingerprintEnv)
+		if args.ServiceName != "" {
+			matcher += fmt.Sprintf(`,service_name="%s"`, utils.EscapePromQLLabel(args.ServiceName))
+			fingerprintMatcher += `,service_name="<service>"`
+		}
 		windowMin := intervalMinutes(startTimeParam, endTimeParam)
 		// Stamp the interval that was actually summed (PromQL [Nm] rounds up),
 		// not only the caller-requested bounds.
 		queriedStart := endTimeParam - int64(windowMin)*60
 
-		joined, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: envMatcher, windowMin: windowMin, end: endTimeParam})
+		joined, err := summarizeServiceCounts(ctx, client, cfg, serviceCountScope{matcher: matcher, windowMin: windowMin, end: endTimeParam})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -155,8 +168,12 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 		if truncated {
 			rows = rows[:limit]
 		}
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		for i := range rows {
 			rows[i].Rank = i + 1
+			rows[i].URL = dlBuilder.BuildAPMServiceLink(
+				queriedStart*1000, endTimeParam*1000, rows[i].Service, deeplink.APMCatalogEnvExact(rows[i].Env), "",
+			)
 		}
 
 		result := ServiceSummaryResult{
@@ -171,14 +188,14 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 			WindowMinutes:    windowMin,
 			EnvScope:         envScope,
 			SortKeyUnit:      sortSpec.unit,
-			QueryFingerprint: serviceSummaryFingerprint(windowMin),
+			QueryFingerprint: serviceSummaryFingerprint(fingerprintMatcher, windowMin),
 			Coverage:         serviceSummaryCoverage,
 		}
 		if len(rows) == 0 {
+			// envScope is never empty, so the shared advice already asks to verify env.
 			result.Hint = apmEmptyAdvice(
 				"APM services",
-				apmGuidanceArgs{env: envScope, startUnix: queriedStart, endUnix: endTimeParam},
-				"verify the environment param",
+				apmGuidanceArgs{serviceName: args.ServiceName, env: envScope, startUnix: queriedStart, endUnix: endTimeParam},
 				"confirm services emit APM server spans",
 			)
 		} else if truncated {
@@ -188,6 +205,8 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 				Total:    matchedCount,
 				MaxLimit: serviceSummaryMaxLimit,
 			})
+		} else if args.ServiceName != "" {
+			result.Hint = serviceSummaryScopedHint
 		}
 
 		returnText, err := json.Marshal(result)
@@ -195,9 +214,8 @@ func NewServiceSummaryHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
 
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
 		// Regex env → literal only for ^name$; BuildAPMServiceLink treats env as exact.
-		dashboardURL := dlBuilder.BuildAPMServiceLink(queriedStart*1000, endTimeParam*1000, "", deeplink.APMCatalogEnvFromRegex(envScope), "")
+		dashboardURL := dlBuilder.BuildAPMServiceLink(queriedStart*1000, endTimeParam*1000, args.ServiceName, deeplink.APMCatalogEnvFromRegex(envScope), "")
 
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),
@@ -234,6 +252,16 @@ func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models
 
 func (c serviceSummaryClass) query(envMatcher string, windowMin int) string {
 	return serviceSummaryCountQuery(envMatcher, windowMin, c.extraMatcher)
+}
+
+// resolveServiceSummaryServiceName trims a pasted service name. A blank one is
+// refused rather than read as "all services", so a scoped call never ranks the fleet.
+func resolveServiceSummaryServiceName(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" && name != "" {
+		return "", fmt.Errorf("service_name is blank; omit it to rank all services")
+	}
+	return trimmed, nil
 }
 
 func resolveServiceSummarySortBy(sortBy string) (serviceSummarySortSpec, error) {
@@ -287,11 +315,10 @@ func serviceSummaryCountQuery(envMatcher string, windowMin int, extraMatcher str
 	return fmt.Sprintf("sum by (service_name, env)(sum_over_time(%s{%s}[%dm]))", serviceSummaryMetric, matchers, windowMin)
 }
 
-func serviceSummaryFingerprint(windowMin int) string {
-	envMatcher := fmt.Sprintf(`env=~"%s"`, serviceSummaryFingerprintEnv)
+func serviceSummaryFingerprint(matcher string, windowMin int) string {
 	parts := make([]string, 0, len(serviceSummaryQueried))
 	for _, class := range serviceSummaryQueried {
-		parts = append(parts, class.query(envMatcher, windowMin))
+		parts = append(parts, class.query(matcher, windowMin))
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
 	return hex.EncodeToString(sum[:])

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -274,7 +273,7 @@ func fetchChunkedRangeSeries(ctx context.Context, client *http.Client, cfg model
 			if httpResp.StatusCode != http.StatusOK {
 				return nil, &chunkStatusError{promErr(httpResp, label)}
 			}
-			data, err := io.ReadAll(httpResp.Body)
+			data, err := utils.ReadResponseBody(httpResp.Body, utils.DefaultMaxResponseBytes)
 			if err != nil {
 				return nil, fmt.Errorf("failed to read response body: %w", err)
 			}
@@ -451,50 +450,60 @@ func mergeTopInt64(chunkResults [][]map[string]int64, limit int) []map[string]in
 }
 
 type ServicePerformanceDetailsArgs struct {
-	ServiceName     string  `json:"service_name" jsonschema:"(Required) Name of the service to get performance details for"`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2024-06-01T12:00:00Z). Optional when lookback_minutes is provided."`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2024-06-01T13:00:00Z). Defaults to now when omitted."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes."`
-	Env             string  `json:"env,omitempty" jsonschema:"(Optional) Exact environment name, e.g. production. Default all environments (empty or .*). Anchored forms like ^production$ are accepted and matched exactly. Alternation (a|b) and wildcards (prod.*) are rejected; list names with get_service_environments, or use get_service_summary for regex matching."`
+	ServiceName     string  `json:"service_name" jsonschema:"(Required) Service name"`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Ignored with both bounds."`
+	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. No other regex."`
 	TopN            int     `json:"top_n,omitempty" jsonschema:"Max entries per top_operations list (by_response_time, by_error_rate) and in top_errors (default: 5, or 10 with include_series=true; 0 or less uses the default). Values above 100 clamp to 100."`
 	IncludeSeries   bool    `json:"include_series,omitempty" jsonschema:"(Optional) true returns every point of every time series (hundreds of KB to MBs). Default false: per-series percentiles, baseline delta and change points."`
 }
 
+type servicePerformanceScope struct {
+	start, end                         int64
+	envPattern, literalEnv, envDisplay string
+}
+
+func resolveServicePerformanceScope(args ServicePerformanceDetailsArgs) (servicePerformanceScope, error) {
+	start, end, err := resolveTimeRange(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
+	if err != nil {
+		return servicePerformanceScope{}, err
+	}
+	envPattern, literalEnv, envDisplay, err := literalEnvPattern(args.Env)
+	if err != nil {
+		return servicePerformanceScope{}, err
+	}
+	if args.ServiceName == "" {
+		return servicePerformanceScope{}, fmt.Errorf("service_name is required")
+	}
+	windowSeconds := end - start
+	if windowSeconds > int64(maxServicePerformanceWindowDays)*24*3600 {
+		// Ceiling-divide so the reported "got X days" is always strictly
+		// greater than the max at the rejection boundary (e.g. exactly
+		// 366 days + 1 second must report 367 days, not 366 — otherwise
+		// the message says "got 366 days, max is 366 days" with no
+		// visible reason for the rejection).
+		gotDays := (windowSeconds + 24*3600 - 1) / (24 * 3600)
+		return servicePerformanceScope{}, fmt.Errorf(
+			"time range too wide for get_service_performance_details: got %d days, max is %d days (this call fans out to multiple sub-queries per %d-day chunk; this bound limits call count/latency, not data availability)",
+			gotDays, maxServicePerformanceWindowDays, perfDetailsMaxChunkDays,
+		)
+	}
+	return servicePerformanceScope{start: start, end: end, envPattern: envPattern, literalEnv: literalEnv, envDisplay: envDisplay}, nil
+}
+
 func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ServicePerformanceDetailsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args ServicePerformanceDetailsArgs) (*mcp.CallToolResult, any, error) {
-		startTimeParam, endTimeParam, err := resolveTimeRange(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
+		scope, err := resolveServicePerformanceScope(args)
 		if err != nil {
 			return nil, nil, err
 		}
-
-		// Handle environment
-		envPattern, literalEnv, envDisplay, err := literalEnvPattern(args.Env)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Handle service_name
+		startTimeParam, endTimeParam := scope.start, scope.end
+		envPattern, literalEnv, envDisplay := scope.envPattern, scope.literalEnv, scope.envDisplay
 		serviceName := args.ServiceName
-		if serviceName == "" {
-			return nil, nil, fmt.Errorf("service_name is required")
-		}
 		// Escape once per handler: every PromQL label matcher below must use
 		// escSvc/escEnv, never the raw values, to prevent label-matcher injection.
 		escSvc, escEnv := utils.EscapePromQLLabel(serviceName), utils.EscapePromQLLabel(envPattern)
-
-		windowSeconds := endTimeParam - startTimeParam
-		if windowSeconds > int64(maxServicePerformanceWindowDays)*24*3600 {
-			// Ceiling-divide so the reported "got X days" is always strictly
-			// greater than the max at the rejection boundary (e.g. exactly
-			// 366 days + 1 second must report 367 days, not 366 — otherwise
-			// the message says "got 366 days, max is 366 days" with no
-			// visible reason for the rejection).
-			gotDays := (windowSeconds + 24*3600 - 1) / (24 * 3600)
-			return nil, nil, fmt.Errorf(
-				"time range too wide for get_service_performance_details: got %d days, max is %d days (this call fans out to multiple sub-queries per %d-day chunk; this bound limits call count/latency, not data availability)",
-				gotDays, maxServicePerformanceWindowDays, perfDetailsMaxChunkDays,
-			)
-		}
 
 		chunks := splitIntoPerfDetailsChunks(startTimeParam, endTimeParam)
 		multiChunk := len(chunks) > 1
@@ -690,7 +699,7 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 		}
 
 		// Build deep link URL
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildAPMServiceLink(startTimeParam*1000, endTimeParam*1000, serviceName, deeplink.APMCatalogEnvExact(literalEnv), "")
 
 		return &mcp.CallToolResult{

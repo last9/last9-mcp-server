@@ -6,6 +6,15 @@ this file — edit here, not there.
 This is a **public** repo. Never put internal backend paths, handler or route names,
 customer names, or infrastructure identifiers in code, comments, docs, commits, or PRs.
 
+## Fleet guardrails (quick check)
+
+- **GitHub issue/PR defaults:** Assign filed issues and PRs to `coder9io` (`--assignee coder9io`), and request PR review from `reviewer9io` (`--reviewer reviewer9io`). Never assign `@me` when filing issues for bugs unless explicitly asked.
+- **No merging without explicit approval:** Never run `gh pr merge` unless the user explicitly asks to merge; check status/checks and ask first.
+- **QA-only / no-code runs:** When asked for QA only, do not edit `.go` source files — report the finding for `coder9io`. Local-only unit tests are not a "QA PASS" without live end-to-end verification.
+- **Upstream HTTP errors:** Always use `utils.NewUpstreamHTTPError(resp, op)` or `utils.SanitizeUpstreamBody(...)` (never interpolate raw `body` into errors, and do not silently drop the shared helper in error-handling fixes).
+- **Local Claude Code evals:** Use `claude -p` with OAuth subscription login — never set `ANTHROPIC_API_KEY=` and never pass `--bare` (disables OAuth and `CLAUDE.md`).
+- **Base branch:** Diff against `origin/main` (never `origin/master`).
+
 ## Orientation
 
 An MCP server in Go (module `last9-mcp`) that exposes Last9 observability as tools,
@@ -236,7 +245,7 @@ one.
 ### Toolsets
 
 - CLI/env: `--toolsets` / `LAST9_TOOLSETS` (alias `LAST9_MCP_TOOLSETS`). Comma-separated:
-  `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `grafana`, `investigate`, `all`.
+  `logs`, `traces`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `rum`, `grafana`, `investigate`, `all`.
 - Empty / unset / `all` → full surface. Unknown names fail fast with the valid list.
 - `core` tools in `toolsets.go` (`get_current_time`, `get_workspace_overview`) join every parsed
   set; add a tool there only when other tools' arguments depend on it or the server
@@ -245,6 +254,9 @@ one.
   `--toolsets=logs`. The API token's scope is what limits backend reads.
 - In `--http` mode, `X-Last9-Toolsets` (or `?toolsets=`) narrows one request to its intersection
   with the startup set; `toolset_servers.go` caches one server per effective set.
+- `X-Last9-User-Scopes` without `write` routes a request to a read-only server per toolset
+  set and mode (`servingHTTPServer` in `main.go`). It only narrows: no header, a blank one,
+  `write`, or a startup already `--read-only` with no allowed writes keep the normal route.
 - `dump-tools` honors the same flags and env, and loads `.env` first. The canonical snapshot
   is unset/`all`; use `--toolsets=investigate` to measure the automation surface.
 
@@ -495,5 +507,6 @@ results is the same defect class as a wrong number. Dependency bumps get a singl
 
 Rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a fresh empty `[Unreleased]`
 above it, and bump `version` in `package.json` — that bump is what the release workflow
-detects. Minor when tools or resources are added, patch for fixes alone; mark any breaking
+detects. Bump `gemini-extension.json` to the same version; `TestGeminiExtensionManifest`
+fails until they match. Minor when tools or resources are added, patch for fixes alone; mark any breaking
 change with a leading `**Breaking:**`.

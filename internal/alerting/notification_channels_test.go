@@ -331,6 +331,24 @@ func TestGetNotificationChannelsHandler_APIErrorOmitsBody(t *testing.T) {
 	}
 }
 
+func TestGetNotificationChannelsHandler_OversizedResponse(t *testing.T) {
+	// Whitespace padding keeps the body valid JSON, so only the size cap can reject it.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("["))
+		_, _ = w.Write([]byte(strings.Repeat(" ", int(utils.DefaultMaxResponseBytes))))
+		_, _ = w.Write([]byte("]"))
+	}))
+	defer server.Close()
+
+	cfg := newTestNotificationChannelsConfig(server.URL)
+	handler := NewGetNotificationChannelsHandler(server.Client(), cfg)
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetNotificationChannelsArgs{})
+	if err == nil || !strings.Contains(err.Error(), "response exceeds") {
+		t.Fatalf("expected size-exceeded error, got: %v", err)
+	}
+}
+
 func TestGetNotificationChannelsHandler_MissingTokenManager(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
@@ -378,7 +396,7 @@ func TestGetNotificationChannelsHandler_DeepLink(t *testing.T) {
 	if !ok || refURL == "" {
 		t.Fatalf("expected reference_url in meta, got: %v", result.Meta)
 	}
-	if !strings.Contains(refURL, "settings/notification-channels") {
+	if !strings.Contains(refURL, "alerting/notification-channels") {
 		t.Fatalf("deep link %q does not point to notification channels page", refURL)
 	}
 }

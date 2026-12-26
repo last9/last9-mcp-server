@@ -33,17 +33,17 @@ var knownPatchOps = map[string]bool{
 
 type PatchDashboardArgs struct {
 	ID  string             `json:"id" jsonschema:"(Required) Dashboard UUID"`
-	Ops []PatchDashboardOp `json:"ops" jsonschema:"(Required) Ops applied in order; if any op is invalid nothing is written"`
+	Ops []PatchDashboardOp `json:"ops" jsonschema:"(Required) Ordered operations, all must validate"`
 }
 
 type PatchDashboardOp struct {
 	Op       string         `json:"op" jsonschema:"(Required) add_panel, update_panel, remove_panel, move_panel, set_title or set_variable"`
 	PanelID  string         `json:"panel_id,omitempty" jsonschema:"Panel id (update_panel, remove_panel, move_panel)"`
-	Panel    map[string]any `json:"panel,omitempty" jsonschema:"Full panel object (add_panel); log queries use index_type (physical or rehydration) and bare index_name"`
-	Fields   map[string]any `json:"fields,omitempty" jsonschema:"Top-level panel fields to replace (update_panel); null removes a field. Log queries use index_type and index_name"`
-	Index    *int           `json:"index,omitempty" jsonschema:"0-based position in panels: insert position for add_panel (default: append), target position for move_panel (required)"`
+	Panel    map[string]any `json:"panel,omitempty" jsonschema:"add_panel object. Logs use index_type (physical or rehydration) and bare index_name."`
+	Fields   map[string]any `json:"fields,omitempty" jsonschema:"update_panel fields, null deletes. Logs use index_type and index_name."`
+	Index    *int           `json:"index,omitempty" jsonschema:"Zero-based panel index. Required for move_panel, default append for add_panel."`
 	Title    string         `json:"title,omitempty" jsonschema:"New dashboard name (set_title)"`
-	Variable map[string]any `json:"variable,omitempty" jsonschema:"Variable object; replaces the variable with the same target, else is appended (set_variable)"`
+	Variable map[string]any `json:"variable,omitempty" jsonschema:"set_variable upserts by target"`
 }
 
 type patchChange struct {
@@ -78,7 +78,7 @@ type patchDiff struct {
 }
 
 func NewPatchDashboardHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PatchDashboardArgs) (*mcp.CallToolResult, any, error) {
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args PatchDashboardArgs) (*mcp.CallToolResult, any, error) {
 		if err := validateID(args.ID); err != nil {
 			return nil, nil, err
@@ -103,6 +103,7 @@ func NewPatchDashboardHandler(client *http.Client, cfg models.Config) func(conte
 			return lockedResult(lock), nil, nil
 		}
 
+		dropDashboardVariableDefaults(current.Dashboard)
 		changes, err := applyPatchOps(current.Dashboard, args.Ops)
 		if err != nil {
 			return nil, nil, err
@@ -110,6 +111,11 @@ func NewPatchDashboardHandler(client *http.Client, cfg models.Config) func(conte
 		if len(changes) == 0 {
 			return patchResult(dlBuilder, patchDiff{DashboardID: args.ID, Changes: changes,
 				Note: "the dashboard already matches every op; nothing was written"}), nil, nil
+		}
+		touched := touchedPanels(current.Dashboard, changes)
+		changeNote := bucketDashboardTimeCharts(current.Dashboard, touched)
+		if err := checkPanelRules(current.Dashboard, touched); err != nil {
+			return nil, nil, err
 		}
 
 		dashboard, err := json.Marshal(current.Dashboard)
@@ -139,6 +145,7 @@ func NewPatchDashboardHandler(client *http.Client, cfg models.Config) func(conte
 		} else {
 			diff.Note = reconcileStored(changes, current.Dashboard, stored.Dashboard)
 		}
+		diff.Note = strings.TrimSpace(diff.Note + " " + changeNote)
 		return patchResult(dlBuilder, diff), nil, nil
 	}
 }
@@ -150,12 +157,29 @@ func patchResult(dlBuilder *deeplink.Builder, diff patchDiff) *mcp.CallToolResul
 	}
 }
 
+// PreparePatchDashboardArguments turns each op's expr arrays into their strings before
+// the SDK decodes ops into float64 maps, which would round large numbers in filters.
+func PreparePatchDashboardArguments(args json.RawMessage) (json.RawMessage, error) {
+	var doc map[string]any
+	if decodeJSON(args, &doc) != nil {
+		return args, nil
+	}
+	ops, _ := doc["ops"].([]any)
+	for _, raw := range ops {
+		op, _ := raw.(map[string]any)
+		stringifyPipelines(map[string]any{"panels": []any{op["panel"], op["fields"]}})
+	}
+	return encodeJSON(doc), nil
+}
+
 // validatePatchOps checks what needs no dashboard, so a malformed op costs no API call.
+// It also drops the round-trip defaults of a set_variable variable before checking it.
 func validatePatchOps(ops []PatchDashboardOp) error {
 	if len(ops) == 0 {
 		return errors.New("ops must contain at least one op")
 	}
 	for i, op := range ops {
+		stringifyPipelines(map[string]any{"panels": []any{op.Panel, op.Fields}})
 		if err := validatePatchOp(op); err != nil {
 			return opError(i, op, err)
 		}
@@ -202,9 +226,8 @@ func validatePatchOp(op PatchDashboardOp) error {
 			return errors.New("title is required")
 		}
 	case "set_variable":
-		if target, _ := op.Variable["target"].(string); target == "" {
-			return errors.New("variable.target is required")
-		}
+		dropVariableDefaults(op.Variable)
+		return validateDashboardVariable(op.Variable, "variable")
 	default:
 		return fmt.Errorf("unknown op %q; use add_panel, update_panel, remove_panel, move_panel, set_title or set_variable", op.Op)
 	}
@@ -287,6 +310,27 @@ func applyPatchOp(doc map[string]any, op PatchDashboardOp) (change patchChange, 
 		return change, change.Action != "unchanged", nil
 	}
 	return change, true, nil
+}
+
+// touchedPanels selects the panels the ops added or updated, so a stored panel the
+// API once accepted never blocks an op that leaves it alone.
+func touchedPanels(doc map[string]any, changes []patchChange) func(int) bool {
+	updated := map[string]bool{}
+	var added []uintptr
+	for _, c := range changes {
+		switch c.Op {
+		case "update_panel":
+			updated[c.PanelID] = true
+		case "add_panel":
+			added = append(added, reflect.ValueOf(c.added).Pointer())
+		}
+	}
+	panels, _ := doc["panels"].([]any)
+	return func(i int) bool {
+		panel, _ := panels[i].(map[string]any)
+		id, _ := panel["id"].(string)
+		return id != "" && updated[id] || slices.Contains(added, reflect.ValueOf(panel).Pointer())
+	}
 }
 
 func findPanel(panels []any, id string) int {

@@ -1120,3 +1120,144 @@ func TestSanitizeTraceJSONQuery_RewritesLegacyDotNotationFields(t *testing.T) {
 		}
 	})
 }
+
+func TestSanitizeTraceJSONQuery_GroupByNormalization(t *testing.T) {
+	t.Run("unwraps outer-quoted and raw ClickHouse map keys in aggregate groupby", func(t *testing.T) {
+		stages := []map[string]interface{}{
+			{
+				"type": "aggregate",
+				"aggregates": []interface{}{
+					map[string]interface{}{
+						"function": map[string]interface{}{"$count": []interface{}{}},
+						"as":       "count",
+					},
+					map[string]interface{}{
+						"function": map[string]interface{}{"$quantile": []interface{}{0.95, `"attributes['latency_ms']"`}},
+						"as":       "p95",
+					},
+				},
+				"groupby": map[string]interface{}{
+					`"attributes['logs.result_format']"`:        "format",
+					`'attributes['http.status_code']'`:          "status",
+					"`resources['deployment.environment']`":     "env",
+					"ResourceAttributes['k8s.deployment.name']": "dep",
+					"SpanAttributes['mcp.tool.name']":           "tool",
+					"attributes.server.address":                 "dest",
+					"service.name":                              "service",
+				},
+			},
+		}
+
+		if err := SanitizeTraceJSONQuery(stages); err != nil {
+			t.Fatalf("SanitizeTraceJSONQuery returned error: %v", err)
+		}
+
+		wantGroupBy := map[string]interface{}{
+			"attributes['logs.result_format']":    "format",
+			"attributes['http.status_code']":      "status",
+			"resources['deployment.environment']": "env",
+			"resources['k8s.deployment.name']":    "dep",
+			"attributes['mcp.tool.name']":         "tool",
+			"attributes['server.address']":        "dest",
+			"ServiceName":                         "service",
+		}
+		if got := stages[0]["groupby"]; !reflect.DeepEqual(got, wantGroupBy) {
+			t.Fatalf("groupby mismatch:\n got: %#v\nwant: %#v", got, wantGroupBy)
+		}
+
+		aggregates := stages[0]["aggregates"].([]interface{})
+		qFn := aggregates[1].(map[string]interface{})["function"].(map[string]interface{})
+		if got := qFn["$quantile"].([]interface{})[1]; got != "attributes['latency_ms']" {
+			t.Fatalf("quantile field not unwrapped: got %#v", got)
+		}
+	})
+
+	t.Run("normalizes outer-quoted keys in window_aggregate groupby and function", func(t *testing.T) {
+		stages := []map[string]interface{}{
+			{
+				"type":     "window_aggregate",
+				"function": map[string]interface{}{"$avg": []interface{}{"SpanAttributes['db.duration_ms']"}},
+				"as":       "avg_ms",
+				"window":   []interface{}{"60", "minutes"},
+				"groupby": map[string]interface{}{
+					`"resources['service.version']"`: "ver",
+				},
+			},
+		}
+
+		if err := SanitizeTraceJSONQuery(stages); err != nil {
+			t.Fatalf("SanitizeTraceJSONQuery returned error: %v", err)
+		}
+
+		wantGroupBy := map[string]interface{}{"resources['service.version']": "ver"}
+		if got := stages[0]["groupby"]; !reflect.DeepEqual(got, wantGroupBy) {
+			t.Fatalf("window_aggregate groupby mismatch:\n got: %#v\nwant: %#v", got, wantGroupBy)
+		}
+		avgArgs := stages[0]["function"].(map[string]interface{})["$avg"].([]interface{})
+		if got := avgArgs[0]; got != "attributes['db.duration_ms']" {
+			t.Fatalf("window_aggregate function arg not normalized: got %#v", got)
+		}
+	})
+
+	t.Run("rejects invalid groupby shapes, syntax, events, and collisions", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			stage       map[string]interface{}
+			errContains string
+		}{
+			{
+				name: "non-object groupby on aggregate",
+				stage: map[string]interface{}{
+					"type":       "aggregate",
+					"aggregates": []interface{}{map[string]interface{}{"function": map[string]interface{}{"$count": []interface{}{}}, "as": "c"}},
+					"groupby":    []interface{}{"ServiceName"},
+				},
+				errContains: "must be an object",
+			},
+			{
+				name: "event groupby on window_aggregate",
+				stage: map[string]interface{}{
+					"type":     "window_aggregate",
+					"function": map[string]interface{}{"$count": []interface{}{}},
+					"as":       "c",
+					"window":   []interface{}{"5", "minutes"},
+					"groupby":  map[string]interface{}{`"events['exception.type']"`: "exc"},
+				},
+				errContains: "event fields cannot be aggregate groupby keys",
+			},
+			{
+				name: "double-quoted bracket syntax inside outer quotes",
+				stage: map[string]interface{}{
+					"type":       "aggregate",
+					"aggregates": []interface{}{map[string]interface{}{"function": map[string]interface{}{"$count": []interface{}{}}, "as": "c"}},
+					"groupby":    map[string]interface{}{`"attributes["http.status_code"]"`: "status"},
+				},
+				errContains: "single quotes",
+			},
+			{
+				name: "groupby collision after normalization",
+				stage: map[string]interface{}{
+					"type":       "aggregate",
+					"aggregates": []interface{}{map[string]interface{}{"function": map[string]interface{}{"$count": []interface{}{}}, "as": "c"}},
+					"groupby": map[string]interface{}{
+						"attributes['bash_argv0']":   "cmd1",
+						`"attributes['bash_argv0']"`: "cmd2",
+					},
+				},
+				errContains: "groupby collision",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				err := SanitizeTraceJSONQuery([]map[string]interface{}{tt.stage})
+				if err == nil {
+					t.Fatalf("expected error containing %q, got nil", tt.errContains)
+				}
+				if !strings.Contains(err.Error(), tt.errContains) {
+					t.Errorf("error %q does not contain %q", err, tt.errContains)
+				}
+			})
+		}
+	})
+}

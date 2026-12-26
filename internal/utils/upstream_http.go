@@ -13,18 +13,21 @@ import (
 )
 
 const (
-	UpstreamBodyLimit              = 512
-	MetricsTooManySamplesErrorCode = "METRICS_QUERY_TOO_MANY_SAMPLES"
-	AlertingNotEnabledMessage      = "Alerting is not enabled for this org, so there is no alert data. Enable alerting in the Last9 app to use alert tools."
+	UpstreamBodyLimit                    = 512
+	DefaultMaxResponseBytes        int64 = 32 << 20
+	MetricsTooManySamplesErrorCode       = "METRICS_QUERY_TOO_MANY_SAMPLES"
+	AlertingNotEnabledMessage            = "Alerting is not enabled for this org, so there is no alert data. Enable alerting in the Last9 app to use alert tools."
 
 	timeoutNarrowingAdvice = "Try narrowing the time range, such as a smaller time window, or adding a service filter. Do not retry the same request unchanged."
 )
 
 var (
-	upstreamBodyURLPattern    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
-	upstreamBodyBearerPattern = regexp.MustCompile(`(?i)\bbearer\s+[^\s"',}]+`)
-	upstreamBodySecretPattern = regexp.MustCompile(`(?i)\b(` + CredentialKeyAlternation + `)\b"?\s*[:=]\s*"?[^"',}\s]+`)
-	upstreamConfigCodePattern = regexp.MustCompile(`^ERR_[A-Z0-9_]{1,48}$`)
+	upstreamBodyURLPattern           = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>,}\]]+`)
+	upstreamBodyBearerPattern        = regexp.MustCompile(`(?i)\bbearer\s+[^\s"',}]+`)
+	upstreamBodySecretPattern        = regexp.MustCompile(`(?i)\b(` + CredentialKeyAlternation + `)\b"?\s*[:=]\s*"?[^"',}\s]+`)
+	upstreamBodyJWTPattern           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	upstreamBodyPrefixedTokenPattern = regexp.MustCompile(`\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b`)
+	upstreamConfigCodePattern        = regexp.MustCompile(`^ERR_[A-Z0-9_]{1,48}$`)
 )
 
 // CredentialKeyAlternation is shared with the log sample-body sanitizer and the
@@ -38,6 +41,8 @@ func SanitizeUpstreamBody(raw string) string {
 	cleaned := upstreamBodyURLPattern.ReplaceAllString(raw, "[redacted-url]")
 	cleaned = upstreamBodyBearerPattern.ReplaceAllString(cleaned, "[redacted-credential]")
 	cleaned = upstreamBodySecretPattern.ReplaceAllString(cleaned, "[redacted-credential]")
+	cleaned = upstreamBodyJWTPattern.ReplaceAllString(cleaned, "[redacted-credential]")
+	cleaned = upstreamBodyPrefixedTokenPattern.ReplaceAllString(cleaned, "[redacted-credential]")
 	cleaned = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' || r == '\t' {
 			return ' '
@@ -210,4 +215,20 @@ func ReadLimitedResponseBody(body io.Reader, limit int64) string {
 	_, _ = io.CopyN(&buf, body, limit)
 	_, _ = io.CopyN(io.Discard, body, 4<<10)
 	return SanitizeUpstreamBody(buf.String())
+}
+
+// ReadResponseBody reads up to maxBytes from r, returning an error instead of
+// truncating JSON if the response exceeds the limit.
+func ReadResponseBody(r io.Reader, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxResponseBytes
+	}
+	body, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, fmt.Errorf("response exceeds %d bytes", maxBytes)
+	}
+	return body, nil
 }
