@@ -92,6 +92,46 @@ func TestPreviewLoopTemplateAndOutputPreview(t *testing.T) {
 	}
 }
 
+func TestPreviewLoopGraphRedactsOutputPreview(t *testing.T) {
+	const secret = "ghp_abcdefghijklmnop1234"
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"run": map[string]any{"id": "run_preview_2", "status": "completed", "dryRun": true},
+			"steps": []map[string]any{{
+				"nodeId": "fetch",
+				"status": "simulated",
+				"output": map[string]any{"headers": map[string]any{"x-github": secret}},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	graph := map[string]any{"nodes": []any{map[string]any{"id": "fetch"}}}
+	res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, PreviewLoopArgs{Graph: graph})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected tool error: %+v", res.Content)
+	}
+	if _, ok := gotBody["graph"]; !ok {
+		t.Fatalf("expected graph in request body, got %+v", gotBody)
+	}
+	if _, ok := gotBody["templateSlug"]; ok {
+		t.Fatalf("expected no templateSlug in graph preview request, got %+v", gotBody)
+	}
+	raw := previewText(t, res)
+	if strings.Contains(raw, secret) {
+		t.Fatalf("output_preview leaked the token: %s", raw)
+	}
+	if !strings.Contains(raw, "[redacted-credential]") {
+		t.Fatalf("expected redaction marker in output_preview, got %s", raw)
+	}
+}
+
 func TestPreviewLoopValidationErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("handler should not call upstream for invalid args: %s", r.URL.Path)
