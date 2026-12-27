@@ -138,6 +138,21 @@ func TestDiagnoseErrorRateChecksLogNoveltyBeforeRawLines(t *testing.T) {
 	}
 }
 
+// An unconditional count aggregate after get_log_patterns already named the
+// dominant error spent turns and pushed runs past max_turns.
+func TestDiagnoseErrorRateAggregatesOnlyWhenPatternsMissedTheDominantError(t *testing.T) {
+	res, err := DiagnoseErrorRate.Handler(context.Background(), &mcp.GetPromptRequest{
+		Params: &mcp.GetPromptParams{Arguments: map[string]string{"service": "checkout", "time": "1h", "env": "prod"}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := res.Messages[0].Content.(*mcp.TextContent).Text
+	if !strings.Contains(got, "Then, only if `get_log_patterns` did not already identify the dominant error, AGGREGATE FIRST") {
+		t.Errorf("the log count aggregate must be conditional on get_log_patterns missing the dominant error:\n%s", got)
+	}
+}
+
 func TestDiagnoseErrorRateNamesDominantLogTemplatesBeforeRawLines(t *testing.T) {
 	res, err := DiagnoseErrorRate.Handler(context.Background(), &mcp.GetPromptRequest{
 		Params: &mcp.GetPromptParams{Arguments: map[string]string{"service": "checkout", "time": "1h", "env": "prod"}},

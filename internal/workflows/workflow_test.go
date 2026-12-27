@@ -205,6 +205,30 @@ func TestErrorWorkflowsRenderTheSharedLogNoveltyText(t *testing.T) {
 	}
 }
 
+// Models skipped the novelty calls once exceptions or traces looked
+// explanatory, and passed severity_filters on body-severity services, which
+// returns zero error lines. Eval-measured wording; keep it verbatim.
+func TestLogNoveltyIsMandatoryAndForbidsSeverityFiltersOnBodySeverity(t *testing.T) {
+	partials := template.Must(template.New("partials").Parse(prompts.WorkflowPartials))
+	var out bytes.Buffer
+	if err := partials.ExecuteTemplate(&out, "logNovelty", map[string]string{"service": "checkout", "env": "prod", "time": "1h"}); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"ALWAYS make both calls below over 1h, in order, before any get_logs or get_service_logs call",
+		"never skip them even when exceptions, traces, or metrics already explain the errors",
+		`When severity_set is none or partial, FILTER is body_filters=["error", "exception", "fatal"] and NEVER pass severity_filters`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("logNovelty should contain %q:\n%s", want, got)
+		}
+	}
+	if check, filter := strings.Index(got, "Check profile.signal_shape.severity_set first"), strings.Index(got, "FILTER is"); check < 0 || filter < check {
+		t.Errorf("logNovelty should check severity_set before choosing FILTER:\n%s", got)
+	}
+}
+
 // A service's log env label can differ from its trace env, so an env-scoped
 // pattern call can sample zero lines. Without a retry the model reports
 // "no new or changed log templates" for a window it never read.
