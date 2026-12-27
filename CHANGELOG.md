@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- `get_log_attributes` now tells agents to call it directly for index-wide log attribute questions instead of calling `get_workspace_overview` first.
+- `get_log_attributes` now tells agents to call it directly for index-wide log attribute questions instead of calling `get_workspace_overview` first (#1045).
 - `get_traces` now names `SpanKind=SPAN_KIND_SERVER` and `StatusMessage`, and sends HTTP status filters to the `filter_field` from `get_trace_attributes_for_pipeline`, so agents stop inventing `StatusDescription` or `StatusCodeMessage` (#1042).
 - `get_service_logs` now steers agents away from unfiltered raw-line reads for "what's new/changed" questions and includes a runtime hint pointing to `get_emerging_log_patterns` and `get_log_patterns` when called with no filters (#1038).
 - `get_alert_rule_state` now makes `step` optional (defaulting to ~25 samples ending at `end_time`, but no wider than the 3600s lookback while the 100-sample cap allows), notes any step that leaves gaps past the lookback, accepts duration strings like `"5m"`, auto-coarsens steps that exceed the 100-sample cap, clamps minor future `end_time` skew (<=15m) to `now`, returns empty filtered results as `{}` with a guidance note instead of an error, and returns partial results with a note when sampling times out after fetching some samples (#1039).
