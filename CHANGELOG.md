@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `get_service_logs` now steers agents away from unfiltered raw-line reads for "what's new/changed" questions and includes a runtime hint pointing to `get_emerging_log_patterns` and `get_log_patterns` when called with no filters (#1038).
 - `get_alert_rule_state` now makes `step` optional (defaulting to ~25 samples ending at `end_time`, but no wider than the 3600s lookback while the 100-sample cap allows), notes any step that leaves gaps past the lookback, accepts duration strings like `"5m"`, auto-coarsens steps that exceed the 100-sample cap, clamps minor future `end_time` skew (<=15m) to `now`, returns empty filtered results as `{}` with a guidance note instead of an error, and returns partial results with a note when sampling times out after fetching some samples (#1039).
 - `get_logs` now states the 4-stage pipeline for JSON `Body` percentiles (filter, parse, filter with the anchored numeric `$regex`, then `aggregate`, or `window_aggregate` when time buckets are asked for). Agents used to skip the parse stage or the time buckets (#1040).
 - `get_service_operations_summary` description and `limit` schema now explicitly tell agents to omit `limit` when ranking operations by latency/p95 and rank by the requested percentile; `limit` keeps the busiest operations by requests/minute (#1037).
@@ -18,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `get_logs` caches attribute discovery for unparsed `attributes['...']` references in 1-minute buckets and checks only the last 60 minutes up to now first (a future `end_time` is clamped), rechecking the full requested window before rejecting a field, so repeated rolling lookbacks reuse one discovery (#1011).
+- Code Mode is faster: `search_tools` and `execute_code` reuse precomputed tool signatures, each inner call is prepared once, and oversized evidence is redacted and truncated without a full re-parse; in `parallel`, the first failing call now cancels context-aware sibling calls (#1006).
 
 ## [0.27.0] - 2026-12-26
 
@@ -87,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- `get_traces` and `get_service_traces` decode, scan and project trace responses with far less work: `*_local` time fields are added in place without decoding unrelated nested objects, trace IDs are read with a top-level field scanner, and the response body is decoded in one pass. Output is unchanged (#1000).
 - `get_alert_config` and `get_entity_alert_rules` resolve KPI queries with one entity KPI list request when an entity's rules reference two or more KPIs, instead of one request per KPI, with up to 6 entities resolved concurrently. For those entities a KPI missing from the list reads `PromQL: [lookup failed: kpi not found]` instead of the upstream HTTP 404 text, and a failed list request repeats its one error on every KPI of that entity; entities with a single KPI still show the per-KPI HTTP error. A lookup cut short by cancellation now always reads `[lookup failed: context cancelled]`, including requests already in flight, which used to show the raw HTTP client error (#988).
 - `get_alert_operations_summary` fetches the health summary and rule hygiene concurrently when `include_rules` is set; `get_alert_rule_state` resolves the request timezone once per call instead of per datapoint; the chart query guard behind `create_kpi` and `create_alert` no longer holds its lock while parsing queries and caps session-close watchers at 256 (#1008).
 - Switched `get_alerts` text formatting from quadratic string concatenation to `strings.Builder` and bounded remaining upstream response reads at 32 MiB with an explicit size-exceeded error instead of unbounded `io.ReadAll` (#1018).
