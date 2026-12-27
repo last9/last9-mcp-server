@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -624,6 +625,62 @@ func TestGetLogsAttributeDiscoveryRechecksMissFromNearbyBucketedWindow(t *testin
 	}
 	if got := rec.seriesCalls.Load(); got != 2 {
 		t.Errorf("series discovery calls = %d, want 2 (first window, exact recheck of the second, then cached)", got)
+	}
+}
+
+func TestGetLogsAttributeDiscoveryClampsFutureEndToNow(t *testing.T) {
+	t.Cleanup(func() { t.Setenv(utils.FakeNowEnv, ""); _, _ = utils.InitClock() })
+	t.Setenv(utils.FakeNowEnv, "2026-12-02T05:00:00Z")
+	if _, err := utils.InitClock(); err != nil {
+		t.Fatalf("InitClock: %v", err)
+	}
+	nowSec := utils.Now().Unix()
+	var futureEnds atomic.Int32
+	rec := &discoveryRecorder{}
+	client := newDiscoveryRoundTripper(0, rec, func(r *http.Request) (int, string) {
+		endSec, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
+		if endSec > nowSec {
+			futureEnds.Add(1)
+		}
+		return http.StatusOK, `{"status":"success","data":[{"service":"checkout","host":"api-1"}]}`
+	})
+	handler := NewGetLogsHandler(client, testLogsConfig("http://example.com"))
+
+	tests := []struct {
+		name, field, start, end string
+		wantError               bool
+		wantWindows             []int64
+	}{
+		{"known field", "attributes['host']", "2026-12-02T04:30:00Z", "2026-12-02T06:00:00Z", false, []int64{1800}},
+		{"unknown field rejected from the clamped window", "attributes['missing']", "2026-12-02T04:30:00Z", "2026-12-02T06:00:00Z", true, nil},
+		{"window wholly in the future skips discovery", "attributes['missing']", "2026-12-02T05:30:00Z", "2026-12-02T06:00:00Z", false, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec.mu.Lock()
+			rec.windows = nil
+			rec.mu.Unlock()
+			res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+				LogjsonQuery: unparsedAttributePipeline(false, tc.field),
+				StartTimeISO: tc.start,
+				EndTimeISO:   tc.end,
+			})
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			if res.IsError != tc.wantError {
+				t.Fatalf("IsError = %v, want %v: %#v", res.IsError, tc.wantError, res)
+			}
+			rec.mu.Lock()
+			windows := append([]int64(nil), rec.windows...)
+			rec.mu.Unlock()
+			if !slices.Equal(windows, tc.wantWindows) {
+				t.Errorf("series discovery windows = %v, want %v", windows, tc.wantWindows)
+			}
+		})
+	}
+	if got := futureEnds.Load(); got != 0 {
+		t.Errorf("discovery requests with an end after now = %d, want 0", got)
 	}
 }
 
