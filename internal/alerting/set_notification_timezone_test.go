@@ -65,6 +65,23 @@ func TestNotificationTimezoneResetAndPermission(t *testing.T) {
 	}
 }
 
+func TestGetNotificationChannelsOrganizationTimezoneBestEffort(t *testing.T) {
+	for status, want := range map[int]string{403: "unavailable (not authorized)", 500: "unavailable (lookup failed)"} {
+		s := newChannelServer(t, func(r *http.Request) (int, string) {
+			if r.URL.Path == "/settings/" {
+				return status, `{"error":"` + channelSecret + `"}`
+			}
+			return 200, `[{"id":7,"name":"ops","type":"email","timezone_source":"organization","effective_timezone":"UTC"}]`
+		})
+		res, _, err := NewGetNotificationChannelsHandler(s.Client(), testAlertMutationConfig(s.URL))(context.Background(), nil, GetNotificationChannelsArgs{Scope: "channels", IncludeOrganization: true})
+		text := resultText(res)
+		if err != nil || res.IsError || !strings.Contains(text, "ops") || !strings.Contains(text, "Organization alert timezone: "+want) {
+			t.Fatalf("status %d: %v %s", status, err, text)
+		}
+		assertNoSecret(t, text, err)
+	}
+}
+
 func TestNotificationTimezoneOlderAPI(t *testing.T) {
 	s := newChannelServer(t, func(r *http.Request) (int, string) { return 200, `{"id":42}` })
 	res, _, err := NewSetNotificationTimezoneHandler(s.Client(), testAlertMutationConfig(s.URL))(context.Background(), nil, SetNotificationTimezoneArgs{Scope: "organization", Timezone: "UTC"})
