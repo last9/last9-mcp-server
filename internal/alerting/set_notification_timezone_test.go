@@ -49,6 +49,29 @@ func TestNotificationTimezone(t *testing.T) {
 	}
 }
 
+func TestGetNotificationChannelsTimezoneColumns(t *testing.T) {
+	s := newChannelServer(t, func(r *http.Request) (int, string) {
+		if r.URL.Query().Get("exact") == "true" {
+			return 200, `[{"id":12,"name":"ops","type":"slack","service_fqid":"group-1","timezone":"Asia/Kolkata","effective_timezone":"Asia/Kolkata","timezone_source":"channel","display_format":"slack","master_channel_id":7}]`
+		}
+		return 200, `[{"id":7,"name":"ops","type":"email","timezone_source":"organization","effective_timezone":"UTC"}]`
+	})
+	for _, tt := range []struct {
+		scope, header, row string
+	}{
+		{"channels", "id\tname\ttype\tsend_resolved\tcreated_via" + timezoneHeader, "7\tops\temail\tnull\t-\t-\tUTC\torganization\t-\t-"},
+		{"", "id\tname\ttype\tglobal\tin_use\tsend_resolved\tsnoozed_until\tseverity\tpriority\tservices\tservice_fqid\tcreated_via" + timezoneHeader, "\tgroup-1\t-\tAsia/Kolkata\tAsia/Kolkata\tchannel\tslack\t7"},
+	} {
+		t.Run("scope="+tt.scope, func(t *testing.T) {
+			res, _, err := NewGetNotificationChannelsHandler(s.Client(), testAlertMutationConfig(s.URL))(context.Background(), nil, GetNotificationChannelsArgs{Scope: tt.scope})
+			lines := strings.Split(resultText(res), "\n")
+			if err != nil || res.IsError || len(lines) != 3 || lines[1] != tt.header || !strings.HasSuffix(lines[2], tt.row) {
+				t.Fatalf("%v %q", err, lines)
+			}
+		})
+	}
+}
+
 func TestNotificationTimezoneResetAndPermission(t *testing.T) {
 	for _, status := range []int{200, 403} {
 		s := newChannelServer(t, func(r *http.Request) (int, string) {
