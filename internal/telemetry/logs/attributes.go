@@ -70,6 +70,16 @@ func fetchLogLabels(ctx context.Context, client *http.Client, cfg models.Config,
 	return result.Data, nil
 }
 
+// withRequestedIndex names an explicitly requested index in a discovery
+// failure. A missing index can surface upstream as a 5xx or a parse error, which
+// otherwise reads as an outage and invites a retry against another index.
+func withRequestedIndex(index string, err error) error {
+	if strings.TrimSpace(index) == "" {
+		return err
+	}
+	return fmt.Errorf("%w\n\nRequested index %q: if the name may be wrong, confirm it with the user; do not query another index without their authorization.", err, index)
+}
+
 // NewGetLogAttributesHandler creates a handler for fetching log attributes
 func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogAttributesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogAttributesArgs) (*mcp.CallToolResult, any, error) {
@@ -124,7 +134,7 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 
 		data, err := fetchLogLabels(ctx, client, requestCfg, queryParams)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, withRequestedIndex(args.Index, err)
 		}
 
 		// Format the response for display
