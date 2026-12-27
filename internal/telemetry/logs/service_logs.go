@@ -215,7 +215,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 				rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
 				rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
 			}
-			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, matchedTermCounts: matchedTermCounts, rawResultOverBudget: rawResultOverBudget}
+			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, unfiltered: serviceLogsIsUnfiltered(args), matchedTermCounts: matchedTermCounts, rawResultOverBudget: rawResultOverBudget}
 			if summary, ok := summarizeServiceLogs(logs, scope); ok {
 				response = summary
 				projectSummaryTimes(req, summary)
@@ -254,7 +254,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		}
 		bounded, err := boundServiceLogsRawResult(full, serviceLogsBoundRequest{
 			req: req, logs: logs, rows: rawRows, rowsComplete: rawRowsComplete,
-			meta: meta, query: logjsonQuery, bounds: bounds, limit: limit, info: cfg.MCPServerInfo,
+			meta: meta, query: logjsonQuery, bounds: bounds, limit: limit, info: cfg.MCPServerInfo, args: args,
 		})
 		return bounded, nil, err
 	}
@@ -270,6 +270,7 @@ type serviceLogsBoundRequest struct {
 	bounds       serviceLogsScope
 	limit        int
 	info         *mcp.Implementation
+	args         GetServiceLogsArgs
 }
 
 func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundRequest) (*mcp.CallToolResult, error) {
@@ -296,7 +297,7 @@ func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundReque
 			limitedMeta["last9/coverage"] = coverage
 		}
 	}
-	budget := rawResultBudget{count: count, responseMode: logResponseModeRaw, upperBound: upperBound}
+	budget := rawResultBudget{count: count, responseMode: r.args.ResponseMode, upperBound: upperBound}
 	return boundRawResult(full, budget, r.info, func(n int) (*mcp.CallToolResult, error) {
 		limited := *r.logs
 		limited.Logs = r.logs.Logs[:n]
@@ -304,7 +305,7 @@ func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundReque
 		truncated := true
 		limited.LogsTruncated = &truncated
 		limited.RawLimit = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
-		limited.Hint = rawLimitHint(n, count, r.limit)
+		limited.Hint = withUnfilteredServiceLogsHint(rawLimitHint(n, count, r.limit), r.args)
 		limited.coverageStatus = "partial"
 		projected := serviceLogsMetadataMap(&limited)
 		var rows []logTimeRow
@@ -386,6 +387,7 @@ type serviceLogsScope struct {
 type serviceLogsSummaryScope struct {
 	bounds              serviceLogsScope
 	limit               int
+	unfiltered          bool
 	matchedTermCounts   map[string]int
 	rawResultOverBudget bool
 }
@@ -401,6 +403,7 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummarySco
 		startMs:             scope.bounds.start.UnixMilli(),
 		endMs:               scope.bounds.end.UnixMilli(),
 		truncated:           logs.mayMissLines(scope.limit),
+		unfiltered:          scope.unfiltered,
 		matchedTermCounts:   scope.matchedTermCounts,
 		rawResultOverBudget: scope.rawResultOverBudget,
 	}

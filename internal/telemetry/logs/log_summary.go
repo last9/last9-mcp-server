@@ -117,6 +117,7 @@ func summarizeLogResultForWire(result map[string]interface{}, scope logSummarySc
 type logSummaryScope struct {
 	startMs, endMs      int64
 	truncated           bool
+	unfiltered          bool
 	matchedTermCounts   map[string]int
 	rawResultOverBudget bool
 	messageField        string
@@ -274,6 +275,9 @@ func newLogSummary(entries []LogEntry, scope logSummaryScope) logSummary {
 	}
 	if scope.truncated {
 		summary.Hint = logSummaryTruncatedHint
+	}
+	if scope.unfiltered {
+		summary.Hint += " " + unfilteredServiceLogsHint
 	}
 	severityCounts := map[string]int{}
 	var timestamps []time.Time

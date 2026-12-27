@@ -321,6 +321,7 @@ func TestBoundServiceLogsRawResultMatchesLegacy(t *testing.T) {
 			got, err := boundServiceLogsRawResult(full, serviceLogsBoundRequest{
 				req: tc.req, logs: tc.logs, rows: rawRows, rowsComplete: rawRowsComplete,
 				meta: meta, query: query, bounds: bounds, limit: 400, info: info,
+				args: GetServiceLogsArgs{ResponseMode: logResponseModeRaw},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -333,7 +334,7 @@ func TestBoundServiceLogsRawResultMatchesLegacy(t *testing.T) {
 				truncated := true
 				limited.LogsTruncated = &truncated
 				limited.RawLimit = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
-				limited.Hint = rawLimitHint(n, count, 400)
+				limited.Hint = withUnfilteredServiceLogsHint(rawLimitHint(n, count, 400), GetServiceLogsArgs{ResponseMode: logResponseModeRaw})
 				limited.coverageStatus = "partial"
 				projected := refServiceLogsMetadataMap(t, &limited)
 				rows, metadata := projectEntries(tc.req, limited.Logs)
