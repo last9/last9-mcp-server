@@ -39,4 +39,4 @@ Log-heavy or severity-less exception investigations: `get_logs` aggregate (even 
 - Fleet APM errors: `get_service_summary`
 
 ## Output shape
-Summary, raw or aggregate rows with `l9_result`/`l9_sanity`.
+Summary, raw or aggregate rows with `l9_result`.
