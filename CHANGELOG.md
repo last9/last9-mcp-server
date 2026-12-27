@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `preview_loop` (`loops` toolset) dry-runs a starter template (`template_slug` plus optional `inputs`) or an unsaved `graph` and returns per-step status with a bounded, sanitized `output_preview`, without creating a draft loop or saving runs. In `user_token_fallback` mode it requires a verified caller token like the other Loops write tools (#1020).
 
 ### Fixed
+- Loops write tools now read a refusal whose `error` is a plain string (`{"error":"forbidden"}`) as its text, instead of echoing the raw JSON body in the error message (#1020).
 - `get_logs` now shows `{"$max":["field"]}` in its `**Aggregate:**` guidance so agents pass a field array instead of a bare string (#1043).
 - `get_traces` now names `SpanKind=SPAN_KIND_SERVER` and `StatusMessage`, and sends HTTP status filters to the `filter_field` from `get_trace_attributes_for_pipeline`, so agents stop inventing `StatusDescription` or `StatusCodeMessage` (#1042).
 - `get_service_logs` now steers agents away from unfiltered raw-line reads for "what's new/changed" questions and includes a runtime hint pointing to `get_emerging_log_patterns` and `get_log_patterns` when called with no filters (#1038).
