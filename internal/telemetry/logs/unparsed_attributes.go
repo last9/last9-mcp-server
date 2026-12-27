@@ -97,7 +97,13 @@ func (c *attributeDiscoveryCache) check(ctx context.Context, input unparsedAttri
 		references:             references,
 		service:                mandatoryServiceEquality(input.stages),
 	}
-	startSec, endSec := input.startMs/1000, input.endMs/1000
+	// No logs exist after now, so discover up to now: a future end would anchor the
+	// capped window in empty time and force a full-window recheck. An empty window
+	// has nothing to discover, so the query runs unchecked.
+	startSec, endSec := input.startMs/1000, min(input.endMs/1000, utils.Now().Unix())
+	if startSec >= endSec {
+		return nil
+	}
 	cappedStartSec := cappedAttributeDiscoveryStart(startSec, endSec)
 	result := c.checkWindow(ctx, query, cappedStartSec, endSec)
 	if result == nil || cappedStartSec == startSec {
