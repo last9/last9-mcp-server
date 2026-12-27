@@ -36,7 +36,7 @@ Never edit an existing `-vN.json` in place: the sync check fails until both repo
 
 1. **Add `-v2` here.** Commit `contracts/mcp-event-subscriptions-v2.json` next to `-v1.json`, leaving `-v1.json` untouched. The sync check stays green because it only compares versions the API repository holds.
 2. **Adopt `-v2` in the API.** Copy the file into the API repository, add API support and tests while keeping `-v1` working, pin the `-v2` SHA-256, and merge. The sync check now compares both versions.
-3. **Switch this client to `-v2`.** Point `subscriptionContractPath` and `subscriptionContractSHA256` in `internal/last9api/mcpevents/contract_test.go` at `-v2.json`, update the client, and ship.
+3. **Switch this client to `-v2`.** In `internal/last9api/mcpevents/contract_test.go`, point `subscriptionContractPath` and `subscriptionContractSHA256` at `-v2.json` and set `subscriptionContractVersion` to `mcp-event-subscriptions/v2`, the file's `contract_version`. Update the client until `go test ./internal/last9api/mcpevents/` passes, then ship.
 4. **Retire `-v1` in reverse order.** Remove the API repository's `-v1` copy first, so the sync check stops comparing it, then delete `contracts/mcp-event-subscriptions-v1.json` here.
 
 ## Fixing a sync-check failure
