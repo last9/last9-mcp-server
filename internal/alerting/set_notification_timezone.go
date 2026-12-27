@@ -2,6 +2,7 @@ package alerting
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -97,6 +98,22 @@ func timezoneColumns(z notifications.TimezoneFields) string {
 		master = strconv.Itoa(z.MasterChannelID)
 	}
 	return "\t" + strings.Join([]string{escapeTSV(orDash(z.Timezone)), escapeTSV(orDash(z.EffectiveTimezone)), escapeTSV(orDash(z.TimezoneSource)), escapeTSV(orDash(z.DisplayFormat)), master}, "\t")
+}
+
+// organizationTimezone is a best-effort annotation: a refused or failed lookup is named
+// in the value so the channel listing the caller asked for is still returned.
+func organizationTimezone(ctx context.Context, c *last9api.Client) string {
+	org, err := notifications.GetOrgTimezone(ctx, c)
+	var upstream *utils.UpstreamHTTPError
+	switch {
+	case errors.As(err, &upstream) && upstream.StatusCode == http.StatusForbidden:
+		return "unavailable (not authorized)"
+	case err != nil:
+		return "unavailable (lookup failed)"
+	case !org.Supported:
+		return "unavailable"
+	}
+	return orDash(org.Properties.Timezone)
 }
 
 const timezoneHeader = "\ttimezone\teffective_timezone\ttimezone_source\tdisplay_format\tmaster_channel_id"

@@ -71,15 +71,7 @@ func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) f
 			return utils.ToolErrorResult(err.Error()), nil, nil
 		}
 		if args.IncludeOrganization {
-			org, err := notifications.GetOrgTimezone(ctx, last9api.NewClient(client, cfg))
-			if err != nil {
-				return notificationChannelErrorResult(err, nil)
-			}
-			zone := "unavailable"
-			if org.Supported {
-				zone = orDash(org.Properties.Timezone)
-			}
-			extra += "\nOrganization alert timezone: " + escapeTSV(zone)
+			extra += "\nOrganization alert timezone: " + escapeTSV(organizationTimezone(ctx, last9api.NewClient(client, cfg)))
 		}
 		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildNotificationChannelsLink()
