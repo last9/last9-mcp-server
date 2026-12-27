@@ -28,12 +28,22 @@ func fixedZone(zone string) (*time.Location, error) {
 	return time.LoadLocation(zone)
 }
 
+// validTimezonePreference is the single check for timezone values written by any tool.
+// recipient (Slack's native per-reader dates) only applies where the target can be Slack.
+func validTimezonePreference(zone string, allowRecipient bool) bool {
+	if zone == "inherit" || (allowRecipient && zone == "recipient") {
+		return true
+	}
+	_, err := fixedZone(zone)
+	return err == nil
+}
+
 func NewSetNotificationTimezoneHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, SetNotificationTimezoneArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, a SetNotificationTimezoneArgs) (*mcp.CallToolResult, any, error) {
 		if !(a.Scope == "channel" && a.ChannelID > 0 || a.Scope == "organization" && a.ChannelID == 0) {
 			return utils.ToolErrorResult("Choose channel with a positive channel_id or organization without a channel_id."), nil, nil
 		}
-		if _, err := fixedZone(a.Timezone); err != nil && a.Timezone != "inherit" && !(a.Scope == "channel" && a.Timezone == "recipient") {
+		if !validTimezonePreference(a.Timezone, a.Scope == "channel") {
 			return utils.ToolErrorResult("Choose an IANA location such as Asia/Kolkata, UTC, inherit, or recipient for Slack."), nil, nil
 		}
 		c := last9api.NewClient(client, cfg)

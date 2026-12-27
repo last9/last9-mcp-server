@@ -112,6 +112,9 @@ func validateCreateNotificationChannel(args CreateNotificationChannelArgs) strin
 	if !validMentionHandles(args.MentionHandles) {
 		return "mention_handles contains a malformed typed mention; use user|<U or W id>|name, usergroup|<S id>|name, special|here or special|channel"
 	}
+	if args.Timezone != "" && !validTimezonePreference(args.Timezone, args.Type == "slack") {
+		return "timezone must be an IANA location such as Asia/Kolkata, UTC, inherit, or recipient for slack"
+	}
 	return ""
 }
 
