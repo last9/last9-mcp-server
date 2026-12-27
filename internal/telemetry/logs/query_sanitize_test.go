@@ -1672,32 +1672,54 @@ func TestPrepareLogJSONQueryTypedWrongDomainField(t *testing.T) {
 	}
 }
 
-// TestPrepareLogJSONQueryAcceptsTraceIdFilter verifies that TraceId, SpanId, and
-// ParentSpanId are accepted as log field references for log↔trace correlation.
+// TestPrepareLogJSONQueryAcceptsTraceIdFilter verifies that TraceId is accepted
+// as a log field reference for log↔trace correlation.
 func TestPrepareLogJSONQueryAcceptsTraceIdFilter(t *testing.T) {
-	for _, field := range []string{"TraceId", "SpanId", "ParentSpanId"} {
+	_, err := prepareLogJSONQuery([]map[string]interface{}{
+		{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$and": []interface{}{
+					map[string]interface{}{"$neq": []interface{}{"TraceId", ""}},
+				},
+			},
+		},
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{
+				map[string]interface{}{
+					"function": map[string]interface{}{"$count": []interface{}{}},
+					"as":       "log_count",
+				},
+			},
+		},
+	}, "logjson_query")
+	if err != nil {
+		t.Fatalf("TraceId filter should be accepted for log-trace correlation, got: %v", err)
+	}
+}
+
+// The logs API answers a bare SpanId filter with HTTP 400 "invalid JSON
+// pipeline", and ParentSpanId is not a log column; reject both locally and
+// point at the attribute get_log_attributes_for_pipeline returns for span_id.
+func TestPrepareLogJSONQueryRejectsBareSpanIDFields(t *testing.T) {
+	if got := logFieldFilterField("span_id"); got != "attributes['span_id']" {
+		t.Fatalf("logFieldFilterField(span_id) = %q, want attributes['span_id']", got)
+	}
+	for _, field := range []string{"SpanId", "ParentSpanId"} {
 		t.Run(field, func(t *testing.T) {
-			_, err := prepareLogJSONQuery([]map[string]interface{}{
-				{
-					"type": "filter",
-					"query": map[string]interface{}{
-						"$and": []interface{}{
-							map[string]interface{}{"$neq": []interface{}{field, ""}},
-						},
-					},
-				},
-				{
-					"type": "aggregate",
-					"aggregates": []interface{}{
-						map[string]interface{}{
-							"function": map[string]interface{}{"$count": []interface{}{}},
-							"as":       "log_count",
-						},
-					},
-				},
-			}, "logjson_query")
-			if err != nil {
-				t.Fatalf("%s filter should be accepted for log-trace correlation, got: %v", field, err)
+			_, err := prepareLogJSONQuery(logFilterStage(map[string]interface{}{
+				"$eq": []interface{}{field, logTestValidSpanID},
+			}), "logjson_query")
+			var typed *LogPipelineValidationError
+			if !errors.As(err, &typed) {
+				t.Fatalf("expected *LogPipelineValidationError, got %v", err)
+			}
+			if typed.Category != LogValidationWrongDomainField {
+				t.Errorf("category=%q, want %q", typed.Category, LogValidationWrongDomainField)
+			}
+			if !strings.Contains(typed.Message, "attributes['span_id']") {
+				t.Errorf("message should point at attributes['span_id'], got: %q", typed.Message)
 			}
 		})
 	}

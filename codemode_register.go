@@ -65,10 +65,10 @@ func buildCodeModeEntry[In, Out any](
 	exclusions := integerCoercionExclusions[tool.Name]
 	envCanonical, envAlias, hasEnvAlias := envAliasPair(schema)
 
-	prepare := func(args map[string]any) (map[string]any, error) {
+	prepareCall := func(args map[string]any) (codemode.PreparedArgs, error) {
 		raw, err := json.Marshal(args)
 		if err != nil {
-			return nil, fmt.Errorf("invalid arguments: %v", err)
+			return codemode.PreparedArgs{}, fmt.Errorf("invalid arguments: %v", err)
 		}
 		if hasEnvAlias {
 			raw = normalizeEnvAlias(envCanonical, envAlias, raw)
@@ -77,27 +77,35 @@ func buildCodeModeEntry[In, Out any](
 		if check != nil {
 			checked, checkErr := check(raw, served)
 			if checkErr != nil {
-				return nil, checkErr
+				return codemode.PreparedArgs{}, checkErr
 			}
 			raw = checked
 		}
 		var value any
 		if err := json.Unmarshal(raw, &value); err != nil {
-			return nil, fmt.Errorf("invalid arguments for %s: %v", tool.Name, err)
+			return codemode.PreparedArgs{}, fmt.Errorf("invalid arguments for %s: %v", tool.Name, err)
 		}
 		if err := resolvedSchema.Validate(value); err != nil {
-			return nil, fmt.Errorf("invalid arguments for %s: %v", tool.Name, err)
+			return codemode.PreparedArgs{}, fmt.Errorf("invalid arguments for %s: %v", tool.Name, err)
 		}
 		prepared, ok := value.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("invalid arguments for %s: expected object", tool.Name)
+			return codemode.PreparedArgs{}, fmt.Errorf("invalid arguments for %s: expected object", tool.Name)
 		}
-		return prepared, nil
+		return codemode.PreparedArgs{Args: prepared, Raw: raw}, nil
 	}
-	run := func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
-		raw, err := json.Marshal(args)
-		if err != nil {
-			return utils.ToolErrorResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+	prepare := func(args map[string]any) (map[string]any, error) {
+		prepared, err := prepareCall(args)
+		return prepared.Args, err
+	}
+	run := func(ctx context.Context, prepared codemode.PreparedArgs) (*mcp.CallToolResult, error) {
+		raw := prepared.Raw
+		if len(raw) == 0 {
+			var err error
+			raw, err = json.Marshal(prepared.Args)
+			if err != nil {
+				return utils.ToolErrorResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+			}
 		}
 		var in In
 		if len(raw) > 0 {
@@ -122,7 +130,7 @@ func buildCodeModeEntry[In, Out any](
 		return res, nil
 	}
 	call := func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
-		prepared, err := prepare(args)
+		prepared, err := prepareCall(args)
 		if err != nil {
 			return utils.ToolErrorResult(err.Error()), nil
 		}
@@ -136,7 +144,9 @@ func buildCodeModeEntry[In, Out any](
 		InputSchema:  schemaMap,
 		OutputSchema: outputSchemaMap,
 		Prepare:      prepare,
+		PrepareCall:  prepareCall,
 		Call:         call,
+		CallPrepared: run,
 	}, nil
 }
 
