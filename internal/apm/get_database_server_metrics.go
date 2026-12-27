@@ -341,6 +341,8 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 			}
 			results = append(results, result)
 		}
+		// Probes and key-metric queries finish in goroutine order; sort so repeated calls list databases identically.
+		sort.Slice(results, func(i, j int) bool { return results[i].DBSystem < results[j].DBSystem })
 
 		dbLinkMeta := deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildDatabasesLink())
 		if len(results) == 0 {
