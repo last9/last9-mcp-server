@@ -359,10 +359,12 @@ func resetIndexCacheForTest(t *testing.T) {
 	t.Helper()
 	prevCache := defaultIndexCache
 	prevNow := cacheNow
+	prevTimeout := indexFetchTimeout
 	defaultIndexCache = newIndexCache()
 	t.Cleanup(func() {
 		defaultIndexCache = prevCache
 		cacheNow = prevNow
+		indexFetchTimeout = prevTimeout
 	})
 }
 
@@ -623,6 +625,55 @@ func TestLogIndexCacheWaiterCancelDoesNotCancelLeader(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("upstream calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestLogIndexCacheHungUpstreamTimesOutWaiters(t *testing.T) {
+	resetIndexCacheForTest(t)
+	indexFetchTimeout = 50 * time.Millisecond
+
+	var calls atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if calls.Add(1) == 1 {
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			return jsonResponse(r, http.StatusOK, `{"properties":[{"id":"idx-ok","name":"payments"}]}`), nil
+		}),
+	}
+	cfg := testLogIndexConfig("https://hung-upstream.invalid")
+
+	// Waiters use uncancellable contexts, so only the shared fetch deadline
+	// can release them.
+	const waiters = 3
+	errs := make(chan error, waiters)
+	for range waiters {
+		go func() {
+			_, err := ResolveDashboardParam(context.Background(), client, cfg, "physical_index:payments")
+			errs <- err
+		}()
+	}
+	for range waiters {
+		select {
+		case err := <-errs:
+			if err == nil {
+				t.Fatal("waiter on hung upstream got nil error")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("waiter still blocked after the fetch deadline")
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("upstream calls while hung = %d, want 1", calls.Load())
+	}
+
+	got, err := ResolveDashboardParam(context.Background(), client, cfg, "physical_index:payments")
+	if err != nil || got != "physical:idx-ok" {
+		t.Fatalf("call after timeout = (%q, %v), want (physical:idx-ok, nil)", got, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("upstream calls after timeout = %d, want 2 (timeout must not be cached)", calls.Load())
 	}
 }
 

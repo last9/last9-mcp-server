@@ -60,7 +60,10 @@ type indexCache struct {
 }
 
 var (
-	cacheNow          = time.Now
+	cacheNow = time.Now
+	// indexFetchTimeout bounds the shared fetch, which outlives any single
+	// caller's context, so a hung upstream cannot pin every waiter forever.
+	indexFetchTimeout = constants.DefaultHTTPTimeout
 	defaultIndexCache = newIndexCache()
 )
 
@@ -153,7 +156,7 @@ func (c *indexCache) fetch(
 		if entry, ok := c.get(key); ok {
 			return entry, nil
 		}
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), constants.DefaultHTTPTimeout)
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexFetchTimeout)
 		defer cancel()
 		entry, err := load(fetchCtx)
 		if err != nil {
