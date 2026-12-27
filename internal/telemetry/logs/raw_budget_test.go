@@ -354,6 +354,16 @@ func TestGetLogsSummaryModeRawBudgetBoundary(t *testing.T) {
 		}
 		return result
 	}
+	// Count serializations per output so a passthrough that re-formats the
+	// payload already measured for the budget check fails below.
+	formatted := map[string]int{}
+	marshal := marshalJSON
+	marshalJSON = func(v any) ([]byte, error) {
+		b, err := marshal(v)
+		formatted[string(b)]++
+		return b, err
+	}
+	t.Cleanup(func() { marshalJSON = marshal })
 	const probeLen = 20000
 	probeSize, err := rawResultSize(call(t, probeLen, logResponseModeRaw), nil)
 	if err != nil {
@@ -362,8 +372,12 @@ func TestGetLogsSummaryModeRawBudgetBoundary(t *testing.T) {
 	for _, delta := range []int{-1, 0, 1} {
 		t.Run(fmt.Sprintf("limit%+d", delta), func(t *testing.T) {
 			messageLen := probeLen + maxRawResultBytes - probeSize + delta
+			clear(formatted)
 			summary := call(t, messageLen, "summary")
 			text := summary.Content[0].(*mcp.TextContent).Text
+			if n := formatted[text]; delta <= 0 && n != 1 {
+				t.Fatalf("summary-mode passthrough serialized its %d-byte payload %d times, want 1", maxRawResultBytes+delta, n)
+			}
 			if delta > 0 {
 				if !strings.Contains(text, `"summary"`) {
 					t.Fatalf("%d-byte raw result was not summarized", maxRawResultBytes+delta)

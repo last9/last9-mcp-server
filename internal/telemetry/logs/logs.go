@@ -809,9 +809,12 @@ func parseTimeRangeFromArgsAt(args GetLogsArgs, now time.Time) (int64, int64, er
 	return startTime.UnixMilli(), endTime.UnixMilli(), nil
 }
 
+// marshalJSON is a test seam: tests wrap it to count how often a payload is serialized.
+var marshalJSON = json.Marshal
+
 // formatJSON formats JSON for display
 func formatJSON(data interface{}) string {
-	bytes, err := json.Marshal(data)
+	bytes, err := marshalJSON(data)
 	if err != nil {
 		return fmt.Sprintf("%v", data)
 	}
