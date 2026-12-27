@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -1204,6 +1206,61 @@ func TestLogTools_FailFastOnUnresolvableRehydrationUUID(t *testing.T) {
 						t.Fatalf("%s made %d log query calls after failing index resolution", toolName, logQueryCalls.Load())
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestLogAttributeToolsNameRequestedIndexInUpstreamErrors(t *testing.T) {
+	const index = "physical_index:mcp-missing"
+	pipeline := []map[string]interface{}{{
+		"type":  "filter",
+		"query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}},
+	}}
+	tests := []struct {
+		name string
+		call func(*http.Client, models.Config) error
+	}{
+		{
+			name: "get_log_attributes",
+			call: func(client *http.Client, cfg models.Config) error {
+				_, _, err := NewGetLogAttributesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesArgs{
+					LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+		{
+			name: "get_log_attributes_for_pipeline",
+			call: func(client *http.Client, cfg models.Config) error {
+				_, _, err := NewGetLogAttributesForPipelineHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesForPipelineArgs{
+					Pipeline: pipeline, LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.URL.Query().Get("index"); got != index {
+					t.Errorf("request %s index = %q, want %q", r.URL.Path, got, index)
+				}
+				http.Error(w, `{"detail":"internal error"}`, http.StatusInternalServerError)
+			}))
+			t.Cleanup(server.Close)
+
+			err := tt.call(server.Client(), testLogsConfig(server.URL))
+			if err == nil {
+				t.Fatal("handler returned nil error for an upstream 500")
+			}
+			if !strings.Contains(err.Error(), `"`+index+`"`) {
+				t.Fatalf("error does not name the requested index %q: %v", index, err)
+			}
+			var upstreamErr *utils.UpstreamHTTPError
+			if !errors.As(err, &upstreamErr) || upstreamErr.StatusCode != http.StatusInternalServerError {
+				t.Fatalf("error does not wrap the upstream 500: %v", err)
 			}
 		})
 	}
