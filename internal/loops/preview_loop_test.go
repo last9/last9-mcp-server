@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -242,6 +243,61 @@ func TestPreviewLoopRouteUnavailable(t *testing.T) {
 			text := previewText(t, res)
 			if !res.IsError || !strings.Contains(text, "not available") || strings.Contains(text, "tool arguments") {
 				t.Fatalf("expected a backend-unavailable error that does not blame the arguments, got %q", text)
+			}
+		})
+	}
+}
+
+// TestPreviewLoopForwardsRequestContract pins the exact body each preview mode sends, so
+// dropping or renaming any advertised argument fails here.
+func TestPreviewLoopForwardsRequestContract(t *testing.T) {
+	event := map[string]any{"alert": map[string]any{"name": "HighErrorRate"}}
+	graph := map[string]any{"nodes": []any{map[string]any{"id": "trigger"}}}
+	cases := []struct {
+		name string
+		args PreviewLoopArgs
+		want map[string]any
+	}{
+		{
+			name: "template with inputs, event and name",
+			args: PreviewLoopArgs{
+				TemplateSlug: " daily-last9-metrics-report ",
+				Inputs:       map[string]any{"recipient": "oncall@example.com"},
+				Event:        event,
+				Name:         " Daily report ",
+			},
+			want: map[string]any{
+				"templateSlug": "daily-last9-metrics-report",
+				"inputs":       map[string]any{"recipient": "oncall@example.com"},
+				"event":        event,
+				"name":         "Daily report",
+			},
+		},
+		{
+			name: "graph with event and name",
+			args: PreviewLoopArgs{Graph: graph, Event: event, Name: "Draft"},
+			want: map[string]any{"graph": graph, "event": event, "name": "Draft"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotBody map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewDecoder(r.Body).Decode(&gotBody)
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"run":{"id":"run_preview_1","status":"completed","dryRun":true},"steps":[]}`))
+			}))
+			defer srv.Close()
+
+			res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, tc.args)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.IsError {
+				t.Fatalf("unexpected tool error: %s", previewText(t, res))
+			}
+			if !reflect.DeepEqual(gotBody, tc.want) {
+				t.Fatalf("request body mismatch\n got: %v\nwant: %v", gotBody, tc.want)
 			}
 		})
 	}
