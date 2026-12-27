@@ -70,6 +70,7 @@ var named = map[string][]string{
 		"mute_alert_group",
 		"acknowledge_alert",
 		"reassign_alert",
+		"set_notification_timezone",
 		"create_notification_channel",
 		"attach_notification_channel",
 		"detach_notification_channel",

@@ -117,6 +117,9 @@ var AcknowledgeAlertDescription string
 //go:embed descriptions/reassign_alert.md
 var ReassignAlertDescription string
 
+//go:embed descriptions/set_notification_timezone.md
+var SetNotificationTimezoneDescription string
+
 //go:embed descriptions/create_notification_channel.md
 var CreateNotificationChannelDescription string
 

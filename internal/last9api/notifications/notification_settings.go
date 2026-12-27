@@ -14,6 +14,7 @@ const pathNotificationSettings = "/notification_settings/"
 // NotificationSetting is a channel or a per-alert-group attachment row. It deliberately
 // omits the destination and property fields so secrets can never reach a tool result.
 type NotificationSetting struct {
+	TimezoneFields
 	ID           int    `json:"id"`
 	Name         string `json:"name"`
 	Type         string `json:"type"`
@@ -31,6 +32,7 @@ type Property struct {
 }
 
 type CreateNotificationSettingInput struct {
+	Timezone     string    `json:"timezone,omitempty"`
 	Name         string    `json:"name"`
 	Type         string    `json:"type"`
 	Destination  string    `json:"destination"`

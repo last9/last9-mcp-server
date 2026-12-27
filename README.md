@@ -399,12 +399,13 @@ Point these at a different datasource/cluster than the default by setting `LAST9
 - **`mute_alert_group`** — Mute (or unmute) every rule in an alert group until a deadline
 - **`acknowledge_alert`** — Take ownership of a firing alert, or release it
 - **`reassign_alert`** — Hand an already-acknowledged alert to another user
+- **`set_notification_timezone`** — Set or reset one channel or the admin-managed organization default. Preview a fixed time with `get_notification_channels` and `preview_timezone` first.
 - **`create_notification_channel`** — Create a Slack, PagerDuty, Opsgenie, email, or generic webhook channel
 - **`attach_notification_channel`** — Route an existing channel to an alert group for `breach`, `threat`, or both
 - **`detach_notification_channel`** — Remove one channel-to-alert-group attachment
 - **`delete_notification_channel`** — Permanently delete a channel that has no attachments
 
-The alert write tools (`create_kpi`, `create_alert`, `update_alert`, `patch_alert`, `delete_alert`, `create_alert_from_chart`, `mute_alert_group`, `acknowledge_alert`, `reassign_alert`, `create_notification_channel`, `attach_notification_channel`, `detach_notification_channel`, `delete_notification_channel`) need a token with write scope; `delete_alert`, `detach_notification_channel` and `delete_notification_channel` need delete scope instead. They are exposed only in the `alerts` toolset.
+The alert write tools (`create_kpi`, `create_alert`, `update_alert`, `patch_alert`, `delete_alert`, `create_alert_from_chart`, `mute_alert_group`, `acknowledge_alert`, `reassign_alert`, `set_notification_timezone`, `create_notification_channel`, `attach_notification_channel`, `detach_notification_channel`, `delete_notification_channel`) need a token with write scope; `delete_alert`, `detach_notification_channel` and `delete_notification_channel` need delete scope instead. They are exposed only in the `alerts` toolset.
 
 Rules, channels and attachments these tools create are marked `created_via: last9-mcp` together with the MCP client's name and version (on rules, the `_l9_created_via_` and `_l9_created_via_client_` annotations, which `patch_alert` and `update_alert` keep and callers cannot set). `get_entity_alert_rules` and `get_notification_channels` show the marker, and `delete_alert`, `detach_notification_channel` and `delete_notification_channel` tell agents to clean up only marked resources unless the user names one.
 

@@ -887,6 +887,13 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		alerting.NewReassignAlertHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "set_notification_timezone",
+		Annotations: writeTool("Set Notification Timezone", false, true),
+		Description: prompts.SetNotificationTimezoneDescription,
+	}, "get_notification_channels with scope=channels and include_organization=true",
+		alerting.NewSetNotificationTimezoneHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_notification_channel",
 		Annotations: writeTool("Create Notification Channel", false, false),
 		Description: prompts.CreateNotificationChannelDescription,

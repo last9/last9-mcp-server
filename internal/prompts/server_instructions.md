@@ -30,7 +30,7 @@
 {{- $alertDesign := tools "recommend_alert_config" "describe_alert_chart" -}}
 {{- $dropRules := tools "get_drop_rules" -}}
 {{- $remappingRules := tools "get_remapping_rules" -}}
-{{- $refine := tools "patch_dashboard" "update_dashboard" "update_alert" "patch_alert" "attach_notification_channel" -}}
+{{- $refine := tools "patch_dashboard" "update_dashboard" "update_alert" "patch_alert" "attach_notification_channel" "set_notification_timezone" -}}
 {{- $claim := tools "acknowledge_alert" "reassign_alert" -}}
 {{- $addDropRule := tools "add_drop_rule" -}}
 {{- $addRemappingRule := tools "add_remapping_rule" -}}

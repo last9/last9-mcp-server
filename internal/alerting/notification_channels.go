@@ -27,6 +27,7 @@ var notificationChannelsTSVEscaper = strings.NewReplacer(
 
 // NotificationChannel represents a notification channel configuration from Last9 API
 type NotificationChannel struct {
+	notifications.TimezoneFields
 	ID           int                          `json:"id"`
 	Name         string                       `json:"name"`
 	Type         string                       `json:"type"`
@@ -53,7 +54,10 @@ type notificationChannelService struct {
 }
 
 type GetNotificationChannelsArgs struct {
-	Scope string `json:"scope,omitempty" jsonschema:"attached (default) for group attachment IDs, channels for channel IDs"`
+	PreviewAt           string `json:"preview_at,omitempty" jsonschema:"Optional RFC3339 instant for preview_timezone"`
+	PreviewTimezone     string `json:"preview_timezone,omitempty" jsonschema:"Preview a fixed IANA zone or UTC without sending"`
+	IncludeOrganization bool   `json:"include_organization,omitempty" jsonschema:"Include organization alert timezone if authorized"`
+	Scope               string `json:"scope,omitempty" jsonschema:"attached (default) for group attachment IDs, channels for channel IDs"`
 }
 
 func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetNotificationChannelsArgs) (*mcp.CallToolResult, any, error) {
@@ -61,6 +65,21 @@ func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) f
 		scope := strings.ToLower(strings.TrimSpace(args.Scope))
 		if scope != "" && scope != "attached" && scope != "channels" {
 			return utils.ToolErrorResult("scope must be attached or channels"), nil, nil
+		}
+		extra, err := timezonePreview(args)
+		if err != nil {
+			return utils.ToolErrorResult(err.Error()), nil, nil
+		}
+		if args.IncludeOrganization {
+			org, err := notifications.GetOrgTimezone(ctx, last9api.NewClient(client, cfg))
+			if err != nil {
+				return notificationChannelErrorResult(err, nil)
+			}
+			zone := "unavailable"
+			if org.Supported {
+				zone = orDash(org.Properties.Timezone)
+			}
+			extra += "\nOrganization alert timezone: " + escapeTSV(zone)
 		}
 		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildNotificationChannelsLink()
@@ -74,7 +93,7 @@ func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) f
 			}
 			return &mcp.CallToolResult{
 				Meta:    deeplink.ToMeta(dashboardURL),
-				Content: []mcp.Content{&mcp.TextContent{Text: formatChannelsScopeResponse(rows)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: formatChannelsScopeResponse(rows) + extra}},
 			}, nil, nil
 		}
 
@@ -87,7 +106,7 @@ func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) f
 			Meta: deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{
 				&mcp.TextContent{
-					Text: formatNotificationChannelsResponse(channels),
+					Text: formatNotificationChannelsResponse(channels) + extra,
 				},
 			},
 		}, nil, nil
@@ -96,6 +115,14 @@ func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) f
 
 func formatChannelsScopeResponse(rows []notifications.NotificationSetting) string {
 	lines := []string{"id\tname\ttype\tsend_resolved\tcreated_via"}
+	showZones := false
+	for _, r := range rows {
+		if r.TimezoneSource != "" {
+			showZones = true
+			lines[0] += timezoneHeader
+			break
+		}
+	}
 	for _, r := range rows {
 		if strings.TrimSpace(r.ServiceFQID) != "" {
 			continue
@@ -105,6 +132,9 @@ func formatChannelsScopeResponse(rows []notifications.NotificationSetting) strin
 			sendResolved = fmt.Sprintf("%v", *r.SendResolved)
 		}
 		lines = append(lines, fmt.Sprintf("%d\t%s\t%s\t%s\t%s", r.ID, escapeTSV(r.Name), escapeTSV(r.Type), sendResolved, escapeTSV(orDash(r.CreatedVia))))
+		if showZones {
+			lines[len(lines)-1] += timezoneColumns(r.TimezoneFields)
+		}
 	}
 	return fmt.Sprintf("Found %d notification channel(s):\n", len(lines)-1) + strings.Join(lines, "\n")
 }
@@ -158,6 +188,14 @@ func formatNotificationChannelsResponse(channels []NotificationChannel) string {
 	rows = append(rows, fmt.Sprintf("Found %d notification channel(s):", len(channels)))
 	rows = append(rows, "id\tname\ttype\tglobal\tin_use\tsend_resolved\tsnoozed_until\tseverity\tpriority\tservices\tservice_fqid\tcreated_via")
 
+	showZones := false
+	for _, ch := range channels {
+		if ch.TimezoneSource != "" {
+			showZones = true
+			rows[1] += timezoneHeader
+			break
+		}
+	}
 	for _, ch := range channels {
 		sendResolved := "null"
 		if ch.SendResolved != nil {
@@ -194,6 +232,9 @@ func formatNotificationChannelsResponse(channels []NotificationChannel) string {
 			escapeTSV(sendResolved), escapeTSV(snoozeUntil), escapeTSV(ch.Severity), ch.Priority, escapeTSV(services),
 			escapeTSV(serviceFQID), escapeTSV(orDash(ch.CreatedVia)),
 		))
+		if showZones {
+			rows[len(rows)-1] += timezoneColumns(ch.TimezoneFields)
+		}
 	}
 
 	return strings.Join(rows, "\n")
