@@ -145,9 +145,9 @@ func hasZeroCount(s string) bool {
 		sc.i++
 		sc.skipWS()
 		if isCountKey(rawKey, hasEscape) {
-			if sc.consumeLiteral("null") {
-				count = 0
-			} else {
+			// encoding/json leaves an int unchanged on null, so a later
+			// duplicate null keeps the earlier count.
+			if !sc.consumeLiteral("null") {
 				tok, isInt, ok := sc.scanNumber()
 				if !ok || !isInt {
 					return false
