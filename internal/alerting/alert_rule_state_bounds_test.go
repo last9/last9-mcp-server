@@ -219,17 +219,24 @@ func TestAlertRuleStateHandler_DropsUnusedMetadataFromCompletedSamples(t *testin
 }
 
 func TestAlertRuleStateHandler_RecommendsSmallestAcceptedStep(t *testing.T) {
-	srv, _ := sampledTimestamps(t)
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"alert_rules":[]}`))
+	}))
+	defer srv.Close()
 	handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
-	call := func(span, step int64) *mcp.CallToolResult {
+	call := func(span, step int64) (*mcp.CallToolResult, int64) {
 		t.Helper()
+		hits.Store(0)
 		result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{StartTime: ts(1718000000), EndTime: ts(1718000000 + span), Step: step})
 		if err != nil {
 			t.Fatalf("span %d step %d: %v", span, step, err)
 		}
-		return result
+		return result, hits.Load()
 	}
-	cases := []struct{ span, rejectedStep, want int64 }{
+	cases := []struct{ span, fineStep, want int64 }{
 		{12000, 120, 121},
 		{6000, 60, 61},
 		{100, 1, 2},
@@ -237,16 +244,70 @@ func TestAlertRuleStateHandler_RecommendsSmallestAcceptedStep(t *testing.T) {
 		{123457, 1, 1235},
 	}
 	for _, tc := range cases {
-		result := call(tc.span, tc.rejectedStep)
-		text := result.Content[0].(*mcp.TextContent).Text
-		if !result.IsError || !strings.Contains(text, fmt.Sprintf("set step to at least %d seconds", tc.want)) {
-			t.Errorf("span %d step %d: got %q, want a recommendation of %d", tc.span, tc.rejectedStep, text, tc.want)
+		result, n := call(tc.span, tc.fineStep)
+		if result.IsError {
+			t.Errorf("span %d step %d: unexpected error %+v", tc.span, tc.fineStep, result.Content)
 		}
-		if call(tc.span, tc.want).IsError {
-			t.Errorf("span %d: recommended step %d is rejected", tc.span, tc.want)
+		if n > alertRuleStateMaxPoints {
+			t.Errorf("span %d step %d: made %d upstream calls, want <= %d", tc.span, tc.fineStep, n, alertRuleStateMaxPoints)
 		}
-		if !call(tc.span, tc.want-1).IsError {
-			t.Errorf("span %d: step %d is accepted, so %d is not the smallest", tc.span, tc.want-1, tc.want)
+		if len(result.Content) != 2 {
+			t.Errorf("span %d step %d: want adjustment note in Content[1], got %d blocks", tc.span, tc.fineStep, len(result.Content))
+			continue
+		}
+		if text := result.Content[1].(*mcp.TextContent).Text; !strings.Contains(text, fmt.Sprintf("step was increased from %d to %d seconds", tc.fineStep, tc.want)) {
+			t.Errorf("span %d step %d: got %q, want adjustment to %d", tc.span, tc.fineStep, text, tc.want)
+		}
+		okRes, _ := call(tc.span, tc.want)
+		if okRes.IsError || len(okRes.Content) != 1 {
+			t.Errorf("span %d: step %d should succeed without adjustment note, got %+v", tc.span, tc.want, okRes.Content)
+		}
+	}
+}
+
+func TestAlertRuleStateHandler_ReturnsPartialResultsOnTimeout(t *testing.T) {
+	restore := alertRuleStateTimeout
+	alertRuleStateTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { alertRuleStateTimeout = restore })
+
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("timestamp") {
+		case "1718000000", "1718000060":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"alert_rules":[{"rule_id":"r1","state":"firing"}]}`))
+		default:
+			select {
+			case <-r.Context().Done():
+			case <-stop:
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(stop) })
+
+	handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+		StartTime: ts(1718000000), EndTime: ts(1718000540), Step: 60,
+	})
+	if err != nil {
+		t.Fatalf("unexpected transport error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected partial non-error result, got IsError: %+v", result.Content)
+	}
+	decoded := decodeAlertRuleStateResult(t, result)
+	series := decoded["r1"]
+	if len(series) != 2 {
+		t.Fatalf("expected 2 fetched datapoints, got %d: %+v", len(series), series)
+	}
+	if len(result.Content) != 2 {
+		t.Fatalf("expected partial note in Content[1], got %d blocks", len(result.Content))
+	}
+	note := result.Content[1].(*mcp.TextContent).Text
+	for _, want := range []string{"partial result", "2 of 10 samples fetched"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note %q lacks %q", note, want)
 		}
 	}
 }
