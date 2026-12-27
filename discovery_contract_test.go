@@ -60,9 +60,14 @@ func TestDiscoveryCacheHints(t *testing.T) {
 
 func TestDiscoveryOrderAcrossToolsetAndModeVariants(t *testing.T) {
 	wantOrder := toolOfferOrder(t)
+	// Every subtest builds a full server: run them in parallel to keep the
+	// root race package under its CI timeout, two at a time to bound memory.
 	buildSlots := make(chan struct{}, 2)
 	for key, allowed := range requestableToolsets(t) {
 		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			buildSlots <- struct{}{}
+			defer func() { <-buildSlots }()
 			cfg := testToolRegistrationConfig()
 			cfg.ToolFilter = toolsets.Filter{Tools: allowed}
 			assertRegistrationOrder(t, discoveryNames(t, cfg), wantOrder)
