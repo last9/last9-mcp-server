@@ -28,26 +28,19 @@ These schemas are additive foundations, not a production endpoint or supervisor 
 
 ## Automated sync check
 
-Both repositories keep a copy of the contract:
-
-- `last9/last9-mcp-server`: `contracts/mcp-event-subscriptions-v1.json`
-- `last9/last9`: `api/testdata/mcp_events/mcp-event-subscriptions-v1.json`
-
-A CI check in `last9/last9` (`.github/workflows/mcp-events-contract.yml`) downloads every matching `mcp-event-subscriptions-v*.json` file from `last9/last9-mcp-server` `main` and fails if the two copies differ byte-for-byte. It runs on changes to the contract or workflow in `last9/last9` and once daily at 03:00 UTC to catch drift introduced only in `last9/last9-mcp-server`.
+The API repository keeps its own copy of `mcp-event-subscriptions-v1.json` and pins its SHA-256, as `contract_test.go` does here. A CI check there takes every `mcp-event-subscriptions-v*.json` it holds, fetches the file of the same name from this repository's `main`, and fails unless the two copies match byte for byte. It runs when the API's copy or the check changes, and once a day at 03:00 UTC to catch drift introduced only here.
 
 ## Changing the contract on purpose
 
-Do not modify an existing `-vN.json` file in place, because the cross-repo check fails until both repositories match. Introduce a new versioned file instead:
+Never edit an existing `-vN.json` in place: the sync check fails until both repositories match, and either side can ship in between. Add a new version and move both sides over in this order:
 
-1. **Add the new version in `last9/last9-mcp-server`.** Commit `contracts/mcp-event-subscriptions-v2.json` alongside `-v1.json`, without changing `-v1.json`. CI stays green because `last9/last9` only checks versions present in its own `api/testdata/mcp_events/` directory.
-2. **Adopt the new version in `last9/last9`.** Copy `mcp-event-subscriptions-v2.json` into `api/testdata/mcp_events/`, add API support and tests (keeping `-v1` support during the transition), pin the `-v2` SHA-256, and merge. CI now verifies both `-v1` and `-v2`.
-3. **Switch `last9/last9-mcp-server` to the new version.** Update the client and contract tests to use `-v2.json` and ship.
-4. **Retire the old version in reverse order.** Remove `api/testdata/mcp_events/mcp-event-subscriptions-v1.json` from `last9/last9` first so CI stops checking it, then remove `contracts/mcp-event-subscriptions-v1.json` from `last9/last9-mcp-server`.
+1. **Add `-v2` here.** Commit `contracts/mcp-event-subscriptions-v2.json` next to `-v1.json`, leaving `-v1.json` untouched. The sync check stays green because it only compares versions the API repository holds.
+2. **Adopt `-v2` in the API.** Copy the file into the API repository, add API support and tests while keeping `-v1` working, pin the `-v2` SHA-256, and merge. The sync check now compares both versions.
+3. **Switch this client to `-v2`.** Point `subscriptionContractPath` and `subscriptionContractSHA256` in `internal/last9api/mcpevents/contract_test.go` at `-v2.json`, update the client, and ship.
+4. **Retire `-v1` in reverse order.** Remove the API repository's `-v1` copy first, so the sync check stops comparing it, then delete `contracts/mcp-event-subscriptions-v1.json` here.
 
-## Fixing a CI mismatch
+## Fixing a sync-check failure
 
-If the sync check fails:
-
-1. Read the diff and SHA-256 values printed by the failing job (it names both files).
-2. For accidental drift, update the out-of-date copy so both files match byte-for-byte, update the pinned SHA-256 in the repo you changed, and re-run CI.
+1. Read the diff and SHA-256 values the failing job prints; it names both files.
+2. For accidental drift, make the out-of-date copy match the other byte for byte, update the pinned SHA-256 in the repository you changed, and re-run the check.
 3. For an intentional wire change, revert the in-place edit and follow the versioned rollout above.
