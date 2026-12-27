@@ -223,6 +223,30 @@ func TestPreviewLoopUnknownTemplateNamesSlug(t *testing.T) {
 	}
 }
 
+func TestPreviewLoopRouteUnavailable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}))
+	defer srv.Close()
+	handler := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))
+
+	for name, args := range map[string]PreviewLoopArgs{
+		"template": {TemplateSlug: "some-template"},
+		"graph":    {Graph: map[string]any{"nodes": []any{}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, _, err := handler(context.Background(), nil, args)
+			if err != nil {
+				t.Fatalf("err = %v, want an isError result", err)
+			}
+			text := previewText(t, res)
+			if !res.IsError || !strings.Contains(text, "not available") || strings.Contains(text, "tool arguments") {
+				t.Fatalf("expected a backend-unavailable error that does not blame the arguments, got %q", text)
+			}
+		})
+	}
+}
+
 func TestPreviewLoopValidationErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("handler should not call upstream for invalid args: %s", r.URL.Path)
