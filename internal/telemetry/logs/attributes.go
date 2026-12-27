@@ -23,7 +23,7 @@ type GetLogAttributesArgs struct {
 	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
 	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 	Region          string `json:"region,omitempty" jsonschema:"Region override, default configured region"`
-	Index           string `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit default/unknown."`
+	Index           string `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit if unknown."`
 }
 
 // fetchLogLabels calls GET /logs/api/v1/labels and returns the attribute names.

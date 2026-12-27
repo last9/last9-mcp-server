@@ -76,7 +76,7 @@ type GetServiceLogsArgs struct {
 	HTTPStatusField   string                      `json:"http_status_field,omitempty" jsonschema:"Explicit logjson field for HTTP status (e.g. attributes['http.status_code']). Required when discovery finds zero or multiple status-like fields."`
 	AttributeFilters  []ServiceLogAttributeFilter `json:"attribute_filters,omitempty" jsonschema:"Equality filters on named log attributes. Each entry is field plus value. field uses logjson syntax such as attributes['user_id']. Unknown org fields are allowed; invalid syntax is rejected."`
 	Env               string                      `json:"env,omitempty" jsonschema:"Environment to filter by. Empty string if environment is unknown (e.g. production)"`
-	Index             string                      `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit default/unknown."`
+	Index             string                      `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit if unknown."`
 	ResponseMode      string                      `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
 	Region            string                      `json:"region,omitempty" jsonschema:"Region override; defaults to configured region."`
 	MessageField      string                      `json:"message_field,omitempty" jsonschema:"Message attribute with Body fallback"`
@@ -196,12 +196,14 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			meta["last9/coverage"] = coverage
 		}
 		var rawResponse, response any
+		var rawJSON []byte
 		summarized := false
 		if args.ResponseMode != logResponseModeRaw {
 			rawResultOverBudget := false
 			if summaryModeNeedsRawSize("streams", len(logs.Logs)) {
 				rawResponse = projectServiceLogsResponse(req, logs)
-				rawJSON, err := json.MarshalIndent(rawResponse, "", "  ")
+				var err error
+				rawJSON, err = json.Marshal(rawResponse)
 				if err != nil {
 					return nil, nil, fmt.Errorf("failed to format response: %w", err)
 				}
@@ -209,22 +211,28 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 				rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
 				rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
 			}
-			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, matchedTermCounts: matchedTermCounts, rawResultOverBudget: rawResultOverBudget}
+			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, unfiltered: serviceLogsIsUnfiltered(args), matchedTermCounts: matchedTermCounts, rawResultOverBudget: rawResultOverBudget}
 			if summary, ok := summarizeServiceLogs(logs, scope); ok {
 				response = summary
 				projectSummaryTimes(req, summary)
 				summarized = true
 			}
 		}
-		if !summarized {
-			if rawResponse == nil {
-				rawResponse = projectServiceLogsResponse(req, logs)
+		var responseJSON []byte
+		if !summarized && rawJSON != nil {
+			responseJSON = rawJSON
+		} else {
+			if !summarized {
+				if rawResponse == nil {
+					rawResponse = projectServiceLogsResponse(req, logs)
+				}
+				response = rawResponse
 			}
-			response = rawResponse
-		}
-		responseJSON, err := json.MarshalIndent(response, "", "  ")
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to format response: %w", err)
+			var err error
+			responseJSON, err = json.Marshal(response)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to format response: %w", err)
+			}
 		}
 
 		full := &mcp.CallToolResult{
@@ -248,7 +256,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			truncated := true
 			limited.LogsTruncated = &truncated
 			limited.RawLimit = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
-			limited.Hint = rawLimitHint(n, count, limit)
+			limited.Hint = withUnfilteredServiceLogsHint(rawLimitHint(n, count, limit), args)
 			limited.coverageStatus = "partial"
 			encodedMap, err := json.Marshal(&limited)
 			if err != nil {
@@ -264,7 +272,7 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			if metadata != nil {
 				projected["l9_time"] = metadata
 			}
-			encoded, err := json.MarshalIndent(projected, "", "  ")
+			encoded, err := json.Marshal(projected)
 			if err != nil {
 				return nil, err
 			}
@@ -304,6 +312,7 @@ type serviceLogsScope struct {
 type serviceLogsSummaryScope struct {
 	bounds              serviceLogsScope
 	limit               int
+	unfiltered          bool
 	matchedTermCounts   map[string]int
 	rawResultOverBudget bool
 }
@@ -327,6 +336,7 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummarySco
 		startMs:             scope.bounds.start.UnixMilli(),
 		endMs:               scope.bounds.end.UnixMilli(),
 		truncated:           logs.mayMissLines(scope.limit),
+		unfiltered:          scope.unfiltered,
 		matchedTermCounts:   scope.matchedTermCounts,
 		rawResultOverBudget: scope.rawResultOverBudget,
 	}

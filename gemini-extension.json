@@ -1,6 +1,6 @@
 {
   "name": "last9",
-  "version": "0.26.1",
+  "version": "0.27.0",
   "description": "Production logs, metrics, traces and profiles from Last9 for Gemini CLI.",
   "mcpServers": {
     "last9": {

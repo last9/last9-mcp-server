@@ -9,14 +9,14 @@ Fleet ranking by volume, rpm, HTTP 4xx/5xx, or gRPC errors.
 - Exceptions: `get_exceptions`
 - Log-only services: `get_logs`
 - Baseline comparison: `get_apm_service_deviations`
-- One service's charts: `get_service_performance_details`
+- One service's health: `get_service_performance_details`
 
 ## Pairs well with
 - `get_service_environments`
 - `get_service_performance_details`
 
 ## Output shape
-Ranked `rows`, bounds, active sort/unit, queried window, scope, coverage, fingerprint and empty-result hint.
+Ranked `rows`, bounds, active sort/unit, queried window, scope, coverage, fingerprint and hint.
 
 ## Known traps
 Read `last9://reference/tool_recipes` for language-to-sort routing and truncation handling.

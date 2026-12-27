@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"net/http/httptest"
 	"os"
 	"reflect"
@@ -45,6 +46,26 @@ func TestSetupConfigCodeModeDirectTools(t *testing.T) {
 	want := toolsets.Set{"list_datasources": {}, "get_current_time": {}}
 	if !reflect.DeepEqual(cfg.CodeModeDirectTools, want) {
 		t.Fatalf("CodeModeDirectTools = %v, want %v", cfg.CodeModeDirectTools, want)
+	}
+}
+
+func TestToolsetsHelpListsCanonicalValidNames(t *testing.T) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	if _, err := bindToolFilterFlags(fs); err != nil {
+		t.Fatal(err)
+	}
+	help := fs.Lookup("toolsets").Usage
+	prefix := "Comma-separated MCP toolsets to expose ("
+	names, found := strings.CutPrefix(help, prefix)
+	if !found {
+		t.Fatalf("--toolsets help = %q, want prefix %q", help, prefix)
+	}
+	names, _, found = strings.Cut(names, ").")
+	if !found {
+		t.Fatalf("--toolsets help has no closing token list: %q", help)
+	}
+	if got, want := strings.Split(names, ","), toolsets.ValidNames(); !reflect.DeepEqual(got, want) {
+		t.Errorf("--toolsets help names = %v, want canonical names %v", got, want)
 	}
 }
 

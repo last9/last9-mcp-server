@@ -42,7 +42,7 @@ func panelObjectSchema() map[string]interface{} {
 				"properties": map[string]interface{}{
 					"type": map[string]interface{}{"type": "string"},
 					"logs_config": map[string]interface{}{
-						"type": "object", "required": []string{"columns"}, "description": "Required for logs visualization.",
+						"type": "object", "required": []string{"columns"}, "description": "Only for logs visualization.",
 						"properties": map[string]interface{}{
 							"columns":           map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string", "enum": []string{"timestamp", "reason", "severity", "kind", "service", "body"}}},
 							"row_limit":         map[string]interface{}{"type": "integer", "minimum": 1, "maximum": 1000},
@@ -117,7 +117,7 @@ func queriesArraySchema() map[string]interface{} {
 					"description": "Query language; match telemetry.",
 				},
 				"telemetry":  map[string]interface{}{"type": "string"},
-				"index_type": map[string]any{"type": []string{"string", "null"}, "description": "physical/rehydration."},
+				"index_type": map[string]any{"type": []string{"string", "null"}, "description": "Only with index_name: physical/rehydration."},
 				"index_name": map[string]any{"type": []string{"string", "null"}, "description": "Omit both index fields for the default."},
 				"expr":       map[string]interface{}{"type": "string", "description": "Query expression."},
 				"legend": map[string]interface{}{
@@ -132,6 +132,20 @@ func queriesArraySchema() map[string]interface{} {
 	}
 }
 
+// writeDashboardSchema offers stages beside expr: agents misplace brackets when they
+// write a pipeline inside a string. A query with neither is refused as missing expr.
+func writeDashboardSchema() map[string]interface{} {
+	schema := dashboardObjectSchema("(Required) Dashboard.")
+	panels := schema["properties"].(map[string]interface{})["panels"].(map[string]interface{})
+	panel := panels["items"].(map[string]interface{})["properties"].(map[string]interface{})
+	query := panel["queries"].(map[string]interface{})["items"].(map[string]interface{})
+	query["required"] = []string{"name", "type", "query_type", "telemetry", "legend"}
+	query["properties"].(map[string]interface{})["stages"] = map[string]any{
+		"type": "array", "items": map[string]any{"type": "object"}, "description": "JSON pipeline, instead of expr.",
+	}
+	return schema
+}
+
 func metadataObjectSchema() map[string]interface{} {
 	return map[string]interface{}{"type": "object", "description": "Metadata."}
 }
@@ -144,7 +158,7 @@ func GetCreateDashboardInputSchema() map[string]interface{} {
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]interface{}{
-			"dashboard": dashboardObjectSchema("(Required) Dashboard."),
+			"dashboard": writeDashboardSchema(),
 			"metadata":  metadataObjectSchema(),
 		},
 		"required": []string{"dashboard"},
@@ -161,7 +175,7 @@ func GetUpdateDashboardInputSchema() map[string]interface{} {
 				"type":        "string",
 				"description": "(Required) Dashboard id.",
 			},
-			"dashboard": dashboardObjectSchema("(Required) Dashboard."),
+			"dashboard": writeDashboardSchema(),
 			"metadata":  metadataObjectSchema(),
 		},
 		"required": []string{"id", "dashboard"},
