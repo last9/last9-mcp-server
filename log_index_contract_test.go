@@ -27,6 +27,8 @@ var logIndexIDTools = map[string]bool{
 	"get_service_logs":                true,
 	"get_log_attributes":              true,
 	"get_log_attributes_for_pipeline": true,
+	"get_log_patterns":                true,
+	"get_emerging_log_patterns":       true,
 }
 
 func checkLogIndexFormsRequired(t *testing.T, surface, text string) {

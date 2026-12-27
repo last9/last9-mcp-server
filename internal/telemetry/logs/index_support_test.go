@@ -110,6 +110,24 @@ func TestLogToolsResolveRehydrationIndexIDToBlockName(t *testing.T) {
 				return err
 			},
 		},
+		{
+			name: "get_log_patterns",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetLogPatternsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
+					LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "api", LookbackMinutes: 5, Index: index},
+				})
+				return err
+			},
+		},
+		{
+			name: "get_emerging_log_patterns",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetEmergingLogPatternsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetEmergingLogPatternsArgs{
+					LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "api", LookbackMinutes: 5, Index: index},
+				})
+				return err
+			},
+		},
 	}
 
 	for _, tt := range tests {
