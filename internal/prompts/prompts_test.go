@@ -531,7 +531,7 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 // hard-coded key silently returns zero rows for the other; agents must discover it.
 func TestGetTracesDescriptionDiscoversHTTPStatusField(t *testing.T) {
 	desc := prompts.GetTracesDescription
-	if !strings.Contains(desc, "HTTP status→`filter_field` from `get_trace_attributes_for_pipeline`") {
+	if !strings.Contains(desc, "HTTP status key varies: `get_trace_attributes_for_pipeline`") {
 		t.Error("GetTracesDescription must route HTTP status filters through scoped field discovery")
 	}
 	if strings.Contains(desc, "attributes['http.status_code']") {
