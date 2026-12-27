@@ -97,6 +97,46 @@ func TestSearchDocsHandlerIndexURLOverride(t *testing.T) {
 	}
 }
 
+func TestSearchDocsHandlerIndexTTLOverride(t *testing.T) {
+	var requests, notModified atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) > 1 && r.Header.Get("If-None-Match") == `"v1"` {
+			notModified.Add(1)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		fmt.Fprint(w, fixtureIndex)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv(IndexURLEnv, srv.URL)
+	t.Setenv(IndexTTLEnv, " 0s ")
+
+	handler := NewSearchDocsHandler(srv.Client(), models.Config{})
+	for i := 0; i < 2; i++ {
+		if _, _, err := handler(context.Background(), nil, SearchDocsArgs{Query: "promql"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, revalidated := requests.Load(), notModified.Load(); got != 2 || revalidated != 1 {
+		t.Fatalf("origin got %d requests (%d revalidated) with %s=0s, want 2 (1 revalidated)", got, revalidated, IndexTTLEnv)
+	}
+
+	for v, want := range map[string]time.Duration{
+		"":      defaultIndexTTL,
+		"  ":    defaultIndexTTL,
+		"5m":    5 * time.Minute,
+		"0":     0,
+		"-1s":   defaultIndexTTL,
+		"bogus": defaultIndexTTL,
+	} {
+		t.Setenv(IndexTTLEnv, v)
+		if got := indexTTL(); got != want {
+			t.Errorf("indexTTL() with %s=%q = %v, want %v", IndexTTLEnv, v, got, want)
+		}
+	}
+}
+
 func TestFetcherConditionalRefreshAndStaleFallback(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

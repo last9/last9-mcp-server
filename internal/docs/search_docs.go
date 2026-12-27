@@ -24,8 +24,11 @@ import (
 const (
 	IndexURL      = "https://last9.io/docs-index.json"
 	IndexURLEnv   = "LAST9_DOCS_INDEX_URL"
+	IndexTTLEnv   = "LAST9_DOCS_INDEX_TTL"
 	maxIndexBytes = 16 << 20
 	fetchTimeout  = 10 * time.Second
+
+	defaultIndexTTL = time.Hour
 )
 
 var querySynonyms = map[string][]string{
@@ -68,7 +71,9 @@ type SearchDocsArgs struct {
 }
 
 func NewSearchDocsHandler(client *http.Client, _ models.Config) func(context.Context, *mcp.CallToolRequest, SearchDocsArgs) (*mcp.CallToolResult, any, error) {
-	return newSearchDocsHandler(NewFetcher(client, indexURL()))
+	fetcher := NewFetcher(client, indexURL())
+	fetcher.ttl = indexTTL()
+	return newSearchDocsHandler(fetcher)
 }
 
 // indexURL lets QA point search_docs at a fault-injecting proxy; production leaves it unset.
@@ -77,6 +82,15 @@ func indexURL() string {
 		return v
 	}
 	return IndexURL
+}
+
+// indexTTL lets QA expire the cached index without waiting an hour, to exercise
+// ETag/304 and stale-on-fault refreshes live; invalid or negative values keep the default.
+func indexTTL() time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv(IndexTTLEnv))); err == nil && d >= 0 {
+		return d
+	}
+	return defaultIndexTTL
 }
 
 func newSearchDocsHandler(fetcher *Fetcher) func(context.Context, *mcp.CallToolRequest, SearchDocsArgs) (*mcp.CallToolResult, any, error) {
@@ -119,7 +133,7 @@ type Fetcher struct {
 func NewFetcher(client *http.Client, url string) *Fetcher {
 	c := *client
 	c.Timeout = fetchTimeout
-	return &Fetcher{client: &c, url: url, ttl: time.Hour}
+	return &Fetcher{client: &c, url: url, ttl: defaultIndexTTL}
 }
 
 func (f *Fetcher) Search(ctx context.Context, query string, limit int) ([]Hit, error) {
