@@ -72,34 +72,48 @@ func (c *logIndexCache) resolve(ctx context.Context, exec *validateExecutor, ind
 	if key == "" {
 		return logindex.Resolved{}, nil
 	}
-	c.mu.Lock()
-	if entry, ok := c.entries[key]; ok {
-		c.mu.Unlock()
+	if entry, ok := c.cached(key); ok {
 		return entry.resolved, entry.err
 	}
-	c.mu.Unlock()
 
+	ran := false
 	val, err, _ := c.group.Do(key, func() (any, error) {
-		c.mu.Lock()
-		if entry, ok := c.entries[key]; ok {
-			c.mu.Unlock()
+		ran = true
+		if entry, ok := c.cached(key); ok {
 			return entry.resolved, entry.err
 		}
-		c.mu.Unlock()
-
-		resolved, err := logindex.Resolve(ctx, exec.client, exec.cfg, index)
-		// Cache successes and deterministic failures, leaving transient system errors retryable.
-		if ctx.Err() == nil && (err == nil || !utils.IsSystemError(err)) {
-			c.mu.Lock()
-			c.entries[key] = logIndexEntry{resolved: resolved, err: err}
-			c.mu.Unlock()
-		}
-		return resolved, err
+		return c.lookup(ctx, exec, key, index)
 	})
+	if err != nil && !ran {
+		// A waiter shares only cached outcomes: when the call it joined ended in an
+		// uncached transient error, look up on its own so one blip fails one target.
+		if entry, ok := c.cached(key); ok {
+			return entry.resolved, entry.err
+		}
+		return c.lookup(ctx, exec, key, index)
+	}
 	if err != nil {
 		return logindex.Resolved{}, err
 	}
 	return val.(logindex.Resolved), nil
+}
+
+func (c *logIndexCache) cached(key string) (logIndexEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	return entry, ok
+}
+
+func (c *logIndexCache) lookup(ctx context.Context, exec *validateExecutor, key, index string) (logindex.Resolved, error) {
+	resolved, err := logindex.Resolve(ctx, exec.client, exec.cfg, index)
+	// Cache successes and deterministic failures, leaving transient system errors retryable.
+	if ctx.Err() == nil && (err == nil || !utils.IsSystemError(err)) {
+		c.mu.Lock()
+		c.entries[key] = logIndexEntry{resolved: resolved, err: err}
+		c.mu.Unlock()
+	}
+	return resolved, err
 }
 
 type parsedWindow struct {
