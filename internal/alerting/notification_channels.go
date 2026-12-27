@@ -66,9 +66,15 @@ func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) f
 		if scope != "" && scope != "attached" && scope != "channels" {
 			return utils.ToolErrorResult("scope must be attached or channels"), nil, nil
 		}
-		extra, err := timezonePreview(args)
+		preview, err := timezonePreview(args)
 		if err != nil {
 			return utils.ToolErrorResult(err.Error()), nil, nil
+		}
+		var extra string
+		var structured any
+		if preview != nil {
+			extra = preview.example()
+			structured = preview
 		}
 		if args.IncludeOrganization {
 			extra += "\nOrganization alert timezone: " + escapeTSV(organizationTimezone(ctx, last9api.NewClient(client, cfg)))
@@ -83,9 +89,13 @@ func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) f
 					http.StatusForbidden: "listing channels requires a token that can read notification channels",
 				})
 			}
+			if preview != nil {
+				extra += preview.impact(rows)
+			}
 			return &mcp.CallToolResult{
-				Meta:    deeplink.ToMeta(dashboardURL),
-				Content: []mcp.Content{&mcp.TextContent{Text: formatChannelsScopeResponse(rows) + extra}},
+				StructuredContent: structured,
+				Meta:              deeplink.ToMeta(dashboardURL),
+				Content:           []mcp.Content{&mcp.TextContent{Text: formatChannelsScopeResponse(rows) + extra}},
 			}, nil, nil
 		}
 
@@ -95,7 +105,8 @@ func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) f
 		}
 
 		return &mcp.CallToolResult{
-			Meta: deeplink.ToMeta(dashboardURL),
+			StructuredContent: structured,
+			Meta:              deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: formatNotificationChannelsResponse(channels) + extra,

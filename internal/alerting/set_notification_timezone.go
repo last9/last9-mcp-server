@@ -140,20 +140,70 @@ func organizationTimezone(ctx context.Context, c *last9api.Client) string {
 
 const timezoneHeader = "\ttimezone\teffective_timezone\ttimezone_source\tdisplay_format\tmaster_channel_id"
 
-func timezonePreview(a GetNotificationChannelsArgs) (string, error) {
+// Preview only a synthetic episode. Calculate elapsed time before localizing across DST.
+func timezonePreview(a GetNotificationChannelsArgs) (*notificationPreview, error) {
 	if a.PreviewAt == "" && a.PreviewTimezone == "" {
-		return "", nil
+		return nil, nil
 	}
 	loc, err := fixedZone(a.PreviewTimezone)
 	if err != nil {
-		return "", fmt.Errorf("preview_timezone requires UTC or an IANA location")
+		return nil, fmt.Errorf("preview_timezone requires UTC or an IANA location")
 	}
 	at := utils.Now()
 	if a.PreviewAt != "" {
 		at, err = time.Parse(time.RFC3339, a.PreviewAt)
 		if err != nil {
-			return "", fmt.Errorf("preview_at must be RFC3339")
+			return nil, fmt.Errorf("preview_at must be RFC3339")
 		}
 	}
-	return "\nTime example only: " + at.In(loc).Format("02 Jan 2006, 15:04 MST (UTC-07:00)"), nil
+	const repeat = 10 * time.Minute
+	const duration = 15 * time.Minute
+	return &notificationPreview{
+		Zone: a.PreviewTimezone, Triggered: at.In(loc), Repeated: at.Add(repeat).In(loc),
+		Resolved: at.Add(duration).In(loc), DurationSeconds: int(duration.Seconds()),
+	}, nil
+}
+
+type notificationPreview struct {
+	Zone            string           `json:"preview_timezone"`
+	Triggered       time.Time        `json:"triggered_at"`
+	Repeated        time.Time        `json:"repeated_at"`
+	Resolved        time.Time        `json:"resolved_at"`
+	DurationSeconds int              `json:"duration_seconds"`
+	Channels        []channelPreview `json:"channels,omitempty"`
+}
+
+type channelPreview struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	Source      string `json:"timezone_source"`
+	Effective   string `json:"effective_timezone"`
+	WouldChange *bool  `json:"would_change,omitempty"`
+}
+
+func (p *notificationPreview) impact(rows []notifications.NotificationSetting) string {
+	var changed []string
+	for _, r := range rows {
+		if strings.TrimSpace(r.ServiceFQID) != "" {
+			continue
+		}
+		c := channelPreview{ID: r.ID, Name: r.Name, Source: r.TimezoneSource, Effective: r.EffectiveTimezone}
+		switch r.TimezoneSource {
+		case "organization", "default", "channel", "unsupported":
+			change := (r.TimezoneSource == "organization" || r.TimezoneSource == "default") && r.EffectiveTimezone != p.Zone
+			c.WouldChange = &change
+			if change {
+				changed = append(changed, strconv.Itoa(r.ID))
+			}
+		}
+		p.Channels = append(p.Channels, c)
+	}
+	return "\nChannel IDs changing with this organization default (where known): " + orDash(strings.Join(changed, ", "))
+}
+
+func (p *notificationPreview) example() string {
+	const layout = "02 Jan 2006, 15:04 MST (UTC-07:00)"
+	return fmt.Sprintf("\nExample only (%s)\nFiring: Triggered %s\nStill firing: Triggered %s · Active for %.0fm\nRecovery: Resolved %s · Lasted %.0fm",
+		p.Zone, p.Triggered.Format(layout), p.Triggered.Format(layout), p.Repeated.Sub(p.Triggered).Minutes(),
+		p.Resolved.Format(layout), p.Resolved.Sub(p.Triggered).Minutes())
 }

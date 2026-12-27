@@ -2,6 +2,7 @@ package alerting
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -141,5 +142,43 @@ func TestNotificationTimezoneOlderAPI(t *testing.T) {
 	text, failed, err := runCreateChannel(s, CreateNotificationChannelArgs{Name: "ops", Type: "email", Destination: "ops@example.com", Timezone: "UTC"})
 	if err != nil || !failed || !strings.Contains(text, "42") || !strings.Contains(s.calls[1].body, `"timezone":"UTC"`) {
 		t.Fatal(text, err, s.calls)
+	}
+}
+
+// TestNotificationPreview verifies elapsed time across the DST fold and scope isolation.
+func TestNotificationPreview(t *testing.T) {
+	s := newChannelServer(t, func(r *http.Request) (int, string) {
+		return 200, `[{"id":1,"timezone_source":"default","destination":"` + channelSecret + `"},
+ {"id":2,"timezone_source":"channel","effective_timezone":"UTC"},
+ {"id":3,"timezone_source":"unsupported"},{"id":4,"timezone_source":"organization","effective_timezone":"America/New_York"},
+ {"id":5,"service_fqid":"group","timezone_source":"default"},{"id":6}]`
+	})
+	get := NewGetNotificationChannelsHandler(s.Client(), testAlertMutationConfig(s.URL))
+	args := GetNotificationChannelsArgs{Scope: "channels", PreviewAt: "2026-11-01T05:50:00Z", PreviewTimezone: "America/New_York"}
+	res, _, err := get(context.Background(), nil, args)
+	if err != nil || res.IsError {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNoSecret(t, string(wire)+resultText(res), err)
+	for _, want := range []string{"01:50 EDT", "01:05 EST", "Active for 10m", "Lasted 15m", "where known): 1"} {
+		if !strings.Contains(resultText(res), want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	p := res.StructuredContent.(*notificationPreview)
+	if len(p.Channels) != 5 || !*p.Channels[0].WouldChange || p.Channels[4].WouldChange != nil || p.DurationSeconds != 900 {
+		t.Fatal(string(wire))
+	}
+	for _, c := range p.Channels[1:4] {
+		if *c.WouldChange {
+			t.Errorf("unexpected change %d", c.ID)
+		}
+	}
+	if s.count("PATCH") != 0 {
+		t.Fatal("unexpected write")
 	}
 }
