@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `get_service_logs` now steers agents away from unfiltered raw-line reads for "what's new/changed" questions and includes a runtime hint pointing to `get_emerging_log_patterns` and `get_log_patterns` when called with no filters (#1038).
 - `get_alert_rule_state` now makes `step` optional (defaulting to ~25 samples ending at `end_time`, but no wider than the 3600s lookback while the 100-sample cap allows), notes any step that leaves gaps past the lookback, accepts duration strings like `"5m"`, auto-coarsens steps that exceed the 100-sample cap, clamps minor future `end_time` skew (<=15m) to `now`, returns empty filtered results as `{}` with a guidance note instead of an error, and returns partial results with a note when sampling times out after fetching some samples (#1039).
 - `get_logs` now states the 4-stage pipeline for JSON `Body` percentiles (filter, parse, filter with the anchored numeric `$regex`, then `aggregate`, or `window_aggregate` when time buckets are asked for). Agents used to skip the parse stage or the time buckets (#1040).
 - `get_service_operations_summary` description and `limit` schema now explicitly tell agents to omit `limit` when ranking operations by latency/p95 and rank by the requested percentile; `limit` keeps the busiest operations by requests/minute (#1037).
