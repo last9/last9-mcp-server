@@ -117,6 +117,8 @@ func TestHasZeroCountMatchesUnmarshalParity(t *testing.T) {
 		`{"count":-1}`,
 		`{"count":-0}`,
 		`{"count":null}`,
+		`{"count":5,"count":null}`,
+		`{"count":0,"count":null}`,
 		`{"logs":[]}`,
 		`{}`,
 		`null`,
