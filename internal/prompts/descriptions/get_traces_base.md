@@ -11,7 +11,7 @@
 
 **Time:** `lookback_minutes` default **60**, ≥1; TraceId requires explicit `lookback_minutes` or `start_time_iso`. RFC3339 uses `start_time_iso`+`end_time_iso`, not Timestamp filters.
 
-**Fields:** `SpanKind=SPAN_KIND_SERVER`, `STATUS_CODE_ERROR`, `StatusMessage`; HTTP→`attributes['http.status_code']`; Duration ns; `attributes['key']`/`resources['key']`, not `SpanAttributes.foo`.
+**Fields:** `SpanKind=SPAN_KIND_SERVER`, `STATUS_CODE_ERROR`, `StatusMessage`; HTTP status→`filter_field` from `get_trace_attributes_for_pipeline`; Duration ns; `attributes['key']`/`resources['key']`, not `SpanAttributes.foo`.
 
 **Aggregate:** use `aggregates`+`groupby`. Average/mean→`{"function":{"$avg":["Duration"]}}`, not `$quantile`. `$quantile` is the general/default percentile operator. Compute from raw spans; never average percentile samples. `Duration` is numeric already; for `attributes[...]` percentiles, `$regex`-gate numeric values first.
 
@@ -37,7 +37,7 @@ Span filters, counts, averages or percentiles with tracejson.
 - Change against a baseline: `get_apm_service_deviations`
 
 ## Pairs well with
-- `get_trace_attributes` and `get_trace_attribute_values` (field names and values)
+- `get_trace_attributes`, `get_trace_attribute_values`
 - `get_current_time` (absolute bounds)
 
 ## Output shape
