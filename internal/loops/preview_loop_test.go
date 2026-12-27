@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"last9-mcp/internal/prompts"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -335,5 +337,16 @@ func TestPreviewLoopValidationErrors(t *testing.T) {
 				t.Fatalf("invalid args reached upstream %d time(s)", n)
 			}
 		})
+	}
+}
+
+// Agents choose arguments from the description, so every schema argument must be named there.
+func TestPreviewLoopDescriptionNamesEveryArgument(t *testing.T) {
+	args := reflect.TypeOf(PreviewLoopArgs{})
+	for i := range args.NumField() {
+		name, _, _ := strings.Cut(args.Field(i).Tag.Get("json"), ",")
+		if !strings.Contains(prompts.PreviewLoopDescription, "`"+name+"`") {
+			t.Errorf("preview_loop description does not document argument %q", name)
+		}
 	}
 }
