@@ -78,8 +78,11 @@ var writeToolFixtures = map[string]writeToolFixture{
 		args:  `{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}`,
 		reads: map[string]string{"/alerts/monitor": `{"alert_rules":[{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static"}]}`},
 	},
-	"reassign_alert":              {args: `{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static","owner_user_id":"user-1"}`},
-	"set_notification_timezone":   {args: `{"scope":"channel","channel_id":7,"timezone":"UTC"}`},
+	"reassign_alert": {args: `{"alert_group_id":"group-1","rule_id":"rule-1","rule_type":"static","owner_user_id":"user-1"}`},
+	"set_notification_timezone": {
+		args:  `{"scope":"channel","channel_id":7,"timezone":"UTC"}`,
+		reads: map[string]string{"/notification_settings/": `[{"id":7,"name":"oncall","type":"email"}]`},
+	},
 	"create_notification_channel": {args: `{"name":"oncall","type":"slack","destination":"https://hooks.slack.com/services/x"}`},
 	"attach_notification_channel": {
 		args:  `{"channel_id":7,"alert_group_id":"group-1","severity":"breach"}`,

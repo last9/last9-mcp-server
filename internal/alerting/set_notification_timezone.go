@@ -48,6 +48,11 @@ func NewSetNotificationTimezoneHandler(client *http.Client, cfg models.Config) f
 			return utils.ToolErrorResult("Choose an IANA location such as Asia/Kolkata, UTC, inherit, or recipient for Slack."), nil, nil
 		}
 		c := last9api.NewClient(client, cfg)
+		if a.Scope == "channel" {
+			if res, _, err := checkTimezoneChannel(ctx, c, a); res != nil || err != nil {
+				return res, nil, err
+			}
+		}
 		if a.Scope == "organization" {
 			current, err := notifications.GetOrgTimezone(ctx, c)
 			if err != nil {
@@ -62,6 +67,23 @@ func NewSetNotificationTimezoneHandler(client *http.Client, cfg models.Config) f
 		}
 		return verifyTimezone(ctx, c, cfg, a)
 	}
+}
+
+// checkTimezoneChannel resolves the target before the write, so an attachment ID or a
+// Slack-only preference on another channel type is refused without mutating anything.
+func checkTimezoneChannel(ctx context.Context, c *last9api.Client, a SetNotificationTimezoneArgs) (*mcp.CallToolResult, any, error) {
+	rows, err := notifications.ListNotificationSettings(ctx, c, false)
+	if err != nil {
+		return notificationChannelErrorResult(err, map[int]string{http.StatusForbidden: "listing channels requires a read-capable token"})
+	}
+	row := findNotificationSetting(rows, a.ChannelID)
+	switch {
+	case row == nil || strings.TrimSpace(row.ServiceFQID) != "":
+		return utils.ToolErrorResult(fmt.Sprintf("channel_id %d is not a channel; nothing was changed. Copy channel_id from get_notification_channels with scope=channels.", a.ChannelID)), nil, nil
+	case a.Timezone == "recipient" && row.Type != "slack":
+		return utils.ToolErrorResult(fmt.Sprintf("recipient applies only to Slack channels; channel %d is %s. Choose an IANA location, UTC or inherit.", a.ChannelID, orDash(row.Type))), nil, nil
+	}
+	return nil, nil, nil
 }
 
 func verifyTimezone(ctx context.Context, c *last9api.Client, cfg models.Config, a SetNotificationTimezoneArgs) (*mcp.CallToolResult, any, error) {
