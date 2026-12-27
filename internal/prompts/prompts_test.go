@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "47d39aad5910ea358a0b9095581c556a884bc6e44fc7a39fde762037b4d390ce"
+	const want = "4db7db1b94251e613ca5f1292dfa3701ea8893c7b1622ff8bb8302fcb5c9138c"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -524,6 +524,18 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 	}
 	if !strings.Contains(desc, `[{"type":"filter","query":{"$and":[{"$eq":["StatusCode","STATUS_CODE_ERROR"]}]}}]`) {
 		t.Error("GetTracesDescription must include its canonical JSON stage-array example")
+	}
+}
+
+// Services record either http.status_code or http.response.status_code, so a
+// hard-coded key silently returns zero rows for the other; agents must discover it.
+func TestGetTracesDescriptionDiscoversHTTPStatusField(t *testing.T) {
+	desc := prompts.GetTracesDescription
+	if !strings.Contains(desc, "HTTP status key varies: `get_trace_attributes_for_pipeline`") {
+		t.Error("GetTracesDescription must route HTTP status filters through scoped field discovery")
+	}
+	if strings.Contains(desc, "attributes['http.status_code']") {
+		t.Error("GetTracesDescription must not hard-code one HTTP status key")
 	}
 }
 
