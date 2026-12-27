@@ -132,13 +132,20 @@ func TestPreviewLoopGraphRedactsOutputPreview(t *testing.T) {
 	}
 }
 
+// The preview contract is dry-run only, so a response that does not affirm it (false
+// in either casing, or no flag at all) fails closed instead of being labelled a preview.
 func TestPreviewLoopRejectsNonDryRunResponse(t *testing.T) {
-	for _, key := range []string{"dryRun", "dry_run"} {
-		t.Run(key, func(t *testing.T) {
+	cases := map[string]map[string]any{
+		"dryRun false":  {"id": "run_live_1", "status": "completed", "dryRun": false},
+		"dry_run false": {"id": "run_live_1", "status": "completed", "dry_run": false},
+		"flag missing":  {"id": "run_live_1", "status": "completed"},
+	}
+	for name, run := range cases {
+		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusCreated)
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"run":   map[string]any{"id": "run_live_1", "status": "completed", key: false},
+					"run":   run,
 					"steps": []map[string]any{{"nodeId": "email", "status": "completed"}},
 				})
 			}))
@@ -148,8 +155,8 @@ func TestPreviewLoopRejectsNonDryRunResponse(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected an error for a non-dry-run response, got result %q", previewText(t, res))
 			}
-			if !strings.Contains(err.Error(), "not a dry run") || !strings.Contains(err.Error(), "run_live_1") {
-				t.Fatalf("expected error naming the non-dry run and its id, got %v", err)
+			if !strings.Contains(err.Error(), "did not confirm run run_live_1 was a dry run") {
+				t.Fatalf("expected fail-closed error naming the run, got %v", err)
 			}
 		})
 	}
