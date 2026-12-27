@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `preview_loop` (`loops` toolset) dry-runs a starter template (`template_slug` plus optional `inputs`) or an unsaved `graph` and returns per-step status with a bounded, sanitized `output_preview`, without creating a draft loop or saving runs. In `user_token_fallback` mode it requires a verified caller token like the other Loops write tools (#1020).
+- `preview_loop` (`loops` toolset) dry-runs a starter template (`template_slug` plus optional `inputs`) or an unsaved `graph` and returns per-step status with a bounded, sanitized `output_preview` (the whole result stays within 32 KiB; `steps_omitted` counts trailing steps that did not fit), without creating a draft loop or saving runs. In `user_token_fallback` mode it requires a verified caller token like the other Loops write tools (#1020).
 
 ### Fixed
 - Loops write tools now read a refusal whose `error` is a plain string (`{"error":"forbidden"}`) as its text, instead of echoing the raw JSON body in the error message (#1020).

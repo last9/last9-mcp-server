@@ -20,14 +20,19 @@ const (
 	// JSON-encoded bytes, so a long graph cannot grow the result past what a model can
 	// read in one call.
 	maxOutputPreviewTotalBytes = 16 << 10
-	truncationMarker           = "…"
+	// maxPreviewResultBytes bounds the whole encoded result, since step metadata (node
+	// ids, labels, errors, warnings) sits outside the output-preview budget.
+	maxPreviewResultBytes = 32 << 10
+	truncationMarker      = "…"
 )
 
-// PreviewLoopResponse is preview_loop output: a dry run plus whether the shared
-// output-preview budget cut any step's preview short.
+// PreviewLoopResponse is preview_loop output: a dry run, whether the shared
+// output-preview budget cut any step's preview short, and how many trailing steps
+// did not fit in the result.
 type PreviewLoopResponse struct {
 	RunLoopResponse
 	OutputPreviewsTruncated bool `json:"output_previews_truncated,omitempty"`
+	StepsOmitted            int  `json:"steps_omitted,omitempty"`
 }
 
 // PreviewLoopInput is the POST body for POST /loops/loops/test.
@@ -121,7 +126,31 @@ func PreviewLoop(ctx context.Context, c *last9api.Client, in PreviewLoopInput) (
 		}
 		out.Steps = append(out.Steps, step)
 	}
+	fitSteps(out, maxPreviewResultBytes)
 	return out, nil
+}
+
+// fitSteps keeps the leading steps that fit in limit bytes of the whole encoded result
+// and counts the rest in StepsOmitted, so no step is dropped silently.
+func fitSteps(out *PreviewLoopResponse, limit int) {
+	if full, _ := json.Marshal(out); len(full) <= limit {
+		return
+	}
+	steps := out.Steps
+	// Size the envelope with every step omitted, so the real count never needs more digits.
+	out.Steps, out.StepsOmitted = []RunStep{}, len(steps)
+	envelope, _ := json.Marshal(out)
+	used, kept := len(envelope), 0
+	for _, s := range steps {
+		b, _ := json.Marshal(s)
+		size := len(b) + len(",")
+		if used+size > limit {
+			break
+		}
+		used += size
+		kept++
+	}
+	out.Steps, out.StepsOmitted = steps[:kept], len(steps)-kept
 }
 
 // compactOutputPreview redacts a step output and bounds it to maxOutputPreviewRunes,
