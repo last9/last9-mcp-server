@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_database_server_metrics` and `list_dashboards` now tell agents to call them directly instead of calling `get_workspace_overview` first, and are 30 Claude tokens smaller (#1046).
+- `add_remapping_rule` now includes a concrete `logs_extract` JSON example so agents send the right `extract_type`, `name`, `remap_keys`, and `target_attribute` (#1047).
 - `get_log_attributes` now tells agents to call it directly for index-wide log attribute questions instead of calling `get_workspace_overview` first (#1045).
 - `get_logs` now shows `{"$max":["field"]}` in its `**Aggregate:**` guidance so agents pass a field array instead of a bare string (#1043).
 - `get_traces` now names `SpanKind=SPAN_KIND_SERVER` and `StatusMessage`, and sends HTTP status filters to the `filter_field` from `get_trace_attributes_for_pipeline`, so agents stop inventing `StatusDescription` or `StatusCodeMessage` (#1042).
