@@ -3,6 +3,7 @@ package loops
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -485,5 +486,74 @@ func TestPreviewLoopDescriptionNamesEveryArgument(t *testing.T) {
 		if !strings.Contains(prompts.PreviewLoopDescription, "`"+name+"`") {
 			t.Errorf("preview_loop description does not document argument %q", name)
 		}
+	}
+}
+
+// Step metadata (node ids, labels, errors, warnings) sits outside the output-preview
+// budget, so the whole result needs its own bound; steps that do not fit are counted.
+func TestPreviewLoopResultBoundsStepMetadata(t *testing.T) {
+	const maxToolOutput = 32 << 10
+	cases := map[string]struct {
+		steps       int
+		label       string
+		wantOmitted bool
+	}{
+		"small graph lists every step": {steps: 5, label: "Fetch alerts"},
+		"metadata-heavy graph":         {steps: 60, label: strings.Repeat(`"<&>\`, 400), wantOmitted: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			steps := make([]map[string]any, tc.steps)
+			for i := range steps {
+				steps[i] = map[string]any{
+					"nodeId":  fmt.Sprintf("node_%02d_%s", i, strings.Repeat("n", 200)),
+					"label":   tc.label,
+					"status":  "failed",
+					"error":   strings.Repeat(`"`, 600),
+					"warning": strings.Repeat("<", 600),
+					"output":  "ok",
+				}
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"run":   map[string]any{"id": "run_meta", "status": "failed", "dryRun": true},
+					"steps": steps,
+				})
+			}))
+			defer srv.Close()
+
+			res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, PreviewLoopArgs{TemplateSlug: "meta"})
+			if err != nil || res.IsError {
+				t.Fatalf("unexpected failure: err=%v res=%+v", err, res)
+			}
+			text := previewText(t, res)
+			if len(text) > maxToolOutput {
+				t.Fatalf("tool text is %d bytes, over %d", len(text), maxToolOutput)
+			}
+			var out struct {
+				StepsOmitted *int `json:"steps_omitted"`
+				Steps        []struct {
+					NodeID string `json:"node_id"`
+				} `json:"steps"`
+			}
+			if err := json.Unmarshal([]byte(text), &out); err != nil {
+				t.Fatal(err)
+			}
+			for i, s := range out.Steps {
+				if !strings.HasPrefix(s.NodeID, fmt.Sprintf("node_%02d_", i)) {
+					t.Fatalf("step %d is %q; listed steps must be the leading ones, in order", i, s.NodeID)
+				}
+			}
+			if !tc.wantOmitted {
+				if out.StepsOmitted != nil || len(out.Steps) != tc.steps {
+					t.Fatalf("got %d steps, steps_omitted=%v; want all %d and no steps_omitted", len(out.Steps), out.StepsOmitted, tc.steps)
+				}
+				return
+			}
+			if len(out.Steps) == 0 || out.StepsOmitted == nil || len(out.Steps)+*out.StepsOmitted != tc.steps {
+				t.Fatalf("got %d steps, steps_omitted=%v; want the leading steps listed and the rest counted, %d in all", len(out.Steps), out.StepsOmitted, tc.steps)
+			}
+		})
 	}
 }
