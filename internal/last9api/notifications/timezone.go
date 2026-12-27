@@ -23,12 +23,16 @@ type OrgTimezone struct {
 	} `json:"properties"`
 }
 
+// GetOrgTimezone calls GET /settings/ and decodes only the organization alert timezone
+// and whether the API supports it.
 func GetOrgTimezone(ctx context.Context, c *last9api.Client) (OrgTimezone, error) {
 	var out OrgTimezone
 	err := c.Do(ctx, "get organization notification timezone", last9api.Request{Method: http.MethodGet, Path: "/settings/"}, &out)
 	return out, err
 }
 
+// SetTimezone calls PATCH /notification_settings/{id} for a channel, or PATCH /settings/
+// for the organization default when id is 0. inherit clears the selected preference.
 func SetTimezone(ctx context.Context, c *last9api.Client, id int, zone string) error {
 	path := pathNotificationSettings + strconv.Itoa(id)
 	body := map[string]any{"timezone": zone}
