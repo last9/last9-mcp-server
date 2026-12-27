@@ -342,6 +342,45 @@ func TestSmallSummaryResponsesOverRawBudgetAreSummarized(t *testing.T) {
 	}
 }
 
+// Summary mode passes raw rows through only while their wire size is within
+// maxRawResultBytes; the passthrough must be byte-identical to raw mode.
+func TestGetLogsSummaryModeRawBudgetBoundary(t *testing.T) {
+	call := func(t *testing.T, messageLen int, mode string) *mcp.CallToolResult {
+		t.Helper()
+		srv, _ := streamSearchServer(t, repeatedLines(1, "ERROR", func(int) string { return strings.Repeat("x", messageLen) }))
+		result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, Limit: 4, ResponseMode: mode, StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+		if err != nil || result.IsError {
+			t.Fatalf("get_logs %s: %v %v", mode, err, result)
+		}
+		return result
+	}
+	const probeLen = 20000
+	probeSize, err := rawResultSize(call(t, probeLen, logResponseModeRaw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, delta := range []int{-1, 0, 1} {
+		t.Run(fmt.Sprintf("limit%+d", delta), func(t *testing.T) {
+			messageLen := probeLen + maxRawResultBytes - probeSize + delta
+			summary := call(t, messageLen, "summary")
+			text := summary.Content[0].(*mcp.TextContent).Text
+			if delta > 0 {
+				if !strings.Contains(text, `"summary"`) {
+					t.Fatalf("%d-byte raw result was not summarized", maxRawResultBytes+delta)
+				}
+				return
+			}
+			raw := call(t, messageLen, logResponseModeRaw)
+			if size, err := rawResultSize(raw, nil); err != nil || size != maxRawResultBytes+delta {
+				t.Fatalf("bad boundary fixture: %d bytes, %v", size, err)
+			}
+			if text != raw.Content[0].(*mcp.TextContent).Text {
+				t.Fatalf("summary-mode passthrough at %d bytes differs from raw mode", maxRawResultBytes+delta)
+			}
+		})
+	}
+}
+
 func TestRawHandlerOversizedMetadataReturnsError(t *testing.T) {
 	srv, _ := streamSearchServer(t, timeoutLines(1))
 	cfg := apiModeCfg(srv.URL)
