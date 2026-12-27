@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Preview and configure alert notification timezones per channel or organization.
+- `set_notification_timezone` sets or resets a channel's or the organization's alert timezone with readback; `get_notification_channels` shows configured, effective and inherited timezones and previews a fixed time; `create_notification_channel` accepts `timezone` (#1044).
 
 ### Fixed
 - `get_service_logs` now steers agents away from unfiltered raw-line reads for "what's new/changed" questions and includes a runtime hint pointing to `get_emerging_log_patterns` and `get_log_patterns` when called with no filters (#1038).
