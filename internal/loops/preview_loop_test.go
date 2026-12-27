@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -304,12 +305,6 @@ func TestPreviewLoopForwardsRequestContract(t *testing.T) {
 }
 
 func TestPreviewLoopValidationErrors(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Fatalf("handler should not call upstream for invalid args: %s", r.URL.Path)
-	}))
-	defer srv.Close()
-	handler := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))
-
 	cases := []struct {
 		name string
 		args PreviewLoopArgs
@@ -321,12 +316,23 @@ func TestPreviewLoopValidationErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res, _, err := handler(context.Background(), nil, tc.args)
+			var upstreamCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				upstreamCalls.Add(1)
+				t.Errorf("handler should not call upstream for invalid args: %s", r.URL.Path)
+				http.Error(w, "unexpected upstream call", http.StatusInternalServerError)
+			}))
+			defer srv.Close()
+
+			res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, tc.args)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if !res.IsError || !strings.Contains(previewText(t, res), tc.want) {
 				t.Fatalf("expected error containing %q, got %q", tc.want, previewText(t, res))
+			}
+			if n := upstreamCalls.Load(); n != 0 {
+				t.Fatalf("invalid args reached upstream %d time(s)", n)
 			}
 		})
 	}
