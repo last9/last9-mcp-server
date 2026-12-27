@@ -210,6 +210,80 @@ func TestPreviewLoopOutputPreviewCap(t *testing.T) {
 	}
 }
 
+// The per-step cap alone leaves the result unbounded in step count, so all output
+// previews share one byte budget (marker included) and the result flags the cut.
+func TestPreviewLoopOutputPreviewTotalBudget(t *testing.T) {
+	const budget = 16 << 10
+	full := strings.Repeat("x", 1000)
+	cases := []struct {
+		name          string
+		lastBytes     int
+		wantLast      string
+		wantTruncated bool
+	}{
+		{"limit-1", budget - 16*1000 - 1, strings.Repeat("x", budget-16*1000-1), false},
+		{"limit", budget - 16*1000, strings.Repeat("x", budget-16*1000), false},
+		{"limit+1", budget - 16*1000 + 1, strings.Repeat("x", budget-16*1000-len("…")) + "…", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := make([]map[string]any, 0, 18)
+			for i := 0; i < 16; i++ {
+				steps = append(steps, map[string]any{"nodeId": "n", "status": "simulated", "output": full})
+			}
+			steps = append(steps,
+				map[string]any{"nodeId": "last", "status": "simulated", "output": strings.Repeat("x", tc.lastBytes)},
+				map[string]any{"nodeId": "after", "status": "simulated", "output": "later"},
+			)
+			if !tc.wantTruncated {
+				steps = steps[:len(steps)-1]
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"run":   map[string]any{"id": "run_budget", "status": "completed", "dryRun": true},
+					"steps": steps,
+				})
+			}))
+			defer srv.Close()
+
+			res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, PreviewLoopArgs{TemplateSlug: "budget"})
+			if err != nil || res.IsError {
+				t.Fatalf("unexpected failure: err=%v res=%+v", err, res)
+			}
+			var out struct {
+				Truncated bool `json:"output_previews_truncated"`
+				Steps     []struct {
+					NodeID        string `json:"node_id"`
+					OutputPreview string `json:"output_preview"`
+				} `json:"steps"`
+			}
+			if err := json.Unmarshal([]byte(previewText(t, res)), &out); err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Steps) != len(steps) {
+				t.Fatalf("got %d steps, want %d: every step stays listed", len(out.Steps), len(steps))
+			}
+			total := 0
+			for _, s := range out.Steps {
+				total += len(s.OutputPreview)
+			}
+			if total > budget {
+				t.Fatalf("output previews total %d bytes, over the %d-byte budget", total, budget)
+			}
+			if got := out.Steps[16].OutputPreview; got != tc.wantLast {
+				t.Fatalf("last in-budget preview is %d bytes, want %d", len(got), len(tc.wantLast))
+			}
+			if tc.wantTruncated && out.Steps[17].OutputPreview != "" {
+				t.Fatalf("step after the budget kept preview %q", out.Steps[17].OutputPreview)
+			}
+			if out.Truncated != tc.wantTruncated {
+				t.Fatalf("output_previews_truncated = %v, want %v", out.Truncated, tc.wantTruncated)
+			}
+		})
+	}
+}
+
 func TestPreviewLoopUnknownTemplateNamesSlug(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)

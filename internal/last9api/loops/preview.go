@@ -16,7 +16,18 @@ import (
 const (
 	pathLoopsTest         = pathLoops + "/test"
 	maxOutputPreviewRunes = 1000
+	// maxOutputPreviewTotalBytes is shared by every step's output_preview, so a long
+	// graph cannot grow the result past what a model can read in one call.
+	maxOutputPreviewTotalBytes = 16 << 10
+	truncationMarker           = "…"
 )
+
+// PreviewLoopResponse is preview_loop output: a dry run plus whether the shared
+// output-preview budget cut any step's preview short.
+type PreviewLoopResponse struct {
+	RunLoopResponse
+	OutputPreviewsTruncated bool `json:"output_previews_truncated,omitempty"`
+}
 
 // PreviewLoopInput is the POST body for POST /loops/loops/test.
 type PreviewLoopInput struct {
@@ -29,7 +40,7 @@ type PreviewLoopInput struct {
 
 // PreviewLoop calls POST /loops/loops/test to dry-run a starter template or unsaved graph
 // without persisting any draft loop or run rows.
-func PreviewLoop(ctx context.Context, c *last9api.Client, in PreviewLoopInput) (*RunLoopResponse, error) {
+func PreviewLoop(ctx context.Context, c *last9api.Client, in PreviewLoopInput) (*PreviewLoopResponse, error) {
 	const op = "preview loop"
 	var raw json.RawMessage
 	if err := c.Do(ctx, op, last9api.Request{Method: http.MethodPost, Path: pathLoopsTest, Body: in}, &raw, last9api.WithMaxResponseBytes(maxResponseBytes)); err != nil {
@@ -69,12 +80,12 @@ func PreviewLoop(ctx context.Context, c *last9api.Client, in PreviewLoopInput) (
 	if len(steps) == 0 {
 		steps = wire.Steps
 	}
-	out := &RunLoopResponse{
+	out := &PreviewLoopResponse{RunLoopResponse: RunLoopResponse{
 		RunID:  wire.RunID,
 		Status: wire.Status,
 		DryRun: true,
 		Steps:  make([]RunStep, 0, len(steps)),
-	}
+	}}
 	if out.RunID == "" {
 		out.RunID = wire.RunIDCamel
 	}
@@ -88,17 +99,21 @@ func PreviewLoop(ctx context.Context, c *last9api.Client, in PreviewLoopInput) (
 	if !confirmed {
 		return nil, fmt.Errorf("%s: the API did not confirm run %s was a dry run; its steps may have taken real actions, so check its runs before retrying", op, out.RunID)
 	}
+	budget := maxOutputPreviewTotalBytes
 	for _, s := range steps {
 		nodeID := s.NodeID
 		if nodeID == "" {
 			nodeID = s.NodeIDSnake
 		}
+		preview, cut := fitBytes(compactOutputPreview(s.Output), budget)
+		budget -= len(preview)
+		out.OutputPreviewsTruncated = out.OutputPreviewsTruncated || cut
 		step := RunStep{
 			NodeID:        nodeID,
 			Label:         s.Label,
 			Status:        s.Status,
 			Warning:       utils.SanitizeUpstreamBody(s.Warning),
-			OutputPreview: compactOutputPreview(s.Output),
+			OutputPreview: preview,
 		}
 		if s.Error != nil {
 			step.Error = utils.SanitizeUpstreamBody(*s.Error)
@@ -125,5 +140,21 @@ func compactOutputPreview(raw json.RawMessage) string {
 		return sanitized
 	}
 	runes := []rune(sanitized)
-	return string(runes[:maxOutputPreviewRunes-1]) + "…"
+	return string(runes[:maxOutputPreviewRunes-1]) + truncationMarker
+}
+
+// fitBytes bounds s to budget bytes, marker included, cutting on a rune boundary.
+// It reports whether s was cut; when even the marker does not fit, s is dropped.
+func fitBytes(s string, budget int) (string, bool) {
+	if len(s) <= budget {
+		return s, false
+	}
+	keep := budget - len(truncationMarker)
+	if keep <= 0 {
+		return "", true
+	}
+	for keep > 0 && !utf8.RuneStart(s[keep]) {
+		keep--
+	}
+	return s[:keep] + truncationMarker, true
 }
