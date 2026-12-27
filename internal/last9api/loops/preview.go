@@ -16,8 +16,9 @@ import (
 const (
 	pathLoopsTest         = pathLoops + "/test"
 	maxOutputPreviewRunes = 1000
-	// maxOutputPreviewTotalBytes is shared by every step's output_preview, so a long
-	// graph cannot grow the result past what a model can read in one call.
+	// maxOutputPreviewTotalBytes is shared by every step's output_preview, counted as
+	// JSON-encoded bytes, so a long graph cannot grow the result past what a model can
+	// read in one call.
 	maxOutputPreviewTotalBytes = 16 << 10
 	truncationMarker           = "…"
 )
@@ -105,8 +106,8 @@ func PreviewLoop(ctx context.Context, c *last9api.Client, in PreviewLoopInput) (
 		if nodeID == "" {
 			nodeID = s.NodeIDSnake
 		}
-		preview, cut := fitBytes(compactOutputPreview(s.Output), budget)
-		budget -= len(preview)
+		preview, size, cut := fitEncoded(compactOutputPreview(s.Output), budget)
+		budget -= size
 		out.OutputPreviewsTruncated = out.OutputPreviewsTruncated || cut
 		step := RunStep{
 			NodeID:        nodeID,
@@ -143,18 +144,34 @@ func compactOutputPreview(raw json.RawMessage) string {
 	return string(runes[:maxOutputPreviewRunes-1]) + truncationMarker
 }
 
-// fitBytes bounds s to budget bytes, marker included, cutting on a rune boundary.
-// It reports whether s was cut; when even the marker does not fit, s is dropped.
-func fitBytes(s string, budget int) (string, bool) {
-	if len(s) <= budget {
-		return s, false
+// fitEncoded bounds s to budget JSON-encoded bytes (escaping can grow it several-fold),
+// marker included, cutting on a rune boundary. It returns the kept text, its encoded
+// size and whether s was cut; when even the marker does not fit, s is dropped.
+func fitEncoded(s string, budget int) (string, int, bool) {
+	keep, size := 0, 0
+	for i, r := range s {
+		n := encodedLen(string(r))
+		if size+n > budget {
+			break
+		}
+		keep, size = i+utf8.RuneLen(r), size+n
 	}
-	keep := budget - len(truncationMarker)
-	if keep <= 0 {
-		return "", true
+	if keep == len(s) {
+		return s, size, false
 	}
-	for keep > 0 && !utf8.RuneStart(s[keep]) {
-		keep--
+	markerLen := encodedLen(truncationMarker)
+	for keep > 0 && size+markerLen > budget {
+		r, w := utf8.DecodeLastRuneInString(s[:keep])
+		keep, size = keep-w, size-encodedLen(string(r))
 	}
-	return s[:keep] + truncationMarker, true
+	if size+markerLen > budget {
+		return "", 0, true
+	}
+	return s[:keep] + truncationMarker, size + markerLen, true
+}
+
+// encodedLen is the size of s inside a JSON string as encoding/json writes it.
+func encodedLen(s string) int {
+	b, _ := json.Marshal(s)
+	return len(b) - len(`""`)
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"last9-mcp/internal/prompts"
 
@@ -279,6 +280,68 @@ func TestPreviewLoopOutputPreviewTotalBudget(t *testing.T) {
 			}
 			if out.Truncated != tc.wantTruncated {
 				t.Fatalf("output_previews_truncated = %v, want %v", out.Truncated, tc.wantTruncated)
+			}
+		})
+	}
+}
+
+// JSON escaping can grow a preview several-fold (`"` → `\"`, `<` → `<`), so the
+// budget is charged by each preview's encoded size and the tool text stays readable.
+func TestPreviewLoopOutputPreviewBudgetCountsEncodedBytes(t *testing.T) {
+	const (
+		budget        = 16 << 10
+		maxToolOutput = 32 << 10
+	)
+	cases := map[string]string{
+		"plain":       "x",
+		"quotes":      `"`,
+		"backslashes": `\`,
+		"html":        "<&>",
+		"multibyte":   "é漢",
+	}
+	for name, unit := range cases {
+		t.Run(name, func(t *testing.T) {
+			output := strings.Repeat(unit, 1000/utf8.RuneCountInString(unit))
+			steps := make([]map[string]any, 60)
+			for i := range steps {
+				steps[i] = map[string]any{"nodeId": "n", "status": "simulated", "output": output}
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"run":   map[string]any{"id": "run_escape", "status": "completed", "dryRun": true},
+					"steps": steps,
+				})
+			}))
+			defer srv.Close()
+
+			res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, PreviewLoopArgs{TemplateSlug: "escape"})
+			if err != nil || res.IsError {
+				t.Fatalf("unexpected failure: err=%v res=%+v", err, res)
+			}
+			text := previewText(t, res)
+			if len(text) > maxToolOutput {
+				t.Fatalf("tool text is %d bytes, over %d", len(text), maxToolOutput)
+			}
+			var out struct {
+				Truncated bool `json:"output_previews_truncated"`
+				Steps     []struct {
+					OutputPreview string `json:"output_preview"`
+				} `json:"steps"`
+			}
+			if err := json.Unmarshal([]byte(text), &out); err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Steps) != len(steps) || !out.Truncated {
+				t.Fatalf("got %d steps, truncated=%v; want %d steps, truncated", len(out.Steps), out.Truncated, len(steps))
+			}
+			encoded := 0
+			for _, s := range out.Steps {
+				b, _ := json.Marshal(s.OutputPreview)
+				encoded += len(b) - len(`""`)
+			}
+			if encoded > budget || encoded < budget-16 {
+				t.Fatalf("output previews encode to %d bytes, want just under the %d-byte budget", encoded, budget)
 			}
 		})
 	}
