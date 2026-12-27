@@ -27,3 +27,10 @@ func TestAddRemappingRuleDescriptionLogsExtractExampleIsValid(t *testing.T) {
 		t.Fatalf("logs_extract example %s is rejected: %v", m[1], err)
 	}
 }
+
+// Agents sent `precondition` when the prose said "precondition"; name the schema field exactly.
+func TestAddRemappingRuleDescriptionNamesPreconditionsArgument(t *testing.T) {
+	if !strings.Contains(prompts.AddRemappingRuleDescription, "Optional `preconditions`") {
+		t.Fatal("add_remapping_rule description must name the optional `preconditions` argument as the schema spells it")
+	}
+}
