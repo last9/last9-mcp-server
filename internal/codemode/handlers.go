@@ -111,13 +111,16 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 		res, err := exec.Run(ctx, args.Code)
 		fallback := formatExecuteCodeResponse(res, err, exec.limits.MaxOutputBytes)
 		evidence := executeCodeEvidence(res, fallback, err != nil)
-		structured, _, marshalErr := boundExecuteCodeEvidence(evidence, exec.limits.MaxOutputBytes)
+		structured, structuredJSON, marshalErr := boundExecuteCodeEvidence(evidence, exec.limits.MaxOutputBytes)
 		if marshalErr != nil {
 			return nil, nil, fmt.Errorf("marshal execute_code result: %w", marshalErr)
 		}
-		_, text, marshalErr := boundExecuteCodeEvidence(withoutSuccessfulCallEvidence(evidence), exec.limits.MaxOutputBytes)
-		if marshalErr != nil {
-			return nil, nil, fmt.Errorf("marshal execute_code result: %w", marshalErr)
+		text := structuredJSON
+		if textEvidence, stripped := withoutSuccessfulCallEvidence(evidence); stripped {
+			_, text, marshalErr = boundExecuteCodeEvidence(textEvidence, exec.limits.MaxOutputBytes)
+			if marshalErr != nil {
+				return nil, nil, fmt.Errorf("marshal execute_code result: %w", marshalErr)
+			}
 		}
 		result := &mcp.CallToolResult{
 			Meta:              buildExecuteCodeMeta(err, res),
@@ -129,19 +132,30 @@ func NewExecuteCodeHandler(exec *Executor) mcp.ToolHandlerFor[ExecuteCodeArgs, a
 	}
 }
 
-func withoutSuccessfulCallEvidence(evidence ExecuteCodeEvidence) ExecuteCodeEvidence {
-	calls := make([]CallRecord, len(evidence.Calls))
+func withoutSuccessfulCallEvidence(evidence ExecuteCodeEvidence) (ExecuteCodeEvidence, bool) {
+	var calls []CallRecord
 	for i, call := range evidence.Calls {
-		if !call.IsError && call.Executed {
-			call.Evidence = nil
-			call.EvidenceTruncated = false
+		stripEvidence := !call.IsError && call.Executed && (call.Evidence != nil || call.EvidenceTruncated)
+		stripLinks := call.ReferenceURL != "" || len(call.Links) > 0
+		if !stripEvidence && !stripLinks {
+			continue
 		}
-		call.ReferenceURL = ""
-		call.Links = nil
-		calls[i] = call
+		if calls == nil {
+			calls = make([]CallRecord, len(evidence.Calls))
+			copy(calls, evidence.Calls)
+		}
+		if stripEvidence {
+			calls[i].Evidence = nil
+			calls[i].EvidenceTruncated = false
+		}
+		calls[i].ReferenceURL = ""
+		calls[i].Links = nil
+	}
+	if calls == nil {
+		return evidence, false
 	}
 	evidence.Calls = calls
-	return evidence
+	return evidence, true
 }
 
 func boundExecuteCodeEvidence(evidence ExecuteCodeEvidence, maxBytes int) (ExecuteCodeEvidence, []byte, error) {
@@ -152,41 +166,71 @@ func boundExecuteCodeEvidence(evidence ExecuteCodeEvidence, maxBytes int) (Execu
 	if err != nil || len(encoded) <= maxBytes {
 		return evidence, encoded, err
 	}
-	for i := len(evidence.Calls) - 1; i >= 0 && len(encoded) > maxBytes; i-- {
+	callLens := make([]int, len(evidence.Calls))
+	for i := range evidence.Calls {
+		rawCall, marshalErr := json.Marshal(evidence.Calls[i])
+		if marshalErr != nil {
+			return evidence, nil, marshalErr
+		}
+		callLens[i] = len(rawCall)
+	}
+	totalLen := len(encoded)
+	for i := len(evidence.Calls) - 1; i >= 0 && totalLen > maxBytes; i-- {
 		call := &evidence.Calls[i]
 		if call.Evidence != nil {
 			call.Evidence = "[evidence truncated to fit response]"
 			call.EvidenceTruncated = true
-			encoded, err = json.Marshal(evidence)
-			if err != nil {
-				return evidence, nil, err
+			rawCall, marshalErr := json.Marshal(*call)
+			if marshalErr != nil {
+				return evidence, nil, marshalErr
 			}
+			totalLen += len(rawCall) - callLens[i]
+			callLens[i] = len(rawCall)
 		}
-		if len(encoded) > maxBytes && len(call.Arguments) > 0 {
+		if totalLen > maxBytes && len(call.Arguments) > 0 {
 			call.Arguments = map[string]any{"_truncated": true}
-			encoded, err = json.Marshal(evidence)
-			if err != nil {
-				return evidence, nil, err
+			rawCall, marshalErr := json.Marshal(*call)
+			if marshalErr != nil {
+				return evidence, nil, marshalErr
 			}
+			totalLen += len(rawCall) - callLens[i]
+			callLens[i] = len(rawCall)
 		}
 	}
-	for len(encoded) > maxBytes && evidence.Output != "" {
-		target := len(evidence.Output) - (len(encoded) - maxBytes) - 1
-		evidence.Output = trimExecuteCodeOutput(evidence.Output, target, maxBytes)
-		evidence.OutputTruncated = true
-		encoded, err = json.Marshal(evidence)
-		if err != nil {
-			return evidence, nil, err
+	if totalLen > maxBytes && evidence.Output != "" {
+		rawOutput, marshalErr := json.Marshal(evidence.Output)
+		if marshalErr != nil {
+			return evidence, nil, marshalErr
+		}
+		outputLen := len(rawOutput)
+		for totalLen > maxBytes && evidence.Output != "" {
+			target := len(evidence.Output) - (totalLen - maxBytes) - 1
+			evidence.Output = trimExecuteCodeOutput(evidence.Output, target, maxBytes)
+			if !evidence.OutputTruncated {
+				evidence.OutputTruncated = true
+				totalLen += len(`,"output_truncated":true`)
+			}
+			rawOutput, marshalErr = json.Marshal(evidence.Output)
+			if marshalErr != nil {
+				return evidence, nil, marshalErr
+			}
+			totalLen += len(rawOutput) - outputLen
+			outputLen = len(rawOutput)
 		}
 	}
-	for len(encoded) > maxBytes && len(evidence.Calls) > 0 {
-		evidence.Calls = evidence.Calls[:len(evidence.Calls)-1]
-		evidence.CallsTruncated = true
-		encoded, err = json.Marshal(evidence)
-		if err != nil {
-			return evidence, nil, err
+	for totalLen > maxBytes && len(evidence.Calls) > 0 {
+		last := len(evidence.Calls) - 1
+		totalLen -= callLens[last]
+		if last > 0 {
+			totalLen--
+		}
+		evidence.Calls = evidence.Calls[:last]
+		if !evidence.CallsTruncated {
+			evidence.CallsTruncated = true
+			totalLen += len(`,"calls_truncated":true`)
 		}
 	}
+	encoded, err = json.Marshal(evidence)
 	return evidence, encoded, err
 }
 
