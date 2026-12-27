@@ -58,10 +58,37 @@ func TestNotificationTimezoneResetAndPermission(t *testing.T) {
 			return 200, `[{"id":42,"timezone":null,"effective_timezone":"UTC","timezone_source":"organization"}]`
 		})
 		res, _, err := NewSetNotificationTimezoneHandler(s.Client(), testAlertMutationConfig(s.URL))(context.Background(), nil, SetNotificationTimezoneArgs{Scope: "channel", ChannelID: 42, Timezone: "inherit"})
-		if err != nil || res.IsError != (status == 403) || s.count("PATCH") != 1 || s.calls[0].uri != "/notification_settings/42" || s.calls[0].body != `{"timezone":"inherit"}` {
+		var patch recordedCall
+		for _, c := range s.calls {
+			if c.method == "PATCH" {
+				patch = c
+			}
+		}
+		if err != nil || res.IsError != (status == 403) || s.count("PATCH") != 1 || patch.uri != "/notification_settings/42" || patch.body != `{"timezone":"inherit"}` {
 			t.Fatalf("%v %v %v", res, err, s.calls)
 		}
 		assertNoSecret(t, resultText(res), err)
+	}
+}
+
+func TestSetNotificationTimezoneRefusesNonChannelTargets(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args SetNotificationTimezoneArgs
+	}{
+		{"attachment id", SetNotificationTimezoneArgs{Scope: "channel", ChannelID: 12, Timezone: "UTC"}},
+		{"recipient on email", SetNotificationTimezoneArgs{Scope: "channel", ChannelID: 7, Timezone: "recipient"}},
+		{"unknown id", SetNotificationTimezoneArgs{Scope: "channel", ChannelID: 99, Timezone: "UTC"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newChannelServer(t, func(r *http.Request) (int, string) {
+				return 200, `[{"id":12,"type":"slack","service_fqid":"group-1"},{"id":7,"type":"email"}]`
+			})
+			res, _, err := NewSetNotificationTimezoneHandler(s.Client(), testAlertMutationConfig(s.URL))(context.Background(), nil, tt.args)
+			if err != nil || !res.IsError || s.count("PATCH") != 0 {
+				t.Fatalf("%v %v %v", resultText(res), err, s.calls)
+			}
+		})
 	}
 }
 
