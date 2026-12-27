@@ -8,7 +8,7 @@ Pass JSON stages in `logjson_query`, never `pipeline`.
 
 **Parse:** JSON `{"type":"parse","parser":"json","field":"Body","labels":{"key":"key"}}`; also logfmt/regexp. Parse Body-derived fields before filtering, grouping, or aggregation, then reference labels as `attributes['key']`.
 
-**Aggregate:** `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}`; optional `groupby`. `$quantile` is the general/default percentile operator.
+**Aggregate:** `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}` (or `{"$max":["field"]}`); optional `groupby`. `$quantile` is the general/default percentile operator.
 
 **window_aggregate:** type+function+as+window (not `aggregates`). Count: `{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["5","minutes"]}`. P99: `{"type":"window_aggregate","function":{"$quantile":[0.99,"attributes['latency_ms']"]},"as":"p99","window":["24","hours"],"groupby":{"attributes['route']":"route"}}`.
 
@@ -39,4 +39,4 @@ Log-heavy or severity-less exception investigations: `get_logs` aggregate (even 
 - Fleet APM errors: `get_service_summary`
 
 ## Output shape
-Summary, raw or aggregate rows with `l9_result`/`l9_sanity` for partial/suspicious counts.
+Summary, raw or aggregate rows with `l9_result`.
