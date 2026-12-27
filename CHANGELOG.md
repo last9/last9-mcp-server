@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `set_notification_timezone` sets or resets a channel's or the organization's alert timezone with readback; `get_notification_channels` shows configured, effective and inherited timezones and previews a fixed time; `create_notification_channel` accepts `timezone` (#1044).
+- `set_notification_timezone` sets or resets a channel's or the organization's alert timezone with readback; `get_notification_channels` shows configured, effective and inherited timezones and previews sample firing, repeat and recovery times plus which channels an organization default would change; `create_notification_channel` accepts `timezone` (#1044).
 
 ### Fixed
 - `get_traces` now names `SpanKind=SPAN_KIND_SERVER` and `StatusMessage`, and sends HTTP status filters to the `filter_field` from `get_trace_attributes_for_pipeline`, so agents stop inventing `StatusDescription` or `StatusCodeMessage` (#1042).
