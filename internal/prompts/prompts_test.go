@@ -528,6 +528,18 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 	}
 }
 
+// Services record either http.status_code or http.response.status_code, so a
+// hard-coded key silently returns zero rows for the other; agents must discover it.
+func TestGetTracesDescriptionDiscoversHTTPStatusField(t *testing.T) {
+	desc := prompts.GetTracesDescription
+	if !strings.Contains(desc, "HTTP status key varies: `get_trace_attributes_for_pipeline`") {
+		t.Error("GetTracesDescription must route HTTP status filters through scoped field discovery")
+	}
+	if strings.Contains(desc, "attributes['http.status_code']") {
+		t.Error("GetTracesDescription must not hard-code one HTTP status key")
+	}
+}
+
 // A transform output is a span attribute: grouping by its bare name is rejected with HTTP 400.
 func TestTracejsonReferenceGroupsByQualifiedTransformOutput(t *testing.T) {
 	want := "`\"groupby\":{\"attributes['endpoint']\":\"endpoint\"}`; a bare `endpoint` key fails"
