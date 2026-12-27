@@ -130,6 +130,15 @@ func TestServiceEnvironmentsArgs_UsesServiceName(t *testing.T) {
 	}
 }
 
+// limit keeps the busiest operations, so a latency ranking that passes it
+// silently drops slow, low-traffic operations.
+func TestServiceOperationsSummaryArgs_LimitSchemaSteersLatencyAway(t *testing.T) {
+	field, _ := reflect.TypeOf(ServiceOperationsSummaryArgs{}).FieldByName("Limit")
+	if want := "omit for latency/p95"; !strings.Contains(field.Tag.Get("jsonschema"), want) {
+		t.Fatalf("limit schema must contain %q, got %q", want, field.Tag.Get("jsonschema"))
+	}
+}
+
 func TestNewServiceEnvironmentsHandler(t *testing.T) {
 	cfg := utils.SetupTestConfigOrSkip(t)
 
