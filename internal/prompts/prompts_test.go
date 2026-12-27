@@ -493,6 +493,7 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 		{"$regex", "must document pattern match operator"},
 		{"NOT SQL", "must clarify tracejson_query is not SQL"},
 		{"$neq", "must document existence idiom"},
+		{"**Existence:** scalar/attrs: `$neq` `\"\"`; events: `$notnull`. No `$exists`.", "must steer scalar and attribute existence to $neq and events to $notnull"},
 		{"aggregates", "must document aggregate key name"},
 		{"groupby", "must document groupby key name"},
 		{"resources['last9.tenant']", "must document tenant scoping"},
