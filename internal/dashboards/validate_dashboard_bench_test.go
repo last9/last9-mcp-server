@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -346,6 +347,72 @@ func TestValidateDashboard_PartialFailureAndOrderPreserved(t *testing.T) {
 		if status != wantStatuses[i] {
 			t.Errorf("panel[%d] status=%v want %s", i, status, wantStatuses[i])
 		}
+	}
+}
+
+// panicOnQueryTransport panics inside RoundTrip for one query, the way a bug in the HTTP
+// path would surface on a worker goroutine, where an unrecovered panic kills the server.
+type panicOnQueryTransport struct {
+	next  http.RoundTripper
+	query string
+}
+
+func (t panicOnQueryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(string(body), t.query) {
+		panic("transport exploded")
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return t.next.RoundTrip(r)
+}
+
+func TestValidateDashboard_ExecutionPanicIsolatedToTarget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"metric":{},"values":[[1,"1"]]}]}}`))
+	}))
+	defer srv.Close()
+
+	cfg := testDashboardConfig(srv.URL)
+	cfg.PrometheusReadURL = "http://prom.example"
+	client := &http.Client{Transport: panicOnQueryTransport{next: srv.Client().Transport, query: "panic_now"}}
+	def := map[string]any{
+		"name": "Panics",
+		"panels": []any{
+			previewTestPanel("p0", "ok_0"),
+			previewTestPanel("p1", "panic_now"),
+			previewTestPanel("p2", "ok_2"),
+		},
+	}
+
+	handler := NewValidateDashboardHandler(client, cfg)
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ValidateDashboardArgs{
+		DashboardDefinition: def,
+		StartTimeISO:        "2026-09-10T08:00:00Z",
+		EndTimeISO:          "2026-09-10T09:00:00Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report map[string]any
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report["success"] != true {
+		t.Fatalf("report failed self-validation: %v", report)
+	}
+	wantStatuses := []string{"valid_with_data", "execution_error", "valid_with_data"}
+	for i, raw := range report["panels"].([]any) {
+		target := raw.(map[string]any)["targets"].([]any)[0].(map[string]any)
+		if target["status"] != wantStatuses[i] {
+			t.Errorf("panel[%d] status=%v want %s", i, target["status"], wantStatuses[i])
+		}
+	}
+	panicked := report["panels"].([]any)[1].(map[string]any)["targets"].([]any)[0].(map[string]any)
+	if note, _ := panicked["note"].(string); !strings.Contains(note, "transport exploded") {
+		t.Errorf("panicked target note=%q, want the panic value", note)
 	}
 }
 
