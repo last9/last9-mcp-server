@@ -118,20 +118,55 @@ func summarizePerformanceDetails(d ServicePerformanceDetails) ServicePerformance
 }
 
 func summarizeSeriesList(series []TimeSeries, noData func(float64) bool, maxSeries int) ([]PerfSeriesSummary, int) {
-	out := make([]PerfSeriesSummary, 0, len(series))
-	for _, ts := range series {
-		out = append(out, summarizeSeries(ts, noData))
+	if maxSeries <= 0 {
+		return []PerfSeriesSummary{}, len(series)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].rankMean() > out[j].rankMean() })
-	if len(out) <= maxSeries {
+	if len(series) <= maxSeries {
+		out := make([]PerfSeriesSummary, 0, len(series))
+		for _, ts := range series {
+			out = append(out, summarizeSeries(ts, noData))
+		}
+		sort.SliceStable(out, func(i, j int) bool { return out[i].rankMean() > out[j].rankMean() })
 		return out, 0
 	}
-	return out[:maxSeries], len(out) - maxSeries
+	type rankedSeries struct {
+		idx  int
+		mean float64
+	}
+	ranked := make([]rankedSeries, len(series))
+	for i, ts := range series {
+		ranked[i] = rankedSeries{idx: i, mean: seriesRankMean(ts, noData)}
+	}
+	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].mean > ranked[j].mean })
+	out := make([]PerfSeriesSummary, maxSeries)
+	for i := 0; i < maxSeries; i++ {
+		out[i] = summarizeSeries(series[ranked[i].idx], noData)
+	}
+	return out, len(series) - maxSeries
+}
+
+func seriesRankMean(ts TimeSeries, noData func(float64) bool) float64 {
+	var sum float64
+	count := 0
+	for _, p := range ts.Values {
+		if math.IsNaN(p.Value) || math.IsInf(p.Value, 0) {
+			continue
+		}
+		if noData != nil && noData(p.Value) {
+			continue
+		}
+		sum += p.Value
+		count++
+	}
+	if count == 0 {
+		return math.Inf(-1)
+	}
+	return roundSig(sum / float64(count))
 }
 
 func summarizeSeries(ts TimeSeries, noData func(float64) bool) PerfSeriesSummary {
-	var stamps []uint64
-	var values []float64
+	stamps := make([]uint64, 0, len(ts.Values))
+	values := make([]float64, 0, len(ts.Values))
 	missing := 0
 	for _, p := range ts.Values {
 		if math.IsNaN(p.Value) || math.IsInf(p.Value, 0) {
@@ -218,10 +253,20 @@ func strongestSplits(found []perfSplit) []perfSplit {
 
 func segmentSplits(values []float64, inflation float64) []perfSplit {
 	minSegment := max(perfSummaryMinSegment, len(values)/perfSummaryMinSegmentDivisor)
+	slots := len(values) - 2*minSegment + 1
+	if slots <= 0 {
+		return nil
+	}
+	finder := splitFinder{
+		inflation:  inflation,
+		minSegment: minSegment,
+		leftMean:   make([]float64, slots),
+		leftM2:     make([]float64, slots),
+	}
 	var found []perfSplit
 	var segment func(lo, hi int)
 	segment = func(lo, hi int) {
-		idx, score := bestSplit(values[lo:hi], inflation, minSegment)
+		idx, score := finder.best(values[lo:hi])
 		if idx < 0 || score < perfSummaryMinShiftScore {
 			return
 		}
@@ -275,21 +320,62 @@ func relativeShift(before, after float64) float64 {
 	return shift / math.Max(math.Abs(before), math.Abs(after))
 }
 
-func bestSplit(values []float64, inflation float64, minSegment int) (int, float64) {
+type splitFinder struct {
+	inflation  float64
+	minSegment int
+	leftMean   []float64
+	leftM2     []float64
+}
+
+func (f *splitFinder) best(values []float64) (int, float64) {
+	n := len(values)
+	maxK := n - f.minSegment
+	if maxK < f.minSegment {
+		return -1, 0
+	}
+	// Shift each side by its edge value so Welford stays accurate even when
+	// tiny noise sits on top of a huge offset, without cross-jump cancellation.
+	shiftL := values[0]
+	var meanL, m2L float64
+	for i := 1; i < maxK; i++ {
+		d := values[i] - shiftL
+		delta := d - meanL
+		meanL += delta / float64(i+1)
+		m2L += delta * (d - meanL)
+		if k := i + 1; k >= f.minSegment {
+			slot := k - f.minSegment
+			f.leftMean[slot] = meanL
+			f.leftM2[slot] = m2L
+		}
+	}
+	// Walk k downward so equal scores keep the smallest index.
 	bestIdx, bestScore := -1, 0.0
-	for k := minSegment; k <= len(values)-minSegment; k++ {
-		left, right := values[:k], values[k:]
-		ml, mr := mean(left), mean(right)
+	shiftR := values[n-1]
+	var meanR, m2R float64
+	for i := n - 2; i >= f.minSegment; i-- {
+		d := values[i] - shiftR
+		countR := n - i
+		delta := d - meanR
+		meanR += delta / float64(countR)
+		m2R += delta * (d - meanR)
+		if i > maxK {
+			continue
+		}
+		slot := i - f.minSegment
+		ml := shiftL + f.leftMean[slot]
+		mr := shiftR + meanR
 		if relativeShift(ml, mr) < perfSummaryMinRelativeShift {
 			continue
 		}
-		se := math.Sqrt(inflation * (variance(left, ml)/float64(len(left)) + variance(right, mr)/float64(len(right))))
+		countL := float64(i)
+		rCount := float64(countR)
+		se := math.Sqrt(f.inflation * (f.leftM2[slot]/(countL*countL) + m2R/(rCount*rCount)))
 		score := math.Inf(1)
 		if se > 0 {
-			score = math.Abs(mr-ml) / se
+			score = math.Abs((shiftR-shiftL)+(meanR-f.leftMean[slot])) / se
 		}
-		if score > bestScore {
-			bestIdx, bestScore = k, score
+		if score > bestScore || (bestIdx >= 0 && score == bestScore) {
+			bestIdx, bestScore = i, score
 		}
 	}
 	return bestIdx, bestScore
@@ -326,14 +412,6 @@ func mean(values []float64) float64 {
 	var sum float64
 	for _, v := range values {
 		sum += v
-	}
-	return sum / float64(len(values))
-}
-
-func variance(values []float64, m float64) float64 {
-	var sum float64
-	for _, v := range values {
-		sum += (v - m) * (v - m)
 	}
 	return sum / float64(len(values))
 }
