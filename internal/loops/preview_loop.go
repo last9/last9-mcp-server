@@ -47,6 +47,10 @@ func NewPreviewLoopHandler(client *http.Client, cfg models.Config) func(context.
 			if apiloops.IsNotEnabled(err) {
 				return utils.ToolErrorResult(err.Error()), nil, nil
 			}
+			// A backend that predates the preview route answers 405; the arguments are not at fault.
+			if isUpstreamStatus(err, http.StatusMethodNotAllowed) {
+				return utils.ToolErrorResult("Loop previews are not available on this Last9 backend yet; nothing was previewed. To test it now, save a draft with create_loop and run it with run_loop dry_run=true."), nil, nil
+			}
 			if slug != "" && isUpstreamStatus(err, http.StatusNotFound) {
 				return utils.ToolErrorResult(fmt.Sprintf("Starter template %q was not found; nothing was previewed. Pick a slug from list_loop_templates.", slug)), nil, nil
 			}
