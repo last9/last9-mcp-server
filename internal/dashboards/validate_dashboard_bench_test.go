@@ -389,11 +389,14 @@ func TestValidateDashboard_LogIndexCacheIsolation(t *testing.T) {
 	const missingUUID = "22222222-3333-4444-5555-666666666666"
 	var indexReqs, queryReqs atomic.Int32
 	var failIndexOnce atomic.Bool
+	var failDelay atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/logs_settings/physical_indexes":
 			indexReqs.Add(1)
 			if failIndexOnce.CompareAndSwap(true, false) {
+				// Holding the failing call open lets concurrent targets join it as waiters.
+				time.Sleep(time.Duration(failDelay.Load()))
 				http.Error(w, "temporary failure", http.StatusInternalServerError)
 				return
 			}
@@ -459,6 +462,34 @@ func TestValidateDashboard_LogIndexCacheIsolation(t *testing.T) {
 	}
 	if got := indexReqs.Load(); got != 2 {
 		t.Fatalf("transient retry indexReqs=%d want 2", got)
+	}
+
+	// Concurrent targets waiting on a transient failure retry instead of sharing it.
+	indexReqs.Store(0)
+	queryReqs.Store(0)
+	failIndexOnce.Store(true)
+	failDelay.Store(int64(200 * time.Millisecond))
+	waiterArgs := args
+	waiterArgs.DashboardDefinition = benchLogUUIDDashboard(10, indexUUID)
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, waiterArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report map[string]any
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &report); err != nil {
+		t.Fatal(err)
+	}
+	withData := 0
+	for _, raw := range report["panels"].([]any) {
+		if raw.(map[string]any)["targets"].([]any)[0].(map[string]any)["status"] == "valid_with_data" {
+			withData++
+		}
+	}
+	if withData != 9 {
+		t.Fatalf("valid_with_data=%d want 9 after one transient index failure: %s", withData, res.Content[0].(*mcp.TextContent).Text)
+	}
+	if got := indexReqs.Load(); got < 2 {
+		t.Fatalf("concurrent waiter indexReqs=%d want >= 2", got)
 	}
 }
 
