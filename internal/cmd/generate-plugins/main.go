@@ -219,7 +219,7 @@ func copyTree(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		return writeFile(filepath.Join(dst, rel), data)
+		return writeSourceFile(filepath.Join(dst, rel), data, entry)
 	})
 }
 
@@ -245,8 +245,22 @@ func copySkills(dst string) error {
 				return err
 			}
 		}
-		return writeFile(filepath.Join(dst, rel), data)
+		return writeSourceFile(filepath.Join(dst, rel), data, entry)
 	})
+}
+
+// writeSourceFile keeps a source file's executable bit so scripts that skills
+// invoke directly stay runnable from every generated bundle.
+func writeSourceFile(path string, data []byte, src fs.DirEntry) error {
+	info, err := src.Info()
+	if err != nil {
+		return err
+	}
+	perm := fs.FileMode(0o644)
+	if info.Mode().Perm()&0o111 != 0 {
+		perm = 0o755
+	}
+	return writeFileMode(path, data, perm)
 }
 
 func writeJSON(path string, value any) error {
@@ -258,8 +272,12 @@ func writeJSON(path string, value any) error {
 }
 
 func writeFile(path string, data []byte) error {
+	return writeFileMode(path, data, 0o644)
+}
+
+func writeFileMode(path string, data []byte, perm fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(strings.ReplaceAll(string(data), "\r\n", "\n")), 0o644)
+	return os.WriteFile(path, []byte(strings.ReplaceAll(string(data), "\r\n", "\n")), perm)
 }
