@@ -11,6 +11,8 @@ type Status struct {
 	ConnectedConnectors []string          `json:"connected_connectors,omitzero"`
 	SlackChannelsCount  *int              `json:"slack_channels_count,omitempty"`
 	GitHubReposCount    *int              `json:"github_repos_count,omitempty"`
+	SampleSlackChannels []string          `json:"sample_slack_channels,omitempty"`
+	SampleGitHubRepos   []string          `json:"sample_github_repos,omitempty"`
 	ConnectURLs         map[string]string `json:"connect_urls,omitempty"`
 	// ReadinessUnavailable names readiness fields whose lookup failed, so an
 	// omitted field is never mistaken for "nothing connected".
@@ -24,6 +26,8 @@ type Readiness struct {
 	ConnectedConnectors []string
 	SlackChannelsCount  *int
 	GitHubReposCount    *int
+	SampleSlackChannels []string
+	SampleGitHubRepos   []string
 	Unavailable         []string
 }
 
