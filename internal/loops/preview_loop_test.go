@@ -162,6 +162,16 @@ func TestPreviewLoopStructuredOutputRedactsJSONEscapedSecret(t *testing.T) {
 		{"leaf holding escaped JSON", `{"body":"[\"https:\\/\\/hooks.example.com\"]"}`, "hooks.example.com", "[redacted-url]"},
 		{"credential key", `{"auth":{"password":"hunter2"}}`, "hunter2", "[redacted]"},
 		{"header name/value pair", `{"headers":[{"name":"Authorization","value":"opaque-v4lue"}]}`, "opaque-v4lue", "[redacted]"},
+		// A string can hold a serialized JSON string, whose own escapes survive one decode.
+		{"string holding JSON string token", jsonString(`"` + token + `"`), token, "[redacted-credential]"},
+		{"string holding escaped JSON string token", jsonString(`"` + escapedToken + `"`), token, "[redacted-credential]"},
+		{"leaf holding JSON string token", `{"a":` + jsonString(`"`+token+`"`) + `}`, token, "[redacted-credential]"},
+		{"leaf holding escaped JSON string token", `{"a":` + jsonString(`"`+escapedToken+`"`) + `}`, token, "[redacted-credential]"},
+		{"array item holding escaped JSON string token", `[` + jsonString(`"`+escapedToken+`"`) + `]`, token, "[redacted-credential]"},
+		{"string holding escaped JSON string url", jsonString(`"` + escapedURL + `"`), "hooks.example.com", "[redacted-url]"},
+		{"leaf holding escaped JSON string url", `{"a":` + jsonString(`"`+escapedURL+`"`) + `}`, "hooks.example.com", "[redacted-url]"},
+		{"two string layers", `{"a":` + jsonString(jsonString(`"`+escapedToken+`"`)) + `}`, token, "[redacted-credential]"},
+		{"string layers past the depth bound", nestJSONStrings(`"`+escapedToken+`"`, 10), token, "[redacted"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -189,13 +199,8 @@ func TestPreviewLoopStructuredOutputRedactsJSONEscapedSecret(t *testing.T) {
 				t.Fatalf("unexpected result (%v): %s", err, previewText(t, res))
 			}
 			preview := out.Steps[0].OutputPreview
-			// Decode the preview the way a model would, to catch escapes that rebuild the secret.
-			decoded := preview
-			var v any
-			if json.Unmarshal([]byte(preview), &v) == nil {
-				decoded = fmt.Sprint(v)
-			}
-			if strings.Contains(decoded, tc.leak) || strings.Contains(preview, tc.leak) {
+			// Decode every JSON layer the way a model could, to catch escapes that rebuild the secret.
+			if decoded := decodeJSONLayers(preview, 0); strings.Contains(decoded, tc.leak) {
 				t.Fatalf("output_preview leaked %q: %s", tc.leak, preview)
 			}
 			if !strings.Contains(preview, tc.marker) {
@@ -203,6 +208,49 @@ func TestPreviewLoopStructuredOutputRedactsJSONEscapedSecret(t *testing.T) {
 			}
 		})
 	}
+}
+
+// jsonString encodes s as a JSON string literal.
+func jsonString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// nestJSONStrings wraps s in n layers of JSON string encoding.
+func nestJSONStrings(s string, n int) string {
+	for range n {
+		s = jsonString(s)
+	}
+	return s
+}
+
+// decodeJSONLayers returns s followed by every string and key reachable by decoding s as
+// JSON, recursively, so a secret rebuilt by any number of decodes shows up in the result.
+func decodeJSONLayers(s string, depth int) string {
+	var v any
+	if depth > 64 || json.Unmarshal([]byte(strings.TrimSpace(s)), &v) != nil {
+		return s
+	}
+	var b strings.Builder
+	b.WriteString(s)
+	var walk func(any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case string:
+			b.WriteString("\n" + decodeJSONLayers(t, depth+1))
+		case []any:
+			for _, item := range t {
+				walk(item)
+			}
+		case map[string]any:
+			for k, item := range t {
+				b.WriteString("\n" + decodeJSONLayers(k, depth+1))
+				walk(item)
+			}
+		}
+	}
+	walk(v)
+	return b.String()
 }
 
 // The preview contract is dry-run only, so a response that does not affirm it (false
