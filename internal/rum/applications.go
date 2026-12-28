@@ -51,15 +51,11 @@ func ListApplications(ctx context.Context, client *http.Client, cfg models.Confi
 	return ApplicationsFromSeries(series), nil
 }
 
-// ApplicationsQuery sums the RUM span metrics per app, env and SDK language
-// over the lookback, at least a minute, ending at the query timestamp.
 func ApplicationsQuery(lookback time.Duration) string {
 	seconds := max(int64(lookback/time.Second), 60)
 	return fmt.Sprintf(`sum by (service_name, env, telemetry_sdk_language)(sum_over_time(domain_attributes_count{domain="rum"}[%ds]))`, seconds)
 }
 
-// ApplicationsFromSeries returns the distinct apps in an ApplicationsQuery
-// result, sorted by name, env and platform.
 func ApplicationsFromSeries(series []prom.InstantSeries) []Application {
 	seen := map[Application]bool{}
 	apps := []Application{}
