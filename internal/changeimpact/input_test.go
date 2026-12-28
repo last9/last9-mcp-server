@@ -187,6 +187,21 @@ func TestChangeEventPropagatesSummaryAndComment(t *testing.T) {
 		}
 	})
 
+	t.Run("promoted fields win over conflicting labels", func(t *testing.T) {
+		report, err := runTool(t, f, AnalyzeChangeImpactArgs{ChangeEvent: &change_events.TimeSeries{
+			Summary:       "Rolled out v2",
+			ChangeComment: "Fixes timeout",
+			Metric:        map[string]string{"service_name": "checkout", "deployment_environment": "prod", "summary": "label summary", "change_comment": "label comment"},
+			Values:        []change_events.TimeSeriesPoint{{Timestamp: float64(change.Unix()), Value: 1}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.ChangeSummary != "Rolled out v2" || report.ChangeComment != "Fixes timeout" {
+			t.Fatalf("summary=%q comment=%q", report.ChangeSummary, report.ChangeComment)
+		}
+	})
+
 	t.Run("falls back to metric labels", func(t *testing.T) {
 		report, err := runTool(t, f, AnalyzeChangeImpactArgs{ChangeEvent: &change_events.TimeSeries{
 			Metric: map[string]string{"service_name": "checkout", "deployment_environment": "prod", "commit_message": "fix: pool leak", "comment": "urgent patch"},
