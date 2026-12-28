@@ -30,7 +30,7 @@ const (
 var descriptionBudgetOverrides = map[string]int{
 	"get_logs":         3926,
 	"get_service_logs": 2742,
-	"get_traces":       3236,
+	"get_traces":       3156,
 }
 
 // servedSizeBudgets allow exceptional definitions above the catalog default.
