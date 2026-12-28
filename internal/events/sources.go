@@ -184,6 +184,10 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	if params.Cursor != nil {
 		rawCursor = strings.TrimSpace(*params.Cursor)
 	}
+	rawSince := strings.TrimSpace(params.Since)
+	if rawCursor != "" && rawSince != "" {
+		return nil, NewEventsError(CodeInvalidParams, "cursor and since cannot be used together")
+	}
 	now := m.now().UTC()
 	owner := m.cursorOwner(ctx)
 	var prev cursorState
@@ -191,11 +195,20 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	truncated := false
 	truncationReason := ""
 	if isBootstrap {
+		sinceTime := now
+		if rawSince != "" {
+			parsed, sinceErr := parseBoundedSince(rawSince, now)
+			if sinceErr != nil {
+				return nil, sinceErr
+			}
+			sinceTime = parsed
+			isBootstrap = false
+		}
 		prev = cursorState{
 			Version: cursorVersion,
 			Event:   params.Name,
 			Owner:   owner,
-			SinceMs: now.UnixMilli(),
+			SinceMs: sinceTime.UnixMilli(),
 			State:   map[string]string{},
 		}
 	} else {

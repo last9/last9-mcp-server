@@ -284,3 +284,49 @@ func TestAPISubscriptionStoreSendsSealedTokenOnCreate(t *testing.T) {
 		t.Fatalf("authorization_context = %q, want the sealed token", got)
 	}
 }
+
+func TestParseBoundedSince(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+
+	valid, err := parseBoundedSince(now.Add(-30*time.Minute).Format(time.RFC3339), now)
+	if err != nil {
+		t.Fatalf("expected valid since, got %v", err)
+	}
+	if !valid.Equal(now.Add(-30 * time.Minute)) {
+		t.Fatalf("got %v, want %v", valid, now.Add(-30*time.Minute))
+	}
+	for _, bad := range []string{
+		"not-a-timestamp",
+		now.Add(-2 * time.Hour).Format(time.RFC3339),
+		now.Add(5 * time.Minute).Format(time.RFC3339),
+	} {
+		if _, err := parseBoundedSince(bad, now); err == nil {
+			t.Fatalf("parseBoundedSince(%q) = nil, want error", bad)
+		}
+	}
+}
+
+func TestWebhookDispatcherSkipsPausedBackoffAndInvestigationCompleted(t *testing.T) {
+	previousLogger := slog.Default()
+	handler := &webhookLogHandler{records: make(chan slog.Record, 16)}
+	slog.SetDefault(slog.New(handler))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	store := &countingListStore{subs: []SubscriptionRecord{
+		{ID: "sub-paused", EventName: EventAlertStateChanged, Status: "paused"},
+		{ID: "sub-backoff", EventName: EventAlertStateChanged, Status: "active", NextRetryAt: now.Add(time.Minute)},
+		{ID: "sub-inv", EventName: EventInvestigationCompleted, Status: "active"},
+	}}
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.now = func() time.Time { return now }
+	mgr.SetSubscriptionStoreForTests(store)
+
+	active, err := mgr.dispatchScheduledWebhooks(context.Background())
+	if active != 3 || err != nil {
+		t.Fatalf("dispatch = (%d, %v), want (3, nil)", active, err)
+	}
+	if got := len(handler.records); got != 0 {
+		t.Fatalf("skipped subscriptions logged %d records, want 0", got)
+	}
+}

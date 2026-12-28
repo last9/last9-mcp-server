@@ -26,6 +26,8 @@ const (
 	EventLoopRunCompleted = "last9.loop.run_completed"
 	// EventChangelogPublished fires when Last9 publishes a product changelog entry.
 	EventChangelogPublished = "last9.changelog.published"
+	// EventInvestigationCompleted fires when a supervisor-mithai investigation reaches a terminal state.
+	EventInvestigationCompleted = "last9.investigation.completed"
 )
 
 func allDeliveryModes() []string {
@@ -238,6 +240,32 @@ func fullCatalog() []EventDescriptor {
 					"title":   map[string]any{"type": "string"},
 					"url":     map[string]any{"type": "string"},
 					"excerpt": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        EventInvestigationCompleted,
+			Description: "Emits occurrences when a supervisor-mithai investigation reaches a terminal state (completed, failed, or timed_out). Pushed via webhook.",
+			Delivery:    []string{DeliveryModeWebhook},
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"service_name":   map[string]any{"type": "string", "description": "Optional service filter."},
+					"status":         map[string]any{"type": "string", "enum": []any{"completed", "failed", "timed_out"}, "description": "Optional terminal status filter."},
+					"alert_group_id": map[string]any{"type": "string", "description": "Optional alert group ID filter."},
+				},
+			},
+			PayloadSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"investigation_id": map[string]any{"type": "string"},
+					"status":           map[string]any{"type": "string"},
+					"summary":          map[string]any{"type": "string"},
+					"service_name":     map[string]any{"type": "string"},
+					"alert_group_id":   map[string]any{"type": "string"},
+					"completed_at":     map[string]any{"type": "string"},
+					"url":              map[string]any{"type": "string"},
 				},
 			},
 		},

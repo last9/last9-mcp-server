@@ -47,9 +47,11 @@ type SubscriptionRecord struct {
 	CallbackURL          string
 	Secret               string
 	Cursor               string
+	Status               string
 	RefreshBefore        string
 	ExpiresAt            time.Time
 	DeliveryStatus       string
+	NextRetryAt          time.Time
 	AuthorizationContext string
 }
 
@@ -420,13 +422,35 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if params.Cursor != nil {
 		initialCursor = strings.TrimSpace(*params.Cursor)
 	}
+	rawSince := strings.TrimSpace(params.Since)
+	if initialCursor != "" && rawSince != "" {
+		return nil, NewEventsError(CodeInvalidParams, "cursor and since cannot be used together")
+	}
 	if initialCursor == "" {
-		polled, err := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
-		if err != nil {
-			return nil, err
-		}
-		if polled.Cursor != nil {
-			initialCursor = *polled.Cursor
+		if rawSince != "" {
+			sinceTime, sinceErr := parseBoundedSince(rawSince, m.now().UTC())
+			if sinceErr != nil {
+				return nil, sinceErr
+			}
+			seeded, encErr := encodeCursor(cursorState{
+				Version: cursorVersion,
+				Event:   params.Name,
+				Owner:   m.cursorOwner(ctx),
+				SinceMs: sinceTime.UnixMilli(),
+				State:   map[string]string{},
+			}, m.cursorKey)
+			if encErr != nil {
+				return nil, encErr
+			}
+			initialCursor = seeded
+		} else {
+			polled, err := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
+			if err != nil {
+				return nil, err
+			}
+			if polled.Cursor != nil {
+				initialCursor = *polled.Cursor
+			}
 		}
 	} else {
 		_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), m.cursorOwner(ctx))
@@ -602,6 +626,12 @@ func (m *Manager) dispatchWebhooksPass(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			return len(subs), ctx.Err()
 		}
+		if sub.Status == "paused" || sub.EventName == EventInvestigationCompleted {
+			continue
+		}
+		if !sub.NextRetryAt.IsZero() && sub.NextRetryAt.After(m.now()) {
+			continue
+		}
 		dispatchCtx, err := m.subscriptionContext(ctx, sub)
 		if err != nil {
 			// A refused subscription is its owner's problem, not a dispatcher
@@ -656,6 +686,23 @@ func (m *Manager) durableCursor(raw, eventName string) (string, error) {
 		return "", err
 	}
 	return encodeCursor(state, m.cursorKey)
+}
+
+const maxSinceLookback = time.Hour
+
+func parseBoundedSince(raw string, now time.Time) (time.Time, error) {
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, NewEventsError(CodeInvalidParams, "since must be a valid RFC3339 timestamp")
+	}
+	parsed = parsed.UTC()
+	if parsed.After(now.Add(time.Minute)) {
+		return time.Time{}, NewEventsError(CodeInvalidParams, "since cannot be in the future")
+	}
+	if parsed.Before(now.Add(-maxSinceLookback)) {
+		return time.Time{}, NewEventsError(CodeInvalidParams, "since cannot be older than 1 hour")
+	}
+	return parsed, nil
 }
 
 // The callback URL is authenticated with the token because others in the
