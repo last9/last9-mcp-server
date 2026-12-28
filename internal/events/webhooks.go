@@ -591,7 +591,6 @@ func (m *Manager) Close() {
 	<-m.dispatchDone
 }
 
-// ListSubscriptions returns active subscriptions without exposing secrets or authorization_context.
 func (m *Manager) ListSubscriptions(ctx context.Context) (*ListSubscriptionsResult, error) {
 	records, err := m.store.ListActive(ctx)
 	if err != nil {
@@ -624,7 +623,6 @@ func (m *Manager) ListSubscriptions(ctx context.Context) (*ListSubscriptionsResu
 	}, nil
 }
 
-// TestSubscription triggers one synthetic signed event delivery to verify webhook routing and signature validation.
 func (m *Manager) TestSubscription(ctx context.Context, params *TestEventParams) (*TestEventResult, error) {
 	if params == nil || strings.TrimSpace(params.ID) == "" {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id"}
@@ -644,7 +642,6 @@ func (m *Manager) TestSubscription(ctx context.Context, params *TestEventParams)
 	return &res, nil
 }
 
-// Test calls POST /mcp_event_subscriptions/{id}/test on the Last9 API.
 func (s *APISubscriptionStore) Test(ctx context.Context, id string) (TestEventResult, error) {
 	res, err := apievents.TestSubscription(ctx, s.client(), id)
 	if isNotFound(err) {
@@ -662,7 +659,6 @@ func (s *APISubscriptionStore) Test(ctx context.Context, id string) (TestEventRe
 	}, nil
 }
 
-// Test delivers one synthetic signed event to an in-memory subscription.
 func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEventResult, error) {
 	s.mu.Lock()
 	record, ok := s.items[id]

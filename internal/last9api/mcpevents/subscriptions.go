@@ -154,7 +154,7 @@ func DeliverEvent(ctx context.Context, client *last9api.Client, in DeliverEventI
 	return out, nil
 }
 
-// TestSubscription calls POST /mcp_event_subscriptions/{id}/test to deliver one synthetic signed event.
+// TestSubscription calls POST /mcp_event_subscriptions/{id}/test.
 func TestSubscription(ctx context.Context, client *last9api.Client, subscriptionID string) (DeliverEventResponse, error) {
 	var out DeliverEventResponse
 	err := client.Do(ctx, "test event subscription",
