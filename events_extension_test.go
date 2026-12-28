@@ -27,6 +27,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// streamStartTimeout bounds HTTP events/stream calls that return as soon as the
+// server answers (an error, or the first active frame). Loaded -race CI runners
+// can take well over 100ms to get there; a passing run never waits this long.
+const streamStartTimeout = 5 * time.Second
+
 func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
 	server, err := buildServer(models.Config{})
 	if err != nil {
@@ -267,7 +272,7 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	}
 
 	// Raw SSE follows the same discovery revision gate as standard Events methods.
-	legacyCtx, legacyCancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	legacyCtx, legacyCancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer legacyCancel()
 	legacyReq, _ := http.NewRequestWithContext(legacyCtx, http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`))
 	legacyReq.Header.Set("Content-Type", "application/json")
@@ -568,7 +573,7 @@ func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 	}
 
 	valid := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-a"})
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer cancel()
 	resp, err := call(ctx, valid)
 	if err != nil {
@@ -656,7 +661,7 @@ func TestRawNarrowedEventsStreamBindsCursorToVerifiedCaller(t *testing.T) {
 		t.Fatalf("cross-caller stream response = %s", otherBody.String())
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer cancel()
 	same, err := call(ctx, userA)
 	if err != nil {
@@ -749,7 +754,7 @@ func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
 		t.Fatalf("cross-caller stream response = %s", otherBody.String())
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer cancel()
 	renewed, err := call(ctx, userA2)
 	if err != nil {
