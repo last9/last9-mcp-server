@@ -222,7 +222,7 @@ func TestServedSkillResourcesAreRendered(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %s: %v", resource.URI, err)
 			}
-			if strings.Contains(string(data), "{{") {
+			if strings.HasSuffix(resource.URI, ".md") && strings.Contains(string(data), "{{") {
 				t.Errorf("%s contains an unrendered template action", resource.URI)
 			}
 			if strings.HasSuffix(resource.URI, "/SKILL.md") {
@@ -282,6 +282,72 @@ func TestAgentSkillsRespectClaudeLimits(t *testing.T) {
 		}
 		if total > 400*1024 {
 			t.Errorf("%s = %d bytes, maximum is 400 KB", dir.Name(), total)
+		}
+	}
+}
+
+func TestSkillManifestIncludesScriptsAndReadResource(t *testing.T) {
+	server, err := buildServer(models.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*getSkillParams, *getSkillResult](client, "skills/get"); err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	cases := []struct {
+		skillURI    string
+		resourceURI string
+		mimeType    string
+	}{
+		{"skill://last9-api/SKILL.md", "skill://last9-api/scripts/last9.py", "text/x-python"},
+		{"skill://last9-emit-telemetry/SKILL.md", "skill://last9-emit-telemetry/scripts/last9-emit-telemetry.sh", "text/x-shellscript"},
+		{"skill://last9-cloudwatch/SKILL.md", "skill://last9-cloudwatch/references/billing.md", "text/markdown"},
+	}
+	for _, tc := range cases {
+		got, err := mcp.CallCustomMethod[*getSkillParams, *getSkillResult](context.Background(), cs, "skills/get", &getSkillParams{URI: tc.skillURI})
+		if err != nil {
+			t.Fatalf("skills/get %s: %v", tc.skillURI, err)
+		}
+		var found *skillResource
+		for i := range got.Skill.Resources {
+			if got.Skill.Resources[i].URI == tc.resourceURI {
+				found = &got.Skill.Resources[i]
+				break
+			}
+		}
+		if found == nil {
+			t.Fatalf("%s manifest missing %s", tc.skillURI, tc.resourceURI)
+		}
+		read, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: tc.resourceURI})
+		if err != nil {
+			t.Fatalf("resources/read %s: %v", tc.resourceURI, err)
+		}
+		if len(read.Contents) != 1 {
+			t.Fatalf("resources/read %s contents = %d, want 1", tc.resourceURI, len(read.Contents))
+		}
+		content := read.Contents[0]
+		if content.MIMEType != tc.mimeType {
+			t.Errorf("%s mimeType = %q, want %q", tc.resourceURI, content.MIMEType, tc.mimeType)
+		}
+		if len(content.Text) != found.Size {
+			t.Errorf("%s size = %d, manifest = %d", tc.resourceURI, len(content.Text), found.Size)
+		}
+		wantDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(content.Text)))
+		if wantDigest != found.Digest {
+			t.Errorf("%s digest = %q, manifest = %q", tc.resourceURI, wantDigest, found.Digest)
 		}
 	}
 }

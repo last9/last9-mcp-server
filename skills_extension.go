@@ -98,12 +98,13 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter, reg
 		byURI[skill.URI] = skill
 		for _, resource := range skill.Resources {
 			resource := resource
-			server.Server.AddResource(&mcp.Resource{URI: resource.URI, Name: resourceName(resource.URI), MIMEType: "text/markdown"}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			mimeType := skillResourceMIMEType(resource.URI)
+			server.Server.AddResource(&mcp.Resource{URI: resource.URI, Name: resourceName(resource.URI), MIMEType: mimeType}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 				data, err := readSkillResource(req.Params.URI)
 				if err != nil {
 					return nil, mcp.ResourceNotFoundError(req.Params.URI)
 				}
-				return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: "text/markdown", Text: string(data)}}}, nil
+				return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: mimeType, Text: string(data)}}}, nil
 			})
 		}
 	}
@@ -204,7 +205,7 @@ func loadSkillCatalog(filter toolsets.Filter, served, known toolsets.Set) ([]ski
 			if err != nil {
 				return err
 			}
-			if !skillReferencesAllowed(contents, served, known) {
+			if strings.HasSuffix(path, ".md") && !skillReferencesAllowed(contents, served, known) {
 				referencesAllowed = false
 			}
 			sum := sha256.Sum256(contents)
@@ -278,7 +279,23 @@ func readSkillPath(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !strings.HasSuffix(path, ".md") {
+		return contents, nil
+	}
 	return last9skills.Render(path, contents)
+}
+
+func skillResourceMIMEType(uri string) string {
+	switch {
+	case strings.HasSuffix(uri, ".md"):
+		return "text/markdown"
+	case strings.HasSuffix(uri, ".py"):
+		return "text/x-python"
+	case strings.HasSuffix(uri, ".sh"):
+		return "text/x-shellscript"
+	default:
+		return "text/plain"
+	}
 }
 
 func resourceName(uri string) string {
