@@ -237,13 +237,21 @@ type serviceCountScope struct {
 // summarizeServiceCounts runs every serviceSummaryQueried class over scope and
 // joins the results per (service, env).
 func summarizeServiceCounts(ctx context.Context, client *http.Client, cfg models.Config, scope serviceCountScope) (map[string]*ServiceSummaryRow, error) {
-	joined := map[string]*ServiceSummaryRow{}
-	for _, class := range serviceSummaryQueried {
-		series, err := fetchPromInstantSeries(ctx, client, cfg, "service summary "+class.key, class.query(scope.matcher, scope.windowMin), scope.end)
-		if err != nil {
-			return nil, err
+	seriesByClass := make([]apiPromInstantResp, len(serviceSummaryQueried))
+	queries := make([]func(context.Context) error, len(serviceSummaryQueried))
+	for i, class := range serviceSummaryQueried {
+		queries[i] = func(ctx context.Context) error {
+			var err error
+			seriesByClass[i], err = fetchPromInstantSeries(ctx, client, cfg, "service summary "+class.key, class.query(scope.matcher, scope.windowMin), scope.end)
+			return err
 		}
-		if err := mergeServiceSummarySeries(joined, series, class.set); err != nil {
+	}
+	if err := utils.RunOrdered(ctx, queries...); err != nil {
+		return nil, err
+	}
+	joined := map[string]*ServiceSummaryRow{}
+	for i, class := range serviceSummaryQueried {
+		if err := mergeServiceSummarySeries(joined, seriesByClass[i], class.set); err != nil {
 			return nil, err
 		}
 	}
