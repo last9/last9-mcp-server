@@ -49,3 +49,30 @@ func TestFitStepsEnvelopeOverLimit(t *testing.T) {
 		t.Fatalf("expected an error, got a %d-byte result", len(b))
 	}
 }
+
+// Each JSON string layer is decoded up to maxRedactDepth; one more is replaced, never
+// passed through undecoded, since its escapes could still hide a secret.
+func TestRedactOutputJSONStringDepthBound(t *testing.T) {
+	nest := func(n int) json.RawMessage {
+		s := `"ghp_abcdefghijklmnop1234"`
+		for range n {
+			b, _ := json.Marshal(s)
+			s = string(b)
+		}
+		return json.RawMessage(s)
+	}
+	// The top layer reads as text, so the token under maxRedactDepth wrappings is the deepest decoded.
+	for _, tc := range []struct {
+		layers int
+		want   string
+	}{
+		{maxRedactDepth - 1, "[redacted-credential]"},
+		{maxRedactDepth, "[redacted-credential]"},
+		{maxRedactDepth + 1, redactedNestedJSON},
+	} {
+		got := redactOutput(nest(tc.layers))
+		if !strings.Contains(got, tc.want) || strings.Contains(got, "ghp_") {
+			t.Errorf("%d layers: want %s and no token, got %s", tc.layers, tc.want, got)
+		}
+	}
+}

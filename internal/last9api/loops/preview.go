@@ -182,51 +182,67 @@ func compactOutputPreview(raw json.RawMessage) string {
 	return string(runes[:maxOutputPreviewRunes-1]) + truncationMarker
 }
 
+// maxRedactDepth bounds how many JSON layers held in strings redaction decodes. Deeper
+// layers are replaced, since an undecoded layer can still hide an escaped secret.
+const maxRedactDepth = 8
+
+const redactedNestedJSON = "[redacted-nested-json]"
+
 // redactOutput redacts a decoded step output, since JSON escapes (\/ or escaped letters)
-// hide secrets from patterns run over raw text: the loops key policy, then redactText on
-// every string and key, re-encoded without HTML escaping. A string output reads as text.
+// hide secrets from patterns run over raw text. A string output reads as text.
 func redactOutput(raw json.RawMessage) string {
+	return redactJSON(raw, 0)
+}
+
+// redactJSON redacts one JSON layer: the loops key policy, then redactText on every
+// string and key, re-encoded without HTML escaping. A string reads as text at the top
+// layer and stays a JSON string literal inside another string.
+func redactJSON(raw json.RawMessage, depth int) string {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
 	if dec.Decode(&v) != nil {
 		return utils.RedactUpstreamText(string(raw))
 	}
-	if s, ok := v.(string); ok {
-		return redactText(s)
+	if s, ok := v.(string); ok && depth == 0 {
+		return redactText(s, depth)
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if enc.Encode(redactStrings(redactValue(v))) != nil {
+	if enc.Encode(redactStrings(redactValue(v), depth)) != nil {
 		return ""
 	}
 	return strings.TrimSuffix(buf.String(), "\n")
 }
 
-// redactText redacts a decoded string. One holding a JSON object or array is redacted
-// as structured output, since its own escapes would survive one decode.
-func redactText(s string) string {
-	if t := strings.TrimSpace(s); t != "" && (t[0] == '{' || t[0] == '[') && json.Valid([]byte(t)) {
-		return redactOutput(json.RawMessage(t))
+// redactText redacts a decoded string. One holding JSON (an object, array or string
+// literal) is redacted as its own layer, since its escapes would survive one decode.
+func redactText(s string, depth int) string {
+	t := strings.TrimSpace(s)
+	if t == "" || !strings.ContainsAny(t[:1], `{["`) || !json.Valid([]byte(t)) {
+		return utils.RedactUpstreamText(s)
 	}
-	return utils.RedactUpstreamText(s)
+	if depth >= maxRedactDepth {
+		return redactedNestedJSON
+	}
+	return redactJSON(json.RawMessage(t), depth+1)
 }
 
 // redactStrings applies redactText to every string and object key in a decoded JSON value.
-func redactStrings(v any) any {
+func redactStrings(v any, depth int) any {
 	switch t := v.(type) {
 	case string:
-		return redactText(t)
+		return redactText(t, depth)
 	case []any:
 		for i, item := range t {
-			t[i] = redactStrings(item)
+			t[i] = redactStrings(item, depth)
 		}
 		return t
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, item := range t {
-			out[redactText(k)] = redactStrings(item)
+			out[redactText(k, depth)] = redactStrings(item, depth)
 		}
 		return out
 	}
