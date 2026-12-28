@@ -3,6 +3,7 @@ package apm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -157,6 +159,80 @@ func TestGetDatabaseServerMetricsHandler_MongoDBOTelVariant(t *testing.T) {
 	for _, query := range queries {
 		if !strings.Contains(query, " by (host_name)") {
 			t.Errorf("OTel MongoDB query is not grouped by host_name: %s", query)
+		}
+	}
+}
+
+// mongodbreceiver labels an instance by server_address and server_port, not host_name.
+// The fake keeps only the labels a query groups by (then applies its label_join), so
+// grouping by a label the receiver does not emit collapses every instance into one key.
+func TestGetDatabaseServerMetricsHandler_MongoDBOTelKeysEachInstance(t *testing.T) {
+	stored := []map[string]string{
+		{"server_address": "mongo-a", "server_port": "27017", "database": "orders"},
+		{"server_address": "mongo-a", "server_port": "27018", "database": "orders"},
+	}
+	labelJoin := regexp.MustCompile(`^label_join\((.*), '(\w+)', '([^']*)', '(\w+)', '(\w+)'\)$`)
+	outerBy := regexp.MustCompile(`^\w+ by \(([^)]*)\)`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+			Query   string   `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			if strings.Contains(strings.Join(body.Matches, ""), "mongodb_connection_count") {
+				json.NewEncoder(w).Encode([]string{"mongodb_connection_count"})
+				return
+			}
+			json.NewEncoder(w).Encode([]string{})
+			return
+		}
+
+		query, joinTo, joinSep, joinFrom := body.Query, "", "", []string(nil)
+		if m := labelJoin.FindStringSubmatch(query); m != nil {
+			query, joinTo, joinSep, joinFrom = m[1], m[2], m[3], m[4:]
+		}
+		m := outerBy.FindStringSubmatch(query)
+		if m == nil {
+			t.Errorf("OTel MongoDB query is not grouped: %s", body.Query)
+			json.NewEncoder(w).Encode([]any{})
+			return
+		}
+		seen := map[string]bool{}
+		out := []map[string]any{}
+		for i, series := range stored {
+			labels := map[string]string{}
+			for _, name := range strings.Split(m[1], ", ") {
+				if v, ok := series[name]; ok {
+					labels[name] = v
+				}
+			}
+			if joinTo != "" {
+				var parts []string
+				for _, name := range joinFrom {
+					parts = append(parts, labels[name])
+				}
+				labels[joinTo] = strings.Join(parts, joinSep)
+			}
+			if key := fmt.Sprint(labels); !seen[key] {
+				seen[key] = true
+				out = append(out, map[string]any{"metric": labels, "value": []any{1700000000, strconv.Itoa(i + 1)}})
+			}
+		}
+		json.NewEncoder(w).Encode(out)
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "mongodb")
+	if db.Variant != "otel_receiver" {
+		t.Fatalf("variant = %q, want otel_receiver", db.Variant)
+	}
+	want := map[string]any{"mongo-a:27017": float64(1), "mongo-a:27018": float64(2)}
+	for _, km := range dbExporterConfigs["mongodb"].Variants[0].KeyMetrics {
+		if got := db.Metrics[km.Name]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %v, want %v", km.Name, got, want)
 		}
 	}
 }
