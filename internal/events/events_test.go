@@ -2896,6 +2896,83 @@ func TestRunStreamSpecConformance(t *testing.T) {
 			t.Fatalf("events=%v activeCount=%d heartbeatCount=%d, want 1 active and >=2 heartbeats", sender.events, activeCount, heartbeatCount)
 		}
 	})
+
+	t.Run("mid_stream_overflow_gap_with_events_reconnect_recovers_batch", func(t *testing.T) {
+		const totalRules = maxStateEntries + 5
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			rules := []map[string]any{}
+			if calls.Add(1) >= 2 {
+				for i := range totalRules {
+					rules = append(rules, map[string]any{
+						"alert_group_id": "ag",
+						"rule_id":        fmt.Sprintf("r-%04d", i),
+						"rule_name":      "Rule",
+						"state":          "firing",
+						"alerts":         []any{},
+					})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": rules,
+			})
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetStreamTimingForTests(10, 5000)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		var gapCursor *string
+		var activeSeen atomic.Int32
+		sender := &recordingSender{}
+		hook := &callbackSender{
+			recordingSender: sender,
+			onSend: func(method string, params any) {
+				if method == NotifyActive && activeSeen.Add(1) == 2 {
+					ap := params.(ActiveNotificationParams)
+					gapCursor = ap.Cursor
+					cancel()
+				}
+			},
+		}
+		if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: "gap-reconnect-1",
+		}, hook); err != nil {
+			t.Fatal(err)
+		}
+		if gapCursor == nil {
+			t.Fatalf("did not capture mid-stream gap cursor")
+		}
+
+		// Reconnect from the gap active frame's cursor and drain all pages.
+		received := map[string]struct{}{}
+		reconnectCursor := gapCursor
+		for range 10 {
+			polled, err := mgr.Poll(context.Background(), &PollEventsParams{
+				Name:   EventAlertStateChanged,
+				Cursor: reconnectCursor,
+			})
+			if err != nil {
+				t.Fatalf("reconnect Poll failed: %v", err)
+			}
+			for _, ev := range polled.Events {
+				if id, ok := ev.Data["rule_id"].(string); ok {
+					received[id] = struct{}{}
+				}
+			}
+			reconnectCursor = polled.Cursor
+			if len(polled.Events) == 0 {
+				break
+			}
+		}
+		if len(received) != totalRules {
+			t.Fatalf("recovered %d of %d firing rules after reconnecting from gap frame cursor", len(received), totalRules)
+		}
+	})
 }
 
 type callbackSender struct {

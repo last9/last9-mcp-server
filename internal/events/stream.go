@@ -137,8 +137,13 @@ func RunStream(
 
 			gap := polled.Truncated && polled.Meta["truncationReason"] != "batch_capped"
 			if gap && !inGap {
+				// Events in this batch are still unsent, so a reconnect must not start past them.
+				gapCursor := polled.acceptedCursor
+				if len(polled.Events) == 0 {
+					gapCursor = polled.Cursor
+				}
 				if sendErr := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{
-					Cursor: polled.Cursor, Truncated: true,
+					Cursor: gapCursor, Truncated: true,
 					HeartbeatMs: heartbeatInterval.Milliseconds(), Meta: meta,
 				}); sendErr != nil {
 					return nil, sendErr
