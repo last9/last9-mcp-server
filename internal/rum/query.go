@@ -121,7 +121,12 @@ func rumErrorFilter() cond {
 	}}
 }
 
-const mobileFingerprintPrefix = "mobile:"
+const (
+	mobileFingerprintPrefix = "mobile:"
+	// Each split copies the fingerprint into the query, so past this many colons
+	// errorIssueFilter matches the fingerprint exactly instead of splitting it.
+	maxMobileFingerprintColons = 16
+)
 
 // mobileErrorSpans are the native mobile errors: they carry no web
 // fingerprint, so get_rum_errors names their issues with mobileFingerprint.
@@ -136,7 +141,7 @@ func mobileFingerprint(typ, spanName string) string {
 // errorIssueFilter keeps the spans of one get_rum_errors issue. A mobile type
 // or span name can contain a colon, so every split of the fingerprint is tried.
 func errorIssueFilter(fp string) []cond {
-	if rest, ok := strings.CutPrefix(fp, mobileFingerprintPrefix); ok {
+	if rest, ok := strings.CutPrefix(fp, mobileFingerprintPrefix); ok && strings.Count(rest, ":") <= maxMobileFingerprintColons {
 		var splits []any
 		for i := 1; i < len(rest)-1; i++ {
 			if rest[i] == ':' {

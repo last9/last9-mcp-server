@@ -124,6 +124,23 @@ func TestSearchRUMSessionsFiltersByMobileErrorIssue(t *testing.T) {
 	}
 }
 
+func TestSearchRUMSessionsCapsMobileFingerprintSplits(t *testing.T) {
+	for _, colons := range []int{maxMobileFingerprintColons, maxMobileFingerprintColons + 1} {
+		span := mobileErrorSpan("crash", strings.Repeat("ns:", colons-1)+"Error", "")
+		fp := mobileIssueFingerprint(t, span)
+		web := rumWebErrorSpan()
+		web["attributes['l9.error.fingerprint']"] = fp
+		filter, _ := searchRUMSessionFilters(t, SearchRUMSessionsArgs{App: rumTestMobileApp, ErrorFingerprint: fp})
+		split := colons <= maxMobileFingerprintColons
+		if got := spanMatches(t, filter, span); got != split {
+			t.Errorf("fingerprint with %d colons: match of its mobile span = %t, want %t", colons, got, split)
+		}
+		if got := spanMatches(t, filter, web); got == split {
+			t.Errorf("fingerprint with %d colons: match of a web span carrying it = %t, want %t", colons, got, !split)
+		}
+	}
+}
+
 const rumTestMobileApp = "shop-ios"
 
 // rumSpan holds one span's fields under the names RUM pipelines filter on. An
