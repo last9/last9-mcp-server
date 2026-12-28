@@ -95,6 +95,7 @@ func TestAPISubscriptionStoreReportsUncertainWriteOutcome(t *testing.T) {
 			_, createWithID := store.CreateOrRefresh(context.Background(), SubscriptionRecord{ID: "sub-1", EventName: EventChangeEventRecorded})
 			_, createWithoutID := store.CreateOrRefresh(context.Background(), SubscriptionRecord{EventName: EventChangeEventRecorded})
 			deleteErr := store.Delete(context.Background(), "sub-1")
+			_, testErr := store.Test(context.Background(), "sub-1")
 			cases := []struct {
 				name string
 				err  error
@@ -103,6 +104,7 @@ func TestAPISubscriptionStoreReportsUncertainWriteOutcome(t *testing.T) {
 				{"subscribe with id", createWithID, []string{"events/subscribe may or may not have been applied", `Retry events/subscribe with id "sub-1"`}},
 				{"subscribe without id", createWithoutID, []string{"events/subscribe may or may not have been applied", "server-assigned id", "Retry with an explicit id"}},
 				{"unsubscribe", deleteErr, []string{"events/unsubscribe may or may not have been applied", `Retry events/unsubscribe with id "sub-1"`, "subscription not found"}},
+				{"test", testErr, []string{"events/test may or may not have been applied", "events/subscriptions/list", "callback", "fresh synthetic event"}},
 			}
 			for _, tc := range cases {
 				var rpcErr *jsonrpc.Error
