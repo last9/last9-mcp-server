@@ -61,5 +61,15 @@
       "cursor": "cur-1"
     },
     "conflict_status": 409
+  },
+  "test_subscription": {
+    "method": "POST",
+    "path": "/mcp_event_subscriptions/11111111-1111-4111-8111-111111111111/test",
+    "response": {
+      "delivered": true,
+      "subscription_id": "11111111-1111-4111-8111-111111111111",
+      "event_id": "evt_test_11111111-1111-4111-8111-111111111111",
+      "delivery_status": "healthy"
+    }
   }
 }

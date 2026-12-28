@@ -163,6 +163,51 @@ type UnsubscribeEventsResult struct {
 	ResultType string `json:"resultType"`
 }
 
+// ListSubscriptionsParams are the parameters for events/subscriptions/list.
+type ListSubscriptionsParams struct {
+	mcp.ParamsBase
+}
+
+// SubscriptionSummary exposes non-secret webhook subscription metadata to callers.
+type SubscriptionSummary struct {
+	ID              string          `json:"id"`
+	EventName       string          `json:"eventName"`
+	Arguments       json.RawMessage `json:"arguments,omitempty"`
+	CallbackURL     string          `json:"callbackUrl"`
+	Cursor          string          `json:"cursor,omitempty"`
+	Status          string          `json:"status,omitempty"`
+	DeliveryStatus  string          `json:"deliveryStatus,omitempty"`
+	RefreshBefore   string          `json:"refreshBefore,omitempty"`
+	ExpiresAt       string          `json:"expiresAt,omitempty"`
+	LastDeliveredAt string          `json:"lastDeliveredAt,omitempty"`
+	LastError       string          `json:"lastError,omitempty"`
+	FailureCount    int             `json:"failureCount,omitempty"`
+}
+
+// ListSubscriptionsResult is the response payload for events/subscriptions/list.
+type ListSubscriptionsResult struct {
+	mcp.ResultBase
+	ResultType    string                `json:"resultType"`
+	Subscriptions []SubscriptionSummary `json:"subscriptions"`
+}
+
+// TestEventParams are the parameters for events/test.
+type TestEventParams struct {
+	mcp.ParamsBase
+	ID string `json:"id"`
+}
+
+// TestEventResult is the response payload for events/test.
+type TestEventResult struct {
+	mcp.ResultBase
+	ResultType     string `json:"resultType"`
+	Delivered      bool   `json:"delivered"`
+	SubscriptionID string `json:"subscriptionId"`
+	EventID        string `json:"eventId"`
+	DeliveryStatus string `json:"deliveryStatus,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
 // ActiveNotificationParams is sent as notifications/events/active when a stream starts.
 type ActiveNotificationParams struct {
 	Cursor      *string        `json:"cursor"`

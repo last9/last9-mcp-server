@@ -284,3 +284,76 @@ func TestAPISubscriptionStoreSendsSealedTokenOnCreate(t *testing.T) {
 		t.Fatalf("authorization_context = %q, want the sealed token", got)
 	}
 }
+
+func TestListSubscriptionsOmitsSecretsAndAuthorizationContext(t *testing.T) {
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	store := &countingListStore{subs: []SubscriptionRecord{
+		{
+			ID:                   "sub-1",
+			EventName:            EventAlertStateChanged,
+			CallbackURL:          "https://client.example.com/hook",
+			Secret:               "whsec_super_secret",
+			AuthorizationContext: "sealed-caller-token",
+			Status:               "active",
+			DeliveryStatus:       "healthy",
+			RefreshBefore:        now.Add(58 * time.Minute).Format(time.RFC3339),
+			ExpiresAt:            now.Add(time.Hour),
+			FailureCount:         1,
+			LastError:            "temporary 503",
+		},
+	}}
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(store)
+
+	res, err := mgr.ListSubscriptions(context.Background())
+	if err != nil {
+		t.Fatalf("ListSubscriptions failed: %v", err)
+	}
+	if len(res.Subscriptions) != 1 {
+		t.Fatalf("subscriptions len = %d, want 1", len(res.Subscriptions))
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"whsec_super_secret", "sealed-caller-token", "authorization_context", "authorizationContext", "secret"} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Fatalf("ListSubscriptions JSON leaked %q: %s", forbidden, raw)
+		}
+	}
+}
+
+func TestTestSubscriptionViaMemoryStore(t *testing.T) {
+	var receivedBody []byte
+	var receivedSig string
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedSig = r.Header.Get("webhook-signature")
+		receivedBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hook.Close()
+
+	store := NewMemorySubscriptionStore()
+	store.httpClient = hook.Client()
+	store.items["sub-test-1"] = SubscriptionRecord{
+		ID:             "sub-test-1",
+		EventName:      EventAlertStateChanged,
+		CallbackURL:    hook.URL,
+		Secret:         "whsec_c2VjcmV0",
+		DeliveryStatus: "healthy",
+		ExpiresAt:      time.Now().UTC().Add(time.Hour),
+	}
+	mgr := NewManager(hook.Client(), models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(store)
+
+	res, err := mgr.TestSubscription(context.Background(), &TestEventParams{ID: "sub-test-1"})
+	if err != nil {
+		t.Fatalf("TestSubscription failed: %v", err)
+	}
+	if !res.Delivered || res.SubscriptionID != "sub-test-1" || !strings.HasPrefix(res.EventID, "evt_test_") {
+		t.Fatalf("unexpected TestSubscription result: %+v", res)
+	}
+	if !strings.HasPrefix(receivedSig, "v1,") || !strings.Contains(string(receivedBody), `"synthetic":true`) {
+		t.Fatalf("unexpected webhook delivery: sig=%q body=%s", receivedSig, receivedBody)
+	}
+}

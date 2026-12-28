@@ -47,9 +47,13 @@ type SubscriptionRecord struct {
 	CallbackURL          string
 	Secret               string
 	Cursor               string
+	Status               string
 	RefreshBefore        string
 	ExpiresAt            time.Time
 	DeliveryStatus       string
+	LastDeliveredAt      string
+	LastError            string
+	FailureCount         int
 	AuthorizationContext string
 }
 
@@ -183,9 +187,13 @@ func (s *APISubscriptionStore) ListActive(ctx context.Context) ([]SubscriptionRe
 			Arguments:            item.Arguments,
 			CallbackURL:          item.CallbackURL,
 			Cursor:               item.Cursor,
+			Status:               item.Status,
 			RefreshBefore:        item.RefreshBefore,
 			ExpiresAt:            expiresAt,
 			DeliveryStatus:       item.DeliveryStatus,
+			LastDeliveredAt:      item.LastDeliveredAt,
+			LastError:            item.LastError,
+			FailureCount:         item.FailureCount,
 			AuthorizationContext: item.AuthorizationContext,
 		})
 	}
@@ -573,6 +581,119 @@ func (m *Manager) Close() {
 	}
 	m.dispatchCancel()
 	<-m.dispatchDone
+}
+
+// ListSubscriptions returns active subscriptions without exposing secrets or authorization_context.
+func (m *Manager) ListSubscriptions(ctx context.Context) (*ListSubscriptionsResult, error) {
+	records, err := m.store.ListActive(ctx)
+	if err != nil {
+		return nil, err
+	}
+	summaries := make([]SubscriptionSummary, 0, len(records))
+	for _, r := range records {
+		expiresAt := ""
+		if !r.ExpiresAt.IsZero() {
+			expiresAt = r.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		summaries = append(summaries, SubscriptionSummary{
+			ID:              r.ID,
+			EventName:       r.EventName,
+			Arguments:       r.Arguments,
+			CallbackURL:     r.CallbackURL,
+			Cursor:          r.Cursor,
+			Status:          r.Status,
+			DeliveryStatus:  r.DeliveryStatus,
+			RefreshBefore:   r.RefreshBefore,
+			ExpiresAt:       expiresAt,
+			LastDeliveredAt: r.LastDeliveredAt,
+			LastError:       r.LastError,
+			FailureCount:    r.FailureCount,
+		})
+	}
+	return &ListSubscriptionsResult{
+		ResultType:    "complete",
+		Subscriptions: summaries,
+	}, nil
+}
+
+// TestSubscription triggers one synthetic signed event delivery to verify webhook routing and signature validation.
+func (m *Manager) TestSubscription(ctx context.Context, params *TestEventParams) (*TestEventResult, error) {
+	if params == nil || strings.TrimSpace(params.ID) == "" {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id"}
+	}
+	id := strings.TrimSpace(params.ID)
+	tester, ok := m.store.(interface {
+		Test(ctx context.Context, id string) (TestEventResult, error)
+	})
+	if !ok {
+		return nil, NewEventsError(CodeUnsupported, "synthetic webhook testing is unavailable", webhookUnavailableErrorData())
+	}
+	res, err := tester.Test(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	res.ResultType = "complete"
+	return &res, nil
+}
+
+// Test calls POST /mcp_event_subscriptions/{id}/test on the Last9 API.
+func (s *APISubscriptionStore) Test(ctx context.Context, id string) (TestEventResult, error) {
+	res, err := apievents.TestSubscription(ctx, s.client(), id)
+	if err != nil {
+		var upstreamErr *utils.UpstreamHTTPError
+		if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
+			return TestEventResult{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+		}
+		return TestEventResult{}, err
+	}
+	return TestEventResult{
+		ResultType:     "complete",
+		Delivered:      res.Delivered,
+		SubscriptionID: res.SubscriptionID,
+		EventID:        res.EventID,
+		DeliveryStatus: res.DeliveryStatus,
+	}, nil
+}
+
+// Test delivers one synthetic signed event to an in-memory subscription.
+func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEventResult, error) {
+	s.mu.Lock()
+	record, ok := s.items[id]
+	s.mu.Unlock()
+	if !ok {
+		return TestEventResult{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+	}
+	eventID := "evt_test_" + id
+	body, err := json.Marshal(map[string]any{
+		"eventId":   eventID,
+		"name":      record.EventName,
+		"timestamp": s.now().UTC().Format(time.RFC3339Nano),
+		"data": map[string]any{
+			"synthetic":       true,
+			"subscription_id": record.ID,
+			"event_name":      record.EventName,
+		},
+	})
+	if err != nil {
+		return TestEventResult{}, err
+	}
+	if _, err := s.postSigned(ctx, record, eventID, body); err != nil {
+		return TestEventResult{
+			ResultType:     "complete",
+			Delivered:      false,
+			SubscriptionID: record.ID,
+			EventID:        eventID,
+			DeliveryStatus: "failing",
+			Error:          err.Error(),
+		}, nil
+	}
+	return TestEventResult{
+		ResultType:     "complete",
+		Delivered:      true,
+		SubscriptionID: record.ID,
+		EventID:        eventID,
+		DeliveryStatus: record.DeliveryStatus,
+	}, nil
 }
 
 // Unsubscribe removes an active webhook subscription.

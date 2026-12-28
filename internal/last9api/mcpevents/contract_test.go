@@ -20,7 +20,7 @@ const (
 	subscriptionContractPath = "../../../contracts/mcp-event-subscriptions-v1.json"
 	// The API vendors the same file and pins the same hash, so neither side can
 	// change the shape alone. Update both together.
-	subscriptionContractSHA256 = "e8d8a91c9e2f73af1f2fd9992630a73139a890c8cd1e011bc43e30b55796b828"
+	subscriptionContractSHA256 = "2d8168d886d2242019af608b971196ae36d4f9864a94fbb5342fdaea22033b0f"
 )
 
 type contractCall struct {
@@ -36,6 +36,7 @@ type subscriptionContract struct {
 	CreateSubscription contractCall `json:"create_subscription"`
 	ListSubscriptions  contractCall `json:"list_subscriptions"`
 	DeliverEvent       contractCall `json:"deliver_event"`
+	TestSubscription   contractCall `json:"test_subscription"`
 }
 
 func loadSubscriptionContract(t *testing.T) subscriptionContract {
@@ -154,4 +155,19 @@ func TestDeliverEventMatchesContract(t *testing.T) {
 		t.Fatalf("DeliverEvent error = %v, want ErrCallbackReplaced", err)
 	}
 	assertSameJSON(t, "deliver request", *sent, call.Request)
+}
+
+func TestTestSubscriptionMatchesContract(t *testing.T) {
+	call := loadSubscriptionContract(t).TestSubscription
+	client, _ := contractServer(t, call, http.StatusOK)
+
+	res, err := TestSubscription(context.Background(), client, "11111111-1111-4111-8111-111111111111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "test response", got, call.Response)
 }
