@@ -1,4 +1,4 @@
-List label values. Required: label (name) and match_query (PromQL selector). Explicit RFC3339 start_time_iso and end_time_iso override lookback_minutes. Omit lookback_minutes by default; one named metric with no data retries 60 to 5760 minutes for sparse metrics.
+List label values. Required: label (name) and match_query (PromQL selector). Explicit RFC3339 start_time_iso and end_time_iso override lookback_minutes. For sparse metrics omit unspecified bounds. One named metric with no data retries from 60 to 5760 minutes.
 
 ## When to use
 Find values before filtering.

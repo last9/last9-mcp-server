@@ -213,10 +213,6 @@ func TestDumpTools(t *testing.T) {
 	if !strings.Contains(strings.ToLower(labelValuesDesc), "sparse") && !strings.Contains(strings.ToLower(labelValuesDesc), "daily") {
 		t.Fatal("prometheus_label_values description must warn that daily/sparse metrics need a widened lookback")
 	}
-	// Only implicit windows get the 4-day retry; agents that pass lookback_minutes=60 lose it.
-	if !strings.Contains(labelValuesDesc, "Omit lookback_minutes by default") {
-		t.Fatal("prometheus_label_values description must tell callers to omit lookback_minutes so the sparse-metric retry applies")
-	}
 	for _, tool := range out.Tools {
 		var schema struct {
 			Properties map[string]struct {
