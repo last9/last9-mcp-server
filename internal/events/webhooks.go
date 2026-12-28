@@ -701,7 +701,7 @@ func parseBoundedSince(raw string, now time.Time) (time.Time, error) {
 		return time.Time{}, NewEventsError(CodeInvalidParams, "since must be a valid RFC3339 timestamp")
 	}
 	parsed = parsed.UTC()
-	if parsed.After(now.Add(time.Minute)) {
+	if parsed.After(now) {
 		return time.Time{}, NewEventsError(CodeInvalidParams, "since cannot be in the future")
 	}
 	if parsed.Before(now.Add(-maxSinceLookback)) {
