@@ -110,7 +110,14 @@ func (s *APISubscriptionStore) CreateOrRefresh(ctx context.Context, record Subsc
 		}
 		return SubscriptionRecord{}, err
 	}
+	return recordFromAPI(sub), nil
+}
+
+// recordFromAPI is the one mapping from the API's subscription to the
+// dispatcher's record, so create and list cannot drift apart.
+func recordFromAPI(sub apievents.Subscription) SubscriptionRecord {
 	expiresAt, _ := time.Parse(time.RFC3339, sub.ExpiresAt)
+	nextRetryAt, _ := time.Parse(time.RFC3339, sub.NextRetryAt)
 	return SubscriptionRecord{
 		ID:                   sub.ID,
 		EventName:            sub.EventName,
@@ -121,8 +128,9 @@ func (s *APISubscriptionStore) CreateOrRefresh(ctx context.Context, record Subsc
 		RefreshBefore:        sub.RefreshBefore,
 		ExpiresAt:            expiresAt,
 		DeliveryStatus:       sub.DeliveryStatus,
+		NextRetryAt:          nextRetryAt,
 		AuthorizationContext: sub.AuthorizationContext,
-	}, nil
+	}
 }
 
 func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
@@ -179,19 +187,7 @@ func (s *APISubscriptionStore) ListActive(ctx context.Context) ([]SubscriptionRe
 	}
 	records := make([]SubscriptionRecord, 0, len(items))
 	for _, item := range items {
-		expiresAt, _ := time.Parse(time.RFC3339, item.ExpiresAt)
-		records = append(records, SubscriptionRecord{
-			ID:                   item.ID,
-			EventName:            item.EventName,
-			Arguments:            item.Arguments,
-			CallbackURL:          item.CallbackURL,
-			Cursor:               item.Cursor,
-			Status:               item.Status,
-			RefreshBefore:        item.RefreshBefore,
-			ExpiresAt:            expiresAt,
-			DeliveryStatus:       item.DeliveryStatus,
-			AuthorizationContext: item.AuthorizationContext,
-		})
+		records = append(records, recordFromAPI(item))
 	}
 	return records, nil
 }

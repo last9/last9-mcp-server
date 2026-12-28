@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- MCP Events: `events/poll` and `events/subscribe` accept `since` (RFC3339, at most 1 hour ago, not combinable with `cursor`) to start from an earlier point instead of the current watermark; the first poll from `since` omits events dated before it. The webhook dispatcher now skips subscriptions the API reports `paused`. New webhook-only event `last9.investigation.completed`, listed under the `alerts` toolset and omitted on read-only servers; it is delivered by the API, so this server only records its subscriptions (#1056).
+- MCP Events: `events/poll` and `events/subscribe` accept `since` (RFC3339, at most 1 hour ago, not combinable with `cursor`) to start from an earlier point instead of the current watermark; the first poll from `since` omits events dated before it. The webhook dispatcher now skips subscriptions the API reports `paused` or in backoff until their `next_retry_at`. New webhook-only event `last9.investigation.completed`, listed under the `alerts` toolset and omitted on read-only servers; it is delivered by the API, so this server only records its subscriptions (#1056).
 
 ### Fixed
 - `diagnose-error-rate` and the shared `logNovelty` partial now emphasize always running `get_emerging_log_patterns` and `get_log_patterns` before raw logs (never passing `severity_filters` when `severity_set` is `none`/`partial`, nor `body_filters` when it is `all`), and running the `get_logs` count aggregate only when `get_log_patterns` has not already identified the dominant error. `diagnose-error-rate` also holds its report until both log-pattern calls return, because agents often reported from exceptions alone (0 tool tokens) (#1050).

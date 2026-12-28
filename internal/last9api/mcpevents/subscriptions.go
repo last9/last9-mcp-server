@@ -45,6 +45,7 @@ type Subscription struct {
 	RefreshBefore        string          `json:"refresh_before"`
 	ExpiresAt            string          `json:"expires_at"`
 	LastDeliveredAt      string          `json:"last_delivered_at,omitempty"`
+	NextRetryAt          string          `json:"next_retry_at,omitempty"`
 	LastError            string          `json:"last_error,omitempty"`
 	FailureCount         int             `json:"failure_count"`
 	AuthorizationContext string          `json:"authorization_context,omitempty"`
