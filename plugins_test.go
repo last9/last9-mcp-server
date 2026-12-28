@@ -26,8 +26,20 @@ func TestCursorPluginBundle(t *testing.T) {
 	if got := manifest["name"]; got != "last9" {
 		t.Fatalf("name = %v, want last9", got)
 	}
+	if got := manifest["displayName"]; got != "Last9 Observability" {
+		t.Fatalf("displayName = %v, want Last9 Observability", got)
+	}
+	if got := manifest["logo"]; got != "assets/logo.png" {
+		t.Fatalf("logo = %v, want assets/logo.png", got)
+	}
+	if _, err := os.Stat(filepath.Join("plugins", "cursor", "assets", "logo.png")); err != nil {
+		t.Fatalf("cursor logo missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join("plugins", "cursor", ".mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf("plugins/cursor/.mcp.json must not exist, got err=%v", err)
+	}
 
-	mcpData, err := os.ReadFile(filepath.Join("plugins", "cursor", ".mcp.json"))
+	mcpData, err := os.ReadFile(filepath.Join("plugins", "cursor", "mcp.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

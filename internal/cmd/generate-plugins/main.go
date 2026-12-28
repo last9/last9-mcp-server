@@ -52,7 +52,15 @@ func generate(out, toolsPath string) error {
 	if err := writeJSON(filepath.Join(out, "claude", ".claude-plugin", "plugin.json"), manifest("last9")); err != nil {
 		return err
 	}
-	if err := writeJSON(filepath.Join(out, "cursor", ".cursor-plugin", "plugin.json"), manifest("last9")); err != nil {
+	cursorManifest := manifest("last9")
+	cursorManifest["displayName"] = "Last9 Observability"
+	cursorManifest["description"] = "Build and debug with live production context from Last9: logs, metrics, traces, and profiles in Cursor."
+	cursorManifest["keywords"] = []string{"observability", "opentelemetry", "logs", "metrics", "traces", "profiles", "profiling", "monitoring", "apm", "incident-response", "sre"}
+	cursorManifest["logo"] = "assets/logo.png"
+	if err := writeJSON(filepath.Join(out, "cursor", ".cursor-plugin", "plugin.json"), cursorManifest); err != nil {
+		return err
+	}
+	if err := copyTree("internal/pluginbundle/cursor", filepath.Join(out, "cursor")); err != nil {
 		return err
 	}
 	codexManifest := manifest("last9")
@@ -76,7 +84,7 @@ func generate(out, toolsPath string) error {
 			return err
 		}
 	}
-	if err := writeJSON(filepath.Join(out, "cursor", ".mcp.json"), map[string]any{
+	if err := writeJSON(filepath.Join(out, "cursor", "mcp.json"), map[string]any{
 		"mcpServers": map[string]any{"last9": map[string]string{"type": "http", "url": cursorServerURL}},
 	}); err != nil {
 		return err

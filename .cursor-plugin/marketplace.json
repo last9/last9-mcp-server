@@ -7,8 +7,8 @@
   "plugins": [
     {
       "name": "last9",
-      "source": "plugins/last9",
-      "description": "Investigate production errors, latency, and deployments with Last9 observability."
+      "source": "plugins/cursor",
+      "description": "Build and debug with live production context from Last9: logs, metrics, traces, and profiles in Cursor."
     }
   ]
 }
