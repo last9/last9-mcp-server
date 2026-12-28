@@ -403,6 +403,42 @@ func TestTestSubscriptionUsesFreshWebhookID(t *testing.T) {
 	}
 }
 
+func TestExpiredSubscriptionCannotBeTested(t *testing.T) {
+	var deliveries atomic.Int32
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		deliveries.Add(1)
+	}))
+	defer hook.Close()
+
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := NewMemorySubscriptionStore()
+	store.httpClient = hook.Client()
+	store.now = func() time.Time { return now }
+	store.items["sub-1"] = SubscriptionRecord{
+		ID:          "sub-1",
+		EventName:   EventAlertStateChanged,
+		CallbackURL: hook.URL,
+		Secret:      "whsec_c2VjcmV0",
+		ExpiresAt:   now.Add(time.Minute),
+	}
+
+	if res, err := store.Test(context.Background(), "sub-1"); err != nil || !res.Delivered {
+		t.Fatalf("Test while active = %+v, %v; want delivered", res, err)
+	}
+	now = now.Add(2 * time.Minute)
+	_, err := store.Test(context.Background(), "sub-1")
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != CodeNotFound {
+		t.Fatalf("Test after expiry error = %v, want code %d", err, CodeNotFound)
+	}
+	if got := deliveries.Load(); got != 1 {
+		t.Fatalf("deliveries = %d, want 1 (none after expiry)", got)
+	}
+	if _, ok := store.items["sub-1"]; ok {
+		t.Fatal("expired subscription still stored, want it removed as ListActive does")
+	}
+}
+
 func TestAPISubscriptionStoreTestDistinguishesMissingRouteFromMissingSubscription(t *testing.T) {
 	cases := []struct {
 		name      string
