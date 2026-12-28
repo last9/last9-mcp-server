@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "47d39aad5910ea358a0b9095581c556a884bc6e44fc7a39fde762037b4d390ce"
+	const want = "4db7db1b94251e613ca5f1292dfa3701ea8893c7b1622ff8bb8302fcb5c9138c"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -286,6 +286,23 @@ func TestServiceLogsRoutesOnlyUntargetedRequestsToPatternTools(t *testing.T) {
 	for _, want := range []string{"Only when there is nothing to search for", "`get_log_patterns` (overview)", "`get_emerging_log_patterns` (new or changed)"} {
 		if !strings.Contains(prompts.GetServiceLogsDescription, want) {
 			t.Errorf("get_service_logs description missing %q", want)
+		}
+	}
+}
+
+// The direct-call wording was eval-measured (atd-001); agents otherwise detour
+// through get_workspace_overview before index-wide attribute discovery.
+func TestLogAttributesRoutesIndexWideDiscoveryDirectly(t *testing.T) {
+	for _, want := range []string{
+		"Call directly to list available log attributes",
+		"skip `get_workspace_overview`",
+		"`get_log_attributes_for_pipeline` scoped to ServiceName",
+		"physical_index:<name> or rehydration_index:<name>",
+		"get_service_profile.log_index_envs",
+		"Never infer index environments from deployment.envs.",
+	} {
+		if !strings.Contains(prompts.GetLogAttributesDescription, want) {
+			t.Errorf("get_log_attributes description missing %q", want)
 		}
 	}
 }
