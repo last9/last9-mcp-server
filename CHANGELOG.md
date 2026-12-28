@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Loops write tools now read a refusal whose `error` is a plain string (`{"error":"forbidden"}`) as its text, instead of echoing the raw JSON body in the error message (#1020).
+- `add_remapping_rule` now includes a concrete `logs_extract` JSON example so agents send the right `extract_type`, `name`, `remap_keys`, and `target_attribute` (#1047).
 - `get_log_attributes` now tells agents to call it directly for index-wide log attribute questions instead of calling `get_workspace_overview` first (#1045).
 - `get_logs` now shows `{"$max":["field"]}` in its `**Aggregate:**` guidance so agents pass a field array instead of a bare string (#1043).
 - `get_traces` now names `SpanKind=SPAN_KIND_SERVER` and `StatusMessage`, and sends HTTP status filters to the `filter_field` from `get_trace_attributes_for_pipeline`, so agents stop inventing `StatusDescription` or `StatusCodeMessage` (#1042).
@@ -25,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
 ### Changed
+- `get_service_summary`, `get_metric_status`, `analyze_change_impact` (golden signals and started alerts), and `get_loops_status` readiness now run their independent upstream queries concurrently, with unchanged output and error precedence. `get_database_server_metrics` caps its existence probes and key-metric queries at 12 in flight (instead of up to 71 at once) and probes each metric prefix with a single-value lookup; it now lists `databases[]` sorted by `db_system` instead of in completion order (#1012).
 - Code Mode is faster: `search_tools` and `execute_code` reuse precomputed tool signatures, each inner call is prepared once, and oversized evidence is redacted and truncated without a full re-parse; in `parallel`, the first failing call now cancels context-aware sibling calls (#1006).
 
 ## [0.27.0] - 2026-12-26
