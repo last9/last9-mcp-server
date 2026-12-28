@@ -240,6 +240,9 @@ func parseSkillFrontmatter(data []byte) (skillFrontmatter, error) {
 
 func skillAllowed(frontmatter skillFrontmatter, filter toolsets.Filter) bool {
 	required, _ := frontmatter.Metadata["last9-toolsets"].(string)
+	if strings.TrimSpace(required) == "none" {
+		return true
+	}
 	for _, name := range strings.Fields(required) {
 		if filter.Tools.Includes(name) {
 			return true

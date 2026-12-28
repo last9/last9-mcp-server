@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Unified public Last9 Agent Skills in `last9-mcp-server` (`npx skills add last9/last9-mcp-server`): migrated `last9-cloudwatch` (with all 10 AWS family catalogs) and `go-agent-install`, added `telemetry-optimization`, `last9-docs`, and `coding-agent-otel`, enabled standalone skills via `last9-toolsets: "none"`, and generated a client-agnostic pre-rendered `plugins/skills/` bundle in `make plugins` (ENG-3482).
 - `get_loop_run` (`loops` toolset, read-only) fetches one Loop run as a compact summary (`steps[]` with `status`, `duration_ms`, `error`, `warning` and a truncated `output_preview`); pass `step_id` (step id or `node_id`) for that step's full input and output. `get_loops_status` now also returns up to 10 sorted `sample_slack_channels` and `sample_github_repos` from the readiness calls it already makes (#1021).
 
 ### Fixed

@@ -61,8 +61,8 @@ func TestAgentSkillsStructure(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if found != 12 {
-		t.Errorf("found %d skills, want 12", found)
+	if found != 17 {
+		t.Errorf("found %d skills, want 17", found)
 	}
 }
 
@@ -232,6 +232,9 @@ func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
 	servedByToolsets := make(map[string]map[string]bool)
 	for _, skill := range loadSkillToolsets(t) {
 		declared := strings.Join(skill.declared, ",")
+		if declared == "none" {
+			declared = "logs"
+		}
 		served, ok := servedByToolsets[declared]
 		if ok {
 			for _, name := range skill.tools {

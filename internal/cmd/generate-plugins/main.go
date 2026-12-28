@@ -19,7 +19,7 @@ const serverURL = "https://app.last9.io/api/v4/organizations/${LAST9_ORG_SLUG}/m
 // identifier matches every snake_case word; generateAmp keeps only served tool names.
 var identifier = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
 
-var generatedClients = []string{"amp", "claude", "codex", "cursor"}
+var generatedClients = []string{"amp", "claude", "codex", "cursor", "skills"}
 
 func main() {
 	out := flag.String("out", "plugins", "generated bundle directory")
@@ -74,6 +74,9 @@ func generate(out, toolsPath string) error {
 		}); err != nil {
 			return err
 		}
+	}
+	if err := copySkills(filepath.Join(out, "skills")); err != nil {
+		return err
 	}
 	if err := generateCodexGuard(filepath.Join(out, "codex"), toolsPath); err != nil {
 		return err
