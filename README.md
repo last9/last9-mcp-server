@@ -97,7 +97,7 @@ The generated bundles in [`plugins/`](plugins/) combine the Last9 Agent Skills w
 - Cursor: import the repository as a marketplace, then install the `last9` plugin from **Customize**.
 - Codex: copy `plugins/codex/.agents` into the repository, or install the published skills with `npx skills add last9/agent-skills`.
 - Amp: import `plugins/amp/last9`; its MCP server loads lazily with only the tools referenced by the bundled skills.
-- OpenAI: `plugins/openai` is the plugin submission bundle (root-level `plugin.json`, no hooks). Its `.mcp.json` uses the universal OAuth endpoint with the `investigate` toolset, so it needs no `LAST9_ORG_SLUG`.
+- OpenAI: `plugins/openai` is the plugin submission bundle in the portable Agent Plugins layout (root `plugin.json`, `mcp.json` and `skills/`, no hooks). Its `mcp.json` uses the universal OAuth endpoint with the `investigate` toolset, so it needs no `LAST9_ORG_SLUG`.
 
 The Codex bundle includes an opt-in `PreToolUse` guard for Codex CLI 0.173.0 and newer. After installing the plugin, review and enable its hook when Codex asks you to trust it. The synchronous hook validates Last9 write arguments against schemas generated from `dump-tools` and explicitly denies arguments that fail validation. Read-only tools bypass the guard, and malformed hook events (invalid JSON, a missing or non-string `tool_name`, or a missing or non-object `tool_input`) are ignored without a traceback. Codex may continue a tool call if the hook crashes or exceeds its five-second timeout, so this guard is defense in depth: it does not replace server-side validation, OAuth scopes, or user approval.
 

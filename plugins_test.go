@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -14,53 +15,66 @@ import (
 	"last9-mcp/internal/toolsets"
 )
 
+// TestOpenAIPluginBundle pins the portable Agent Plugins layout OpenAI accepts for
+// submission: root plugin.json and mcp.json with their schemas, skills/ discovered by path.
+// See https://developers.openai.com/plugins/build/plugins#plugin-structure.
 func TestOpenAIPluginBundle(t *testing.T) {
-	manifestData, err := os.ReadFile(filepath.Join("plugins", "openai", "plugin.json"))
-	if err != nil {
-		t.Fatal(err)
+	root := filepath.Join("plugins", "openai")
+	if info, err := os.Stat(filepath.Join(root, "skills")); err != nil || !info.IsDir() {
+		t.Fatalf("skills/ must be a directory at the plugin root: %v", err)
 	}
-	var manifest map[string]any
-	if err := json.Unmarshal(manifestData, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	if got := manifest["name"]; got != "last9" {
-		t.Fatalf("name = %v, want last9", got)
-	}
-	if got := manifest["skills"]; got != "./skills/" {
-		t.Fatalf("skills = %v, want ./skills/", got)
-	}
-	if got := manifest["mcpServers"]; got != "./.mcp.json" {
-		t.Fatalf("mcpServers = %v, want ./.mcp.json", got)
-	}
-	if _, hasHooks := manifest["hooks"]; hasHooks {
-		t.Fatalf("hooks must be omitted from OpenAI plugin bundle, got %v", manifest["hooks"])
+	// A Codex-format leftover would make OpenAI read a second, conflicting manifest.
+	for _, name := range []string{".codex-plugin", ".mcp.json", "hooks"} {
+		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s must not exist in the portable OpenAI bundle (stat err: %v)", name, err)
+		}
 	}
 
-	mcpData, err := os.ReadFile(filepath.Join("plugins", "openai", ".mcp.json"))
-	if err != nil {
-		t.Fatal(err)
+	var manifest map[string]any
+	readJSONFile(t, filepath.Join(root, "plugin.json"), &manifest)
+	wantManifest := map[string]any{
+		"$schema":     "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+		"name":        "last9",
+		"version":     "0.1.0",
+		"description": "Investigate production telemetry and manage Last9 observability resources.",
+		"author":      map[string]any{"name": "Last9"},
+		"homepage":    "https://last9.io/mcp",
+		"repository":  "https://github.com/last9/last9-mcp-server",
+		"license":     "Apache-2.0",
 	}
-	var mcpConfig struct {
-		MCPServers map[string]struct {
-			Type string `json:"type"`
-			URL  string `json:"url"`
-		} `json:"mcpServers"`
+	if !reflect.DeepEqual(manifest, wantManifest) {
+		t.Fatalf("plugin.json = %#v, want %#v", manifest, wantManifest)
 	}
-	if err := json.Unmarshal(mcpData, &mcpConfig); err != nil {
-		t.Fatal(err)
-	}
-	srv := mcpConfig.MCPServers["last9"]
-	if srv.Type != "http" {
-		t.Fatalf("mcpServers.last9.type = %q, want http", srv.Type)
-	}
+
 	const wantURL = "https://app.last9.io/api/mcp?ref=openai&toolsets=investigate"
-	if srv.URL != wantURL {
-		t.Fatalf("mcpServers.last9.url = %q, want %q", srv.URL, wantURL)
+	var mcpConfig map[string]any
+	mcpData := readJSONFile(t, filepath.Join(root, "mcp.json"), &mcpConfig)
+	wantMCP := map[string]any{
+		"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+		"mcpServers": map[string]any{"last9": map[string]any{
+			"type": "streamable-http",
+			"url":  wantURL,
+		}},
+	}
+	if !reflect.DeepEqual(mcpConfig, wantMCP) {
+		t.Fatalf("mcp.json = %#v, want %#v", mcpConfig, wantMCP)
 	}
 	// Submission reviewers read and copy this file; keep the URL literal, not \u0026-escaped.
 	if !strings.Contains(string(mcpData), wantURL) {
-		t.Fatalf(".mcp.json does not contain the literal URL %q:\n%s", wantURL, mcpData)
+		t.Fatalf("mcp.json does not contain the literal URL %q:\n%s", wantURL, mcpData)
 	}
+}
+
+func readJSONFile(t *testing.T, path string, value any) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, value); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return data
 }
 
 func TestCodexWriteGuardUsesPluginRoot(t *testing.T) {

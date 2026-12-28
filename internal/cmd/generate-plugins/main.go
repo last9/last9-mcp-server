@@ -17,6 +17,7 @@ import (
 
 const serverURL = "https://app.last9.io/api/v4/organizations/${LAST9_ORG_SLUG}/mcp"
 const openaiServerURL = "https://app.last9.io/api/mcp?ref=openai&toolsets=investigate"
+const agentPluginsSchemas = "https://agent-plugins.org/schemas/1.0.0/"
 
 // identifier matches every snake_case word; generateAmp keeps only served tool names.
 var identifier = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
@@ -50,24 +51,13 @@ func generate(out, toolsPath string) error {
 	if err := copySkills(filepath.Join(out, "codex", "skills")); err != nil {
 		return err
 	}
-	if err := copySkills(filepath.Join(out, "openai", "skills")); err != nil {
-		return err
-	}
 	if err := writeJSON(filepath.Join(out, "claude", ".claude-plugin", "plugin.json"), manifest("last9")); err != nil {
 		return err
 	}
 	if err := writeJSON(filepath.Join(out, "cursor", ".cursor-plugin", "plugin.json"), manifest("last9")); err != nil {
 		return err
 	}
-	openaiManifest := manifest("last9")
-	openaiManifest["skills"] = "./skills/"
-	openaiManifest["mcpServers"] = "./.mcp.json"
-	if err := writeJSON(filepath.Join(out, "openai", "plugin.json"), openaiManifest); err != nil {
-		return err
-	}
-	if err := writeJSON(filepath.Join(out, "openai", ".mcp.json"), map[string]any{
-		"mcpServers": map[string]any{"last9": map[string]string{"type": "http", "url": openaiServerURL}},
-	}); err != nil {
+	if err := generateOpenAI(filepath.Join(out, "openai")); err != nil {
 		return err
 	}
 	codexManifest := manifest("last9")
@@ -144,6 +134,26 @@ func manifest(name string) map[string]any {
 		"name": name, "version": "0.1.0", "description": "Investigate production telemetry and manage Last9 observability resources.",
 		"author": map[string]string{"name": "Last9"}, "homepage": "https://last9.io/mcp", "repository": "https://github.com/last9/last9-mcp-server", "license": "Apache-2.0",
 	}
+}
+
+// generateOpenAI writes the portable Agent Plugins layout OpenAI submission accepts:
+// root plugin.json and mcp.json, with skills/ discovered by path rather than declared.
+func generateOpenAI(dst string) error {
+	if err := copySkills(filepath.Join(dst, "skills")); err != nil {
+		return err
+	}
+	openaiManifest := manifest("last9")
+	openaiManifest["$schema"] = agentPluginsSchemas + "plugin.schema.json"
+	if err := writeJSON(filepath.Join(dst, "plugin.json"), openaiManifest); err != nil {
+		return err
+	}
+	return writeJSON(filepath.Join(dst, "mcp.json"), map[string]any{
+		"$schema": agentPluginsSchemas + "mcp.schema.json",
+		"mcpServers": map[string]any{"last9": map[string]any{
+			"type": "streamable-http",
+			"url":  openaiServerURL,
+		}},
+	})
 }
 
 func generateAmp(dst, toolsPath string) error {
