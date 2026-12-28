@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `get_database_server_metrics` and `list_dashboards` now tell agents to call them directly instead of calling `get_workspace_overview` first, and are 30 Claude tokens smaller (#1046).
+- `diagnose-error-rate` and the shared `logNovelty` partial now emphasize always running `get_emerging_log_patterns` and `get_log_patterns` before raw logs (never passing `severity_filters` when `severity_set` is `none`/`partial`, nor `body_filters` when it is `all`), and running the `get_logs` count aggregate only when `get_log_patterns` has not already identified the dominant error. `diagnose-error-rate` also holds its report until both log-pattern calls return, because agents often reported from exceptions alone (0 tool tokens) (#1050).
 - `add_remapping_rule` now includes a concrete `logs_extract` JSON example so agents send the right `extract_type`, `name`, `remap_keys`, and `target_attribute` (#1047).
 - `get_log_attributes` now tells agents to call it directly for index-wide log attribute questions instead of calling `get_workspace_overview` first (#1045).
 - `get_logs` now shows `{"$max":["field"]}` in its `**Aggregate:**` guidance so agents pass a field array instead of a bare string (#1043).
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
 ### Changed
+- `get_service_summary`, `get_metric_status`, `analyze_change_impact` (golden signals and started alerts), and `get_loops_status` readiness now run their independent upstream queries concurrently, with unchanged output and error precedence. `get_database_server_metrics` caps its existence probes and key-metric queries at 12 in flight (instead of up to 71 at once) and probes each metric prefix with a single-value lookup; it now lists `databases[]` sorted by `db_system` instead of in completion order (#1012).
 - Code Mode is faster: `search_tools` and `execute_code` reuse precomputed tool signatures, each inner call is prepared once, and oversized evidence is redacted and truncated without a full re-parse; in `parallel`, the first failing call now cancels context-aware sibling calls (#1006).
 
 ## [0.27.0] - 2026-12-26
@@ -93,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- Log tools (`get_service_logs`, `get_logs`, `get_log_patterns`, `get_emerging_log_patterns`, `get_log_attributes`, `get_related_logs`) do less work per call: service-log metadata, the raw-result byte budget and summary sizing no longer re-marshal JSON on every step, pattern text skips a full JSON decode for plain ASCII bodies, and attribute and related-log formatting are linear. Output is byte-identical (#995).
 - `get_service_performance_details` builds its default summary (without `include_series`) in milliseconds instead of seconds on long, many-series windows: change-point search is linear per series, and only the top-ranked series are fully summarized. The response is unchanged (#987).
 - `get_traces` and `get_service_traces` decode, scan and project trace responses with far less work: `*_local` time fields are added in place without decoding unrelated nested objects, trace IDs are read with a top-level field scanner, and the response body is decoded in one pass. Output is unchanged (#1000).
 - `get_alert_config` and `get_entity_alert_rules` resolve KPI queries with one entity KPI list request when an entity's rules reference two or more KPIs, instead of one request per KPI, with up to 6 entities resolved concurrently. For those entities a KPI missing from the list reads `PromQL: [lookup failed: kpi not found]` instead of the upstream HTTP 404 text, and a failed list request repeats its one error on every KPI of that entity; entities with a single KPI still show the per-KPI HTTP error. A lookup cut short by cancellation now always reads `[lookup failed: context cancelled]`, including requests already in flight, which used to show the raw HTTP client error (#988).
