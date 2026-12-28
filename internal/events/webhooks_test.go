@@ -535,6 +535,20 @@ func TestMemoryTestDoesNotRecreateDeletedSubscription(t *testing.T) {
 	if _, ok := store.items["sub-test-1"]; ok {
 		t.Fatal("failed test delivery recreated a subscription deleted mid-delivery")
 	}
+
+	store.items["sub-test-1"] = SubscriptionRecord{
+		ID:          "sub-test-1",
+		EventName:   EventAlertStateChanged,
+		CallbackURL: hook.URL,
+		Secret:      "whsec_c2VjcmV0",
+		ExpiresAt:   time.Now().UTC().Add(time.Hour),
+	}
+	if err := store.Deliver(context.Background(), store.items["sub-test-1"], EventOccurrence{EventID: "evt-1"}, "cursor-1"); err == nil {
+		t.Fatal("Deliver succeeded, want the callback's 500")
+	}
+	if _, ok := store.items["sub-test-1"]; ok {
+		t.Fatal("failed scheduled delivery recreated a subscription deleted mid-delivery")
+	}
 }
 
 func TestMemoryDeliveryOutcomeIgnoresRefreshedSubscription(t *testing.T) {
