@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,8 +33,13 @@ func TestCursorPluginBundle(t *testing.T) {
 	if got := manifest["logo"]; got != "assets/logo.png" {
 		t.Fatalf("logo = %v, want assets/logo.png", got)
 	}
-	if _, err := os.Stat(filepath.Join("plugins", "cursor", "assets", "logo.png")); err != nil {
+	logo, err := os.Open(filepath.Join("plugins", "cursor", "assets", "logo.png"))
+	if err != nil {
 		t.Fatalf("cursor logo missing: %v", err)
+	}
+	defer logo.Close()
+	if _, err := png.DecodeConfig(logo); err != nil {
+		t.Fatalf("cursor logo is not a valid PNG: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join("plugins", "cursor", ".mcp.json")); !os.IsNotExist(err) {
 		t.Fatalf("plugins/cursor/.mcp.json must not exist, got err=%v", err)
