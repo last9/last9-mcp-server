@@ -29,8 +29,33 @@ type TimeSeriesPoint struct {
 
 // TimeSeries represents a time series with metric labels and values
 type TimeSeries struct {
-	Metric map[string]string `json:"metric"`
-	Values []TimeSeriesPoint `json:"values"`
+	Summary        string            `json:"summary,omitempty"`
+	SummaryMissing bool              `json:"summary_missing,omitempty"`
+	ChangeComment  string            `json:"change_comment,omitempty"`
+	Metric         map[string]string `json:"metric"`
+	Values         []TimeSeriesPoint `json:"values"`
+}
+
+// ExtractSummary returns the first non-empty human-readable summary attribute
+// in precedence order: summary, title, commit_message.
+func ExtractSummary(metric map[string]string) string {
+	for _, key := range []string{"summary", "title", "commit_message"} {
+		if value := strings.TrimSpace(metric[key]); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// ExtractChangeComment returns the first non-empty comment/reason attribute
+// in precedence order: change_comment, comment.
+func ExtractChangeComment(metric map[string]string) string {
+	for _, key := range []string{"change_comment", "comment"} {
+		if value := strings.TrimSpace(metric[key]); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 type apiPromRangeResp []struct {
@@ -238,9 +263,13 @@ func parseChangeEventsTimeSeries(respBody []byte, start, end time.Time) ([]TimeS
 		return nil, fmt.Errorf("missing sample matrix")
 	}
 	for _, r := range promResp {
+		summary := ExtractSummary(r.Metric)
 		series := TimeSeries{
-			Metric: r.Metric,
-			Values: make([]TimeSeriesPoint, 0, len(r.Values)),
+			Summary:        summary,
+			SummaryMissing: summary == "",
+			ChangeComment:  ExtractChangeComment(r.Metric),
+			Metric:         r.Metric,
+			Values:         make([]TimeSeriesPoint, 0, len(r.Values)),
 		}
 
 		if r.Values == nil {
