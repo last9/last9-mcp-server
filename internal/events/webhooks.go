@@ -309,16 +309,28 @@ func (s *MemorySubscriptionStore) Delete(_ context.Context, id string) error {
 func (s *MemorySubscriptionStore) ListActive(_ context.Context) ([]SubscriptionRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.now()
 	records := make([]SubscriptionRecord, 0, len(s.items))
-	for id, item := range s.items {
-		if item.ExpiresAt.Before(now) {
-			delete(s.items, id)
-			continue
+	for id := range s.items {
+		if item, ok := s.activeLocked(id); ok {
+			records = append(records, item)
 		}
-		records = append(records, item)
 	}
 	return records, nil
+}
+
+// activeLocked returns the subscription unless it is missing or expired,
+// deleting expired ones so every read enforces the TTL the same way.
+// Callers must hold s.mu.
+func (s *MemorySubscriptionStore) activeLocked(id string) (SubscriptionRecord, bool) {
+	item, ok := s.items[id]
+	if !ok {
+		return SubscriptionRecord{}, false
+	}
+	if item.ExpiresAt.Before(s.now()) {
+		delete(s.items, id)
+		return SubscriptionRecord{}, false
+	}
+	return item, true
 }
 
 func (s *MemorySubscriptionStore) Deliver(ctx context.Context, record SubscriptionRecord, occurrence EventOccurrence, nextCursor string) error {
@@ -682,7 +694,7 @@ func (s *APISubscriptionStore) Test(ctx context.Context, id string) (TestEventRe
 
 func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEventResult, error) {
 	s.mu.Lock()
-	record, ok := s.items[id]
+	record, ok := s.activeLocked(id)
 	s.mu.Unlock()
 	if !ok {
 		return TestEventResult{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
