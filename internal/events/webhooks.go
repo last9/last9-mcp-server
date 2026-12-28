@@ -670,7 +670,11 @@ func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEven
 	if !ok {
 		return TestEventResult{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 	}
-	eventID := "evt_test_" + id
+	nonce := make([]byte, 8)
+	if _, err := rand.Read(nonce); err != nil {
+		return TestEventResult{}, err
+	}
+	eventID := "evt_test_" + hex.EncodeToString(nonce)
 	body, err := json.Marshal(map[string]any{
 		"eventId":   eventID,
 		"name":      record.EventName,
