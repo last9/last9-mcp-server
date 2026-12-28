@@ -357,3 +357,72 @@ func TestTestSubscriptionViaMemoryStore(t *testing.T) {
 		t.Fatalf("unexpected webhook delivery: sig=%q body=%s", receivedSig, receivedBody)
 	}
 }
+
+func TestAPISubscriptionStoreTestDistinguishesMissingRouteFromMissingSubscription(t *testing.T) {
+	cases := []struct {
+		name      string
+		listFound bool
+		wantCode  int64
+	}{
+		{"backend without subscriptions", false, CodeUnsupported},
+		{"unknown subscription", true, CodeNotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.listFound && r.Method == http.MethodGet && r.URL.Path == "/mcp_event_subscriptions" {
+					_, _ = w.Write([]byte(`{"subscriptions":[]}`))
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer server.Close()
+
+			store := NewAPISubscriptionStore(server.Client(), testConfig(server.URL))
+			_, err := store.Test(context.Background(), "missing")
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != tc.wantCode {
+				t.Fatalf("error = %v, want code %d", err, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestTestSubscriptionReportsFailedDelivery(t *testing.T) {
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer hook.Close()
+
+	store := NewMemorySubscriptionStore()
+	store.httpClient = hook.Client()
+	store.items["sub-test-1"] = SubscriptionRecord{
+		ID:          "sub-test-1",
+		EventName:   EventAlertStateChanged,
+		CallbackURL: hook.URL,
+		Secret:      "whsec_c2VjcmV0",
+		ExpiresAt:   time.Now().UTC().Add(time.Hour),
+	}
+	mgr := NewManager(hook.Client(), models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(store)
+
+	res, err := mgr.TestSubscription(context.Background(), &TestEventParams{ID: "sub-test-1"})
+	if err != nil {
+		t.Fatalf("TestSubscription failed: %v", err)
+	}
+	if res.Delivered || res.DeliveryStatus != "failing" || !strings.Contains(res.Error, "status 500") {
+		t.Fatalf("failed delivery result = %+v, want delivered=false, failing, status 500", res)
+	}
+}
+
+func TestTestSubscriptionRejectsMissingID(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(NewMemorySubscriptionStore())
+	for _, params := range []*TestEventParams{nil, {ID: "  "}} {
+		_, err := mgr.TestSubscription(context.Background(), params)
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams {
+			t.Fatalf("params %+v: error = %v, want invalid params", params, err)
+		}
+	}
+}
