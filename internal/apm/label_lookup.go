@@ -1,6 +1,7 @@
 package apm
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,6 +78,9 @@ func (l labelLookup) run(w labelWindow, dsNote string) (*mcp.CallToolResult, any
 	}
 
 	wide, err := l.fetch(w.end-sparseLookbackMinutes*60, w.end)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return nil, nil, err
+	}
 	if err != nil {
 		return textResult(body, l.emptyNote("retrying over the last 4 days failed: "+err.Error()), dsNote), nil, nil
 	}
