@@ -61,8 +61,8 @@ func TestAgentSkillsStructure(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if found != 17 {
-		t.Errorf("found %d skills, want 17", found)
+	if found != 21 {
+		t.Errorf("found %d skills, want 21", found)
 	}
 }
 

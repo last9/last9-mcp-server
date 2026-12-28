@@ -102,12 +102,12 @@ npx skills add last9/last9-mcp-server -a claude-code
 
 | Pack | Skills |
 | --- | --- |
-| **Query & Reference** | `last9-query-languages`, `scoped-log-attribute-discovery`, `last9-cloudwatch` |
+| **Query & Reference** | `last9-query-languages`, `scoped-log-attribute-discovery`, `last9-cloudwatch`, `last9-logs`, `last9-traces`, `last9-api` |
 | **Investigation & Optimization** | `on-call-runbook`, `investigate-latency-spike`, `diagnose-error-rate`, `exception-root-cause-investigation`, `analyze-slow-queries`, `frontend-performance-investigation`, `telemetry-optimization` |
 | **Dashboards & Alerts** | `last9-dashboards`, `author-alert` |
-| **Instrumentation & Docs** | `otel-instrumentation-audit`, `rum-setup`, `go-agent-install`, `coding-agent-otel`, `last9-docs` |
+| **Instrumentation & Docs** | `otel-instrumentation-audit`, `rum-setup`, `go-agent-install`, `last9-emit-telemetry`, `coding-agent-otel`, `last9-docs` |
 
-Clients supporting the MCP skills extension discover Last9's bundled skills automatically. Claude Code v2.1.334 or later supports the extension; Team and Enterprise administrators must first enable MCP skills in managed settings. Once enabled, connect the server and use commands such as `/last9:investigate-latency-spike`; no separate skill installation is needed. Skills follow the server's selected toolsets, and write-oriented skills are hidden in read-only mode. Standalone skills (`go-agent-install`, `coding-agent-otel`, `last9-docs`) work even without an MCP server connected and are served under every toolset and read-only mode.
+Clients supporting the MCP skills extension discover Last9's bundled skills automatically. Claude Code v2.1.334 or later supports the extension; Team and Enterprise administrators must first enable MCP skills in managed settings. Once enabled, connect the server and use commands such as `/last9:investigate-latency-spike`; no separate skill installation is needed. Skills follow the server's selected toolsets, and write-oriented skills are hidden in read-only mode. Standalone skills (`go-agent-install`, `last9-api`, `coding-agent-otel`, `last9-docs`) work even without an MCP server connected and are served under every toolset and read-only mode.
 
 ### Plugins
 

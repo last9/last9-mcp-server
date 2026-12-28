@@ -39,8 +39,8 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 17 {
-		t.Fatalf("all skills = %d, want 17", len(all))
+	if len(all) != 21 {
+		t.Fatalf("all skills = %d, want 21", len(all))
 	}
 	for _, skill := range all {
 		for _, resource := range skill.Resources {
@@ -59,15 +59,15 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 	}
 
 	wantByToolset := map[string][]string{
-		"logs":        {"coding-agent-otel", "go-agent-install", "last9-docs", "scoped-log-attribute-discovery"},
-		"traces":      {"coding-agent-otel", "go-agent-install", "last9-docs"},
-		"metrics":     {"analyze-slow-queries", "coding-agent-otel", "go-agent-install", "last9-docs"},
-		"alerts":      {"coding-agent-otel", "go-agent-install", "last9-docs"},
-		"dashboards":  {"coding-agent-otel", "go-agent-install", "last9-docs"},
-		"profiles":    {"coding-agent-otel", "go-agent-install", "last9-docs"},
-		"rum":         {"coding-agent-otel", "frontend-performance-investigation", "go-agent-install", "last9-docs", "rum-setup"},
-		"grafana":     {"coding-agent-otel", "go-agent-install", "last9-docs"},
-		"investigate": {"analyze-slow-queries", "coding-agent-otel", "diagnose-error-rate", "exception-root-cause-investigation", "go-agent-install", "investigate-latency-spike", "last9-cloudwatch", "last9-docs", "otel-instrumentation-audit", "scoped-log-attribute-discovery", "telemetry-optimization"},
+		"logs":        {"coding-agent-otel", "go-agent-install", "last9-api", "last9-docs", "last9-logs", "scoped-log-attribute-discovery"},
+		"traces":      {"coding-agent-otel", "go-agent-install", "last9-api", "last9-docs", "last9-traces"},
+		"metrics":     {"analyze-slow-queries", "coding-agent-otel", "go-agent-install", "last9-api", "last9-docs"},
+		"alerts":      {"coding-agent-otel", "go-agent-install", "last9-api", "last9-docs"},
+		"dashboards":  {"coding-agent-otel", "go-agent-install", "last9-api", "last9-docs"},
+		"profiles":    {"coding-agent-otel", "go-agent-install", "last9-api", "last9-docs"},
+		"rum":         {"coding-agent-otel", "frontend-performance-investigation", "go-agent-install", "last9-api", "last9-docs", "rum-setup"},
+		"grafana":     {"coding-agent-otel", "go-agent-install", "last9-api", "last9-docs"},
+		"investigate": {"analyze-slow-queries", "coding-agent-otel", "diagnose-error-rate", "exception-root-cause-investigation", "go-agent-install", "investigate-latency-spike", "last9-api", "last9-cloudwatch", "last9-docs", "last9-emit-telemetry", "last9-logs", "last9-traces", "otel-instrumentation-audit", "scoped-log-attribute-discovery", "telemetry-optimization"},
 	}
 	for name, want := range wantByToolset {
 		t.Run(name, func(t *testing.T) {
@@ -102,7 +102,7 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 }
 
 func TestStandaloneSkillsServedUnderEveryReadOnlyToolset(t *testing.T) {
-	standalone := []string{"coding-agent-otel", "go-agent-install", "last9-docs"}
+	standalone := []string{"coding-agent-otel", "go-agent-install", "last9-api", "last9-docs"}
 	for _, toolset := range toolsets.ValidNames() {
 		t.Run(toolset, func(t *testing.T) {
 			filter, err := toolsets.NewFilter(toolset, true, "")
@@ -397,11 +397,11 @@ func TestHTTPSkillsCatalogIsNotCachedAcrossToolsets(t *testing.T) {
 
 	full := list("")
 	narrow := list("logs")
-	if full.NextCursor == "" || narrow.NextCursor != "" || len(narrow.Skills) != 4 {
+	if full.NextCursor == "" || narrow.NextCursor == "" || len(narrow.Skills) != 4 {
 		t.Fatalf("full nextCursor=%q len=%d, logs nextCursor=%q len=%d", full.NextCursor, len(full.Skills), narrow.NextCursor, len(narrow.Skills))
 	}
-	if full.Skills[0].URI == narrow.Skills[0].URI && len(full.Skills) == len(narrow.Skills) && full.Skills[len(full.Skills)-1].URI == narrow.Skills[len(narrow.Skills)-1].URI {
-		t.Fatalf("full and logs first page returned identical skills; possible cross-toolset cache")
+	if full.Skills[0].URI == narrow.Skills[0].URI {
+		t.Fatalf("full and logs first page returned identical leading skill %q; possible cross-toolset cache", full.Skills[0].URI)
 	}
 	if full.TTLMs != 0 || narrow.TTLMs != 0 {
 		t.Fatalf("skills/list ttlMs: full = %d, logs = %d; want 0", full.TTLMs, narrow.TTLMs)
@@ -448,7 +448,7 @@ func TestHTTPSkillsListReturnsStandaloneSkillsForAlerts(t *testing.T) {
 	for i := range result.Skills {
 		got[i] = result.Skills[i].Frontmatter.Name
 	}
-	want := []string{"coding-agent-otel", "go-agent-install", "last9-docs"}
+	want := []string{"coding-agent-otel", "go-agent-install", "last9-api", "last9-docs"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("alerts skills = %v, want %v", got, want)
 	}

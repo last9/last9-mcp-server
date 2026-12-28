@@ -13,10 +13,14 @@ Load the focused skill under `references/skills/` that matches the task. Availab
 - `frontend-performance-investigation`
 - `go-agent-install`
 - `investigate-latency-spike`
+- `last9-api`
 - `last9-cloudwatch`
 - `last9-dashboards`
 - `last9-docs`
+- `last9-emit-telemetry`
+- `last9-logs`
 - `last9-query-languages`
+- `last9-traces`
 - `on-call-runbook`
 - `otel-instrumentation-audit`
 - `rum-setup`

@@ -239,9 +239,11 @@ func copySkills(dst string) error {
 		if err != nil {
 			return err
 		}
-		data, err = last9skills.Render(filepath.ToSlash(rel), data)
-		if err != nil {
-			return err
+		if strings.HasSuffix(rel, ".md") {
+			data, err = last9skills.Render(filepath.ToSlash(rel), data)
+			if err != nil {
+				return err
+			}
 		}
 		return writeFile(filepath.Join(dst, rel), data)
 	})
