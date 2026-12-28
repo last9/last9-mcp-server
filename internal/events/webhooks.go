@@ -128,23 +128,32 @@ func (s *APISubscriptionStore) CreateOrRefresh(ctx context.Context, record Subsc
 
 func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 	err := apievents.DeleteSubscription(ctx, s.client(), id)
-	var upstreamErr *utils.UpstreamHTTPError
-	if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
-		_, probeErr := apievents.ListSubscriptions(ctx, s.client())
-		var probeUpstreamErr *utils.UpstreamHTTPError
-		if errors.As(probeErr, &probeUpstreamErr) && probeUpstreamErr.StatusCode == http.StatusNotFound {
-			return NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", webhookUnavailableErrorData())
-		}
-		if probeErr != nil {
-			return probeErr
-		}
-		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+	if isNotFound(err) {
+		return s.notFoundCause(ctx)
 	}
 	if cause, ok := unknownWriteOutcome(err); ok {
 		recovery := fmt.Sprintf("Retry events/unsubscribe with id %q; \"subscription not found\" then confirms it was removed.", id)
 		return uncertainWriteError("events/unsubscribe", cause, recovery)
 	}
 	return err
+}
+
+// notFoundCause tells a backend without the subscriptions API, which 404s on
+// every route, from a subscription id it does not know.
+func (s *APISubscriptionStore) notFoundCause(ctx context.Context) error {
+	_, err := apievents.ListSubscriptions(ctx, s.client())
+	if isNotFound(err) {
+		return NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", webhookUnavailableErrorData())
+	}
+	if err != nil {
+		return err
+	}
+	return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+}
+
+func isNotFound(err error) bool {
+	var upstreamErr *utils.UpstreamHTTPError
+	return errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound
 }
 
 func webhookUnavailableErrorData() map[string]any {
@@ -495,8 +504,7 @@ func isWebhookUnsupportedError(err error) bool {
 	if errors.As(err, &rpcErr) && rpcErr.Code == CodeUnsupported {
 		return true
 	}
-	var upstreamErr *utils.UpstreamHTTPError
-	return errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound
+	return isNotFound(err)
 }
 
 // nextWebhookPollInterval keeps the base interval while any subscription is
@@ -639,11 +647,10 @@ func (m *Manager) TestSubscription(ctx context.Context, params *TestEventParams)
 // Test calls POST /mcp_event_subscriptions/{id}/test on the Last9 API.
 func (s *APISubscriptionStore) Test(ctx context.Context, id string) (TestEventResult, error) {
 	res, err := apievents.TestSubscription(ctx, s.client(), id)
+	if isNotFound(err) {
+		return TestEventResult{}, s.notFoundCause(ctx)
+	}
 	if err != nil {
-		var upstreamErr *utils.UpstreamHTTPError
-		if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
-			return TestEventResult{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
-		}
 		return TestEventResult{}, err
 	}
 	return TestEventResult{
