@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Log index resolution now reports unavailable upstream settings when a successful physical or rehydration settings response has no body, instead of misreporting explicitly requested indexes as unknown (#873).
+- `diagnose-error-rate` and the shared `logNovelty` partial now emphasize always running `get_emerging_log_patterns` and `get_log_patterns` before raw logs (never passing `severity_filters` when `severity_set` is `none`/`partial`, nor `body_filters` when it is `all`), and running the `get_logs` count aggregate only when `get_log_patterns` has not already identified the dominant error. `diagnose-error-rate` also holds its report until both log-pattern calls return, because agents often reported from exceptions alone (0 tool tokens) (#1050).
 - `add_remapping_rule` now includes a concrete `logs_extract` JSON example so agents send the right `extract_type`, `name`, `remap_keys`, and `target_attribute` (#1047).
 - `get_log_attributes` now tells agents to call it directly for index-wide log attribute questions instead of calling `get_workspace_overview` first (#1045).
 - `get_logs` now shows `{"$max":["field"]}` in its `**Aggregate:**` guidance so agents pass a field array instead of a bare string (#1043).
