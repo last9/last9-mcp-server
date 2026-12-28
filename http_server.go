@@ -716,8 +716,9 @@ func (s *sseEventSender) flush() {
 }
 
 func normalizedJSONRPCID(id json.RawMessage) any {
-	if len(id) == 0 {
+	trimmed := bytes.TrimSpace(id)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
-	return id
+	return json.RawMessage(trimmed)
 }

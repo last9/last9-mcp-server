@@ -966,3 +966,37 @@ func TestReadOnlyModeStartsNoWebhookPoller(t *testing.T) {
 		t.Fatal("read-only mode started a webhook dispatcher goroutine")
 	}
 }
+
+func TestNormalizedJSONRPCID(t *testing.T) {
+	tests := []struct {
+		name string
+		in   json.RawMessage
+		want any
+	}{
+		{name: "empty", in: nil, want: nil},
+		{name: "whitespace", in: json.RawMessage("  \t\n "), want: nil},
+		{name: "null", in: json.RawMessage("null"), want: nil},
+		{name: "padded_null", in: json.RawMessage(" null "), want: nil},
+		{name: "integer", in: json.RawMessage(" 2 "), want: json.RawMessage("2")},
+		{name: "string", in: json.RawMessage(`"req-1"`), want: json.RawMessage(`"req-1"`)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := normalizedJSONRPCID(tt.in)
+			if tt.want == nil {
+				if got != nil {
+					t.Fatalf("normalizedJSONRPCID(%q) = %#v, want nil", tt.in, got)
+				}
+				return
+			}
+			gotRaw, ok := got.(json.RawMessage)
+			if !ok {
+				t.Fatalf("normalizedJSONRPCID(%q) type = %T, want json.RawMessage", tt.in, got)
+			}
+			wantRaw := tt.want.(json.RawMessage)
+			if string(gotRaw) != string(wantRaw) {
+				t.Fatalf("normalizedJSONRPCID(%q) = %q, want %q", tt.in, gotRaw, wantRaw)
+			}
+		})
+	}
+}
