@@ -557,3 +557,31 @@ func TestPreviewLoopResultBoundsStepMetadata(t *testing.T) {
 		})
 	}
 }
+
+// run_id and status sit outside the step fitter, so oversized values fail closed instead
+// of pushing the tool text past its cap; the error must not echo them either.
+func TestPreviewLoopRejectsOversizedRunFields(t *testing.T) {
+	huge := strings.Repeat(`"<&>\`, 8<<10)
+	cases := map[string]map[string]any{
+		"run id":      {"id": huge, "status": "completed", "dryRun": true},
+		"status":      {"id": "run_big_status", "status": huge, "dryRun": true},
+		"not dry run": {"id": huge, "status": "completed", "dryRun": false},
+	}
+	for name, run := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{"run": run, "steps": []map[string]any{}})
+			}))
+			defer srv.Close()
+
+			res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, PreviewLoopArgs{TemplateSlug: "meta"})
+			if err == nil {
+				t.Fatalf("expected an error for an oversized run field, got %d bytes of tool text", len(previewText(t, res)))
+			}
+			if len(err.Error()) > 512 || strings.Contains(err.Error(), `"<&>\`) {
+				t.Fatalf("error must name the problem without echoing the field, got %d bytes: %.200s", len(err.Error()), err.Error())
+			}
+		})
+	}
+}
