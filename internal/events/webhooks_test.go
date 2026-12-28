@@ -331,24 +331,36 @@ func TestWebhookDispatcherSkipsPausedBackoffAndInvestigationCompleted(t *testing
 	}
 }
 
-func TestDispatchSkipsSubscriptionsTheAPIReportsPaused(t *testing.T) {
+// The pause and backoff guards only work in production if the API store
+// decodes status and next_retry_at, so dispatch runs through the real store.
+func TestDispatchHonorsPauseAndBackoffTheAPIReports(t *testing.T) {
 	const callbackURL = "https://subscriber.example/hook"
+	now := time.Now().UTC().Truncate(time.Second)
 	for _, tc := range []struct {
-		status    string
-		wantPolls int32
+		name        string
+		status      string
+		nextRetryAt string
+		wantPolls   int32
 	}{
-		{"active", 1},
-		{"paused", 0},
+		{"active", "active", "", 1},
+		{"paused", "paused", "", 0},
+		{"backoff ends in 1s", "active", now.Add(time.Second).Format(time.RFC3339), 0},
+		{"backoff ends now", "active", now.Format(time.RFC3339), 1},
+		{"backoff ended 1s ago", "active", now.Add(-time.Second).Format(time.RFC3339), 1},
 	} {
-		t.Run(tc.status, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			var polls atomic.Int32
 			var sealed string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/mcp_event_subscriptions") {
-					_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []map[string]any{{
+					sub := map[string]any{
 						"id": "sub-1", "event_name": EventAlertStateChanged, "callback_url": callbackURL,
 						"status": tc.status, "authorization_context": sealed,
-					}}})
+					}
+					if tc.nextRetryAt != "" {
+						sub["next_retry_at"] = tc.nextRetryAt
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []map[string]any{sub}})
 					return
 				}
 				polls.Add(1)
@@ -356,6 +368,7 @@ func TestDispatchSkipsSubscriptionsTheAPIReportsPaused(t *testing.T) {
 			}))
 			defer server.Close()
 			mgr := NewManager(server.Client(), testConfig(server.URL), nil)
+			mgr.now = func() time.Time { return now }
 			sealed = sealedTestToken(t, mgr, "", callbackURL)
 			mgr.SetSubscriptionStoreForTests(NewAPISubscriptionStore(server.Client(), testConfig(server.URL)))
 
