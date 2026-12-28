@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `events/stream` notifications now match the SEP-3415 shapes, so spec-following clients can track push streams. Every frame's `_meta["io.modelcontextprotocol/subscriptionId"]`, and the final `events/stream` result's, is the stream request's own JSON-RPC `id` over stdio and HTTP. `notifications/events/error` nests `code`, `message` and `data` under `error`. A rejected token (HTTP 401/403) or an event that is no longer served ends the stream with `notifications/events/terminated`, while other upstream failures still send a retryable `error`. A mid-stream gap (`state_overflow`, `cursor_expired`) sends one fresh `notifications/events/active` with `truncated: true` and then resumes from the new cursor, so the stream keeps delivering events and heartbeats, and the granted `heartbeatMs` is never shorter than the poll interval (#1065).
+
 ## [0.28.0] - 2026-12-28
 
 ### Added
 - `get_loop_run` (`loops` toolset, read-only) fetches one Loop run as a compact summary (`steps[]` with `status`, `duration_ms`, `error`, `warning` and a truncated `output_preview`); pass `step_id` (step id or `node_id`) for that step's full input and output. `get_loops_status` now also returns up to 10 sorted `sample_slack_channels` and `sample_github_repos` from the readiness calls it already makes (#1021).
 
 ### Fixed
-- `events/stream` notifications now match the SEP-3415 shapes, so spec-following clients can track push streams. Every frame's `_meta["io.modelcontextprotocol/subscriptionId"]`, and the final `events/stream` result's, is the stream request's own JSON-RPC `id` over stdio and HTTP. `notifications/events/error` nests `code`, `message` and `data` under `error`. A rejected token (HTTP 401/403) or an event that is no longer served ends the stream with `notifications/events/terminated`, while other upstream failures still send a retryable `error`. A mid-stream gap (`state_overflow`, `cursor_expired`) sends one fresh `notifications/events/active` with `truncated: true` and then resumes from the new cursor, so the stream keeps delivering events and heartbeats, and the granted `heartbeatMs` is never shorter than the poll interval (#1065).
 - `get_logs` now clarifies that plain `aggregate` is for one total (never trends or time buckets) and marks `window_aggregate` for trends. Agents asked for an error trend or counts per 5 minutes often returned a single total for the whole range (#1063).
 - `get_traces` now shows the `$count: []` aggregate example in `**Aggregate:**` and states that any count (total spans as well as grouped counts) must end with `aggregate`, fixing retries that dropped `aggregate` after a rejected `response_mode` call (#1061).
 - `prometheus_label_values`, `prometheus_labels` and `get_log_services` now retry an empty lookup over 4 days when `lookback_minutes` is passed as the default `60`, not only when it is omitted. Agents usually send `60` explicitly, which turned the sparse-metric retry off. `prometheus_labels` also treats a result holding only `__name__` as empty, since the labels API returns it for a metric with no samples in the window. A cancelled or timed-out label retry now returns that error instead of a partial answer (#1052).
