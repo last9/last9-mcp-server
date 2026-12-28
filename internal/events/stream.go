@@ -107,10 +107,12 @@ func RunStream(
 			}
 			if pollErr != nil {
 				if detail, terminal := terminalStreamError(pollErr); terminal {
-					_ = sender.SendNotification(ctx, NotifyTerminated, TerminatedNotificationParams{
+					if sendErr := sender.SendNotification(ctx, NotifyTerminated, TerminatedNotificationParams{
 						Error: detail,
 						Meta:  meta,
-					})
+					}); sendErr != nil {
+						return nil, sendErr
+					}
 					return &StreamEventsResult{ResultType: "complete"}, nil
 				}
 				if sendErr := sender.SendNotification(ctx, NotifyError, ErrorNotificationParams{
