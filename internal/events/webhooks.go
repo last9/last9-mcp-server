@@ -55,6 +55,10 @@ type SubscriptionRecord struct {
 	LastError            string
 	FailureCount         int
 	AuthorizationContext string
+	// revision identifies one stored version of the subscription in
+	// MemorySubscriptionStore, so a delivery that began before a refresh
+	// does not record its outcome on the replacement.
+	revision uint64
 }
 
 // SubscriptionStore persists and delivers webhook subscriptions.
@@ -236,6 +240,7 @@ type MemorySubscriptionStore struct {
 	mu         sync.Mutex
 	items      map[string]SubscriptionRecord
 	seq        int64
+	revisions  uint64
 	httpClient *http.Client
 	now        func() time.Time
 }
@@ -284,6 +289,8 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 	record.DeliveryStatus = "healthy"
 
 	s.mu.Lock()
+	s.revisions++
+	record.revision = s.revisions
 	s.items[record.ID] = record
 	s.mu.Unlock()
 	return record, nil
@@ -321,18 +328,18 @@ func (s *MemorySubscriptionStore) Deliver(ctx context.Context, record Subscripti
 		return err
 	}
 	_, err = s.postSigned(ctx, record, occurrence.EventID, body)
-	s.recordDelivery(record.ID, err)
+	s.recordDelivery(record, err)
 	return err
 }
 
-// recordDelivery updates the stored subscription's delivery health and
-// returns its new status. It updates only a subscription that still exists,
-// so a delivery racing Delete never recreates it.
-func (s *MemorySubscriptionStore) recordDelivery(id string, deliveryErr error) string {
+// recordDelivery returns the delivery's status and records it only on the
+// revision it was sent to, so a delivery racing Delete or a refresh never
+// recreates the subscription or marks its replacement.
+func (s *MemorySubscriptionStore) recordDelivery(sent SubscriptionRecord, deliveryErr error) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	item, ok := s.items[id]
-	if !ok {
+	item, ok := s.items[sent.ID]
+	if !ok || item.revision != sent.revision {
 		if deliveryErr != nil {
 			return "failing"
 		}
@@ -348,7 +355,7 @@ func (s *MemorySubscriptionStore) recordDelivery(id string, deliveryErr error) s
 		item.FailureCount = 0
 		item.LastDeliveredAt = s.now().UTC().Format(time.RFC3339)
 	}
-	s.items[id] = item
+	s.items[sent.ID] = item
 	return item.DeliveryStatus
 }
 
@@ -704,7 +711,7 @@ func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEven
 		Delivered:      err == nil,
 		SubscriptionID: record.ID,
 		EventID:        eventID,
-		DeliveryStatus: s.recordDelivery(record.ID, err),
+		DeliveryStatus: s.recordDelivery(record, err),
 	}
 	if err != nil {
 		res.Error = err.Error()
