@@ -637,6 +637,7 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
+	params.SubscriptionID = normalizedJSONRPCID(envelope.ID)
 	sender := &sseEventSender{w: w}
 	sender.flush()
 

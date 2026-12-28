@@ -315,7 +315,7 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	if !strings.Contains(joined, events.NotifyActive) || !strings.Contains(joined, events.NotifyEvent) {
 		t.Fatalf("expected active and event SSE frames, got: %s", joined)
 	}
-	for _, field := range []string{`"cursor":`, `"truncated":false`, `"heartbeatMs":15`} {
+	for _, field := range []string{`"cursor":`, `"truncated":false`, `"io.modelcontextprotocol/subscriptionId":2`} {
 		if !strings.Contains(joined, field) {
 			t.Fatalf("active SSE frame missing %s: %s", field, joined)
 		}

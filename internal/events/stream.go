@@ -19,6 +19,8 @@ const (
 	NotifyHeartbeat = "notifications/events/heartbeat"
 	// NotifyError is emitted when an upstream poll fails transiently on a stream.
 	NotifyError = "notifications/events/error"
+	// NotifyTerminated is emitted when an events/stream subscription ends.
+	NotifyTerminated = "notifications/events/terminated"
 )
 
 // NotificationSender delivers JSON-RPC notifications for an active stream.
@@ -44,7 +46,10 @@ func RunStream(
 		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
 	}
 
-	subID := manager.nextSubscriptionID()
+	var subID any = params.SubscriptionID
+	if subID == nil {
+		subID = manager.nextSubscriptionID()
+	}
 	meta := map[string]any{SubscriptionIDMetaKey: subID}
 
 	initialPoll, err := manager.Poll(ctx, &PollEventsParams{
@@ -56,7 +61,12 @@ func RunStream(
 		return nil, err
 	}
 
+	// Heartbeats are sent from this loop, so a slower nextPollMs hint must not pace it.
+	pollInterval := streamPollInterval(manager.defaultPollMs, manager.defaultPollMs)
 	heartbeatInterval := streamHeartbeatInterval(params.HeartbeatMs, manager.defaultHeartbeatMs)
+	if heartbeatInterval < pollInterval {
+		heartbeatInterval = pollInterval
+	}
 	if err := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{
 		Cursor: initialPoll.acceptedCursor, Truncated: initialPoll.Truncated,
 		HeartbeatMs: heartbeatInterval.Milliseconds(), Meta: meta,
@@ -73,16 +83,23 @@ func RunStream(
 		cursor = occurrence.Cursor
 	}
 
-	// Heartbeats are sent from this loop, so a slower nextPollMs hint must not pace it.
-	pollInterval := streamPollInterval(manager.defaultPollMs, manager.defaultPollMs)
 	lastSignal := manager.now()
 
 	pollTimer := time.NewTimer(pollInterval)
 	defer pollTimer.Stop()
 
+	sendTerminated := func(reason string) {
+		_ = sender.SendNotification(context.WithoutCancel(ctx), NotifyTerminated, TerminatedNotificationParams{
+			Reason: reason,
+			Cursor: cursor,
+			Meta:   meta,
+		})
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
+			sendTerminated("cancelled")
 			return &StreamEventsResult{ResultType: "complete"}, nil
 		case <-pollTimer.C:
 			polled, pollErr := manager.Poll(ctx, &PollEventsParams{
@@ -91,19 +108,32 @@ func RunStream(
 				Cursor:    cursor,
 			})
 			if ctx.Err() != nil {
+				sendTerminated("cancelled")
 				return &StreamEventsResult{ResultType: "complete"}, nil
 			}
 			if pollErr != nil {
 				if sendErr := sender.SendNotification(ctx, NotifyError, ErrorNotificationParams{
-					Code:    jsonrpc.CodeInternalError,
-					Message: pollErr.Error(),
-					Meta:    meta,
+					Error: ErrorNotificationDetail{
+						Code:    jsonrpc.CodeInternalError,
+						Message: pollErr.Error(),
+					},
+					Meta: meta,
 				}); sendErr != nil {
 					return nil, sendErr
 				}
 				lastSignal = manager.now()
 				pollTimer.Reset(min(pollInterval*2, 30*time.Second))
 				continue
+			}
+
+			if polled.Truncated {
+				if sendErr := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{
+					Cursor: polled.acceptedCursor, Truncated: true,
+					HeartbeatMs: heartbeatInterval.Milliseconds(), Meta: meta,
+				}); sendErr != nil {
+					return nil, sendErr
+				}
+				lastSignal = manager.now()
 			}
 
 			if len(polled.Events) > 0 {
@@ -131,7 +161,7 @@ func RunStream(
 	}
 }
 
-func mergeOccurrenceMeta(existing map[string]any, subID string) map[string]any {
+func mergeOccurrenceMeta(existing map[string]any, subID any) map[string]any {
 	merged := make(map[string]any, len(existing)+1)
 	for key, value := range existing {
 		merged[key] = value

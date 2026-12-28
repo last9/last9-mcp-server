@@ -605,8 +605,14 @@ func TestPollCapResultCursorDoesNotSkipUndeliveredOccurrence(t *testing.T) {
 		if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged, Cursor: &cursor}, canceling); err != nil {
 			t.Fatal(err)
 		}
-		if got := len(sender.params) - 1; got != len(rules) {
-			t.Fatalf("pushed events = %d, want %d", got, len(rules))
+		pushed := 0
+		for _, method := range sender.snapshot() {
+			if method == NotifyEvent {
+				pushed++
+			}
+		}
+		if pushed != len(rules) {
+			t.Fatalf("pushed events = %d, want %d", pushed, len(rules))
 		}
 	})
 
@@ -694,8 +700,14 @@ func TestPollCapResumesBeyondSeenIDCapacity(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if got := len(sender.snapshot()) - 1; got != eventCount {
-			t.Fatalf("unique pushed events = %d, want %d", got, eventCount)
+		pushed := 0
+		for _, method := range sender.snapshot() {
+			if method == NotifyEvent {
+				pushed++
+			}
+		}
+		if pushed != eventCount {
+			t.Fatalf("unique pushed events = %d, want %d", pushed, eventCount)
 		}
 	})
 
@@ -2453,4 +2465,147 @@ func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
 			t.Fatalf("%s url = %q, want deep link for test-org", occ.EventID, url)
 		}
 	}
+}
+
+func TestRunStreamSpecConformance(t *testing.T) {
+	t.Run("request_id_nested_error_terminated_and_heartbeat_clamp", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) >= 2 {
+				http.Error(w, "upstream down", http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": []any{},
+			})
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetStreamTimingForTests(50, 10)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		sender := &recordingSender{}
+		go func() {
+			for range 100 {
+				time.Sleep(5 * time.Millisecond)
+				if slices.Contains(sender.snapshot(), NotifyError) {
+					cancel()
+					return
+				}
+			}
+			cancel()
+		}()
+
+		const reqID = "stream-req-42"
+		if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			HeartbeatMs:    10,
+			SubscriptionID: reqID,
+		}, sender); err != nil {
+			t.Fatal(err)
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		if len(sender.events) < 3 {
+			t.Fatalf("methods = %v, want active, error, terminated", sender.events)
+		}
+		if sender.events[0] != NotifyActive {
+			t.Fatalf("first method = %q, want %q", sender.events[0], NotifyActive)
+		}
+		active := sender.params[0].(ActiveNotificationParams)
+		if active.Meta[SubscriptionIDMetaKey] != reqID {
+			t.Fatalf("active subscriptionId = %v, want %q", active.Meta[SubscriptionIDMetaKey], reqID)
+		}
+		if active.HeartbeatMs < 50 {
+			t.Fatalf("active heartbeatMs = %d, want clamped >= 50", active.HeartbeatMs)
+		}
+		var sawError, sawTerminated bool
+		for i, method := range sender.events {
+			switch method {
+			case NotifyError:
+				sawError = true
+				errParams := sender.params[i].(ErrorNotificationParams)
+				if errParams.Error.Code == 0 || errParams.Error.Message == "" {
+					t.Fatalf("error params = %+v, want nested error.code and error.message", errParams)
+				}
+				if errParams.Meta[SubscriptionIDMetaKey] != reqID {
+					t.Fatalf("error subscriptionId = %v, want %q", errParams.Meta[SubscriptionIDMetaKey], reqID)
+				}
+			case NotifyTerminated:
+				sawTerminated = true
+				termParams := sender.params[i].(TerminatedNotificationParams)
+				if termParams.Reason != "cancelled" {
+					t.Fatalf("terminated reason = %q, want cancelled", termParams.Reason)
+				}
+				if termParams.Meta[SubscriptionIDMetaKey] != reqID {
+					t.Fatalf("terminated subscriptionId = %v, want %q", termParams.Meta[SubscriptionIDMetaKey], reqID)
+				}
+			}
+		}
+		if !sawError || !sawTerminated {
+			t.Fatalf("methods = %v, want both %s and %s", sender.events, NotifyError, NotifyTerminated)
+		}
+	})
+
+	t.Run("mid_stream_truncation_emits_active_with_truncated_true", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			n := calls.Add(1)
+			rules := []map[string]any{}
+			if n >= 2 {
+				for i := range maxPollOccurrences + 2 {
+					rules = append(rules, map[string]any{
+						"alert_group_id": "ag",
+						"rule_id":        fmt.Sprintf("r-%03d", i),
+						"rule_name":      "Rule",
+						"state":          "firing",
+						"alerts":         []any{},
+					})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": rules,
+			})
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetStreamTimingForTests(10, 1000)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		sender := &recordingSender{}
+		canceling := &cancelAfterEventsSender{sender: sender, cancel: cancel, count: 1}
+		if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: int64(7),
+		}, canceling); err != nil {
+			t.Fatal(err)
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		activeCount := 0
+		sawTruncatedActive := false
+		for i, method := range sender.events {
+			if method == NotifyActive {
+				activeCount++
+				ap := sender.params[i].(ActiveNotificationParams)
+				if ap.Meta[SubscriptionIDMetaKey] != int64(7) {
+					t.Fatalf("active subscriptionId = %v, want 7", ap.Meta[SubscriptionIDMetaKey])
+				}
+				if i > 0 && ap.Truncated {
+					sawTruncatedActive = true
+				}
+			}
+		}
+		if activeCount < 2 || !sawTruncatedActive {
+			t.Fatalf("methods=%v activeCount=%d sawTruncatedActive=%v, want mid-stream active(truncated=true)", sender.events, activeCount, sawTruncatedActive)
+		}
+	})
 }
