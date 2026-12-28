@@ -26,9 +26,9 @@ These schemas are additive foundations, not a production endpoint or supervisor 
 
 `mcp-event-subscriptions-v1.json` is the wire shape of `/mcp_event_subscriptions` shared with the API (ENG-3451): the create request and response, the list response, and the deliver request with its `409` for a replaced callback. `internal/last9api/mcpevents/contract_test.go` sends and decodes these bodies through the real client and fails if any field is dropped, added or renamed. Both repositories pin the file's SHA-256, so change it only together with the API. `authorization_context` matters most: the webhook dispatcher refuses every subscription the list returns without it. Only the list returns it; create does not. The API also returns `created_at` and `updated_at`, which this client ignores.
 
-## Automated sync check
+## Local sync check
 
-The API repository keeps its own copy of `mcp-event-subscriptions-v1.json` and pins its SHA-256, as `contract_test.go` does here. A CI check there takes every `mcp-event-subscriptions-v*.json` it holds, fetches the file of the same name from this repository's `main`, and fails unless the two copies match byte for byte. It runs when the API's copy or the check changes, and once a day at 03:00 UTC to catch drift introduced only here.
+The API repository keeps its own copy of `mcp-event-subscriptions-v1.json` and pins its SHA-256, as `contract_test.go` does here. Its local sync check script takes every `mcp-event-subscriptions-v*.json` it holds, fetches the file of the same name from this repository's `main`, and fails unless the two copies match byte for byte. Coding agents run that check locally while editing either copy (see `AGENTS.md` and the API repository's coding instructions) instead of running a dedicated CI workflow.
 
 ## Changing the contract on purpose
 
