@@ -138,7 +138,7 @@ func RunStream(
 			gap := polled.Truncated && polled.Meta["truncationReason"] != "batch_capped"
 			if gap && !inGap {
 				if sendErr := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{
-					Cursor: polled.acceptedCursor, Truncated: true,
+					Cursor: polled.Cursor, Truncated: true,
 					HeartbeatMs: heartbeatInterval.Milliseconds(), Meta: meta,
 				}); sendErr != nil {
 					return nil, sendErr
