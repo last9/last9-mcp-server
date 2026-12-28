@@ -135,7 +135,7 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 	want := map[string]string{
 		"analyze-slow-queries/SKILL.md":                         "b521510578715154d3a789013085caf5dc749cc4f8eedb1072fc9621df5e6c99",
 		"author-alert/SKILL.md":                                 "f71eb37a4030360a3b7695d56223d9501a8ea38a232a49b089f3d8f4395d7f4e",
-		"diagnose-error-rate/SKILL.md":                          "6ab4cfd6ce8f646db94072fe824c787cbd35a28316e1b609d00f705d19b03dbc",
+		"diagnose-error-rate/SKILL.md":                          "1212331cdfecdbcdace1bdd24693751aa77752bb91ec35ff5379b479b7182bea",
 		"exception-root-cause-investigation/SKILL.md":           "63afa54db8e5a3344758a185de9ceeb6883f786d89b9f4c2551f1c3ea28d567a",
 		"investigate-latency-spike/SKILL.md":                    "5dad5bfb71b6391f4b75da6335abf0f8df07a379304f93c3efd0af21f265e15d",
 		"last9-dashboards/SKILL.md":                             "42e43c2e0d1c27d0dad11aa5a156c1b726ca0d887cd56b82e8c2f02030be67e0",

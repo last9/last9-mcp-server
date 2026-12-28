@@ -153,6 +153,22 @@ func TestDiagnoseErrorRateAggregatesOnlyWhenPatternsMissedTheDominantError(t *te
 	}
 }
 
+// Read-only servers list fewer tools, and models there reported from exceptions
+// alone without making the log-pattern calls.
+func TestDiagnoseErrorRateHoldsTheReportUntilBothLogPatternCallsReturn(t *testing.T) {
+	res, err := DiagnoseErrorRate.Handler(context.Background(), &mcp.GetPromptRequest{
+		Params: &mcp.GetPromptParams{Arguments: map[string]string{"service": "checkout", "time": "1h", "env": "prod"}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := res.Messages[0].Content.(*mcp.TextContent).Text
+	gate := strings.Index(got, `Unless telemetry.logs == "absent", do not write the report until both step 5 log-pattern calls have returned.`)
+	if report := strings.Index(got, "Report the dominant error"); gate < 0 || report < gate {
+		t.Errorf("the report must wait for both log-pattern calls:\n%s", got)
+	}
+}
+
 func TestDiagnoseErrorRateNamesDominantLogTemplatesBeforeRawLines(t *testing.T) {
 	res, err := DiagnoseErrorRate.Handler(context.Background(), &mcp.GetPromptRequest{
 		Params: &mcp.GetPromptParams{Arguments: map[string]string{"service": "checkout", "time": "1h", "env": "prod"}},
