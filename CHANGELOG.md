@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Generated OpenAI plugin submission bundle (`plugins/openai/`) with root-level `plugin.json`, rendered `skills/`, and `.mcp.json` pointing at `https://app.last9.io/api/mcp?ref=openai&toolsets=investigate` without local hooks.
+- Generated OpenAI plugin submission bundle (`plugins/openai/`) in the portable Agent Plugins layout: root `plugin.json`, rendered `skills/`, and `mcp.json` pointing at `https://app.last9.io/api/mcp?ref=openai&toolsets=investigate` with OAuth (dynamic client registration) declared, without local hooks (#1064).
 - `get_loop_run` (`loops` toolset, read-only) fetches one Loop run as a compact summary (`steps[]` with `status`, `duration_ms`, `error`, `warning` and a truncated `output_preview`); pass `step_id` (step id or `node_id`) for that step's full input and output. `get_loops_status` now also returns up to 10 sorted `sample_slack_channels` and `sample_github_repos` from the readiness calls it already makes (#1021).
 
 ### Fixed
