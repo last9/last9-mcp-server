@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "47d39aad5910ea358a0b9095581c556a884bc6e44fc7a39fde762037b4d390ce"
+	const want = "4db7db1b94251e613ca5f1292dfa3701ea8893c7b1622ff8bb8302fcb5c9138c"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -290,6 +290,23 @@ func TestServiceLogsRoutesOnlyUntargetedRequestsToPatternTools(t *testing.T) {
 	}
 }
 
+// The direct-call wording was eval-measured (atd-001); agents otherwise detour
+// through get_workspace_overview before index-wide attribute discovery.
+func TestLogAttributesRoutesIndexWideDiscoveryDirectly(t *testing.T) {
+	for _, want := range []string{
+		"Call directly to list available log attributes",
+		"skip `get_workspace_overview`",
+		"`get_log_attributes_for_pipeline` scoped to ServiceName",
+		"physical_index:<name> or rehydration_index:<name>",
+		"get_service_profile.log_index_envs",
+		"Never infer index environments from deployment.envs.",
+	} {
+		if !strings.Contains(prompts.GetLogAttributesDescription, want) {
+			t.Errorf("get_log_attributes description missing %q", want)
+		}
+	}
+}
+
 func TestPromptDescriptionEmbedsMatchMarkdownFiles(t *testing.T) {
 	for name, body := range promptDescriptionFiles {
 		t.Run(name, func(t *testing.T) {
@@ -524,6 +541,18 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 	}
 	if !strings.Contains(desc, `[{"type":"filter","query":{"$and":[{"$eq":["StatusCode","STATUS_CODE_ERROR"]}]}}]`) {
 		t.Error("GetTracesDescription must include its canonical JSON stage-array example")
+	}
+}
+
+// Services record either http.status_code or http.response.status_code, so a
+// hard-coded key silently returns zero rows for the other; agents must discover it.
+func TestGetTracesDescriptionDiscoversHTTPStatusField(t *testing.T) {
+	desc := prompts.GetTracesDescription
+	if !strings.Contains(desc, "HTTP status key varies: `get_trace_attributes_for_pipeline`") {
+		t.Error("GetTracesDescription must route HTTP status filters through scoped field discovery")
+	}
+	if strings.Contains(desc, "attributes['http.status_code']") {
+		t.Error("GetTracesDescription must not hard-code one HTTP status key")
 	}
 }
 
