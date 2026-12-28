@@ -219,6 +219,9 @@ func TestLogNoveltyIsMandatoryAndForbidsSeverityFiltersOnBodySeverity(t *testing
 		"ALWAYS make both calls below over 1h, in order, before any get_logs or get_service_logs call",
 		"never skip them even when exceptions, traces, or metrics already explain the errors",
 		`When severity_set is none or partial, FILTER is body_filters=["error", "exception", "fatal"] and NEVER pass severity_filters`,
+		// In read-only runs a one-directional NEVER led models to send body_filters on severity_set "all" services.
+		`When severity_set is "all", FILTER is severity_filters=["error", "fatal", "critical"] and NEVER pass body_filters`,
+		`If severity_set is none or partial and the service's error lines carry none of the body words, omit body_filters`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("logNovelty should contain %q:\n%s", want, got)

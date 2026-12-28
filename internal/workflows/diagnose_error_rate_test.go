@@ -124,7 +124,7 @@ func TestDiagnoseErrorRateChecksLogNoveltyBeforeRawLines(t *testing.T) {
 		"below_min_count_patterns",
 		"sample_limit_reached",
 		// Error triage compares error templates, but severity_filters drop body-level lines when severity_set is none or partial.
-		`Only when severity_set is "all", FILTER is severity_filters=["error", "fatal", "critical"]`,
+		`When severity_set is "all", FILTER is severity_filters=["error", "fatal", "critical"] and NEVER pass body_filters`,
 		// Unfiltered, info and debug churn can fill the sample and top_n and fold error templates into other.
 		`When severity_set is none or partial`,
 		`body_filters=["error", "exception", "fatal"]`,
