@@ -2,10 +2,14 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 )
@@ -88,18 +92,9 @@ func RunStream(
 	pollTimer := time.NewTimer(pollInterval)
 	defer pollTimer.Stop()
 
-	sendTerminated := func(reason string) {
-		_ = sender.SendNotification(context.WithoutCancel(ctx), NotifyTerminated, TerminatedNotificationParams{
-			Reason: reason,
-			Cursor: cursor,
-			Meta:   meta,
-		})
-	}
-
 	for {
 		select {
 		case <-ctx.Done():
-			sendTerminated("cancelled")
 			return &StreamEventsResult{ResultType: "complete"}, nil
 		case <-pollTimer.C:
 			polled, pollErr := manager.Poll(ctx, &PollEventsParams{
@@ -108,10 +103,16 @@ func RunStream(
 				Cursor:    cursor,
 			})
 			if ctx.Err() != nil {
-				sendTerminated("cancelled")
 				return &StreamEventsResult{ResultType: "complete"}, nil
 			}
 			if pollErr != nil {
+				if detail, terminal := terminalStreamError(pollErr); terminal {
+					_ = sender.SendNotification(ctx, NotifyTerminated, TerminatedNotificationParams{
+						Error: detail,
+						Meta:  meta,
+					})
+					return &StreamEventsResult{ResultType: "complete"}, nil
+				}
 				if sendErr := sender.SendNotification(ctx, NotifyError, ErrorNotificationParams{
 					Error: ErrorNotificationDetail{
 						Code:    jsonrpc.CodeInternalError,
@@ -126,7 +127,7 @@ func RunStream(
 				continue
 			}
 
-			if polled.Truncated {
+			if polled.Truncated && polled.Meta["truncationReason"] != "batch_capped" {
 				if sendErr := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{
 					Cursor: polled.acceptedCursor, Truncated: true,
 					HeartbeatMs: heartbeatInterval.Milliseconds(), Meta: meta,
@@ -159,6 +160,21 @@ func RunStream(
 			pollTimer.Reset(pollInterval)
 		}
 	}
+}
+
+func terminalStreamError(err error) (ErrorNotificationDetail, bool) {
+	var upstreamErr *utils.UpstreamHTTPError
+	if errors.As(err, &upstreamErr) && (upstreamErr.StatusCode == http.StatusUnauthorized || upstreamErr.StatusCode == http.StatusForbidden) {
+		return ErrorNotificationDetail{Code: CodeForbidden, Message: err.Error()}, true
+	}
+	var rpcErr *jsonrpc.Error
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Code {
+		case CodeForbidden, CodeNotFound, CodeUnsupported, -32001:
+			return ErrorNotificationDetail{Code: rpcErr.Code, Message: rpcErr.Message, Data: rpcErr.Data}, true
+		}
+	}
+	return ErrorNotificationDetail{}, false
 }
 
 func mergeOccurrenceMeta(existing map[string]any, subID any) map[string]any {

@@ -191,9 +191,8 @@ type ErrorNotificationParams struct {
 	Meta  map[string]any          `json:"_meta,omitempty"`
 }
 
-// TerminatedNotificationParams is sent as notifications/events/terminated when a stream ends.
+// TerminatedNotificationParams is sent as notifications/events/terminated when the server ends a stream.
 type TerminatedNotificationParams struct {
-	Reason string         `json:"reason"`
-	Cursor *string        `json:"cursor,omitempty"`
-	Meta   map[string]any `json:"_meta,omitempty"`
+	Error ErrorNotificationDetail `json:"error"`
+	Meta  map[string]any          `json:"_meta,omitempty"`
 }

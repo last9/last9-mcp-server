@@ -2468,7 +2468,7 @@ func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
 }
 
 func TestRunStreamSpecConformance(t *testing.T) {
-	t.Run("request_id_nested_error_terminated_and_heartbeat_clamp", func(t *testing.T) {
+	t.Run("request_id_nested_error_no_terminated_on_cancel_and_heartbeat_clamp", func(t *testing.T) {
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if calls.Add(1) >= 2 {
@@ -2510,8 +2510,8 @@ func TestRunStreamSpecConformance(t *testing.T) {
 
 		sender.mu.Lock()
 		defer sender.mu.Unlock()
-		if len(sender.events) < 3 {
-			t.Fatalf("methods = %v, want active, error, terminated", sender.events)
+		if len(sender.events) < 2 {
+			t.Fatalf("events = %v, want active and error", sender.events)
 		}
 		if sender.events[0] != NotifyActive {
 			t.Fatalf("first method = %q, want %q", sender.events[0], NotifyActive)
@@ -2523,7 +2523,7 @@ func TestRunStreamSpecConformance(t *testing.T) {
 		if active.HeartbeatMs < 50 {
 			t.Fatalf("active heartbeatMs = %d, want clamped >= 50", active.HeartbeatMs)
 		}
-		var sawError, sawTerminated bool
+		sawError := false
 		for i, method := range sender.events {
 			switch method {
 			case NotifyError:
@@ -2536,22 +2536,60 @@ func TestRunStreamSpecConformance(t *testing.T) {
 					t.Fatalf("error subscriptionId = %v, want %q", errParams.Meta[SubscriptionIDMetaKey], reqID)
 				}
 			case NotifyTerminated:
-				sawTerminated = true
-				termParams := sender.params[i].(TerminatedNotificationParams)
-				if termParams.Reason != "cancelled" {
-					t.Fatalf("terminated reason = %q, want cancelled", termParams.Reason)
-				}
-				if termParams.Meta[SubscriptionIDMetaKey] != reqID {
-					t.Fatalf("terminated subscriptionId = %v, want %q", termParams.Meta[SubscriptionIDMetaKey], reqID)
-				}
+				t.Fatalf("client cancel must not emit %s, got events=%v", NotifyTerminated, sender.events)
 			}
 		}
-		if !sawError || !sawTerminated {
-			t.Fatalf("methods = %v, want both %s and %s", sender.events, NotifyError, NotifyTerminated)
+		if !sawError {
+			t.Fatalf("events = %v, want %s", sender.events, NotifyError)
 		}
 	})
 
-	t.Run("mid_stream_truncation_emits_active_with_truncated_true", func(t *testing.T) {
+	t.Run("mid_stream_auth_revoked_emits_terminated_with_error", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) >= 2 {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": []any{},
+			})
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetStreamTimingForTests(10, 1000)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+
+		sender := &recordingSender{}
+		res, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: "auth-req-9",
+		}, sender)
+		if err != nil {
+			t.Fatalf("RunStream err = %v, want nil with terminated notification", err)
+		}
+		if res.ResultType != "complete" {
+			t.Fatalf("resultType = %q, want complete", res.ResultType)
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		if len(sender.events) != 2 || sender.events[0] != NotifyActive || sender.events[1] != NotifyTerminated {
+			t.Fatalf("events = %v, want [active terminated]", sender.events)
+		}
+		term := sender.params[1].(TerminatedNotificationParams)
+		if term.Error.Code != CodeForbidden || term.Error.Message == "" {
+			t.Fatalf("terminated error = %+v, want code %d and message", term.Error, CodeForbidden)
+		}
+		if term.Meta[SubscriptionIDMetaKey] != "auth-req-9" {
+			t.Fatalf("terminated subscriptionId = %v, want auth-req-9", term.Meta[SubscriptionIDMetaKey])
+		}
+	})
+
+	t.Run("mid_stream_batch_capped_does_not_emit_active", func(t *testing.T) {
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -2591,13 +2629,78 @@ func TestRunStreamSpecConformance(t *testing.T) {
 		sender.mu.Lock()
 		defer sender.mu.Unlock()
 		activeCount := 0
+		for _, method := range sender.events {
+			if method == NotifyActive {
+				activeCount++
+			}
+		}
+		if activeCount != 1 {
+			t.Fatalf("events=%v activeCount=%d, want 1 (batch_capped must not emit mid-stream active)", sender.events, activeCount)
+		}
+	})
+
+	t.Run("mid_stream_state_overflow_emits_active_with_truncated_true", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			n := calls.Add(1)
+			rules := []map[string]any{}
+			if n >= 2 {
+				for i := range maxStateEntries + 5 {
+					rules = append(rules, map[string]any{
+						"alert_group_id": "ag",
+						"rule_id":        fmt.Sprintf("r-%04d", i),
+						"rule_name":      "Rule",
+						"state":          "firing",
+						"alerts":         []any{},
+					})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": rules,
+			})
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetStreamTimingForTests(10, 1000)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+
+		sender := &recordingSender{}
+		go func() {
+			for range 100 {
+				time.Sleep(5 * time.Millisecond)
+				count := 0
+				for _, m := range sender.snapshot() {
+					if m == NotifyActive {
+						count++
+					}
+				}
+				if count >= 2 {
+					cancel()
+					return
+				}
+			}
+			cancel()
+		}()
+		if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: int64(8),
+		}, sender); err != nil {
+			t.Fatal(err)
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		activeCount := 0
 		sawTruncatedActive := false
 		for i, method := range sender.events {
 			if method == NotifyActive {
 				activeCount++
 				ap := sender.params[i].(ActiveNotificationParams)
-				if ap.Meta[SubscriptionIDMetaKey] != int64(7) {
-					t.Fatalf("active subscriptionId = %v, want 7", ap.Meta[SubscriptionIDMetaKey])
+				if ap.Meta[SubscriptionIDMetaKey] != int64(8) {
+					t.Fatalf("active subscriptionId = %v, want 8", ap.Meta[SubscriptionIDMetaKey])
 				}
 				if i > 0 && ap.Truncated {
 					sawTruncatedActive = true
@@ -2605,7 +2708,7 @@ func TestRunStreamSpecConformance(t *testing.T) {
 			}
 		}
 		if activeCount < 2 || !sawTruncatedActive {
-			t.Fatalf("methods=%v activeCount=%d sawTruncatedActive=%v, want mid-stream active(truncated=true)", sender.events, activeCount, sawTruncatedActive)
+			t.Fatalf("events=%v activeCount=%d sawTruncatedActive=%v, want mid-stream active(truncated=true)", sender.events, activeCount, sawTruncatedActive)
 		}
 	})
 }
