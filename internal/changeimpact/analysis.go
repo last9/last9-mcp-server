@@ -51,8 +51,8 @@ type Report struct {
 	ChangeSummary string `json:"change_summary,omitempty"`
 	ChangeComment string `json:"change_comment,omitempty"`
 	Verdict       string `json:"verdict"`
-	Reason     string `json:"reason"`
-	Note       string `json:"note,omitempty"`
+	Reason        string `json:"reason"`
+	Note          string `json:"note,omitempty"`
 	// Regressions lists each trigger behind a "regression likely" verdict, in
 	// reason's order; it is empty for the other verdicts.
 	Regressions   []Regression       `json:"regressions"`
