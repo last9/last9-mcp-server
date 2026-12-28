@@ -17,7 +17,7 @@ import (
 )
 
 type ServiceOperationsSummaryArgs struct {
-	Limit           *int    `json:"limit,omitempty" jsonschema:"Top operations by descending requests/minute. Positive, default all."`
+	Limit           *int    `json:"limit,omitempty" jsonschema:"Top N by throughput (requests/min); omit for latency/p95. Default all."`
 	ServiceName     string  `json:"service_name" jsonschema:"(Required) Service name"`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`

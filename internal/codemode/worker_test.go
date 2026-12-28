@@ -202,6 +202,57 @@ func TestExecutorReturnsCompletedCallsWhenWorkerExits(t *testing.T) {
 	}
 }
 
+func TestExecutorReapsWorkerItKills(t *testing.T) {
+	if os.Args[len(os.Args)-1] == "worker-unknown-message" {
+		workerSendsUnknownMessage()
+	}
+
+	tests := []struct {
+		name    string
+		args    []string
+		code    string
+		wantErr string
+	}{
+		// The worker exits without reading, so a script larger than the pipe
+		// buffer makes the parent's send fail.
+		{"send fails", []string{"-test.run=^$"}, "return " + strings.Repeat(" ", 1<<20) + "null;", "send script to worker"},
+		{"unknown message", []string{"-test.run=^TestExecutorReapsWorkerItKills$", "--", "worker-unknown-message"}, "return null;", "unknown message"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cmd *exec.Cmd
+			originalCommand := workerCommand
+			workerCommand = func(ctx context.Context) *exec.Cmd {
+				cmd = exec.CommandContext(ctx, os.Args[0], tt.args...)
+				return cmd
+			}
+			defer func() { workerCommand = originalCommand }()
+
+			_, err := NewExecutor(NewRegistry(nil), Limits{Timeout: 10 * time.Second}).Run(context.Background(), tt.code)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("run error = %v, want %q", err, tt.wantErr)
+			}
+			if cmd.ProcessState == nil {
+				t.Fatal("killed worker was not waited for, leaving a zombie")
+			}
+		})
+	}
+}
+
+func workerSendsUnknownMessage() {
+	dec := json.NewDecoder(os.Stdin)
+	var msg workerMessage
+	if dec.Decode(&msg) != nil {
+		os.Exit(2)
+	}
+	if json.NewEncoder(os.Stdout).Encode(workerMessage{Type: "bogus"}) != nil {
+		os.Exit(2)
+	}
+	// Block until the parent kills this worker.
+	_ = dec.Decode(&msg)
+	os.Exit(0)
+}
+
 func TestExecutorTimeoutRedactsTypedCompletedCallEvidence(t *testing.T) {
 	registry := NewRegistry([]ToolEntry{{
 		Name: "get_ok",

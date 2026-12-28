@@ -3,6 +3,7 @@ package mcpevents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -94,6 +95,22 @@ func TestSubscriptionLifecycleClient(t *testing.T) {
 
 	if err := DeleteSubscription(ctx, client, "sub-1"); err != nil {
 		t.Fatalf("DeleteSubscription = %v", err)
+	}
+}
+
+func TestDeliverEventReportsReplacedCallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"conflict"}`))
+	}))
+	defer srv.Close()
+
+	client := last9api.NewClient(srv.Client(), testAPIConfig(srv.URL))
+	_, err := DeliverEvent(context.Background(), client, DeliverEventInput{
+		SubscriptionID: "sub-1", CallbackURL: "https://old.example/hook", EventID: "event", Payload: json.RawMessage(`{}`),
+	})
+	if !errors.Is(err, ErrCallbackReplaced) {
+		t.Fatalf("DeliverEvent error = %v, want ErrCallbackReplaced", err)
 	}
 }
 

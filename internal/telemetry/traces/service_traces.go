@@ -81,6 +81,66 @@ type TraceQueryResponse struct {
 	Message string      `json:"message"`
 }
 
+// Field order matches json.Marshal on a map[string]any so output is byte-identical.
+type projectedTraceData struct {
+	Duration       int64  `json:"duration"`
+	ServiceName    string `json:"service_name"`
+	SpanID         string `json:"span_id"`
+	SpanKind       string `json:"span_kind"`
+	SpanName       string `json:"span_name"`
+	StatusCode     string `json:"status_code"`
+	Timestamp      int64  `json:"timestamp"`
+	TimestampLocal string `json:"timestamp_local"`
+	TraceID        string `json:"trace_id"`
+	TraceState     string `json:"trace_state"`
+	URL            string `json:"url,omitempty"`
+}
+
+type projectedTraceQueryResponse struct {
+	Data    []projectedTraceData `json:"data"`
+	L9Time  map[string]any       `json:"l9_time,omitempty"`
+	Message string               `json:"message"`
+	Success bool                 `json:"success"`
+}
+
+func marshalServiceTraceResponse(req *mcp.CallToolRequest, traceResponse TraceQueryResponse) ([]byte, error) {
+	_, loc := utils.RequestLocation(req)
+	if loc == nil {
+		return json.Marshal(traceResponse)
+	}
+	projected := projectedTraceQueryResponse{
+		Message: traceResponse.Message,
+		Success: traceResponse.Success,
+	}
+	if traceResponse.Data != nil {
+		projected.Data = make([]projectedTraceData, len(traceResponse.Data))
+		var first time.Time
+		for i, row := range traceResponse.Data {
+			instant := traceInstantInt64(row.Timestamp)
+			if i == 0 {
+				first = instant
+			}
+			projected.Data[i] = projectedTraceData{
+				Duration:       row.Duration,
+				ServiceName:    row.ServiceName,
+				SpanID:         row.SpanID,
+				SpanKind:       row.SpanKind,
+				SpanName:       row.SpanName,
+				StatusCode:     row.StatusCode,
+				Timestamp:      row.Timestamp,
+				TimestampLocal: instant.In(loc).Format(time.RFC3339),
+				TraceID:        row.TraceID,
+				TraceState:     row.TraceState,
+				URL:            row.URL,
+			}
+		}
+		if !first.IsZero() {
+			projected.L9Time = utils.TimeProjectionMetadata(req, first)
+		}
+	}
+	return json.Marshal(projected)
+}
+
 // TraceDetailsResponse represents the response returned by the dedicated trace details endpoint.
 type TraceDetailsResponse struct {
 	Traces []TraceDetailsSpan `json:"traces"`
@@ -292,11 +352,10 @@ func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(contex
 			}
 		}
 
-		jsonData, err := json.Marshal(traceResponse)
+		jsonData, err := marshalServiceTraceResponse(req, traceResponse)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
-		jsonData = projectTraceJSON(req, jsonData)
 
 		// Build pipeline from filters
 		pipeline := []map[string]interface{}{

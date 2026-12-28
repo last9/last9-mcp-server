@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -120,6 +121,43 @@ func TestDo_RegionHeaderAndQuery(t *testing.T) {
 	}
 	if gotRegionQuery != "ap-south-1" || gotRegionHeader != "" {
 		t.Errorf("header = %q, query = %q; want query only", gotRegionHeader, gotRegionQuery)
+	}
+}
+
+func TestDoResponse_DeadlineHeaderIsCapped(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("X-Last9-Deadline-Ms")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	resp, err := NewClient(srv.Client(), testCfg(srv.URL)).DoResponse(
+		ctx, "test op", Request{Method: http.MethodGet, Path: "/a"}, WithDeadlineHeader(55*time.Second))
+	if err != nil {
+		t.Fatalf("DoResponse: %v", err)
+	}
+	resp.Body.Close()
+	deadlineMs, err := strconv.ParseInt(got, 10, 64)
+	if err != nil {
+		t.Fatalf("deadline header = %q: %v", got, err)
+	}
+	if deadlineMs > 55_000 || deadlineMs < 54_000 {
+		t.Fatalf("deadline header = %dms, want capped near 55000ms", deadlineMs)
+	}
+}
+
+func TestDoResponse_TransportErrorPrefix(t *testing.T) {
+	c := NewClient(&http.Client{Transport: rtFunc(func(*http.Request) (*http.Response, error) {
+		return nil, io.EOF
+	})}, testCfg("https://example.com"))
+
+	_, err := c.DoResponse(context.Background(), "logs query", Request{Method: http.MethodPost, Path: "/a"},
+		WithTransportErrorPrefix("HTTP request failed"))
+	if err == nil || !strings.HasPrefix(err.Error(), "HTTP request failed: Post ") || !strings.HasSuffix(err.Error(), ": EOF") {
+		t.Fatalf("error = %v, want legacy transport error", err)
 	}
 }
 
