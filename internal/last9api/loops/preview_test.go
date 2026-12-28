@@ -26,7 +26,9 @@ func TestFitStepsAtResultLimit(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			out := newResponse()
-			fitSteps(out, tc.limit)
+			if err := fitSteps(out, tc.limit); err != nil {
+				t.Fatal(err)
+			}
 			b, _ := json.Marshal(out)
 			if len(b) > tc.limit {
 				t.Fatalf("result is %d bytes, over the %d-byte limit", len(b), tc.limit)
@@ -35,5 +37,15 @@ func TestFitStepsAtResultLimit(t *testing.T) {
 				t.Fatalf("kept %d steps, omitted %d; want %d omitted of 3", len(out.Steps), out.StepsOmitted, tc.wantOmitted)
 			}
 		})
+	}
+}
+
+// The cap holds on the final object: when the envelope alone is over the limit, dropping
+// steps cannot fit it, so fitSteps reports that instead of returning an oversized result.
+func TestFitStepsEnvelopeOverLimit(t *testing.T) {
+	out := &PreviewLoopResponse{RunLoopResponse: RunLoopResponse{RunID: strings.Repeat("r", 100), DryRun: true, Steps: []RunStep{{NodeID: "n"}}}}
+	if err := fitSteps(out, 64); err == nil {
+		b, _ := json.Marshal(out)
+		t.Fatalf("expected an error, got a %d-byte result", len(b))
 	}
 }

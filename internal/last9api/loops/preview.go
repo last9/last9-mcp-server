@@ -23,7 +23,10 @@ const (
 	// maxPreviewResultBytes bounds the whole encoded result, since step metadata (node
 	// ids, labels, errors, warnings) sits outside the output-preview budget.
 	maxPreviewResultBytes = 32 << 10
-	truncationMarker      = "…"
+	// maxRunFieldBytes bounds run_id and status, which cannot be truncated without
+	// becoming wrong, so the result envelope always leaves room for steps.
+	maxRunFieldBytes = 256
+	truncationMarker = "…"
 )
 
 // PreviewLoopResponse is preview_loop output: a dry run, whether the shared
@@ -98,6 +101,9 @@ func PreviewLoop(ctx context.Context, c *last9api.Client, in PreviewLoopInput) (
 	if out.RunID == "" {
 		out.RunID = wire.ID
 	}
+	if len(out.RunID) > maxRunFieldBytes || len(out.Status) > maxRunFieldBytes {
+		return nil, utils.MarkUnusableWriteResponse(fmt.Errorf("%s: response run id or status is over %d bytes", op, maxRunFieldBytes))
+	}
 	// The preview contract is dry-run only: the API always affirms dryRun, so a false or
 	// missing flag fails closed rather than relabelling an unconfirmed run as a preview.
 	confirmed := (wire.DryRun != nil || wire.DryRunSnake != nil) &&
@@ -126,20 +132,26 @@ func PreviewLoop(ctx context.Context, c *last9api.Client, in PreviewLoopInput) (
 		}
 		out.Steps = append(out.Steps, step)
 	}
-	fitSteps(out, maxPreviewResultBytes)
+	if err := fitSteps(out, maxPreviewResultBytes); err != nil {
+		return nil, utils.MarkUnusableWriteResponse(fmt.Errorf("%s: %w", op, err))
+	}
 	return out, nil
 }
 
 // fitSteps keeps the leading steps that fit in limit bytes of the whole encoded result
-// and counts the rest in StepsOmitted, so no step is dropped silently.
-func fitSteps(out *PreviewLoopResponse, limit int) {
+// and counts the rest in StepsOmitted, so no step is dropped silently. It errors when
+// even the result without steps exceeds limit.
+func fitSteps(out *PreviewLoopResponse, limit int) error {
 	if full, _ := json.Marshal(out); len(full) <= limit {
-		return
+		return nil
 	}
 	steps := out.Steps
 	// Size the envelope with every step omitted, so the real count never needs more digits.
 	out.Steps, out.StepsOmitted = []RunStep{}, len(steps)
 	envelope, _ := json.Marshal(out)
+	if len(envelope) > limit {
+		return fmt.Errorf("result is %d bytes without any steps, over %d", len(envelope), limit)
+	}
 	used, kept := len(envelope), 0
 	for _, s := range steps {
 		b, _ := json.Marshal(s)
@@ -151,6 +163,7 @@ func fitSteps(out *PreviewLoopResponse, limit int) {
 		kept++
 	}
 	out.Steps, out.StepsOmitted = steps[:kept], len(steps)-kept
+	return nil
 }
 
 // compactOutputPreview redacts a step output and bounds it to maxOutputPreviewRunes,
