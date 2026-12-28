@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Log pattern mining is a Drain-style template miner run in the MCP server
@@ -38,7 +39,7 @@ var patternMasks = []struct {
 	{"", regexp.MustCompile(`\b\d+(\.\d+)?\b`)},
 }
 
-var patternJSONMessageKeys = []string{"message", "msg", "log", "event", "error", "err"}
+var patternJSONMessageKeys = [...]string{"message", "msg", "log", "event", "error", "err"}
 
 // LogPatternStats is one pattern's footprint in one sampled window.
 type LogPatternStats struct {
@@ -49,12 +50,13 @@ type LogPatternStats struct {
 }
 
 type logPattern struct {
-	tokens    []string
-	wildcards int
-	sample    string
-	sampled   bool
-	samples   []string
-	windows   []patternWindow
+	tokens      []string
+	wildcards   int
+	sample      string
+	sampled     bool
+	samples     []string
+	sampleTimes []string
+	windows     []patternWindow
 }
 
 type patternWindow struct {
@@ -190,6 +192,7 @@ func (p *logPattern) record(window int, entry LogEntry) {
 	}
 	if len(p.samples) < maxSummaryPatternSamples && !slices.Contains(p.samples, entry.Message) {
 		p.samples = append(p.samples, entry.Message)
+		p.sampleTimes = append(p.sampleTimes, entry.Timestamp)
 	}
 	p.windows[window].record(entry)
 }
@@ -285,6 +288,12 @@ func patternText(message string) string {
 	if !strings.HasPrefix(trimmed, "{") {
 		return message
 	}
+	if text, ok := extractPatternJSONMessage(trimmed); ok {
+		if text != "" {
+			return text
+		}
+		return message
+	}
 	var body map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &body); err != nil {
 		return message
@@ -297,10 +306,286 @@ func patternText(message string) string {
 	return message
 }
 
+// extractPatternJSONMessage scans top-level JSON fields without allocating a
+// map; ok=false delegates escapes, non-ASCII, deep nesting, and errors to encoding/json.
+func extractPatternJSONMessage(s string) (string, bool) {
+	if len(s) == 0 || s[0] != '{' {
+		return "", false
+	}
+	i := skipJSONSpace(s, 1)
+	if i >= len(s) {
+		return "", false
+	}
+	if s[i] == '}' {
+		return "", skipJSONSpace(s, i+1) == len(s)
+	}
+	var values [len(patternJSONMessageKeys)]string
+	for {
+		key, next, ok := scanSimpleJSONString(s, i)
+		if !ok {
+			return "", false
+		}
+		i = skipJSONSpace(s, next)
+		if i >= len(s) || s[i] != ':' {
+			return "", false
+		}
+		i = skipJSONSpace(s, i+1)
+		if i >= len(s) {
+			return "", false
+		}
+		if idx := slices.Index(patternJSONMessageKeys[:], key); idx >= 0 {
+			if s[i] == '"' {
+				val, vnext, ok := scanSimpleJSONString(s, i)
+				if !ok {
+					return "", false
+				}
+				values[idx] = val
+				i = vnext
+			} else {
+				vnext, ok := skipSimpleJSONValue(s, i, 0)
+				if !ok {
+					return "", false
+				}
+				values[idx] = ""
+				i = vnext
+			}
+		} else {
+			vnext, ok := skipSimpleJSONValue(s, i, 0)
+			if !ok {
+				return "", false
+			}
+			i = vnext
+		}
+		i = skipJSONSpace(s, i)
+		if i >= len(s) {
+			return "", false
+		}
+		if s[i] == ',' {
+			i = skipJSONSpace(s, i+1)
+			continue
+		}
+		if s[i] != '}' || skipJSONSpace(s, i+1) != len(s) {
+			return "", false
+		}
+		for _, val := range values {
+			if strings.TrimSpace(val) != "" {
+				return val, true
+			}
+		}
+		return "", true
+	}
+}
+
+func skipJSONSpace(s string, i int) int {
+	for i < len(s) {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func scanSimpleJSONString(s string, i int) (string, int, bool) {
+	if i >= len(s) || s[i] != '"' {
+		return "", 0, false
+	}
+	start := i + 1
+	for j := start; j < len(s); j++ {
+		c := s[j]
+		if c == '"' {
+			return s[start:j], j + 1, true
+		}
+		if c == '\\' || c < 0x20 || c >= 0x80 {
+			return "", 0, false
+		}
+	}
+	return "", 0, false
+}
+
+func skipSimpleJSONString(s string, i int) (int, bool) {
+	if i >= len(s) || s[i] != '"' {
+		return 0, false
+	}
+	for j := i + 1; j < len(s); j++ {
+		c := s[j]
+		if c == '"' {
+			return j + 1, true
+		}
+		if c == '\\' {
+			j++
+			if j >= len(s) {
+				return 0, false
+			}
+			switch s[j] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			default:
+				return 0, false
+			}
+			continue
+		}
+		if c < 0x20 || c >= 0x80 {
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
+func skipSimpleJSONValue(s string, i, depth int) (int, bool) {
+	if i >= len(s) || depth > 32 {
+		return 0, false
+	}
+	switch s[i] {
+	case '"':
+		return skipSimpleJSONString(s, i)
+	case '{':
+		return skipSimpleJSONObject(s, i, depth+1)
+	case '[':
+		return skipSimpleJSONArray(s, i, depth+1)
+	case 't':
+		if strings.HasPrefix(s[i:], "true") {
+			return i + 4, true
+		}
+	case 'f':
+		if strings.HasPrefix(s[i:], "false") {
+			return i + 5, true
+		}
+	case 'n':
+		if strings.HasPrefix(s[i:], "null") {
+			return i + 4, true
+		}
+	default:
+		return skipSimpleJSONNumber(s, i)
+	}
+	return 0, false
+}
+
+func skipSimpleJSONObject(s string, i, depth int) (int, bool) {
+	i = skipJSONSpace(s, i+1)
+	if i >= len(s) {
+		return 0, false
+	}
+	if s[i] == '}' {
+		return i + 1, true
+	}
+	for {
+		next, ok := skipSimpleJSONString(s, i)
+		if !ok {
+			return 0, false
+		}
+		i = skipJSONSpace(s, next)
+		if i >= len(s) || s[i] != ':' {
+			return 0, false
+		}
+		i = skipJSONSpace(s, i+1)
+		next, ok = skipSimpleJSONValue(s, i, depth)
+		if !ok {
+			return 0, false
+		}
+		i = skipJSONSpace(s, next)
+		if i >= len(s) {
+			return 0, false
+		}
+		if s[i] == ',' {
+			i = skipJSONSpace(s, i+1)
+			continue
+		}
+		if s[i] == '}' {
+			return i + 1, true
+		}
+		return 0, false
+	}
+}
+
+func skipSimpleJSONArray(s string, i, depth int) (int, bool) {
+	i = skipJSONSpace(s, i+1)
+	if i >= len(s) {
+		return 0, false
+	}
+	if s[i] == ']' {
+		return i + 1, true
+	}
+	for {
+		next, ok := skipSimpleJSONValue(s, i, depth)
+		if !ok {
+			return 0, false
+		}
+		i = skipJSONSpace(s, next)
+		if i >= len(s) {
+			return 0, false
+		}
+		if s[i] == ',' {
+			i = skipJSONSpace(s, i+1)
+			continue
+		}
+		if s[i] == ']' {
+			return i + 1, true
+		}
+		return 0, false
+	}
+}
+
+func skipSimpleJSONNumber(s string, i int) (int, bool) {
+	if i < len(s) && s[i] == '-' {
+		i++
+	}
+	if i >= len(s) {
+		return 0, false
+	}
+	if s[i] == '0' {
+		i++
+	} else if s[i] >= '1' && s[i] <= '9' {
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	} else {
+		return 0, false
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		start := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == start {
+			return 0, false
+		}
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		start := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == start {
+			return 0, false
+		}
+	}
+	return i, true
+}
+
 func truncatePatternText(message string) string {
-	runes := []rune(message)
-	if len(runes) <= maxPatternTextRunes {
+	if len(message) <= maxPatternTextRunes {
 		return message
 	}
-	return string(runes[:maxPatternTextRunes]) + "…"
+	count := 0
+	for i, r := range message {
+		if r == utf8.RuneError {
+			runes := []rune(message)
+			if len(runes) <= maxPatternTextRunes {
+				return message
+			}
+			return string(runes[:maxPatternTextRunes]) + "…"
+		}
+		if count == maxPatternTextRunes {
+			return message[:i] + "…"
+		}
+		count++
+	}
+	return message
 }
