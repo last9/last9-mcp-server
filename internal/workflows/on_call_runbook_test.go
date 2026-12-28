@@ -187,7 +187,7 @@ func TestOnCallRunbookChecksLogNoveltyOnlyBeforeLogSearches(t *testing.T) {
 func TestOnCallRunbookLogNoveltyFiltersSeverityOnlyWhenSeveritySetIsAll(t *testing.T) {
 	// Error triage should not let info/debug churn crowd error templates out of top_n,
 	// but severity_filters drop body-level lines when severity_set is none or partial.
-	const rule = `Only when severity_set is "all", FILTER is severity_filters=["error", "fatal", "critical"]`
+	const rule = `When severity_set is "all", FILTER is severity_filters=["error", "fatal", "critical"] and NEVER pass body_filters`
 	for _, symptom := range []string{"errors", "weird"} {
 		got := renderOnCallRunbook(t, map[string]string{"symptom": symptom, "time": "1h", "service": "checkout"})
 		novelty := strings.Index(got, "get_emerging_log_patterns(service_name=checkout, FILTER)")
