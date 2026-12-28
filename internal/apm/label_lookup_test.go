@@ -3,6 +3,7 @@ package apm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -506,6 +507,55 @@ func TestPromqlLabelValues_FailedRetryKeepsDefaultResultWithNote(t *testing.T) {
 	texts := lookupTexts(t, result)
 	if len(texts) != 2 || texts[0] != `[]` || !strings.HasPrefix(texts[1], "No label values in the last 60 minutes; retrying over the last 4 days failed: ") {
 		t.Fatalf("texts = %q, want the default window's empty array and a failed-retry note", texts)
+	}
+}
+
+// failAfterFirst passes the first request through and fails every later one with err.
+type failAfterFirst struct {
+	base  http.RoundTripper
+	err   error
+	calls int
+}
+
+func (f *failAfterFirst) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.calls++
+	if f.calls > 1 {
+		return nil, f.err
+	}
+	return f.base.RoundTrip(r)
+}
+
+func TestLabelLookups_StoppedRetryReturnsContextError(t *testing.T) {
+	tools := map[string]func(*http.Client, models.Config) (*mcp.CallToolResult, error){
+		"label values": func(client *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+			result, _, err := NewPromqlLabelValuesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelValuesArgs{
+				MatchQuery: "daily_metric", Label: "env", LookbackMinutes: 60,
+			})
+			return result, err
+		},
+		"labels": func(client *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+			result, _, err := NewPromqlLabelsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelsArgs{
+				MatchQuery: "daily_metric", LookbackMinutes: 60,
+			})
+			return result, err
+		},
+	}
+	for name, call := range tools {
+		for _, stop := range []error{context.Canceled, context.DeadlineExceeded} {
+			t.Run(fmt.Sprintf("%s/%v", name, stop), func(t *testing.T) {
+				cfg, srvClient, _ := labelLookupServer(t, `[]`)
+				transport := &failAfterFirst{base: srvClient.Transport, err: stop}
+
+				result, err := call(&http.Client{Transport: transport}, cfg)
+
+				if transport.calls != 2 {
+					t.Fatalf("requests = %d, want the default lookup and the retry", transport.calls)
+				}
+				if !errors.Is(err, stop) || result != nil {
+					t.Fatalf("result = %v, err = %v; want no result and %v", result, err, stop)
+				}
+			})
+		}
 	}
 }
 
