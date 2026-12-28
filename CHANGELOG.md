@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `get_loop_run` (`loops` toolset, read-only) fetches one Loop run as a compact summary (`steps[]` with `status`, `duration_ms`, `error`, `warning` and a truncated `output_preview`); pass `step_id` (step id or `node_id`) for that step's full input and output. `get_loops_status` now also returns up to 10 sorted `sample_slack_channels` and `sample_github_repos` from the readiness calls it already makes (#1021).
+
 ### Fixed
+- `get_logs` now points time-bucketed counts at `window_aggregate` from its `**Aggregate**` line, and sends `pod.*` fields to `resources[…]` along with `k8s.*`. Agents asked for counts "over 5 minute windows" often returned one total for the whole range, and grouping by `pod.name` could use a log attribute that isn't there (#1059).
+- `get_database_server_metrics` and `list_dashboards` now tell agents to call them directly instead of calling `get_workspace_overview` first, and are 30 Claude tokens smaller (#1046).
+- `diagnose-error-rate` and the shared `logNovelty` partial now emphasize always running `get_emerging_log_patterns` and `get_log_patterns` before raw logs (never passing `severity_filters` when `severity_set` is `none`/`partial`, nor `body_filters` when it is `all`), and running the `get_logs` count aggregate only when `get_log_patterns` has not already identified the dominant error. `diagnose-error-rate` also holds its report until both log-pattern calls return, because agents often reported from exceptions alone (0 tool tokens) (#1050).
 - `add_remapping_rule` now includes a concrete `logs_extract` JSON example so agents send the right `extract_type`, `name`, `remap_keys`, and `target_attribute` (#1047).
 - `get_log_attributes` now tells agents to call it directly for index-wide log attribute questions instead of calling `get_workspace_overview` first (#1045).
 - `get_logs` now shows `{"$max":["field"]}` in its `**Aggregate:**` guidance so agents pass a field array instead of a bare string (#1043).
