@@ -24,6 +24,7 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 )
@@ -2709,4 +2710,41 @@ func (s *cancelOnMethodSender) SendNotification(ctx context.Context, method stri
 		s.cancel()
 	}
 	return nil
+}
+
+func upstreamError(status int) error {
+	return utils.NewUpstreamHTTPError(&http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(""))}, "events poll")
+}
+
+func TestTerminalStreamError(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		terminal bool
+		code     int64
+	}{
+		{"upstream 401", upstreamError(http.StatusUnauthorized), true, CodeForbidden},
+		{"upstream 403", upstreamError(http.StatusForbidden), true, CodeForbidden},
+		{"upstream 502 is transient", upstreamError(http.StatusBadGateway), false, 0},
+		{"upstream 429 is transient", upstreamError(http.StatusTooManyRequests), false, 0},
+		{"forbidden", NewEventsError(CodeForbidden, "no", nil), true, CodeForbidden},
+		{"not found", NewEventsError(CodeNotFound, "gone", nil), true, CodeNotFound},
+		{"unsupported", NewEventsError(CodeUnsupported, "no push", nil), true, CodeUnsupported},
+		{"unauthorized caller token", &jsonrpc.Error{Code: CodeUnauthorized, Message: "token expired"}, true, CodeUnauthorized},
+		{"resource exhausted is transient", NewEventsError(CodeResourceExhausted, "slow down", nil), false, 0},
+		{"internal error is transient", &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "boom"}, false, 0},
+		{"wrapped forbidden", fmt.Errorf("poll: %w", NewEventsError(CodeForbidden, "no", nil)), true, CodeForbidden},
+		{"plain error is transient", errors.New("dial tcp: refused"), false, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			detail, terminal := terminalStreamError(tt.err)
+			if terminal != tt.terminal || detail.Code != tt.code {
+				t.Fatalf("terminalStreamError = (%+v, %v), want code %d terminal %v", detail, terminal, tt.code, tt.terminal)
+			}
+			if terminal && detail.Message == "" {
+				t.Fatalf("terminal detail has no message: %+v", detail)
+			}
+		})
+	}
 }

@@ -170,7 +170,7 @@ func terminalStreamError(err error) (ErrorNotificationDetail, bool) {
 	var rpcErr *jsonrpc.Error
 	if errors.As(err, &rpcErr) {
 		switch rpcErr.Code {
-		case CodeForbidden, CodeNotFound, CodeUnsupported, -32001:
+		case CodeForbidden, CodeNotFound, CodeUnsupported, CodeUnauthorized:
 			return ErrorNotificationDetail{Code: rpcErr.Code, Message: rpcErr.Message, Data: rpcErr.Data}, true
 		}
 	}

@@ -24,6 +24,8 @@ const (
 
 	// CodeInvalidParams indicates malformed inputs, cursors, URLs, secrets, or headers.
 	CodeInvalidParams int64 = -32602
+	// CodeUnauthorized is the user-token middleware's code for a missing, invalid or expired caller token.
+	CodeUnauthorized int64 = -32001
 	// CodeNotFound indicates an unknown event type or missing subscription.
 	CodeNotFound int64 = -32023
 	// CodeForbidden indicates the principal is not authorized for the event or arguments.
