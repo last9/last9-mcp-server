@@ -459,6 +459,83 @@ func TestTestSubscriptionReportsFailedDelivery(t *testing.T) {
 	}
 }
 
+func TestMemoryTestFailureAppearsInSubscriptionList(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer hook.Close()
+
+	store := NewMemorySubscriptionStore()
+	store.httpClient = hook.Client()
+	store.items["sub-test-1"] = SubscriptionRecord{
+		ID:             "sub-test-1",
+		EventName:      EventAlertStateChanged,
+		CallbackURL:    hook.URL,
+		Secret:         "whsec_c2VjcmV0",
+		ExpiresAt:      time.Now().UTC().Add(time.Hour),
+		DeliveryStatus: "healthy",
+	}
+	mgr := NewManager(hook.Client(), models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(store)
+	listed := func() SubscriptionSummary {
+		t.Helper()
+		list, err := mgr.ListSubscriptions(context.Background())
+		if err != nil || len(list.Subscriptions) != 1 {
+			t.Fatalf("ListSubscriptions = %+v, %v; want one subscription", list, err)
+		}
+		return list.Subscriptions[0]
+	}
+
+	res, err := mgr.TestSubscription(context.Background(), &TestEventParams{ID: "sub-test-1"})
+	if err != nil || res.Delivered {
+		t.Fatalf("TestSubscription = %+v, %v; want failed delivery", res, err)
+	}
+	got := listed()
+	if got.DeliveryStatus != "failing" || got.FailureCount != 1 || got.LastError != res.Error {
+		t.Fatalf("after failed test: status %q, failures %d, error %q; want failing, 1, %q", got.DeliveryStatus, got.FailureCount, got.LastError, res.Error)
+	}
+
+	fail.Store(false)
+	res, err = mgr.TestSubscription(context.Background(), &TestEventParams{ID: "sub-test-1"})
+	if err != nil || !res.Delivered || res.DeliveryStatus != "healthy" {
+		t.Fatalf("TestSubscription = %+v, %v; want healthy delivery", res, err)
+	}
+	got = listed()
+	if got.DeliveryStatus != "healthy" || got.FailureCount != 0 || got.LastError != "" || got.LastDeliveredAt == "" {
+		t.Fatalf("after successful test: %+v; want healthy, no failures, delivery time set", got)
+	}
+}
+
+func TestMemoryTestDoesNotRecreateDeletedSubscription(t *testing.T) {
+	store := NewMemorySubscriptionStore()
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		store.mu.Lock()
+		delete(store.items, "sub-test-1")
+		store.mu.Unlock()
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer hook.Close()
+	store.httpClient = hook.Client()
+	store.items["sub-test-1"] = SubscriptionRecord{
+		ID:          "sub-test-1",
+		EventName:   EventAlertStateChanged,
+		CallbackURL: hook.URL,
+		Secret:      "whsec_c2VjcmV0",
+		ExpiresAt:   time.Now().UTC().Add(time.Hour),
+	}
+
+	if _, err := store.Test(context.Background(), "sub-test-1"); err != nil {
+		t.Fatalf("Test failed: %v", err)
+	}
+	if _, ok := store.items["sub-test-1"]; ok {
+		t.Fatal("failed test delivery recreated a subscription deleted mid-delivery")
+	}
+}
+
 func TestTestSubscriptionRejectsMissingID(t *testing.T) {
 	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
 	mgr.SetSubscriptionStoreForTests(NewMemorySubscriptionStore())
