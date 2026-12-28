@@ -13,9 +13,9 @@
 
 **Fields:** `SpanKind=SPAN_KIND_SERVER`, `STATUS_CODE_ERROR`, `StatusMessage`; HTTP status key varies: `get_trace_attributes_for_pipeline`; Duration ns; `attributes['key']`/`resources['key']`, not `SpanAttributes.foo`.
 
-**Aggregate:** use `aggregates`+`groupby`. Average/mean→`{"function":{"$avg":["Duration"]}}`, not `$quantile`. `$quantile` is the general/default percentile operator. Compute from raw spans; never average percentile samples. `Duration` is numeric already; for `attributes[...]` percentiles, `$regex`-gate numeric values first.
+**Aggregate:** count `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}` (optional `groupby`, omit for total). Average/mean→`{"function":{"$avg":["Duration"]}}`, not `$quantile`. `$quantile` is the general/default percentile operator. Compute from raw spans; never average percentile samples. `Duration` is numeric already; for `attributes[...]` percentiles, `$regex`-gate numeric values first.
 
-**Transform (filter service first):** `[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","cart"]}]}},{"type":"transform","transforms":[{"function":{"$replace_regex":["SpanName","^HTTP","RPC"]},"as":["endpoint"]}]}]`; count `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}` + `"groupby":{"attributes['endpoint']":"endpoint"}`
+**Transform (filter service first):** `[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","cart"]}]}},{"type":"transform","transforms":[{"function":{"$replace_regex":["SpanName","^HTTP","RPC"]},"as":["endpoint"]}]}]`; group with `"groupby":{"attributes['endpoint']":"endpoint"}`
 
 **Percentile over the whole lookback (p95 latency, last hour) → ONE `aggregate` stage:** `{"type":"aggregate","aggregates":[{"function":{"$quantile":[0.95,"Duration"]},"as":"p95"}]}` (+`groupby` per dimension).
 
@@ -23,7 +23,7 @@
 
 For calendar buckets, use explicit ISO bounds and time zone. P99 `Duration` output remains nanoseconds.
 
-**Order:** filter first (match-all TraceId before aggregate). Show/find → filter only. "Count X by Y" → never filter only: end with `aggregate`+`groupby`.
+**Order:** filter first (match-all TraceId before aggregate). Show/find → filter only. Any count (total spans or "count X by Y") → never filter only: end with `aggregate` (+`groupby` if grouped).
 
 Manual: `last9://reference/tracejson`
 
@@ -41,7 +41,7 @@ Span filters, counts, averages or percentiles with tracejson.
 - `get_current_time` (absolute bounds)
 
 ## Output shape
-Span or aggregate rows.
+Span rows, or aggregate rows if aggregated.
 
 ## Known traps
 Note: filter-only results contain one row per span: deduplicate by `TraceId`; fetch the complete trace with `get_service_traces`.
