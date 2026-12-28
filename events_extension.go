@@ -21,6 +21,19 @@ func supportsEventsProtocol(protocolVersion string) bool {
 	return protocolVersion >= eventsProtocolVersion
 }
 
+// eventsProtocolRequiredError tells a pre-2026-07-28 client which header to send.
+// It is not -32601 because go-sdk replaces that code's message, dropping the hint.
+func eventsProtocolRequiredError(method string) *jsonrpc.Error {
+	return events.NewEventsError(
+		events.CodeUnsupported,
+		fmt.Sprintf("method %q requires Mcp-Protocol-Version: %s", method, eventsProtocolVersion),
+		map[string]string{
+			"header":                  "Mcp-Protocol-Version",
+			"requiredProtocolVersion": eventsProtocolVersion,
+		},
+	)
+}
+
 type eventRegistration struct {
 	server   *last9mcp.Last9MCPServer
 	cfg      models.Config
@@ -152,14 +165,7 @@ func eventsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 			protocolVersion = versioned.ProtocolVersion()
 		}
 		if strings.HasPrefix(method, "events/") && !supportsEventsProtocol(protocolVersion) {
-			return nil, events.NewEventsError(
-				events.CodeUnsupported,
-				fmt.Sprintf("method %q requires Mcp-Protocol-Version: %s", method, eventsProtocolVersion),
-				map[string]string{
-					"header":                  "Mcp-Protocol-Version",
-					"requiredProtocolVersion": eventsProtocolVersion,
-				},
-			)
+			return nil, eventsProtocolRequiredError(method)
 		}
 		result, err := next(ctx, method, req)
 		if err != nil {

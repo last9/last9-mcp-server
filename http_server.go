@@ -593,14 +593,7 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 		return false
 	}
 	if !supportsEventsProtocol(strings.TrimSpace(r.Header.Get("Mcp-Protocol-Version"))) {
-		writeJSONRPCError(w, envelope.ID, events.NewEventsError(
-			events.CodeUnsupported,
-			fmt.Sprintf("method %q requires Mcp-Protocol-Version: %s", envelope.Method, eventsProtocolVersion),
-			map[string]string{
-				"header":                  "Mcp-Protocol-Version",
-				"requiredProtocolVersion": eventsProtocolVersion,
-			},
-		))
+		writeJSONRPCError(w, envelope.ID, eventsProtocolRequiredError(envelope.Method))
 		return true
 	}
 
