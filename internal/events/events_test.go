@@ -2685,6 +2685,157 @@ func TestRunStreamSpecConformance(t *testing.T) {
 			t.Fatalf("events=%v activeCount=%d sawTruncatedActive=%v, want mid-stream active(truncated=true)", sender.events, activeCount, sawTruncatedActive)
 		}
 	})
+
+	t.Run("mid_stream_cursor_expiry_advances_cursor_and_delivers_next_alert", func(t *testing.T) {
+		var expired, fireAlert atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			state := "normal"
+			if fireAlert.Load() {
+				state = "firing"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600,
+				"window":    900,
+				"alert_rules": []map[string]any{{
+					"alert_group_id": "ag-exp",
+					"rule_id":        "r-exp",
+					"rule_name":      "Expiry Rule",
+					"state":          state,
+					"alerts":         []any{},
+				}},
+			})
+		}))
+		defer srv.Close()
+
+		base := time.Unix(1765965600, 0).UTC()
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetClockForTests(func() time.Time {
+			if expired.Load() {
+				return base.Add(25 * time.Hour)
+			}
+			return base
+		})
+		mgr.SetStreamTimingForTests(10, 5000)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		sender := &recordingSender{}
+		hook := &callbackSender{
+			recordingSender: sender,
+			onSend: func(method string, _ any) {
+				if method == NotifyActive {
+					if !expired.Load() {
+						expired.Store(true)
+					} else {
+						fireAlert.Store(true)
+					}
+				} else if method == NotifyEvent {
+					cancel()
+				}
+			},
+		}
+		res, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: "expiry-req-1",
+		}, hook)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Meta[SubscriptionIDMetaKey] != "expiry-req-1" {
+			t.Fatalf("result _meta[%s] = %v, want expiry-req-1", SubscriptionIDMetaKey, res.Meta[SubscriptionIDMetaKey])
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		activeCount, eventCount := 0, 0
+		for i, method := range sender.events {
+			switch method {
+			case NotifyActive:
+				activeCount++
+				if i > 0 && !sender.params[i].(ActiveNotificationParams).Truncated {
+					t.Fatalf("mid-stream active must be truncated=true, got %+v", sender.params[i])
+				}
+			case NotifyEvent:
+				eventCount++
+			}
+		}
+		if activeCount != 2 || eventCount != 1 {
+			t.Fatalf("events=%v activeCount=%d eventCount=%d, want 2 active and 1 alert event", sender.events, activeCount, eventCount)
+		}
+	})
+
+	t.Run("steady_state_overflow_sends_no_repeated_active_and_heartbeats_continue", func(t *testing.T) {
+		rules := make([]map[string]any, 0, maxStateEntries+5)
+		for i := range maxStateEntries + 5 {
+			rules = append(rules, map[string]any{
+				"alert_group_id": "ag",
+				"rule_id":        fmt.Sprintf("r-%04d", i),
+				"rule_name":      "Rule",
+				"state":          "firing",
+				"alerts":         []any{},
+			})
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": rules,
+			})
+		}))
+		defer srv.Close()
+
+		var clockTicks atomic.Int64
+		base := time.Unix(1765965600, 0).UTC()
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetClockForTests(func() time.Time {
+			return base.Add(time.Duration(clockTicks.Add(1)) * 25 * time.Millisecond)
+		})
+		mgr.SetStreamTimingForTests(10, 40)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		sender := &recordingSender{}
+		res, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: "overflow-req-1",
+		}, &cancelOnMethodSender{recordingSender: sender, cancel: cancel, method: NotifyHeartbeat, count: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Meta[SubscriptionIDMetaKey] != "overflow-req-1" {
+			t.Fatalf("result _meta[%s] = %v, want overflow-req-1", SubscriptionIDMetaKey, res.Meta[SubscriptionIDMetaKey])
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		activeCount, heartbeatCount := 0, 0
+		for _, method := range sender.events {
+			switch method {
+			case NotifyActive:
+				activeCount++
+			case NotifyHeartbeat:
+				heartbeatCount++
+			}
+		}
+		if activeCount != 1 || heartbeatCount < 2 {
+			t.Fatalf("events=%v activeCount=%d heartbeatCount=%d, want 1 active and >=2 heartbeats", sender.events, activeCount, heartbeatCount)
+		}
+	})
+}
+
+type callbackSender struct {
+	*recordingSender
+	onSend func(method string, params any)
+}
+
+func (c *callbackSender) SendNotification(ctx context.Context, method string, params any) error {
+	if err := c.recordingSender.SendNotification(ctx, method, params); err != nil {
+		return err
+	}
+	if c.onSend != nil {
+		c.onSend(method, params)
+	}
+	return nil
 }
 
 // cancelOnMethodSender records notifications and cancels the stream once method has been

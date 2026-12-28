@@ -12,6 +12,7 @@ import (
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
@@ -88,6 +89,11 @@ func RunStream(
 	}
 
 	lastSignal := manager.now()
+	inGap := initialPoll.Truncated && initialPoll.Meta["truncationReason"] != "batch_capped"
+	completeResult := &StreamEventsResult{
+		ResultBase: mcp.ResultBase{Meta: mcp.Meta(meta)},
+		ResultType: "complete",
+	}
 
 	pollTimer := time.NewTimer(pollInterval)
 	defer pollTimer.Stop()
@@ -95,7 +101,7 @@ func RunStream(
 	for {
 		select {
 		case <-ctx.Done():
-			return &StreamEventsResult{ResultType: "complete"}, nil
+			return completeResult, nil
 		case <-pollTimer.C:
 			polled, pollErr := manager.Poll(ctx, &PollEventsParams{
 				Name:      params.Name,
@@ -103,7 +109,7 @@ func RunStream(
 				Cursor:    cursor,
 			})
 			if ctx.Err() != nil {
-				return &StreamEventsResult{ResultType: "complete"}, nil
+				return completeResult, nil
 			}
 			if pollErr != nil {
 				if detail, terminal := terminalStreamError(pollErr); terminal {
@@ -113,7 +119,7 @@ func RunStream(
 					}); sendErr != nil {
 						return nil, sendErr
 					}
-					return &StreamEventsResult{ResultType: "complete"}, nil
+					return completeResult, nil
 				}
 				if sendErr := sender.SendNotification(ctx, NotifyError, ErrorNotificationParams{
 					Error: ErrorNotificationDetail{
@@ -129,7 +135,8 @@ func RunStream(
 				continue
 			}
 
-			if polled.Truncated && polled.Meta["truncationReason"] != "batch_capped" {
+			gap := polled.Truncated && polled.Meta["truncationReason"] != "batch_capped"
+			if gap && !inGap {
 				if sendErr := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{
 					Cursor: polled.acceptedCursor, Truncated: true,
 					HeartbeatMs: heartbeatInterval.Milliseconds(), Meta: meta,
@@ -137,7 +144,11 @@ func RunStream(
 					return nil, sendErr
 				}
 				lastSignal = manager.now()
+				if len(polled.Events) == 0 {
+					cursor = polled.Cursor
+				}
 			}
+			inGap = gap
 
 			if len(polled.Events) > 0 {
 				for _, occurrence := range polled.Events {
