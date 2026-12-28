@@ -612,8 +612,9 @@ func (m *Manager) dispatchWebhooksPass(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			return len(subs), ctx.Err()
 		}
-		// last9-api pushes change events directly and stores an empty
-		// authorization_context for them, so skip those without warning noise.
+		// The Last9 API delivers change events itself and stores no
+		// authorization_context for them, so they are not this dispatcher's to
+		// poll; skipping them silently keeps the WARN below for real refusals.
 		if sub.EventName == EventChangeEventRecorded && strings.TrimSpace(sub.AuthorizationContext) == "" {
 			continue
 		}

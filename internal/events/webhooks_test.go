@@ -351,3 +351,40 @@ func TestSubscribeReportsCappedByTokenExpiry(t *testing.T) {
 		t.Fatalf("EffectiveTTLMs = %d, want %d", res.EffectiveTTLMs, wantEffective)
 	}
 }
+
+func TestSubscribeOmitsCappedByTokenExpiryWhenTTLHonoured(t *testing.T) {
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	// The API stamps expiry slightly after the request; within the slack that is not a cap.
+	honoured := now.Add(time.Hour - 2*time.Second)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer api.Close()
+	mgr := NewManager(api.Client(), testConfig(api.URL), nil)
+	mgr.now = func() time.Time { return now }
+	mgr.SetSubscriptionStoreForTests(&cappingCreateStore{cappedExpiry: honoured})
+
+	res, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name: EventAlertStateChanged,
+		Delivery: DeliveryConfig{
+			Mode:   DeliveryModeWebhook,
+			URL:    "https://client.example.com/hook",
+			Secret: "whsec_c2VjcmV0",
+		},
+		TTLMs: int64(time.Hour / time.Millisecond),
+	})
+	if err != nil {
+		t.Fatalf("Subscribe failed: %v", err)
+	}
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "cappedByTokenExpiry") {
+		t.Fatalf("result = %s, want cappedByTokenExpiry omitted", encoded)
+	}
+	if want := honoured.Sub(now).Milliseconds(); res.EffectiveTTLMs != want {
+		t.Fatalf("EffectiveTTLMs = %d, want %d", res.EffectiveTTLMs, want)
+	}
+}
