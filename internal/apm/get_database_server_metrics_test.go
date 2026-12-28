@@ -112,6 +112,104 @@ func TestGetDatabaseServerMetricsHandler_NotAvailable(t *testing.T) {
 	}
 }
 
+func TestGetDatabaseServerMetricsHandler_MongoDBOTelVariant(t *testing.T) {
+	var queries []string
+	var queriesMu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+			Query   string   `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			if strings.Contains(strings.Join(body.Matches, ""), "mongodb_connection_count") {
+				json.NewEncoder(w).Encode([]string{"mongodb_connection_count"})
+				return
+			}
+			json.NewEncoder(w).Encode([]string{})
+			return
+		}
+		queriesMu.Lock()
+		queries = append(queries, body.Query)
+		queriesMu.Unlock()
+		json.NewEncoder(w).Encode([]map[string]any{{
+			"metric": map[string]string{"host_name": "mongo-01"},
+			"value":  []any{1700000000, "24"},
+		}})
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "mongodb")
+	if !db.Available {
+		t.Fatal("expected OTel MongoDB metrics to be available")
+	}
+	if db.Variant != "otel_receiver" {
+		t.Errorf("variant = %q, want otel_receiver", db.Variant)
+	}
+	if got := db.Metrics["connections"].(map[string]any)["mongo-01"]; got != float64(24) {
+		t.Errorf("connections[mongo-01] = %v, want 24", got)
+	}
+	if len(queries) == 0 {
+		t.Fatal("expected OTel MongoDB key metric queries")
+	}
+	for _, query := range queries {
+		if !strings.Contains(query, " by (host_name)") {
+			t.Errorf("OTel MongoDB query is not grouped by host_name: %s", query)
+		}
+	}
+}
+
+func TestGetDatabaseServerMetricsHandler_RedisEnterpriseVariant(t *testing.T) {
+	var queries []string
+	var queriesMu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+			Query   string   `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			if strings.Contains(strings.Join(body.Matches, ""), "bdb_") {
+				json.NewEncoder(w).Encode([]string{"bdb_conns"})
+				return
+			}
+			json.NewEncoder(w).Encode([]string{})
+			return
+		}
+		queriesMu.Lock()
+		queries = append(queries, body.Query)
+		queriesMu.Unlock()
+		json.NewEncoder(w).Encode([]map[string]any{{
+			"metric": map[string]string{"bdb_name": "payments-cache"},
+			"value":  []any{1700000000, "140"},
+		}})
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "redis")
+	if !db.Available {
+		t.Fatal("expected Redis Enterprise metrics to be available")
+	}
+	if db.Variant != "redis_enterprise" {
+		t.Errorf("variant = %q, want redis_enterprise", db.Variant)
+	}
+	if got := db.Metrics["connections"].(map[string]any)["payments-cache"]; got != float64(140) {
+		t.Errorf("connections[payments-cache] = %v, want 140", got)
+	}
+	if len(queries) == 0 {
+		t.Fatal("expected Redis Enterprise key metric queries")
+	}
+	for _, query := range queries {
+		if !strings.Contains(query, " by (bdb_name)") {
+			t.Errorf("Redis Enterprise query is not grouped by bdb_name: %s", query)
+		}
+	}
+}
+
 func TestGetDatabaseServerMetricsHandler_ElasticsearchCloudWatchVariant(t *testing.T) {
 	var queries []string
 	var queriesMu sync.Mutex

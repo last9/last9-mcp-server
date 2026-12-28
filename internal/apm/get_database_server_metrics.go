@@ -113,7 +113,7 @@ var dbExporterConfigs = map[string]dbExporterConfig{
 	},
 	"redis": {
 		DisplayName:    "Redis",
-		MetricPrefixes: []string{"redis_"},
+		MetricPrefixes: []string{"redis_connected_clients", "redis_memory_used_bytes", "redis_commands_processed_total", "redis_up"},
 		KeyMetrics: []dbKeyMetric{
 			{Name: "connected_clients", Query: "sum(redis_connected_clients)"},
 			{Name: "used_memory_bytes", Query: "sum(redis_memory_used_bytes)"},
@@ -125,10 +125,22 @@ var dbExporterConfigs = map[string]dbExporterConfig{
 			{Name: "replication_lag_seconds", Query: "max(redis_replication_delay)"},
 			{Name: "blocked_clients", Query: "sum(redis_blocked_clients)"},
 		},
+		Variants: []dbMetricVariant{{
+			Name:           "redis_enterprise",
+			MetricPrefixes: []string{"bdb_"},
+			KeyMetrics: []dbKeyMetric{
+				{Name: "connections", Query: "sum by (bdb_name) (bdb_conns)", ByLabel: "bdb_name"},
+				{Name: "used_memory_bytes", Query: "sum by (bdb_name) (bdb_used_memory)", ByLabel: "bdb_name"},
+				{Name: "ops_per_sec", Query: "sum by (bdb_name) (bdb_total_req)", ByLabel: "bdb_name"},
+				{Name: "avg_latency_sec", Query: "avg by (bdb_name) (bdb_avg_latency)", ByLabel: "bdb_name"},
+				{Name: "total_keys", Query: "sum by (bdb_name) (bdb_no_of_keys)", ByLabel: "bdb_name"},
+				{Name: "evicted_objects_per_sec", Query: "sum by (bdb_name) (bdb_evicted_objects)", ByLabel: "bdb_name"},
+			},
+		}},
 	},
 	"mongodb": {
 		DisplayName:    "MongoDB",
-		MetricPrefixes: []string{"mongodb_", "mongo_"},
+		MetricPrefixes: []string{"mongodb_ss_", "mongodb_mongod_", "mongo_"},
 		KeyMetrics: []dbKeyMetric{
 			{Name: "current_connections", Query: "sum(mongodb_ss_connections{conn_type='current'})"},
 			{Name: "available_connections", Query: "sum(mongodb_ss_connections{conn_type='available'})"},
@@ -140,6 +152,19 @@ var dbExporterConfigs = map[string]dbExporterConfig{
 			{Name: "tickets_available_read", Query: "mongodb_ss_wt_concurrentTransactions_available{type='read'}"},
 			{Name: "tickets_available_write", Query: "mongodb_ss_wt_concurrentTransactions_available{type='write'}"},
 		},
+		Variants: []dbMetricVariant{{
+			Name:           "otel_receiver",
+			MetricPrefixes: []string{"mongodb_connection_count", "mongodb_document_operation_count", "mongodb_memory_usage_bytes"},
+			KeyMetrics: []dbKeyMetric{
+				{Name: "connections", Query: "sum by (host_name) (mongodb_connection_count)", ByLabel: "host_name"},
+				{Name: "memory_usage_bytes", Query: "sum by (host_name) (mongodb_memory_usage_bytes)", ByLabel: "host_name"},
+				{Name: "document_ops_per_sec", Query: "sum by (host_name) (rate(mongodb_document_operation_count[5m]))", ByLabel: "host_name"},
+				{Name: "cache_ops_per_sec", Query: "sum by (host_name) (rate(mongodb_cache_operations_total[5m]))", ByLabel: "host_name"},
+				{Name: "global_lock_time_ms_per_sec", Query: "sum by (host_name) (rate(mongodb_global_lock_time_milliseconds_total[5m]))", ByLabel: "host_name"},
+				{Name: "open_cursors", Query: "sum by (host_name) (mongodb_cursor_count)", ByLabel: "host_name"},
+				{Name: "data_size_bytes", Query: "sum by (host_name) (mongodb_data_size_bytes)", ByLabel: "host_name"},
+			},
+		}},
 	},
 	"mssql": {
 		DisplayName:    "SQL Server",
