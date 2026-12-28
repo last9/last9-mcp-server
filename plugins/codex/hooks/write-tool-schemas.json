@@ -1010,7 +1010,8 @@
     "properties": {
       "destination": {
         "description": "(Required) Slack webhook URL or channel ID in app mode, PagerDuty routing key, Opsgenie API key, comma-separated emails or HTTPS webhook URL",
-        "type": "string"
+        "type": "string",
+        "writeOnly": true
       },
       "mention_handles": {
         "description": "Comma-separated handles to mention or notify, e.g. user|U123ABC|name, usergroup|S123ABC|name, special|here, special|channel. Default none",
@@ -1045,7 +1046,8 @@
         },
         "description": "generic_webhook only. Optional HTTP headers.",
         "properties": {},
-        "type": "object"
+        "type": "object",
+        "writeOnly": true
       }
     },
     "required": [
@@ -2153,6 +2155,20 @@
       },
       "params": {
         "additionalProperties": true,
+        "allOf": [
+          {
+            "properties": {
+              "headers": {
+                "type": "string",
+                "writeOnly": true
+              },
+              "url": {
+                "type": "string",
+                "writeOnly": true
+              }
+            }
+          }
+        ],
         "description": "Parameter overrides applied to the existing graph (e.g. channel, cron, timezone, dashboard_id, email, promql, node_id.param, config.key)",
         "properties": {},
         "type": "object"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,6 +58,9 @@ func TestServedQueryToolSchemas(t *testing.T) {
 		"get_metric_status": {valid: map[string]any{"metric": "up", "window_minutes": 60}, invalid: []map[string]any{
 			{"metric": "up", "unexpected": true}, {}, {"metric": 1},
 		}, requiredFields: []string{"metric", "window_minutes"}},
+		"update_loop": {valid: map[string]any{"loop_id": "loop-1", "params": map[string]any{"cron": "0 9 * * 1", "url": "https://hooks.example.test/x"}}, invalid: []map[string]any{
+			{"loop_id": "loop-1", "unexpected": true},
+		}, requiredFields: []string{"loop_id"}},
 	}
 	for _, tool := range out.Tools {
 		test, ok := tests[tool.Name]
@@ -1010,6 +1014,50 @@ func TestDumpToolsLogPatternToolsServeTheirExplicitSchemas(t *testing.T) {
 		if got["additionalProperties"] != false {
 			t.Errorf("%s additionalProperties = %v, want false", name, got["additionalProperties"])
 		}
+	}
+}
+
+// Clients hide writeOnly arguments when they show a call for approval.
+func TestDumpToolsMarksSecretArguments(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
+		t.Fatalf("dumpTools failed: %v", err)
+	}
+	var out struct {
+		Tools []struct {
+			Name        string            `json:"name"`
+			InputSchema jsonschema.Schema `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	marked := map[string][]string{}
+	for _, tool := range out.Tools {
+		groups := []map[string]*jsonschema.Schema{tool.InputSchema.Properties}
+		if params := tool.InputSchema.Properties["params"]; params != nil {
+			if len(params.Properties) > 0 {
+				t.Errorf("%s params declares properties, so some clients would stop offering its other fields", tool.Name)
+			}
+			for _, part := range params.AllOf {
+				groups = append(groups, part.Properties)
+			}
+		}
+		for _, properties := range groups {
+			for name, property := range properties {
+				if property.WriteOnly {
+					marked[tool.Name] = append(marked[tool.Name], name)
+				}
+			}
+		}
+		slices.Sort(marked[tool.Name])
+	}
+	want := map[string][]string{
+		"create_notification_channel": {"destination", "webhook_headers"},
+		"update_loop":                 {"headers", "url"},
+	}
+	if !reflect.DeepEqual(marked, want) {
+		t.Errorf("writeOnly arguments = %v, want %v", marked, want)
 	}
 }
 

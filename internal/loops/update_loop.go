@@ -12,6 +12,7 @@ import (
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -32,6 +33,21 @@ type UpdateLoopArgs struct {
 	Throttle      *ThrottleArg   `json:"throttle,omitempty" jsonschema:"Set or replace loop throttling; omit to keep current"`
 	ClearThrottle bool           `json:"clear_throttle,omitempty" jsonschema:"Set true to remove loop throttling; cannot be combined with throttle"`
 	Version       *int64         `json:"version,omitempty" jsonschema:"Loop version you last read; omit to use the current version from get_loop"`
+}
+
+// UpdateLoopInputSchema marks the HTTP step fields that carry credentials writeOnly,
+// JSON Schema's flag for secrets, so a client can hide them when it shows a call.
+func UpdateLoopInputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[UpdateLoopArgs](nil)
+	if err != nil {
+		panic(fmt.Sprintf("update_loop input schema: %v", err))
+	}
+	// In AllOf, because some clients take an object that declares properties for a closed one.
+	schema.Properties["params"].AllOf = []*jsonschema.Schema{{Properties: map[string]*jsonschema.Schema{
+		"headers": {Type: "string", WriteOnly: true},
+		"url":     {Type: "string", WriteOnly: true},
+	}}}
+	return schema
 }
 
 // NewUpdateLoopHandler returns the MCP handler for update_loop.

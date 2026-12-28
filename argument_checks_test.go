@@ -281,6 +281,20 @@ func TestGetLogsArgumentCheckLeavesOtherShapesToTheSchema(t *testing.T) {
 	}
 }
 
+func TestSecretArgumentsAreRefusedWithoutTheirValue(t *testing.T) {
+	session := connectTestSession(t, testToolRegistrationConfig(), http.DefaultClient)
+	for _, tc := range []struct{ tool, args, want string }{
+		{"create_notification_channel", `{"name":"n","type":"pagerduty","destination":{"key":"Zq7Vt2Lm9Xc4"}}`, `/properties/destination: type: value has type "object", want "string"`},
+		{"create_notification_channel", `{"name":"n","type":"generic_webhook","destination":"https://relay.example","webhook_headers":"X-Relay: Zq7Vt2Lm9Xc4"}`, `/properties/webhook_headers: type: value has type "string", want "object"`},
+		{"create_notification_channel", `{"name":"n","type":"generic_webhook","destination":"https://relay.example","webhook_headers":{"X-Relay":["Zq7Vt2Lm9Xc4"]}}`, `type: value has type "array", want "string"`},
+		{"update_loop", `{"loop_id":"loop-1","params":{"headers":{"X-Relay":"Zq7Vt2Lm9Xc4"}}}`, `/properties/headers: type: value has type "object", want "string"`},
+		{"update_loop", `{"loop_id":"loop-1","params":"body has type a\nurl: https://relay.example/Zq7Vt2Lm9Xc4"}`, `/properties/params: type: value has type "string", want "object"`},
+	} {
+		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: tc.tool, Arguments: json.RawMessage(tc.args)})
+		assertToolError(t, result, toolErrorExpectation{contains: []string{tc.want}, absent: []string{"Zq7Vt2Lm9Xc4"}})
+	}
+}
+
 func TestGetTracesResponseModeExplainsNeutralRecoveryBeforeSchemaValidation(t *testing.T) {
 	var upstreamCalls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
