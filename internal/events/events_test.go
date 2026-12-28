@@ -467,6 +467,39 @@ func TestPollDoesNotCoalesceDifferentCallers(t *testing.T) {
 	}
 }
 
+func TestPollDoesNotCoalesceDifferentSinceWindows(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		started <- struct{}{}
+		<-release
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []any{}})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	now := time.Now().UTC()
+	done := make(chan struct{}, 2)
+	for _, ago := range []time.Duration{10 * time.Minute, 20 * time.Minute} {
+		go func(since string) {
+			defer func() { done <- struct{}{} }()
+			if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Since: since}); err != nil {
+				t.Errorf("Poll(since=%s): %v", since, err)
+			}
+		}(now.Add(-ago).Format(time.RFC3339))
+	}
+	<-started
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("polls with different since windows were coalesced")
+	}
+	close(release)
+	<-done
+	<-done
+}
+
 func TestPollRebaselinesOverflowedAlertState(t *testing.T) {
 	for _, count := range []int{maxStateEntries, maxStateEntries + 1} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
