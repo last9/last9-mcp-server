@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
 ### Changed
+- `contracts/README.md` now explains how to change the MCP Events subscription contract shared with the API: add a new `-vN.json` file and move both repositories over in four steps instead of editing it in place, run the API's local sync check while editing either copy, and repair accidental drift (#1049).
 - `get_service_summary`, `get_metric_status`, `analyze_change_impact` (golden signals and started alerts), and `get_loops_status` readiness now run their independent upstream queries concurrently, with unchanged output and error precedence. `get_database_server_metrics` caps its existence probes and key-metric queries at 12 in flight (instead of up to 71 at once) and probes each metric prefix with a single-value lookup; it now lists `databases[]` sorted by `db_system` instead of in completion order (#1012).
 - Code Mode is faster: `search_tools` and `execute_code` reuse precomputed tool signatures, each inner call is prepared once, and oversized evidence is redacted and truncated without a full re-parse; in `parallel`, the first failing call now cancels context-aware sibling calls (#1006).
 
