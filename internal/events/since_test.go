@@ -3,11 +3,16 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"last9-mcp/internal/models"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 )
 
 // sinceSourceFixture serves one occurrence dated before the since boundary
@@ -140,4 +145,49 @@ func mustLookupDescriptor(t *testing.T, name string) EventDescriptor {
 		t.Fatalf("no descriptor for %s", name)
 	}
 	return descriptor
+}
+
+func TestSinceRejectsAnyFutureTimestamp(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		offset  time.Duration
+		wantErr bool
+	}{
+		{offset: -time.Second},
+		{offset: 0},
+		{offset: time.Second, wantErr: true},
+		{offset: 30 * time.Second, wantErr: true},
+	} {
+		since := now.Add(tc.offset).Format(time.RFC3339)
+		t.Run("poll "+tc.offset.String(), func(t *testing.T) {
+			mgr := sinceSourceFixture(t, now)
+			_, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangelogPublished, Since: since})
+			assertSinceAccepted(t, err, !tc.wantErr)
+		})
+		t.Run("subscribe "+tc.offset.String(), func(t *testing.T) {
+			mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+			mgr.SetClockForTests(func() time.Time { return now })
+			mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
+			_, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+				Name:     EventInvestigationCompleted,
+				Since:    since,
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+			})
+			assertSinceAccepted(t, err, !tc.wantErr)
+		})
+	}
+}
+
+func assertSinceAccepted(t *testing.T, err error, want bool) {
+	t.Helper()
+	if want {
+		if err != nil {
+			t.Fatalf("since at or before now: %v", err)
+		}
+		return
+	}
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != CodeInvalidParams {
+		t.Fatalf("future since: err = %v, want code %d", err, CodeInvalidParams)
+	}
 }
