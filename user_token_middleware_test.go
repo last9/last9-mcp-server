@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +23,29 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/trace"
 )
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func TestUserTokenMiddlewareIsolatesSessionSignalState(t *testing.T) {
 	for _, shadow := range []bool{true, false} {
@@ -120,7 +145,7 @@ func TestUserTokenMiddleware(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var logs bytes.Buffer
+			var logs syncBuffer
 			original := log.Writer()
 			log.SetOutput(&logs)
 			defer log.SetOutput(original)
@@ -234,5 +259,75 @@ func TestUserTokenFallbackFromEnv(t *testing.T) {
 func TestSafeToolName(t *testing.T) {
 	if safeToolName("get_logs") != "get_logs" || safeToolName("get_logs\nsecret") != "unknown" || safeToolName("a.b.c") != "unknown" {
 		t.Fatal("tool name logging accepted unsafe input")
+	}
+}
+
+// Loops records the token's user as a loop's acting user, so its write tools
+// never fall back to the org token, even while other tools run in shadow mode.
+func TestUserTokenMiddlewareLoopsWritesRequireCallerToken(t *testing.T) {
+	valid := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": []string{"api.example.test"}})
+	forged := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": []string{"api.example.test"}, "forged": true})
+	tests := []struct {
+		name, tool, token, wantToken, wantError string
+	}{
+		{"create_loop forwards caller token", "create_loop", valid, valid, ""},
+		{"set_loop_lifecycle forwards caller token", "set_loop_lifecycle", valid, valid, ""},
+		{"run_loop forwards caller token", "run_loop", valid, valid, ""},
+		{"delete_loop forwards caller token", "delete_loop", valid, valid, ""},
+		{"create_alert_investigation_loop forwards caller token", "create_alert_investigation_loop", valid, valid, ""},
+		{"create_dashboard_report_loop forwards caller token", "create_dashboard_report_loop", valid, valid, ""},
+		{"create_alert_health_loop forwards caller token", "create_alert_health_loop", valid, valid, ""},
+		{"create_loop without token", "create_loop", "", "", "user token required"},
+		{"delete_loop without token", "delete_loop", "", "", "user token required"},
+		{"create_alert_investigation_loop without token", "create_alert_investigation_loop", "", "", "user token required"},
+		{"create_dashboard_report_loop without token", "create_dashboard_report_loop", "", "", "user token required"},
+		{"create_alert_health_loop without token", "create_alert_health_loop", "", "", "user token required"},
+		{"create_loop with forged token", "create_loop", forged, "", "user token rejected: unauthorized"},
+		{"read tool keeps shadow fallback", "list_loops", "", "", ""},
+		{"read tool ignores caller token in shadow", "get_loop", valid, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			original := log.Writer()
+			log.SetOutput(io.Discard)
+			defer log.SetOutput(original)
+			cfg := models.Config{APIBaseURL: "https://api.example.test/api/v4/organizations/test", UserTokenFallback: true}
+			verifier := newUserTokenVerifier(func(_ context.Context, token string) error {
+				if token == forged {
+					return &utils.UpstreamHTTPError{StatusCode: http.StatusUnauthorized}
+				}
+				return nil
+			})
+			called := false
+			h := userTokenMiddleware(cfg, verifier)(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+				called = true
+				got, _ := auth.RequestTokenFromContext(ctx)
+				if got != tt.wantToken {
+					t.Errorf("context token = %q, want %q", got, tt.wantToken)
+				}
+				return &mcp.CallToolResult{}, nil
+			})
+			params := &mcp.CallToolParamsRaw{Name: tt.tool}
+			if tt.token != "" {
+				params.Meta = mcp.Meta{"last9_user_token": tt.token}
+			}
+			res, err := h(context.Background(), "tools/call", &mcp.CallToolRequest{Params: params, Extra: &mcp.RequestExtra{Header: http.Header{}}})
+			if err != nil {
+				t.Fatalf("error = %v", err)
+			}
+			if tt.wantError == "" {
+				if !called {
+					t.Fatal("next was not called")
+				}
+				return
+			}
+			result, ok := res.(*mcp.CallToolResult)
+			if !ok || !result.IsError || called {
+				t.Fatalf("result = %#v, called = %v", res, called)
+			}
+			if text := result.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, tt.wantError) {
+				t.Fatalf("rejection text = %q, want %q", text, tt.wantError)
+			}
+		})
 	}
 }

@@ -11,7 +11,7 @@
 
 **Time:** `lookback_minutes` default **60**, ≥1; TraceId requires explicit `lookback_minutes` or `start_time_iso`. RFC3339 uses `start_time_iso`+`end_time_iso`, not Timestamp filters.
 
-**Fields:** OTel enums: `SPAN_KIND_SERVER`, `STATUS_CODE_ERROR`; Duration is ns. Use `attributes['key']`/`resources['key']`, not `SpanAttributes.foo`.
+**Fields:** `SpanKind=SPAN_KIND_SERVER`, `STATUS_CODE_ERROR`, `StatusMessage`; HTTP status key varies: `get_trace_attributes_for_pipeline`; Duration ns; `attributes['key']`/`resources['key']`, not `SpanAttributes.foo`.
 
 **Aggregate:** use `aggregates`+`groupby`. Average/mean→`{"function":{"$avg":["Duration"]}}`, not `$quantile`. `$quantile` is the general/default percentile operator. Compute from raw spans; never average percentile samples. `Duration` is numeric already; for `attributes[...]` percentiles, `$regex`-gate numeric values first.
 
@@ -23,12 +23,12 @@
 
 For calendar buckets, use explicit ISO bounds and time zone. P99 `Duration` output remains nanoseconds.
 
-**Order:** filter first (match-all TraceId/SpanId before aggregate). Show/find → filter only; analysis → aggregate.
+**Order:** filter first (match-all TraceId before aggregate). Show/find → filter only. "Count X by Y" → never filter only: end with `aggregate`+`groupby`.
 
 Manual: `last9://reference/tracejson`
 
 ## When to use
-Span filters, counts, averages or percentiles across services with a tracejson pipeline.
+Span filters, counts, averages or percentiles with tracejson.
 
 ## When not to use
 - Exact trace ID: `get_service_traces`
@@ -41,7 +41,7 @@ Span filters, counts, averages or percentiles across services with a tracejson p
 - `get_current_time` (absolute bounds)
 
 ## Output shape
-Span rows for filter-only pipelines; aggregate rows when the pipeline aggregates.
+Span or aggregate rows.
 
 ## Known traps
-For trace-level questions, filter-only results contain one row per span: deduplicate by `TraceId`; fetch the complete trace with `get_service_traces`.
+Note: filter-only results contain one row per span: deduplicate by `TraceId`; fetch the complete trace with `get_service_traces`.

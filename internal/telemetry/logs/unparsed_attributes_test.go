@@ -12,6 +12,7 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/models"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -131,7 +132,12 @@ func TestGetLogsScopesAttributeDiscoveryCacheByRequestToken(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	handler := NewGetLogsHandler(server.Client(), testLogsConfig(server.URL))
+	cfg := testLogsConfig(server.URL)
+	cfg.Datasources = []models.DatasourceInfo{
+		{Name: "ds-a", Region: "region-a", ClusterID: "cluster-a"},
+		{Name: "ds-b", Region: "region-b", ClusterID: "cluster-b"},
+	}
+	handler := NewGetLogsHandler(server.Client(), cfg)
 	pipeline := unparsedAttributePipeline(false, "attributes['latency_ms']")
 
 	first := callUnparsedAttributePipelineWithContext(t, auth.WithRequestToken(context.Background(), "token-a"), handler, pipeline)
@@ -165,7 +171,12 @@ func TestGetLogsScopesAttributeDiscoveryCacheByRegion(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	handler := NewGetLogsHandler(server.Client(), testLogsConfig(server.URL))
+	cfg := testLogsConfig(server.URL)
+	cfg.Datasources = []models.DatasourceInfo{
+		{Name: "ds-a", Region: "region-a", ClusterID: "cluster-a"},
+		{Name: "ds-b", Region: "region-b", ClusterID: "cluster-b"},
+	}
+	handler := NewGetLogsHandler(server.Client(), cfg)
 	pipeline := unparsedAttributePipeline(false, "attributes['latency_ms']")
 
 	first, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
@@ -245,7 +256,12 @@ func TestGetLogsDoesNotNarrowAttributeDiscoveryForOptionalServiceFilters(t *test
 
 func TestGetLogsRejectsUnparsedBodyAttributes(t *testing.T) {
 	server, discoveries, queries := newUnparsedAttributeServer(t, http.StatusOK)
-	handler := NewGetLogsHandler(server.Client(), testLogsConfig(server.URL))
+	cfg := testLogsConfig(server.URL)
+	cfg.Datasources = []models.DatasourceInfo{
+		{Name: "ds-a", Region: "region-a", ClusterID: "cluster-a"},
+		{Name: "ds-b", Region: "region-b", ClusterID: "cluster-b"},
+	}
+	handler := NewGetLogsHandler(server.Client(), cfg)
 
 	result := callUnparsedAttributePipeline(t, handler, unparsedAttributePipeline(false, "attributes['latency_ms']"))
 	if !result.IsError {

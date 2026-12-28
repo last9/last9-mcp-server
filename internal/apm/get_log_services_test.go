@@ -161,6 +161,45 @@ func TestGetLogServicesFiltersByEnvAndIndex(t *testing.T) {
 	}
 }
 
+// Other log tools take `physical_index:<name>`, and agents pass that form here too.
+func TestGetLogServicesAcceptsPhysicalIndexPrefix(t *testing.T) {
+	for index, name := range map[string]string{
+		"default":                     "default",
+		"physical_index:default":      "default",
+		" physical_index: default ":   "default",
+		"physical_index:archive":      "archive",
+		"physical_index:Payments-Raw": "Payments-Raw",
+	} {
+		f, cfg, client := newLogServicesServer(t, seriesReply(logServiceSeries{"svc-a", "prod", name, 1700000000}))
+
+		out, res := callLogServices(t, client, cfg, GetLogServicesArgs{Index: index, LookbackMinutes: 5})
+
+		want := fmt.Sprintf(`physical_index_service_count{destination="logs",name=%q}[300s]`, name)
+		if res.IsError || out.Total != 1 {
+			t.Errorf("index %q: got %v, want one row", index, resultTexts(res))
+		}
+		if q := f.recorded(); len(q) != 1 || !strings.Contains(q[0].Query, want) {
+			t.Errorf("index %q: queries = %v, want one containing %s", index, q, want)
+		}
+	}
+}
+
+// The metric counts physical indexes only, so any other index form would silently match nothing.
+func TestGetLogServicesRejectsNonPhysicalIndexBeforeQuerying(t *testing.T) {
+	for _, index := range []string{"physical_index:", "physical_index:  ", "rehydration_index:archive"} {
+		f, cfg, client := newLogServicesServer(t, seriesReply())
+
+		_, _, err := NewGetLogServicesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogServicesArgs{Index: index, LookbackMinutes: 5})
+
+		if err == nil {
+			t.Errorf("index %q: want an error", index)
+		}
+		if q := f.recorded(); len(q) != 0 {
+			t.Errorf("index %q: sent %d queries, want none", index, len(q))
+		}
+	}
+}
+
 // env is matched exactly (PromQL `=`, not `=~`), so the logs link must use $eq, not a regex.
 func TestGetLogServicesEnvIsExactInQueryAndLink(t *testing.T) {
 	f, cfg, client := newLogServicesServer(t, seriesReply(logServiceSeries{"svc-a", "prod.*", "default", 1700000000}))

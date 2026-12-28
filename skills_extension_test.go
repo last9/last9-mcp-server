@@ -39,8 +39,8 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 11 {
-		t.Fatalf("all skills = %d, want 11", len(all))
+	if len(all) != 12 {
+		t.Fatalf("all skills = %d, want 12", len(all))
 	}
 	for _, skill := range all {
 		for _, resource := range skill.Resources {
@@ -67,7 +67,7 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 		"profiles":    {},
 		"rum":         {"frontend-performance-investigation", "rum-setup"},
 		"grafana":     {},
-		"investigate": {"analyze-slow-queries", "diagnose-error-rate", "exception-root-cause-investigation", "investigate-latency-spike", "scoped-log-attribute-discovery"},
+		"investigate": {"analyze-slow-queries", "diagnose-error-rate", "exception-root-cause-investigation", "investigate-latency-spike", "otel-instrumentation-audit", "scoped-log-attribute-discovery"},
 	}
 	for name, want := range wantByToolset {
 		t.Run(name, func(t *testing.T) {

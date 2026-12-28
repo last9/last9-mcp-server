@@ -10,6 +10,10 @@ const (
 	logIndexRehydrationPrefix = "rehydration_index:"
 )
 
+// DefaultLogIndexName is how service profiles list the default index. The logs API rejects it by name: it is
+// queried by omitting the index.
+const DefaultLogIndexName = "default"
+
 func NormalizeLogIndex(index string) (string, error) {
 	if strings.TrimSpace(index) == "" {
 		return "", nil
@@ -24,6 +28,9 @@ func parseLogIndex(index string) (string, error) {
 		name := strings.TrimSpace(strings.TrimPrefix(trimmed, logIndexPhysicalPrefix))
 		if name == "" {
 			return "", fmt.Errorf("index must include a physical index name after %q", logIndexPhysicalPrefix)
+		}
+		if name == DefaultLogIndexName {
+			return "", nil
 		}
 		return logIndexPhysicalPrefix + name, nil
 	case strings.HasPrefix(trimmed, logIndexRehydrationPrefix):

@@ -67,6 +67,10 @@ func NewGetLogServicesHandler(client *http.Client, cfg models.Config) func(conte
 		if limit < 1 || limit > maxLogServicesLimit {
 			return nil, nil, fmt.Errorf("limit must be between 1 and %d, got %d", maxLogServicesLimit, limit)
 		}
+		index, err := logServicesIndexName(args.Index)
+		if err != nil {
+			return nil, nil, err
+		}
 		window, err := resolveLabelWindow(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
 		if err != nil {
 			return nil, nil, err
@@ -80,7 +84,7 @@ func NewGetLogServicesHandler(client *http.Client, cfg models.Config) func(conte
 		}
 
 		api := last9api.NewClient(client, choice.cfg)
-		selector := logServicesSelector(strings.TrimSpace(args.Env), strings.TrimSpace(args.Index))
+		selector := logServicesSelector(strings.TrimSpace(args.Env), index)
 		fetch := func(start, end int64) ([]logServiceRow, error) {
 			series, err := prom.QueryInstant(ctx, api, prom.QueryInstantInput{
 				Datasource: promDatasource(choice.cfg),
@@ -145,6 +149,21 @@ func logServicesPipeline(env string) any {
 }
 
 const logServicesAbsenceNote = "This is not proof a service sends no logs: the metric may not cover it, or env/index filters may exclude it; check with get_logs before saying it does not exist."
+
+// logServicesIndexName returns the metric's bare index name. It also accepts the
+// `physical_index:<name>` form the other log tools take.
+func logServicesIndexName(index string) (string, error) {
+	trimmed := strings.TrimSpace(index)
+	if strings.HasPrefix(trimmed, "rehydration_index:") {
+		return "", fmt.Errorf("index must be a physical index, because log services are counted per physical index: got %q", trimmed)
+	}
+	name, prefixed := strings.CutPrefix(trimmed, "physical_index:")
+	name = strings.TrimSpace(name)
+	if prefixed && name == "" {
+		return "", errors.New(`index must include a physical index name after "physical_index:"`)
+	}
+	return name, nil
+}
 
 func logServicesSelector(env, index string) string {
 	matchers := []string{`destination="logs"`}

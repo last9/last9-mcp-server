@@ -904,6 +904,10 @@ func TestPostMCPTestRequestConcurrentFailure(t *testing.T) {
 func TestHTTPSendFeedbackClientIdentityComesFromRequestMeta(t *testing.T) {
 	bodies := make(chan map[string]any, 2)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp_event_subscriptions" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []any{}})
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		bodies <- body
@@ -939,6 +943,10 @@ func TestHTTPSendFeedbackClientIdentityComesFromRequestMeta(t *testing.T) {
 func TestHTTPSendFeedbackClientIdentityComesFromInitializeSession(t *testing.T) {
 	bodies := make(chan map[string]any, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp_event_subscriptions" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []any{}})
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		bodies <- body
@@ -1101,6 +1109,37 @@ func TestCancelHTTPRequestsOnShutdown(t *testing.T) {
 		t.Fatal("in-flight request was not canceled during shutdown")
 	}
 	<-done
+}
+
+type shutdownCache struct {
+	called bool
+	err    error
+}
+
+func (*shutdownCache) serveHTTP(http.ResponseWriter, *http.Request, toolsets.Set) error { return nil }
+
+func (c *shutdownCache) shutdown(context.Context) error {
+	c.called = true
+	return c.err
+}
+
+func TestHTTPServerShutdownIncludesReadOnlyCaches(t *testing.T) {
+	startup := newRegisterTestServer(t)
+	standardErr := errors.New("standard read-only shutdown")
+	codeErr := errors.New("code read-only shutdown")
+	standard := &shutdownCache{err: standardErr}
+	code := &shutdownCache{err: codeErr}
+	h := NewHTTPServer(startup, models.Config{}, nil)
+	h.readServers = standard
+	h.readCodeServers = code
+
+	err := h.shutdownMCPServers(context.Background())
+	if !standard.called || !code.called {
+		t.Fatalf("read-only cache shutdowns: standard=%v code=%v", standard.called, code.called)
+	}
+	if !errors.Is(err, standardErr) || !errors.Is(err, codeErr) {
+		t.Fatalf("shutdown error = %v, want both read-only cache errors", err)
+	}
 }
 
 // postMCP posts one JSON-RPC body, sending sessionID as Mcp-Session-Id when set, and returns

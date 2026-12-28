@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -546,7 +547,7 @@ func TestExecutorSecurityAndLimits(t *testing.T) {
 			},
 		}})
 		exec := NewExecutor(payloadReg, Limits{MaxRawBytes: 63})
-		_, err := exec.Run(context.Background(), `return last9.parallel([
+		_, err := exec.runInProcess(context.Background(), `return last9.parallel([
 			{tool: "payload_read", args: {}},
 			{tool: "payload_read", args: {}},
 		]);`)
@@ -662,8 +663,10 @@ func TestExecutorWorkerMemoryLimit(t *testing.T) {
 	}
 
 	_, err = exec.Run(context.Background(), `return new Array(500_000_000).fill("x").length;`)
-	if err == nil || !strings.Contains(err.Error(), "memory limit") {
-		t.Fatalf("large allocation error = %v, want memory limit", err)
+	if err == nil || !strings.Contains(err.Error(), "script exceeded its 16 MiB memory budget") && !slices.ContainsFunc(raceOutOfAddressSpace, func(msg string) bool {
+		return strings.Contains(err.Error(), msg)
+	}) {
+		t.Fatalf("large allocation error = %v, want exceeded memory budget", err)
 	}
 
 	result, err = exec.Run(context.Background(), `return "still running";`)

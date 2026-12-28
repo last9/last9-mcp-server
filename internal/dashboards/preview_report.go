@@ -15,6 +15,10 @@ const (
 )
 
 func previewPanels(ctx context.Context, exec *validateExecutor, parsed *validatedDashboardArgs) (map[string]any, error) {
+	definitionErr := validateDashboardVariables(parsed.definition)
+	if definitionErr != nil {
+		return invalidPreviewReport(parsed, definitionErr), nil
+	}
 	executor := *exec
 	executor.preview = true
 	report := runValidateDashboard(ctx, &executor, parsed)
@@ -46,6 +50,21 @@ func previewPanels(ctx context.Context, exec *validateExecutor, parsed *validate
 		"saved": false,
 		"note":  "Client-side preview only. No dashboard is saved. Unsupported query types are panel errors. Backend validation, assigned IDs, defaults and concurrent edits may change the saved result.",
 	}, nil
+}
+
+func invalidPreviewReport(parsed *validatedDashboardArgs, definitionErr error) map[string]any {
+	panels := asAnySlice(parsed.definition["panels"])
+	panelReports := make([]any, 0, len(panels))
+	for range panels {
+		panelReports = append(panelReports, map[string]any{"status": "error", "definition_error": definitionErr.Error(), "targets": []any{}})
+	}
+	return map[string]any{
+		"validation": map[string]any{"overall": "fail", "definition_error": definitionErr.Error()},
+		"panels":     panelReports,
+		"window":     parsed.window,
+		"saved":      false,
+		"note":       "Client-side preview only. No dashboard is saved. Unsupported query types are panel errors. Backend validation, assigned IDs, defaults and concurrent edits may change the saved result.",
+	}
 }
 
 func previewPanelStatus(panel map[string]any) string {

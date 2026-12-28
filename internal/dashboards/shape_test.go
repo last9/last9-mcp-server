@@ -2,6 +2,7 @@ package dashboards
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -64,6 +65,72 @@ func TestCheckDashboardArguments_AcceptsDashboardRoundTripDefaults(t *testing.T)
 	}
 	if err := CheckDashboardArguments(json.RawMessage(`{"dashboard":{"name":"Empty","panels":null}}`)); err != nil {
 		t.Fatalf("null panels: %v", err)
+	}
+}
+
+const returnedVariable = `{"current_values":[],"display_name":"env","internal":false,"matches":["up"],"multiple":false,"source":"env","target":"env","type":"label","values":null}`
+
+func prepareVariable(t *testing.T, variable string) (json.RawMessage, error) {
+	t.Helper()
+	prepared, err := PrepareDashboardArguments(json.RawMessage(`{"dashboard":{"name":"x","panels":[],"variables":[` + variable + `]}}`))
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Dashboard json.RawMessage `json:"dashboard"`
+	}
+	if err := json.Unmarshal(prepared, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Dashboard, nil
+}
+
+func TestPrepareDashboardArguments_AcceptsVariablesAsReturned(t *testing.T) {
+	dashboard, err := prepareVariable(t, returnedVariable)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	var got struct {
+		Variables []map[string]any `json:"variables"`
+	}
+	var want map[string]any
+	if err := json.Unmarshal(dashboard, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(returnedVariable), &want); err != nil {
+		t.Fatal(err)
+	}
+	delete(want, "internal")
+	delete(want, "values")
+	if len(got.Variables) != 1 || !reflect.DeepEqual(got.Variables[0], want) {
+		t.Errorf("variables = %v, want [%v]", got.Variables, want)
+	}
+	if err := validateDashboardRequest(dashboard); err != nil {
+		t.Errorf("validate: %v", err)
+	}
+}
+
+func TestPrepareDashboardArguments_StillRefusesVariablesItCannotKeep(t *testing.T) {
+	for name, tc := range map[string]struct{ variable, field, want string }{
+		"hidden": {
+			strings.Replace(returnedVariable, `"internal":false`, `"internal":true`, 1),
+			"internal", "variables[0].internal is unsupported",
+		},
+		"static without values": {
+			`{"type":"static","target":"env","values":null}`,
+			"values", `values is required for type "static"`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dashboard, err := prepareVariable(t, tc.variable)
+			want := tc.field
+			if err == nil {
+				err, want = validateDashboardRequest(dashboard), tc.want
+			}
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("want error containing %q, got %v", want, err)
+			}
+		})
 	}
 }
 

@@ -61,7 +61,7 @@ func NewGetResourceLinkHandler(cfg models.Config) func(context.Context, *mcp.Cal
 			ResourceType: resourceType,
 			URL:          targetURL,
 		}
-		encoded, err := json.MarshalIndent(payload, "", "  ")
+		encoded, err := json.Marshal(payload)
 		if err != nil {
 			return nil, nil, fmt.Errorf("encode resource link: %w", err)
 		}

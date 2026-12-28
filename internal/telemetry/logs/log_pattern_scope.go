@@ -28,6 +28,7 @@ type LogPatternScopeArgs struct {
 	BodyFilters     []string `json:"body_filters,omitempty" jsonschema:"Case-insensitive message substrings (OR)"`
 	Index           string   `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from get_service_profile. Omit for default."`
 	SampleSize      int      `json:"sample_size,omitempty" jsonschema:"Lines per window, newest first (default 1000, max 5000). Counts and times cover the sample only."`
+	Region          string   `json:"region,omitempty" jsonschema:"Region override; defaults to configured region."`
 }
 
 const (
