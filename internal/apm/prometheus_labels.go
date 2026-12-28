@@ -41,9 +41,10 @@ func NewPromqlLabelsHandler(client *http.Client, cfg models.Config) func(context
 		}
 		api := last9api.NewClient(client, choice.cfg)
 		lookup := labelLookup{
-			noun:       "labels",
-			field:      "labels",
-			matchQuery: query,
+			noun:         "labels",
+			field:        "labels",
+			implicitItem: "__name__",
+			matchQuery:   query,
 			fetch: func(start, end int64) ([]byte, error) {
 				return prom.GetAPMLabels(ctx, api, prom.GetAPMLabelsInput{
 					Datasource: promDatasource(choice.cfg),
