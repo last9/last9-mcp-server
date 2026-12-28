@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -355,6 +357,48 @@ func TestTestSubscriptionViaMemoryStore(t *testing.T) {
 	}
 	if !strings.HasPrefix(receivedSig, "v1,") || !strings.Contains(string(receivedBody), `"synthetic":true`) {
 		t.Fatalf("unexpected webhook delivery: sig=%q body=%s", receivedSig, receivedBody)
+	}
+}
+
+func TestTestSubscriptionUsesFreshWebhookID(t *testing.T) {
+	var mu sync.Mutex
+	var headerIDs, bodyIDs []string
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			EventID string `json:"eventId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		mu.Lock()
+		headerIDs = append(headerIDs, r.Header.Get("webhook-id"))
+		bodyIDs = append(bodyIDs, payload.EventID)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	store := NewMemorySubscriptionStore()
+	store.httpClient = hook.Client()
+	store.items["sub-1"] = SubscriptionRecord{
+		ID:          "sub-1",
+		EventName:   EventAlertStateChanged,
+		CallbackURL: hook.URL,
+		Secret:      "whsec_c2VjcmV0",
+		ExpiresAt:   time.Now().UTC().Add(time.Hour),
+	}
+
+	var resultIDs []string
+	for range 2 {
+		res, err := store.Test(context.Background(), "sub-1")
+		if err != nil || !res.Delivered {
+			t.Fatalf("Test = %+v, %v", res, err)
+		}
+		resultIDs = append(resultIDs, res.EventID)
+	}
+	hook.Close()
+
+	if resultIDs[0] == resultIDs[1] {
+		t.Fatalf("webhook ids = %q, want distinct per test delivery", resultIDs)
+	}
+	if !slices.Equal(headerIDs, resultIDs) || !slices.Equal(bodyIDs, resultIDs) {
+		t.Fatalf("header ids = %q, body ids = %q, result ids = %q", headerIDs, bodyIDs, resultIDs)
 	}
 }
 
