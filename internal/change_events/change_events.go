@@ -36,8 +36,6 @@ type TimeSeries struct {
 	Values         []TimeSeriesPoint `json:"values"`
 }
 
-// ExtractSummary returns the first non-empty human-readable summary attribute
-// in precedence order: summary, title, commit_message.
 func ExtractSummary(metric map[string]string) string {
 	for _, key := range []string{"summary", "title", "commit_message"} {
 		if value := strings.TrimSpace(metric[key]); value != "" {
@@ -47,8 +45,6 @@ func ExtractSummary(metric map[string]string) string {
 	return ""
 }
 
-// ExtractChangeComment returns the first non-empty comment/reason attribute
-// in precedence order: change_comment, comment.
 func ExtractChangeComment(metric map[string]string) string {
 	for _, key := range []string{"change_comment", "comment"} {
 		if value := strings.TrimSpace(metric[key]); value != "" {
