@@ -26,7 +26,7 @@ const (
 	EventLoopRunCompleted = "last9.loop.run_completed"
 	// EventChangelogPublished fires when Last9 publishes a product changelog entry.
 	EventChangelogPublished = "last9.changelog.published"
-	// EventInvestigationCompleted fires when a supervisor-mithai investigation reaches a terminal state.
+	// EventInvestigationCompleted fires when a Last9 investigation reaches a terminal state.
 	EventInvestigationCompleted = "last9.investigation.completed"
 )
 
@@ -245,7 +245,7 @@ func fullCatalog() []EventDescriptor {
 		},
 		{
 			Name:        EventInvestigationCompleted,
-			Description: "Emits occurrences when a supervisor-mithai investigation reaches a terminal state (completed, failed, or timed_out). Pushed via webhook.",
+			Description: "Emits occurrences when a Last9 investigation reaches a terminal state (completed, failed, or timed_out). Pushed via webhook.",
 			Delivery:    []string{DeliveryModeWebhook},
 			// Investigations run on alert groups, so the event follows the alerts toolset.
 			RequiredTool: "get_alerts",
