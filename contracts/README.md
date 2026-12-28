@@ -28,7 +28,7 @@ These schemas are additive foundations, not a production endpoint or supervisor 
 
 ## Local sync check
 
-The API repository keeps its own copy of `mcp-event-subscriptions-v1.json` and pins its SHA-256, as `contract_test.go` does here. Its local sync check script takes every `mcp-event-subscriptions-v*.json` it holds, fetches the file of the same name from this repository's `main`, and fails unless the two copies match byte for byte. Coding agents run that check locally while editing either copy (see `AGENTS.md` and the API repository's coding instructions) instead of running a dedicated CI workflow.
+The API repository keeps its own copy of `mcp-event-subscriptions-v1.json` in `api/testdata/mcp_events/` and pins its SHA-256, as `contract_test.go` does here. Its sync check, `bash .github/scripts/check_mcp_events_contract.sh` run from an API checkout (added in last9/last9#13387), takes every `mcp-event-subscriptions-v*.json` it holds, fetches the file of the same name from this repository's `main`, and fails unless the two copies match byte for byte. To check an unmerged edit here, point it at your working copy: `MCP_EVENTS_CONTRACT_BASE_URL=file:///path/to/last9-mcp-server/contracts bash .github/scripts/check_mcp_events_contract.sh`. Coding agents run that check locally while editing either copy (see `AGENTS.md` and the API repository's `api/CLAUDE.md`) instead of running a dedicated CI workflow.
 
 ## Changing the contract on purpose
 
@@ -41,6 +41,6 @@ Never edit an existing `-vN.json` in place: the sync check fails until both repo
 
 ## Fixing a sync-check failure
 
-1. Read the diff and SHA-256 values the failing job prints; it names both files.
+1. Read the diff and SHA-256 values the failing check prints; it names both files.
 2. For accidental drift, make the out-of-date copy match the other byte for byte, update the pinned SHA-256 in the repository you changed, and re-run the check.
 3. For an intentional wire change, revert the in-place edit and follow the versioned rollout above.
