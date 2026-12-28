@@ -1801,6 +1801,52 @@ func TestSubscribeToWebhookOnlyEventWithoutCursorOrSince(t *testing.T) {
 	}
 }
 
+func TestSubscribeWebhookOnlyEventRebaselinesExpiredCursor(t *testing.T) {
+	now := time.Unix(1765965600, 0).UTC()
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
+	owner := mgr.cursorOwner(context.Background())
+
+	for _, tc := range []struct {
+		name          string
+		sinceMs       int64
+		wantTruncated bool
+		wantSinceMs   int64
+	}{
+		{name: "current", sinceMs: now.Add(-time.Hour).UnixMilli(), wantSinceMs: now.Add(-time.Hour).UnixMilli()},
+		{name: "expired", sinceMs: now.Add(-cursorRetention - time.Minute).UnixMilli(), wantTruncated: true, wantSinceMs: now.UnixMilli()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			supplied, err := encodeCursor(cursorState{
+				Version: cursorVersion, Event: EventInvestigationCompleted, Owner: owner,
+				SinceMs: tc.sinceMs, State: map[string]string{},
+			}, mgr.cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+				Name:     EventInvestigationCompleted,
+				Cursor:   &supplied,
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+			})
+			if err != nil {
+				t.Fatalf("Subscribe: %v", err)
+			}
+			if sub.Truncated != tc.wantTruncated {
+				t.Fatalf("truncated = %v, want %v", sub.Truncated, tc.wantTruncated)
+			}
+			state, _, err := mgr.decodeCursorForOwner(*sub.Cursor, EventInvestigationCompleted, now, owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.SinceMs != tc.wantSinceMs {
+				t.Fatalf("cursor starts at %d, want %d", state.SinceMs, tc.wantSinceMs)
+			}
+		})
+	}
+}
+
 func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "cursor-order"}, nil)
 	previous := cursorState{
