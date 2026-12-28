@@ -14,6 +14,42 @@ import (
 	"last9-mcp/internal/toolsets"
 )
 
+func TestCursorPluginBundle(t *testing.T) {
+	manifestData, err := os.ReadFile(filepath.Join("plugins", "cursor", ".cursor-plugin", "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if got := manifest["name"]; got != "last9" {
+		t.Fatalf("name = %v, want last9", got)
+	}
+
+	mcpData, err := os.ReadFile(filepath.Join("plugins", "cursor", ".mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mcpConfig struct {
+		MCPServers map[string]struct {
+			Type string `json:"type"`
+			URL  string `json:"url"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(mcpData, &mcpConfig); err != nil {
+		t.Fatal(err)
+	}
+	srv := mcpConfig.MCPServers["last9"]
+	if srv.Type != "http" {
+		t.Fatalf("mcpServers.last9.type = %q, want http", srv.Type)
+	}
+	const wantURL = "https://app.last9.io/api/mcp?ref=cursor-marketplace&toolsets=investigate"
+	if srv.URL != wantURL {
+		t.Fatalf("mcpServers.last9.url = %q, want %q", srv.URL, wantURL)
+	}
+}
+
 func TestCodexWriteGuardUsesPluginRoot(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("plugins", "codex", "hooks", "hooks.json"))
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 )
 
 const serverURL = "https://app.last9.io/api/v4/organizations/${LAST9_ORG_SLUG}/mcp"
+const cursorServerURL = "https://app.last9.io/api/mcp?ref=cursor-marketplace&toolsets=investigate"
 
 // identifier matches every snake_case word; generateAmp keeps only served tool names.
 var identifier = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
@@ -68,12 +69,17 @@ func generate(out, toolsPath string) error {
 	if err := writeJSON(filepath.Join(out, "codex", ".codex-plugin", "plugin.json"), codexManifest); err != nil {
 		return err
 	}
-	for _, client := range []string{"claude", "cursor", "codex"} {
+	for _, client := range []string{"claude", "codex"} {
 		if err := writeJSON(filepath.Join(out, client, ".mcp.json"), map[string]any{
 			"mcpServers": map[string]any{"last9": map[string]string{"type": "http", "url": serverURL}},
 		}); err != nil {
 			return err
 		}
+	}
+	if err := writeJSON(filepath.Join(out, "cursor", ".mcp.json"), map[string]any{
+		"mcpServers": map[string]any{"last9": map[string]string{"type": "http", "url": cursorServerURL}},
+	}); err != nil {
+		return err
 	}
 	if err := generateCodexGuard(filepath.Join(out, "codex"), toolsPath); err != nil {
 		return err

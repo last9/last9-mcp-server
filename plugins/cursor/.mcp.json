@@ -2,7 +2,7 @@
   "mcpServers": {
     "last9": {
       "type": "http",
-      "url": "https://app.last9.io/api/v4/organizations/${LAST9_ORG_SLUG}/mcp"
+      "url": "https://app.last9.io/api/mcp?ref=cursor-marketplace\u0026toolsets=investigate"
     }
   }
 }
