@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -346,6 +347,116 @@ func TestValidateDashboard_PartialFailureAndOrderPreserved(t *testing.T) {
 		status := panel["targets"].([]any)[0].(map[string]any)["status"]
 		if status != wantStatuses[i] {
 			t.Errorf("panel[%d] status=%v want %s", i, status, wantStatuses[i])
+		}
+	}
+}
+
+func TestValidateDashboard_ExecutesTargetsConcurrentlyUpToLimit(t *testing.T) {
+	const targets = validateMaxConcurrency + 1
+	var (
+		mu       sync.Mutex
+		inFlight int
+		peak     int
+		served   int
+	)
+	started := make(chan struct{}, targets)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		inFlight++
+		peak = max(peak, inFlight)
+		mu.Unlock()
+		started <- struct{}{}
+		<-release
+		mu.Lock()
+		inFlight--
+		served++
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data": map[string]any{"result": []any{map[string]any{
+				"metric": map[string]any{"q": body.Query},
+				"values": []any{[]any{1, "1"}},
+			}}},
+		})
+	}))
+	defer srv.Close()
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseAll()
+
+	cfg := testDashboardConfig(srv.URL)
+	cfg.PrometheusReadURL = "http://prom.example"
+	handler := NewValidateDashboardHandler(srv.Client(), cfg)
+	type handlerResult struct {
+		res *mcp.CallToolResult
+		err error
+	}
+	done := make(chan handlerResult, 1)
+	go func() {
+		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ValidateDashboardArgs{
+			DashboardDefinition: benchPromDashboard(targets),
+			StartTimeISO:        "2026-09-10T08:00:00Z",
+			EndTimeISO:          "2026-09-10T09:00:00Z",
+		})
+		done <- handlerResult{res, err}
+	}()
+
+	deadline := time.After(5 * time.Second)
+	for i := range validateMaxConcurrency {
+		select {
+		case <-started:
+		case <-deadline:
+			t.Fatalf("only %d of %d requests started before any was released; targets are not executing concurrently", i, validateMaxConcurrency)
+		}
+	}
+	select {
+	case <-started:
+		t.Fatalf("request %d started while %d were in flight; want at most %d concurrent", validateMaxConcurrency+1, validateMaxConcurrency, validateMaxConcurrency)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	releaseAll()
+	var got handlerResult
+	select {
+	case got = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not finish after requests were released")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	mu.Lock()
+	gotPeak, gotServed := peak, served
+	mu.Unlock()
+	if gotPeak != validateMaxConcurrency || gotServed != targets {
+		t.Fatalf("peak in-flight=%d served=%d; want %d and %d", gotPeak, gotServed, validateMaxConcurrency, targets)
+	}
+
+	var report map[string]any
+	if err := json.Unmarshal([]byte(got.res.Content[0].(*mcp.TextContent).Text), &report); err != nil {
+		t.Fatal(err)
+	}
+	panels := report["panels"].([]any)
+	if len(panels) != targets {
+		t.Fatalf("panels=%d want %d", len(panels), targets)
+	}
+	for i, raw := range panels {
+		panel := raw.(map[string]any)
+		if want := fmt.Sprintf("p%d", i); panel["panel_id"] != want {
+			t.Errorf("panel[%d] id=%v want %s", i, panel["panel_id"], want)
+		}
+		target := panel["targets"].([]any)[0].(map[string]any)
+		if target["status"] != "valid_with_data" {
+			t.Errorf("panel[%d] status=%v want valid_with_data", i, target["status"])
+		}
+		wantLabel := fmt.Sprintf(`svc-%d\"`, i)
+		if evidence, _ := json.Marshal(target["evidence"]); !strings.Contains(string(evidence), wantLabel) {
+			t.Errorf("panel[%d] evidence=%s does not echo its own query", i, evidence)
 		}
 	}
 }
