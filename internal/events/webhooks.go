@@ -472,13 +472,23 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		return nil, err
 	}
 	cursorCopy := saved.Cursor
+	var effectiveTTLMs int64
+	var cappedByTokenExpiry bool
+	if !saved.ExpiresAt.IsZero() {
+		effectiveTTLMs = max(saved.ExpiresAt.Sub(m.now()).Milliseconds(), 0)
+		if effectiveTTLMs < ttlMs-5000 {
+			cappedByTokenExpiry = true
+		}
+	}
 	return &SubscribeEventsResult{
-		ResultType:     "complete",
-		ID:             saved.ID,
-		RefreshBefore:  saved.RefreshBefore,
-		Cursor:         &cursorCopy,
-		Truncated:      truncated,
-		DeliveryStatus: saved.DeliveryStatus,
+		ResultType:          "complete",
+		ID:                  saved.ID,
+		RefreshBefore:       saved.RefreshBefore,
+		Cursor:              &cursorCopy,
+		Truncated:           truncated,
+		DeliveryStatus:      saved.DeliveryStatus,
+		EffectiveTTLMs:      effectiveTTLMs,
+		CappedByTokenExpiry: cappedByTokenExpiry,
 	}, nil
 }
 
@@ -601,6 +611,11 @@ func (m *Manager) dispatchWebhooksPass(ctx context.Context) (int, error) {
 	for _, sub := range subs {
 		if ctx.Err() != nil {
 			return len(subs), ctx.Err()
+		}
+		// last9-api pushes change events directly and stores an empty
+		// authorization_context for them, so skip those without warning noise.
+		if sub.EventName == EventChangeEventRecorded && strings.TrimSpace(sub.AuthorizationContext) == "" {
+			continue
 		}
 		dispatchCtx, err := m.subscriptionContext(ctx, sub)
 		if err != nil {

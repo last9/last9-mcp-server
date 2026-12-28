@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"last9-mcp/internal/auth"
@@ -151,7 +152,14 @@ func eventsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 			protocolVersion = versioned.ProtocolVersion()
 		}
 		if strings.HasPrefix(method, "events/") && !supportsEventsProtocol(protocolVersion) {
-			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "method not found"}
+			return nil, events.NewEventsError(
+				events.CodeUnsupported,
+				fmt.Sprintf("method %q requires Mcp-Protocol-Version: %s", method, eventsProtocolVersion),
+				map[string]string{
+					"header":                  "Mcp-Protocol-Version",
+					"requiredProtocolVersion": eventsProtocolVersion,
+				},
+			)
 		}
 		result, err := next(ctx, method, req)
 		if err != nil {
