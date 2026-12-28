@@ -429,37 +429,11 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		return nil, NewEventsError(CodeInvalidParams, "cursor and since cannot be used together")
 	}
 	if initialCursor == "" {
-		// Events without poll support have no watermark to take, so they start
-		// at subscription time unless since asks for earlier.
-		if rawSince != "" || !SupportsDelivery(descriptor, DeliveryModePoll) {
-			sinceTime := m.now().UTC()
-			if rawSince != "" {
-				parsed, sinceErr := parseBoundedSince(rawSince, sinceTime)
-				if sinceErr != nil {
-					return nil, sinceErr
-				}
-				sinceTime = parsed
-			}
-			seeded, encErr := encodeCursor(cursorState{
-				Version: cursorVersion,
-				Event:   params.Name,
-				Owner:   m.cursorOwner(ctx),
-				SinceMs: sinceTime.UnixMilli(),
-				State:   map[string]string{},
-			}, m.cursorKey)
-			if encErr != nil {
-				return nil, encErr
-			}
-			initialCursor = seeded
-		} else {
-			polled, err := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
-			if err != nil {
-				return nil, err
-			}
-			if polled.Cursor != nil {
-				initialCursor = *polled.Cursor
-			}
+		started, err := m.startingCursor(ctx, descriptor, rawSince, params)
+		if err != nil {
+			return nil, err
 		}
+		initialCursor = started
 	} else {
 		_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), m.cursorOwner(ctx))
 		if err != nil {
@@ -467,13 +441,11 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		}
 		if expired {
 			truncated = true
-			polled, pollErr := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
-			if pollErr != nil {
-				return nil, pollErr
+			started, err := m.startingCursor(ctx, descriptor, "", params)
+			if err != nil {
+				return nil, err
 			}
-			if polled.Cursor != nil {
-				initialCursor = *polled.Cursor
-			}
+			initialCursor = started
 		}
 	}
 	initialCursor, err := m.durableCursor(initialCursor, params.Name)
@@ -512,6 +484,34 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		Truncated:      truncated,
 		DeliveryStatus: saved.DeliveryStatus,
 	}, nil
+}
+
+// startingCursor picks where a subscription without a usable cursor begins:
+// at since when given, otherwise at the event's current watermark. Events
+// without poll support have no watermark, so they start at subscription time.
+func (m *Manager) startingCursor(ctx context.Context, descriptor EventDescriptor, rawSince string, params *SubscribeEventsParams) (string, error) {
+	if rawSince == "" && SupportsDelivery(descriptor, DeliveryModePoll) {
+		polled, err := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
+		if err != nil || polled.Cursor == nil {
+			return "", err
+		}
+		return *polled.Cursor, nil
+	}
+	sinceTime := m.now().UTC()
+	if rawSince != "" {
+		parsed, err := parseBoundedSince(rawSince, sinceTime)
+		if err != nil {
+			return "", err
+		}
+		sinceTime = parsed
+	}
+	return encodeCursor(cursorState{
+		Version: cursorVersion,
+		Event:   params.Name,
+		Owner:   m.cursorOwner(ctx),
+		SinceMs: sinceTime.UnixMilli(),
+		State:   map[string]string{},
+	}, m.cursorKey)
 }
 
 func isWebhookUnsupportedError(err error) bool {
