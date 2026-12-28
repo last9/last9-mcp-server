@@ -61,8 +61,8 @@ func TestCatalogToolsetGatingAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(allListed.Events) != 7 {
-		t.Fatalf("all events = %d, want 7", len(allListed.Events))
+	if len(allListed.Events) != 8 {
+		t.Fatalf("all events = %d, want 8", len(allListed.Events))
 	}
 	if _, err := allMgr.List(context.Background(), "bad-cursor"); err == nil {
 		t.Fatal("expected invalid cursor error")
@@ -464,6 +464,34 @@ func TestPollDoesNotCoalesceDifferentCallers(t *testing.T) {
 	first, second := <-results, <-results
 	if first.Cursor == nil || second.Cursor == nil || *first.Cursor == *second.Cursor {
 		t.Fatal("different callers received the same bootstrap cursor")
+	}
+}
+
+func TestInvestigationCompletedDescriptorIsWebhookOnly(t *testing.T) {
+	alerts, err := toolsets.Parse("alerts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs, err := toolsets.Parse("logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor, ok := LookupDescriptor(alerts, false, EventInvestigationCompleted)
+	if !ok {
+		t.Fatal("alerts toolset does not offer last9.investigation.completed")
+	}
+	if !slices.Equal(descriptor.Delivery, []string{DeliveryModeWebhook}) {
+		t.Fatalf("delivery = %v, want [webhook]", descriptor.Delivery)
+	}
+	bootstrap, _ := descriptor.Meta["bootstrapBehavior"].(string)
+	if strings.Contains(bootstrap, "events/poll without a cursor") || strings.Contains(bootstrap, changelogPageURL) {
+		t.Fatalf("bootstrapBehavior = %q, want webhook-only guidance", bootstrap)
+	}
+	if _, ok := LookupDescriptor(logs, false, EventInvestigationCompleted); ok {
+		t.Fatal("logs toolset offers last9.investigation.completed")
+	}
+	if _, ok := LookupDescriptor(alerts, true, EventInvestigationCompleted); ok {
+		t.Fatal("read-only server offers a webhook-only event it cannot subscribe to")
 	}
 }
 
@@ -2171,6 +2199,10 @@ func TestCatalogOffersWebhookDeliveryOnlyWhenWritable(t *testing.T) {
 		{readOnly: true, want: []string{DeliveryModePoll, DeliveryModePush}},
 	} {
 		for _, descriptor := range CatalogFor(nil, tc.readOnly) {
+			// TestInvestigationCompletedDescriptorIsWebhookOnly covers the webhook-only event.
+			if descriptor.Name == EventInvestigationCompleted {
+				continue
+			}
 			if !slices.Equal(descriptor.Delivery, tc.want) {
 				t.Errorf("readOnly=%v %s delivery = %v, want %v", tc.readOnly, descriptor.Name, descriptor.Delivery, tc.want)
 			}
@@ -2251,14 +2283,14 @@ func TestServiceDeviationMaxServicesMatchesAPMLimit(t *testing.T) {
 
 func TestCatalogDescriptorAXMetadataAndToolsetFiltering(t *testing.T) {
 	catalog := CatalogFor(nil, false)
-	if len(catalog) != 7 {
-		t.Fatalf("len(catalog) = %d, want 7", len(catalog))
+	if len(catalog) != 8 {
+		t.Fatalf("len(catalog) = %d, want 8", len(catalog))
 	}
 	for _, d := range catalog {
 		if got, _ := d.Meta["referenceUri"].(string); got != "last9://reference/events" {
 			t.Fatalf("%s referenceUri = %q, want last9://reference/events", d.Name, got)
 		}
-		if got, _ := d.Meta["bootstrapBehavior"].(string); !strings.Contains(got, "events: []") {
+		if got, _ := d.Meta["bootstrapBehavior"].(string); SupportsDelivery(d, DeliveryModePoll) && !strings.Contains(got, "events: []") {
 			t.Fatalf("%s missing bootstrapBehavior hint: %q", d.Name, got)
 		}
 		if _, ok := d.PayloadSchema["properties"].(map[string]any)["url"]; !ok {

@@ -247,6 +247,8 @@ func fullCatalog() []EventDescriptor {
 			Name:        EventInvestigationCompleted,
 			Description: "Emits occurrences when a supervisor-mithai investigation reaches a terminal state (completed, failed, or timed_out). Pushed via webhook.",
 			Delivery:    []string{DeliveryModeWebhook},
+			// Investigations run on alert groups, so the event follows the alerts toolset.
+			RequiredTool: "get_alerts",
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
@@ -275,7 +277,7 @@ func fullCatalog() []EventDescriptor {
 // backfillAction says how to recover missed occurrences. The changelog is a public
 // page, so it is the one event without a backing tool.
 func (d EventDescriptor) backfillAction() string {
-	if d.RequiredTool == "" {
+	if d.Name == EventChangelogPublished {
 		return "read " + changelogPageURL
 	}
 	return "call " + d.RequiredTool
@@ -285,8 +287,11 @@ func (d EventDescriptor) backfillAction() string {
 // published about weekly, so agents need to know the watermark skips the ones
 // already out and where to read them.
 func (d EventDescriptor) bootstrapBehavior() string {
+	if !SupportsDelivery(d, DeliveryModePoll) {
+		return "Delivered only by webhook; events/poll and push are unsupported. events/subscribe starts at subscription time, or at since (RFC3339, at most 1h ago)."
+	}
 	const watermark = "First events/poll without a cursor establishes a watermark and returns events: []; pass the returned cursor on subsequent polls."
-	if d.RequiredTool == "" {
+	if d.Name == EventChangelogPublished {
 		return watermark + " Entries already published are never announced; read " + changelogPageURL + " for them."
 	}
 	return watermark
@@ -317,6 +322,9 @@ func CatalogFor(served toolsets.Set, readOnly bool) []EventDescriptor {
 				descriptor.Delivery = slices.DeleteFunc(descriptor.Delivery, func(mode string) bool {
 					return mode == DeliveryModeWebhook
 				})
+				if len(descriptor.Delivery) == 0 {
+					continue
+				}
 			}
 			descriptor.DiscoveryTools = filterAllowedTools(descriptor.DiscoveryTools, served)
 			descriptor.InvestigateWith = filterAllowedTools(descriptor.InvestigateWith, served)
