@@ -60,6 +60,9 @@ func NewPreviewLoopHandler(client *http.Client, cfg models.Config) func(context.
 					return roleRefusedResult("preview", "previewed", rejection.Message), nil, nil
 				case http.StatusConflict, http.StatusUnprocessableEntity:
 					return utils.ToolErrorResult(fmt.Sprintf("Preview failed: %s", rejection.Message)), nil, nil
+				case http.StatusNotFound:
+					// A graph 404 is either something the graph references or a route this backend does not serve.
+					return utils.ToolErrorResult(fmt.Sprintf("Preview failed with HTTP 404: %s; nothing was previewed. Check the ids the graph references, or save a draft with create_loop and run it with run_loop dry_run=true.", rejection.Message)), nil, nil
 				}
 			}
 			return nil, nil, err

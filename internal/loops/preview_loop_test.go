@@ -480,6 +480,28 @@ func TestPreviewLoopUnknownTemplateNamesSlug(t *testing.T) {
 	}
 }
 
+func TestPreviewLoopGraphNotFoundSaysNothingPreviewed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"integration int-9 not found"}}`))
+	}))
+	defer srv.Close()
+
+	res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, PreviewLoopArgs{Graph: map[string]any{"nodes": []any{}}})
+	if err != nil {
+		t.Fatalf("err = %v, want an isError result", err)
+	}
+	text := previewText(t, res)
+	for _, want := range []string{"integration int-9 not found", "nothing was previewed", "create_loop"} {
+		if !res.IsError || !strings.Contains(text, want) {
+			t.Fatalf("expected an isError result containing %q, got %q", want, text)
+		}
+	}
+	if strings.Contains(text, "capability may be unavailable") {
+		t.Fatalf("expected a preview-specific message, got the generic one: %q", text)
+	}
+}
+
 func TestPreviewLoopRouteUnavailable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
