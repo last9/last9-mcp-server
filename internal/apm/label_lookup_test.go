@@ -310,10 +310,11 @@ func TestPromqlLabelValues_ScopedEmptyBothWindowsSaysSo(t *testing.T) {
 
 func TestPromqlLabelValues_ExplicitWindowNeverRetries(t *testing.T) {
 	cases := map[string]PromqlLabelValuesArgs{
-		"lookback_minutes":            {LookbackMinutes: 30},
-		"lookback_minutes at default": {LookbackMinutes: 60},
-		"start_time_iso":              {StartTimeISO: time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)},
-		"end_time_iso":                {EndTimeISO: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)},
+		"lookback_minutes":                 {LookbackMinutes: 30},
+		"lookback_minutes just over 60":    {LookbackMinutes: 61},
+		"start_time_iso":                   {StartTimeISO: time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)},
+		"end_time_iso":                     {EndTimeISO: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)},
+		"end_time_iso with lookback at 60": {EndTimeISO: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), LookbackMinutes: 60},
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -330,6 +331,50 @@ func TestPromqlLabelValues_ExplicitWindowNeverRetries(t *testing.T) {
 			}
 			if texts := lookupTexts(t, result); len(texts) != 1 || texts[0] != `[]` {
 				t.Fatalf("texts = %q, want the raw empty array only", texts)
+			}
+		})
+	}
+}
+
+// Agents usually pass lookback_minutes=60 explicitly; that is the default window, so it
+// must keep the sparse-metric retry rather than turn it off.
+func TestLabelLookups_ExplicitDefaultLookbackRetries(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(*http.Client, models.Config) (*mcp.CallToolResult, error)
+	}{
+		{
+			name: "label values",
+			call: func(client *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+				result, _, err := NewPromqlLabelValuesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelValuesArgs{
+					MatchQuery: "daily_metric", Label: "env", LookbackMinutes: 60,
+				})
+				return result, err
+			},
+		},
+		{
+			name: "labels",
+			call: func(client *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
+				result, _, err := NewPromqlLabelsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelsArgs{
+					MatchQuery: "daily_metric", LookbackMinutes: 60,
+				})
+				return result, err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, client, got := labelLookupServer(t, `[]`, `["prod"]`)
+			result, err := tt.call(client, cfg)
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			if w := windows(*got); len(w) != 2 || w[0] != defaultWindowSeconds || w[1] != sparseWindowSeconds {
+				t.Fatalf("windows = %v, want [%d %d]", w, defaultWindowSeconds, sparseWindowSeconds)
+			}
+			if texts := lookupTexts(t, result); len(texts) != 2 || texts[0] != `["prod"]` || !strings.Contains(texts[1], "over the last 4 days") {
+				t.Fatalf("texts = %q, want the wider values plus the retry note", texts)
 			}
 		})
 	}
