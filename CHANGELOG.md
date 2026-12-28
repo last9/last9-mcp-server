@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `get_database_server_metrics` recognizes MongoDB servers scraped by the OpenTelemetry Collector `mongodbreceiver` (`variant: otel_receiver`: current connections, resident memory, document, cache and global-lock rates, open cursors and data size per `host_name`) and Redis Enterprise databases (`variant: redis_enterprise`: connections, memory, ops/sec, average latency, keys and evictions per `bdb_name`). Their metrics no longer match the Percona `mongodb_exporter` or `redis_exporter` probes, which returned empty key metrics for them (#1069).
+- `get_database_server_metrics` recognizes MongoDB servers scraped by the OpenTelemetry Collector `mongodbreceiver` (`variant: otel_receiver`: current connections, resident memory, document, cache and global-lock rates, open cursors and data size per `server_address:server_port`) and Redis Enterprise databases (`variant: redis_enterprise`: connections, memory, ops/sec, average latency, keys and evictions per `bdb_name`). Their metrics no longer match the Percona `mongodb_exporter` or `redis_exporter` probes, which returned empty key metrics for them (#1069).
 - `get_loop_run` (`loops` toolset, read-only) fetches one Loop run as a compact summary (`steps[]` with `status`, `duration_ms`, `error`, `warning` and a truncated `output_preview`); pass `step_id` (step id or `node_id`) for that step's full input and output. `get_loops_status` now also returns up to 10 sorted `sample_slack_channels` and `sample_github_repos` from the readiness calls it already makes (#1021).
 
 ### Fixed

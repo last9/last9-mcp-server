@@ -60,6 +60,16 @@ func oracleRateKeyMetric(name, counter string) dbKeyMetric {
 	return oracleKeyMetric(name, fmt.Sprintf("sum by (oracledb_instance_name) (rate(%s[5m]))", counter))
 }
 
+// mongodbreceiver identifies an instance by its server.address and server.port
+// resource attributes; join them so the key reads address:port.
+func mongoOTelKeyMetric(name, query string) dbKeyMetric {
+	return dbKeyMetric{
+		Name:    name,
+		Query:   fmt.Sprintf("label_join(%s, 'mongodb_instance', ':', 'server_address', 'server_port')", query),
+		ByLabel: "mongodb_instance",
+	}
+}
+
 var dbExporterConfigs = map[string]dbExporterConfig{
 	"postgresql": {
 		DisplayName:    "PostgreSQL",
@@ -158,13 +168,13 @@ var dbExporterConfigs = map[string]dbExporterConfig{
 			// The receiver repeats server-wide connection, memory and document-operation
 			// series once per database, so take max across databases before summing.
 			KeyMetrics: []dbKeyMetric{
-				{Name: "current_connections", Query: "max by (host_name) (mongodb_connection_count{type='current'})", ByLabel: "host_name"},
-				{Name: "resident_memory_bytes", Query: "max by (host_name) (mongodb_memory_usage_bytes{type='resident'})", ByLabel: "host_name"},
-				{Name: "document_ops_per_sec", Query: "sum by (host_name) (max by (host_name, operation) (rate(mongodb_document_operation_count[5m])))", ByLabel: "host_name"},
-				{Name: "cache_ops_per_sec", Query: "sum by (host_name) (rate(mongodb_cache_operations_total[5m]))", ByLabel: "host_name"},
-				{Name: "global_lock_time_ms_per_sec", Query: "sum by (host_name) (rate(mongodb_global_lock_time_milliseconds_total[5m]))", ByLabel: "host_name"},
-				{Name: "open_cursors", Query: "sum by (host_name) (mongodb_cursor_count)", ByLabel: "host_name"},
-				{Name: "data_size_bytes", Query: "sum by (host_name) (mongodb_data_size_bytes)", ByLabel: "host_name"},
+				mongoOTelKeyMetric("current_connections", "max by (server_address, server_port) (mongodb_connection_count{type='current'})"),
+				mongoOTelKeyMetric("resident_memory_bytes", "max by (server_address, server_port) (mongodb_memory_usage_bytes{type='resident'})"),
+				mongoOTelKeyMetric("document_ops_per_sec", "sum by (server_address, server_port) (max by (server_address, server_port, operation) (rate(mongodb_document_operation_count[5m])))"),
+				mongoOTelKeyMetric("cache_ops_per_sec", "sum by (server_address, server_port) (rate(mongodb_cache_operations_total[5m]))"),
+				mongoOTelKeyMetric("global_lock_time_ms_per_sec", "sum by (server_address, server_port) (rate(mongodb_global_lock_time_milliseconds_total[5m]))"),
+				mongoOTelKeyMetric("open_cursors", "sum by (server_address, server_port) (mongodb_cursor_count)"),
+				mongoOTelKeyMetric("data_size_bytes", "sum by (server_address, server_port) (mongodb_data_size_bytes)"),
 			},
 		}},
 	},

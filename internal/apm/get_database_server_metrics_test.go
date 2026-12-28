@@ -137,7 +137,7 @@ func TestGetDatabaseServerMetricsHandler_MongoDBOTelVariant(t *testing.T) {
 		queries = append(queries, body.Query)
 		queriesMu.Unlock()
 		json.NewEncoder(w).Encode([]map[string]any{{
-			"metric": map[string]string{"host_name": "mongo-01"},
+			"metric": map[string]string{"mongodb_instance": "mongo-01:27017"},
 			"value":  []any{1700000000, "24"},
 		}})
 	}))
@@ -150,16 +150,11 @@ func TestGetDatabaseServerMetricsHandler_MongoDBOTelVariant(t *testing.T) {
 	if db.Variant != "otel_receiver" {
 		t.Errorf("variant = %q, want otel_receiver", db.Variant)
 	}
-	if got := db.Metrics["current_connections"].(map[string]any)["mongo-01"]; got != float64(24) {
-		t.Errorf("current_connections[mongo-01] = %v, want 24", got)
+	if got := db.Metrics["current_connections"].(map[string]any)["mongo-01:27017"]; got != float64(24) {
+		t.Errorf("current_connections[mongo-01:27017] = %v, want 24", got)
 	}
 	if len(queries) == 0 {
 		t.Fatal("expected OTel MongoDB key metric queries")
-	}
-	for _, query := range queries {
-		if !strings.Contains(query, " by (host_name)") {
-			t.Errorf("OTel MongoDB query is not grouped by host_name: %s", query)
-		}
 	}
 }
 
@@ -290,19 +285,22 @@ func TestGetDatabaseServerMetricsHandler_RedisEnterpriseVariant(t *testing.T) {
 // database, from the server-wide serverStatus, and splits them by a type label.
 func TestMongoDBOTelKeyMetricsCountEachServerOnce(t *testing.T) {
 	want := map[string]string{
-		"current_connections":         "max by (host_name) (mongodb_connection_count{type='current'})",
-		"resident_memory_bytes":       "max by (host_name) (mongodb_memory_usage_bytes{type='resident'})",
-		"document_ops_per_sec":        "sum by (host_name) (max by (host_name, operation) (rate(mongodb_document_operation_count[5m])))",
-		"cache_ops_per_sec":           "sum by (host_name) (rate(mongodb_cache_operations_total[5m]))",
-		"global_lock_time_ms_per_sec": "sum by (host_name) (rate(mongodb_global_lock_time_milliseconds_total[5m]))",
-		"open_cursors":                "sum by (host_name) (mongodb_cursor_count)",
-		"data_size_bytes":             "sum by (host_name) (mongodb_data_size_bytes)",
+		"current_connections":         "max by (server_address, server_port) (mongodb_connection_count{type='current'})",
+		"resident_memory_bytes":       "max by (server_address, server_port) (mongodb_memory_usage_bytes{type='resident'})",
+		"document_ops_per_sec":        "sum by (server_address, server_port) (max by (server_address, server_port, operation) (rate(mongodb_document_operation_count[5m])))",
+		"cache_ops_per_sec":           "sum by (server_address, server_port) (rate(mongodb_cache_operations_total[5m]))",
+		"global_lock_time_ms_per_sec": "sum by (server_address, server_port) (rate(mongodb_global_lock_time_milliseconds_total[5m]))",
+		"open_cursors":                "sum by (server_address, server_port) (mongodb_cursor_count)",
+		"data_size_bytes":             "sum by (server_address, server_port) (mongodb_data_size_bytes)",
+	}
+	for name, query := range want {
+		want[name] = "label_join(" + query + ", 'mongodb_instance', ':', 'server_address', 'server_port')"
 	}
 	got := map[string]string{}
 	for _, km := range dbExporterConfigs["mongodb"].Variants[0].KeyMetrics {
 		got[km.Name] = km.Query
-		if km.ByLabel != "host_name" {
-			t.Errorf("%s: ByLabel = %q, want host_name", km.Name, km.ByLabel)
+		if km.ByLabel != "mongodb_instance" {
+			t.Errorf("%s: ByLabel = %q, want mongodb_instance", km.Name, km.ByLabel)
 		}
 	}
 	if !maps.Equal(got, want) {
