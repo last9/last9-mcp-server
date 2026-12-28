@@ -59,7 +59,7 @@ Every challenge and event delivery `POST` includes these headers:
 - `webhook-signature`: `v1,<base64-encoded-hmac-sha256>`
 - `X-MCP-Subscription-Id`: subscription UUID
 
-The signing key is your subscription `secret` with the `whsec_` prefix stripped and base64-decoded. The signed message is:
+The signing key is your subscription `secret` with surrounding whitespace trimmed. A secret starting with `whsec_` is base64-decoded after that prefix (padded or unpadded); any other secret is used as raw bytes. The signed message is:
 
 ```
 <webhook-id>.<webhook-timestamp>.<raw-request-body>
@@ -80,9 +80,12 @@ func verifyWebhook(secret string, headers http.Header, rawBody []byte, now time.
 	if err != nil || math.Abs(float64(now.Unix()-unixSec)) > 300 {
 		return false
 	}
-	key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(secret, "whsec_"))
-	if err != nil {
-		return false
+	secret = strings.TrimSpace(secret)
+	key := []byte(secret)
+	if encoded, ok := strings.CutPrefix(secret, "whsec_"); ok {
+		if key, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(encoded, "=")); err != nil {
+			return false
+		}
 	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(id + "." + ts + "."))

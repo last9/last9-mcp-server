@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- MCP Events: `events/*` calls from clients on a protocol revision older than `2026-07-28` now fail with `-32026` and a message naming the `Mcp-Protocol-Version` header to send, instead of a bare "Method not found". `events/subscribe` returns `effectiveTtlMs` and, when the API shortened the requested `ttlMs` to the caller's token lifetime, `cappedByTokenExpiry: true`. The webhook dispatcher no longer logs a warning every pass for change-event subscriptions the API delivers itself. `contracts/README.md` documents the webhook challenge, signature headers, replay window and a Go verifier (#1054).
 - `add_remapping_rule` now includes a concrete `logs_extract` JSON example so agents send the right `extract_type`, `name`, `remap_keys`, and `target_attribute` (#1047).
 - `get_log_attributes` now tells agents to call it directly for index-wide log attribute questions instead of calling `get_workspace_overview` first (#1045).
 - `get_logs` now shows `{"$max":["field"]}` in its `**Aggregate:**` guidance so agents pass a field array instead of a bare string (#1043).
