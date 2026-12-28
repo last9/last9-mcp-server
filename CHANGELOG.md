@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- MCP Events: `events/poll` and `events/subscribe` accept `since` (RFC3339, at most 1 hour ago, not combinable with `cursor`) to start from an earlier point instead of the current watermark. The webhook dispatcher now skips subscriptions the API reports `paused`. New webhook-only event `last9.investigation.completed`, listed under the `alerts` toolset and omitted on read-only servers; it is delivered by the API, so this server only records its subscriptions (#1056).
+
 ### Fixed
 - `add_remapping_rule` now includes a concrete `logs_extract` JSON example so agents send the right `extract_type`, `name`, `remap_keys`, and `target_attribute` (#1047).
 - `get_log_attributes` now tells agents to call it directly for index-wide log attribute questions instead of calling `get_workspace_overview` first (#1045).
