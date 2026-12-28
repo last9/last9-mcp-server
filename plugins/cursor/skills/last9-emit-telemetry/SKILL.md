@@ -100,7 +100,3 @@ Do not delete telemetry, datasources, alerts, or files automatically. Tell the u
 
 - `last9-logs` / `last9-traces` — query-side investigation after this run is queryable.
 - Alerting, recording rules, dashboard writes, collector deploys, and production config changes are **not** this skill. Those require a separate, explicit user authorization.
-
-## Local validation
-
-Run `scripts/last9-emit-telemetry-selftest.sh` for validation, privacy, receipts, and deadline lifecycle checks. With the pinned telemetrygen installed, also run `python3 scripts/last9-emit-telemetry-deadline-selftest.py --native`: it uses a healthy local HTTP/protobuf receiver to exercise the native rate-limited workers for metrics, logs, and traces at `100ms`, with rates `0.1` and `100`. This loopback test does not establish Last9 ingestion or MCP readback.
