@@ -14,6 +14,51 @@ import (
 	"last9-mcp/internal/toolsets"
 )
 
+func TestOpenAIPluginBundle(t *testing.T) {
+	manifestData, err := os.ReadFile(filepath.Join("plugins", "openai", "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if got := manifest["name"]; got != "last9" {
+		t.Fatalf("name = %v, want last9", got)
+	}
+	if got := manifest["skills"]; got != "./skills/" {
+		t.Fatalf("skills = %v, want ./skills/", got)
+	}
+	if got := manifest["mcpServers"]; got != "./.mcp.json" {
+		t.Fatalf("mcpServers = %v, want ./.mcp.json", got)
+	}
+	if _, hasHooks := manifest["hooks"]; hasHooks {
+		t.Fatalf("hooks must be omitted from OpenAI plugin bundle, got %v", manifest["hooks"])
+	}
+
+	mcpData, err := os.ReadFile(filepath.Join("plugins", "openai", ".mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mcpConfig struct {
+		MCPServers map[string]struct {
+			Type string `json:"type"`
+			URL  string `json:"url"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(mcpData, &mcpConfig); err != nil {
+		t.Fatal(err)
+	}
+	srv := mcpConfig.MCPServers["last9"]
+	if srv.Type != "http" {
+		t.Fatalf("mcpServers.last9.type = %q, want http", srv.Type)
+	}
+	const wantURL = "https://app.last9.io/api/mcp?ref=openai&toolsets=investigate"
+	if srv.URL != wantURL {
+		t.Fatalf("mcpServers.last9.url = %q, want %q", srv.URL, wantURL)
+	}
+}
+
 func TestCodexWriteGuardUsesPluginRoot(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("plugins", "codex", "hooks", "hooks.json"))
 	if err != nil {
@@ -60,7 +105,7 @@ func TestGeneratedPluginsAreCurrent(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generate plugins: %v\n%s", err, output)
 	}
-	for _, client := range []string{"amp", "claude", "codex", "cursor"} {
+	for _, client := range []string{"amp", "claude", "codex", "cursor", "openai"} {
 		assertSameTree(t, filepath.Join("plugins", client), filepath.Join(out, client))
 	}
 	if data, err := os.ReadFile(unmanaged); err != nil || string(data) != "unmanaged\n" {
@@ -69,7 +114,7 @@ func TestGeneratedPluginsAreCurrent(t *testing.T) {
 }
 
 func TestGeneratedPluginSkillsAreRendered(t *testing.T) {
-	for _, client := range []string{"amp", "claude", "codex", "cursor"} {
+	for _, client := range []string{"amp", "claude", "codex", "cursor", "openai"} {
 		root := filepath.Join("plugins", client)
 		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {

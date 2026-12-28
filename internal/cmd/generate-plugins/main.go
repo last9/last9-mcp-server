@@ -15,11 +15,12 @@ import (
 )
 
 const serverURL = "https://app.last9.io/api/v4/organizations/${LAST9_ORG_SLUG}/mcp"
+const openaiServerURL = "https://app.last9.io/api/mcp?ref=openai&toolsets=investigate"
 
 // identifier matches every snake_case word; generateAmp keeps only served tool names.
 var identifier = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
 
-var generatedClients = []string{"amp", "claude", "codex", "cursor"}
+var generatedClients = []string{"amp", "claude", "codex", "cursor", "openai"}
 
 func main() {
 	out := flag.String("out", "plugins", "generated bundle directory")
@@ -48,10 +49,24 @@ func generate(out, toolsPath string) error {
 	if err := copySkills(filepath.Join(out, "codex", "skills")); err != nil {
 		return err
 	}
+	if err := copySkills(filepath.Join(out, "openai", "skills")); err != nil {
+		return err
+	}
 	if err := writeJSON(filepath.Join(out, "claude", ".claude-plugin", "plugin.json"), manifest("last9")); err != nil {
 		return err
 	}
 	if err := writeJSON(filepath.Join(out, "cursor", ".cursor-plugin", "plugin.json"), manifest("last9")); err != nil {
+		return err
+	}
+	openaiManifest := manifest("last9")
+	openaiManifest["skills"] = "./skills/"
+	openaiManifest["mcpServers"] = "./.mcp.json"
+	if err := writeJSON(filepath.Join(out, "openai", "plugin.json"), openaiManifest); err != nil {
+		return err
+	}
+	if err := writeJSON(filepath.Join(out, "openai", ".mcp.json"), map[string]any{
+		"mcpServers": map[string]any{"last9": map[string]string{"type": "http", "url": openaiServerURL}},
+	}); err != nil {
 		return err
 	}
 	codexManifest := manifest("last9")
