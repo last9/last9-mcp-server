@@ -320,22 +320,36 @@ func (s *MemorySubscriptionStore) Deliver(ctx context.Context, record Subscripti
 	if err != nil {
 		return err
 	}
-	if _, err := s.postSigned(ctx, record, occurrence.EventID, body); err != nil {
-		s.mu.Lock()
-		if item, ok := s.items[record.ID]; ok {
-			item.DeliveryStatus = "failing"
-			s.items[record.ID] = item
-		}
-		s.mu.Unlock()
-		return err
-	}
+	_, err = s.postSigned(ctx, record, occurrence.EventID, body)
+	s.recordDelivery(record.ID, err)
+	return err
+}
+
+// recordDelivery updates the stored subscription's delivery health and
+// returns its new status. It updates only a subscription that still exists,
+// so a delivery racing Delete never recreates it.
+func (s *MemorySubscriptionStore) recordDelivery(id string, deliveryErr error) string {
 	s.mu.Lock()
-	if item, ok := s.items[record.ID]; ok {
-		item.DeliveryStatus = "healthy"
-		s.items[record.ID] = item
+	defer s.mu.Unlock()
+	item, ok := s.items[id]
+	if !ok {
+		if deliveryErr != nil {
+			return "failing"
+		}
+		return "healthy"
 	}
-	s.mu.Unlock()
-	return nil
+	if deliveryErr != nil {
+		item.DeliveryStatus = "failing"
+		item.LastError = deliveryErr.Error()
+		item.FailureCount++
+	} else {
+		item.DeliveryStatus = "healthy"
+		item.LastError = ""
+		item.FailureCount = 0
+		item.LastDeliveredAt = s.now().UTC().Format(time.RFC3339)
+	}
+	s.items[id] = item
+	return item.DeliveryStatus
 }
 
 func (s *MemorySubscriptionStore) CommitCursor(_ context.Context, record SubscriptionRecord, nextCursor string) error {
@@ -684,23 +698,18 @@ func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEven
 	if err != nil {
 		return TestEventResult{}, err
 	}
-	if _, err := s.postSigned(ctx, record, eventID, body); err != nil {
-		return TestEventResult{
-			ResultType:     "complete",
-			Delivered:      false,
-			SubscriptionID: record.ID,
-			EventID:        eventID,
-			DeliveryStatus: "failing",
-			Error:          err.Error(),
-		}, nil
-	}
-	return TestEventResult{
+	_, err = s.postSigned(ctx, record, eventID, body)
+	res := TestEventResult{
 		ResultType:     "complete",
-		Delivered:      true,
+		Delivered:      err == nil,
 		SubscriptionID: record.ID,
 		EventID:        eventID,
-		DeliveryStatus: record.DeliveryStatus,
-	}, nil
+		DeliveryStatus: s.recordDelivery(record.ID, err),
+	}
+	if err != nil {
+		res.Error = err.Error()
+	}
+	return res, nil
 }
 
 // Unsubscribe removes an active webhook subscription.
