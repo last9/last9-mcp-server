@@ -114,6 +114,7 @@ var named = map[string][]string{
 		"list_loop_templates",
 		"list_loops",
 		"get_loop",
+		"get_loop_run",
 		"create_loop",
 		"create_alert_investigation_loop",
 		"create_dashboard_report_loop",
