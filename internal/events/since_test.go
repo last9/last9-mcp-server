@@ -113,6 +113,26 @@ func TestSinceExcludesOccurrencesBeforeTheBoundary(t *testing.T) {
 	}
 }
 
+func TestSinceBoundEndsWithTheFirstCompletedPoll(t *testing.T) {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	f := newChangelogFixture(t, start)
+	f.items = []string{changelogItem("changelog/old", "Old", start.Add(-30*time.Minute))}
+	first, err := f.mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangelogPublished, Since: start.Add(-10 * time.Minute).Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Events) != 0 {
+		t.Fatalf("since poll = %+v, want none", first.Events)
+	}
+
+	// A post deployed after its date is dated before since but is news to this cursor.
+	f.now = start.Add(changelogRefresh)
+	f.items = append(f.items, changelogItem("changelog/late", "Late", start.Add(-20*time.Minute)))
+	if got := occurrenceNames(t, f.poll(t, first.Cursor).Events); strings.Join(got, ",") != "Late" {
+		t.Fatalf("poll after since = %v, want [Late]", got)
+	}
+}
+
 func mustLookupDescriptor(t *testing.T, name string) EventDescriptor {
 	t.Helper()
 	descriptor, ok := LookupDescriptor(nil, false, name)

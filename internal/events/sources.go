@@ -195,21 +195,20 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	truncated := false
 	truncationReason := ""
 	if isBootstrap {
-		sinceTime := now
-		if rawSince != "" {
-			parsed, sinceErr := parseBoundedSince(rawSince, now)
-			if sinceErr != nil {
-				return nil, sinceErr
-			}
-			sinceTime = parsed
-			isBootstrap = false
-		}
 		prev = cursorState{
 			Version: cursorVersion,
 			Event:   params.Name,
 			Owner:   owner,
-			SinceMs: sinceTime.UnixMilli(),
+			SinceMs: now.UnixMilli(),
 			State:   map[string]string{},
+		}
+		if rawSince != "" {
+			sinceTime, sinceErr := parseBoundedSince(rawSince, now)
+			if sinceErr != nil {
+				return nil, sinceErr
+			}
+			prev = sinceCursorState(prev, sinceTime)
+			isBootstrap = false
 		}
 	} else {
 		var expired bool
@@ -303,6 +302,7 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	if occurrences == nil {
 		occurrences = []EventOccurrence{}
 	}
+	occurrences = occurrencesNotBefore(occurrences, previous.LowerBoundMs)
 	if refetchesHistoricalOccurrences(previous.Event) {
 		occurrences, previous = occurrencesAfter(occurrences, previous)
 	}
@@ -335,8 +335,34 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 		terminal.BoundaryHash = previous.BoundaryTarget
 		terminal.BoundaryTarget = ""
 	}
+	// The terminal state has absorbed every pre-boundary occurrence, so later
+	// polls report each change as it is observed, whatever its upstream date.
+	terminal.LowerBoundMs = 0
 	cursor, err := m.encodeOccurrenceCursor(terminal)
 	return occurrences, cursor, false, err
+}
+
+// sinceCursorState starts a cursor at since. A source's first poll reports all
+// it holds, so since stays a lower bound until a poll completes (capped-batch
+// occurrence cursors keep it: their state has not absorbed the rest).
+func sinceCursorState(state cursorState, since time.Time) cursorState {
+	state.SinceMs = since.UnixMilli()
+	state.LowerBoundMs = since.UnixMilli()
+	return state
+}
+
+func occurrencesNotBefore(occurrences []EventOccurrence, lowerBoundMs int64) []EventOccurrence {
+	if lowerBoundMs <= 0 {
+		return occurrences
+	}
+	lowerBound := time.UnixMilli(lowerBoundMs).UTC().Format(time.RFC3339Nano)
+	kept := occurrences[:0]
+	for _, occurrence := range occurrences {
+		if compareOccurrencePosition(occurrence.Timestamp, "", lowerBound, "") >= 0 {
+			kept = append(kept, occurrence)
+		}
+	}
+	return kept
 }
 
 func refetchesHistoricalOccurrences(eventName string) bool {
@@ -1094,6 +1120,7 @@ func cloneCursorState(prev cursorState, now time.Time) cursorState {
 		BoundaryTarget: prev.BoundaryTarget,
 		State:          stateCopy,
 		Overflow:       prev.Overflow,
+		LowerBoundMs:   prev.LowerBoundMs,
 	}
 }
 

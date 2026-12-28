@@ -497,21 +497,22 @@ func (m *Manager) startingCursor(ctx context.Context, descriptor EventDescriptor
 		}
 		return *polled.Cursor, nil
 	}
-	sinceTime := m.now().UTC()
-	if rawSince != "" {
-		parsed, err := parseBoundedSince(rawSince, sinceTime)
-		if err != nil {
-			return "", err
-		}
-		sinceTime = parsed
-	}
-	return encodeCursor(cursorState{
+	now := m.now().UTC()
+	state := cursorState{
 		Version: cursorVersion,
 		Event:   params.Name,
 		Owner:   m.cursorOwner(ctx),
-		SinceMs: sinceTime.UnixMilli(),
+		SinceMs: now.UnixMilli(),
 		State:   map[string]string{},
-	}, m.cursorKey)
+	}
+	if rawSince != "" {
+		sinceTime, err := parseBoundedSince(rawSince, now)
+		if err != nil {
+			return "", err
+		}
+		state = sinceCursorState(state, sinceTime)
+	}
+	return encodeCursor(state, m.cursorKey)
 }
 
 func isWebhookUnsupportedError(err error) bool {
