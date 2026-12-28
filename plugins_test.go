@@ -57,6 +57,10 @@ func TestOpenAIPluginBundle(t *testing.T) {
 	if srv.URL != wantURL {
 		t.Fatalf("mcpServers.last9.url = %q, want %q", srv.URL, wantURL)
 	}
+	// Submission reviewers read and copy this file; keep the URL literal, not \u0026-escaped.
+	if !strings.Contains(string(mcpData), wantURL) {
+		t.Fatalf(".mcp.json does not contain the literal URL %q:\n%s", wantURL, mcpData)
+	}
 }
 
 func TestCodexWriteGuardUsesPluginRoot(t *testing.T) {
