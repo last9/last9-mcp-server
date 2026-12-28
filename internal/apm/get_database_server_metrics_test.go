@@ -210,6 +210,30 @@ func TestGetDatabaseServerMetricsHandler_RedisEnterpriseVariant(t *testing.T) {
 	}
 }
 
+// mongodbreceiver records connections, memory and document operations once per
+// database, from the server-wide serverStatus, and splits them by a type label.
+func TestMongoDBOTelKeyMetricsCountEachServerOnce(t *testing.T) {
+	want := map[string]string{
+		"current_connections":         "max by (host_name) (mongodb_connection_count{type='current'})",
+		"resident_memory_bytes":       "max by (host_name) (mongodb_memory_usage_bytes{type='resident'})",
+		"document_ops_per_sec":        "sum by (host_name) (max by (host_name, operation) (rate(mongodb_document_operation_count[5m])))",
+		"cache_ops_per_sec":           "sum by (host_name) (rate(mongodb_cache_operations_total[5m]))",
+		"global_lock_time_ms_per_sec": "sum by (host_name) (rate(mongodb_global_lock_time_milliseconds_total[5m]))",
+		"open_cursors":                "sum by (host_name) (mongodb_cursor_count)",
+		"data_size_bytes":             "sum by (host_name) (mongodb_data_size_bytes)",
+	}
+	got := map[string]string{}
+	for _, km := range dbExporterConfigs["mongodb"].Variants[0].KeyMetrics {
+		got[km.Name] = km.Query
+		if km.ByLabel != "host_name" {
+			t.Errorf("%s: ByLabel = %q, want host_name", km.Name, km.ByLabel)
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("otel_receiver queries:\n got %v\nwant %v", got, want)
+	}
+}
+
 // The probe fake evaluates each prefix regex against a metric catalog, so a
 // prefix broad enough to catch another collector's names picks the wrong variant.
 func TestGetDatabaseServerMetricsHandler_VariantFromMetricCatalog(t *testing.T) {
