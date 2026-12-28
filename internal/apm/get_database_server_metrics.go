@@ -155,10 +155,12 @@ var dbExporterConfigs = map[string]dbExporterConfig{
 		Variants: []dbMetricVariant{{
 			Name:           "otel_receiver",
 			MetricPrefixes: []string{"mongodb_connection_count", "mongodb_document_operation_count", "mongodb_memory_usage_bytes"},
+			// The receiver repeats server-wide connection, memory and document-operation
+			// series once per database, so take max across databases before summing.
 			KeyMetrics: []dbKeyMetric{
-				{Name: "connections", Query: "sum by (host_name) (mongodb_connection_count)", ByLabel: "host_name"},
-				{Name: "memory_usage_bytes", Query: "sum by (host_name) (mongodb_memory_usage_bytes)", ByLabel: "host_name"},
-				{Name: "document_ops_per_sec", Query: "sum by (host_name) (rate(mongodb_document_operation_count[5m]))", ByLabel: "host_name"},
+				{Name: "current_connections", Query: "max by (host_name) (mongodb_connection_count{type='current'})", ByLabel: "host_name"},
+				{Name: "resident_memory_bytes", Query: "max by (host_name) (mongodb_memory_usage_bytes{type='resident'})", ByLabel: "host_name"},
+				{Name: "document_ops_per_sec", Query: "sum by (host_name) (max by (host_name, operation) (rate(mongodb_document_operation_count[5m])))", ByLabel: "host_name"},
 				{Name: "cache_ops_per_sec", Query: "sum by (host_name) (rate(mongodb_cache_operations_total[5m]))", ByLabel: "host_name"},
 				{Name: "global_lock_time_ms_per_sec", Query: "sum by (host_name) (rate(mongodb_global_lock_time_milliseconds_total[5m]))", ByLabel: "host_name"},
 				{Name: "open_cursors", Query: "sum by (host_name) (mongodb_cursor_count)", ByLabel: "host_name"},

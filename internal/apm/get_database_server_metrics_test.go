@@ -148,8 +148,8 @@ func TestGetDatabaseServerMetricsHandler_MongoDBOTelVariant(t *testing.T) {
 	if db.Variant != "otel_receiver" {
 		t.Errorf("variant = %q, want otel_receiver", db.Variant)
 	}
-	if got := db.Metrics["connections"].(map[string]any)["mongo-01"]; got != float64(24) {
-		t.Errorf("connections[mongo-01] = %v, want 24", got)
+	if got := db.Metrics["current_connections"].(map[string]any)["mongo-01"]; got != float64(24) {
+		t.Errorf("current_connections[mongo-01] = %v, want 24", got)
 	}
 	if len(queries) == 0 {
 		t.Fatal("expected OTel MongoDB key metric queries")
