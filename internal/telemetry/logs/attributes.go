@@ -23,7 +23,7 @@ type GetLogAttributesArgs struct {
 	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
 	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 	Region          string `json:"region,omitempty" jsonschema:"Region override, default configured region"`
-	Index           string `json:"index,omitempty" jsonschema:"physical_index:<name>, rehydration_index:<block>, physical:<id>, or rehydration:<id>. UUID-shaped names are IDs. Omit default/unknown."`
+	Index           string `json:"index,omitempty" jsonschema:"physical_index:<name>, rehydration_index:<block>, physical:<id>, or rehydration:<id> (UUID=ID). Omit default/unknown."`
 }
 
 // fetchLogLabels calls GET /logs/api/v1/labels and returns the attribute names.
@@ -137,38 +137,7 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			return nil, nil, withRequestedIndex(args.Index, err)
 		}
 
-		// Format the response for display
-		summary := fmt.Sprintf("Found %d attributes in the time window (%s to %s):\n\n",
-			len(data),
-			time.Unix(startTime, 0).Format("2006-01-02 15:04:05"),
-			time.Unix(endTime, 0).Format("2006-01-02 15:04:05"))
-
-		// Group attributes by category
-		logAttributes := []string{}
-		resourceAttributes := []string{}
-
-		for _, attr := range data {
-			if len(attr) > 9 && attr[:9] == "resource_" {
-				resourceAttributes = append(resourceAttributes, attr)
-			} else {
-				logAttributes = append(logAttributes, attr)
-			}
-		}
-
-		// Build formatted output
-		if len(logAttributes) > 0 {
-			summary += fmt.Sprintf("Log Attributes (%d):\n", len(logAttributes))
-			for _, attr := range logAttributes {
-				summary += fmt.Sprintf("  • %s\n", attr)
-			}
-		}
-
-		if len(resourceAttributes) > 0 {
-			summary += fmt.Sprintf("\nResource Attributes (%d):\n", len(resourceAttributes))
-			for _, attr := range resourceAttributes {
-				summary += fmt.Sprintf("  • %s\n", attr)
-			}
-		}
+		summary := formatLogAttributes(data, startTime, endTime)
 
 		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildLogsLink(startTime*1000, endTime*1000, nil, resolvedIndex.DashboardParam)
 		return &mcp.CallToolResult{
@@ -180,4 +149,41 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			},
 		}, nil, nil
 	}
+}
+
+func formatLogAttributes(data []string, startTime, endTime int64) string {
+	var logAttributes, resourceAttributes []string
+	totalAttrBytes := 0
+	for _, attr := range data {
+		totalAttrBytes += len(attr) + len("  • \n")
+		if len(attr) > 9 && attr[:9] == "resource_" {
+			resourceAttributes = append(resourceAttributes, attr)
+		} else {
+			logAttributes = append(logAttributes, attr)
+		}
+	}
+
+	var b strings.Builder
+	b.Grow(160 + totalAttrBytes)
+	fmt.Fprintf(&b, "Found %d attributes in the time window (%s to %s):\n\n",
+		len(data),
+		time.Unix(startTime, 0).Format("2006-01-02 15:04:05"),
+		time.Unix(endTime, 0).Format("2006-01-02 15:04:05"))
+	if len(logAttributes) > 0 {
+		fmt.Fprintf(&b, "Log Attributes (%d):\n", len(logAttributes))
+		for _, attr := range logAttributes {
+			b.WriteString("  • ")
+			b.WriteString(attr)
+			b.WriteByte('\n')
+		}
+	}
+	if len(resourceAttributes) > 0 {
+		fmt.Fprintf(&b, "\nResource Attributes (%d):\n", len(resourceAttributes))
+		for _, attr := range resourceAttributes {
+			b.WriteString("  • ")
+			b.WriteString(attr)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }
