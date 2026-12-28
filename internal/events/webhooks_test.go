@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -533,6 +534,71 @@ func TestMemoryTestDoesNotRecreateDeletedSubscription(t *testing.T) {
 	}
 	if _, ok := store.items["sub-test-1"]; ok {
 		t.Fatal("failed test delivery recreated a subscription deleted mid-delivery")
+	}
+}
+
+func TestMemoryDeliveryOutcomeIgnoresRefreshedSubscription(t *testing.T) {
+	// Only what each caller records on the store is asserted here; the returned
+	// delivery results are covered by the callers' own tests.
+	deliver := map[string]func(*testing.T, *MemorySubscriptionStore, SubscriptionRecord){
+		"events/test": func(t *testing.T, store *MemorySubscriptionStore, record SubscriptionRecord) {
+			if _, err := store.Test(context.Background(), record.ID); err != nil {
+				t.Fatalf("Test failed: %v", err)
+			}
+		},
+		"scheduled": func(_ *testing.T, store *MemorySubscriptionStore, record SubscriptionRecord) {
+			store.Deliver(context.Background(), record, EventOccurrence{EventID: "evt-1", Name: record.EventName}, "cursor-1")
+		},
+	}
+	for caller, send := range deliver {
+		for _, oldStatus := range []int{http.StatusOK, http.StatusInternalServerError} {
+			t.Run(fmt.Sprintf("%s/%d", caller, oldStatus), func(t *testing.T) {
+				newHook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var challenge struct {
+						Challenge string `json:"challenge"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&challenge); err != nil {
+						t.Errorf("decode challenge: %v", err)
+					}
+					if err := json.NewEncoder(w).Encode(challenge); err != nil {
+						t.Errorf("echo challenge: %v", err)
+					}
+				}))
+				defer newHook.Close()
+
+				store := NewMemorySubscriptionStore()
+				oldHook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, err := store.CreateOrRefresh(context.Background(), SubscriptionRecord{
+						ID:          "sub-test-1",
+						EventName:   EventAlertStateChanged,
+						CallbackURL: newHook.URL,
+						ExpiresAt:   time.Now().UTC().Add(time.Hour),
+					})
+					if err != nil {
+						t.Errorf("refresh during delivery failed: %v", err)
+					}
+					w.WriteHeader(oldStatus)
+				}))
+				defer oldHook.Close()
+				store.httpClient = oldHook.Client()
+				store.items["sub-test-1"] = SubscriptionRecord{
+					ID:          "sub-test-1",
+					EventName:   EventAlertStateChanged,
+					CallbackURL: oldHook.URL,
+					Secret:      "whsec_c2VjcmV0",
+					ExpiresAt:   time.Now().UTC().Add(time.Hour),
+				}
+
+				send(t, store, store.items["sub-test-1"])
+				got := store.items["sub-test-1"]
+				if got.CallbackURL != newHook.URL {
+					t.Fatalf("callback = %q, want refreshed %q", got.CallbackURL, newHook.URL)
+				}
+				if got.DeliveryStatus != "healthy" || got.FailureCount != 0 || got.LastError != "" || got.LastDeliveredAt != "" {
+					t.Fatalf("refreshed subscription took the old callback's outcome: %+v", got)
+				}
+			})
+		}
 	}
 }
 
