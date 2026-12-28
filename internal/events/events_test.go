@@ -487,6 +487,15 @@ func TestInvestigationCompletedDescriptorIsWebhookOnly(t *testing.T) {
 	if strings.Contains(bootstrap, "events/poll without a cursor") || strings.Contains(bootstrap, changelogPageURL) {
 		t.Fatalf("bootstrapBehavior = %q, want webhook-only guidance", bootstrap)
 	}
+	// The descriptor is served to every client from events/list, so it must use
+	// public product names only.
+	served, err := json.Marshal(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(served)), "supervisor") {
+		t.Fatalf("served descriptor names an internal codename: %s", served)
+	}
 	if _, ok := LookupDescriptor(logs, false, EventInvestigationCompleted); ok {
 		t.Fatal("logs toolset offers last9.investigation.completed")
 	}
