@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,7 +17,19 @@ import (
 // ToolCallFunc executes one registered read-only tool in-process.
 type ToolCallFunc func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error)
 
+// PreparedArgs holds validated tool arguments and their canonical JSON encoding.
+type PreparedArgs struct {
+	Args map[string]any
+	Raw  json.RawMessage
+}
+
 type ToolPrepareFunc func(args map[string]any) (map[string]any, error)
+
+// ToolPrepareCallFunc validates arguments and keeps their JSON bytes for the handler.
+type ToolPrepareCallFunc func(args map[string]any) (PreparedArgs, error)
+
+// ToolCallPreparedFunc executes a tool with arguments already validated by PrepareCall.
+type ToolCallPreparedFunc func(ctx context.Context, prepared PreparedArgs) (*mcp.CallToolResult, error)
 
 // ToolEntry describes a read-only tool callable from code mode.
 type ToolEntry struct {
@@ -26,17 +40,27 @@ type ToolEntry struct {
 	InputSchema  map[string]any
 	OutputSchema map[string]any
 	Prepare      ToolPrepareFunc
+	PrepareCall  ToolPrepareCallFunc
 	Call         ToolCallFunc
+	CallPrepared ToolCallPreparedFunc
 }
 
-func (e ToolEntry) prepare(args map[string]any) (map[string]any, error) {
-	if e.Prepare == nil {
-		return args, nil
+func (e ToolEntry) hasPrepare() bool {
+	return e.PrepareCall != nil || e.Prepare != nil
+}
+
+func (e ToolEntry) prepareCall(args map[string]any) (PreparedArgs, error) {
+	if e.PrepareCall != nil {
+		return e.PrepareCall(args)
 	}
-	return e.Prepare(args)
+	if e.Prepare == nil {
+		return PreparedArgs{Args: args}, nil
+	}
+	prepared, err := e.Prepare(args)
+	return PreparedArgs{Args: prepared}, err
 }
 
-func (e ToolEntry) call(ctx context.Context, args map[string]any) (result *mcp.CallToolResult, err error) {
+func (e ToolEntry) callPrepared(ctx context.Context, prepared PreparedArgs) (result *mcp.CallToolResult, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.ErrorContext(ctx, "code mode inner tool panicked",
@@ -47,52 +71,78 @@ func (e ToolEntry) call(ctx context.Context, args map[string]any) (result *mcp.C
 			err = fmt.Errorf("%s failed unexpectedly", e.Name)
 		}
 	}()
-	return e.Call(ctx, args)
+	if e.CallPrepared != nil {
+		return e.CallPrepared(ctx, prepared)
+	}
+	return e.Call(ctx, prepared.Args)
+}
+
+type indexedEntry struct {
+	entry      ToolEntry
+	nameLower  string
+	descLower  string
+	propsLower string
+	signature  string
+	summary    string
 }
 
 // Registry holds the read-only tools exposed to search_tools and execute_code.
 type Registry struct {
-	byName map[string]ToolEntry
-	sorted []ToolEntry
+	byName     map[string]int
+	sorted     []indexedEntry
+	names      []string
+	signatures map[string]string
 }
 
 // NewRegistry builds an immutable registry sorted by tool name.
 func NewRegistry(entries []ToolEntry) *Registry {
 	r := &Registry{
-		byName: make(map[string]ToolEntry, len(entries)),
-		sorted: make([]ToolEntry, 0, len(entries)),
+		byName:     make(map[string]int, len(entries)),
+		sorted:     make([]indexedEntry, 0, len(entries)),
+		names:      make([]string, 0, len(entries)),
+		signatures: make(map[string]string, len(entries)),
 	}
 	for _, e := range entries {
-		r.byName[e.Name] = e
-		r.sorted = append(r.sorted, e)
+		sig := FormatSignature(e)
+		if e.Signature == "" {
+			e.Signature = sig
+		}
+		r.sorted = append(r.sorted, indexedEntry{
+			entry:      e,
+			nameLower:  strings.ToLower(e.Name),
+			descLower:  strings.ToLower(e.Description),
+			propsLower: strings.ToLower(propertyNames(e.InputSchema)),
+			signature:  sig,
+			summary:    firstLine(e.Description),
+		})
 	}
 	sort.Slice(r.sorted, func(i, j int) bool {
-		return r.sorted[i].Name < r.sorted[j].Name
+		return r.sorted[i].entry.Name < r.sorted[j].entry.Name
 	})
+	for i, item := range r.sorted {
+		r.byName[item.entry.Name] = i
+		r.names = append(r.names, item.entry.Name)
+		r.signatures[item.entry.Name] = item.signature
+	}
 	return r
 }
 
 // Lookup returns the tool entry for name.
 func (r *Registry) Lookup(name string) (ToolEntry, bool) {
-	e, ok := r.byName[name]
-	return e, ok
+	idx, ok := r.byName[name]
+	if !ok {
+		return ToolEntry{}, false
+	}
+	return r.sorted[idx].entry, true
 }
 
 // Names returns all registered tool names in sorted order.
 func (r *Registry) Names() []string {
-	out := make([]string, len(r.sorted))
-	for i, e := range r.sorted {
-		out[i] = e.Name
-	}
-	return out
+	return slices.Clone(r.names)
 }
 
 func (r *Registry) Signatures() map[string]string {
-	out := make(map[string]string, len(r.sorted))
-	for _, e := range r.sorted {
-		out[e.Name] = FormatSignature(e)
-	}
-	return out
+	return maps.Clone(r.signatures)
 }
 
 // Len returns the number of registered tools.
@@ -144,18 +194,19 @@ func (r *Registry) Search(query string, limit int, detail SearchDetailLevel) []S
 	}
 
 	// Exact tool name match returns full details immediately.
-	if e, ok := r.byName[trimmed]; ok {
-		return []SearchResult{searchResult(e, resolvedSearchDetail(detail, true))}
+	if idx, ok := r.byName[trimmed]; ok {
+		return []SearchResult{searchResult(r.sorted[idx], resolvedSearchDetail(detail, true))}
 	}
 
-	tokens := tokenize(trimmed)
+	queryLower := strings.ToLower(trimmed)
+	tokens := tokenize(queryLower)
 	type scored struct {
-		entry ToolEntry
+		entry indexedEntry
 		score int
 	}
 	var matches []scored
 	for _, e := range r.sorted {
-		s := scoreEntry(e, strings.ToLower(trimmed), tokens)
+		s := scoreEntry(e, queryLower, tokens)
 		if s > 0 {
 			matches = append(matches, scored{entry: e, score: s})
 		}
@@ -164,7 +215,7 @@ func (r *Registry) Search(query string, limit int, detail SearchDetailLevel) []S
 		if matches[i].score != matches[j].score {
 			return matches[i].score > matches[j].score
 		}
-		return matches[i].entry.Name < matches[j].entry.Name
+		return matches[i].entry.entry.Name < matches[j].entry.entry.Name
 	})
 	if len(matches) > limit {
 		matches = matches[:limit]
@@ -186,41 +237,37 @@ func resolvedSearchDetail(detail SearchDetailLevel, exact bool) SearchDetailLeve
 	return SearchDetailSignatures
 }
 
-func searchResult(entry ToolEntry, detail SearchDetailLevel) SearchResult {
-	result := SearchResult{Name: entry.Name}
+func searchResult(item indexedEntry, detail SearchDetailLevel) SearchResult {
+	result := SearchResult{Name: item.entry.Name}
 	if detail == SearchDetailSignatures || detail == SearchDetailFull {
-		result.Signature = FormatSignature(entry)
-		result.Summary = firstLine(entry.Description)
+		result.Signature = item.signature
+		result.Summary = item.summary
 	}
 	if detail == SearchDetailFull {
-		result.Description = entry.Description
-		result.InputSchema = entry.InputSchema
+		result.Description = item.entry.Description
+		result.InputSchema = item.entry.InputSchema
 	}
 	return result
 }
 
-func scoreEntry(e ToolEntry, queryLower string, tokens []string) int {
-	nameLower := strings.ToLower(e.Name)
-	descLower := strings.ToLower(e.Description)
-	propsLower := strings.ToLower(propertyNames(e.InputSchema))
-
+func scoreEntry(e indexedEntry, queryLower string, tokens []string) int {
 	score := 0
-	if nameLower == queryLower {
+	if e.nameLower == queryLower {
 		score += 100
-	} else if strings.Contains(nameLower, queryLower) {
+	} else if strings.Contains(e.nameLower, queryLower) {
 		score += 40
 	}
-	if strings.Contains(descLower, queryLower) {
+	if strings.Contains(e.descLower, queryLower) {
 		score += 15
 	}
 	for _, tok := range tokens {
-		if strings.Contains(nameLower, tok) {
+		if strings.Contains(e.nameLower, tok) {
 			score += 12
 		}
-		if strings.Contains(propsLower, tok) {
+		if strings.Contains(e.propsLower, tok) {
 			score += 6
 		}
-		if strings.Contains(descLower, tok) {
+		if strings.Contains(e.descLower, tok) {
 			score += 3
 		}
 	}
@@ -228,7 +275,7 @@ func scoreEntry(e ToolEntry, queryLower string, tokens []string) int {
 }
 
 func tokenize(s string) []string {
-	fields := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+	fields := strings.FieldsFunc(s, func(r rune) bool {
 		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
 	})
 	seen := make(map[string]struct{}, len(fields))
