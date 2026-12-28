@@ -210,6 +210,56 @@ func TestGetDatabaseServerMetricsHandler_RedisEnterpriseVariant(t *testing.T) {
 	}
 }
 
+// The probe fake evaluates each prefix regex against a metric catalog, so a
+// prefix broad enough to catch another collector's names picks the wrong variant.
+func TestGetDatabaseServerMetricsHandler_VariantFromMetricCatalog(t *testing.T) {
+	tests := []struct {
+		name     string
+		dbSystem string
+		catalog  []string
+		want     string
+	}{
+		{"percona mongodb exporter", "mongodb", []string{"mongodb_up", "mongodb_ss_connections"}, "exporter"},
+		{"otel mongodbreceiver", "mongodb", []string{"mongodb_connection_count", "mongodb_memory_usage_bytes", "mongodb_cursor_count"}, "otel_receiver"},
+		{"redis_exporter", "redis", []string{"redis_up", "redis_connected_clients"}, "exporter"},
+		{"redis enterprise with acl metrics", "redis", []string{"redis_acl_access_denied_auth", "bdb_conns", "bdb_used_memory"}, "redis_enterprise"},
+	}
+	matchFilter := regexp.MustCompile(`^\{__name__=~"(.*)"\}$`)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Matches []string `json:"matches"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				if !strings.Contains(r.URL.Path, "prom_label_values") {
+					json.NewEncoder(w).Encode([]map[string]any{{"metric": map[string]string{}, "value": []any{1700000000, "1"}}})
+					return
+				}
+				found := []string{}
+				for _, match := range body.Matches {
+					m := matchFilter.FindStringSubmatch(match)
+					if m == nil {
+						t.Errorf("unexpected probe matcher %q", match)
+						continue
+					}
+					name := regexp.MustCompile("^(?:" + m[1] + ")$")
+					found = append(found, slices.DeleteFunc(slices.Clone(tt.catalog), func(n string) bool { return !name.MatchString(n) })...)
+				}
+				json.NewEncoder(w).Encode(found)
+			}))
+			defer server.Close()
+
+			db := runDatabaseMetrics(t, server, tt.dbSystem)
+			if !db.Available || db.Variant != tt.want {
+				t.Errorf("available = %v, variant = %q; want true, %s", db.Available, db.Variant, tt.want)
+			}
+		})
+	}
+}
+
 func TestGetDatabaseServerMetricsHandler_ElasticsearchCloudWatchVariant(t *testing.T) {
 	var queries []string
 	var queriesMu sync.Mutex
