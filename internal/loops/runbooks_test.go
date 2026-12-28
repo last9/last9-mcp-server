@@ -289,3 +289,30 @@ func TestRunLoopRunbook_RejectionsNeverStartARun(t *testing.T) {
 		})
 	}
 }
+
+// A missing list endpoint (backend without runbook support, wrong path) must
+// surface as an error, never as an empty runbook list or a run request.
+func TestRunbookTools_ListNotFoundIsAnError(t *testing.T) {
+	routes := map[string]fakeResponse{
+		"GET /loops/loops": {status: http.StatusNotFound, body: `{"error":"not found"}`},
+	}
+	t.Run("list_loop_runbooks", func(t *testing.T) {
+		_, srv := newFakeLoopsAPI(t, routes)
+		res, _, err := NewListLoopRunbooksHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, ListLoopRunbooksArgs{})
+		if err == nil && !res.IsError {
+			t.Fatalf("404 surfaced as a result: %s", resultText(t, res))
+		}
+	})
+	t.Run("run_loop_runbook", func(t *testing.T) {
+		api, srv := newFakeLoopsAPI(t, routes)
+		res, _, err := NewRunLoopRunbookHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, RunLoopRunbookArgs{Runbook: "triage-latency", Inputs: map[string]any{"service": "api"}})
+		if err == nil && !res.IsError {
+			t.Fatalf("404 surfaced as a result: %s", resultText(t, res))
+		}
+		for _, req := range api.seen() {
+			if req.Method != http.MethodGet {
+				t.Fatalf("list failure reached the run endpoint: %+v", req)
+			}
+		}
+	})
+}
