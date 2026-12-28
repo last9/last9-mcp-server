@@ -37,22 +37,24 @@ func ProbeEnabled(ctx context.Context, c *last9api.Client) (bool, error) {
 // lookup is logged and named in Readiness.Unavailable, never fatal.
 func FetchReadiness(ctx context.Context, c *last9api.Client) Readiness {
 	var (
-		connectors  []string
-		connErr     error
-		slackCount  *int
-		slackErr    error
-		githubCount *int
-		githubErr   error
-		wg          sync.WaitGroup
+		connectors    []string
+		connErr       error
+		slackCount    *int
+		slackSamples  []string
+		slackErr      error
+		githubCount   *int
+		githubSamples []string
+		githubErr     error
+		wg            sync.WaitGroup
 	)
 	wg.Go(func() {
 		connectors, connErr = fetchConnectedConnectors(ctx, c)
 	})
 	wg.Go(func() {
-		slackCount, slackErr = fetchSlackChannelsCount(ctx, c)
+		slackCount, slackSamples, slackErr = fetchSlackChannelsInfo(ctx, c)
 	})
 	wg.Go(func() {
-		githubCount, githubErr = fetchGitHubReposCount(ctx, c)
+		githubCount, githubSamples, githubErr = fetchGitHubReposInfo(ctx, c)
 	})
 	wg.Wait()
 
@@ -70,14 +72,18 @@ func FetchReadiness(ctx context.Context, c *last9api.Client) Readiness {
 		unavailable("slack_channels_count", slackErr)
 	} else {
 		r.SlackChannelsCount = slackCount
+		r.SampleSlackChannels = slackSamples
 	}
 	if githubErr != nil {
 		unavailable("github_repos_count", githubErr)
 	} else {
 		r.GitHubReposCount = githubCount
+		r.SampleGitHubRepos = githubSamples
 	}
 	return r
 }
+
+const maxReadinessSamples = 10
 
 func fetchConnectedConnectors(ctx context.Context, c *last9api.Client) ([]string, error) {
 	var payload struct {
@@ -99,32 +105,61 @@ func fetchConnectedConnectors(ctx context.Context, c *last9api.Client) ([]string
 	return out, nil
 }
 
-func fetchSlackChannelsCount(ctx context.Context, c *last9api.Client) (*int, error) {
+func fetchSlackChannelsInfo(ctx context.Context, c *last9api.Client) (*int, []string, error) {
 	var payload struct {
-		Channels []json.RawMessage `json:"channels"`
+		Channels []struct {
+			Name string `json:"name"`
+		} `json:"channels"`
 	}
 	err := c.Do(ctx, "list slack channels", last9api.Request{Method: http.MethodGet, Path: pathSlackChannels}, &payload, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(maxResponseBytes))
 	if err != nil {
-		return zeroIfNotFound(err)
+		n, zerr := zeroIfNotFound(err)
+		return n, nil, zerr
 	}
 	n := len(payload.Channels)
-	return &n, nil
+	names := make([]string, 0, min(n, maxReadinessSamples))
+	for _, ch := range payload.Channels {
+		if ch.Name != "" {
+			names = append(names, "#"+ch.Name)
+		}
+	}
+	sort.Strings(names)
+	if len(names) > maxReadinessSamples {
+		names = names[:maxReadinessSamples]
+	}
+	return &n, names, nil
 }
 
-func fetchGitHubReposCount(ctx context.Context, c *last9api.Client) (*int, error) {
+func fetchGitHubReposInfo(ctx context.Context, c *last9api.Client) (*int, []string, error) {
 	var payload struct {
-		Repositories []json.RawMessage `json:"repositories"`
-		TotalCount   int               `json:"total_count"`
+		Repositories []struct {
+			FullName string `json:"full_name"`
+			Name     string `json:"name"`
+		} `json:"repositories"`
+		TotalCount int `json:"total_count"`
 	}
 	err := c.Do(ctx, "list github repositories", last9api.Request{Method: http.MethodGet, Path: pathGitHubRepos}, &payload, last9api.WithRequiredBody(), last9api.WithMaxResponseBytes(maxResponseBytes))
 	if err != nil {
-		return zeroIfNotFound(err)
+		n, zerr := zeroIfNotFound(err)
+		return n, nil, zerr
 	}
 	n := payload.TotalCount
 	if n == 0 {
 		n = len(payload.Repositories)
 	}
-	return &n, nil
+	names := make([]string, 0, min(len(payload.Repositories), maxReadinessSamples))
+	for _, repo := range payload.Repositories {
+		if repo.FullName != "" {
+			names = append(names, repo.FullName)
+		} else if repo.Name != "" {
+			names = append(names, repo.Name)
+		}
+	}
+	sort.Strings(names)
+	if len(names) > maxReadinessSamples {
+		names = names[:maxReadinessSamples]
+	}
+	return &n, names, nil
 }
 
 // zeroIfNotFound treats a 404 as "no integration installed" (count 0) and
