@@ -920,11 +920,13 @@ Returns the trace service's `investigation-evidence/v1` envelope unchanged; the 
 
 Broad results over 30,000 bytes are refused; narrow the window or add a service, environment, or event-name filter. `lookback_minutes` must be positive when provided.
 
+Each event carries `summary` (its `summary` label, else `title`, else `commit_message`) and `change_comment` (`change_comment`, else `comment`); an event with no summary label has `summary_missing: true`.
+
 ### analyze_change_impact
 
 Pass exactly one of `change_event` or `service` + `timestamp`.
 
-- `change_event` (object, optional): One element of `get_change_events` `change_events[]`, unchanged. Uses `metric.service_name` (falling back to legacy `metric.service`), `metric.deployment_environment` and the earliest `values[].timestamp` as fractional Unix seconds.
+- `change_event` (object, optional): One element of `get_change_events` `change_events[]`, unchanged. Uses `metric.service_name` (falling back to legacy `metric.service`), `metric.deployment_environment` and the earliest `values[].timestamp` as fractional Unix seconds. Its `summary` and `change_comment` (else the same labels) are echoed in the report as `change_summary` and `change_comment`.
 - `service` (string, optional): Required with `timestamp` when `change_event` is omitted.
 - `timestamp` (string, optional): RFC3339 or unix seconds, rounded down to the minute.
 - `env` (string, optional): Exact environment. Default: the event's, else all.

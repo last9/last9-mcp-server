@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `get_change_events` now returns each event's `summary` (from its `summary`, `title` or `commit_message` label) and `change_comment` (from `change_comment` or `comment`), and sets `summary_missing: true` when it has none, so agents stop guessing what changed from a timestamp. `analyze_change_impact` carries them into its report as `change_summary` and `change_comment` (#1068).
 - `get_loop_run` (`loops` toolset, read-only) fetches one Loop run as a compact summary (`steps[]` with `status`, `duration_ms`, `error`, `warning` and a truncated `output_preview`); pass `step_id` (step id or `node_id`) for that step's full input and output. `get_loops_status` now also returns up to 10 sorted `sample_slack_channels` and `sample_github_repos` from the readiness calls it already makes (#1021).
 
 ### Fixed
