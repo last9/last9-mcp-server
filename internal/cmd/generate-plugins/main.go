@@ -150,10 +150,25 @@ func generateOpenAI(dst string) error {
 	return writeJSON(filepath.Join(dst, "mcp.json"), map[string]any{
 		"$schema": agentPluginsSchemas + "mcp.schema.json",
 		"mcpServers": map[string]any{"last9": map[string]any{
-			"type": "streamable-http",
-			"url":  openaiServerURL,
+			"type":       "streamable-http",
+			"url":        openaiServerURL,
+			"extensions": map[string]any{"com.openai": map[string]any{"auth": openaiAuth()}},
 		}},
 	})
+}
+
+// openaiAuth declares the OAuth endpoints OpenAI requires for a fixed remote server.
+// They mirror https://app.last9.io/.well-known/oauth-authorization-server/api/mcp; the
+// server supports dynamic client registration, so no client ID is shipped.
+func openaiAuth() map[string]any {
+	const oauthBase = "https://app.last9.io/api/mcp/oauth/"
+	return map[string]any{
+		"type":             "oauth",
+		"authorizationUrl": oauthBase + "authorize",
+		"tokenUrl":         oauthBase + "token",
+		"registrationUrl":  oauthBase + "register",
+		"client":           map[string]any{"mode": "dcr"},
+	}
 }
 
 func generateAmp(dst, toolsPath string) error {

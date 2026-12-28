@@ -54,6 +54,15 @@ func TestOpenAIPluginBundle(t *testing.T) {
 		"mcpServers": map[string]any{"last9": map[string]any{
 			"type": "streamable-http",
 			"url":  wantURL,
+			// OpenAI rejects fixed remote servers without complete auth metadata; Last9
+			// publishes these endpoints at /.well-known/oauth-authorization-server/api/mcp.
+			"extensions": map[string]any{"com.openai": map[string]any{"auth": map[string]any{
+				"type":             "oauth",
+				"authorizationUrl": "https://app.last9.io/api/mcp/oauth/authorize",
+				"tokenUrl":         "https://app.last9.io/api/mcp/oauth/token",
+				"registrationUrl":  "https://app.last9.io/api/mcp/oauth/register",
+				"client":           map[string]any{"mode": "dcr"},
+			}}},
 		}},
 	}
 	if !reflect.DeepEqual(mcpConfig, wantMCP) {
