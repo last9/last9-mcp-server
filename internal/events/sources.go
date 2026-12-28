@@ -232,7 +232,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 
 	identity, _ := auth.CallerIdentityFromContext(ctx)
-	flightKey := pollFlightKey(pollFlightInput{name: params.Name, args: argsMap, cursor: rawCursor, identity: identity})
+	flightKey := pollFlightKey(pollFlightInput{name: params.Name, args: argsMap, cursor: rawCursor, since: rawSince, identity: identity})
 	call, leader := m.acquireFlight(flightKey)
 	if !leader {
 		select {
@@ -672,12 +672,13 @@ type pollFlightInput struct {
 	name     string
 	args     map[string]any
 	cursor   string
+	since    string
 	identity auth.CallerIdentity
 }
 
 func pollFlightKey(in pollFlightInput) string {
 	encoded, _ := json.Marshal(in.args)
-	return in.name + "|" + string(encoded) + "|" + in.cursor + "|" + hex.EncodeToString(in.identity[:])
+	return in.name + "|" + string(encoded) + "|" + in.cursor + "|" + in.since + "|" + hex.EncodeToString(in.identity[:])
 }
 
 func (m *Manager) pollSource(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
