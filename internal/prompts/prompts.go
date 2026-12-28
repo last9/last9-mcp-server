@@ -243,6 +243,9 @@ var ListLoopsDescription string
 //go:embed descriptions/get_loop.md
 var GetLoopDescription string
 
+//go:embed descriptions/get_loop_run.md
+var GetLoopRunDescription string
+
 //go:embed descriptions/create_loop.md
 var CreateLoopDescription string
 
