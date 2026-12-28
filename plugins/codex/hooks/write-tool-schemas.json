@@ -2155,23 +2155,10 @@
       },
       "params": {
         "additionalProperties": true,
-        "allOf": [
-          {
-            "properties": {
-              "headers": {
-                "type": "string",
-                "writeOnly": true
-              },
-              "url": {
-                "type": "string",
-                "writeOnly": true
-              }
-            }
-          }
-        ],
         "description": "Parameter overrides applied to the existing graph (e.g. channel, cron, timezone, dashboard_id, email, promql, node_id.param, config.key)",
         "properties": {},
-        "type": "object"
+        "type": "object",
+        "writeOnly": true
       },
       "throttle": {
         "additionalProperties": false,

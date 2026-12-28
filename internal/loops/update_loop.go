@@ -35,18 +35,15 @@ type UpdateLoopArgs struct {
 	Version       *int64         `json:"version,omitempty" jsonschema:"Loop version you last read; omit to use the current version from get_loop"`
 }
 
-// UpdateLoopInputSchema marks the HTTP step fields that carry credentials writeOnly,
-// JSON Schema's flag for secrets, so a client can hide them when it shows a call.
+// UpdateLoopInputSchema marks params writeOnly, JSON Schema's flag for secrets, so a client can
+// hide it when it shows a call. All of params: keys reaching an HTTP step's url or headers can be
+// scoped (notify.url, config.headers) and match regardless of case or separators.
 func UpdateLoopInputSchema() *jsonschema.Schema {
 	schema, err := jsonschema.For[UpdateLoopArgs](nil)
 	if err != nil {
 		panic(fmt.Sprintf("update_loop input schema: %v", err))
 	}
-	// In AllOf, because some clients take an object that declares properties for a closed one.
-	schema.Properties["params"].AllOf = []*jsonschema.Schema{{Properties: map[string]*jsonschema.Schema{
-		"headers": {Type: "string", WriteOnly: true},
-		"url":     {Type: "string", WriteOnly: true},
-	}}}
+	schema.Properties["params"].WriteOnly = true
 	return schema
 }
 
