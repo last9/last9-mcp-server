@@ -2687,6 +2687,80 @@ func TestRunStreamSpecConformance(t *testing.T) {
 		}
 	})
 
+	t.Run("mid_stream_overflow_active_carries_recovery_cursor", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			rules      int
+			wantActive int
+		}{
+			{name: "under_cap", rules: maxStateEntries - 1, wantActive: 1},
+			{name: "over_cap", rules: maxStateEntries + 1, wantActive: 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var calls atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					rules := []map[string]any{}
+					if calls.Add(1) >= 2 {
+						for i := range tc.rules {
+							rules = append(rules, map[string]any{
+								"alert_group_id": "ag",
+								"rule_id":        fmt.Sprintf("r-%04d", i),
+								"rule_name":      "Rule",
+								"state":          "normal",
+								"alerts":         []any{},
+							})
+						}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"timestamp": 1765965600, "window": 900, "alert_rules": rules,
+					})
+				}))
+				defer srv.Close()
+
+				var clockTicks atomic.Int64
+				base := time.Unix(1765965600, 0).UTC()
+				mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+				mgr.SetClockForTests(func() time.Time {
+					return base.Add(time.Duration(clockTicks.Add(1)) * 25 * time.Millisecond)
+				})
+				mgr.SetStreamTimingForTests(10, 40)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+
+				sender := &recordingSender{}
+				if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+					Name:           EventAlertStateChanged,
+					SubscriptionID: "overflow-cursor-1",
+				}, &cancelOnMethodSender{recordingSender: sender, cancel: cancel, method: NotifyHeartbeat, count: 2}); err != nil {
+					t.Fatal(err)
+				}
+
+				sender.mu.Lock()
+				defer sender.mu.Unlock()
+				var actives []ActiveNotificationParams
+				for i, method := range sender.events {
+					if method == NotifyActive {
+						actives = append(actives, sender.params[i].(ActiveNotificationParams))
+					}
+				}
+				if len(actives) != tc.wantActive {
+					t.Fatalf("events=%v active=%d, want %d", sender.events, len(actives), tc.wantActive)
+				}
+				if tc.wantActive < 2 {
+					return
+				}
+				initial, gap := actives[0].Cursor, actives[1].Cursor
+				if initial == nil || gap == nil {
+					t.Fatalf("active cursors = %v, %v, want both set", initial, gap)
+				}
+				if *gap == *initial {
+					t.Fatalf("gap active cursor = %q, want a fresh recovery cursor, not the initial one", *gap)
+				}
+			})
+		}
+	})
+
 	t.Run("mid_stream_cursor_expiry_advances_cursor_and_delivers_next_alert", func(t *testing.T) {
 		var expired, fireAlert atomic.Bool
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
