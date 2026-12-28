@@ -2484,27 +2484,16 @@ func TestRunStreamSpecConformance(t *testing.T) {
 
 		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
 		mgr.SetStreamTimingForTests(50, 10)
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
 		sender := &recordingSender{}
-		go func() {
-			for range 100 {
-				time.Sleep(5 * time.Millisecond)
-				if slices.Contains(sender.snapshot(), NotifyError) {
-					cancel()
-					return
-				}
-			}
-			cancel()
-		}()
-
 		const reqID = "stream-req-42"
 		if _, err := RunStream(ctx, mgr, &StreamEventsParams{
 			Name:           EventAlertStateChanged,
 			HeartbeatMs:    10,
 			SubscriptionID: reqID,
-		}, sender); err != nil {
+		}, &cancelOnMethodSender{recordingSender: sender, cancel: cancel, method: NotifyError, count: 1}); err != nil {
 			t.Fatal(err)
 		}
 
@@ -2664,30 +2653,14 @@ func TestRunStreamSpecConformance(t *testing.T) {
 
 		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
 		mgr.SetStreamTimingForTests(10, 1000)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
 		sender := &recordingSender{}
-		go func() {
-			for range 100 {
-				time.Sleep(5 * time.Millisecond)
-				count := 0
-				for _, m := range sender.snapshot() {
-					if m == NotifyActive {
-						count++
-					}
-				}
-				if count >= 2 {
-					cancel()
-					return
-				}
-			}
-			cancel()
-		}()
 		if _, err := RunStream(ctx, mgr, &StreamEventsParams{
 			Name:           EventAlertStateChanged,
 			SubscriptionID: int64(8),
-		}, sender); err != nil {
+		}, &cancelOnMethodSender{recordingSender: sender, cancel: cancel, method: NotifyActive, count: 2}); err != nil {
 			t.Fatal(err)
 		}
 
@@ -2711,4 +2684,29 @@ func TestRunStreamSpecConformance(t *testing.T) {
 			t.Fatalf("events=%v activeCount=%d sawTruncatedActive=%v, want mid-stream active(truncated=true)", sender.events, activeCount, sawTruncatedActive)
 		}
 	})
+}
+
+// cancelOnMethodSender records notifications and cancels the stream once method has been
+// sent count times, so tests stop on the signal they wait for rather than a wall-clock budget.
+type cancelOnMethodSender struct {
+	*recordingSender
+	cancel context.CancelFunc
+	method string
+	count  int
+}
+
+func (s *cancelOnMethodSender) SendNotification(ctx context.Context, method string, params any) error {
+	if err := s.recordingSender.SendNotification(ctx, method, params); err != nil {
+		return err
+	}
+	seen := 0
+	for _, sent := range s.snapshot() {
+		if sent == s.method {
+			seen++
+		}
+	}
+	if seen >= s.count {
+		s.cancel()
+	}
+	return nil
 }
