@@ -101,6 +101,31 @@ func TestSkillCatalogManifestAndGating(t *testing.T) {
 	}
 }
 
+func TestStandaloneSkillsServedUnderEveryReadOnlyToolset(t *testing.T) {
+	standalone := []string{"coding-agent-otel", "go-agent-install", "last9-docs"}
+	for _, toolset := range toolsets.ValidNames() {
+		t.Run(toolset, func(t *testing.T) {
+			filter, err := toolsets.NewFilter(toolset, true, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			catalog, err := loadSkillCatalogForTest(t, filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			served := make(map[string]bool, len(catalog))
+			for _, skill := range catalog {
+				served[skill.Frontmatter.Name] = true
+			}
+			for _, name := range standalone {
+				if !served[name] {
+					t.Errorf("standalone skill %s not served for --toolsets %s --read-only", name, toolset)
+				}
+			}
+		})
+	}
+}
+
 func TestServedSkillsOnlyReferenceAvailableTools(t *testing.T) {
 	registered := registeredToolNamesFromSource(t)
 	variants := append(toolsets.ValidNames(), "all-read-only")
