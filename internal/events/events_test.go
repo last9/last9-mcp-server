@@ -1778,6 +1778,29 @@ func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
 	}
 }
 
+func TestSubscribeToWebhookOnlyEventWithoutCursorOrSince(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
+	before := time.Now().UnixMilli()
+	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name:     EventInvestigationCompleted,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+	})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	if sub.Cursor == nil {
+		t.Fatal("subscription has no starting cursor")
+	}
+	state, _, err := mgr.decodeCursorForOwner(*sub.Cursor, EventInvestigationCompleted, time.Now(), mgr.cursorOwner(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.SinceMs < before {
+		t.Fatalf("cursor starts at %d, want subscription time (>= %d)", state.SinceMs, before)
+	}
+}
+
 func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "cursor-order"}, nil)
 	previous := cursorState{
