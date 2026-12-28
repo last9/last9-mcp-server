@@ -330,3 +330,41 @@ func TestWebhookDispatcherSkipsPausedBackoffAndInvestigationCompleted(t *testing
 		t.Fatalf("skipped subscriptions logged %d records, want 0", got)
 	}
 }
+
+func TestDispatchSkipsSubscriptionsTheAPIReportsPaused(t *testing.T) {
+	const callbackURL = "https://subscriber.example/hook"
+	for _, tc := range []struct {
+		status    string
+		wantPolls int32
+	}{
+		{"active", 1},
+		{"paused", 0},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			var polls atomic.Int32
+			var sealed string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/mcp_event_subscriptions") {
+					_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []map[string]any{{
+						"id": "sub-1", "event_name": EventAlertStateChanged, "callback_url": callbackURL,
+						"status": tc.status, "authorization_context": sealed,
+					}}})
+					return
+				}
+				polls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []any{}})
+			}))
+			defer server.Close()
+			mgr := NewManager(server.Client(), testConfig(server.URL), nil)
+			sealed = sealedTestToken(t, mgr, "", callbackURL)
+			mgr.SetSubscriptionStoreForTests(NewAPISubscriptionStore(server.Client(), testConfig(server.URL)))
+
+			if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := polls.Load(); got != tc.wantPolls {
+				t.Fatalf("upstream polls = %d, want %d", got, tc.wantPolls)
+			}
+		})
+	}
+}
