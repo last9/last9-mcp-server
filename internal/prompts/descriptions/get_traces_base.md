@@ -1,21 +1,21 @@
-`tracejson_query`: JSON stage array, **NOT SQL**. Stages use `"type"`: `filter`|`parse`|`transform`|`aggregate`|`window_aggregate`; no `"stage"`/`"conditions"`.
+JSON stage array, **NOT SQL**. Stages `"type"`: `filter`|`parse`|`transform`|`aggregate`|`window_aggregate`; no `"stage"`/`"conditions"`.
 
 **Filter:** `[{"type":"filter","query":{"$and":[{"$eq":["StatusCode","STATUS_CODE_ERROR"]}]}}]`
-`query`: `$and`/`$or` of `$eq`/`$neq`/`$contains`/`$regex`/`$gt` `[field,value]`; string values, `$and`-wrap. No filter_tags/tags.
+`$and`/`$or` of `$eq`/`$neq`/`$contains`/`$regex`/`$gt` `[field,value]`; string values, `$and`-wrap. No tags.
 
-**Pattern:** wildcards like `checkout.*` → `$regex` (RE2: no lookaround). Trace ID substring → `$contains` on `TraceId`.
+**Pattern:** wildcards→`$regex` (RE2: no lookaround). Trace ID substring → `$contains` on `TraceId`.
 
 **Existence:** scalar: `$neq` `""`; event: `$notnull` not `$neq`. No `$exists`.
 
 **Scope:** `service.name`→`ServiceName`; tenant→`resources['last9.tenant']`; env→`resources['deployment.environment']`.
 
-**Time:** `lookback_minutes` default **60**, ≥1; TraceId requires explicit `lookback_minutes` or `start_time_iso`. RFC3339 uses `start_time_iso`+`end_time_iso`, not Timestamp filters.
+**Time:** `lookback_minutes` default **60**, ≥1 (explicit for TraceId). RFC3339: `start_time_iso`+`end_time_iso`, never Timestamp.
 
 **Fields:** `SpanKind=SPAN_KIND_SERVER`, `STATUS_CODE_ERROR`, `StatusMessage`; HTTP status key varies: `get_trace_attributes_for_pipeline`; Duration ns; `attributes['key']`/`resources['key']`, not `SpanAttributes.foo`.
 
-**Aggregate:** use `aggregates`+`groupby`. Average/mean→`{"function":{"$avg":["Duration"]}}`, not `$quantile`. `$quantile` is the general/default percentile operator. Compute from raw spans; never average percentile samples. `Duration` is numeric already; for `attributes[...]` percentiles, `$regex`-gate numeric values first.
+**Aggregate:** count `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}` (optional `groupby`, omit for total). Average/mean→`{"function":{"$avg":["Duration"]}}`, not `$quantile`. `$quantile` is the general/default percentile operator. Compute from raw spans; never average percentile samples. `Duration` is numeric already; for `attributes[...]` percentiles, `$regex`-gate numeric values first.
 
-**Transform (filter service first):** `[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","cart"]}]}},{"type":"transform","transforms":[{"function":{"$replace_regex":["SpanName","^HTTP","RPC"]},"as":["endpoint"]}]}]`; count `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}` + `"groupby":{"attributes['endpoint']":"endpoint"}`
+**Transform (filter service first):** `[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","cart"]}]}},{"type":"transform","transforms":[{"function":{"$replace_regex":["SpanName","^HTTP","RPC"]},"as":["endpoint"]}]}]` + `"groupby":{"attributes['endpoint']":"endpoint"}`
 
 **Percentile over the whole lookback (p95 latency, last hour) → ONE `aggregate` stage:** `{"type":"aggregate","aggregates":[{"function":{"$quantile":[0.95,"Duration"]},"as":"p95"}]}` (+`groupby` per dimension).
 
@@ -23,7 +23,7 @@
 
 For calendar buckets, use explicit ISO bounds and time zone. P99 `Duration` output remains nanoseconds.
 
-**Order:** filter first (match-all TraceId before aggregate). Show/find → filter only. "Count X by Y" → never filter only: end with `aggregate`+`groupby`.
+**Order:** filter first (match-all TraceId before aggregate). Show/find → filter only. Any count (total spans or "count X by Y") → never filter only: end with `aggregate` (+`groupby` if grouped).
 
 Manual: `last9://reference/tracejson`
 
