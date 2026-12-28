@@ -8,15 +8,15 @@ Pass JSON stages in `logjson_query`, never `pipeline`.
 
 **Parse:** required when the request puts a field in Body, even after discovery. JSON `{"type":"parse","parser":"json","field":"Body","labels":{"key":"key"}}`; also logfmt/regexp. Parse Body-derived fields before filtering, grouping, or aggregation, then reference labels as `attributes['key']`.
 
-**Aggregate:** how many/max/avg questions must end with it: `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}`, optional `groupby`. Function args are arrays: `{"$max":["attributes['ms']"]}`. `$quantile` is the general/default percentile operator.
+**Aggregate** (one total; never trends/time buckets): how many/max/avg questions must end with it: `{"type":"aggregate","aggregates":[{"function":{"$count":[]},"as":"count"}]}`, optional `groupby`. Function args are arrays: `{"$max":["attributes['ms']"]}`. `$quantile` is the general/default percentile operator.
 
-**window_aggregate:** per N minutes, instead of `aggregate`: type+function+as+window. Count: `{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["5","minutes"]}`. P99: `{"type":"window_aggregate","function":{"$quantile":[0.99,"attributes['latency_ms']"]},"as":"p99","window":["24","hours"],"groupby":{"attributes['route']":"route"}}`.
+**window_aggregate** (trends, per N minutes): type+function+as+window. Count: `{"type":"window_aggregate","function":{"$count":[]},"as":"count","window":["5","minutes"]}`. P99: `{"type":"window_aggregate","function":{"$quantile":[0.99,"attributes['latency_ms']"]},"as":"p99","window":["24","hours"],"groupby":{"attributes['route']":"route"}}`.
 
 **Percentiles:** Day-wise: ONE get_logs call over the full half-open range with one window_aggregate, NEVER one call per day; honor requested timezone. Filter `ServiceName`, parse, then use the canonical anchored numeric `$regex` shown: `^[0-9]+(?:\\.[0-9]+)?$`. It excludes non-matching values; disclose that. Only report returned P99 values; empty result→say unavailable and stop. Bucketed JSON Body ALWAYS: filter→parse→filter→window_aggregate. Never template/merge/recombine aggregated percentile rows. Use a discovered normalized route. If `l9_result.partial=true`, preserve rows and disclose partial coverage. Units: report source; never convert.
 
 **Attrs:** exists→neq(field,"") (not `$exists`). Any named field (`community_member_id`→`attributes['key']`, `resource_attributes['key']`→`resources['key']`, response_time→`attributes['response_time']`): ALWAYS wrap, never bare or `Body`. Bare ONLY: ServiceName/Body/SeverityText/Timestamp/TraceId.
 
-**Scope:** no `service_name` arg; filter ServiceName in query. tenant/env→`resources['last9.tenant']`/`resources['deployment.environment']`; k8s.*→`resources['k8s.…']`.
+**Scope:** no `service_name` arg; filter ServiceName in query. tenant/env→`resources['last9.tenant']`/`resources['deployment.environment']`; k8s.*/pod.*→`resources['k8s.…']`.
 
 **Free-text:** word/ID (even service-like)→`Body` `$containsWords`; `$contains` only for substrings. Service known/findable→scope `ServiceName` + narrow window first.
 
