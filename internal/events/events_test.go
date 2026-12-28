@@ -599,7 +599,8 @@ func TestPollCapResultCursorDoesNotSkipUndeliveredOccurrence(t *testing.T) {
 
 	t.Run("push", func(t *testing.T) {
 		mgr.SetStreamTimingForTests(1, 1000)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		// The sender cancels once every event arrives; the timeout is only a backstop for -race.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		sender := &recordingSender{}
 		canceling := &cancelAfterEventsSender{sender: sender, cancel: cancel, count: len(rules)}
