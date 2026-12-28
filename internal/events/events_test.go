@@ -2748,3 +2748,37 @@ func TestTerminalStreamError(t *testing.T) {
 		})
 	}
 }
+
+type failingTerminatedSender struct{ recordingSender }
+
+func (s *failingTerminatedSender) SendNotification(ctx context.Context, method string, params any) error {
+	if method == NotifyTerminated {
+		return errors.New("connection closed")
+	}
+	return s.recordingSender.SendNotification(ctx, method, params)
+}
+
+func TestRunStreamReturnsTerminatedSendFailure(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) >= 2 {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600, "window": 900, "alert_rules": []any{},
+		})
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetStreamTimingForTests(10, 1000)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	_, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged}, &failingTerminatedSender{})
+	if err == nil || !strings.Contains(err.Error(), "connection closed") {
+		t.Fatalf("RunStream err = %v, want the terminated send failure", err)
+	}
+}
