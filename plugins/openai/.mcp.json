@@ -2,7 +2,7 @@
   "mcpServers": {
     "last9": {
       "type": "http",
-      "url": "https://app.last9.io/api/mcp?ref=openai\u0026toolsets=investigate"
+      "url": "https://app.last9.io/api/mcp?ref=openai&toolsets=investigate"
     }
   }
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -259,12 +260,17 @@ func copySkills(dst string) error {
 	})
 }
 
+// writeJSON disables HTML escaping so URLs and comparison operators stay readable
+// in files people copy from (e.g. "&" in an MCP URL instead of "\u0026").
 func writeJSON(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(value); err != nil {
 		return err
 	}
-	return writeFile(path, append(data, '\n'))
+	return writeFile(path, buf.Bytes())
 }
 
 func writeFile(path string, data []byte) error {
