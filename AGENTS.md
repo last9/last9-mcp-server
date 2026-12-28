@@ -465,9 +465,8 @@ Editing one without updating its pin fails a test whose message will not explain
 
 `contracts/mcp-event-subscriptions-v*.json` is shared with the API repository. Do not edit
 an existing `-vN.json` file in place; follow the versioned (`-v2`) rollout in
-`contracts/README.md`. While coding on either copy, run
-`bash .github/scripts/check_mcp_events_contract.sh` from an API checkout to confirm
-byte-for-byte parity; `contracts/README.md` shows how to point it at an unmerged edit here.
+`contracts/README.md`. While coding on either copy, run the API repository's contract sync
+check (its coding instructions give the command) to confirm byte-for-byte parity.
 
 ## Pull requests
 

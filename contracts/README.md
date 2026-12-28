@@ -28,7 +28,7 @@ These schemas are additive foundations, not a production endpoint or supervisor 
 
 ## Local sync check
 
-The API repository keeps its own copy of `mcp-event-subscriptions-v1.json` in `api/testdata/mcp_events/` and pins its SHA-256, as `contract_test.go` does here. Its sync check, `bash .github/scripts/check_mcp_events_contract.sh` run from an API checkout (added in last9/last9#13387), takes every `mcp-event-subscriptions-v*.json` it holds, fetches the file of the same name from this repository's `main`, and fails unless the two copies match byte for byte. To check an unmerged edit here, point it at your working copy: `MCP_EVENTS_CONTRACT_BASE_URL=file:///path/to/last9-mcp-server/contracts bash .github/scripts/check_mcp_events_contract.sh`. Coding agents run that check locally while editing either copy (see `AGENTS.md` and the API repository's `api/CLAUDE.md`) instead of running a dedicated CI workflow.
+The API repository keeps its own copy of every `mcp-event-subscriptions-v*.json` and pins its SHA-256, as `contract_test.go` does here. Its sync check compares each copy it holds with the file of the same name on this repository's `main`, or with your working copy for an unmerged edit, and fails unless the two match byte for byte. The API repository's coding instructions document the command. Coding agents run it locally while editing either copy instead of running a dedicated CI workflow.
 
 ## Changing the contract on purpose
 
