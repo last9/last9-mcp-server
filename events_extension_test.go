@@ -27,9 +27,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// streamStartTimeout bounds an events/stream request whose reader stops at the
-// first reply or active frame, so it costs nothing on success; a loaded -race
-// runner can take well over 100ms to verify the caller and start the stream.
+// streamStartTimeout bounds HTTP events/stream calls that return as soon as the
+// server answers (an error, or the first active frame). Loaded -race CI runners
+// can take well over 100ms to get there; a passing run never waits this long.
 const streamStartTimeout = 5 * time.Second
 
 func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
