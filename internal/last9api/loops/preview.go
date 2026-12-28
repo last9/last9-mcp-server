@@ -1,6 +1,7 @@
 package loops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -168,22 +169,68 @@ func fitSteps(out *PreviewLoopResponse, limit int) error {
 
 // compactOutputPreview redacts a step output and bounds it to maxOutputPreviewRunes,
 // counting the truncation marker.
-// A string output is decoded first, so it reads as text and escapes cannot hide secrets.
 func compactOutputPreview(raw json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
 		return ""
 	}
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		trimmed = text
-	}
-	sanitized := utils.RedactUpstreamText(trimmed)
+	sanitized := redactOutput(raw)
 	if utf8.RuneCountInString(sanitized) <= maxOutputPreviewRunes {
 		return sanitized
 	}
 	runes := []rune(sanitized)
 	return string(runes[:maxOutputPreviewRunes-1]) + truncationMarker
+}
+
+// redactOutput redacts a decoded step output, since JSON escapes (\/ or escaped letters)
+// hide secrets from patterns run over raw text: the loops key policy, then redactText on
+// every string and key, re-encoded without HTML escaping. A string output reads as text.
+func redactOutput(raw json.RawMessage) string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return utils.RedactUpstreamText(string(raw))
+	}
+	if s, ok := v.(string); ok {
+		return redactText(s)
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(redactStrings(redactValue(v))) != nil {
+		return ""
+	}
+	return strings.TrimSuffix(buf.String(), "\n")
+}
+
+// redactText redacts a decoded string. One holding a JSON object or array is redacted
+// as structured output, since its own escapes would survive one decode.
+func redactText(s string) string {
+	if t := strings.TrimSpace(s); t != "" && (t[0] == '{' || t[0] == '[') && json.Valid([]byte(t)) {
+		return redactOutput(json.RawMessage(t))
+	}
+	return utils.RedactUpstreamText(s)
+}
+
+// redactStrings applies redactText to every string and object key in a decoded JSON value.
+func redactStrings(v any) any {
+	switch t := v.(type) {
+	case string:
+		return redactText(t)
+	case []any:
+		for i, item := range t {
+			t[i] = redactStrings(item)
+		}
+		return t
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, item := range t {
+			out[redactText(k)] = redactStrings(item)
+		}
+		return out
+	}
+	return v
 }
 
 // fitEncoded bounds s to budget JSON-encoded bytes (escaping can grow it several-fold),

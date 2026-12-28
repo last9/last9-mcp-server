@@ -158,6 +158,10 @@ func TestPreviewLoopStructuredOutputRedactsJSONEscapedSecret(t *testing.T) {
 		{"nested url", `{"a":{"hook":"` + url + `"}}`, "hooks.example.com", "[redacted-url]"},
 		{"nested escaped url", `{"a":{"hook":"` + escapedURL + `"}}`, "hooks.example.com", "[redacted-url]"},
 		{"array escaped url", `["` + escapedURL + `"]`, "hooks.example.com", "[redacted-url]"},
+		{"string holding escaped JSON", `"{\"a\":\"ghp_\\u0061bcdefghijklmnop1234\"}"`, token, "[redacted-credential]"},
+		{"leaf holding escaped JSON", `{"body":"[\"https:\\/\\/hooks.example.com\"]"}`, "hooks.example.com", "[redacted-url]"},
+		{"credential key", `{"auth":{"password":"hunter2"}}`, "hunter2", "[redacted]"},
+		{"header name/value pair", `{"headers":[{"name":"Authorization","value":"opaque-v4lue"}]}`, "opaque-v4lue", "[redacted]"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
