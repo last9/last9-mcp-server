@@ -323,9 +323,11 @@ func TestSkillManifestIncludesScriptsAndReadResource(t *testing.T) {
 		}
 		var found *skillResource
 		for i := range got.Skill.Resources {
+			if tc.skillURI == "skill://last9-api/SKILL.md" && strings.Contains(got.Skill.Resources[i].URI, "/scripts/test_") {
+				t.Errorf("%s manifest unexpectedly includes test script %s", tc.skillURI, got.Skill.Resources[i].URI)
+			}
 			if got.Skill.Resources[i].URI == tc.resourceURI {
 				found = &got.Skill.Resources[i]
-				break
 			}
 		}
 		if found == nil {
@@ -472,6 +474,9 @@ func TestHTTPSkillsCatalogIsNotCachedAcrossToolsets(t *testing.T) {
 	if full.TTLMs != 0 || narrow.TTLMs != 0 {
 		t.Fatalf("skills/list ttlMs: full = %d, logs = %d; want 0", full.TTLMs, narrow.TTLMs)
 	}
+	if full.CacheScope != "private" || narrow.CacheScope != "private" {
+		t.Fatalf("skills/list cacheScope: full = %q, logs = %q; want private", full.CacheScope, narrow.CacheScope)
+	}
 
 	var got getSkillResult
 	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"skills/get","params":{"uri":%q}}`, narrow.Skills[0].URI)
@@ -481,6 +486,9 @@ func TestHTTPSkillsCatalogIsNotCachedAcrossToolsets(t *testing.T) {
 	}
 	if got.TTLMs != 0 {
 		t.Fatalf("skills/get ttlMs = %d, want 0", got.TTLMs)
+	}
+	if got.CacheScope != "private" {
+		t.Fatalf("skills/get cacheScope = %q, want private", got.CacheScope)
 	}
 }
 
