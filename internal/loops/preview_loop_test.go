@@ -138,6 +138,69 @@ func TestPreviewLoopGraphRedactsOutputPreview(t *testing.T) {
 	}
 }
 
+// JSON escapes are valid in any string of a structured output, so redaction has to see
+// decoded values: `ghp_a…` must not survive as text the model can decode back.
+func TestPreviewLoopStructuredOutputRedactsJSONEscapedSecret(t *testing.T) {
+	const token = "ghp_abcdefghijklmnop1234"
+	const escapedToken = `ghp_\u0061bcdefghijklmnop1234`
+	const url = "https://hooks.example.com/services/T0/B0/secret"
+	const escapedURL = `https:\/\/hooks.example.com\/services\/T0\/B0\/secret`
+	cases := []struct {
+		name, output, leak, marker string
+	}{
+		{"scalar token", `"` + token + `"`, token, "[redacted-credential]"},
+		{"scalar escaped token", `"` + escapedToken + `"`, token, "[redacted-credential]"},
+		{"nested token", `{"a":{"b":"` + token + `"}}`, token, "[redacted-credential]"},
+		{"nested escaped token", `{"a":{"b":"` + escapedToken + `"}}`, token, "[redacted-credential]"},
+		{"array token", `[1,["` + token + `"]]`, token, "[redacted-credential]"},
+		{"array escaped token", `[1,["` + escapedToken + `"]]`, token, "[redacted-credential]"},
+		{"escaped token in key", `{"` + escapedToken + `":1}`, token, "[redacted-credential]"},
+		{"nested url", `{"a":{"hook":"` + url + `"}}`, "hooks.example.com", "[redacted-url]"},
+		{"nested escaped url", `{"a":{"hook":"` + escapedURL + `"}}`, "hooks.example.com", "[redacted-url]"},
+		{"array escaped url", `["` + escapedURL + `"]`, "hooks.example.com", "[redacted-url]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"run":{"id":"run_preview_esc","status":"completed","dryRun":true},`+
+					`"steps":[{"nodeId":"fetch","status":"simulated","output":%s}]}`, tc.output)
+			}))
+			defer srv.Close()
+
+			graph := map[string]any{"nodes": []any{map[string]any{"id": "fetch"}}}
+			res, _, err := NewPreviewLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, PreviewLoopArgs{Graph: graph})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.IsError {
+				t.Fatalf("unexpected tool error: %+v", res.Content)
+			}
+			var out struct {
+				Steps []struct {
+					OutputPreview string `json:"output_preview"`
+				} `json:"steps"`
+			}
+			if err := json.Unmarshal([]byte(previewText(t, res)), &out); err != nil || len(out.Steps) != 1 {
+				t.Fatalf("unexpected result (%v): %s", err, previewText(t, res))
+			}
+			preview := out.Steps[0].OutputPreview
+			// Decode the preview the way a model would, to catch escapes that rebuild the secret.
+			decoded := preview
+			var v any
+			if json.Unmarshal([]byte(preview), &v) == nil {
+				decoded = fmt.Sprint(v)
+			}
+			if strings.Contains(decoded, tc.leak) || strings.Contains(preview, tc.leak) {
+				t.Fatalf("output_preview leaked %q: %s", tc.leak, preview)
+			}
+			if !strings.Contains(preview, tc.marker) {
+				t.Fatalf("expected %s in output_preview, got %s", tc.marker, preview)
+			}
+		})
+	}
+}
+
 // The preview contract is dry-run only, so a response that does not affirm it (false
 // in either casing, or no flag at all) fails closed instead of being labelled a preview.
 func TestPreviewLoopRejectsNonDryRunResponse(t *testing.T) {
