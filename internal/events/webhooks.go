@@ -429,10 +429,16 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		return nil, NewEventsError(CodeInvalidParams, "cursor and since cannot be used together")
 	}
 	if initialCursor == "" {
-		if rawSince != "" {
-			sinceTime, sinceErr := parseBoundedSince(rawSince, m.now().UTC())
-			if sinceErr != nil {
-				return nil, sinceErr
+		// Events without poll support have no watermark to take, so they start
+		// at subscription time unless since asks for earlier.
+		if rawSince != "" || !SupportsDelivery(descriptor, DeliveryModePoll) {
+			sinceTime := m.now().UTC()
+			if rawSince != "" {
+				parsed, sinceErr := parseBoundedSince(rawSince, sinceTime)
+				if sinceErr != nil {
+					return nil, sinceErr
+				}
+				sinceTime = parsed
 			}
 			seeded, encErr := encodeCursor(cursorState{
 				Version: cursorVersion,
