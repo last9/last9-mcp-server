@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- A log index ID looked up in a region with no index settings now says to confirm the region, instead of reporting only that the index was not found (#873).
 - Log index resolution now reports unavailable upstream settings when a successful physical or rehydration settings response has no body, instead of misreporting explicitly requested indexes as unknown (#873).
 
 ## [0.28.0] - 2026-12-28
