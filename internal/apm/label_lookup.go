@@ -37,7 +37,8 @@ type labelLookup struct {
 	fetch      func(start, end int64) ([]byte, error)
 }
 
-// labelWindow is the caller's resolved time range; isDefault marks one the caller left unset.
+// labelWindow is the caller's resolved time range; isDefault marks the default lookback,
+// whether the caller left it unset or passed it explicitly.
 type labelWindow struct {
 	start, end int64
 	isDefault  bool
@@ -51,13 +52,15 @@ func resolveLabelWindow(startTimeISO, endTimeISO string, lookbackMinutes float64
 	if start >= end {
 		return labelWindow{}, fmt.Errorf("end_time_iso must be after start_time_iso")
 	}
-	isDefault := startTimeISO == "" && endTimeISO == "" && lookbackMinutes == 0
+	// Agents usually send lookback_minutes=60 explicitly; it must not turn the sparse retry off.
+	isDefault := startTimeISO == "" && endTimeISO == "" &&
+		(lookbackMinutes == 0 || lookbackMinutes == utils.DefaultLookbackMinutes)
 	return labelWindow{start: start, end: end, isDefault: isDefault}, nil
 }
 
 // run queries the caller's window. A metric-scoped lookup that comes back empty over
 // the default window is retried once over sparseLookbackMinutes, with a note saying so;
-// an explicit window is never widened.
+// any other window is never widened.
 func (l labelLookup) run(w labelWindow, dsNote string) (*mcp.CallToolResult, any, error) {
 	body, err := l.fetch(w.start, w.end)
 	var upstreamErr *utils.UpstreamHTTPError
