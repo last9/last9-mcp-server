@@ -967,6 +967,46 @@ func TestReadOnlyModeStartsNoWebhookPoller(t *testing.T) {
 	}
 }
 
+// TestEventsHeaderMiddlewareTagsStreamWithRequestID covers the stdio/in-memory
+// transport site; HTTP tags the stream in http_server.go instead.
+func TestEventsHeaderMiddlewareTagsStreamWithRequestID(t *testing.T) {
+	mustID := func(v any) jsonrpc.ID {
+		id, err := jsonrpc.MakeID(v)
+		if err != nil {
+			t.Fatalf("MakeID(%v): %v", v, err)
+		}
+		return id
+	}
+	tests := []struct {
+		name   string
+		method string
+		id     jsonrpc.ID
+		preset any
+		want   any
+	}{
+		{name: "string_id", method: "events/stream", id: mustID("req-1"), want: "req-1"},
+		{name: "integer_id", method: "events/stream", id: mustID(float64(7)), want: int64(7)},
+		{name: "missing_id", method: "events/stream", want: nil},
+		{name: "preset_kept", method: "events/stream", id: mustID("req-2"), preset: "http-id", want: "http-id"},
+		{name: "other_method", method: "events/poll", id: mustID("req-3"), want: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			params := &events.StreamEventsParams{Name: "last9.alert.state_changed", SubscriptionID: tt.preset}
+			req := &mcp.ServerRequest[*events.StreamEventsParams]{Params: params, ID: tt.id}
+			handler := eventsHeaderMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+				return nil, nil
+			})
+			if _, err := handler(context.Background(), tt.method, req); err != nil {
+				t.Fatalf("handler: %v", err)
+			}
+			if params.SubscriptionID != tt.want {
+				t.Fatalf("SubscriptionID = %#v, want %#v", params.SubscriptionID, tt.want)
+			}
+		})
+	}
+}
+
 func TestNormalizedJSONRPCID(t *testing.T) {
 	tests := []struct {
 		name string
