@@ -3,6 +3,7 @@ package apm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -247,6 +248,70 @@ func TestPromqlLabels_ScopedEmptyRetriesWiderWithNote(t *testing.T) {
 	if len(texts) != 2 || texts[0] != `{"labels":["__name__","BucketName","StorageType"]}` ||
 		!strings.HasPrefix(texts[1], "No labels in the last 60 minutes; found 3 over the last 4 days") {
 		t.Fatalf("texts = %q, want wider labels plus note", texts)
+	}
+}
+
+// The live labels API reports __name__ even for a metric with no samples in the window,
+// so a result holding only __name__ must count as empty and keep the sparse retry.
+func TestPromqlLabels_OnlyNameLabelCountsAsEmpty(t *testing.T) {
+	wide := `{"labels":["__name__","BucketName","StorageType"]}`
+	for _, lookback := range []float64{0, 60} {
+		t.Run(fmt.Sprint(lookback), func(t *testing.T) {
+			cfg, client, got := labelLookupServer(t, `{"labels":["__name__"]}`, wide)
+
+			result, _, err := NewPromqlLabelsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelsArgs{
+				MatchQuery: "aws_cost_unblended_USD", LookbackMinutes: lookback,
+			})
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			if w := windows(*got); len(w) != 2 || w[1] != sparseWindowSeconds {
+				t.Fatalf("windows = %v, want a retry over %d", w, sparseWindowSeconds)
+			}
+			texts := lookupTexts(t, result)
+			if len(texts) != 2 || texts[0] != wide ||
+				!strings.HasPrefix(texts[1], "No labels in the last 60 minutes; found 3 over the last 4 days") {
+				t.Fatalf("texts = %q, want wider labels plus note", texts)
+			}
+		})
+	}
+}
+
+func TestPromqlLabels_OnlyNameLabelInBothWindowsSaysSo(t *testing.T) {
+	cfg, client, got := labelLookupServer(t, `{"labels":["__name__"]}`)
+
+	result, _, err := NewPromqlLabelsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelsArgs{
+		MatchQuery: "daily_metric",
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if len(*got) != 2 {
+		t.Fatalf("requests = %d, want 2", len(*got))
+	}
+	texts := lookupTexts(t, result)
+	want := "No labels in the last 60 minutes or the last 4 days."
+	if len(texts) != 2 || texts[0] != `{"labels":["__name__"]}` || texts[1] != want {
+		t.Fatalf("texts = %q, want the default body and %q", texts, want)
+	}
+}
+
+// Label values have no implicit entry: a lone "__name__" value is a real result.
+func TestPromqlLabelValues_LoneNameValueIsNotEmpty(t *testing.T) {
+	cfg, client, got := labelLookupServer(t, `["__name__"]`)
+
+	result, _, err := NewPromqlLabelValuesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, PromqlLabelValuesArgs{
+		MatchQuery: "daily_metric",
+		Label:      "env",
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("requests = %d, want 1", len(*got))
+	}
+	if texts := lookupTexts(t, result); len(texts) != 1 || texts[0] != `["__name__"]` {
+		t.Fatalf("texts = %q, want the default window's values only", texts)
 	}
 }
 
