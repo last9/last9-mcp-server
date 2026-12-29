@@ -2,7 +2,7 @@ Required `start_time` and `end_time`; set `step` (seconds) too. Filter by rule_i
 
 Absolute bounds (2000 through now), never null. One call per exact label value.
 
-At most 100 samples; finer steps are coarsened. For “did it fire” use step = floor((end_time - start_time) / 100) + 1 and split long ranges. Lookback min(step, 3600). After 60s: partial samples with a Note, or an error if none.
+At most 100 samples; finer steps are coarsened. For “did it fire” use step = floor((end_time - start_time) / 99) + 1 and split long ranges. Lookback min(step, 3600). After 60s: partial samples with a Note, or an error if none.
 
 ## When to use
 Past firing state at each step.
