@@ -146,3 +146,87 @@ func TestAlertRuleStateHandler_DoesNotFallbackOnUpstream500(t *testing.T) {
 		t.Fatalf("historyCalls=%d monitorCalls=%d, want 1 and 0", historyCalls.Load(), monitorCalls.Load())
 	}
 }
+
+func TestAlertRuleStateHandler_HistoryStatusDecidesFallback(t *testing.T) {
+	for _, tc := range []struct {
+		status       int
+		wantFallback bool
+	}{
+		{http.StatusNotFound, true},
+		{http.StatusMethodNotAllowed, true},
+		{http.StatusNotImplemented, true},
+		{http.StatusBadRequest, false},
+		{http.StatusForbidden, false},
+		{http.StatusUnprocessableEntity, false},
+		{http.StatusBadGateway, false},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			var historyCalls, monitorCalls atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+					historyCalls.Add(1)
+					w.WriteHeader(tc.status)
+					return
+				}
+				monitorCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"alert_rules":[{"rule_id":"r1","state":"firing"}]}`))
+			}))
+			defer srv.Close()
+
+			handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+			res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+				StartTime: ts(1718000000), EndTime: ts(1718000060), Step: 60,
+			})
+			if historyCalls.Load() != 1 {
+				t.Fatalf("historyCalls = %d, want 1", historyCalls.Load())
+			}
+			if !tc.wantFallback {
+				if err == nil || monitorCalls.Load() != 0 {
+					t.Fatalf("want history error and no monitor calls, got err=%v monitorCalls=%d", err, monitorCalls.Load())
+				}
+				return
+			}
+			if err != nil || res.IsError || monitorCalls.Load() != 2 {
+				t.Fatalf("want fallback over 2 monitor calls, got err=%v res=%+v monitorCalls=%d", err, res, monitorCalls.Load())
+			}
+		})
+	}
+}
+
+func TestAlertRuleStateHandler_SkipsHistoryBeyondItsMaxSpan(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		span        int64
+		wantHistory int64
+	}{
+		{"at max span", alertRuleStateHistoryMaxSpanSeconds, 1},
+		{"one second over", alertRuleStateHistoryMaxSpanSeconds + 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var historyCalls atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+					historyCalls.Add(1)
+					_, _ = w.Write([]byte(`{"rules":{}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"alert_rules":[]}`))
+			}))
+			defer srv.Close()
+
+			start := int64(1718000000)
+			handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+			res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+				StartTime: ts(start), EndTime: ts(start + tc.span),
+			})
+			if err != nil || res.IsError {
+				t.Fatalf("unexpected failure: err=%v res=%+v", err, res)
+			}
+			if historyCalls.Load() != tc.wantHistory {
+				t.Fatalf("historyCalls = %d, want %d", historyCalls.Load(), tc.wantHistory)
+			}
+		})
+	}
+}
