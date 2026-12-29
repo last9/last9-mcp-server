@@ -16,6 +16,7 @@ import (
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -36,6 +37,18 @@ type CreateNotificationChannelArgs struct {
 	WebhookHeaders       map[string]string `json:"webhook_headers,omitempty" jsonschema:"generic_webhook only. Optional HTTP headers."`
 	WebhookCACertificate string            `json:"webhook_ca_certificate,omitempty" jsonschema:"generic_webhook only. Optional private CA certificate (PEM, max 64 KiB)."`
 	SendResolved         *bool             `json:"send_resolved,omitempty" jsonschema:"Also notify when the alert resolves. Default true"`
+}
+
+// CreateNotificationChannelInputSchema marks the arguments that carry credentials writeOnly,
+// JSON Schema's flag for secrets, so a client can hide them when it shows a call.
+func CreateNotificationChannelInputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[CreateNotificationChannelArgs](nil)
+	if err != nil {
+		panic(fmt.Sprintf("create_notification_channel input schema: %v", err))
+	}
+	schema.Properties["destination"].WriteOnly = true
+	schema.Properties["webhook_headers"].WriteOnly = true
+	return schema
 }
 
 type createdNotificationChannel struct {
