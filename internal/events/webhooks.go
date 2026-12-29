@@ -414,6 +414,9 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if _, err := ValidateEventArguments(descriptor, params.Arguments); err != nil {
 		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
 	}
+	if params.MaxAgeMs < 0 {
+		return nil, NewEventsError(CodeInvalidParams, "maxAgeMs must be non-negative")
+	}
 
 	initialCursor := ""
 	truncated := false
@@ -429,11 +432,15 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 			initialCursor = *polled.Cursor
 		}
 	} else {
-		_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), m.cursorOwner(ctx))
+		now := m.now()
+		state, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, now, m.cursorOwner(ctx))
 		if err != nil {
 			return nil, err
 		}
-		if expired {
+		// SEP-3415 lets a server honor a maxAgeMs floor past the cursor by
+		// resetting to now and reporting the gap, as for an expired cursor.
+		pastFloor := params.MaxAgeMs > 0 && state.SinceMs < now.Add(-time.Duration(params.MaxAgeMs)*time.Millisecond).UnixMilli()
+		if expired || pastFloor {
 			truncated = true
 			polled, pollErr := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
 			if pollErr != nil {

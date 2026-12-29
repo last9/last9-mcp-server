@@ -1779,6 +1779,47 @@ func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
 	}
 }
 
+func TestSubscribeMaxAgeMsResetsCursorPastFloor(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": now.Unix(), "window": 900, "alert_rules": []any{}})
+	}))
+	defer srv.Close()
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
+	cursor, err := encodeCursor(cursorState{
+		Event: EventAlertStateChanged, SinceMs: now.Add(-10 * time.Minute).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subscribe := func(maxAgeMs int64) (*SubscribeEventsResult, error) {
+		return mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+			Name: EventAlertStateChanged, Cursor: &cursor, MaxAgeMs: maxAgeMs,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+		})
+	}
+
+	if _, err := subscribe(-1); err == nil {
+		t.Fatal("expected error for negative maxAgeMs")
+	}
+	within, err := subscribe((10 * time.Minute).Milliseconds())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if within.Truncated || within.Cursor == nil || *within.Cursor != cursor {
+		t.Fatalf("maxAgeMs at cursor: truncated=%v cursor changed=%v, want cursor kept", within.Truncated, within.Cursor == nil || *within.Cursor != cursor)
+	}
+	past, err := subscribe((5 * time.Minute).Milliseconds())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !past.Truncated || past.Cursor == nil || *past.Cursor == cursor {
+		t.Fatalf("maxAgeMs past cursor: truncated=%v, want truncated=true and a fresh cursor", past.Truncated)
+	}
+}
+
 func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "cursor-order"}, nil)
 	previous := cursorState{
