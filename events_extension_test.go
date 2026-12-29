@@ -1387,3 +1387,119 @@ func TestNormalizedJSONRPCID(t *testing.T) {
 		})
 	}
 }
+
+// interruptedAlertSender accepts limit events, then fails like a dropped stream connection.
+type interruptedAlertSender struct {
+	events []events.EventOccurrence
+	limit  int
+}
+
+func (s *interruptedAlertSender) SendNotification(_ context.Context, method string, params any) error {
+	if method != events.NotifyEvent {
+		return nil
+	}
+	if len(s.events) == s.limit {
+		return errors.New("fixture disconnect")
+	}
+	s.events = append(s.events, params.(events.EventOccurrence))
+	return nil
+}
+
+// A stream started from a size-cut poll cursor and resumed from its first event cursor must still
+// deliver every alert the poll observed, even after upstream recovers.
+func TestAlertSnapshotSurvivesStreamReconnect(t *testing.T) {
+	for _, recoverUpstream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recover=%v", recoverUpstream), func(t *testing.T) {
+			var phase atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				state := "normal"
+				if phase.Load() == 1 {
+					state = "firing"
+				}
+				rules := make([]map[string]any, 60)
+				for i := range rules {
+					id := fmt.Sprintf("rule-%03d", i)
+					rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": state, "last_fired_at": 1797753600, "alerts": []any{}}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1797753600, "window": 900, "alert_rules": rules})
+			}))
+			defer upstream.Close()
+			mgr := events.NewManager(upstream.Client(), models.Config{
+				APIBaseURL:   upstream.URL,
+				TokenManager: &auth.TokenManager{AccessToken: "fixture-token", ExpiresAt: time.Now().Add(time.Hour)},
+			}, nil)
+			mgr.SetClockForTests(func() time.Time { return time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC) })
+			server := mcp.NewServer(&mcp.Implementation{Name: "events-test", Version: "1"}, nil)
+			if err := registerEventsMethods(eventMethodRegistration{server: server, manager: mgr, registry: newSessionRegistry()}); err != nil {
+				t.Fatal(err)
+			}
+			client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+			if err := mcp.AddSendingCustomMethod[*events.PollEventsParams, *events.PollEventsResult](client, "events/poll"); err != nil {
+				t.Fatal(err)
+			}
+			st, ct := mcp.NewInMemoryTransports()
+			ss, err := server.Connect(context.Background(), st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ss.Close()
+			cs, err := client.Connect(context.Background(), ct, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cs.Close()
+			poll := func(cursor *string) *events.PollEventsResult {
+				t.Helper()
+				r, err := mcp.CallCustomMethod[*events.PollEventsParams, *events.PollEventsResult](context.Background(), cs, "events/poll", &events.PollEventsParams{Name: events.EventAlertStateChanged, Cursor: cursor})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			bootstrap := poll(nil)
+			phase.Store(1)
+			first := poll(bootstrap.Cursor)
+			delivered := append([]events.EventOccurrence(nil), first.Events...)
+			t.Logf("first poll delivered %d", len(first.Events))
+			if recoverUpstream {
+				phase.Store(2)
+			}
+			cursor := first.Cursor
+			if first.Truncated {
+				sender := &interruptedAlertSender{limit: 1}
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				_, err := events.RunStream(ctx, mgr, &events.StreamEventsParams{Name: events.EventAlertStateChanged, Cursor: cursor}, sender)
+				cancel()
+				if err == nil || len(sender.events) != 1 {
+					t.Fatalf("expected one event then disconnect: events=%d err=%v", len(sender.events), err)
+				}
+				delivered = append(delivered, sender.events...)
+				cursor = sender.events[0].Cursor
+			}
+			for page := 0; page < 20; page++ {
+				r := poll(cursor)
+				delivered = append(delivered, r.Events...)
+				cursor = r.Cursor
+				if !r.Truncated {
+					break
+				}
+				if page == 19 {
+					t.Fatal("did not drain")
+				}
+			}
+			seen := map[string]bool{}
+			for _, e := range delivered {
+				if e.Data["state"] != "firing" {
+					continue
+				}
+				if seen[e.EventID] {
+					t.Fatalf("duplicate %s", e.EventID)
+				}
+				seen[e.EventID] = true
+			}
+			if len(seen) != 60 {
+				t.Fatalf("delivered %d of 60 already-observed firing transitions", len(seen))
+			}
+		})
+	}
+}

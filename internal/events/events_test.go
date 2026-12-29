@@ -1520,6 +1520,7 @@ type failingDeliveryStore struct {
 	listErr        error
 	failAt         int
 	deliveries     int
+	delivered      []EventOccurrence
 	deliverCursors []string
 	commits        int
 }
@@ -1660,8 +1661,9 @@ func (s *failingDeliveryStore) ListActive(context.Context) ([]SubscriptionRecord
 	}
 	return []SubscriptionRecord{s.record}, nil
 }
-func (s *failingDeliveryStore) Deliver(_ context.Context, _ SubscriptionRecord, _ EventOccurrence, cursor string) error {
+func (s *failingDeliveryStore) Deliver(_ context.Context, _ SubscriptionRecord, occurrence EventOccurrence, cursor string) error {
 	s.deliveries++
+	s.delivered = append(s.delivered, occurrence)
 	s.deliverCursors = append(s.deliverCursors, cursor)
 	if s.deliveries == s.failAt {
 		return errors.New("delivery failed")
@@ -2810,6 +2812,92 @@ func TestPollBoundedDeliversObservedAlertsAfterUpstreamRecovers(t *testing.T) {
 	// The rules recover before the client polls again; the firing transitions the server already observed must still arrive.
 	recovered.Store(true)
 	delivered := append(first.Events, pollAllPages(t, mgr, EventAlertStateChanged, *first.Cursor, 20)...)
+
+	firing := map[any]bool{}
+	for _, event := range delivered {
+		if event.Data["state"] != "firing" {
+			continue
+		}
+		if firing[event.Data["rule_id"]] {
+			t.Fatalf("%v firing delivered twice", event.Data["rule_id"])
+		}
+		firing[event.Data["rule_id"]] = true
+	}
+	if len(firing) != 60 {
+		t.Fatalf("delivered %d of 60 observed firing transitions", len(firing))
+	}
+}
+
+func TestDeferredAlertsSurviveResumeFromAnyEventCursor(t *testing.T) {
+	// Stream and webhook delivery drain a deferred batch with Poll and hand out per-event cursors;
+	// a stream that disconnects, or a webhook that fails, after one event resumes from that event's cursor.
+	deliverOne := map[string]func(t *testing.T, mgr *Manager, cursor string) EventOccurrence{
+		"stream": func(t *testing.T, mgr *Manager, cursor string) EventOccurrence {
+			drained, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return drained.Events[0]
+		},
+		"webhook": func(t *testing.T, mgr *Manager, cursor string) EventOccurrence {
+			store := &failingDeliveryStore{failAt: 2, record: SubscriptionRecord{
+				ID: "sub", EventName: EventAlertStateChanged, Cursor: cursor, AuthorizationContext: sealedTestToken(t, mgr, "", ""),
+			}}
+			mgr.SetSubscriptionStoreForTests(store)
+			if err := mgr.DispatchWebhooksOnce(context.Background()); err == nil || store.deliveries != 2 {
+				t.Fatalf("deliveries = %d, err = %v, want the second delivery to fail", store.deliveries, err)
+			}
+			// The API keeps the cursor of each delivered event, so the subscription resumes after the first.
+			first := store.delivered[0]
+			first.Cursor = &store.deliverCursors[0]
+			return first
+		},
+	}
+	for mode, resume := range deliverOne {
+		for _, recover := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/recover=%v", mode, recover), func(t *testing.T) {
+				testDeferredAlertsSurviveResume(t, recover, resume)
+			})
+		}
+	}
+}
+
+func testDeferredAlertsSurviveResume(t *testing.T, recover bool, deliverOne func(t *testing.T, mgr *Manager, cursor string) EventOccurrence) {
+	var recovered atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		state := "firing"
+		if recovered.Load() {
+			state = "normal"
+		}
+		rules := make([]map[string]any, 60)
+		for i := range rules {
+			id := fmt.Sprintf("rule-%03d", i)
+			rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": state, "last_fired_at": 1765965600, "alerts": []any{}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": rules})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	state := map[string]string{}
+	for i := range 60 {
+		state[fmt.Sprintf("rule-%03d", i)] = "normal"
+	}
+	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().Add(-time.Minute).UnixMilli(), State: state}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Truncated || len(first.Events) >= 60 {
+		t.Fatalf("events = %d, truncated = %v, want a size-cut first page", len(first.Events), first.Truncated)
+	}
+	recovered.Store(recover)
+	one := deliverOne(t, mgr, *first.Cursor)
+	delivered := append(append([]EventOccurrence{}, first.Events...), one)
+	delivered = append(delivered, pollAllPages(t, mgr, EventAlertStateChanged, *one.Cursor, 30)...)
 
 	firing := map[any]bool{}
 	for _, event := range delivered {
