@@ -33,7 +33,10 @@ import (
 )
 
 const (
-	defaultSubscriptionTTLMs               = int64(3600000)
+	defaultSubscriptionTTLMs = int64(3600000)
+	// tokenExpiryCapSlack absorbs clock skew between this server and the API,
+	// which stamps expiry from its own clock.
+	tokenExpiryCapSlack                    = 5 * time.Second
 	webhookHTTPTimeout                     = 10 * time.Second
 	webhookIdleBackoffMaxMultiplier        = 6
 	webhookUnsupportedBackoffMaxMultiplier = 60
@@ -525,6 +528,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if err != nil {
 		return nil, err
 	}
+	requestedExpiry := m.now().Add(time.Duration(ttlMs) * time.Millisecond)
 	saved, err := m.store.CreateOrRefresh(ctx, SubscriptionRecord{
 		ID:                   subID,
 		EventName:            params.Name,
@@ -532,7 +536,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		CallbackURL:          callbackURL,
 		Secret:               strings.TrimSpace(params.Delivery.Secret),
 		Cursor:               initialCursor,
-		ExpiresAt:            m.now().Add(time.Duration(ttlMs) * time.Millisecond),
+		ExpiresAt:            requestedExpiry,
 		CallerOwner:          m.cursorOwner(ctx),
 		AuthorizationContext: sealed,
 	})
@@ -540,13 +544,23 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		return nil, err
 	}
 	cursorCopy := saved.Cursor
+	var effectiveTTLMs int64
+	var cappedByTokenExpiry bool
+	if !saved.ExpiresAt.IsZero() {
+		effectiveTTLMs = max(saved.ExpiresAt.Sub(m.now()).Milliseconds(), 0)
+		// Compare expiry timestamps, not remaining TTL: time spent in the callback
+		// challenge shortens the TTL without the store capping anything.
+		cappedByTokenExpiry = saved.ExpiresAt.Before(requestedExpiry.Add(-tokenExpiryCapSlack))
+	}
 	return &SubscribeEventsResult{
-		ResultType:     "complete",
-		ID:             saved.ID,
-		RefreshBefore:  saved.RefreshBefore,
-		Cursor:         &cursorCopy,
-		Truncated:      truncated,
-		DeliveryStatus: buildDeliveryStatus(saved),
+		ResultType:          "complete",
+		ID:                  saved.ID,
+		RefreshBefore:       saved.RefreshBefore,
+		Cursor:              &cursorCopy,
+		Truncated:           truncated,
+		DeliveryStatus:      buildDeliveryStatus(saved),
+		EffectiveTTLMs:      effectiveTTLMs,
+		CappedByTokenExpiry: cappedByTokenExpiry,
 	}, nil
 }
 
@@ -721,6 +735,12 @@ func (m *Manager) dispatchWebhooksPass(ctx context.Context) (int, error) {
 	for _, sub := range subs {
 		if ctx.Err() != nil {
 			return len(subs), ctx.Err()
+		}
+		// The Last9 API delivers change events itself and stores no
+		// authorization_context for them, so they are not this dispatcher's to
+		// poll; skipping them silently keeps the WARN below for real refusals.
+		if sub.EventName == EventChangeEventRecorded && strings.TrimSpace(sub.AuthorizationContext) == "" {
+			continue
 		}
 		dispatchCtx, err := m.subscriptionContext(ctx, sub)
 		if err != nil {

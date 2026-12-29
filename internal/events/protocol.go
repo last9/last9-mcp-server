@@ -156,12 +156,14 @@ type DeliveryStatus struct {
 // SubscribeEventsResult is the response payload for events/subscribe.
 type SubscribeEventsResult struct {
 	mcp.ResultBase
-	ResultType     string          `json:"resultType"`
-	ID             string          `json:"id"`
-	RefreshBefore  string          `json:"refreshBefore"`
-	Cursor         *string         `json:"cursor,omitempty"`
-	Truncated      bool            `json:"truncated,omitempty"`
-	DeliveryStatus *DeliveryStatus `json:"deliveryStatus,omitempty"`
+	ResultType          string          `json:"resultType"`
+	ID                  string          `json:"id"`
+	RefreshBefore       string          `json:"refreshBefore"`
+	Cursor              *string         `json:"cursor,omitempty"`
+	Truncated           bool            `json:"truncated,omitempty"`
+	DeliveryStatus      *DeliveryStatus `json:"deliveryStatus,omitempty"`
+	EffectiveTTLMs      int64           `json:"effectiveTtlMs,omitempty"`
+	CappedByTokenExpiry bool            `json:"cappedByTokenExpiry,omitempty"`
 }
 
 // UnsubscribeDeliveryConfig identifies the webhook callback URL on events/unsubscribe.
