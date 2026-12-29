@@ -69,6 +69,9 @@ func RunStream(
 	if err != nil {
 		return nil, err
 	}
+	// maxAgeMs bounds replay only: a stream that started from now (no cursor,
+	// or an expired one) has nothing to replay and must keep every live event.
+	boundReplay := params.MaxAgeMs > 0 && replaysCursor(params.Cursor, initialPoll)
 
 	// Heartbeats are sent from this loop, so a slower nextPollMs hint must not pace it.
 	pollInterval := streamPollInterval(manager.defaultPollMs, manager.defaultPollMs)
@@ -108,7 +111,7 @@ func RunStream(
 			return completeResult, nil
 		case <-pollTimer.C:
 			next := &PollEventsParams{Name: params.Name, Arguments: params.Arguments, Cursor: cursor}
-			if params.MaxAgeMs > 0 {
+			if boundReplay {
 				next.MaxAgeMs = manager.now().Sub(replayFloor).Milliseconds()
 			}
 			polled, pollErr := manager.Poll(ctx, next)
@@ -190,6 +193,15 @@ func nextStreamPoll(polled *PollEventsResult, pollInterval time.Duration) time.D
 		return 0
 	}
 	return pollInterval
+}
+
+// replaysCursor reports whether the first poll resumed from the supplied cursor
+// rather than starting from now.
+func replaysCursor(cursor *string, initialPoll *PollEventsResult) bool {
+	if cursor == nil || strings.TrimSpace(*cursor) == "" {
+		return false
+	}
+	return initialPoll.Meta["truncationReason"] != "cursor_expired"
 }
 
 func terminalStreamError(err error) (ErrorNotificationDetail, bool) {
