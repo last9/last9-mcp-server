@@ -744,6 +744,103 @@ func TestWebhookDispatcherPartialBatchRetryReusesMessageIDs(t *testing.T) {
 	}
 }
 
+func TestParseBoundedSince(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+
+	valid, err := parseBoundedSince(now.Add(-30*time.Minute).Format(time.RFC3339), now)
+	if err != nil {
+		t.Fatalf("expected valid since, got %v", err)
+	}
+	if !valid.Equal(now.Add(-30 * time.Minute)) {
+		t.Fatalf("got %v, want %v", valid, now.Add(-30*time.Minute))
+	}
+	for _, bad := range []string{
+		"not-a-timestamp",
+		now.Add(-2 * time.Hour).Format(time.RFC3339),
+		now.Add(5 * time.Minute).Format(time.RFC3339),
+	} {
+		if _, err := parseBoundedSince(bad, now); err == nil {
+			t.Fatalf("parseBoundedSince(%q) = nil, want error", bad)
+		}
+	}
+}
+
+func TestWebhookDispatcherSkipsPausedBackoffAndInvestigationCompleted(t *testing.T) {
+	previousLogger := slog.Default()
+	handler := &webhookLogHandler{records: make(chan slog.Record, 16)}
+	slog.SetDefault(slog.New(handler))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	store := &countingListStore{subs: []SubscriptionRecord{
+		{ID: "sub-paused", EventName: EventAlertStateChanged, Status: "paused"},
+		{ID: "sub-backoff", EventName: EventAlertStateChanged, Status: "active", NextRetryAt: now.Add(time.Minute)},
+		{ID: "sub-inv", EventName: EventInvestigationCompleted, Status: "active"},
+	}}
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.now = func() time.Time { return now }
+	mgr.SetSubscriptionStoreForTests(store)
+
+	active, err := mgr.dispatchScheduledWebhooks(context.Background())
+	if active != 3 || err != nil {
+		t.Fatalf("dispatch = (%d, %v), want (3, nil)", active, err)
+	}
+	if got := len(handler.records); got != 0 {
+		t.Fatalf("skipped subscriptions logged %d records, want 0", got)
+	}
+}
+
+// The pause and backoff guards only work in production if the API store
+// decodes status and next_retry_at, so dispatch runs through the real store.
+func TestDispatchHonorsPauseAndBackoffTheAPIReports(t *testing.T) {
+	const callbackURL = "https://subscriber.example/hook"
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		name        string
+		status      string
+		nextRetryAt string
+		wantPolls   int32
+	}{
+		{"active", "active", "", 1},
+		{"paused", "paused", "", 0},
+		{"backoff ends in 1s", "active", now.Add(time.Second).Format(time.RFC3339), 0},
+		{"backoff ends now", "active", now.Format(time.RFC3339), 1},
+		{"backoff ended 1s ago", "active", now.Add(-time.Second).Format(time.RFC3339), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var polls atomic.Int32
+			var sealed string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/mcp_event_subscriptions") {
+					sub := map[string]any{
+						"id": "sub-1", "event_name": EventAlertStateChanged, "callback_url": callbackURL,
+						"status": tc.status, "authorization_context": sealed,
+					}
+					if tc.nextRetryAt != "" {
+						sub["next_retry_at"] = tc.nextRetryAt
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": []map[string]any{sub}})
+					return
+				}
+				polls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []any{}})
+			}))
+			defer server.Close()
+			mgr := NewManager(server.Client(), testConfig(server.URL), nil)
+			mgr.now = func() time.Time { return now }
+			sealed = sealedTestToken(t, mgr, "", callbackURL)
+			mgr.SetSubscriptionStoreForTests(NewAPISubscriptionStore(server.Client(), testConfig(server.URL)))
+
+			if err := mgr.DispatchWebhooksOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := polls.Load(); got != tc.wantPolls {
+				t.Fatalf("upstream polls = %d, want %d", got, tc.wantPolls)
+			}
+		})
+	}
+}
+
 func TestListSubscriptionsOmitsSecretsAndAuthorizationContext(t *testing.T) {
 	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
 	store := &countingListStore{subs: []SubscriptionRecord{

@@ -73,8 +73,8 @@ func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Events) != 7 {
-		t.Fatalf("events/list count = %d, want 7", len(listed.Events))
+	if len(listed.Events) != 8 {
+		t.Fatalf("events/list count = %d, want 8", len(listed.Events))
 	}
 }
 
