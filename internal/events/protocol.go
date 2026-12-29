@@ -12,7 +12,8 @@ const (
 	ExtensionID = "io.modelcontextprotocol/events"
 	// SubscriptionIDMetaKey carries the subscription identifier in stream notification _meta.
 	SubscriptionIDMetaKey = "io.modelcontextprotocol/subscriptionId"
-	// EventNameHeader validates the target event name on HTTP requests when sent.
+	// EventNameHeader carries params.name on Streamable HTTP events/poll, events/stream,
+	// events/subscribe and events/unsubscribe requests; it is required there.
 	EventNameHeader = "Mcp-Name"
 
 	// DeliveryModePoll delivers event batches via events/poll.

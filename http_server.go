@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -592,8 +593,7 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	if json.Unmarshal(body, &envelope) != nil {
 		return false
 	}
-	if supportsEventsProtocol(strings.TrimSpace(r.Header.Get("Mcp-Protocol-Version"))) &&
-		(envelope.Method == "events/poll" || envelope.Method == "events/subscribe") {
+	if supportsEventsProtocol(strings.TrimSpace(r.Header.Get("Mcp-Protocol-Version"))) && namesEventInHeader(envelope.Method) {
 		var named struct {
 			Name string `json:"name"`
 		}
@@ -670,19 +670,53 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	return true
 }
 
+// namesEventInHeader reports whether SEP-3415 requires Mcp-Name on method,
+// other than events/stream, which tryServeEventsStream validates itself.
+func namesEventInHeader(method string) bool {
+	switch method {
+	case "events/poll", "events/subscribe", "events/unsubscribe":
+		return true
+	}
+	return false
+}
+
+// validateMcpNameHeader returns why the Mcp-Name header fails SEP-2243 checks, or "":
+// it is required whenever the request names an event, and must equal params.name
+// after decoding the =?base64?...?= form clients use for header-unsafe names.
 func validateMcpNameHeader(headerValue, paramName string) string {
-	target := strings.TrimSpace(paramName)
-	if target == "" {
+	if strings.TrimSpace(paramName) == "" {
 		return ""
 	}
 	header := strings.TrimSpace(headerValue)
 	if header == "" {
 		return "missing Mcp-Name header"
 	}
-	if header != target {
+	name, ok := decodeHeaderValue(header)
+	if !ok {
+		return "Mcp-Name header has invalid Base64 encoding"
+	}
+	if name != paramName {
 		return "Mcp-Name header does not match params.name"
 	}
 	return ""
+}
+
+// decodeHeaderValue decodes a SEP-2243 =?base64?...?= header value; any other
+// value is returned as is.
+func decodeHeaderValue(v string) (string, bool) {
+	encoded, ok := strings.CutPrefix(v, "=?base64?")
+	if !ok {
+		return v, true
+	}
+	encoded, ok = strings.CutSuffix(encoded, "?=")
+	if !ok {
+		return v, true
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", false
+	}
+	return string(decoded), true
 }
 
 func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, rpcErr *jsonrpc.Error) {
