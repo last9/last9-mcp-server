@@ -113,6 +113,7 @@ var named = map[string][]string{
 		"get_loops_status",
 		"list_loop_templates",
 		"list_loops",
+		"list_loop_runbooks",
 		"get_loop",
 		"get_loop_run",
 		"create_loop",
@@ -122,6 +123,7 @@ var named = map[string][]string{
 		"update_loop",
 		"set_loop_lifecycle",
 		"run_loop",
+		"run_loop_runbook",
 		"delete_loop",
 	},
 	"profiles": {

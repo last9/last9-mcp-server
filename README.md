@@ -719,7 +719,7 @@ Returns a per-series summary by default: `points`, `missing_points` (availabilit
 - `lookback_minutes` (float, optional): Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional)
 
-When no window is given and `match_query` names one metric (`metric{...}` or `{__name__="metric"}`), an empty 60-minute result is retried once over 4 days; a second text block says which window the result covers.
+When no ISO bounds are given, `lookback_minutes` is unset or 60, and `match_query` names one metric (`metric{...}` or `{__name__="metric"}`), an empty 60-minute result is retried once over 4 days; a second text block says which window the result covers.
 
 ### prometheus_labels
 
@@ -727,7 +727,7 @@ When no window is given and `match_query` names one metric (`metric{...}` or `{_
 - `lookback_minutes` (float, optional): Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional)
 
-Retries an empty single-metric lookup over 4 days, like `prometheus_label_values`.
+Retries an empty single-metric lookup over 4 days, like `prometheus_label_values`. A result holding only `__name__` counts as empty.
 
 ### get_logs
 
@@ -788,7 +788,7 @@ Both thresholds must hold, so a high-volume template whose frequency did not cha
 
 - `query` (string, optional): Name to rank by; adds `similarity` (percent, word order ignored) and sorts by it, then name.
 - `env` / `index` (string, optional): Exact environment and physical index filters.
-- `lookback_minutes` (number, optional): Default: 60. With no window and nothing found, retried once over 4 days (noted).
+- `lookback_minutes` (number, optional): Default: 60. Unset or 60, with no ISO bounds and nothing found, retried once over 4 days (noted).
 - `start_time_iso` / `end_time_iso` (string, optional)
 - `limit` (integer, optional): 1-100, default 10. `total` counts every matching service; `truncated` says `limit` cut the rows.
 - `datasource` (string, optional)

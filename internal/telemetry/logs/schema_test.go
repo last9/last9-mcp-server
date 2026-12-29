@@ -466,9 +466,31 @@ func TestGetLogsInputSchema_RejectsUnknownTopLevelKeys(t *testing.T) {
 func TestGetLogsInputSchema_DocumentsIndexIDForms(t *testing.T) {
 	properties := GetLogsInputSchema()["properties"].(map[string]interface{})
 	description := properties["index"].(map[string]interface{})["description"].(string)
-	for _, want := range []string{"physical:<id>", "rehydration:<id>", "UUID-shaped names are IDs"} {
+	for _, want := range []string{"physical:<id>", "rehydration:<id>", "(UUID=ID)"} {
 		if !strings.Contains(description, want) {
 			t.Errorf("index description missing %q: %q", want, description)
+		}
+	}
+}
+
+func TestLogAttributeSchemas_DocumentIndexIDForms(t *testing.T) {
+	descriptions := map[string]string{}
+	attributes, err := jsonschema.For[GetLogAttributesArgs](nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptions["get_log_attributes"] = attributes.Properties["index"].Description
+	forPipeline, err := jsonschema.For[GetLogAttributesForPipelineArgs](nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptions["get_log_attributes_for_pipeline"] = forPipeline.Properties["index"].Description
+
+	for tool, description := range descriptions {
+		for _, want := range []string{"physical:<id>", "rehydration:<id>", "(UUID=ID)"} {
+			if !strings.Contains(description, want) {
+				t.Errorf("%s index description missing %q: %q", tool, want, description)
+			}
 		}
 	}
 }
