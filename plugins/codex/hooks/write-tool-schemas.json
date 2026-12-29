@@ -189,14 +189,14 @@
         "description": "(Required) Complete alert-rule configuration",
         "properties": {
           "alert_condition": {
-            "description": "Static rules require firing logic, e.g. count_true(result) \u003e= 3",
+            "description": "Static rules require firing logic, e.g. count_true(result) >= 3",
             "type": [
               "null",
               "string"
             ]
           },
           "condition": {
-            "description": "Static rules require a condition like expr \u003e 100",
+            "description": "Static rules require a condition like expr > 100",
             "type": [
               "null",
               "string"
@@ -437,7 +437,7 @@
         ]
       },
       "threshold_operator": {
-        "description": "Comparison operator: \u003e \u003c \u003e= \u003c= == or !=; default \u003e",
+        "description": "Comparison operator: > < >= <= == or !=; default >",
         "type": "string"
       }
     },
@@ -1581,14 +1581,14 @@
         "description": "(Required) Complete alert-rule configuration",
         "properties": {
           "alert_condition": {
-            "description": "Static rules require firing logic, e.g. count_true(result) \u003e= 3",
+            "description": "Static rules require firing logic, e.g. count_true(result) >= 3",
             "type": [
               "null",
               "string"
             ]
           },
           "condition": {
-            "description": "Static rules require a condition like expr \u003e 100",
+            "description": "Static rules require a condition like expr > 100",
             "type": [
               "null",
               "string"
