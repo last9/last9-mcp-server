@@ -149,24 +149,109 @@ type SubscribeEventsParams struct {
 // SubscribeEventsResult is the response payload for events/subscribe.
 type SubscribeEventsResult struct {
 	mcp.ResultBase
-	ResultType     string  `json:"resultType"`
-	ID             string  `json:"id"`
-	RefreshBefore  string  `json:"refreshBefore"`
-	Cursor         *string `json:"cursor,omitempty"`
-	Truncated      bool    `json:"truncated,omitempty"`
-	DeliveryStatus string  `json:"deliveryStatus,omitempty"`
+	ResultType          string  `json:"resultType"`
+	ID                  string  `json:"id"`
+	RefreshBefore       string  `json:"refreshBefore"`
+	Cursor              *string `json:"cursor,omitempty"`
+	Truncated           bool    `json:"truncated,omitempty"`
+	DeliveryStatus      string  `json:"deliveryStatus,omitempty"`
+	EffectiveTTLMs      int64   `json:"effectiveTtlMs,omitempty"`
+	CappedByTokenExpiry bool    `json:"cappedByTokenExpiry,omitempty"`
 }
 
 // UnsubscribeEventsParams are the parameters for events/unsubscribe.
 type UnsubscribeEventsParams struct {
 	mcp.ParamsBase
-	ID string `json:"id"`
+	ID          string `json:"id"`
+	idNotString bool
+}
+
+func (p *UnsubscribeEventsParams) UnmarshalJSON(data []byte) error {
+	var err error
+	p.ParamsBase, p.ID, p.idNotString, err = decodeSubscriptionIDParams(data)
+	return err
+}
+
+// subscriptionIDWire keeps id raw so a non-string id reaches the handler: the
+// SDK's own decode error echoes the raw params, _meta included, to the caller.
+type subscriptionIDWire struct {
+	mcp.ParamsBase
+	ID json.RawMessage `json:"id"`
+}
+
+// decodeSubscriptionIDParams returns _meta, the id, and whether id was a JSON
+// value other than a string or null.
+func decodeSubscriptionIDParams(data []byte) (mcp.ParamsBase, string, bool, error) {
+	var wire subscriptionIDWire
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return mcp.ParamsBase{}, "", false, err
+	}
+	var id *string
+	if len(wire.ID) > 0 && json.Unmarshal(wire.ID, &id) != nil {
+		return wire.ParamsBase, "", true, nil
+	}
+	if id == nil {
+		return wire.ParamsBase, "", false, nil
+	}
+	return wire.ParamsBase, *id, false, nil
 }
 
 // UnsubscribeEventsResult is the response payload for events/unsubscribe.
 type UnsubscribeEventsResult struct {
 	mcp.ResultBase
 	ResultType string `json:"resultType"`
+}
+
+// ListSubscriptionsParams are the parameters for events/subscriptions/list.
+type ListSubscriptionsParams struct {
+	mcp.ParamsBase
+}
+
+// SubscriptionSummary exposes non-secret webhook subscription metadata to callers.
+type SubscriptionSummary struct {
+	ID              string          `json:"id"`
+	EventName       string          `json:"eventName"`
+	Arguments       json.RawMessage `json:"arguments,omitempty"`
+	CallbackURL     string          `json:"callbackUrl"`
+	Cursor          string          `json:"cursor,omitempty"`
+	Status          string          `json:"status,omitempty"`
+	DeliveryStatus  string          `json:"deliveryStatus,omitempty"`
+	RefreshBefore   string          `json:"refreshBefore,omitempty"`
+	ExpiresAt       string          `json:"expiresAt,omitempty"`
+	LastDeliveredAt string          `json:"lastDeliveredAt,omitempty"`
+	LastError       string          `json:"lastError,omitempty"`
+	FailureCount    int             `json:"failureCount,omitempty"`
+}
+
+// ListSubscriptionsResult is the response payload for events/subscriptions/list.
+type ListSubscriptionsResult struct {
+	mcp.ResultBase
+	ResultType    string                `json:"resultType"`
+	Subscriptions []SubscriptionSummary `json:"subscriptions"`
+}
+
+// TestEventParams are the parameters for events/test.
+type TestEventParams struct {
+	mcp.ParamsBase
+	ID          string `json:"id"`
+	idNotString bool
+}
+
+func (p *TestEventParams) UnmarshalJSON(data []byte) error {
+	var err error
+	p.ParamsBase, p.ID, p.idNotString, err = decodeSubscriptionIDParams(data)
+	return err
+}
+
+// TestEventResult is the response payload for events/test.
+type TestEventResult struct {
+	mcp.ResultBase
+	ResultType     string `json:"resultType"`
+	Delivered      bool   `json:"delivered"`
+	SubscriptionID string `json:"subscriptionId"`
+	EventID        string `json:"eventId"`
+	DeliveryStatus string `json:"deliveryStatus,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 // ActiveNotificationParams is sent as notifications/events/active when a stream starts.
