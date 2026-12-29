@@ -1208,6 +1208,71 @@ func TestRunStreamKeepsMaxAgeFloorAfterFirstPoll(t *testing.T) {
 	}
 }
 
+// maxAgeMs bounds replay from a cursor; a stream that starts from now (no
+// cursor, or an expired one) must not drop live transitions of old rules.
+func TestRunStreamWithoutReplayIgnoresMaxAge(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	bound := (5 * time.Minute).Milliseconds()
+	noCursor := func(*Manager) *string { return nil }
+	expiredCursor := func(mgr *Manager) *string {
+		expired, err := encodeCursor(cursorState{
+			Event: EventAlertStateChanged, SinceMs: now.Add(-cursorRetention - time.Minute).UnixMilli(), State: map[string]string{},
+		}, mgr.cursorKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &expired
+	}
+	for _, tc := range []struct {
+		name     string
+		cursor   func(*Manager) *string
+		maxAgeMs int64
+	}{
+		{name: "no cursor unbounded", cursor: noCursor},
+		{name: "no cursor bounded", cursor: noCursor, maxAgeMs: bound},
+		{name: "expired cursor bounded", cursor: expiredCursor, maxAgeMs: bound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				state := "firing"
+				if calls.Add(1) > 1 {
+					state = "normal"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": now.Unix(), "window": 900,
+					"alert_rules": []map[string]any{{"rule_id": "a", "state": state, "last_fired_at": now.Add(-10 * time.Minute).Unix()}},
+				})
+			}))
+			defer srv.Close()
+			mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+			mgr.SetClockForTests(func() time.Time { return now })
+			mgr.SetStreamTimingForTests(1, 1)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			sender := &recordingSender{}
+			if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged, Cursor: tc.cursor(mgr), MaxAgeMs: tc.maxAgeMs},
+				&cancelAfterEventsSender{sender: sender, cancel: cancel, count: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() < 2 {
+				t.Fatal("fixture never observed the transition")
+			}
+			var got []string
+			sender.mu.Lock()
+			for i, method := range sender.events {
+				if method == NotifyEvent {
+					got = append(got, sender.params[i].(EventOccurrence).Data["state"].(string))
+				}
+			}
+			sender.mu.Unlock()
+			if !slices.Equal(got, []string{"normal"}) {
+				t.Fatalf("delivered %v, want [normal]", got)
+			}
+		})
+	}
+}
+
 func TestRunStreamPublishesAcceptedStartCursor(t *testing.T) {
 	now := time.Unix(1765965600, 0).UTC()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
