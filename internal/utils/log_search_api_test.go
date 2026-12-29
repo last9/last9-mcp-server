@@ -542,6 +542,57 @@ func TestDecodeLogSearchResponse_DropsNonFiniteVolume(t *testing.T) {
 	}
 }
 
+func TestDecodeLogSearchResponse_OutOfRangeAdvisoryNumbersKeepLogs(t *testing.T) {
+	// A number float64 cannot hold is only fatal where it is decoded; in a
+	// discarded or malformed advisory field it must not sink the log lines.
+	const result = `"query_result":{"data":{"resultType":"streams","result":[{"stream":{},"values":[["100","kept"]],"n":7}]}}`
+	cases := []struct {
+		name      string
+		body      string
+		wantCount float64 // densest volume count; 0 means no volume_summary
+	}{
+		{name: "scalar_volume", body: `{` + result + `,"volume":1e400}`},
+		{name: "object_volume", body: `{` + result + `,"volume":{"a":[1e400]}}`},
+		{name: "unknown_scalar_field", body: `{` + result + `,"extra":1e400}`},
+		{name: "unknown_nested_field", body: `{"extra":{"a":[1e400]},` + result + `}`},
+		{name: "overflowing_count_in_series", body: `{` + result + `,"volume":[{"metric":{},"values":[[100,1e400]]}]}`},
+		{
+			name:      "overflowing_series_beside_valid_series",
+			body:      `{` + result + `,"volume":[1e400,{"metric":{"a":1e400},"values":[[100,2]]},{"metric":{},"values":[[100,3]]}]}`,
+			wantCount: 3,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := DecodeLogSearchResponse(&http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			})
+			if err != nil {
+				t.Fatalf("DecodeLogSearchResponse: %v", err)
+			}
+			rows := out["data"].(map[string]any)["result"].([]any)
+			if len(rows) != 1 {
+				t.Fatalf("result = %#v, want the one stream", rows)
+			}
+			if n := rows[0].(map[string]any)["n"]; n != float64(7) {
+				t.Errorf("query_result number = %#v, want float64(7)", n)
+			}
+			summary, hasVol := out["volume_summary"].(map[string]any)
+			if hasVol != (tc.wantCount != 0) {
+				t.Fatalf("volume_summary = %#v, want present=%v", out["volume_summary"], tc.wantCount != 0)
+			}
+			if hasVol {
+				densest := summary["densest"].([]map[string]any)
+				if len(densest) != 1 || densest[0]["count"] != tc.wantCount {
+					t.Fatalf("densest = %#v, want single count %v", densest, tc.wantCount)
+				}
+			}
+		})
+	}
+}
+
 func TestDecodeLogSearchResponse_EdgeCasesAndCorruptJSON(t *testing.T) {
 	cases := []struct {
 		name      string
