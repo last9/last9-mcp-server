@@ -5,8 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
+)
+
+var (
+	resolvedDashboardSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
+		return compilePreviewSchema(sharedDashboardSchema())
+	})
+	resolvedPanelSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
+		return compilePreviewSchema(sharedPanelSchema())
+	})
 )
 
 const (
@@ -15,7 +25,8 @@ const (
 )
 
 func previewPanels(ctx context.Context, exec *validateExecutor, parsed *validatedDashboardArgs) (map[string]any, error) {
-	definitionErr := validateDashboardVariables(parsed.definition)
+	normDash := normalizePreviewDashboard(parsed.definition)
+	definitionErr := validateDashboardVariables(normDash)
 	if definitionErr != nil {
 		return invalidPreviewReport(parsed, definitionErr), nil
 	}
@@ -34,14 +45,23 @@ func previewPanels(ctx context.Context, exec *validateExecutor, parsed *validate
 		panel["status"] = previewPanelStatus(panel)
 		definition := asAnySlice(parsed.definition["panels"])[index]
 		panelDefinition, _ := definition.(map[string]any)
-		if err := errors.Join(validatePreviewSchema(definition, panelObjectSchema()), checkQueriesQueryTypes(panelDefinition["queries"])); err != nil {
+		var schemaErr, typeErr error
+		if panelDefinition != nil {
+			normPanel := normalizePreviewPanel(panelDefinition)
+			schemaErr = validateNormalizedPreviewPanel(normPanel)
+			typeErr = checkQueriesQueryTypes(normPanel["queries"])
+		} else {
+			schemaErr = validatePreviewPanel(definition)
+			typeErr = checkQueriesQueryTypes(nil)
+		}
+		if err := errors.Join(schemaErr, typeErr); err != nil {
 			panel["status"] = "error"
 			panel["definition_error"] = err.Error()
 		}
 	}
 	validation := report["summary"].(map[string]any)
 	validation["definition_error"] = nil
-	if err := errors.Join(validatePreviewSchema(parsed.definition, dashboardObjectSchema("")), checkDashboardQueryTypes(parsed.definition)); err != nil {
+	if err := errors.Join(validateNormalizedPreviewDashboard(normDash), checkDashboardQueryTypes(normDash)); err != nil {
 		validation["overall"] = "fail"
 		validation["definition_error"] = err.Error()
 	}
@@ -131,26 +151,82 @@ func previewResult(report map[string]any) ([]byte, error) {
 	return raw, nil
 }
 
-func validatePreviewSchema(value any, definition map[string]any) error {
-	if dashboard, ok := value.(map[string]any); ok {
-		properties, _ := definition["properties"].(map[string]any)
-		if _, isDashboard := properties["panels"]; isDashboard {
-			normalizeDashboardShape(dashboard)
-		} else {
-			normalizeDashboardShape(map[string]any{"panels": []any{dashboard}})
-		}
-	}
+func compilePreviewSchema(definition map[string]any) (*jsonschema.Resolved, error) {
 	raw, err := json.Marshal(definition)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var schema jsonschema.Schema
 	if err := json.Unmarshal(raw, &schema); err != nil {
-		return err
+		return nil, err
 	}
-	resolved, err := schema.Resolve(nil)
+	return schema.Resolve(nil)
+}
+
+func validatePreviewDashboard(value any) error {
+	if dashboard, ok := value.(map[string]any); ok {
+		return validateNormalizedPreviewDashboard(normalizePreviewDashboard(dashboard))
+	}
+	return validateNormalizedPreviewDashboard(value)
+}
+
+func validateNormalizedPreviewDashboard(value any) error {
+	resolved, err := resolvedDashboardSchema()
 	if err != nil {
 		return err
 	}
 	return resolved.Validate(value)
+}
+
+func validatePreviewPanel(value any) error {
+	if panel, ok := value.(map[string]any); ok {
+		return validateNormalizedPreviewPanel(normalizePreviewPanel(panel))
+	}
+	return validateNormalizedPreviewPanel(value)
+}
+
+func validateNormalizedPreviewPanel(value any) error {
+	resolved, err := resolvedPanelSchema()
+	if err != nil {
+		return err
+	}
+	return resolved.Validate(value)
+}
+
+func normalizePreviewDashboard(dashboard map[string]any) map[string]any {
+	cloned := cloneJSONMap(dashboard)
+	normalizeDashboardShape(cloned)
+	return cloned
+}
+
+func normalizePreviewPanel(panel map[string]any) map[string]any {
+	cloned := cloneJSONMap(panel)
+	normalizeDashboardShape(map[string]any{"panels": []any{cloned}})
+	return cloned
+}
+
+func cloneJSONMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = cloneJSONValue(v)
+	}
+	return out
+}
+
+func cloneJSONValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneJSONMap(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = cloneJSONValue(item)
+		}
+		return out
+	default:
+		return v
+	}
 }
