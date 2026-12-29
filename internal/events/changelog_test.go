@@ -111,6 +111,76 @@ func TestChangelogPollAnnouncesOnlyNewEntriesAcrossSlowPolls(t *testing.T) {
 	}
 }
 
+func TestFetchChangelogSkipsLinksThatLeaveTheChangelog(t *testing.T) {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	f := newChangelogFixture(t, start)
+	for _, path := range []string{
+		"changelog/real-entry",
+		"changelog/a/../b",
+		"changelog/../blog",
+		"changelog/%2e%2e/blog",
+		"changelog/x/../../blog/post",
+		`changelog/..\blog`,
+	} {
+		// The helper appends a slash; only the two entries that must be kept have one here.
+		item := changelogItem(path, "Entry", start)
+		if path != "changelog/real-entry" && path != "changelog/a/../b" {
+			item = strings.Replace(item, "/</link>", "</link>", 1)
+		}
+		f.items = append(f.items, item)
+	}
+
+	entries, err := fetchChangelog(context.Background(), http.DefaultClient, f.mgr.changelog.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var urls []string
+	for _, entry := range entries {
+		urls = append(urls, entry.url)
+	}
+	want := "https://last9.io/changelog/real-entry/ https://last9.io/changelog/a/../b/"
+	if got := strings.Join(urls, " "); got != want {
+		t.Fatalf("entry urls = %q, want %q", got, want)
+	}
+}
+
+func TestIsChangelogLinkEdgeCases(t *testing.T) {
+	for _, tc := range []struct {
+		link string
+		want bool
+	}{
+		{"https://last9.io/changelog/%2E%2E/blog", false},
+		{"https://last9.io/changelog/.%2e/blog", false},
+		{"https://last9.io/changelog/%2e%2e%2fblog", false},
+		{"https://last9.io/changelog/..", false},
+		{"https://last9.io/changelog/..?x=1", false},
+		{"https://last9.io/changelog/..%2fblog", false},
+		{`https://last9.io/changelog/a\b`, false},
+		{"https://last9.io/changelog/..%5cblog", false},
+		{"https://last9.io/changelog/..%5Cblog", false},
+		{"https://last9.io.example.invalid/changelog/x", false},
+		{"https://last9.io@example.invalid/changelog/x", false},
+		// Kept: the path decodes to a literal "%2e%2e" segment, not a dot segment.
+		{"https://last9.io/changelog/%252e%252e/blog", true},
+		{"https://last9.io/changelog/entry/?next=../../blog", true},
+		{"https://last9.io/changelog/entry/#../../blog", true},
+		{"https://last9.io/changelog/@x", true},
+		{"https://last9.io/changelog/./", true},
+		// Boundaries: the exact prefix and one segment below it are kept; a look-alike sibling is not.
+		{"https://last9.io/changelog/", true},
+		{"https://last9.io/changelog/x", true},
+		{"https://last9.io/changelog-evil/", false},
+		// The prefix check is literal, so these spellings of the changelog are skipped.
+		{"https://last9.io/changelog", false},
+		{"https://last9.io:443/changelog/entry/", false},
+		{"https://LAST9.io/changelog/entry/", false},
+	} {
+		if got := isChangelogLink(tc.link); got != tc.want {
+			t.Errorf("isChangelogLink(%q) = %v, want %v", tc.link, got, tc.want)
+		}
+	}
+}
+
 func TestChangelogBootstrapHintSaysPublishedEntriesAreNotAnnounced(t *testing.T) {
 	changelog, ok := LookupDescriptor(nil, false, EventChangelogPublished)
 	if !ok {
