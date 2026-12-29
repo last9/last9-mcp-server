@@ -622,6 +622,12 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	// Validate routing headers before auth, as the pre-filter above does for the other events methods.
+	if errMsg := validateMcpNameHeader(r.Header.Get(events.EventNameHeader), params.Name); errMsg != "" {
+		writeJSONRPCErrorStatus(w, http.StatusBadRequest, envelope.ID, events.NewEventsError(events.CodeHeaderMismatch, errMsg))
+		return true
+	}
+
 	if h.config.HTTPMode {
 		token, result := evaluateUserToken(ctx, userTokenInput{
 			meta: params.Meta, header: r.Header, expectedHost: expectedTokenHost(h.config),
@@ -633,11 +639,6 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 			return true
 		}
 		ctx = callerContext(ctx, token, true)
-	}
-
-	if errMsg := validateMcpNameHeader(r.Header.Get(events.EventNameHeader), params.Name); errMsg != "" {
-		writeJSONRPCErrorStatus(w, http.StatusBadRequest, envelope.ID, events.NewEventsError(events.CodeHeaderMismatch, errMsg))
-		return true
 	}
 
 	accept := r.Header.Get("Accept")
