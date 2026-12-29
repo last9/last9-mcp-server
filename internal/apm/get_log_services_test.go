@@ -272,6 +272,19 @@ func TestGetLogServicesRetriesEmptyDefaultWindowOverFourDays(t *testing.T) {
 	}
 }
 
+func TestGetLogServicesRetriesExplicitDefaultLookback(t *testing.T) {
+	f, cfg, client := newLogServicesServer(t, seriesReply(), seriesReply(logServiceSeries{"svc-sparse", "prod", "default", 1700000000}))
+
+	out, _ := callLogServices(t, client, cfg, GetLogServicesArgs{LookbackMinutes: 60})
+
+	if q := f.recorded(); len(q) != 2 || !strings.Contains(q[1].Query, "[345600s]") {
+		t.Fatalf("queries = %+v, want 60 minutes then 4 days", q)
+	}
+	if out.Total != 1 {
+		t.Errorf("total = %d, want 1 from the 4-day retry", out.Total)
+	}
+}
+
 func TestGetLogServicesNeverWidensExplicitWindow(t *testing.T) {
 	f, cfg, client := newLogServicesServer(t, seriesReply())
 
