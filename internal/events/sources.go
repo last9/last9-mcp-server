@@ -257,8 +257,8 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	// SEP-3415: maxAgeMs bounds replay from a supplied cursor; a floor past the
 	// cursor skips events, which is a gap the client must see.
 	if params.MaxAgeMs > 0 && !isBootstrap {
-		floor := now.Add(-time.Duration(params.MaxAgeMs) * time.Millisecond)
-		if prev.SinceMs < floor.UnixMilli() {
+		floor := maxAgeFloor(now, params.MaxAgeMs)
+		if cursorPosition(prev).Before(floor) {
 			truncated = true
 			if truncationReason == "" {
 				truncationReason = "max_age"
@@ -335,6 +335,20 @@ func parseOccurrences(occurrences []EventOccurrence) []parsedOccurrence {
 		parsed[i] = parsedOccurrence{occ: occurrences[i], at: parseRFC3339Nano(occurrences[i].Timestamp)}
 	}
 	return parsed
+}
+
+func maxAgeFloor(now time.Time, maxAgeMs int64) time.Time {
+	return now.Add(-time.Duration(maxAgeMs) * time.Millisecond)
+}
+
+// cursorPosition is how far a cursor has delivered. A per-event cursor keeps
+// its batch's SinceMs, so the last delivered event's timestamp can be later.
+func cursorPosition(state cursorState) time.Time {
+	position := time.UnixMilli(state.SinceMs)
+	if last := parseRFC3339Nano(state.LastTimestamp); last.ok && last.ts.After(position) {
+		return last.ts
+	}
+	return position
 }
 
 func filterOccurrencesMaxAge(occurrences []EventOccurrence, cutoff time.Time) []EventOccurrence {

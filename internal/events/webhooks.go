@@ -439,7 +439,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		}
 		// SEP-3415 lets a server honor a maxAgeMs floor past the cursor by
 		// resetting to now and reporting the gap, as for an expired cursor.
-		pastFloor := params.MaxAgeMs > 0 && state.SinceMs < now.Add(-time.Duration(params.MaxAgeMs)*time.Millisecond).UnixMilli()
+		pastFloor := params.MaxAgeMs > 0 && cursorPosition(state).Before(maxAgeFloor(now, params.MaxAgeMs))
 		if expired || pastFloor {
 			truncated = true
 			polled, pollErr := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})

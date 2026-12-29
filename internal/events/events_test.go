@@ -1820,6 +1820,61 @@ func TestSubscribeMaxAgeMsResetsCursorPastFloor(t *testing.T) {
 	}
 }
 
+// A per-event cursor keeps the batch's original SinceMs; its delivered position
+// is the last event's timestamp, which is what maxAgeMs must be compared with.
+func TestMaxAgeMsComparesDeliveredPositionOfEventCursor(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": now.Unix(), "window": 900,
+			"alert_rules": []map[string]any{
+				{"rule_id": "first", "state": "firing", "last_fired_at": now.Add(-2 * time.Minute).Unix()},
+				{"rule_id": "second", "state": "firing", "last_fired_at": now.Add(-time.Minute).Unix()},
+			}})
+	}))
+	defer srv.Close()
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
+	initial, err := encodeCursor(cursorState{
+		Event: EventAlertStateChanged, SinceMs: now.Add(-10 * time.Minute).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &initial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Events) != 2 {
+		t.Fatalf("fixture: got %d events, want 2", len(batch.Events))
+	}
+	afterFirst := batch.Events[0].Cursor
+	maxAgeMs := (5 * time.Minute).Milliseconds()
+
+	polled, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: afterFirst, MaxAgeMs: maxAgeMs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if polled.Truncated || len(polled.Events) != 1 || polled.Events[0].Data["rule_id"] != "second" {
+		t.Fatalf("poll: truncated=%v events=%d, want the pending one-minute-old event and no gap", polled.Truncated, len(polled.Events))
+	}
+
+	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name: EventAlertStateChanged, Cursor: afterFirst, MaxAgeMs: maxAgeMs,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: sub.Cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.Truncated || len(replayed.Events) != 1 || replayed.Events[0].Data["rule_id"] != "second" {
+		t.Fatalf("subscribe: truncated=%v pending=%d, want the cursor kept with the one-minute-old event pending", sub.Truncated, len(replayed.Events))
+	}
+}
+
 func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "cursor-order"}, nil)
 	previous := cursorState{
