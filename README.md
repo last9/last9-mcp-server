@@ -97,6 +97,7 @@ The generated bundles in [`plugins/`](plugins/) combine the Last9 Agent Skills w
 - Cursor: import the repository as a marketplace, then install the `last9` plugin from **Customize**.
 - Codex: copy `plugins/codex/.agents` into the repository, or install the published skills with `npx skills add last9/agent-skills`.
 - Amp: import `plugins/amp/last9`; its MCP server loads lazily with only the tools referenced by the bundled skills.
+- OpenAI: `plugins/openai` is the plugin submission bundle in the portable Agent Plugins layout (root `plugin.json`, `mcp.json` and `skills/`, no hooks). Its `mcp.json` uses the universal OAuth endpoint with the `investigate` toolset, so it needs no `LAST9_ORG_SLUG`, and `skills/` holds only the skills that toolset serves.
 
 The Codex bundle includes an opt-in `PreToolUse` guard for Codex CLI 0.173.0 and newer. After installing the plugin, review and enable its hook when Codex asks you to trust it. The synchronous hook validates Last9 write arguments against schemas generated from `dump-tools` and explicitly denies arguments that fail validation. Read-only tools bypass the guard, and malformed hook events (invalid JSON, a missing or non-string `tool_name`, or a missing or non-object `tool_input`) are ignored without a traceback. Codex may continue a tool call if the hook crashes or exceeds its five-second timeout, so this guard is defense in depth: it does not replace server-side validation, OAuth scopes, or user approval.
 
@@ -719,7 +720,7 @@ Returns a per-series summary by default: `points`, `missing_points` (availabilit
 - `lookback_minutes` (float, optional): Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional)
 
-When no window is given and `match_query` names one metric (`metric{...}` or `{__name__="metric"}`), an empty 60-minute result is retried once over 4 days; a second text block says which window the result covers.
+When no ISO bounds are given, `lookback_minutes` is unset or 60, and `match_query` names one metric (`metric{...}` or `{__name__="metric"}`), an empty 60-minute result is retried once over 4 days; a second text block says which window the result covers.
 
 ### prometheus_labels
 
@@ -727,7 +728,7 @@ When no window is given and `match_query` names one metric (`metric{...}` or `{_
 - `lookback_minutes` (float, optional): Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional)
 
-Retries an empty single-metric lookup over 4 days, like `prometheus_label_values`.
+Retries an empty single-metric lookup over 4 days, like `prometheus_label_values`. A result holding only `__name__` counts as empty.
 
 ### get_logs
 
@@ -788,7 +789,7 @@ Both thresholds must hold, so a high-volume template whose frequency did not cha
 
 - `query` (string, optional): Name to rank by; adds `similarity` (percent, word order ignored) and sorts by it, then name.
 - `env` / `index` (string, optional): Exact environment and physical index filters.
-- `lookback_minutes` (number, optional): Default: 60. With no window and nothing found, retried once over 4 days (noted).
+- `lookback_minutes` (number, optional): Default: 60. Unset or 60, with no ISO bounds and nothing found, retried once over 4 days (noted).
 - `start_time_iso` / `end_time_iso` (string, optional)
 - `limit` (integer, optional): 1-100, default 10. `total` counts every matching service; `truncated` says `limit` cut the rows.
 - `datasource` (string, optional)
