@@ -141,7 +141,7 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 					}
 				}
 				if target != "" && header != strings.TrimSpace(target) {
-					return nil, events.NewEventsError(events.CodeInvalidParams, "Mcp-Name header does not match params.name")
+					return nil, events.NewEventsError(events.CodeHeaderMismatch, "Mcp-Name header does not match params.name")
 				}
 			}
 		}

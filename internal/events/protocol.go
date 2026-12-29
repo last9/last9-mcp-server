@@ -24,6 +24,8 @@ const (
 
 	// CodeInvalidParams indicates malformed inputs, cursors, URLs, secrets, or headers.
 	CodeInvalidParams int64 = -32602
+	// CodeHeaderMismatch indicates a missing or mismatched Streamable HTTP routing header (e.g. Mcp-Name).
+	CodeHeaderMismatch int64 = -32020
 	// CodeUnauthorized is the user-token middleware's code for a missing, invalid or expired caller token.
 	CodeUnauthorized int64 = -32001
 	// CodeNotFound indicates an unknown event type or missing subscription.

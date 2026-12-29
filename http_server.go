@@ -589,7 +589,23 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	r.Body = io.NopCloser(bytes.NewReader(body))
 
 	var envelope rawStreamEnvelope
-	if json.Unmarshal(body, &envelope) != nil || envelope.Method != "events/stream" {
+	if json.Unmarshal(body, &envelope) != nil {
+		return false
+	}
+	if supportsEventsProtocol(strings.TrimSpace(r.Header.Get("Mcp-Protocol-Version"))) &&
+		(envelope.Method == "events/poll" || envelope.Method == "events/subscribe") {
+		var named struct {
+			Name string `json:"name"`
+		}
+		if len(envelope.Params) > 0 && json.Unmarshal(envelope.Params, &named) == nil {
+			if errMsg := validateMcpNameHeader(r.Header.Get(events.EventNameHeader), named.Name); errMsg != "" {
+				writeJSONRPCErrorStatus(w, http.StatusBadRequest, envelope.ID, events.NewEventsError(events.CodeHeaderMismatch, errMsg))
+				return true
+			}
+		}
+		return false
+	}
+	if envelope.Method != "events/stream" {
 		return false
 	}
 	if !supportsEventsProtocol(strings.TrimSpace(r.Header.Get("Mcp-Protocol-Version"))) {
@@ -619,8 +635,8 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 		ctx = callerContext(ctx, token, true)
 	}
 
-	if header := strings.TrimSpace(r.Header.Get(events.EventNameHeader)); header != "" && header != strings.TrimSpace(params.Name) {
-		writeJSONRPCError(w, envelope.ID, events.NewEventsError(events.CodeInvalidParams, "Mcp-Name header does not match params.name"))
+	if errMsg := validateMcpNameHeader(r.Header.Get(events.EventNameHeader), params.Name); errMsg != "" {
+		writeJSONRPCErrorStatus(w, http.StatusBadRequest, envelope.ID, events.NewEventsError(events.CodeHeaderMismatch, errMsg))
 		return true
 	}
 
@@ -654,9 +670,28 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	return true
 }
 
+func validateMcpNameHeader(headerValue, paramName string) string {
+	target := strings.TrimSpace(paramName)
+	if target == "" {
+		return ""
+	}
+	header := strings.TrimSpace(headerValue)
+	if header == "" {
+		return "missing Mcp-Name header"
+	}
+	if header != target {
+		return "Mcp-Name header does not match params.name"
+	}
+	return ""
+}
+
 func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, rpcErr *jsonrpc.Error) {
+	writeJSONRPCErrorStatus(w, http.StatusOK, id, rpcErr)
+}
+
+func writeJSONRPCErrorStatus(w http.ResponseWriter, status int, id json.RawMessage, rpcErr *jsonrpc.Error) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	payload := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      normalizedJSONRPCID(id),
