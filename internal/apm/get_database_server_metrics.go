@@ -20,7 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Cap outbound PromQL fan-out when db_system is omitted (all 8 exporters total 71 queries).
+// Cap outbound PromQL fan-out when db_system is omitted (71 queries across the 8 exporters, 91 when every variant also matches).
 const maxDBMetricConcurrency = 12
 
 type GetDatabaseServerMetricsArgs struct {
