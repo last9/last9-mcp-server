@@ -78,7 +78,7 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				escSvc, escEnv, timeRange, windowMin,
 			),
 			fmt.Sprintf(
-				`quantile_over_time(0.95, sum by (quantile, span_name, span_kind) (trace_endpoint_duration{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s]))`,
+				`quantile_over_time(0.95, (sum by (quantile, span_name, span_kind) (trace_endpoint_duration{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}))[%s:1m])`,
 				escSvc, escEnv, timeRange,
 			),
 			fmt.Sprintf(
@@ -91,7 +91,7 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				escSvc, escEnv, timeRange, windowMin,
 			),
 			fmt.Sprintf(
-				`quantile_over_time(0.95, sum by (quantile, span_name, db_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', db_system!='', env=~"%s"}[%s]))`,
+				`quantile_over_time(0.95, (sum by (quantile, span_name, db_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', db_system!='', env=~"%s"}))[%s:1m])`,
 				escSvc, escEnv, timeRange,
 			),
 			fmt.Sprintf(
@@ -119,7 +119,7 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				escSvc, escEnv, timeRange, windowMin,
 			),
 			fmt.Sprintf(
-				`quantile_over_time(0.95, sum by (quantile, span_name, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', env=~"%s"}[%s]))`,
+				`quantile_over_time(0.95, (sum by (quantile, span_name, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", span_kind='SPAN_KIND_CLIENT', env=~"%s"}))[%s:1m])`,
 				escSvc, escEnv, timeRange,
 			),
 			fmt.Sprintf(
@@ -145,7 +145,7 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				escSvc, escEnv, timeRange, windowMin,
 			),
 			fmt.Sprintf(
-				`quantile_over_time(0.95, sum by (quantile, span_name, messaging_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", messaging_system!='', span_kind='SPAN_KIND_PRODUCER', env=~"%s"}[%s]))`,
+				`quantile_over_time(0.95, (sum by (quantile, span_name, messaging_system, net_peer_name, rpc_system, span_kind) (trace_client_duration{service_name="%s", messaging_system!='', span_kind='SPAN_KIND_PRODUCER', env=~"%s"}))[%s:1m])`,
 				escSvc, escEnv, timeRange,
 			),
 			fmt.Sprintf(
