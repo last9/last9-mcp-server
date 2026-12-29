@@ -594,6 +594,51 @@ func TestWebhookDeliverRandomMessageIDAndDeliveryStatusObject(t *testing.T) {
 	}
 }
 
+func TestWebhookSubscribeReportsAPIDeliveryHistory(t *testing.T) {
+	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	const lastDeliveredAt = "2026-12-28T10:30:00Z"
+	for _, tc := range []struct {
+		apiLastError string
+		want         string
+	}{
+		{"request timeout", "timeout"},
+		{"dial tcp 10.0.0.1:443: connect: connection refused", "connection_refused"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/mcp_event_subscriptions") && r.Method == http.MethodPost {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id": "existing-subscription", "event_name": EventAlertStateChanged,
+						"delivery_status": "failing", "last_error": tc.apiLastError,
+						"last_delivered_at": lastDeliveredAt,
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []any{}})
+			}))
+			defer server.Close()
+			mgr := NewManager(server.Client(), testConfig(server.URL), nil)
+			mgr.SetSubscriptionStoreForTests(NewAPISubscriptionStore(server.Client(), testConfig(server.URL)))
+
+			sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+				ID:       "existing-subscription",
+				Name:     EventAlertStateChanged,
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://subscriber.example/hook", Secret: secret},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			status := sub.DeliveryStatus
+			if status == nil || status.LastError == nil || *status.LastError != tc.want {
+				t.Fatalf("deliveryStatus = %+v, want lastError %q", status, tc.want)
+			}
+			if status.LastDeliveryAt == nil || *status.LastDeliveryAt != lastDeliveredAt {
+				t.Fatalf("deliveryStatus.LastDeliveryAt = %v, want %q", status.LastDeliveryAt, lastDeliveredAt)
+			}
+		})
+	}
+}
+
 func TestCanonicalizeArgumentsKeepsLargeIntegersDistinct(t *testing.T) {
 	a, err := canonicalizeArguments(json.RawMessage(`{"limit":9007199254740993,"state":"firing"}`))
 	if err != nil {
