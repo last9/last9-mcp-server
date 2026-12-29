@@ -24,6 +24,8 @@ const (
 
 	// CodeInvalidParams indicates malformed inputs, cursors, URLs, secrets, or headers.
 	CodeInvalidParams int64 = -32602
+	// CodeUnauthorized is the user-token middleware's code for a missing, invalid or expired caller token.
+	CodeUnauthorized int64 = -32001
 	// CodeNotFound indicates an unknown event type or missing subscription.
 	CodeNotFound int64 = -32023
 	// CodeForbidden indicates the principal is not authorized for the event or arguments.
@@ -109,10 +111,11 @@ type PollEventsResult struct {
 // StreamEventsParams are the parameters for events/stream.
 type StreamEventsParams struct {
 	mcp.ParamsBase
-	Name        string          `json:"name"`
-	Arguments   json.RawMessage `json:"arguments,omitempty"`
-	Cursor      *string         `json:"cursor,omitempty"`
-	HeartbeatMs int64           `json:"heartbeatMs,omitempty"`
+	Name           string          `json:"name"`
+	Arguments      json.RawMessage `json:"arguments,omitempty"`
+	Cursor         *string         `json:"cursor,omitempty"`
+	HeartbeatMs    int64           `json:"heartbeatMs,omitempty"`
+	SubscriptionID any             `json:"-"`
 }
 
 // StreamEventsResult is the terminal response payload for events/stream.
@@ -177,9 +180,21 @@ type HeartbeatNotificationParams struct {
 	Meta   map[string]any `json:"_meta,omitempty"`
 }
 
+// ErrorNotificationDetail carries the JSON-RPC error object inside notifications/events/error.
+type ErrorNotificationDetail struct {
+	Code    int64           `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
 // ErrorNotificationParams is sent as notifications/events/error on transient upstream failures.
 type ErrorNotificationParams struct {
-	Code    int64          `json:"code"`
-	Message string         `json:"message"`
-	Meta    map[string]any `json:"_meta,omitempty"`
+	Error ErrorNotificationDetail `json:"error"`
+	Meta  map[string]any          `json:"_meta,omitempty"`
+}
+
+// TerminatedNotificationParams is sent as notifications/events/terminated when the server ends a stream.
+type TerminatedNotificationParams struct {
+	Error ErrorNotificationDetail `json:"error"`
+	Meta  map[string]any          `json:"_meta,omitempty"`
 }

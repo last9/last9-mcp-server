@@ -10,9 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `create_notification_channel` (`destination`, `webhook_headers`) and `update_loop` (`params`) mark the arguments that carry credentials as `writeOnly`, JSON Schema's flag for secrets. Clients that honor it can hide PagerDuty and Opsgenie keys and webhook URLs when they show a call for approval; for `update_loop` that hides every parameter override, since scoped keys such as `notify.url` and `config.headers` can carry them too. When one of these two tools refuses an argument of the wrong type, the error names the argument and no longer quotes its value (#1062).
 
+### Fixed
+- `events/stream` notifications now match the SEP-3415 shapes, so spec-following clients can track push streams. Every frame's `_meta["io.modelcontextprotocol/subscriptionId"]`, and the final `events/stream` result's, is the stream request's own JSON-RPC `id` over stdio and HTTP. `notifications/events/error` nests `code`, `message` and `data` under `error`. A rejected token (HTTP 401/403) or an event that is no longer served ends the stream with `notifications/events/terminated`, while other upstream failures still send a retryable `error`. A mid-stream gap (`state_overflow`, `cursor_expired`) sends one fresh `notifications/events/active` with `truncated: true` and then resumes from the new cursor, so the stream keeps delivering events and heartbeats, and the granted `heartbeatMs` is never shorter than the poll interval (#1065).
+
 ## [0.28.0] - 2026-12-28
 
 ### Added
+- `list_loop_runbooks` lists published, enabled Loops that opted in as runbooks (`runbook.enabled`), with slug, summary, declared inputs and whether live runs are allowed. `run_loop_runbook` runs one by slug or loop id: it checks required inputs and their declared types before calling the API, defaults to `dry_run=true`, and refuses `dry_run=false` unless the runbook sets `allowLiveRun`. It is a write tool, hidden in read-only mode (#1022).
 - `get_loop_run` (`loops` toolset, read-only) fetches one Loop run as a compact summary (`steps[]` with `status`, `duration_ms`, `error`, `warning` and a truncated `output_preview`); pass `step_id` (step id or `node_id`) for that step's full input and output. `get_loops_status` now also returns up to 10 sorted `sample_slack_channels` and `sample_github_repos` from the readiness calls it already makes (#1021).
 
 ### Fixed
@@ -36,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_exceptions` and the exception root-cause workflow now tell agents to check `get_exceptions` first even when the request already names the service and exception type. Agents used to go straight to traces and miss the counts, affected spans and first/last seen times (#1036).
 
 ### Changed
+- `get_logs` caches attribute discovery for unparsed `attributes['...']` references in 1-minute buckets and checks only the last 60 minutes up to now first (a future `end_time` is clamped), rechecking the full requested window before rejecting a field, so repeated rolling lookbacks reuse one discovery (#1011).
 - Log tools (`get_service_logs`, `get_logs`, `get_log_patterns`, `get_emerging_log_patterns`, `get_log_attributes`, `get_related_logs`) do less work per call: service-log metadata, the raw-result byte budget and summary sizing no longer re-marshal JSON on every step, pattern text skips a full JSON decode for plain ASCII bodies, and attribute and related-log formatting are linear. Output is byte-identical (#995).
 - `get_service_summary`, `get_metric_status`, `analyze_change_impact` (golden signals and started alerts), and `get_loops_status` readiness now run their independent upstream queries concurrently, with unchanged output and error precedence. `get_database_server_metrics` caps its existence probes and key-metric queries at 12 in flight (instead of up to 71 at once) and probes each metric prefix with a single-value lookup; it now lists `databases[]` sorted by `db_system` instead of in completion order (#1012).
 - `get_service_performance_details` builds its default summary (without `include_series`) in milliseconds instead of seconds on long, many-series windows: change-point search is linear per series, and only the top-ranked series are fully summarized. The response is unchanged (#987).
@@ -71,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `last9.changelog.published` skips feed links whose path leaves `/changelog/` through `..` segments or contains a backslash (#977).
 - `create_dashboard` now tells agents that a panel count given by the user is exact. Asked for five panels, agents sometimes created six or more (#1034).
 - `get_service_operations_summary` now returns a `hint` when `limit` cuts the list. The kept operations are the busiest by requests per minute, so an agent asked for the slowest ones could report the busiest instead; the hint tells it to omit `limit` and sort all operations (#1033).
 - `get_alerts` again says how to ask for all states and how to turn a past interval into `time_iso` and `window`. The shortened description made agents send `state: "all"`, which the server rejects, or decline an interval that one call can answer (#1030).
