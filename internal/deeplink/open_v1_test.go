@@ -50,7 +50,7 @@ func TestBuildOpenV1Link_fixtures(t *testing.T) {
 	for _, tc := range file.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			if tc.Version != OpenV1Version {
-				return
+				t.Skipf("reader-only case: the encoder only emits %s links, so version %q never reaches it", OpenV1Version, tc.Version)
 			}
 			params := map[string]string{}
 			var series []string
