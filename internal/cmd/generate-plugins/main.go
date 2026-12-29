@@ -231,7 +231,8 @@ func skillServed(skill string, selected toolsets.Set, known map[string]bool) (bo
 	if err := yaml.Unmarshal([]byte(parts[1]), &frontmatter); err != nil {
 		return false, fmt.Errorf("%s: %w", skill, err)
 	}
-	if !slices.ContainsFunc(strings.Fields(frontmatter.Metadata.Toolsets), selected.Includes) {
+	rawToolsets := strings.Fields(frontmatter.Metadata.Toolsets)
+	if !slices.Contains(rawToolsets, "none") && !slices.ContainsFunc(rawToolsets, selected.Includes) {
 		return false, nil
 	}
 	served := true
