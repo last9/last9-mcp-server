@@ -158,7 +158,7 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		extra := req.GetExtra()
 		if extra != nil && extra.Header != nil {
-			if header := strings.TrimSpace(extra.Header.Get(events.EventNameHeader)); header != "" {
+			if header := extra.Header.Get(events.EventNameHeader); strings.TrimSpace(header) != "" {
 				var target string
 				if mcp.HasParams(req) {
 					switch p := req.GetParams().(type) {
@@ -170,8 +170,8 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 						target = p.Name
 					}
 				}
-				if target != "" && header != strings.TrimSpace(target) {
-					return nil, events.NewEventsError(events.CodeInvalidParams, "Mcp-Name header does not match params.name")
+				if errMsg := validateMcpNameHeader(header, target); errMsg != "" {
+					return nil, events.NewEventsError(events.CodeHeaderMismatch, errMsg)
 				}
 			}
 		}
