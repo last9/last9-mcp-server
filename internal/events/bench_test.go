@@ -350,7 +350,14 @@ func TestCursorContinuationWireCompatAndPoolSafety(t *testing.T) {
 		BoundaryTarget: "target",
 		State:          map[string]string{"b<2": "v&1", "a\"1": "ok\t!"},
 		Overflow:       true,
+		LowerBoundMs:   654321,
 		Continuation:   "cont",
+	}
+	// Every field must be set, so a field the hand-written encoder skips fails here.
+	for i, field := range reflect.VisibleFields(reflect.TypeOf(special)) {
+		if reflect.ValueOf(special).Field(i).IsZero() {
+			t.Fatalf("special cursorState leaves %s unset; set it so the encoder parity check covers it", field.Name)
+		}
 	}
 	wantJSON, err := json.Marshal(special)
 	if err != nil {
