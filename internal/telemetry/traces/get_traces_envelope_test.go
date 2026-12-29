@@ -13,20 +13,29 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var nonEmptyServiceFilter = []map[string]interface{}{
-	{"type": "filter", "query": map[string]interface{}{"$neq": []interface{}{"ServiceName", ""}}},
+// Pipeline fixtures are built per call: the handler sanitizes a pipeline in
+// place, and a cancelled chunk of an earlier call may still be reading it.
+
+func nonEmptyServiceFilter() []map[string]interface{} {
+	return []map[string]interface{}{
+		{"type": "filter", "query": map[string]interface{}{"$neq": []interface{}{"ServiceName", ""}}},
+	}
 }
 
-var exactTraceIDFilter = []map[string]interface{}{
-	{"type": "filter", "query": map[string]interface{}{
-		"$and": []interface{}{map[string]interface{}{"$eq": []interface{}{"TraceId", "ea8148dece205073096e4ad48145b08a"}}},
-	}},
+func exactTraceIDFilter() []map[string]interface{} {
+	return []map[string]interface{}{
+		{"type": "filter", "query": map[string]interface{}{
+			"$and": []interface{}{map[string]interface{}{"$eq": []interface{}{"TraceId", "ea8148dece205073096e4ad48145b08a"}}},
+		}},
+	}
 }
 
-var avgDurationAggregate = []map[string]interface{}{
-	{"type": "aggregate", "aggregates": []interface{}{
-		map[string]interface{}{"function": map[string]interface{}{"$avg": []interface{}{"Duration"}}, "as": "avg"},
-	}},
+func avgDurationAggregate() []map[string]interface{} {
+	return []map[string]interface{}{
+		{"type": "aggregate", "aggregates": []interface{}{
+			map[string]interface{}{"function": map[string]interface{}{"$avg": []interface{}{"Duration"}}, "as": "avg"},
+		}},
+	}
 }
 
 func callGetTraces(t *testing.T, handler http.HandlerFunc, args GetTracesArgs) *mcp.CallToolResult {
@@ -46,7 +55,7 @@ func callGetTraces(t *testing.T, handler http.HandlerFunc, args GetTracesArgs) *
 }
 
 func TestGetTracesSingleRequestPathsProbeOnePastLimit(t *testing.T) {
-	for name, pipeline := range map[string][]map[string]interface{}{
+	for name, pipeline := range map[string]func() []map[string]interface{}{
 		"exact trace id": exactTraceIDFilter,
 		"aggregate":      avgDurationAggregate,
 	} {
@@ -58,7 +67,7 @@ func TestGetTracesSingleRequestPathsProbeOnePastLimit(t *testing.T) {
 			result := callGetTraces(t, func(w http.ResponseWriter, r *http.Request) {
 				limits = append(limits, r.URL.Query().Get("limit"))
 				_, _ = w.Write([]byte(traceAPIResponse(tc.returned)))
-			}, GetTracesArgs{TracejsonQuery: pipeline, LookbackMinutes: 30, Limit: 3})
+			}, GetTracesArgs{TracejsonQuery: pipeline(), LookbackMinutes: 30, Limit: 3})
 
 			if len(limits) != 1 || limits[0] != "4" {
 				t.Fatalf("%s: requested limits = %v, want one request for limit+1", name, limits)
@@ -80,7 +89,7 @@ func TestGetTracesChunkedMarksUnqueriedWindowPartial(t *testing.T) {
 		rec.add(r.URL.Query())
 		_, _ = w.Write([]byte(traceAPIResponse(1)))
 	}, GetTracesArgs{
-		TracejsonQuery: nonEmptyServiceFilter,
+		TracejsonQuery: nonEmptyServiceFilter(),
 		StartTimeISO:   "1970-01-01T00:00:00Z",
 		EndTimeISO:     "1970-01-01T01:30:00Z",
 		Limit:          5,
@@ -102,7 +111,7 @@ func TestGetTracesChunkedMarksUnqueriedWindowPartial(t *testing.T) {
 func TestGetTracesCompleteResultHasNoEnvelopeBlock(t *testing.T) {
 	result := callGetTraces(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(traceAPIResponse(2)))
-	}, GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter, LookbackMinutes: 30, Limit: 3})
+	}, GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter(), LookbackMinutes: 30, Limit: 3})
 
 	if len(result.Content) != 1 {
 		t.Fatalf("content blocks = %d, want only the payload", len(result.Content))
@@ -115,7 +124,7 @@ func TestGetTracesCompleteResultHasNoEnvelopeBlock(t *testing.T) {
 func TestGetTracesEmptyFilterResultHintsDiscovery(t *testing.T) {
 	result := callGetTraces(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(traceAPIResponse(0)))
-	}, GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter, LookbackMinutes: 30})
+	}, GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter(), LookbackMinutes: 30})
 
 	env := utils.GetResultEnvelope(t, result)
 	if len(env.Hints) != 1 || !strings.Contains(env.Hints[0], "get_trace_attributes_for_pipeline") {
@@ -126,7 +135,7 @@ func TestGetTracesEmptyFilterResultHintsDiscovery(t *testing.T) {
 func TestGetTracesEmptyAggregateAddsNoHint(t *testing.T) {
 	result := callGetTraces(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(traceAPIResponse(0)))
-	}, GetTracesArgs{TracejsonQuery: avgDurationAggregate, LookbackMinutes: 30})
+	}, GetTracesArgs{TracejsonQuery: avgDurationAggregate(), LookbackMinutes: 30})
 
 	if env := utils.GetResultEnvelope(t, result); !env.IsEmpty() {
 		t.Fatalf("envelope = %+v, want empty for an aggregate", env)
@@ -136,7 +145,7 @@ func TestGetTracesEmptyAggregateAddsNoHint(t *testing.T) {
 func TestGetTracesWarnsWhenLimitIsCapped(t *testing.T) {
 	result := callGetTraces(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(traceAPIResponse(1)))
-	}, GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter, LookbackMinutes: 30, Limit: 500})
+	}, GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter(), LookbackMinutes: 30, Limit: 500})
 
 	env := utils.GetResultEnvelope(t, result)
 	if len(env.Hints) != 1 || !strings.Contains(env.Hints[0], "500") || !strings.Contains(env.Hints[0], "50") {
@@ -152,7 +161,7 @@ func TestGetTracesTrimsOversizedResponse(t *testing.T) {
 		}
 		body, _ := json.Marshal(map[string]any{"data": map[string]any{"result": items}})
 		_, _ = w.Write(body)
-	}, GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter, LookbackMinutes: 30})
+	}, GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter(), LookbackMinutes: 30})
 
 	text := result.Content[0].(*mcp.TextContent).Text
 	if len(text) > utils.MaxResultTextBytes {

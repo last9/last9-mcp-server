@@ -48,9 +48,9 @@ func TestGetTracesGuardrailEnforceRejectNeverQueries(t *testing.T) {
 		reason   string
 	}{
 		{"unscoped window over the cap", `{"data":{"bytes":10}}`,
-			GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter, LookbackMinutes: twoDaysMinutes}, guardrail.ReasonRangeTooWide},
+			GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter(), LookbackMinutes: twoDaysMinutes}, guardrail.ReasonRangeTooWide},
 		{"unscoped scan over the scope threshold", `{"data":{"bytes":1001}}`,
-			GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter, LookbackMinutes: 60}, guardrail.ReasonUnscopedQuery},
+			GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter(), LookbackMinutes: 60}, guardrail.ReasonUnscopedQuery},
 		{"scoped scan over the budget", `{"data":{"bytes":5001}}`,
 			GetTracesArgs{TracejsonQuery: serviceSpanFilter, LookbackMinutes: 60}, guardrail.ReasonScanBudgetExceeded},
 	}
@@ -86,7 +86,7 @@ func TestGetTracesGuardrailShadowRunsAndHints(t *testing.T) {
 
 func TestGetTracesGuardrailOffSkipsEstimate(t *testing.T) {
 	s := newGuardrailServer(t, http.StatusOK, `{"data":{"bytes":5001}}`)
-	result := callGuardedGetTraces(t, s, guardrail.ModeOff, GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter, LookbackMinutes: twoDaysMinutes})
+	result := callGuardedGetTraces(t, s, guardrail.ModeOff, GetTracesArgs{TracejsonQuery: nonEmptyServiceFilter(), LookbackMinutes: twoDaysMinutes})
 
 	if result.IsError || s.EstimateCalls.Load() != 0 || s.QueryCalls.Load() == 0 {
 		t.Fatalf("isError=%v estimates=%d queries=%d", result.IsError, s.EstimateCalls.Load(), s.QueryCalls.Load())
