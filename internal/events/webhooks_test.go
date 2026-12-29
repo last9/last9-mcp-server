@@ -88,7 +88,13 @@ func TestAPISubscriptionStoreReportsUncertainWriteOutcome(t *testing.T) {
 	}
 	for name, fault := range faults {
 		t.Run(name, func(t *testing.T) {
-			server := httptest.NewServer(fault)
+			var testPosts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sub-1/test") {
+					testPosts.Add(1)
+				}
+				fault(w, r)
+			}))
 			defer server.Close()
 			store := NewAPISubscriptionStore(server.Client(), testConfig(server.URL))
 
@@ -96,6 +102,11 @@ func TestAPISubscriptionStoreReportsUncertainWriteOutcome(t *testing.T) {
 			_, createWithoutID := store.CreateOrRefresh(context.Background(), SubscriptionRecord{EventName: EventChangeEventRecorded})
 			deleteErr := store.Delete(context.Background(), "sub-1")
 			_, testErr := store.Test(context.Background(), "sub-1")
+			// Each test POST makes the backend send a synthetic event, so a
+			// lost response must never be retried behind the caller's back.
+			if got := testPosts.Load(); got != 1 {
+				t.Errorf("events/test sent %d test POSTs, want exactly 1", got)
+			}
 			cases := []struct {
 				name string
 				err  error
