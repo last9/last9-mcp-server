@@ -609,7 +609,7 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 		return false
 	}
 	if !supportsEventsProtocol(strings.TrimSpace(r.Header.Get("Mcp-Protocol-Version"))) {
-		writeJSONRPCError(w, envelope.ID, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "method not found"})
+		writeJSONRPCError(w, envelope.ID, eventsProtocolRequiredError(envelope.Method))
 		return true
 	}
 
