@@ -291,9 +291,9 @@ func validateOpenV1Chart(spec TargetV1Schema, query url.Values) error {
 	return nil
 }
 
-// BuildServiceOverviewLink returns an /open/v1 overview link when enabled, else legacy service link.
+// BuildServiceOverviewLink returns an /open/v1 overview link, falling back to legacy if invalid.
 func (b *Builder) BuildServiceOverviewLink(fromMs, toMs int64, service, env string) string {
-	if b.useOpenV1 && strings.TrimSpace(service) != "" {
+	if strings.TrimSpace(service) != "" {
 		if link, err := b.BuildOpenV1Link(OpenV1Request{
 			Target: "service.overview",
 			Params: nonEmptyMap(map[string]string{"service": service, "env": APMCatalogEnvExact(env)}),
@@ -306,9 +306,9 @@ func (b *Builder) BuildServiceOverviewLink(fromMs, toMs int64, service, env stri
 	return b.BuildAPMServiceLink(fromMs, toMs, service, env, "")
 }
 
-// BuildServiceOperationsLink returns an /open/v1 operations link when enabled, else legacy tab link.
+// BuildServiceOperationsLink returns an /open/v1 operations link, falling back to legacy if invalid.
 func (b *Builder) BuildServiceOperationsLink(fromMs, toMs int64, service, env string) string {
-	if b.useOpenV1 && strings.TrimSpace(service) != "" {
+	if strings.TrimSpace(service) != "" {
 		if link, err := b.BuildOpenV1Link(OpenV1Request{
 			Target: "service.operations",
 			Params: nonEmptyMap(map[string]string{"service": service, "env": APMCatalogEnvExact(env)}),
@@ -321,9 +321,9 @@ func (b *Builder) BuildServiceOperationsLink(fromMs, toMs int64, service, env st
 	return b.BuildAPMServiceLink(fromMs, toMs, service, env, "operations")
 }
 
-// BuildServiceChartLink returns an /open/v1 service.chart link when enabled, else legacy overview link.
+// BuildServiceChartLink returns an /open/v1 service.chart link, falling back to legacy if invalid.
 func (b *Builder) BuildServiceChartLink(fromMs, toMs int64, service, env, chart, signal string) string {
-	if b.useOpenV1 && strings.TrimSpace(service) != "" && strings.TrimSpace(chart) != "" {
+	if strings.TrimSpace(service) != "" && strings.TrimSpace(chart) != "" {
 		if link, err := b.BuildOpenV1Link(OpenV1Request{
 			Target: "service.chart",
 			Params: nonEmptyMap(map[string]string{
@@ -341,8 +341,8 @@ func (b *Builder) BuildServiceChartLink(fromMs, toMs int64, service, env, chart,
 	return b.BuildAPMServiceLink(fromMs, toMs, service, env, "")
 }
 
-// BuildOperationDetailLink returns an /open/v1 operation.detail link when enabled,
-// else a legacy /service-catalog/{service}/{operation} URL.
+// BuildOperationDetailLink returns an /open/v1 operation.detail link,
+// falling back to a legacy /service-catalog/{service}/{operation} URL if validation fails.
 func (b *Builder) BuildOperationDetailLink(fromMs, toMs int64, op OperationIdentity) string {
 	service := strings.TrimSpace(op.Service)
 	operation := strings.TrimSpace(op.Operation)
@@ -350,23 +350,21 @@ func (b *Builder) BuildOperationDetailLink(fromMs, toMs int64, op OperationIdent
 	if service == "" || operation == "" {
 		return b.BuildServiceOperationsLink(fromMs, toMs, service, env)
 	}
-	if b.useOpenV1 {
-		if link, err := b.BuildOpenV1Link(OpenV1Request{
-			Target: "operation.detail",
-			Params: nonEmptyMap(map[string]string{
-				"service":         service,
-				"env":             env,
-				"operation":       operation,
-				"operation_type":  op.OperationType,
-				"operation_name":  op.OperationName,
-				"operation_value": op.OperationValue,
-				"net_peer_name":   op.NetPeerName,
-			}),
-			FromMs: fromMs,
-			ToMs:   toMs,
-		}); err == nil {
-			return link
-		}
+	if link, err := b.BuildOpenV1Link(OpenV1Request{
+		Target: "operation.detail",
+		Params: nonEmptyMap(map[string]string{
+			"service":         service,
+			"env":             env,
+			"operation":       operation,
+			"operation_type":  op.OperationType,
+			"operation_name":  op.OperationName,
+			"operation_value": op.OperationValue,
+			"net_peer_name":   op.NetPeerName,
+		}),
+		FromMs: fromMs,
+		ToMs:   toMs,
+	}); err == nil {
+		return link
 	}
 	params := url.Values{}
 	if fromMs > 0 && toMs > fromMs {

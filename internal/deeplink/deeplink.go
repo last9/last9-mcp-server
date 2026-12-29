@@ -45,7 +45,6 @@ type Builder struct {
 	host      string
 	orgSlug   string
 	clusterID string
-	useOpenV1 bool
 }
 
 // NewBuilder creates a deep link builder targeting DefaultAppHost.
@@ -60,9 +59,7 @@ func NewBuilderWithHost(host, orgSlug, clusterID string) *Builder {
 
 // NewBuilderForConfig creates a deep link builder using cfg's API host and org/cluster scope.
 func NewBuilderForConfig(cfg models.Config) *Builder {
-	b := NewBuilderWithHost(hostFromConfig(cfg), cfg.OrgSlug, cfg.ClusterID)
-	b.useOpenV1 = cfg.EnableOpenV1DeepLinks
-	return b
+	return NewBuilderWithHost(hostFromConfig(cfg), cfg.OrgSlug, cfg.ClusterID)
 }
 
 func hostFromConfig(cfg models.Config) string {
