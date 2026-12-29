@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -94,7 +96,7 @@ func fetchChangelog(ctx context.Context, client *http.Client, feedURL string) ([
 	for _, item := range feed.Items {
 		// The site feed also carries blog posts and event pages.
 		link := strings.TrimSpace(item.Link)
-		if !strings.HasPrefix(link, changelogPageURL) {
+		if !isChangelogLink(link) {
 			continue
 		}
 		publishedAt, err := http.ParseTime(strings.TrimSpace(item.PubDate))
@@ -114,23 +116,33 @@ func fetchChangelog(ctx context.Context, client *http.Client, feedURL string) ([
 	return entries, nil
 }
 
+// isChangelogLink reports whether link stays under the changelog once dot segments resolve.
+func isChangelogLink(link string) bool {
+	if !strings.HasPrefix(link, changelogPageURL) || strings.Contains(link, `\`) {
+		return false
+	}
+	u, err := url.Parse(link)
+	// An encoded %5c decodes to a backslash, which some servers also treat as "/".
+	return err == nil && !strings.Contains(u.Path, `\`) && strings.HasPrefix(path.Clean(u.Path)+"/", "/changelog/")
+}
+
 func (m *Manager) pollChangelog(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
 	entries, err := m.changelog.load(ctx, m.httpClient, in.now)
 	if err != nil {
 		return nil, in.previous, err
 	}
 	next := cloneCursorState(in.previous, in.now)
+	seen := newSeenTracker(next.Seen, maxSeenIDs)
 	var events []EventOccurrence
 	for _, entry := range entries {
+		if in.now.Sub(entry.publishedAt) > changelogLookback {
+			continue
+		}
 		eventID := deterministicID("clg", entry.url)
-		if in.now.Sub(entry.publishedAt) > changelogLookback || hasSeenID(next.Seen, eventID) {
+		if !seen.add(eventID) || in.bootstrap {
 			continue
 		}
-		next.Seen = appendSeenID(next.Seen, eventID)
-		if in.bootstrap {
-			continue
-		}
-		events = appendOccurrence(events, next, EventOccurrence{
+		events = appendOccurrenceWithDelta(events, nil, EventOccurrence{
 			EventID:   eventID,
 			Name:      EventChangelogPublished,
 			Timestamp: entry.publishedAt.Format(time.RFC3339),
@@ -141,5 +153,6 @@ func (m *Manager) pollChangelog(ctx context.Context, in pollSourceInput) ([]Even
 			},
 		})
 	}
+	next.Seen = seen.slice()
 	return events, next, nil
 }

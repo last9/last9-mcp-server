@@ -124,7 +124,7 @@ func TestDiagnoseErrorRateChecksLogNoveltyBeforeRawLines(t *testing.T) {
 		"below_min_count_patterns",
 		"sample_limit_reached",
 		// Error triage compares error templates, but severity_filters drop body-level lines when severity_set is none or partial.
-		`Only when severity_set is "all", FILTER is severity_filters=["error", "fatal", "critical"]`,
+		`When severity_set is "all", FILTER is severity_filters=["error", "fatal", "critical"] and NEVER pass body_filters`,
 		// Unfiltered, info and debug churn can fill the sample and top_n and fold error templates into other.
 		`When severity_set is none or partial`,
 		`body_filters=["error", "exception", "fatal"]`,
@@ -135,6 +135,37 @@ func TestDiagnoseErrorRateChecksLogNoveltyBeforeRawLines(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("template should contain %q:\n%s", want, got)
 		}
+	}
+}
+
+// An unconditional count aggregate after get_log_patterns already named the
+// dominant error spent turns and pushed runs past max_turns.
+func TestDiagnoseErrorRateAggregatesOnlyWhenPatternsMissedTheDominantError(t *testing.T) {
+	res, err := DiagnoseErrorRate.Handler(context.Background(), &mcp.GetPromptRequest{
+		Params: &mcp.GetPromptParams{Arguments: map[string]string{"service": "checkout", "time": "1h", "env": "prod"}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := res.Messages[0].Content.(*mcp.TextContent).Text
+	if !strings.Contains(got, "Then, only if `get_log_patterns` did not already identify the dominant error, AGGREGATE FIRST") {
+		t.Errorf("the log count aggregate must be conditional on get_log_patterns missing the dominant error:\n%s", got)
+	}
+}
+
+// Read-only servers list fewer tools, and models there reported from exceptions
+// alone without making the log-pattern calls.
+func TestDiagnoseErrorRateHoldsTheReportUntilBothLogPatternCallsReturn(t *testing.T) {
+	res, err := DiagnoseErrorRate.Handler(context.Background(), &mcp.GetPromptRequest{
+		Params: &mcp.GetPromptParams{Arguments: map[string]string{"service": "checkout", "time": "1h", "env": "prod"}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := res.Messages[0].Content.(*mcp.TextContent).Text
+	gate := strings.Index(got, `Unless telemetry.logs == "absent", do not write the report until both step 5 log-pattern calls have returned.`)
+	if report := strings.Index(got, "Report the dominant error"); gate < 0 || report < gate {
+		t.Errorf("the report must wait for both log-pattern calls:\n%s", got)
 	}
 }
 
