@@ -157,7 +157,38 @@ type SubscribeEventsResult struct {
 // UnsubscribeEventsParams are the parameters for events/unsubscribe.
 type UnsubscribeEventsParams struct {
 	mcp.ParamsBase
-	ID string `json:"id"`
+	ID          string `json:"id"`
+	idNotString bool
+}
+
+func (p *UnsubscribeEventsParams) UnmarshalJSON(data []byte) error {
+	var err error
+	p.ParamsBase, p.ID, p.idNotString, err = decodeSubscriptionIDParams(data)
+	return err
+}
+
+// subscriptionIDWire keeps id raw so a non-string id reaches the handler: the
+// SDK's own decode error echoes the raw params, _meta included, to the caller.
+type subscriptionIDWire struct {
+	mcp.ParamsBase
+	ID json.RawMessage `json:"id"`
+}
+
+// decodeSubscriptionIDParams returns _meta, the id, and whether id was a JSON
+// value other than a string or null.
+func decodeSubscriptionIDParams(data []byte) (mcp.ParamsBase, string, bool, error) {
+	var wire subscriptionIDWire
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return mcp.ParamsBase{}, "", false, err
+	}
+	var id *string
+	if len(wire.ID) > 0 && json.Unmarshal(wire.ID, &id) != nil {
+		return wire.ParamsBase, "", true, nil
+	}
+	if id == nil {
+		return wire.ParamsBase, "", false, nil
+	}
+	return wire.ParamsBase, *id, false, nil
 }
 
 // UnsubscribeEventsResult is the response payload for events/unsubscribe.
@@ -197,7 +228,14 @@ type ListSubscriptionsResult struct {
 // TestEventParams are the parameters for events/test.
 type TestEventParams struct {
 	mcp.ParamsBase
-	ID string `json:"id"`
+	ID          string `json:"id"`
+	idNotString bool
+}
+
+func (p *TestEventParams) UnmarshalJSON(data []byte) error {
+	var err error
+	p.ParamsBase, p.ID, p.idNotString, err = decodeSubscriptionIDParams(data)
+	return err
 }
 
 // TestEventResult is the response payload for events/test.

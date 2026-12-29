@@ -233,6 +233,41 @@ func TestReadOnlyEventsListSubscriptionsWithoutSecretsAndHideTest(t *testing.T) 
 	}
 }
 
+type anyIDParams struct {
+	mcp.ParamsBase
+	ID any `json:"id"`
+}
+
+func TestEventsTestNonStringIDDoesNotEchoParams(t *testing.T) {
+	server, err := buildServer(testToolRegistrationConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "non-string-id", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*anyIDParams, *events.TestEventResult](client, "events/test"); err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	params := &anyIDParams{ID: 123}
+	params.Meta = mcp.Meta{"note": "sentinel-meta"}
+	_, err = mcp.CallCustomMethod[*anyIDParams, *events.TestEventResult](context.Background(), cs, "events/test", params)
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams || rpcErr.Message != "id must be a string" {
+		t.Fatalf("events/test error = %v, want invalid params %q", err, "id must be a string")
+	}
+}
+
 func TestCallerContextSetsTokenAndIdentity(t *testing.T) {
 	ctx := callerContext(context.Background(), "caller-token", true)
 	if token, ok := auth.RequestTokenFromContext(ctx); !ok || token != "caller-token" {

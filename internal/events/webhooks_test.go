@@ -665,3 +665,30 @@ func TestTestSubscriptionRejectsMissingID(t *testing.T) {
 		}
 	}
 }
+
+// The SDK's own decode error echoes the raw params, _meta included, so a
+// non-string id must decode and be refused by the handler instead.
+func TestSubscriptionIDMethodsRejectNonStringIDWithoutEcho(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(NewMemorySubscriptionStore())
+	raw := []byte(`{"id":123,"_meta":{"note":"sentinel-meta"}}`)
+
+	var testParams TestEventParams
+	var unsubscribeParams UnsubscribeEventsParams
+	for name, params := range map[string]any{"events/test": &testParams, "events/unsubscribe": &unsubscribeParams} {
+		if err := json.Unmarshal(raw, params); err != nil {
+			t.Fatalf("%s: decoding a non-string id failed, so the SDK would echo the params: %v", name, err)
+		}
+	}
+	_, testErr := mgr.TestSubscription(context.Background(), &testParams)
+	_, unsubscribeErr := mgr.Unsubscribe(context.Background(), &unsubscribeParams)
+	for name, err := range map[string]error{"events/test": testErr, "events/unsubscribe": unsubscribeErr} {
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams || rpcErr.Message != "id must be a string" {
+			t.Errorf("%s error = %v, want invalid params %q", name, err, "id must be a string")
+		}
+	}
+	if testParams.Meta["note"] != "sentinel-meta" {
+		t.Errorf("_meta = %v, want it decoded", testParams.Meta)
+	}
+}

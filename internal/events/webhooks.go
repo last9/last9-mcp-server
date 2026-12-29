@@ -657,10 +657,13 @@ func (m *Manager) ListSubscriptions(ctx context.Context) (*ListSubscriptionsResu
 }
 
 func (m *Manager) TestSubscription(ctx context.Context, params *TestEventParams) (*TestEventResult, error) {
-	if params == nil || strings.TrimSpace(params.ID) == "" {
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id"}
+	if params == nil {
+		return nil, errMissingSubscriptionID
 	}
-	id := strings.TrimSpace(params.ID)
+	id, err := requiredSubscriptionID(params.ID, params.idNotString)
+	if err != nil {
+		return nil, err
+	}
 	tester, ok := m.store.(interface {
 		Test(ctx context.Context, id string) (TestEventResult, error)
 	})
@@ -737,13 +740,29 @@ func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEven
 
 // Unsubscribe removes an active webhook subscription.
 func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsParams) (*UnsubscribeEventsResult, error) {
-	if params == nil || strings.TrimSpace(params.ID) == "" {
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id"}
+	if params == nil {
+		return nil, errMissingSubscriptionID
 	}
-	if err := m.store.Delete(ctx, strings.TrimSpace(params.ID)); err != nil {
+	id, err := requiredSubscriptionID(params.ID, params.idNotString)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.store.Delete(ctx, id); err != nil {
 		return nil, err
 	}
 	return &UnsubscribeEventsResult{ResultType: "complete"}, nil
+}
+
+var errMissingSubscriptionID = &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id"}
+
+func requiredSubscriptionID(id string, idNotString bool) (string, error) {
+	if idNotString {
+		return "", &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "id must be a string"}
+	}
+	if id = strings.TrimSpace(id); id == "" {
+		return "", errMissingSubscriptionID
+	}
+	return id, nil
 }
 
 // DispatchWebhooksOnce polls active webhook subscriptions and delivers pending occurrences.
