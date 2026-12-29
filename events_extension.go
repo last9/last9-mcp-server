@@ -78,6 +78,14 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		return err
 	}
 
+	if err := mcp.AddReceivingCustomMethod(in.server, "events/subscriptions/list", func(
+		ctx context.Context, _ *mcp.ServerSession, _ *events.ListSubscriptionsParams,
+	) (*events.ListSubscriptionsResult, error) {
+		return in.manager.ListSubscriptions(ctx)
+	}); err != nil {
+		return err
+	}
+
 	if err := mcp.AddReceivingCustomMethod(in.server, "events/poll", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.PollEventsParams,
 	) (*events.PollEventsResult, error) {
@@ -126,6 +134,14 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		return err
 	}
 
+	if err := mcp.AddReceivingCustomMethod(in.server, "events/test", func(
+		ctx context.Context, _ *mcp.ServerSession, params *events.TestEventParams,
+	) (*events.TestEventResult, error) {
+		return in.manager.TestSubscription(ctx, params)
+	}); err != nil {
+		return err
+	}
+
 	return mcp.AddReceivingCustomMethod(in.server, "events/unsubscribe", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.UnsubscribeEventsParams,
 	) (*events.UnsubscribeEventsResult, error) {
@@ -142,7 +158,7 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		extra := req.GetExtra()
 		if extra != nil && extra.Header != nil {
-			if header := strings.TrimSpace(extra.Header.Get(events.EventNameHeader)); header != "" {
+			if header := extra.Header.Get(events.EventNameHeader); strings.TrimSpace(header) != "" {
 				var target string
 				if mcp.HasParams(req) {
 					switch p := req.GetParams().(type) {
@@ -154,8 +170,8 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 						target = p.Name
 					}
 				}
-				if target != "" && header != strings.TrimSpace(target) {
-					return nil, events.NewEventsError(events.CodeInvalidParams, "Mcp-Name header does not match params.name")
+				if errMsg := validateMcpNameHeader(header, target); errMsg != "" {
+					return nil, events.NewEventsError(events.CodeHeaderMismatch, errMsg)
 				}
 			}
 		}

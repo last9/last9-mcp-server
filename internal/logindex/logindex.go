@@ -40,6 +40,19 @@ type Resolved struct {
 	DashboardParam string
 }
 
+// stableError marks a resolution failure decided by the index string or the
+// contents of the index list, so retrying the lookup cannot change it.
+type stableError struct{ error }
+
+func (e stableError) Unwrap() error { return e.error }
+
+// IsStable reports whether err is a Resolve failure that a retry cannot change,
+// as opposed to an upstream or transport failure that may succeed next time.
+func IsStable(err error) bool {
+	var stable stableError
+	return errors.As(err, &stable)
+}
+
 func Validate(index string) error {
 	_, err := parse(index)
 	return err
@@ -48,7 +61,7 @@ func Validate(index string) error {
 func Resolve(ctx context.Context, client *http.Client, cfg models.Config, index string) (Resolved, error) {
 	parsed, err := parse(index)
 	if err != nil {
-		return Resolved{}, err
+		return Resolved{}, stableError{err}
 	}
 	if parsed.kind == "" {
 		return Resolved{}, nil
@@ -64,7 +77,7 @@ func Resolve(ctx context.Context, client *http.Client, cfg models.Config, index 
 	case kindPhysical:
 		return resolvePhysical(ctx, api, parsed)
 	default:
-		return Resolved{}, fmt.Errorf("unsupported log index kind %q", parsed.kind)
+		return Resolved{}, stableError{fmt.Errorf("unsupported log index kind %q", parsed.kind)}
 	}
 }
 
@@ -180,11 +193,12 @@ func isUUID(s string) bool {
 }
 
 // A region with no index settings answers 404. That is not an API failure, and
-// the region is the likelier mistake than the index, so the error says so.
+// the region is the likelier mistake than the index, so the error says so; a
+// retry against the same region cannot change it, so it is stable.
 func settingsReadError(err error, k kind, name, region string) error {
 	var upstream *utils.UpstreamHTTPError
 	if errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("%s index %q not found: region %q has no %s index settings; confirm the region", k, name, region, k)
+		return stableError{fmt.Errorf("%s index %q not found: region %q has no %s index settings; confirm the region", k, name, region, k)}
 	}
 	return err
 }
@@ -197,18 +211,18 @@ func resolveRehydration(ctx context.Context, api *last9api.Client, parsed parsed
 
 	matched := findRehydration(items, parsed)
 	if matched == nil {
-		return Resolved{}, fmt.Errorf("rehydration index %q not found in region %q", parsed.name, api.Region())
+		return Resolved{}, stableError{fmt.Errorf("rehydration index %q not found in region %q", parsed.name, api.Region())}
 	}
 	if matched.Status != "" && !strings.EqualFold(matched.Status, "success") {
 		if block := strings.TrimSpace(matched.BlockName); block != "" {
-			return Resolved{}, fmt.Errorf("rehydration index %q (%s) is not queryable (status: %s)", parsed.name, block, matched.Status)
+			return Resolved{}, stableError{fmt.Errorf("rehydration index %q (%s) is not queryable (status: %s)", parsed.name, block, matched.Status)}
 		}
-		return Resolved{}, fmt.Errorf("rehydration index %q is not queryable (status: %s)", parsed.name, matched.Status)
+		return Resolved{}, stableError{fmt.Errorf("rehydration index %q is not queryable (status: %s)", parsed.name, matched.Status)}
 	}
 
 	blockName := strings.TrimSpace(matched.BlockName)
 	if blockName == "" {
-		return Resolved{}, fmt.Errorf("rehydration index %q was returned without a block_name", parsed.name)
+		return Resolved{}, stableError{fmt.Errorf("rehydration index %q was returned without a block_name", parsed.name)}
 	}
 
 	dashboardParam := ""
@@ -253,12 +267,12 @@ func resolvePhysical(ctx context.Context, api *last9api.Client, parsed parsedInd
 
 	matched := findPhysical(items, parsed)
 	if matched == nil {
-		return Resolved{}, fmt.Errorf("physical index %q not found in region %q", parsed.name, api.Region())
+		return Resolved{}, stableError{fmt.Errorf("physical index %q not found in region %q", parsed.name, api.Region())}
 	}
 
 	name := strings.TrimSpace(matched.Name)
 	if name == "" {
-		return Resolved{}, fmt.Errorf("physical index %q was returned without a name", parsed.name)
+		return Resolved{}, stableError{fmt.Errorf("physical index %q was returned without a name", parsed.name)}
 	}
 
 	dashboardParam := ""

@@ -54,8 +54,15 @@ func TestToolErrorsTagUpstreamFailuresAsSystemErrors(t *testing.T) {
 	}))
 	t.Cleanup(stalledBody.Close)
 	t.Cleanup(func() { close(release) })
-	unreachable := httptest.NewServer(http.NotFoundHandler())
-	unreachable.Close()
+	// Drop every connection instead of closing the server: a closed server's
+	// port can be reassigned to a live server started later in this test.
+	unreachable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	t.Cleanup(unreachable.Close)
 
 	cases := []struct {
 		name       string
