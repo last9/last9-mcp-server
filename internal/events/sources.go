@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"sort"
@@ -266,19 +267,20 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 			truncationReason = "state_overflow"
 		}
 	}
-	// SEP-3415: maxAgeMs bounds replay from a supplied cursor; a floor past the
-	// cursor skips events, which is a gap the client must see.
+	// SEP-3415: maxAgeMs bounds replay from a cursor. Only a floor past it skips
+	// history (a gap the client must see); since a cursor within the window, every
+	// observed transition is new, whatever its upstream timestamp.
+	var skipBefore time.Time
 	if params.MaxAgeMs > 0 && !isBootstrap {
-		floor := maxAgeFloor(now, params.MaxAgeMs)
-		if cursorPosition(prev).Before(floor) {
+		if floor := maxAgeFloor(now, params.MaxAgeMs); cursorPosition(prev).Before(floor) {
+			skipBefore = floor
 			truncated = true
 			if truncationReason == "" {
 				truncationReason = "max_age"
 			}
 		}
-		occurrences = filterOccurrencesMaxAge(occurrences, floor)
 	}
-	occurrences, nextCursorStr, hasMore, err := m.finalizePollBatch(occurrences, prev, nextState, batchLimit)
+	occurrences, nextCursorStr, hasMore, err := m.finalizePollBatch(occurrences, prev, nextState, batchLimit, skipBefore)
 	if err != nil {
 		call.err = err
 		return nil, err
@@ -363,18 +365,33 @@ func cursorPosition(state cursorState) time.Time {
 	return position
 }
 
-func filterOccurrencesMaxAge(occurrences []EventOccurrence, cutoff time.Time) []EventOccurrence {
-	kept := make([]EventOccurrence, 0, len(occurrences))
-	for _, occ := range occurrences {
-		ts := parseRFC3339Nano(occ.Timestamp)
-		if !ts.ok || !ts.ts.Before(cutoff) {
-			kept = append(kept, occ)
-		}
+// skipOccurrencesBefore drops occurrences older than floor (a zero floor keeps
+// all) and folds their state into previous, so no cursor of this batch reports
+// them again.
+func skipOccurrencesBefore(
+	parsed []parsedOccurrence, previous cursorState, deltas map[string]map[string]string, floor time.Time,
+) ([]parsedOccurrence, cursorState) {
+	if floor.IsZero() {
+		return parsed, previous
 	}
-	return kept
+	previous.State = maps.Clone(previous.State)
+	if previous.State == nil {
+		previous.State = map[string]string{}
+	}
+	kept := parsed[:0]
+	for _, occurrence := range parsed {
+		if !occurrence.at.ok || !occurrence.at.ts.Before(floor) {
+			kept = append(kept, occurrence)
+			continue
+		}
+		maps.Copy(previous.State, deltas[occurrence.occ.EventID])
+	}
+	return kept, previous
 }
 
-func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, terminal cursorState, limit int) ([]EventOccurrence, string, bool, error) {
+func (m *Manager) finalizePollBatch(
+	occurrences []EventOccurrence, previous, terminal cursorState, limit int, skipBefore time.Time,
+) ([]EventOccurrence, string, bool, error) {
 	if occurrences == nil {
 		occurrences = []EventOccurrence{}
 	}
@@ -392,6 +409,7 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 		}
 		return parsed[i].occ.EventID < parsed[j].occ.EventID
 	})
+	parsed, previous = skipOccurrencesBefore(parsed, previous, deltas, skipBefore)
 	capped := len(parsed) > limit
 	if capped {
 		parsed = parsed[:limit]

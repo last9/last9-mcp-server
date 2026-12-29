@@ -116,7 +116,7 @@ func BenchmarkFinalizePollBatch(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				copy(buf, template)
-				_, _, _, err := mgr.finalizePollBatch(buf, prev, terminal, maxPollOccurrences)
+				_, _, _, err := mgr.finalizePollBatch(buf, prev, terminal, maxPollOccurrences, time.Time{})
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -134,7 +134,7 @@ func BenchmarkFinalizePollBatch(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				copy(buf, template)
-				_, _, _, err := mgr.finalizePollBatch(buf, prev, terminal, maxPollOccurrences)
+				_, _, _, err := mgr.finalizePollBatch(buf, prev, terminal, maxPollOccurrences, time.Time{})
 				if err != nil {
 					b.Fatal(err)
 				}

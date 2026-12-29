@@ -1226,7 +1226,7 @@ func TestRunStreamDrainsFullBatchesWithoutWaiting(t *testing.T) {
 	}
 }
 
-func TestRunStreamKeepsMaxAgeFloorAfterFirstPoll(t *testing.T) {
+func TestRunStreamNeverDeliversEventsSkippedByMaxAge(t *testing.T) {
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name     string
@@ -1255,7 +1255,7 @@ func TestRunStreamKeepsMaxAgeFloorAfterFirstPoll(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Later polls run every millisecond; a lost floor would deliver "old" well before the deadline.
+			// Later polls run every millisecond; a skipped event that reappeared would deliver "old" well before the deadline.
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 			defer cancel()
 			sender := &recordingSender{}

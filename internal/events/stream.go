@@ -57,9 +57,9 @@ func RunStream(
 	}
 	meta := map[string]any{SubscriptionIDMetaKey: subID}
 
-	// The replay floor is fixed at stream start: later polls keep excluding
-	// events the first poll skipped, without dropping live ones as time passes.
-	replayFloor := maxAgeFloor(manager.now(), params.MaxAgeMs)
+	// maxAgeMs bounds the replay from the supplied cursor, so only this first
+	// poll takes it: its cursors absorb what it skipped, and every later poll
+	// observes live transitions, whatever their upstream timestamp.
 	initialPoll, err := manager.Poll(ctx, &PollEventsParams{
 		Name:      params.Name,
 		Arguments: params.Arguments,
@@ -69,10 +69,6 @@ func RunStream(
 	if err != nil {
 		return nil, err
 	}
-	// maxAgeMs bounds replay only: a stream that started from now (no cursor,
-	// or an expired one) has nothing to replay and must keep every live event.
-	boundReplay := params.MaxAgeMs > 0 && replaysCursor(params.Cursor, initialPoll)
-
 	// Heartbeats are sent from this loop, so a slower nextPollMs hint must not pace it.
 	pollInterval := streamPollInterval(manager.defaultPollMs, manager.defaultPollMs)
 	heartbeatInterval := streamHeartbeatInterval(params.HeartbeatMs, manager.defaultHeartbeatMs)
@@ -110,11 +106,11 @@ func RunStream(
 		case <-ctx.Done():
 			return completeResult, nil
 		case <-pollTimer.C:
-			next := &PollEventsParams{Name: params.Name, Arguments: params.Arguments, Cursor: cursor}
-			if boundReplay {
-				next.MaxAgeMs = manager.now().Sub(replayFloor).Milliseconds()
-			}
-			polled, pollErr := manager.Poll(ctx, next)
+			polled, pollErr := manager.Poll(ctx, &PollEventsParams{
+				Name:      params.Name,
+				Arguments: params.Arguments,
+				Cursor:    cursor,
+			})
 			if ctx.Err() != nil {
 				return completeResult, nil
 			}
@@ -193,15 +189,6 @@ func nextStreamPoll(polled *PollEventsResult, pollInterval time.Duration) time.D
 		return 0
 	}
 	return pollInterval
-}
-
-// replaysCursor reports whether the first poll resumed from the supplied cursor
-// rather than starting from now.
-func replaysCursor(cursor *string, initialPoll *PollEventsResult) bool {
-	if cursor == nil || strings.TrimSpace(*cursor) == "" {
-		return false
-	}
-	return initialPoll.Meta["truncationReason"] != "cursor_expired"
 }
 
 func terminalStreamError(err error) (ErrorNotificationDetail, bool) {
