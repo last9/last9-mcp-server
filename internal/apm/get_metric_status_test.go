@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,6 +74,7 @@ func TestGetMetricStatus_DailyMetricSuggestedWindow(t *testing.T) {
 	now := time.Now().UTC().Unix()
 	var instantN int
 	var queries []string
+	var mu sync.Mutex
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -80,12 +82,16 @@ func TestGetMetricStatus_DailyMetricSuggestedWindow(t *testing.T) {
 			Query string `json:"query"`
 		}
 		_ = json.Unmarshal(body, &payload)
+		mu.Lock()
 		queries = append(queries, payload.Query)
+		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.Contains(r.URL.Path, "/prom_query_instant"):
+			mu.Lock()
 			instantN++
+			mu.Unlock()
 			if strings.Contains(payload.Query, "count(last_over_time(") {
 				_, _ = w.Write([]byte(fmt.Sprintf(`[{"metric":{},"value":[%d,"3"]}]`, now)))
 				return

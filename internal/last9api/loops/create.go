@@ -78,21 +78,27 @@ func RejectionOf(err error) (Rejection, bool) {
 		return Rejection{}, false
 	}
 	var envelope struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-		Error   struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-			Field   string `json:"field"`
-		} `json:"error"`
+		Code    string          `json:"code"`
+		Message string          `json:"message"`
+		Error   json.RawMessage `json:"error"`
 	}
 	_ = json.Unmarshal([]byte(upstream.Body), &envelope)
-	message := cmp.Or(envelope.Error.Message, envelope.Message, upstream.Body, http.StatusText(upstream.StatusCode))
-	code := cmp.Or(envelope.Error.Code, envelope.Code)
+	// "error" is either a bare message string or an object carrying code, message and field.
+	var errorText string
+	var errorObject struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Field   string `json:"field"`
+	}
+	if json.Unmarshal(envelope.Error, &errorText) != nil {
+		_ = json.Unmarshal(envelope.Error, &errorObject)
+	}
+	message := cmp.Or(errorObject.Message, errorText, envelope.Message, upstream.Body, http.StatusText(upstream.StatusCode))
+	code := cmp.Or(errorObject.Code, envelope.Code)
 	return Rejection{
 		StatusCode: upstream.StatusCode,
 		Code:       code,
 		Message:    utils.SanitizeUpstreamBody(message),
-		Field:      utils.SanitizeUpstreamBody(envelope.Error.Field),
+		Field:      utils.SanitizeUpstreamBody(errorObject.Field),
 	}, true
 }

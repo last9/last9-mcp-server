@@ -189,14 +189,14 @@
         "description": "(Required) Complete alert-rule configuration",
         "properties": {
           "alert_condition": {
-            "description": "Static rules require firing logic, e.g. count_true(result) \u003e= 3",
+            "description": "Static rules require firing logic, e.g. count_true(result) >= 3",
             "type": [
               "null",
               "string"
             ]
           },
           "condition": {
-            "description": "Static rules require a condition like expr \u003e 100",
+            "description": "Static rules require a condition like expr > 100",
             "type": [
               "null",
               "string"
@@ -437,7 +437,7 @@
         ]
       },
       "threshold_operator": {
-        "description": "Comparison operator: \u003e \u003c \u003e= \u003c= == or !=; default \u003e",
+        "description": "Comparison operator: > < >= <= == or !=; default >",
         "type": "string"
       }
     },
@@ -1372,6 +1372,38 @@
     ],
     "type": "object"
   },
+  "preview_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "event": {
+        "additionalProperties": true,
+        "description": "Optional trigger payload to preview with; omit to use the default sample event",
+        "properties": {},
+        "type": "object"
+      },
+      "graph": {
+        "additionalProperties": true,
+        "description": "Unsaved Loop graph object (send either graph or template_slug, not both)",
+        "properties": {},
+        "type": "object"
+      },
+      "inputs": {
+        "additionalProperties": true,
+        "description": "Inputs for template_slug (only valid with template_slug)",
+        "properties": {},
+        "type": "object"
+      },
+      "name": {
+        "description": "Optional display name for the preview",
+        "type": "string"
+      },
+      "template_slug": {
+        "description": "Starter template slug from list_loop_templates (send either template_slug or graph, not both)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
   "reassign_alert": {
     "additionalProperties": false,
     "properties": {
@@ -1426,6 +1458,32 @@
     },
     "required": [
       "loop_id"
+    ],
+    "type": "object"
+  },
+  "run_loop_runbook": {
+    "additionalProperties": false,
+    "properties": {
+      "dry_run": {
+        "description": "true (default) simulates the run; false runs live only when the runbook allows live runs",
+        "type": [
+          "null",
+          "boolean"
+        ]
+      },
+      "inputs": {
+        "additionalProperties": true,
+        "description": "Optional input values declared by the runbook's schema",
+        "properties": {},
+        "type": "object"
+      },
+      "runbook": {
+        "description": "(Required) Runbook slug or loop id from list_loop_runbooks",
+        "type": "string"
+      }
+    },
+    "required": [
+      "runbook"
     ],
     "type": "object"
   },
@@ -1523,14 +1581,14 @@
         "description": "(Required) Complete alert-rule configuration",
         "properties": {
           "alert_condition": {
-            "description": "Static rules require firing logic, e.g. count_true(result) \u003e= 3",
+            "description": "Static rules require firing logic, e.g. count_true(result) >= 3",
             "type": [
               "null",
               "string"
             ]
           },
           "condition": {
-            "description": "Static rules require a condition like expr \u003e 100",
+            "description": "Static rules require a condition like expr > 100",
             "type": [
               "null",
               "string"
