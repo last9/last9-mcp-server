@@ -61,7 +61,6 @@ func RunStream(
 		Name:      params.Name,
 		Arguments: params.Arguments,
 		Cursor:    params.Cursor,
-		MaxEvents: params.MaxEvents,
 		MaxAgeMs:  params.MaxAgeMs,
 	})
 	if err != nil {
@@ -91,13 +90,13 @@ func RunStream(
 	}
 
 	lastSignal := manager.now()
-	inGap := initialPoll.Truncated && initialPoll.Meta["truncationReason"] != "batch_capped"
+	inGap := initialPoll.Truncated
 	completeResult := &StreamEventsResult{
 		ResultBase: mcp.ResultBase{Meta: mcp.Meta(meta)},
 		ResultType: "complete",
 	}
 
-	pollTimer := time.NewTimer(pollInterval)
+	pollTimer := time.NewTimer(nextStreamPoll(initialPoll, pollInterval))
 	defer pollTimer.Stop()
 
 	for {
@@ -137,7 +136,7 @@ func RunStream(
 				continue
 			}
 
-			gap := polled.Truncated && polled.Meta["truncationReason"] != "batch_capped"
+			gap := polled.Truncated
 			if gap && !inGap {
 				// Events in this batch are still unsent, so a reconnect must not start past them.
 				gapCursor := polled.acceptedCursor
@@ -177,9 +176,17 @@ func RunStream(
 				lastSignal = manager.now()
 			}
 
-			pollTimer.Reset(pollInterval)
+			pollTimer.Reset(nextStreamPoll(polled, pollInterval))
 		}
 	}
+}
+
+// nextStreamPoll drains a full batch (hasMore) at once instead of waiting a poll interval.
+func nextStreamPoll(polled *PollEventsResult, pollInterval time.Duration) time.Duration {
+	if polled.HasMore {
+		return 0
+	}
+	return pollInterval
 }
 
 func terminalStreamError(err error) (ErrorNotificationDetail, bool) {

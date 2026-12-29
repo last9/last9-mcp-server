@@ -1108,6 +1108,54 @@ func TestRunStreamPublishesResumeStateAndPerEventCursors(t *testing.T) {
 	}
 }
 
+func TestRunStreamDrainsFullBatchesWithoutWaiting(t *testing.T) {
+	start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	series := make([]map[string]any, maxPollOccurrences+1)
+	for i := range series {
+		series[i] = map[string]any{
+			"metric": map[string]any{
+				"event_name": fmt.Sprintf("deploy-%03d", i), "event_state": "start", "service_name": "checkout", "env": "prod",
+			},
+			"values": [][]any{{float64(start.Add(time.Duration(i) * time.Second).Unix()), "1"}},
+		}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(series)
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return start.Add(time.Hour) })
+	// A poll interval far beyond the test deadline: only an immediate drain delivers the last event.
+	mgr.SetStreamTimingForTests(60_000, 60_000)
+	cursor, err := encodeCursor(cursorState{
+		Event: EventChangeEventRecorded, SinceMs: start.Add(-time.Second).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(deadline)
+	defer cancel()
+	sender := &recordingSender{}
+	if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor},
+		&cancelAfterEventsSender{sender: sender, cancel: cancel, count: len(series)}); err != nil {
+		t.Fatal(err)
+	}
+
+	if deadline.Err() != nil {
+		events := 0
+		for _, method := range sender.snapshot() {
+			if method == NotifyEvent {
+				events++
+			}
+		}
+		t.Fatalf("stream delivered %d of %d events before the deadline; a hasMore batch must be drained without waiting for the poll interval", events, len(series))
+	}
+}
+
 func TestRunStreamPublishesAcceptedStartCursor(t *testing.T) {
 	now := time.Unix(1765965600, 0).UTC()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
