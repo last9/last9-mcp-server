@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- MCP Events: `events/poll` and `events/subscribe` accept `since` (RFC3339, at most 1 hour ago, not combinable with `cursor`) to start from an earlier point instead of the current watermark; the first poll from `since` omits events dated before it. The webhook dispatcher now skips subscriptions the API reports `paused` or in backoff until their `next_retry_at`. New webhook-only event `last9.investigation.completed`, listed under the `alerts` toolset and omitted on read-only servers; it is delivered by the API, so this server only records its subscriptions (#1056).
+
 ### Fixed
 - `events/stream` notifications now match the SEP-3415 shapes, so spec-following clients can track push streams. Every frame's `_meta["io.modelcontextprotocol/subscriptionId"]`, and the final `events/stream` result's, is the stream request's own JSON-RPC `id` over stdio and HTTP. `notifications/events/error` nests `code`, `message` and `data` under `error`. A rejected token (HTTP 401/403) or an event that is no longer served ends the stream with `notifications/events/terminated`, while other upstream failures still send a retryable `error`. A mid-stream gap (`state_overflow`, `cursor_expired`) sends one fresh `notifications/events/active` with `truncated: true` and then resumes from the new cursor, so the stream keeps delivering events and heartbeats, and the granted `heartbeatMs` is never shorter than the poll interval (#1065).
 
 ## [0.28.0] - 2026-12-28
 
 ### Added
-- MCP Events: `events/poll` and `events/subscribe` accept `since` (RFC3339, at most 1 hour ago, not combinable with `cursor`) to start from an earlier point instead of the current watermark; the first poll from `since` omits events dated before it. The webhook dispatcher now skips subscriptions the API reports `paused` or in backoff until their `next_retry_at`. New webhook-only event `last9.investigation.completed`, listed under the `alerts` toolset and omitted on read-only servers; it is delivered by the API, so this server only records its subscriptions (#1056).
 - `list_loop_runbooks` lists published, enabled Loops that opted in as runbooks (`runbook.enabled`), with slug, summary, declared inputs and whether live runs are allowed. `run_loop_runbook` runs one by slug or loop id: it checks required inputs and their declared types before calling the API, defaults to `dry_run=true`, and refuses `dry_run=false` unless the runbook sets `allowLiveRun`. It is a write tool, hidden in read-only mode (#1022).
 - `get_loop_run` (`loops` toolset, read-only) fetches one Loop run as a compact summary (`steps[]` with `status`, `duration_ms`, `error`, `warning` and a truncated `output_preview`); pass `step_id` (step id or `node_id`) for that step's full input and output. `get_loops_status` now also returns up to 10 sorted `sample_slack_channels` and `sample_github_repos` from the readiness calls it already makes (#1021).
 
