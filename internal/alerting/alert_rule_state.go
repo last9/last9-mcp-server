@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"last9-mcp/internal/deeplink"
@@ -279,20 +278,14 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 			return utils.ToolErrorResult(msg), nil, nil
 		}
 
-		type Datapoint struct {
-			Timestamp      int64  `json:"timestamp"`
-			TimestampLocal string `json:"timestamp_local,omitempty"`
-			IsFiring       int    `json:"is_firing"`
-		}
-
 		api := last9api.NewClient(client, cfg)
 		sampleCtx, cancel := context.WithTimeout(ctx, alertRuleStateTimeout)
 		defer cancel()
+		_, loc := utils.RequestLocation(req)
 
-		var finalResults map[string][]Datapoint
-		usedHistory := false
+		var finalResults map[string][]ruleStateDatapoint
 		if span <= alertRuleStateHistoryMaxSpanSeconds {
-			histResp, histErr := alerts.GetMonitorHistory(sampleCtx, api, alerts.GetMonitorHistoryInput{
+			hist, err := alerts.GetMonitorHistory(sampleCtx, api, alerts.GetMonitorHistoryInput{
 				StartTime:      startTime,
 				EndTime:        endTime,
 				Step:           step,
@@ -303,138 +296,47 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 				LabelFilters:   labelFilters,
 				State:          args.State,
 			})
-			if histErr == nil {
-				usedHistory = true
-				finalResults = make(map[string][]Datapoint, len(histResp.Rules))
-				_, loc := utils.RequestLocation(req)
-				for ruleID, rows := range histResp.Rules {
-					dps := make([]Datapoint, len(rows))
-					for i, row := range rows {
-						dp := Datapoint{
-							Timestamp: row.Timestamp,
-							IsFiring:  row.IsFiring,
-						}
-						if loc != nil {
-							dp.TimestampLocal = time.Unix(row.Timestamp, 0).In(loc).Format(time.RFC3339)
-						}
-						dps[i] = dp
-					}
-					finalResults[ruleID] = dps
-				}
-			} else if !isHistoryEndpointUnavailable(histErr) {
-				if ctx.Err() == nil && errors.Is(sampleCtx.Err(), context.DeadlineExceeded) {
-					return utils.ToolErrorResult(fmt.Sprintf(
-						"get_alert_rule_state timed out after %s while fetching alert history. Retry with a narrower start_time/end_time or filter by alert_group_id or rule_name.",
-						alertRuleStateTimeout)), nil, nil
-				}
-				return nil, nil, histErr
+			switch {
+			case err == nil:
+				finalResults = historyDatapoints(hist.Rules, loc)
+			case isHistoryEndpointUnavailable(err):
+				// Older backends lack the history API; sample per timestamp below.
+			case ctx.Err() == nil && errors.Is(sampleCtx.Err(), context.DeadlineExceeded):
+				return utils.ToolErrorResult(fmt.Sprintf(
+					"get_alert_rule_state timed out after %s while fetching alert history. Retry with a narrower start_time/end_time or filter by alert_group_id or rule_name.",
+					alertRuleStateTimeout)), nil, nil
+			default:
+				return nil, nil, err
 			}
 		}
 
-		if !usedHistory {
-			query := alerts.GetMonitorInput{
-				// One monitor call answers for at most MaxAlertsMonitorWindowSeconds.
-				Window:         min(step, MaxAlertsMonitorWindowSeconds),
-				AlertGroupID:   args.AlertGroupID,
-				RuleName:       args.RuleName,
-				AlertGroupName: args.AlertGroupName,
-				LabelFilters:   labelFilters,
-				State:          args.State,
-			}
-			samples := make([][]ruleState, points)
-			fetchedMask := make([]bool, points)
-			var fetched atomic.Int64
-
-			g, gctx := errgroup.WithContext(sampleCtx)
-			g.SetLimit(alertRuleStateConcurrency)
-			// Index-bounded by the validated `points` so the loop terminates by
-			// construction; a value-bounded `t <= end_time` loop can run unbounded
-			// when the span arithmetic overflows.
-			for i := int64(0); i < points; i++ {
-				g.Go(func() error {
-					if err := gctx.Err(); err != nil {
-						return err
-					}
-					sample := query
-					sample.Timestamp = sampleTime(i)
-					rules, err := fetchRuleStates(gctx, api, sample, args.RuleID)
-					if err != nil {
-						return err
-					}
-					samples[i] = rules
-					fetchedMask[i] = true
-					fetched.Add(1)
-					return nil
-				})
-			}
-			if err := g.Wait(); err != nil {
-				if ctx.Err() == nil && errors.Is(sampleCtx.Err(), context.DeadlineExceeded) {
-					got := fetched.Load()
-					if got == 0 {
-						return utils.ToolErrorResult(fmt.Sprintf(
-							"get_alert_rule_state timed out after %s with 0 of %d samples fetched; each sample is one upstream call. Retry with fewer samples: increase step or narrow start_time/end_time, and filter by alert_group_id or rule_name.",
-							alertRuleStateTimeout, points)), nil, nil
-					}
-					notes = append(notes, fmt.Sprintf("partial result: timed out after %s with %d of %d samples fetched; unfetched timestamps are omitted. Increase step or narrow start_time/end_time for complete coverage.", alertRuleStateTimeout, got, points))
-				} else {
+		if finalResults == nil {
+			schedule := ruleStateSchedule{points: points, sampleTime: sampleTime}
+			samples, fetched, err := sampleRuleStates(sampleCtx, api, schedule, ruleStateQuery{
+				monitor: alerts.GetMonitorInput{
+					// One monitor call answers for at most MaxAlertsMonitorWindowSeconds.
+					Window:         min(step, MaxAlertsMonitorWindowSeconds),
+					AlertGroupID:   args.AlertGroupID,
+					RuleName:       args.RuleName,
+					AlertGroupName: args.AlertGroupName,
+					LabelFilters:   labelFilters,
+					State:          args.State,
+				},
+				ruleID: args.RuleID,
+			})
+			if err != nil {
+				if ctx.Err() != nil || !errors.Is(sampleCtx.Err(), context.DeadlineExceeded) {
 					return nil, nil, err
 				}
+				got := countTrue(fetched)
+				if got == 0 {
+					return utils.ToolErrorResult(fmt.Sprintf(
+						"get_alert_rule_state timed out after %s with 0 of %d samples fetched; each sample is one upstream call. Retry with fewer samples: increase step or narrow start_time/end_time, and filter by alert_group_id or rule_name.",
+						alertRuleStateTimeout, points)), nil, nil
+				}
+				notes = append(notes, fmt.Sprintf("partial result: timed out after %s with %d of %d samples fetched; unfetched timestamps are omitted. Increase step or narrow start_time/end_time for complete coverage.", alertRuleStateTimeout, got, points))
 			}
-
-			// results is a map of rule_id -> timestamp -> is_firing
-			results := make(map[string]map[int64]int)
-			for i, rules := range samples {
-				if !fetchedMask[i] {
-					continue
-				}
-				t := sampleTime(int64(i))
-				for _, rule := range rules {
-					if _, exists := results[rule.ruleID]; !exists {
-						results[rule.ruleID] = make(map[int64]int)
-					}
-					if rule.firing {
-						results[rule.ruleID][t] = 1
-					} else {
-						results[rule.ruleID][t] = 0
-					}
-				}
-			}
-
-			// Construct a timeseries over the fetched samples for all seen rules. A rule absent from a
-			// fetched sample is zero-filled; unfetched samples (partial timeout) are omitted.
-			finalResults = make(map[string][]Datapoint, len(results))
-			if len(results) > 0 {
-				timestamps := make([]int64, 0, points)
-				var localTimes []string
-				_, loc := utils.RequestLocation(req)
-				if loc != nil {
-					localTimes = make([]string, 0, points)
-				}
-				for i := int64(0); i < points; i++ {
-					if !fetchedMask[i] {
-						continue
-					}
-					t := sampleTime(i)
-					timestamps = append(timestamps, t)
-					if loc != nil {
-						localTimes = append(localTimes, time.Unix(t, 0).In(loc).Format(time.RFC3339))
-					}
-				}
-				for ruleID, tsMap := range results {
-					dps := make([]Datapoint, len(timestamps))
-					for i, t := range timestamps {
-						dp := Datapoint{
-							Timestamp: t,
-							IsFiring:  tsMap[t],
-						}
-						if localTimes != nil {
-							dp.TimestampLocal = localTimes[i]
-						}
-						dps[i] = dp
-					}
-					finalResults[ruleID] = dps
-				}
-			}
+			finalResults = sampledDatapoints(samples, fetched, schedule, loc)
 		}
 
 		if len(finalResults) == 0 && (args.RuleID != "" || args.AlertGroupID != "" || args.RuleName != "" || args.AlertGroupName != "") {
@@ -487,6 +389,112 @@ func formatUnixUTC(sec int64) string {
 type ruleState struct {
 	ruleID string
 	firing bool
+}
+
+type ruleStateDatapoint struct {
+	Timestamp      int64  `json:"timestamp"`
+	TimestampLocal string `json:"timestamp_local,omitempty"`
+	IsFiring       int    `json:"is_firing"`
+}
+
+func newRuleStateDatapoint(t int64, firing int, loc *time.Location) ruleStateDatapoint {
+	dp := ruleStateDatapoint{Timestamp: t, IsFiring: firing}
+	if loc != nil {
+		dp.TimestampLocal = time.Unix(t, 0).In(loc).Format(time.RFC3339)
+	}
+	return dp
+}
+
+func historyDatapoints(rules map[string][]alerts.MonitorHistoryDatapoint, loc *time.Location) map[string][]ruleStateDatapoint {
+	out := make(map[string][]ruleStateDatapoint, len(rules))
+	for ruleID, rows := range rules {
+		dps := make([]ruleStateDatapoint, len(rows))
+		for i, row := range rows {
+			dps[i] = newRuleStateDatapoint(row.Timestamp, row.IsFiring, loc)
+		}
+		out[ruleID] = dps
+	}
+	return out
+}
+
+type ruleStateSchedule struct {
+	points     int64
+	sampleTime func(i int64) int64
+}
+
+type ruleStateQuery struct {
+	monitor alerts.GetMonitorInput
+	ruleID  string
+}
+
+// sampleRuleStates calls the monitor once per scheduled sample. On error, fetched
+// still marks the samples that completed, so a timeout can return a partial result.
+func sampleRuleStates(ctx context.Context, api *last9api.Client, schedule ruleStateSchedule, q ruleStateQuery) ([][]ruleState, []bool, error) {
+	samples := make([][]ruleState, schedule.points)
+	fetched := make([]bool, schedule.points)
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(alertRuleStateConcurrency)
+	// Index-bounded by the validated `points` so the loop terminates by
+	// construction; a value-bounded `t <= end_time` loop can run unbounded
+	// when the span arithmetic overflows.
+	for i := int64(0); i < schedule.points; i++ {
+		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			sample := q.monitor
+			sample.Timestamp = schedule.sampleTime(i)
+			rules, err := fetchRuleStates(gctx, api, sample, q.ruleID)
+			if err != nil {
+				return err
+			}
+			samples[i] = rules
+			fetched[i] = true
+			return nil
+		})
+	}
+	return samples, fetched, g.Wait()
+}
+
+// sampledDatapoints builds a timeseries over the fetched samples for every rule seen.
+// A rule absent from a fetched sample is zero-filled; unfetched samples are omitted.
+func sampledDatapoints(samples [][]ruleState, fetched []bool, schedule ruleStateSchedule, loc *time.Location) map[string][]ruleStateDatapoint {
+	firing := make(map[string]map[int64]int)
+	var timestamps []int64
+	for i, rules := range samples {
+		if !fetched[i] {
+			continue
+		}
+		t := schedule.sampleTime(int64(i))
+		timestamps = append(timestamps, t)
+		for _, rule := range rules {
+			if firing[rule.ruleID] == nil {
+				firing[rule.ruleID] = make(map[int64]int)
+			}
+			if rule.firing {
+				firing[rule.ruleID][t] = 1
+			}
+		}
+	}
+	out := make(map[string][]ruleStateDatapoint, len(firing))
+	for ruleID, byTime := range firing {
+		dps := make([]ruleStateDatapoint, len(timestamps))
+		for i, t := range timestamps {
+			dps[i] = newRuleStateDatapoint(t, byTime[t], loc)
+		}
+		out[ruleID] = dps
+	}
+	return out
+}
+
+func countTrue(flags []bool) int {
+	n := 0
+	for _, f := range flags {
+		if f {
+			n++
+		}
+	}
+	return n
 }
 
 func isHistoryEndpointUnavailable(err error) bool {
