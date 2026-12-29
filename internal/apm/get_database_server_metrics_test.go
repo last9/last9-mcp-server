@@ -258,6 +258,54 @@ func TestGetDatabaseServerMetricsHandler_ReportsPreferredProbeFailureAfterFallba
 	}
 }
 
+func TestGetDatabaseServerMetricsHandler_AllSystemsSortedByDBSystem(t *testing.T) {
+	// Probes for postgres and mysql succeed; every other probe fails, so the
+	// response mixes available and failed-probe entries.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if !strings.Contains(r.URL.Path, "prom_label_values") {
+			json.NewEncoder(w).Encode([]map[string]any{{"metric": map[string]string{}, "value": []any{1700000000, "1"}}})
+			return
+		}
+		matches := strings.Join(body.Matches, "")
+		if strings.Contains(matches, "pg_") || strings.Contains(matches, "mysql_") {
+			json.NewEncoder(w).Encode([]string{"pg_up", "mysql_up"})
+			return
+		}
+		http.Error(w, "upstream unavailable", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	want := slices.Sorted(maps.Keys(dbExporterConfigs))
+	handler := NewGetDatabaseServerMetricsHandler(server.Client(), testDBConfig(server.URL))
+	for run := range 5 {
+		result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetDatabaseServerMetricsArgs{LookbackMinutes: 60})
+		if err != nil {
+			t.Fatalf("handler returned error: %v", err)
+		}
+		var response struct {
+			Databases []struct {
+				DBSystem string `json:"db_system"`
+			} `json:"databases"`
+		}
+		if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &response); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		got := make([]string, 0, len(response.Databases))
+		for _, db := range response.Databases {
+			got = append(got, db.DBSystem)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("run %d: db_system order = %v, want %v", run, got, want)
+		}
+	}
+}
+
 type databaseMetricsTestResult struct {
 	Available      bool           `json:"available"`
 	Variant        string         `json:"variant"`

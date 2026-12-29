@@ -33,8 +33,10 @@ import (
 )
 
 const (
-	defaultSubscriptionTTLMs = int64(3600000)
-	webhookHTTPTimeout       = 10 * time.Second
+	defaultSubscriptionTTLMs               = int64(3600000)
+	webhookHTTPTimeout                     = 10 * time.Second
+	webhookIdleBackoffMaxMultiplier        = 6
+	webhookUnsupportedBackoffMaxMultiplier = 60
 )
 
 // SubscriptionRecord holds a webhook subscription managed by SubscriptionStore.
@@ -166,6 +168,10 @@ func uncertainWriteError(method, cause, recovery string) *jsonrpc.Error {
 func (s *APISubscriptionStore) ListActive(ctx context.Context) ([]SubscriptionRecord, error) {
 	items, err := apievents.ListSubscriptions(ctx, s.client())
 	if err != nil {
+		var upstreamErr *utils.UpstreamHTTPError
+		if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound {
+			return nil, NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable", webhookUnavailableErrorData())
+		}
 		return nil, err
 	}
 	records := make([]SubscriptionRecord, 0, len(items))
@@ -194,6 +200,7 @@ func (s *APISubscriptionStore) Deliver(ctx context.Context, record SubscriptionR
 	}
 	_, err = apievents.DeliverEvent(ctx, s.client(), apievents.DeliverEventInput{
 		SubscriptionID: record.ID,
+		CallbackURL:    record.CallbackURL,
 		EventID:        occurrence.EventID,
 		Payload:        payload,
 		Cursor:         nextCursor,
@@ -446,15 +453,20 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if ttlMs <= 0 {
 		ttlMs = defaultSubscriptionTTLMs
 	}
+	callbackURL := strings.TrimSpace(params.Delivery.URL)
+	sealed, err := m.authorizationContext(ctx, callbackURL)
+	if err != nil {
+		return nil, err
+	}
 	saved, err := m.store.CreateOrRefresh(ctx, SubscriptionRecord{
 		ID:                   strings.TrimSpace(params.ID),
 		EventName:            params.Name,
 		Arguments:            params.Arguments,
-		CallbackURL:          strings.TrimSpace(params.Delivery.URL),
+		CallbackURL:          callbackURL,
 		Secret:               strings.TrimSpace(params.Delivery.Secret),
 		Cursor:               initialCursor,
 		ExpiresAt:            m.now().Add(time.Duration(ttlMs) * time.Millisecond),
-		AuthorizationContext: m.authorizationContext(ctx),
+		AuthorizationContext: sealed,
 	})
 	if err != nil {
 		return nil, err
@@ -470,32 +482,83 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	}, nil
 }
 
+func isWebhookUnsupportedError(err error) bool {
+	var rpcErr *jsonrpc.Error
+	if errors.As(err, &rpcErr) && rpcErr.Code == CodeUnsupported {
+		return true
+	}
+	var upstreamErr *utils.UpstreamHTTPError
+	return errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusNotFound
+}
+
+// nextWebhookPollInterval keeps the base interval while any subscription is
+// active, even if one delivery failed, so a bad callback cannot delay the rest.
+func nextWebhookPollInterval(base, current time.Duration, active int, err error) time.Duration {
+	if active > 0 {
+		return base
+	}
+	maxInterval := base * webhookIdleBackoffMaxMultiplier
+	if isWebhookUnsupportedError(err) {
+		maxInterval = base * webhookUnsupportedBackoffMaxMultiplier
+	}
+	next := current * 2
+	if next < base {
+		next = base
+	}
+	if next > maxInterval {
+		return maxInterval
+	}
+	return next
+}
+
 func (m *Manager) startWebhookDispatcher() {
+	started := false
 	m.dispatchOnce.Do(func() {
+		started = true
 		ctx, cancel := context.WithCancel(context.Background())
 		m.dispatchCancel = cancel
 		m.dispatchDone = make(chan struct{})
 		go func() {
 			defer close(m.dispatchDone)
-			ticker := time.NewTicker(time.Duration(max(m.webhookPollMs, 1)) * time.Millisecond)
-			defer ticker.Stop()
-			m.dispatchScheduledWebhooks(ctx)
+			baseInterval := time.Duration(max(m.webhookPollMs, 1)) * time.Millisecond
+			active, err := m.dispatchScheduledWebhooks(ctx)
+			interval := nextWebhookPollInterval(baseInterval, baseInterval, active, err)
+			timer := time.NewTimer(interval)
+			defer timer.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case <-ticker.C:
-					m.dispatchScheduledWebhooks(ctx)
+				case <-m.dispatchWake:
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					interval = baseInterval
+				case <-timer.C:
 				}
+				active, err = m.dispatchScheduledWebhooks(ctx)
+				interval = nextWebhookPollInterval(baseInterval, interval, active, err)
+				timer.Reset(interval)
 			}
 		}()
 	})
+	if !started && m.dispatchWake != nil {
+		select {
+		case m.dispatchWake <- struct{}{}:
+		default:
+		}
+	}
 }
 
-func (m *Manager) dispatchScheduledWebhooks(ctx context.Context) {
-	if err := m.DispatchWebhooksOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
+func (m *Manager) dispatchScheduledWebhooks(ctx context.Context) (int, error) {
+	active, err := m.dispatchWebhooksPass(ctx)
+	if err != nil && !errors.Is(err, context.Canceled) && !isWebhookUnsupportedError(err) {
 		slog.ErrorContext(ctx, "scheduled webhook dispatch failed", "error", err)
 	}
+	return active, err
 }
 
 // StartWebhookDispatcher resumes webhook delivery for persisted subscriptions.
@@ -525,18 +588,25 @@ func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsPara
 
 // DispatchWebhooksOnce polls active webhook subscriptions and delivers pending occurrences.
 func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
+	_, err := m.dispatchWebhooksPass(ctx)
+	return err
+}
+
+func (m *Manager) dispatchWebhooksPass(ctx context.Context) (int, error) {
 	subs, err := m.store.ListActive(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var dispatchErr error
 	for _, sub := range subs {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return len(subs), ctx.Err()
 		}
-		dispatchCtx, err := m.subscriptionContext(ctx, sub.AuthorizationContext)
+		dispatchCtx, err := m.subscriptionContext(ctx, sub)
 		if err != nil {
-			dispatchErr = errors.Join(dispatchErr, err)
+			// A refused subscription is its owner's problem, not a dispatcher
+			// failure: one WARN line per subscription keeps it searchable by ID.
+			slog.WarnContext(ctx, "skipped webhook subscription", "subscription_id", sub.ID, "reason", err.Error())
 			continue
 		}
 		cursor := sub.Cursor
@@ -577,7 +647,7 @@ func (m *Manager) DispatchWebhooksOnce(ctx context.Context) error {
 			}
 		}
 	}
-	return dispatchErr
+	return len(subs), dispatchErr
 }
 
 func (m *Manager) durableCursor(raw, eventName string) (string, error) {
@@ -588,32 +658,32 @@ func (m *Manager) durableCursor(raw, eventName string) (string, error) {
 	return encodeCursor(state, m.cursorKey)
 }
 
-func (m *Manager) authorizationContext(ctx context.Context) string {
-	token, ok := auth.RequestTokenFromContext(ctx)
-	if !ok {
-		return ""
-	}
+// The callback URL is authenticated with the token because others in the
+// organization can read a sealed token and store it with their own callback.
+// Without a caller token, an empty one is sealed to prove this server subscribed.
+func (m *Manager) authorizationContext(ctx context.Context, callbackURL string) (string, error) {
+	token, _ := auth.RequestTokenFromContext(ctx)
 	block, err := aes.NewCipher(m.cursorKey)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	nonce := make([]byte, gcm.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
-		return ""
+		return "", err
 	}
-	sealed := gcm.Seal(nonce, nonce, []byte(token), nil)
-	return base64.RawURLEncoding.EncodeToString(sealed)
+	sealed := gcm.Seal(nonce, nonce, []byte(token), []byte(callbackURL))
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-func (m *Manager) subscriptionContext(ctx context.Context, encoded string) (context.Context, error) {
-	if encoded == "" {
-		return ctx, nil
+func (m *Manager) subscriptionContext(ctx context.Context, sub SubscriptionRecord) (context.Context, error) {
+	if sub.AuthorizationContext == "" {
+		return nil, fmt.Errorf("subscription has no authorization context")
 	}
-	sealed, err := base64.RawURLEncoding.DecodeString(encoded)
+	sealed, err := base64.RawURLEncoding.DecodeString(sub.AuthorizationContext)
 	if err != nil {
 		return nil, fmt.Errorf("invalid subscription authorization context")
 	}
@@ -628,9 +698,12 @@ func (m *Manager) subscriptionContext(ctx context.Context, encoded string) (cont
 	if len(sealed) < gcm.NonceSize() {
 		return nil, fmt.Errorf("invalid subscription authorization context")
 	}
-	token, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], nil)
+	token, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], []byte(sub.CallbackURL))
 	if err != nil {
 		return nil, fmt.Errorf("invalid subscription authorization context")
+	}
+	if len(token) == 0 {
+		return ctx, nil
 	}
 	withIdentity := auth.WithCallerIdentity(ctx, string(token))
 	return auth.WithRequestToken(withIdentity, string(token)), nil

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/models"
+
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -46,13 +48,27 @@ func withLogSearchRetryDelay(t *testing.T, d time.Duration) {
 
 func runSearchLogs(ctx context.Context, t *testing.T, srv *httptest.Server) error {
 	t.Helper()
-	_, err := SearchLogs(ctx, srv.Client(), logSearchTestCfg(t, srv.URL), LogSearchRequest{
+	post := func(ctx context.Context, _ LogSearchRequest) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, nil)
+		if err != nil {
+			return nil, err
+		}
+		return srv.Client().Do(req)
+	}
+	_, err := SearchLogs(ctx, retryLogSearchTestCfg(t, srv.URL), LogSearchRequest{
 		Op:       "logs query",
 		Pipeline: []map[string]any{{"type": "filter"}},
 		StartMs:  1_700_000_000_000,
 		EndMs:    1_700_000_600_000,
-	})
+	}, post)
 	return err
+}
+
+func retryLogSearchTestCfg(t *testing.T, apiBaseURL string) models.Config {
+	t.Helper()
+	cfg := sanityTestCfg(t, apiBaseURL)
+	cfg.Region = "us-east-1"
+	return cfg
 }
 
 func TestSearchLogs_RetriesTransientGatewayStatusOnce(t *testing.T) {

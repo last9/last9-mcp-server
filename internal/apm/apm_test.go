@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -126,6 +127,15 @@ func TestServiceEnvironmentsArgs_UsesServiceName(t *testing.T) {
 	}
 	if p, _ := jsonParam(rt, "service"); p {
 		t.Fatal("legacy param \"service\" must be removed")
+	}
+}
+
+// limit keeps the busiest operations, so a latency ranking that passes it
+// silently drops slow, low-traffic operations.
+func TestServiceOperationsSummaryArgs_LimitSchemaSteersLatencyAway(t *testing.T) {
+	field, _ := reflect.TypeOf(ServiceOperationsSummaryArgs{}).FieldByName("Limit")
+	if want := "omit for latency/p95"; !strings.Contains(field.Tag.Get("jsonschema"), want) {
+		t.Fatalf("limit schema must contain %q, got %q", want, field.Tag.Get("jsonschema"))
 	}
 }
 
@@ -403,10 +413,11 @@ func TestServicePerformanceDetailsPromFailureSoftOnSingleChunkWindow(t *testing.
 // failure on the single-chunk path still hard-aborts the whole call,
 // matching the pre-chunking behavior exactly.
 func TestServicePerformanceDetailsReadParseFailureHardAbortsSingleChunkWindow(t *testing.T) {
-	var n atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		if n.Add(1) == 1 {
+		// Only range queries fail: the pooled sub-queries arrive in any order,
+		// so every hard error the handler can pick must be a parse failure.
+		if strings.HasSuffix(r.URL.Path, constants.EndpointPromQueryInstant) {
 			_, _ = io.WriteString(w, `[]`)
 			return
 		}

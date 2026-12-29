@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -323,18 +324,8 @@ func TestAlertRuleStateHandler_ValidationErrors(t *testing.T) {
 		},
 		{
 			name: "non-positive step",
-			args: AlertRuleStateRequest{StartTime: ts(1718000000), EndTime: ts(1718000100), Step: 0},
+			args: AlertRuleStateRequest{StartTime: ts(1718000000), EndTime: ts(1718000100), Step: -1},
 			want: "step must be greater than 0",
-		},
-		{
-			name: "too many points",
-			args: AlertRuleStateRequest{StartTime: ts(1718000000), EndTime: ts(1718000000 + 60*200), Step: 60},
-			want: "too many points. Maximum is 100 samples; set step to at least 121 seconds",
-		},
-		{
-			name: "cap boundary - 101 samples is rejected",
-			args: AlertRuleStateRequest{StartTime: ts(1718000000), EndTime: ts(1718000000 + 60*100), Step: 60},
-			want: "set step to at least 61 seconds",
 		},
 		{
 			// Regression: endpoints near ±2^63 (float64-representable,
@@ -345,11 +336,9 @@ func TestAlertRuleStateHandler_ValidationErrors(t *testing.T) {
 			want: "before 2000-01-01",
 		},
 		{
-			// Regression: span = MaxInt64 with step = 1 would wrap
-			// span/step + 1 past MaxInt64 if the cap were checked after the +1.
 			name: "sample count overflow at MaxInt64 span",
 			args: AlertRuleStateRequest{StartTime: ts(earliestAlertTime), EndTime: ts(math.MaxInt64), Step: 1},
-			want: "too many points",
+			want: "is in the future",
 		},
 	}
 
@@ -430,6 +419,129 @@ func TestAlertRuleStateHandler_RejectsMissingOrMalformedSample(t *testing.T) {
 				t.Fatalf("want success, got err=%v result=%+v", err, result)
 			}
 		})
+	}
+}
+
+func TestAlertRuleStateHandler_DefaultStepWhenOmitted(t *testing.T) {
+	srv, seen := sampledTimestamps(t)
+	handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+	// 24h window -> default step = ceil(86400/24) = 3600s -> 25 samples ending at end_time.
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+		StartTime: ts(1718000000), EndTime: ts(1718086400),
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("unexpected failure: err=%v result=%+v", err, result)
+	}
+	if n := len(seen()); n != 25 {
+		t.Fatalf("sampled %d points with omitted step, want 25", n)
+	}
+}
+
+// Each sample looks back from its timestamp, so a default schedule that stops
+// short of end_time silently drops the tail of the window.
+func TestAlertRuleStateHandler_DefaultStepSamplesEndTime(t *testing.T) {
+	const (
+		start = int64(1718000000)
+		hour  = MaxAlertsMonitorWindowSeconds
+	)
+	cases := []struct {
+		name       string
+		span, step int64
+	}{
+		{"default 59s", 59, 0},
+		{"default 1000s", 1000, 0},
+		{"default 24h", 24 * hour, 0},
+		{"default 24h unaligned", 24*hour + 1000, 0},
+		{"default 3d unaligned", 72*hour + 1, 0},
+		{"default 99h", 99 * hour, 0},
+		{"default 99h unaligned", 99*hour + 1, 0},
+		{"default 7d", 168 * hour, 0},
+		{"aligned hourly step", 24 * hour, hour},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, seen := sampledTimestamps(t)
+			handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+				StartTime: ts(start), EndTime: ts(start + tc.span), Step: tc.step,
+			})
+			if err != nil || result.IsError {
+				t.Fatalf("unexpected failure: err=%v result=%+v", err, result)
+			}
+			got := seen()
+			if len(got) > alertRuleStateMaxPoints {
+				t.Fatalf("sampled %d points, want at most %d", len(got), alertRuleStateMaxPoints)
+			}
+			first, _ := strconv.ParseInt(got[0], 10, 64)
+			last, _ := strconv.ParseInt(got[len(got)-1], 10, 64)
+			if first != start || last != start+tc.span {
+				t.Errorf("sampled %d..%d, want %d..%d", first, last, start, start+tc.span)
+			}
+		})
+	}
+}
+
+// Each sample looks back at most MaxAlertsMonitorWindowSeconds, so a wider step
+// leaves unobserved gaps: the default stays within it until the sample cap forces
+// more, and any step past it carries a note.
+func TestAlertRuleStateHandler_StepBeyondLookbackIsNoted(t *testing.T) {
+	const hour = MaxAlertsMonitorWindowSeconds
+	cases := []struct {
+		name        string
+		span, step  int64
+		wantSamples int
+		wantNote    bool
+	}{
+		{"default 24h", 24 * hour, 0, 25, false},
+		{"default 3d keeps full coverage", 72 * hour, 0, 73, false},
+		{"default 99h", 99 * hour, 0, 100, false},
+		{"default 100h needs more than the sample cap", 100 * hour, 0, 100, true},
+		{"default 7d hits sample cap", 168 * hour, 0, 100, true},
+		{"step at lookback", 10 * hour, hour, 11, false},
+		{"step past lookback", 10 * (hour + 1), hour + 1, 11, true},
+		{"coarsened past lookback", 168 * hour, 60, 100, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, seen := sampledTimestamps(t)
+			handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+				StartTime: ts(1718000000), EndTime: ts(1718000000 + tc.span), Step: tc.step,
+			})
+			if err != nil || result.IsError {
+				t.Fatalf("unexpected failure: err=%v result=%+v", err, result)
+			}
+			if n := len(seen()); n != tc.wantSamples {
+				t.Errorf("sampled %d points, want %d", n, tc.wantSamples)
+			}
+			var note string
+			if len(result.Content) > 1 {
+				note = result.Content[1].(*mcp.TextContent).Text
+			}
+			if got := strings.Contains(note, "firings between samples are missed"); got != tc.wantNote {
+				t.Errorf("lookback-gap note present = %v, want %v; note %q", got, tc.wantNote, note)
+			}
+		})
+	}
+}
+
+func TestAlertRuleStateHandler_AutoCoarsensStepAboveMaxPoints(t *testing.T) {
+	srv, seen := sampledTimestamps(t)
+	handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+		StartTime: ts(1718000000), EndTime: ts(1718000000 + 60*200), Step: 60,
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("unexpected failure: err=%v result=%+v", err, result)
+	}
+	if n := len(seen()); n > alertRuleStateMaxPoints {
+		t.Fatalf("sampled %d points, want at most %d", n, alertRuleStateMaxPoints)
+	}
+	if len(result.Content) != 2 {
+		t.Fatalf("expected adjustment note in Content[1], got %d blocks", len(result.Content))
+	}
+	if note := result.Content[1].(*mcp.TextContent).Text; !strings.Contains(note, "step was increased from 60 to 121 seconds") {
+		t.Errorf("unexpected adjustment note: %q", note)
 	}
 }
 

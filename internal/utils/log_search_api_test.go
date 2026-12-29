@@ -1,4 +1,4 @@
-package utils
+package utils_test
 
 import (
 	"context"
@@ -6,11 +6,65 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/last9api"
+	apilogs "last9-mcp/internal/last9api/logs"
 	"last9-mcp/internal/models"
+	. "last9-mcp/internal/utils"
 )
+
+func MakeLogSearchAPI(ctx context.Context, client *http.Client, cfg models.Config, req LogSearchRequest) (*http.Response, error) {
+	in := apilogs.SearchInput{
+		Pipeline: req.Pipeline, StartMs: req.StartMs, EndMs: req.EndMs,
+		Limit: req.Limit, Index: req.Index, Direction: req.Direction,
+	}
+	return apilogs.Search(ctx, last9api.NewClient(client, cfg), req.Op, in)
+}
+
+func TestLogRequestsSendShrinkingDeadlineBudget(t *testing.T) {
+	deadlines := make(chan int64, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deadline, err := strconv.ParseInt(r.Header.Get("X-Last9-Deadline-Ms"), 10, 64)
+		if err != nil {
+			t.Errorf("X-Last9-Deadline-Ms = %q: %v", r.Header.Get("X-Last9-Deadline-Ms"), err)
+		}
+		deadlines <- deadline
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"query_result":{"status":"success","data":{"resultType":"streams","result":[]}}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := logSearchTestCfg(t, srv.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	req := LogSearchRequest{Op: "logs query", Pipeline: []map[string]any{{"type": "filter"}}, StartMs: 1, EndMs: 2}
+	resp, err := MakeLogSearchAPI(ctx, srv.Client(), cfg, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	time.Sleep(20 * time.Millisecond)
+	resp, err = apilogs.QueryRange(ctx, last9api.NewClient(srv.Client(), cfg), apilogs.QueryRangeInput{
+		Pipeline: req.Pipeline, StartMs: req.StartMs, EndMs: req.EndMs, Limit: 1,
+	}, apilogs.WithDeadlinePropagation())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	first, second := <-deadlines, <-deadlines
+	if first <= second {
+		t.Fatalf("deadline budgets did not shrink: first=%dms second=%dms", first, second)
+	}
+	if first <= 0 || first > 1000 || second <= 0 {
+		t.Fatalf("deadline budgets = %dms, %dms; want positive values within the caller budget", first, second)
+	}
+}
 
 // captureLogSearchBody spins up a server that records the decoded request body
 // and replies with a minimal valid search response.
@@ -31,9 +85,14 @@ func captureLogSearchBody(t *testing.T) (*httptest.Server, *map[string]any, *str
 
 func logSearchTestCfg(t *testing.T, apiBaseURL string) models.Config {
 	t.Helper()
-	cfg := sanityTestCfg(t, apiBaseURL)
-	cfg.Region = "us-east-1"
-	return cfg
+	return models.Config{
+		APIBaseURL: apiBaseURL,
+		Region:     "us-east-1",
+		TokenManager: &auth.TokenManager{
+			AccessToken: "test-token",
+			ExpiresAt:   time.Now().Add(time.Hour),
+		},
+	}
 }
 
 func TestMakeLogSearchAPI_RawPipelineBody(t *testing.T) {

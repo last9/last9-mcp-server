@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/events"
 	"last9-mcp/internal/models"
@@ -559,7 +560,7 @@ func (h *HTTPServer) eventsManager(allowed toolsets.Set) *events.Manager {
 	if mgr, ok := h.eventsManagers[key]; ok {
 		return mgr
 	}
-	mgr := events.NewManager(http.DefaultClient, h.config, allowed)
+	mgr := events.NewManager(auth.GetHTTPClient(), h.config, allowed)
 	h.eventsManagers[key] = mgr
 	return mgr
 }
@@ -636,6 +637,7 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
+	params.SubscriptionID = normalizedJSONRPCID(envelope.ID)
 	sender := &sseEventSender{w: w}
 	sender.flush()
 
@@ -714,8 +716,9 @@ func (s *sseEventSender) flush() {
 }
 
 func normalizedJSONRPCID(id json.RawMessage) any {
-	if len(id) == 0 {
+	trimmed := bytes.TrimSpace(id)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
-	return id
+	return json.RawMessage(trimmed)
 }

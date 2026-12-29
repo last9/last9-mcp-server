@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/last9api"
+	apilogs "last9-mcp/internal/last9api/logs"
 	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
@@ -150,11 +152,11 @@ func (e *validateExecutor) runLogJSON(ctx context.Context, pipeline any, window 
 			durationMs: int(time.Since(started).Milliseconds()),
 		}
 	}
-	httpResp, callErr := utils.MakeLogsJSONQueryAPI(
-		ctx, e.client, e.cfg, pipeline,
-		start.UnixMilli(), end.UnixMilli(),
-		logsExecutionLimit, resolvedIndex.QueryParam,
-	)
+	in := apilogs.QueryRangeInput{
+		Pipeline: pipeline, StartMs: start.UnixMilli(), EndMs: end.UnixMilli(),
+		Limit: logsExecutionLimit, Index: resolvedIndex.QueryParam,
+	}
+	httpResp, callErr := apilogs.QueryRange(ctx, last9api.NewClient(e.client, e.cfg), in)
 	duration := int(time.Since(started).Milliseconds())
 	if callErr != nil {
 		return executionOutcome{status: "source_unavailable", tool: tool, errorText: clipError(callErr.Error()), durationMs: duration}

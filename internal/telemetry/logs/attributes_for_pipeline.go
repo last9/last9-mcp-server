@@ -758,7 +758,7 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 			return nil, nil, err
 		}
 
-		payload, err := json.MarshalIndent(out, "", "  ")
+		payload, err := json.Marshal(out)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal attributes: %w", err)
 		}

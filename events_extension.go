@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
-	"net/http"
 	"strings"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/events"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
@@ -28,7 +28,7 @@ type eventRegistration struct {
 }
 
 func registerEvents(in eventRegistration) (*events.Manager, error) {
-	manager := events.NewManager(http.DefaultClient, in.cfg, in.served)
+	manager := events.NewManager(auth.GetHTTPClient(), in.cfg, in.served)
 	methods := eventMethodRegistration{
 		server:         in.server.Server,
 		manager:        manager,
@@ -102,7 +102,12 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		if params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing params"}
 		}
-		return in.manager.Subscribe(ctx, params)
+		res, err := in.manager.Subscribe(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		in.registry.startWebhookDispatcher()
+		return res, nil
 	}); err != nil {
 		return err
 	}
@@ -116,6 +121,11 @@ func registerEventsMethods(in eventMethodRegistration) error {
 
 func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method == "events/stream" && req.GetID().IsValid() && mcp.HasParams(req) {
+			if params, ok := req.GetParams().(*events.StreamEventsParams); ok && params != nil && params.SubscriptionID == nil {
+				params.SubscriptionID = req.GetID().Raw()
+			}
+		}
 		extra := req.GetExtra()
 		if extra != nil && extra.Header != nil {
 			if header := strings.TrimSpace(extra.Header.Get(events.EventNameHeader)); header != "" {

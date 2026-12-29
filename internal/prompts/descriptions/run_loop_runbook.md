@@ -1,0 +1,1 @@
+Invoke an opted-in published Loop runbook by slug or loop ID from `list_loop_runbooks`. Validates declared input types/required fields and defaults to `dry_run=true`; `dry_run=false` is permitted only when the runbook sets `allowLiveRun=true`.
