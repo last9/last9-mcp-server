@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `create_notification_channel` (`destination`, `webhook_headers`), `update_loop` (`params`) and `preview_loop` (`graph`) mark the arguments that carry credentials as `writeOnly`, JSON Schema's flag for secrets. Clients that honor it can hide PagerDuty and Opsgenie keys and webhook URLs when they show a call for approval; for `update_loop` that hides every parameter override, since scoped keys such as `notify.url` and `config.headers` can carry them too, and for `preview_loop` the whole unsaved graph. When one of these three tools refuses an argument of the wrong type, the error names the argument and no longer quotes its value (#1062).
+- CI no longer runs twice for a pull request push and cancels superseded PR runs, the release `test` job runs only for merged PRs, every CI and release job has a `timeout-minutes` deadline, and release images build through `docker/build-push-action` with a per-arch GitHub Actions layer cache. A rerun of a timed-out release resumes when the version tag already marks the merge commit (#994).
 - `validate_dashboard` and `preview_dashboard` run panel queries concurrently (up to 10 at a time) instead of one after another, resolve each log index once per run, and reuse compiled dashboard schemas; reports, panel order and error classification are unchanged (#992).
 
 ## [0.28.0] - 2026-12-28
