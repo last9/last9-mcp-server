@@ -584,6 +584,8 @@ func TestServerInstructionsLoopLineNamesOnlyServedTools(t *testing.T) {
 		{name: "create only", tools: []string{"create_loop"}, want: "- Loops: create with `create_loop`."},
 		{name: "create and update", tools: []string{"create_loop", "update_loop"}, want: "- Loops: create with `create_loop`; change with `update_loop`."},
 		{name: "run only", tools: []string{"run_loop"}, want: "- Dry-run a loop with `run_loop`."},
+		{name: "preview only", tools: []string{"preview_loop"}, want: "- Preview a starter template or unsaved loop graph with `preview_loop` before creating it; nothing is saved."},
+		{name: "preview and run", tools: []string{"preview_loop", "run_loop"}, want: "- Dry-run a loop with `run_loop`."},
 		{name: "delete only", tools: []string{"delete_loop"}, want: "- Before `delete_loop` removes a loop, ask the user and wait for a yes; the request itself is not a yes."},
 		{name: "lifecycle only", tools: []string{"set_loop_lifecycle"}, want: "- Before `set_loop_lifecycle` makes a loop live, ask the user and wait for a yes; the request itself is not a yes."},
 		{name: "run, lifecycle and delete", tools: []string{"run_loop", "set_loop_lifecycle", "delete_loop"}, want: "- Dry-run a loop with `run_loop`. Before `set_loop_lifecycle` makes it live or `delete_loop` removes it, ask the user and wait for a yes; the request itself is not a yes."},

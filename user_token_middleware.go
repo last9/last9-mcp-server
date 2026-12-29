@@ -38,7 +38,9 @@ var callerAttributedTools = map[string]bool{
 	"create_dashboard_report_loop":    true,
 	"create_alert_health_loop":        true,
 	"set_loop_lifecycle":              true,
+	"preview_loop":                    true,
 	"run_loop":                        true,
+	"run_loop_runbook":                true,
 	"delete_loop":                     true,
 }
 

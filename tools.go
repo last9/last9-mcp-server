@@ -1289,6 +1289,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetLoopDescription,
 	}, loops.NewGetLoopHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_loop_run",
+		Annotations: readOnlyTool("Get Loop Run"),
+		Description: prompts.GetLoopRunDescription,
+	}, loops.NewGetLoopRunHandler(client, cfg)))
+
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_loop",
 		Annotations: writeTool("Create Loop", false, false),
@@ -1331,12 +1337,32 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	}, "get_loop for loop_id; its status, enabled, action_mode and version show whether the change landed",
 		loops.NewSetLoopLifecycleHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "list_loop_runbooks",
+		Annotations: readOnlyTool("List Loop Runbooks"),
+		Description: prompts.ListLoopRunbooksDescription,
+	}, loops.NewListLoopRunbooksHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "preview_loop",
+		Annotations: writeTool("Preview Loop", false, false),
+		Description: prompts.PreviewLoopDescription,
+	}, "list_loops to confirm no draft was saved",
+		loops.NewPreviewLoopHandler(client, cfg)))
+
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "run_loop",
 		Annotations: writeTool("Run Loop", false, false),
 		Description: prompts.RunLoopDescription,
 	}, "get_loop for loop_id; its last_run shows whether the run started",
 		loops.NewRunLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "run_loop_runbook",
+		Annotations: writeTool("Run Loop Runbook", false, false),
+		Description: prompts.RunLoopRunbookDescription,
+	}, "list_loops or get_loop to confirm the runbook's last_run started",
+		loops.NewRunLoopRunbookHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "delete_loop",
