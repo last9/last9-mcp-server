@@ -527,7 +527,10 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	subID := strings.TrimSpace(params.ID)
 	if subID == "" {
 		if _, isAPI := m.store.(*APISubscriptionStore); isAPI {
-			subID = m.findMatchingSubscriptionID(ctx, callbackURL, params.Name, canonicalArgs)
+			subID, err = m.findMatchingSubscriptionID(ctx, callbackURL, params.Name, canonicalArgs)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	sealed, err := m.authorizationContext(ctx, callbackURL)
@@ -691,7 +694,10 @@ func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsPara
 	if _, isMem := m.store.(*MemorySubscriptionStore); isMem {
 		targetID = deriveSubscriptionID(m.cursorOwner(ctx), callbackURL, name, canonicalArgs)
 	} else {
-		targetID = m.findMatchingSubscriptionID(ctx, callbackURL, name, canonicalArgs)
+		targetID, err = m.findMatchingSubscriptionID(ctx, callbackURL, name, canonicalArgs)
+		if err != nil {
+			return nil, err
+		}
 		if targetID == "" {
 			return nil, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 		}
@@ -702,17 +708,20 @@ func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsPara
 	return &UnsubscribeEventsResult{ResultType: "complete"}, nil
 }
 
-func (m *Manager) findMatchingSubscriptionID(ctx context.Context, callbackURL, eventName, canonicalArgs string) string {
+// findMatchingSubscriptionID returns the caller's subscription with this key, or
+// "" when the listing succeeded without a match. A failed listing is an error,
+// never an empty match: it does not prove the subscription is absent.
+func (m *Manager) findMatchingSubscriptionID(ctx context.Context, callbackURL, eventName, canonicalArgs string) (string, error) {
 	subs, err := m.store.ListActive(ctx)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	for _, sub := range subs {
 		if webhookSubscriptionKeyMatch(sub, callbackURL, eventName, canonicalArgs) && m.subscriptionMatchesCaller(ctx, sub) {
-			return sub.ID
+			return sub.ID, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func (m *Manager) subscriptionMatchesCaller(ctx context.Context, sub SubscriptionRecord) bool {

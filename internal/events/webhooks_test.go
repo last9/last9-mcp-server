@@ -76,6 +76,46 @@ func TestAPISubscriptionStoreReportsMissingSubscription(t *testing.T) {
 	}
 }
 
+// A failed subscription listing is not a confirmed absence: key-based
+// unsubscribe must not report NotFound, and refresh must not create a duplicate.
+func TestWebhookKeyLookupPropagatesListFailure(t *testing.T) {
+	var posts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp_event_subscriptions" {
+			if r.Method == http.MethodPost {
+				posts.Add(1)
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"timestamp":1765965600,"window":900,"alert_rules":[]}`))
+	}))
+	defer server.Close()
+	mgr := NewManager(server.Client(), testConfig(server.URL), nil)
+	mgr.SetSubscriptionStoreForTests(NewAPISubscriptionStore(server.Client(), testConfig(server.URL)))
+	const hookURL = "https://receiver.example/hook"
+
+	_, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+		Name:     EventAlertStateChanged,
+		Delivery: &UnsubscribeDeliveryConfig{URL: hookURL},
+	})
+	var rpcErr *jsonrpc.Error
+	if err == nil || (errors.As(err, &rpcErr) && rpcErr.Code == CodeNotFound) {
+		t.Fatalf("unsubscribe err = %v, want the listing failure", err)
+	}
+
+	_, err = mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name:     EventAlertStateChanged,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
+	})
+	if err == nil {
+		t.Fatal("subscribe succeeded, want the listing failure")
+	}
+	if got := posts.Load(); got != 0 {
+		t.Fatalf("subscribe sent %d create requests after the listing failed, want 0", got)
+	}
+}
+
 func TestAPISubscriptionStoreReportsUncertainWriteOutcome(t *testing.T) {
 	faults := map[string]http.HandlerFunc{
 		"gateway timeout": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGatewayTimeout) },
