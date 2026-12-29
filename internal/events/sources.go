@@ -179,6 +179,10 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	if params.Cursor != nil {
 		rawCursor = strings.TrimSpace(*params.Cursor)
 	}
+	rawSince := strings.TrimSpace(params.Since)
+	if rawCursor != "" && rawSince != "" {
+		return nil, NewEventsError(CodeInvalidParams, "cursor and since cannot be used together")
+	}
 	now := m.now().UTC()
 	owner := m.cursorOwner(ctx)
 	var prev cursorState
@@ -192,6 +196,14 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 			Owner:   owner,
 			SinceMs: now.UnixMilli(),
 			State:   map[string]string{},
+		}
+		if rawSince != "" {
+			sinceTime, sinceErr := parseBoundedSince(rawSince, now)
+			if sinceErr != nil {
+				return nil, sinceErr
+			}
+			prev = sinceCursorState(prev, sinceTime)
+			isBootstrap = false
 		}
 	} else {
 		var expired bool
@@ -214,7 +226,7 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 
 	identity, _ := auth.CallerIdentityFromContext(ctx)
-	flightKey := pollFlightKey(pollFlightInput{name: params.Name, args: argsMap, cursor: rawCursor, identity: identity})
+	flightKey := pollFlightKey(pollFlightInput{name: params.Name, args: argsMap, cursor: rawCursor, since: rawSince, identity: identity})
 	call, leader := m.acquireFlight(flightKey)
 	if !leader {
 		select {
@@ -319,7 +331,7 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 	if occurrences == nil {
 		occurrences = []EventOccurrence{}
 	}
-	parsed := parseOccurrences(occurrences)
+	parsed := parsedOccurrencesNotBefore(parseOccurrences(occurrences), previous.LowerBoundMs)
 	if refetchesHistoricalOccurrences(previous.Event) {
 		parsed, previous = parsedOccurrencesAfter(parsed, previous)
 	}
@@ -354,6 +366,9 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 		terminal.BoundaryHash = previous.BoundaryTarget
 		terminal.BoundaryTarget = ""
 	}
+	// The terminal state has absorbed every pre-boundary occurrence, so later
+	// polls report each change as it is observed, whatever its upstream date.
+	terminal.LowerBoundMs = 0
 	cursor, err := m.encodeOccurrenceCursor(terminal)
 	return result, cursor, false, err
 }
@@ -364,6 +379,29 @@ func occurrencesFromParsed(parsed []parsedOccurrence, scratch []EventOccurrence)
 		out[i] = parsed[i].occ
 	}
 	return out
+}
+
+// sinceCursorState starts a cursor at since. A source's first poll reports all
+// it holds, so since stays a lower bound until a poll completes (capped-batch
+// occurrence cursors keep it: their state has not absorbed the rest).
+func sinceCursorState(state cursorState, since time.Time) cursorState {
+	state.SinceMs = since.UnixMilli()
+	state.LowerBoundMs = since.UnixMilli()
+	return state
+}
+
+func parsedOccurrencesNotBefore(occurrences []parsedOccurrence, lowerBoundMs int64) []parsedOccurrence {
+	if lowerBoundMs <= 0 {
+		return occurrences
+	}
+	lowerBound := parseRFC3339Nano(time.UnixMilli(lowerBoundMs).UTC().Format(time.RFC3339Nano))
+	kept := occurrences[:0]
+	for _, occurrence := range occurrences {
+		if occurrence.at.compare(lowerBound) >= 0 {
+			kept = append(kept, occurrence)
+		}
+	}
+	return kept
 }
 
 func refetchesHistoricalOccurrences(eventName string) bool {
@@ -768,12 +806,13 @@ type pollFlightInput struct {
 	name     string
 	args     map[string]any
 	cursor   string
+	since    string
 	identity auth.CallerIdentity
 }
 
 func pollFlightKey(in pollFlightInput) string {
 	encoded, _ := json.Marshal(in.args)
-	return in.name + "|" + string(encoded) + "|" + in.cursor + "|" + hex.EncodeToString(in.identity[:])
+	return in.name + "|" + string(encoded) + "|" + in.cursor + "|" + in.since + "|" + hex.EncodeToString(in.identity[:])
 }
 
 func (m *Manager) pollSource(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
@@ -1204,6 +1243,7 @@ func cloneCursorState(prev cursorState, now time.Time) cursorState {
 		BoundaryTarget: prev.BoundaryTarget,
 		State:          stateCopy,
 		Overflow:       prev.Overflow,
+		LowerBoundMs:   prev.LowerBoundMs,
 	}
 }
 
