@@ -703,7 +703,8 @@ func validateMcpNameHeader(headerValue, paramName string) string {
 }
 
 // decodeHeaderValue decodes a SEP-2243 =?base64?...?= header value; any other
-// value is returned as is.
+// value is returned as is. Only the standard alphabet (RFC 4648 §4) decodes, so
+// URL-safe payloads are invalid; an empty payload decodes to "".
 func decodeHeaderValue(v string) (string, bool) {
 	encoded, ok := strings.CutPrefix(v, "=?base64?")
 	if !ok {

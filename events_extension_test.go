@@ -1045,6 +1045,9 @@ func TestHTTPMcpNameConformance(t *testing.T) {
 		{name: "poll_base64_undecodable_header", method: "events/poll", header: "=?base64?not*base64?=", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
 		{name: "poll_base64_sentinel_name", method: "events/poll", params: `{"name":"=?base64?x?="}`, header: base64Header("=?base64?x?="), wantAllow: true},
 		{name: "poll_literal_sentinel_name", method: "events/poll", params: `{"name":"=?base64?x?="}`, header: "=?base64?x?=", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "poll_base64_empty_payload", method: "events/poll", header: "=?base64??=", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "poll_base64_standard_alphabet", method: "events/poll", params: `{"name":"?>?"}`, header: "=?base64?Pz4/?=", wantAllow: true},
+		{name: "poll_base64_url_safe_alphabet", method: "events/poll", params: `{"name":"?>?"}`, header: "=?base64?Pz4_?=", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
