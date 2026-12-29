@@ -1306,7 +1306,7 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 		}
 		var msg map[string]any
 		_ = json.Unmarshal(body, &msg)
-		if msg["type"] == "challenge" {
+		if msg["type"] == "verification" {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": msg["challenge"].(string)})
 			return
@@ -1357,7 +1357,7 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sub.ID == "" || sub.DeliveryStatus != "healthy" {
+	if sub.ID == "" || sub.DeliveryStatus == nil || !sub.DeliveryStatus.Active || sub.DeliveryStatus.LastError != nil {
 		t.Fatalf("subscribe = %+v", sub)
 	}
 
@@ -1501,7 +1501,7 @@ func TestWebhookDispatchUsesSubscriberAuthorization(t *testing.T) {
 	ctx := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "subscriber-token"), "subscriber-token")
 	if _, err := mgr.Subscribe(ctx, &SubscribeEventsParams{
 		Name:     EventAlertStateChanged,
-		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "secret"},
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1719,8 +1719,9 @@ func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
 		Name:   EventAlertStateChanged,
 		Cursor: &cursor,
 		Delivery: DeliveryConfig{
-			Mode: DeliveryModeWebhook,
-			URL:  "https://callback.example/hook",
+			Mode:   DeliveryModeWebhook,
+			URL:    "https://callback.example/hook",
+			Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -1891,7 +1892,7 @@ func TestPollCursorIsBoundToVerifiedCallerAcrossManagerReplacement(t *testing.T)
 	}
 	if _, err := second.Subscribe(callerB, &SubscribeEventsParams{
 		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
-		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "secret"},
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 	}); err == nil {
 		t.Fatal("different caller resumed webhook subscription")
 	}
@@ -1969,7 +1970,7 @@ func TestPollCursorResumesAcrossTokenRenewalAndRejectsMismatchedPrincipal(t *tes
 	}
 	if _, err := second.Subscribe(withToken(tokenA2), &SubscribeEventsParams{
 		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
-		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "secret"},
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 	}); err != nil {
 		t.Fatalf("renewed token failed to resume webhook cursor: %v", err)
 	}
@@ -2089,7 +2090,7 @@ func TestPollCursorResumesAcrossOAuthTokenRenewalWithoutSub(t *testing.T) {
 	}
 	if _, err := second.Subscribe(withToken(oauthA2), &SubscribeEventsParams{
 		Name: EventAlertStateChanged, Cursor: baseline.Cursor,
-		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "secret"},
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 	}); err != nil {
 		t.Fatalf("renewed OAuth token without sub failed to resume webhook cursor: %v", err)
 	}

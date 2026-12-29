@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,10 +10,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -282,5 +285,252 @@ func TestAPISubscriptionStoreSendsSealedTokenOnCreate(t *testing.T) {
 	}
 	if got := <-sealed; got != "sealed-token" {
 		t.Fatalf("authorization_context = %q, want the sealed token", got)
+	}
+}
+
+func newWebhookTestManager(t *testing.T, handler http.HandlerFunc) (*Manager, *MemorySubscriptionStore, *httptest.Server) {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp":   1765965600,
+			"window":      900,
+			"alert_rules": []any{},
+		})
+	}))
+	t.Cleanup(upstream.Close)
+	receiver := httptest.NewTLSServer(handler)
+	t.Cleanup(receiver.Close)
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	memStore := NewMemorySubscriptionStore()
+	memStore.SetHTTPClientForTests(receiver.Client())
+	mgr.SetSubscriptionStoreForTests(memStore)
+	return mgr, memStore, receiver
+}
+
+func verificationEchoHandler(t *testing.T, extra func(r *http.Request, msg map[string]any, w http.ResponseWriter)) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var msg map[string]any
+		if err := json.Unmarshal(body, &msg); err != nil {
+			t.Errorf("decode webhook body: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if msg["type"] == "verification" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": msg["challenge"].(string)})
+			return
+		}
+		if extra != nil {
+			extra(r, msg, w)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}
+}
+
+func TestWebhookSubscribeRefreshAndUnsubscribeByKey(t *testing.T) {
+	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	var seenChallengeType, seenChallengeID string
+	mgr, store, receiver := newWebhookTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var msg map[string]any
+		_ = json.Unmarshal(body, &msg)
+		if tStr, ok := msg["type"].(string); ok {
+			seenChallengeType = tStr
+			seenChallengeID = r.Header.Get("webhook-id")
+			if _, hasSubID := msg["subscriptionId"]; hasSubID {
+				t.Errorf("verification envelope should not include subscriptionId body field: %v", msg)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": msg["challenge"].(string)})
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
+
+	callerA := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+	callerB := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-b"), "token-b")
+	hookURL := receiver.URL + "/hook"
+
+	first, err := mgr.Subscribe(callerA, &SubscribeEventsParams{
+		Name:      EventAlertStateChanged,
+		Arguments: json.RawMessage(`{"severity":"critical","state":"firing"}`),
+		Delivery:  DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seenChallengeType != "verification" {
+		t.Fatalf("challenge type = %q, want verification", seenChallengeType)
+	}
+	if !strings.HasPrefix(seenChallengeID, "msg_verification_") {
+		t.Fatalf("challenge webhook-id = %q, want msg_verification_ prefix", seenChallengeID)
+	}
+	if !strings.HasPrefix(first.ID, "sub_") {
+		t.Fatalf("subscription id = %q, want sub_ prefix", first.ID)
+	}
+
+	// Refresh with reordered argument keys and no ID should reuse the existing subscription.
+	refreshed, err := mgr.Subscribe(callerA, &SubscribeEventsParams{
+		Name:      EventAlertStateChanged,
+		Arguments: json.RawMessage(`{"state":"firing","severity":"critical"}`),
+		Delivery:  DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.ID != first.ID {
+		t.Fatalf("refreshed id = %q, want %q", refreshed.ID, first.ID)
+	}
+	active, _ := store.ListActive(context.Background())
+	if len(active) != 1 {
+		t.Fatalf("active subscriptions after refresh = %d, want 1", len(active))
+	}
+
+	// A different caller gets a distinct subscription ID and cannot unsubscribe callerA's subscription.
+	other, err := mgr.Subscribe(callerB, &SubscribeEventsParams{
+		Name:      EventAlertStateChanged,
+		Arguments: json.RawMessage(`{"state":"firing","severity":"critical"}`),
+		Delivery:  DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.ID == first.ID {
+		t.Fatalf("callerB got same subscription id %q as callerA", other.ID)
+	}
+
+	// Unsubscribe callerA by (name, arguments, delivery.url) with no id.
+	if _, err := mgr.Unsubscribe(callerA, &UnsubscribeEventsParams{
+		Name:      EventAlertStateChanged,
+		Arguments: json.RawMessage(`{"state":"firing","severity":"critical"}`),
+		Delivery:  &UnsubscribeDeliveryConfig{URL: hookURL},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Second unsubscribe returns NotFound.
+	_, err = mgr.Unsubscribe(callerA, &UnsubscribeEventsParams{
+		Name:      EventAlertStateChanged,
+		Arguments: json.RawMessage(`{"state":"firing","severity":"critical"}`),
+		Delivery:  &UnsubscribeDeliveryConfig{URL: hookURL},
+	})
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != CodeNotFound {
+		t.Fatalf("second unsubscribe err = %v, want CodeNotFound", err)
+	}
+	// callerB's subscription is still active.
+	active, _ = store.ListActive(context.Background())
+	if len(active) != 1 || active[0].ID != other.ID {
+		t.Fatalf("remaining active subscriptions = %+v, want only %q", active, other.ID)
+	}
+}
+
+func TestWebhookSubscribeRejectsInvalidSecrets(t *testing.T) {
+	mgr, _, receiver := newWebhookTestManager(t, verificationEchoHandler(t, nil))
+	cases := []struct {
+		name   string
+		secret string
+	}{
+		{"empty", ""},
+		{"raw non-whsec", "plain-secret-0123456789abcdef0123456789"},
+		{"invalid base64", "whsec_!!!not-base64!!!"},
+		{"too short", "whsec_" + base64.StdEncoding.EncodeToString([]byte("short-key"))},
+		{"too long", "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 65))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+				Name:     EventAlertStateChanged,
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: receiver.URL + "/hook", Secret: tc.secret},
+			})
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != CodeInvalidParams {
+				t.Fatalf("%s: got err %v, want CodeInvalidParams", tc.name, err)
+			}
+		})
+	}
+	if _, err := SignStandardWebhook("not-whsec", "msg_1", "1700000000", []byte("{}")); err == nil {
+		t.Fatal("SignStandardWebhook accepted non-whsec_ secret")
+	}
+}
+
+func TestWebhookDeliverRandomMessageIDAndDeliveryStatusObject(t *testing.T) {
+	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	var (
+		mu         sync.Mutex
+		webhookIDs []string
+		failNext   atomic.Bool
+	)
+	mgr, store, receiver := newWebhookTestManager(t, verificationEchoHandler(t, func(r *http.Request, _ map[string]any, w http.ResponseWriter) {
+		mu.Lock()
+		webhookIDs = append(webhookIDs, r.Header.Get("webhook-id"))
+		mu.Unlock()
+		if failNext.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+
+	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name:     EventAlertStateChanged,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: receiver.URL + "/hook", Secret: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawJSON, err := json.Marshal(sub.DeliveryStatus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawJSON), `"active":true`) || !strings.Contains(string(rawJSON), `"lastError":null`) {
+		t.Fatalf("healthy deliveryStatus JSON = %s", rawJSON)
+	}
+
+	active, _ := store.ListActive(context.Background())
+	if len(active) != 1 {
+		t.Fatalf("active = %d, want 1", len(active))
+	}
+	occ := EventOccurrence{EventID: "evt-fixed-1", Name: EventAlertStateChanged, Timestamp: "2026-01-01T00:00:00Z", Data: map[string]any{}}
+	if err := store.Deliver(context.Background(), active[0], occ, "cur-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Deliver(context.Background(), active[0], occ, "cur-2"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	ids := append([]string(nil), webhookIDs...)
+	mu.Unlock()
+	if len(ids) != 2 {
+		t.Fatalf("delivered webhook-ids = %v, want 2", ids)
+	}
+	if !strings.HasPrefix(ids[0], "msg_") || !strings.HasPrefix(ids[1], "msg_") {
+		t.Fatalf("webhook-ids = %v, want msg_ prefix", ids)
+	}
+	if ids[0] == occ.EventID || ids[1] == occ.EventID || ids[0] == ids[1] {
+		t.Fatalf("webhook-ids = %v, want distinct random IDs separate from %q", ids, occ.EventID)
+	}
+
+	failNext.Store(true)
+	if err := store.Deliver(context.Background(), active[0], occ, "cur-3"); err == nil {
+		t.Fatal("expected delivery error on 502")
+	}
+	refreshed, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name:     EventAlertStateChanged,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: receiver.URL + "/hook", Secret: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.DeliveryStatus == nil || !refreshed.DeliveryStatus.Active {
+		t.Fatalf("deliveryStatus = %+v, want active", refreshed.DeliveryStatus)
+	}
+	if refreshed.DeliveryStatus.LastError == nil || *refreshed.DeliveryStatus.LastError != "http_5xx" {
+		t.Fatalf("deliveryStatus.LastError = %v, want http_5xx", refreshed.DeliveryStatus.LastError)
+	}
+	if refreshed.DeliveryStatus.FailedSince == "" {
+		t.Fatalf("deliveryStatus.FailedSince is empty, want timestamp")
 	}
 }

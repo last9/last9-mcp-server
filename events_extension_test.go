@@ -928,7 +928,7 @@ func TestStdioStartupDoesNotPollWebhooksUntilSubscribe(t *testing.T) {
 			Delivery: events.DeliveryConfig{
 				Mode:   events.DeliveryModeWebhook,
 				URL:    "https://callback.example/hook",
-				Secret: "whsec_dGVzdA==",
+				Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
 			},
 		},
 	); err != nil {

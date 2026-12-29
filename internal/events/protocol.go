@@ -143,21 +143,39 @@ type SubscribeEventsParams struct {
 	TTLMs     int64           `json:"ttlMs,omitempty"`
 }
 
+// DeliveryStatus reports the health of webhook delivery on events/subscribe responses.
+type DeliveryStatus struct {
+	Active         bool    `json:"active"`
+	LastDeliveryAt *string `json:"lastDeliveryAt,omitempty"`
+	LastError      *string `json:"lastError"`
+	FailedSince    string  `json:"failedSince,omitempty"`
+	Throttled      bool    `json:"throttled,omitempty"`
+	RetryAfterMs   int64   `json:"retryAfterMs,omitempty"`
+}
+
 // SubscribeEventsResult is the response payload for events/subscribe.
 type SubscribeEventsResult struct {
 	mcp.ResultBase
-	ResultType     string  `json:"resultType"`
-	ID             string  `json:"id"`
-	RefreshBefore  string  `json:"refreshBefore"`
-	Cursor         *string `json:"cursor,omitempty"`
-	Truncated      bool    `json:"truncated,omitempty"`
-	DeliveryStatus string  `json:"deliveryStatus,omitempty"`
+	ResultType     string          `json:"resultType"`
+	ID             string          `json:"id"`
+	RefreshBefore  string          `json:"refreshBefore"`
+	Cursor         *string         `json:"cursor,omitempty"`
+	Truncated      bool            `json:"truncated,omitempty"`
+	DeliveryStatus *DeliveryStatus `json:"deliveryStatus,omitempty"`
+}
+
+// UnsubscribeDeliveryConfig identifies the webhook callback URL on events/unsubscribe.
+type UnsubscribeDeliveryConfig struct {
+	URL string `json:"url"`
 }
 
 // UnsubscribeEventsParams are the parameters for events/unsubscribe.
 type UnsubscribeEventsParams struct {
 	mcp.ParamsBase
-	ID string `json:"id"`
+	ID        string                     `json:"id,omitempty"`
+	Name      string                     `json:"name,omitempty"`
+	Arguments json.RawMessage            `json:"arguments,omitempty"`
+	Delivery  *UnsubscribeDeliveryConfig `json:"delivery,omitempty"`
 }
 
 // UnsubscribeEventsResult is the response payload for events/unsubscribe.
