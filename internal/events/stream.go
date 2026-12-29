@@ -2,12 +2,17 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"last9-mcp/internal/utils"
+
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
@@ -19,6 +24,8 @@ const (
 	NotifyHeartbeat = "notifications/events/heartbeat"
 	// NotifyError is emitted when an upstream poll fails transiently on a stream.
 	NotifyError = "notifications/events/error"
+	// NotifyTerminated is emitted when an events/stream subscription ends.
+	NotifyTerminated = "notifications/events/terminated"
 )
 
 // NotificationSender delivers JSON-RPC notifications for an active stream.
@@ -44,7 +51,10 @@ func RunStream(
 		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
 	}
 
-	subID := manager.nextSubscriptionID()
+	var subID any = params.SubscriptionID
+	if subID == nil {
+		subID = manager.nextSubscriptionID()
+	}
 	meta := map[string]any{SubscriptionIDMetaKey: subID}
 
 	initialPoll, err := manager.Poll(ctx, &PollEventsParams{
@@ -56,7 +66,12 @@ func RunStream(
 		return nil, err
 	}
 
+	// Heartbeats are sent from this loop, so a slower nextPollMs hint must not pace it.
+	pollInterval := streamPollInterval(manager.defaultPollMs, manager.defaultPollMs)
 	heartbeatInterval := streamHeartbeatInterval(params.HeartbeatMs, manager.defaultHeartbeatMs)
+	if heartbeatInterval < pollInterval {
+		heartbeatInterval = pollInterval
+	}
 	if err := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{
 		Cursor: initialPoll.acceptedCursor, Truncated: initialPoll.Truncated,
 		HeartbeatMs: heartbeatInterval.Milliseconds(), Meta: meta,
@@ -73,9 +88,12 @@ func RunStream(
 		cursor = occurrence.Cursor
 	}
 
-	// Heartbeats are sent from this loop, so a slower nextPollMs hint must not pace it.
-	pollInterval := streamPollInterval(manager.defaultPollMs, manager.defaultPollMs)
 	lastSignal := manager.now()
+	inGap := initialPoll.Truncated && initialPoll.Meta["truncationReason"] != "batch_capped"
+	completeResult := &StreamEventsResult{
+		ResultBase: mcp.ResultBase{Meta: mcp.Meta(meta)},
+		ResultType: "complete",
+	}
 
 	pollTimer := time.NewTimer(pollInterval)
 	defer pollTimer.Stop()
@@ -83,7 +101,7 @@ func RunStream(
 	for {
 		select {
 		case <-ctx.Done():
-			return &StreamEventsResult{ResultType: "complete"}, nil
+			return completeResult, nil
 		case <-pollTimer.C:
 			polled, pollErr := manager.Poll(ctx, &PollEventsParams{
 				Name:      params.Name,
@@ -91,13 +109,24 @@ func RunStream(
 				Cursor:    cursor,
 			})
 			if ctx.Err() != nil {
-				return &StreamEventsResult{ResultType: "complete"}, nil
+				return completeResult, nil
 			}
 			if pollErr != nil {
+				if detail, terminal := terminalStreamError(pollErr); terminal {
+					if sendErr := sender.SendNotification(ctx, NotifyTerminated, TerminatedNotificationParams{
+						Error: detail,
+						Meta:  meta,
+					}); sendErr != nil {
+						return nil, sendErr
+					}
+					return completeResult, nil
+				}
 				if sendErr := sender.SendNotification(ctx, NotifyError, ErrorNotificationParams{
-					Code:    jsonrpc.CodeInternalError,
-					Message: pollErr.Error(),
-					Meta:    meta,
+					Error: ErrorNotificationDetail{
+						Code:    jsonrpc.CodeInternalError,
+						Message: pollErr.Error(),
+					},
+					Meta: meta,
 				}); sendErr != nil {
 					return nil, sendErr
 				}
@@ -105,6 +134,26 @@ func RunStream(
 				pollTimer.Reset(min(pollInterval*2, 30*time.Second))
 				continue
 			}
+
+			gap := polled.Truncated && polled.Meta["truncationReason"] != "batch_capped"
+			if gap && !inGap {
+				// Events in this batch are still unsent, so a reconnect must not start past them.
+				gapCursor := polled.acceptedCursor
+				if len(polled.Events) == 0 {
+					gapCursor = polled.Cursor
+				}
+				if sendErr := sender.SendNotification(ctx, NotifyActive, ActiveNotificationParams{
+					Cursor: gapCursor, Truncated: true,
+					HeartbeatMs: heartbeatInterval.Milliseconds(), Meta: meta,
+				}); sendErr != nil {
+					return nil, sendErr
+				}
+				lastSignal = manager.now()
+				if len(polled.Events) == 0 {
+					cursor = polled.Cursor
+				}
+			}
+			inGap = gap
 
 			if len(polled.Events) > 0 {
 				for _, occurrence := range polled.Events {
@@ -131,7 +180,22 @@ func RunStream(
 	}
 }
 
-func mergeOccurrenceMeta(existing map[string]any, subID string) map[string]any {
+func terminalStreamError(err error) (ErrorNotificationDetail, bool) {
+	var upstreamErr *utils.UpstreamHTTPError
+	if errors.As(err, &upstreamErr) && (upstreamErr.StatusCode == http.StatusUnauthorized || upstreamErr.StatusCode == http.StatusForbidden) {
+		return ErrorNotificationDetail{Code: CodeForbidden, Message: err.Error()}, true
+	}
+	var rpcErr *jsonrpc.Error
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Code {
+		case CodeForbidden, CodeNotFound, CodeUnsupported, CodeUnauthorized:
+			return ErrorNotificationDetail{Code: rpcErr.Code, Message: rpcErr.Message, Data: rpcErr.Data}, true
+		}
+	}
+	return ErrorNotificationDetail{}, false
+}
+
+func mergeOccurrenceMeta(existing map[string]any, subID any) map[string]any {
 	merged := make(map[string]any, len(existing)+1)
 	for key, value := range existing {
 		merged[key] = value

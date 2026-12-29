@@ -110,7 +110,11 @@ var writeToolFixtures = map[string]writeToolFixture{
 	},
 	"preview_loop": {args: `{"template_slug":"daily-digest"}`},
 	"run_loop":     {args: `{"loop_id":"loop-1"}`},
-	"delete_loop":  {args: `{"loop_id":"loop-1","confirm":true}`},
+	"run_loop_runbook": {
+		args:  `{"runbook":"triage-latency","inputs":{"service":"payments"}}`,
+		reads: map[string]string{"/loops/loops": `{"loops":[{"id":"loop-1","name":"triage","status":"published","enabled":true,"runbook":{"enabled":true,"slug":"triage-latency","allowLiveRun":false,"inputs":[{"name":"service","required":true,"type":"string"}]}}]}`},
+	},
+	"delete_loop": {args: `{"loop_id":"loop-1","confirm":true}`},
 }
 
 func writeToolTestConfig(baseURL string) models.Config {

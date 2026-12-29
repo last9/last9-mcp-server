@@ -40,6 +40,7 @@ var callerAttributedTools = map[string]bool{
 	"set_loop_lifecycle":              true,
 	"preview_loop":                    true,
 	"run_loop":                        true,
+	"run_loop_runbook":                true,
 	"delete_loop":                     true,
 }
 
