@@ -355,3 +355,14 @@ func TestResolve(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsReadError_Stability(t *testing.T) {
+	notFound := &utils.UpstreamHTTPError{StatusCode: http.StatusNotFound}
+	if err := settingsReadError(notFound, kindPhysical, "idx", "us-east-1"); !IsStable(err) {
+		t.Fatalf("404 settingsReadError should be stable, got %v", err)
+	}
+	serverErr := &utils.UpstreamHTTPError{StatusCode: http.StatusInternalServerError}
+	if err := settingsReadError(serverErr, kindPhysical, "idx", "us-east-1"); IsStable(err) {
+		t.Fatalf("500 settingsReadError should not be stable, got %v", err)
+	}
+}
