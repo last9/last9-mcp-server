@@ -12,7 +12,8 @@ const (
 	ExtensionID = "io.modelcontextprotocol/events"
 	// SubscriptionIDMetaKey carries the subscription identifier in stream notification _meta.
 	SubscriptionIDMetaKey = "io.modelcontextprotocol/subscriptionId"
-	// EventNameHeader validates the target event name on HTTP requests when sent.
+	// EventNameHeader carries params.name on Streamable HTTP events/poll, events/stream,
+	// events/subscribe and events/unsubscribe requests; it is required there.
 	EventNameHeader = "Mcp-Name"
 
 	// DeliveryModePoll delivers event batches via events/poll.
@@ -24,6 +25,8 @@ const (
 
 	// CodeInvalidParams indicates malformed inputs, cursors, URLs, secrets, or headers.
 	CodeInvalidParams int64 = -32602
+	// CodeHeaderMismatch indicates a missing or mismatched Streamable HTTP routing header (e.g. Mcp-Name).
+	CodeHeaderMismatch int64 = -32020
 	// CodeUnauthorized is the user-token middleware's code for a missing, invalid or expired caller token.
 	CodeUnauthorized int64 = -32001
 	// CodeNotFound indicates an unknown event type or missing subscription.
