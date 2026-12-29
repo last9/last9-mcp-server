@@ -58,11 +58,6 @@ type SubscriptionRecord struct {
 	FailedSince          string
 	CallerOwner          string
 	AuthorizationContext string
-
-	// The event a failed delivery left pending and the webhook-id it was sent
-	// with: a retry of that event resends the same id so receivers can dedupe.
-	pendingEventID   string
-	pendingMessageID string
 }
 
 // SubscriptionStore persists and delivers webhook subscriptions.
@@ -232,6 +227,11 @@ type MemorySubscriptionStore struct {
 	items      map[string]SubscriptionRecord
 	httpClient *http.Client
 	now        func() time.Time
+
+	// Per subscription, the webhook-id sent for each event since the cursor last
+	// advanced: a failure resends the whole batch, and SEP-3415 retries keep their
+	// webhook-id. maxPollOccurrences bounds each map.
+	messageIDs map[string]map[string]string
 }
 
 // NewMemorySubscriptionStore builds an in-memory webhook store with SSRF-safe delivery.
@@ -240,6 +240,7 @@ func NewMemorySubscriptionStore() *MemorySubscriptionStore {
 		items:      map[string]SubscriptionRecord{},
 		httpClient: newLocalWebhookClient(),
 		now:        func() time.Time { return utils.Now().UTC() },
+		messageIDs: map[string]map[string]string{},
 	}
 }
 
@@ -275,8 +276,6 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 		record.LastDeliveryAt = existing.LastDeliveryAt
 		record.LastError = existing.LastError
 		record.FailedSince = existing.FailedSince
-		record.pendingEventID = existing.pendingEventID
-		record.pendingMessageID = existing.pendingMessageID
 	}
 	if _, err := validateStandardWebhookSecret(record.Secret); err != nil {
 		return SubscriptionRecord{}, NewEventsError(CodeInvalidParams, err.Error())
@@ -303,6 +302,7 @@ func (s *MemorySubscriptionStore) Delete(_ context.Context, id string) error {
 		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 	}
 	delete(s.items, id)
+	delete(s.messageIDs, id)
 	return nil
 }
 
@@ -314,6 +314,7 @@ func (s *MemorySubscriptionStore) ListActive(_ context.Context) ([]SubscriptionR
 	for id, item := range s.items {
 		if item.ExpiresAt.Before(now) {
 			delete(s.items, id)
+			delete(s.messageIDs, id)
 			continue
 		}
 		records = append(records, item)
@@ -341,8 +342,6 @@ func (s *MemorySubscriptionStore) Deliver(ctx context.Context, record Subscripti
 			if item.FailedSince == "" {
 				item.FailedSince = nowStr
 			}
-			item.pendingEventID = occurrence.EventID
-			item.pendingMessageID = msgID
 			s.items[record.ID] = item
 		}
 		s.mu.Unlock()
@@ -355,24 +354,29 @@ func (s *MemorySubscriptionStore) Deliver(ctx context.Context, record Subscripti
 		item.LastDeliveryAt = nowStr
 		item.LastError = ""
 		item.FailedSince = ""
-		item.pendingEventID = ""
-		item.pendingMessageID = ""
 		s.items[record.ID] = item
 	}
 	s.mu.Unlock()
 	return nil
 }
 
-// deliveryMessageID reuses the webhook-id of a failed attempt at the same
-// event, since SEP-3415 retries keep it; any other delivery gets a fresh one.
+// deliveryMessageID returns the webhook-id already sent for this event since the
+// cursor last advanced, or records a fresh one.
 func (s *MemorySubscriptionStore) deliveryMessageID(subscriptionID, eventID string) (string, error) {
 	s.mu.Lock()
-	item, ok := s.items[subscriptionID]
-	s.mu.Unlock()
-	if ok && item.pendingMessageID != "" && item.pendingEventID == eventID {
-		return item.pendingMessageID, nil
+	defer s.mu.Unlock()
+	if msgID, ok := s.messageIDs[subscriptionID][eventID]; ok {
+		return msgID, nil
 	}
-	return randomWebhookMessageID("msg")
+	msgID, err := randomWebhookMessageID("msg")
+	if err != nil {
+		return "", err
+	}
+	if s.messageIDs[subscriptionID] == nil {
+		s.messageIDs[subscriptionID] = map[string]string{}
+	}
+	s.messageIDs[subscriptionID][eventID] = msgID
+	return msgID, nil
 }
 
 func (s *MemorySubscriptionStore) CommitCursor(_ context.Context, record SubscriptionRecord, nextCursor string) error {
@@ -384,6 +388,8 @@ func (s *MemorySubscriptionStore) CommitCursor(_ context.Context, record Subscri
 	}
 	item.Cursor = nextCursor
 	s.items[record.ID] = item
+	// Events before the new cursor are never resent.
+	delete(s.messageIDs, record.ID)
 	return nil
 }
 

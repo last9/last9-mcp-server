@@ -497,6 +497,10 @@ func TestWebhookDeliverRandomMessageIDAndDeliveryStatusObject(t *testing.T) {
 	if err := store.Deliver(context.Background(), active[0], occ, "cur-1"); err != nil {
 		t.Fatal(err)
 	}
+	// Advancing the cursor ends the retry window, so a later send is a new message.
+	if err := store.CommitCursor(context.Background(), active[0], "cur-1"); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.Deliver(context.Background(), active[0], occ, "cur-2"); err != nil {
 		t.Fatal(err)
 	}
@@ -614,6 +618,74 @@ func TestWebhookRetryReusesMessageID(t *testing.T) {
 	}
 	if ids[2] == ids[1] {
 		t.Fatalf("next event reused webhook-id %q", ids[2])
+	}
+}
+
+// A failure mid-batch leaves the cursor where it was, so the next pass resends
+// the events that were delivered before it too; all of them must keep their IDs.
+func TestWebhookDispatcherPartialBatchRetryReusesMessageIDs(t *testing.T) {
+	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	var (
+		mu           sync.Mutex
+		ruleState    = "normal"
+		idsByEvent   = map[string][]string{}
+		deliveries   int
+		failDelivery = 2
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		state := ruleState
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []map[string]any{
+			{"rule_id": "rule-a", "rule_name": "rule-a", "state": state, "alerts": []any{}},
+			{"rule_id": "rule-b", "rule_name": "rule-b", "state": state, "alerts": []any{}},
+		}})
+	}))
+	t.Cleanup(upstream.Close)
+	receiver := httptest.NewTLSServer(verificationEchoHandler(t, func(r *http.Request, msg map[string]any, w http.ResponseWriter) {
+		mu.Lock()
+		defer mu.Unlock()
+		deliveries++
+		eventID, _ := msg["eventId"].(string)
+		idsByEvent[eventID] = append(idsByEvent[eventID], r.Header.Get("webhook-id"))
+		if deliveries == failDelivery {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(receiver.Close)
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	store := NewMemorySubscriptionStore()
+	store.SetHTTPClientForTests(receiver.Client())
+	mgr.SetSubscriptionStoreForTests(store)
+
+	if _, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name:     EventAlertStateChanged,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: receiver.URL + "/hook", Secret: secret},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	ruleState = "firing"
+	mu.Unlock()
+
+	if _, err := mgr.dispatchWebhooksPass(context.Background()); err == nil {
+		t.Fatal("first pass: want the second delivery's 503")
+	}
+	if _, err := mgr.dispatchWebhooksPass(context.Background()); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(idsByEvent) != 2 {
+		t.Fatalf("webhook-ids by eventId = %v, want two events", idsByEvent)
+	}
+	for eventID, ids := range idsByEvent {
+		if len(ids) != 2 || ids[0] != ids[1] {
+			t.Fatalf("event %s webhook-ids = %v, want one ID sent twice", eventID, ids)
+		}
 	}
 }
 
