@@ -33,7 +33,10 @@ import (
 )
 
 const (
-	defaultSubscriptionTTLMs               = int64(3600000)
+	defaultSubscriptionTTLMs = int64(3600000)
+	// tokenExpiryCapSlack absorbs clock skew between this server and the API,
+	// which stamps expiry from its own clock.
+	tokenExpiryCapSlack                    = 5 * time.Second
 	webhookHTTPTimeout                     = 10 * time.Second
 	webhookIdleBackoffMaxMultiplier        = 6
 	webhookUnsupportedBackoffMaxMultiplier = 60
@@ -458,6 +461,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if err != nil {
 		return nil, err
 	}
+	requestedExpiry := m.now().Add(time.Duration(ttlMs) * time.Millisecond)
 	saved, err := m.store.CreateOrRefresh(ctx, SubscriptionRecord{
 		ID:                   strings.TrimSpace(params.ID),
 		EventName:            params.Name,
@@ -465,7 +469,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		CallbackURL:          callbackURL,
 		Secret:               strings.TrimSpace(params.Delivery.Secret),
 		Cursor:               initialCursor,
-		ExpiresAt:            m.now().Add(time.Duration(ttlMs) * time.Millisecond),
+		ExpiresAt:            requestedExpiry,
 		AuthorizationContext: sealed,
 	})
 	if err != nil {
@@ -476,9 +480,9 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	var cappedByTokenExpiry bool
 	if !saved.ExpiresAt.IsZero() {
 		effectiveTTLMs = max(saved.ExpiresAt.Sub(m.now()).Milliseconds(), 0)
-		if effectiveTTLMs < ttlMs-5000 {
-			cappedByTokenExpiry = true
-		}
+		// Compare expiry timestamps, not remaining TTL: time spent in the callback
+		// challenge shortens the TTL without the store capping anything.
+		cappedByTokenExpiry = saved.ExpiresAt.Before(requestedExpiry.Add(-tokenExpiryCapSlack))
 	}
 	return &SubscribeEventsResult{
 		ResultType:          "complete",
