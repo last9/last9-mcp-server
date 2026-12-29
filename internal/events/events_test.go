@@ -63,8 +63,8 @@ func TestCatalogToolsetGatingAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(allListed.Events) != 7 {
-		t.Fatalf("all events = %d, want 7", len(allListed.Events))
+	if len(allListed.Events) != 8 {
+		t.Fatalf("all events = %d, want 8", len(allListed.Events))
 	}
 	if _, err := allMgr.List(context.Background(), "bad-cursor"); err == nil {
 		t.Fatal("expected invalid cursor error")
@@ -467,6 +467,76 @@ func TestPollDoesNotCoalesceDifferentCallers(t *testing.T) {
 	if first.Cursor == nil || second.Cursor == nil || *first.Cursor == *second.Cursor {
 		t.Fatal("different callers received the same bootstrap cursor")
 	}
+}
+
+func TestInvestigationCompletedDescriptorIsWebhookOnly(t *testing.T) {
+	alerts, err := toolsets.Parse("alerts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs, err := toolsets.Parse("logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor, ok := LookupDescriptor(alerts, false, EventInvestigationCompleted)
+	if !ok {
+		t.Fatal("alerts toolset does not offer last9.investigation.completed")
+	}
+	if !slices.Equal(descriptor.Delivery, []string{DeliveryModeWebhook}) {
+		t.Fatalf("delivery = %v, want [webhook]", descriptor.Delivery)
+	}
+	bootstrap, _ := descriptor.Meta["bootstrapBehavior"].(string)
+	if strings.Contains(bootstrap, "events/poll without a cursor") || strings.Contains(bootstrap, changelogPageURL) {
+		t.Fatalf("bootstrapBehavior = %q, want webhook-only guidance", bootstrap)
+	}
+	// The descriptor is served to every client from events/list, so it must use
+	// public product names only.
+	served, err := json.Marshal(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(served)), "supervisor") {
+		t.Fatalf("served descriptor names an internal codename: %s", served)
+	}
+	if _, ok := LookupDescriptor(logs, false, EventInvestigationCompleted); ok {
+		t.Fatal("logs toolset offers last9.investigation.completed")
+	}
+	if _, ok := LookupDescriptor(alerts, true, EventInvestigationCompleted); ok {
+		t.Fatal("read-only server offers a webhook-only event it cannot subscribe to")
+	}
+}
+
+func TestPollDoesNotCoalesceDifferentSinceWindows(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		started <- struct{}{}
+		<-release
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []any{}})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	now := time.Now().UTC()
+	done := make(chan struct{}, 2)
+	for _, ago := range []time.Duration{10 * time.Minute, 20 * time.Minute} {
+		go func(since string) {
+			defer func() { done <- struct{}{} }()
+			if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Since: since}); err != nil {
+				t.Errorf("Poll(since=%s): %v", since, err)
+			}
+		}(now.Add(-ago).Format(time.RFC3339))
+	}
+	<-started
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("polls with different since windows were coalesced")
+	}
+	close(release)
+	<-done
+	<-done
 }
 
 func TestPollRebaselinesOverflowedAlertState(t *testing.T) {
@@ -1732,6 +1802,75 @@ func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
 	}
 }
 
+func TestSubscribeToWebhookOnlyEventWithoutCursorOrSince(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
+	before := time.Now().UnixMilli()
+	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name:     EventInvestigationCompleted,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+	})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	if sub.Cursor == nil {
+		t.Fatal("subscription has no starting cursor")
+	}
+	state, _, err := mgr.decodeCursorForOwner(*sub.Cursor, EventInvestigationCompleted, time.Now(), mgr.cursorOwner(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.SinceMs < before {
+		t.Fatalf("cursor starts at %d, want subscription time (>= %d)", state.SinceMs, before)
+	}
+}
+
+func TestSubscribeWebhookOnlyEventRebaselinesExpiredCursor(t *testing.T) {
+	now := time.Unix(1765965600, 0).UTC()
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
+	owner := mgr.cursorOwner(context.Background())
+
+	for _, tc := range []struct {
+		name          string
+		sinceMs       int64
+		wantTruncated bool
+		wantSinceMs   int64
+	}{
+		{name: "current", sinceMs: now.Add(-time.Hour).UnixMilli(), wantSinceMs: now.Add(-time.Hour).UnixMilli()},
+		{name: "expired", sinceMs: now.Add(-cursorRetention - time.Minute).UnixMilli(), wantTruncated: true, wantSinceMs: now.UnixMilli()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			supplied, err := encodeCursor(cursorState{
+				Version: cursorVersion, Event: EventInvestigationCompleted, Owner: owner,
+				SinceMs: tc.sinceMs, State: map[string]string{},
+			}, mgr.cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+				Name:     EventInvestigationCompleted,
+				Cursor:   &supplied,
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+			})
+			if err != nil {
+				t.Fatalf("Subscribe: %v", err)
+			}
+			if sub.Truncated != tc.wantTruncated {
+				t.Fatalf("truncated = %v, want %v", sub.Truncated, tc.wantTruncated)
+			}
+			state, _, err := mgr.decodeCursorForOwner(*sub.Cursor, EventInvestigationCompleted, now, owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.SinceMs != tc.wantSinceMs {
+				t.Fatalf("cursor starts at %d, want %d", state.SinceMs, tc.wantSinceMs)
+			}
+		})
+	}
+}
+
 func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "cursor-order"}, nil)
 	previous := cursorState{
@@ -2153,6 +2292,10 @@ func TestCatalogOffersWebhookDeliveryOnlyWhenWritable(t *testing.T) {
 		{readOnly: true, want: []string{DeliveryModePoll, DeliveryModePush}},
 	} {
 		for _, descriptor := range CatalogFor(nil, tc.readOnly) {
+			// TestInvestigationCompletedDescriptorIsWebhookOnly covers the webhook-only event.
+			if descriptor.Name == EventInvestigationCompleted {
+				continue
+			}
 			if !slices.Equal(descriptor.Delivery, tc.want) {
 				t.Errorf("readOnly=%v %s delivery = %v, want %v", tc.readOnly, descriptor.Name, descriptor.Delivery, tc.want)
 			}
@@ -2233,14 +2376,14 @@ func TestServiceDeviationMaxServicesMatchesAPMLimit(t *testing.T) {
 
 func TestCatalogDescriptorAXMetadataAndToolsetFiltering(t *testing.T) {
 	catalog := CatalogFor(nil, false)
-	if len(catalog) != 7 {
-		t.Fatalf("len(catalog) = %d, want 7", len(catalog))
+	if len(catalog) != 8 {
+		t.Fatalf("len(catalog) = %d, want 8", len(catalog))
 	}
 	for _, d := range catalog {
 		if got, _ := d.Meta["referenceUri"].(string); got != "last9://reference/events" {
 			t.Fatalf("%s referenceUri = %q, want last9://reference/events", d.Name, got)
 		}
-		if got, _ := d.Meta["bootstrapBehavior"].(string); !strings.Contains(got, "events: []") {
+		if got, _ := d.Meta["bootstrapBehavior"].(string); SupportsDelivery(d, DeliveryModePoll) && !strings.Contains(got, "events: []") {
 			t.Fatalf("%s missing bootstrapBehavior hint: %q", d.Name, got)
 		}
 		if _, ok := d.PayloadSchema["properties"].(map[string]any)["url"]; !ok {

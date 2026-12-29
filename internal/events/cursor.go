@@ -178,6 +178,10 @@ func appendCursorStateJSON(dst []byte, state cursorState) ([]byte, error) {
 	if state.Overflow {
 		dst = append(dst, `,"overflow":true`...)
 	}
+	if state.LowerBoundMs != 0 {
+		dst = append(dst, `,"lb":`...)
+		dst = strconv.AppendInt(dst, state.LowerBoundMs, 10)
+	}
 	if state.Continuation != "" {
 		dst = append(dst, `,"c":`...)
 		if dst, err = appendJSONString(dst, state.Continuation); err != nil {
@@ -226,8 +230,11 @@ type cursorState struct {
 	BoundaryTarget string            `json:"boundary_target,omitempty"`
 	State          map[string]string `json:"st,omitempty"`
 	Overflow       bool              `json:"overflow,omitempty"`
-	Continuation   string            `json:"c,omitempty"`
-	Deferred       *deferredBatch    `json:"deferred,omitempty"`
+	// LowerBoundMs is the since boundary of a cursor that has not yet
+	// completed a poll; occurrences dated before it are absorbed, not emitted.
+	LowerBoundMs int64          `json:"lb,omitempty"`
+	Continuation string         `json:"c,omitempty"`
+	Deferred     *deferredBatch `json:"deferred,omitempty"`
 }
 
 // deferredBatch holds the occurrences a size-capped events/poll page left out. Sources
