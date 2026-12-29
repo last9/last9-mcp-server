@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"last9-mcp/internal/prompts"
 )
 
 // hangingUpstream never answers until the test ends, then releases its handlers
@@ -281,6 +285,32 @@ func TestAlertRuleStateHandler_RecommendsSmallestAcceptedStep(t *testing.T) {
 		okRes, _ := call(tc.span, tc.want)
 		if okRes.IsError || len(okRes.Content) != 1 {
 			t.Errorf("span %d: step %d should succeed without adjustment note, got %+v", tc.span, tc.want, okRes.Content)
+		}
+	}
+}
+
+func TestAlertRuleStateHandler_DocumentedStepIsNeverCoarsened(t *testing.T) {
+	m := regexp.MustCompile(`step = floor\(\(end_time - start_time\) / (\d+)\) \+ 1`).FindStringSubmatch(prompts.GetAlertRuleStateDescription)
+	if m == nil {
+		t.Fatal("description no longer documents the step formula")
+	}
+	divisor, _ := strconv.ParseInt(m[1], 10, 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"rules":{}}`))
+	}))
+	defer srv.Close()
+	handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+	for _, span := range []int64{99, 100, 9900, 9950, 9999, 12000, 123457} {
+		step := span/divisor + 1
+		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+			StartTime: ts(1718000000), EndTime: ts(1718000000 + span), Step: step,
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("span %d step %d: err=%v res=%+v", span, step, err, res)
+		}
+		if len(res.Content) != 1 {
+			t.Errorf("span %d: documented step %d was adjusted: %+v", span, step, res.Content[1])
 		}
 	}
 }
