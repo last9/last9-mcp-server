@@ -967,6 +967,65 @@ func TestServicePerformanceDetails_MultiChunkTopKMergeAtHandlerLevel(t *testing.
 	}
 }
 
+func TestServicePerformanceDetails_StructuredTopErrItemsSumStatusCodes(t *testing.T) {
+	row := func(spanName, statusCode, value string) map[string]any {
+		return map[string]any{
+			"metric": map[string]string{"span_name": spanName, "span_kind": "SPAN_KIND_SERVER", "http_status_code": statusCode},
+			"value":  []any{float64(0), value},
+		}
+	}
+	rows := []map[string]any{row("GET /a", "500", "4"), row("GET /a", "503", "4"), row("GET /b", "500", "6")}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload struct {
+			Query string `json:"query"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		if r.URL.Path == constants.EndpointPromQueryInstant && strings.Contains(payload.Query, "process_runtime_name, exception_type)") {
+			_ = json.NewEncoder(w).Encode(rows)
+			return
+		}
+		w.Write([]byte("[]"))
+	}))
+	defer server.Close()
+	handler := NewServicePerformanceDetailsHandler(server.Client(), apmTestConfig(server.URL))
+
+	end := time.Now().UTC().Truncate(time.Minute)
+	for _, tc := range []struct {
+		name   string
+		window time.Duration
+		want   int64
+	}{
+		{"one_chunk", 24 * time.Hour, 8},
+		{"two_chunks", 40 * 24 * time.Hour, 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ServicePerformanceDetailsArgs{
+				ServiceName:   "svc",
+				StartTimeISO:  end.Add(-tc.window).Format(time.RFC3339),
+				EndTimeISO:    end.Format(time.RFC3339),
+				TopN:          1,
+				IncludeSeries: true,
+			})
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			var details ServicePerformanceDetails
+			if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &details); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			wantLegacy := []map[string]int64{{"GET /a-SPAN_KIND_SERVER-----": tc.want}}
+			if !reflect.DeepEqual(details.TopOperations.ByErrorRate, wantLegacy) {
+				t.Errorf("by_error_rate = %+v, want %+v", details.TopOperations.ByErrorRate, wantLegacy)
+			}
+			items := details.TopOperationItems.ByErrorRate
+			if len(items) != 1 || items[0].Operation != "GET /a" || items[0].Value != float64(tc.want) {
+				t.Errorf("structured by_error_rate = %+v, want GET /a with %d", items, tc.want)
+			}
+		})
+	}
+}
+
 // --- gap 5: >2 chunks end-to-end, contiguous deduped merge across all boundaries ---
 
 func TestServicePerformanceDetails_ThreeChunkWindow_MergedSeriesOrderedContiguousDeduped(t *testing.T) {
