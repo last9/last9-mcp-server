@@ -28,6 +28,8 @@ const (
 	EventLoopRunCompleted = "last9.loop.run_completed"
 	// EventChangelogPublished fires when Last9 publishes a product changelog entry.
 	EventChangelogPublished = "last9.changelog.published"
+	// EventInvestigationCompleted fires when a Last9 investigation reaches a terminal state.
+	EventInvestigationCompleted = "last9.investigation.completed"
 )
 
 func allDeliveryModes() []string {
@@ -389,13 +391,41 @@ func buildFullCatalog() []EventDescriptor {
 				},
 			},
 		},
+		{
+			Name:        EventInvestigationCompleted,
+			Description: "Emits occurrences when a Last9 investigation reaches a terminal state (completed, failed, or timed_out). Pushed via webhook.",
+			Delivery:    []string{DeliveryModeWebhook},
+			// Investigations run on alert groups, so the event follows the alerts toolset.
+			RequiredTool: "get_alerts",
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"service_name":   map[string]any{"type": "string", "description": "Optional service filter."},
+					"status":         map[string]any{"type": "string", "enum": []any{"completed", "failed", "timed_out"}, "description": "Optional terminal status filter."},
+					"alert_group_id": map[string]any{"type": "string", "description": "Optional alert group ID filter."},
+				},
+			},
+			PayloadSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"investigation_id": map[string]any{"type": "string"},
+					"status":           map[string]any{"type": "string"},
+					"summary":          map[string]any{"type": "string"},
+					"service_name":     map[string]any{"type": "string"},
+					"alert_group_id":   map[string]any{"type": "string"},
+					"completed_at":     map[string]any{"type": "string"},
+					"url":              map[string]any{"type": "string"},
+				},
+			},
+		},
 	}
 }
 
 // backfillAction says how to recover missed occurrences. The changelog is a public
 // page, so it is the one event without a backing tool.
 func (d EventDescriptor) backfillAction() string {
-	if d.RequiredTool == "" {
+	if d.Name == EventChangelogPublished {
 		return "read " + changelogPageURL
 	}
 	return "call " + d.RequiredTool
@@ -405,16 +435,23 @@ func (d EventDescriptor) backfillAction() string {
 // published about weekly, so agents need to know the watermark skips the ones
 // already out and where to read them.
 func (d EventDescriptor) bootstrapBehavior() string {
+	if !SupportsDelivery(d, DeliveryModePoll) {
+		return "Delivered only by webhook; events/poll and push are unsupported. events/subscribe starts at subscription time, or at since (RFC3339, at most 1h ago)."
+	}
 	const watermark = "First events/poll without a cursor establishes a watermark and returns events: []; pass the returned cursor on subsequent polls."
-	if d.RequiredTool == "" {
+	if d.Name == EventChangelogPublished {
 		return watermark + " Entries already published are never announced; read " + changelogPageURL + " for them."
 	}
 	return watermark
 }
 
 // servedUnder reports whether the event is offered under served. An event with
-// no backing tool (the changelog) is always offered.
-func (d EventDescriptor) servedUnder(served toolsets.Set) bool {
+// no backing tool (the changelog) is always offered. A read-only server omits
+// webhook-only events, since it offers no webhook delivery.
+func (d EventDescriptor) servedUnder(served toolsets.Set, readOnly bool) bool {
+	if readOnly && !slices.ContainsFunc(d.Delivery, func(mode string) bool { return mode != DeliveryModeWebhook }) {
+		return false
+	}
 	return d.RequiredTool == "" || served.Allows(d.RequiredTool)
 }
 
@@ -472,7 +509,7 @@ func CatalogFor(served toolsets.Set, readOnly bool) []EventDescriptor {
 	cat := getBaseCatalog()
 	allowed := make([]EventDescriptor, 0, len(cat.entries))
 	for _, entry := range cat.entries {
-		if entry.descriptor.servedUnder(served) {
+		if entry.descriptor.servedUnder(served, readOnly) {
 			allowed = append(allowed, buildServedDescriptor(entry.descriptor, served, readOnly))
 		}
 	}
@@ -487,7 +524,7 @@ func LookupDescriptor(served toolsets.Set, readOnly bool, name string) (EventDes
 		return EventDescriptor{}, false
 	}
 	base := cat.entries[idx].descriptor
-	if !base.servedUnder(served) {
+	if !base.servedUnder(served, readOnly) {
 		return EventDescriptor{}, false
 	}
 	return buildServedDescriptor(base, served, readOnly), true
