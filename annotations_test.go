@@ -40,6 +40,7 @@ var writeTools = map[string]struct{ destructive, idempotent bool }{
 	"create_alert_health_loop":        {destructive: false, idempotent: false},
 	"update_loop":                     {destructive: false, idempotent: true},
 	"set_loop_lifecycle":              {destructive: false, idempotent: true},
+	"preview_loop":                    {destructive: false, idempotent: false},
 	"run_loop":                        {destructive: false, idempotent: false},
 	"run_loop_runbook":                {destructive: false, idempotent: false},
 	"delete_loop":                     {destructive: true, idempotent: true},
