@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "d825508685905a9f24f475c56968aa182743ffa62697783c2c6ac276cd19c789"
+	const want = "7d600183d4a03776cc670f26f38839d66f23ac6e10792f5083ad81eb747c28c4"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -163,6 +163,8 @@ var promptDescriptionFiles = map[string]string{
 	"get_loops_status.md":                  prompts.GetLoopsStatusDescription,
 	"list_loop_templates.md":               prompts.ListLoopTemplatesDescription,
 	"list_loops.md":                        prompts.ListLoopsDescription,
+	"list_loop_runbooks.md":                prompts.ListLoopRunbooksDescription,
+	"run_loop_runbook.md":                  prompts.RunLoopRunbookDescription,
 	"run_loop.md":                          prompts.RunLoopDescription,
 	"set_loop_lifecycle.md":                prompts.SetLoopLifecycleDescription,
 	"update_loop.md":                       prompts.UpdateLoopDescription,

@@ -1429,6 +1429,32 @@
     ],
     "type": "object"
   },
+  "run_loop_runbook": {
+    "additionalProperties": false,
+    "properties": {
+      "dry_run": {
+        "description": "true (default) simulates the run; false runs live only when the runbook allows live runs",
+        "type": [
+          "null",
+          "boolean"
+        ]
+      },
+      "inputs": {
+        "additionalProperties": true,
+        "description": "Optional input values declared by the runbook's schema",
+        "properties": {},
+        "type": "object"
+      },
+      "runbook": {
+        "description": "(Required) Runbook slug or loop id from list_loop_runbooks",
+        "type": "string"
+      }
+    },
+    "required": [
+      "runbook"
+    ],
+    "type": "object"
+  },
   "send_feedback": {
     "additionalProperties": false,
     "properties": {
