@@ -24,7 +24,7 @@ These schemas are additive foundations, not a production endpoint or supervisor 
 
 # MCP Events subscription contract
 
-`mcp-event-subscriptions-v1.json` is the wire shape of `/mcp_event_subscriptions` shared with the API (ENG-3451): the create request and response, the list response, and the deliver request with its `409` for a replaced callback. `internal/last9api/mcpevents/contract_test.go` sends and decodes these bodies through the real client and fails if any field is dropped, added or renamed. Both repositories pin the file's SHA-256, so change it only together with the API. `authorization_context` matters most: the webhook dispatcher refuses every subscription the list returns without it. Only the list returns it; create does not. The API also returns `created_at` and `updated_at`, which this client ignores.
+`mcp-event-subscriptions-v1.json` is the wire shape of `/mcp_event_subscriptions` shared with the API (ENG-3451): the create request and response, the list response, and the deliver request with its `409` for a replaced callback. `internal/last9api/mcpevents/contract_test.go` sends and decodes these bodies through the real client and fails if any field is dropped, added or renamed. Both repositories pin the file's SHA-256, so change it only together with the API. `authorization_context` matters most: the webhook dispatcher refuses every subscription the list returns without it. Only the list returns it; create does not. `next_retry_at` is optional: while it is in the future the subscription is in delivery backoff, so the dispatcher skips it, and the API refuses deliveries with `429`. The API also returns `created_at` and `updated_at`, which this client ignores.
 
 ## Webhook verification and handshake
 

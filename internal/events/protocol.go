@@ -98,6 +98,7 @@ type PollEventsParams struct {
 	Cursor    *string         `json:"cursor,omitempty"`
 	MaxEvents int             `json:"maxEvents,omitempty"`
 	MaxAgeMs  int64           `json:"maxAgeMs,omitempty"`
+	Since     string          `json:"since,omitempty"`
 }
 
 // PollEventsResult is the response payload for events/poll.
@@ -145,6 +146,7 @@ type SubscribeEventsParams struct {
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Delivery  DeliveryConfig  `json:"delivery"`
 	Cursor    *string         `json:"cursor,omitempty"`
+	Since     string          `json:"since,omitempty"`
 	MaxAgeMs  int64           `json:"maxAgeMs,omitempty"`
 	TTLMs     int64           `json:"ttlMs,omitempty"`
 }
