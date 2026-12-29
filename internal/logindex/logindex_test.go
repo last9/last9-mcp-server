@@ -601,6 +601,53 @@ func TestLogIndexCacheSingleflightCoalescing(t *testing.T) {
 	}
 }
 
+func TestLogIndexCacheTransientFailureFailsOnlyLeader(t *testing.T) {
+	resetIndexCacheForTest(t)
+
+	const lookups = 10
+	var props []string
+	for i := range lookups {
+		props = append(props, fmt.Sprintf(`{"id":"idx-%d","name":"logs_%d"}`, i, i))
+	}
+	body := `{"properties":[` + strings.Join(props, ",") + `]}`
+	var calls atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if calls.Add(1) == 1 {
+				// Hold the first fetch open so the other lookups join it.
+				time.Sleep(100 * time.Millisecond)
+				return jsonResponse(r, http.StatusTooManyRequests, `{"error":"rate limited"}`), nil
+			}
+			return jsonResponse(r, http.StatusOK, body), nil
+		}),
+	}
+	cfg := testLogIndexConfig("https://transient-shared.invalid")
+
+	var failed atomic.Int32
+	var wg sync.WaitGroup
+	for i := range lookups {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := ResolveDashboardParam(context.Background(), client, cfg, fmt.Sprintf("physical_index:logs_%d", i))
+			if err != nil {
+				failed.Add(1)
+				return
+			}
+			if want := fmt.Sprintf("physical:idx-%d", i); got != want {
+				t.Errorf("lookup %d got %q, want %q", i, got, want)
+			}
+		}()
+	}
+	wg.Wait()
+	if failed.Load() != 1 {
+		t.Fatalf("failed lookups = %d, want 1 (only the fetch that hit the rate limit)", failed.Load())
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("upstream calls = %d, want 2 (joined lookups refetch once, coalesced)", calls.Load())
+	}
+}
+
 func TestLogIndexCacheWaiterCancelDoesNotCancelLeader(t *testing.T) {
 	resetIndexCacheForTest(t)
 
