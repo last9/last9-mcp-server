@@ -102,7 +102,7 @@ type ServicePerformanceDetails struct {
 		ByResponseTime []map[string]float64 `json:"by_response_time"`
 		ByErrorRate    []map[string]int64   `json:"by_error_rate"`
 	} `json:"top_operations"`
-	TopOperationItems TopOperationItems  `json:"top_operation_items,omitempty"`
+	TopOperationItems TopOperationItems  `json:"top_operation_items,omitzero"`
 	TopErrors         []map[string]int64 `json:"top_errors"`
 	PartialErrors     []string           `json:"partial_errors,omitempty"`
 }
