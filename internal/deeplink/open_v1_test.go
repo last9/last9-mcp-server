@@ -134,11 +134,13 @@ func TestGetResourceLink_targetModeAndLegacyMode(t *testing.T) {
 		ClusterID: "c1",
 	})
 	res, _, err := handler(context.Background(), nil, GetResourceLinkArgs{
-		Target:       "service.chart",
-		Service:      "checkout",
-		Env:          "prod",
-		Chart:        "response_time",
-		Signal:       "response_time_p95",
+		Target:  "service.chart",
+		Service: "checkout",
+		Env:     "prod",
+		Params: map[string]string{
+			"chart":  "response_time",
+			"signal": "response_time_p95",
+		},
 		StartTimeISO: "2026-12-20T00:00:00Z",
 		EndTimeISO:   "2026-12-21T00:00:00Z",
 	})

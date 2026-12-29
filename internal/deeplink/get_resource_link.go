@@ -15,24 +15,20 @@ import (
 
 // GetResourceLinkArgs holds input arguments for get_resource_link.
 type GetResourceLinkArgs struct {
-	ResourceType    string            `json:"resource_type,omitempty" jsonschema:"Resource type (required unless target is set)"`
-	Target          string            `json:"target,omitempty" jsonschema:"Versioned v1 target (e.g. service.chart, operation.detail)"`
+	ResourceType    string            `json:"resource_type,omitempty" jsonschema:"Resource type"`
+	Target          string            `json:"target,omitempty" jsonschema:"v1 target"`
 	ID              string            `json:"id,omitempty" jsonschema:"Resource ID"`
 	TraceID         string            `json:"trace_id,omitempty" jsonschema:"32-hex trace ID"`
 	SpanID          string            `json:"span_id,omitempty" jsonschema:"16-hex span ID"`
 	Service         string            `json:"service,omitempty" jsonschema:"Service"`
 	Env             string            `json:"env,omitempty" jsonschema:"Environment"`
-	Operation       string            `json:"operation,omitempty" jsonschema:"Operation span name for operation.* targets"`
-	Chart           string            `json:"chart,omitempty" jsonschema:"Chart key for *.chart targets"`
-	Signal          string            `json:"signal,omitempty" jsonschema:"Signal key for *.chart targets"`
-	Series          []string          `json:"series,omitempty" jsonschema:"Optional series values for *.chart targets"`
 	Query           string            `json:"query,omitempty" jsonschema:"PromQL query"`
 	Index           string            `json:"index,omitempty" jsonschema:"Log index"`
 	PipelineJSON    string            `json:"pipeline_json,omitempty" jsonschema:"Pipeline JSON array"`
 	StartTimeISO    string            `json:"start_time_iso,omitempty" jsonschema:"Start RFC3339"`
 	EndTimeISO      string            `json:"end_time_iso,omitempty" jsonschema:"End RFC3339"`
 	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Minutes >= 1"`
-	Params          map[string]string `json:"params,omitempty" jsonschema:"Keys per resource_type or target, see description"`
+	Params          map[string]string `json:"params,omitempty" jsonschema:"Keys per type, see description"`
 }
 
 var allowedResourceLinkParams = map[string]bool{
@@ -46,6 +42,10 @@ var allowedResourceLinkParams = map[string]bool{
 	"namespace":       true,
 	"cluster":         true,
 	"runtime":         true,
+	"operation":       true,
+	"chart":           true,
+	"signal":          true,
+	"series":          true,
 	"operation_type":  true,
 	"operation_name":  true,
 	"operation_value": true,
@@ -150,19 +150,27 @@ func buildTargetResourceLinkURL(builder *Builder, target string, args GetResourc
 	params := nonEmptyMap(map[string]string{
 		"service":         args.Service,
 		"env":             APMCatalogEnvExact(args.Env),
-		"operation":       args.Operation,
-		"chart":           args.Chart,
-		"signal":          args.Signal,
+		"operation":       paramValue(args.Params, "operation"),
+		"chart":           paramValue(args.Params, "chart"),
+		"signal":          paramValue(args.Params, "signal"),
 		"cluster":         paramValue(args.Params, "cluster"),
 		"operation_type":  paramValue(args.Params, "operation_type"),
 		"operation_name":  paramValue(args.Params, "operation_name"),
 		"operation_value": paramValue(args.Params, "operation_value"),
 		"net_peer_name":   paramValue(args.Params, "net_peer_name"),
 	})
+	var series []string
+	if rawSeries := paramValue(args.Params, "series"); rawSeries != "" {
+		for _, item := range strings.Split(rawSeries, ",") {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				series = append(series, trimmed)
+			}
+		}
+	}
 	targetURL, err := builder.BuildOpenV1Link(OpenV1Request{
 		Target: target,
 		Params: params,
-		Series: args.Series,
+		Series: series,
 		FromMs: fromMs,
 		ToMs:   toMs,
 	})
