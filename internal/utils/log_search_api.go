@@ -586,36 +586,6 @@ func parseLogVolumeSeriesFallback(data []byte, dst []logBucketCount) ([]logBucke
 	return s.Values, true
 }
 
-func skipJSONContainer(dec *json.Decoder) error {
-	depth := 1
-	for depth > 0 {
-		tok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if d, ok := tok.(json.Delim); ok {
-			switch d {
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-			}
-		}
-	}
-	return nil
-}
-
-func skipJSONTokenValue(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	if d, ok := tok.(json.Delim); ok && (d == '{' || d == '[') {
-		return skipJSONContainer(dec)
-	}
-	return nil
-}
-
 // rawPresent reports whether an advisory field's raw JSON is worth decoding:
 // present in the body and not an explicit null.
 func rawPresent(raw json.RawMessage) bool {
@@ -758,60 +728,64 @@ func decodeEnvelopeField(
 		env.validSeries = 0
 		return decodeVolumeField(dec, env, scratch, seriesBuckets)
 	default:
-		if err := skipJSONTokenValue(dec); err != nil {
+		// Skip as raw bytes, never via dec.Token: Token converts numbers to
+		// float64, so a discarded 1e400 would fail the whole search.
+		*scratch = (*scratch)[:0]
+		if err := dec.Decode(scratch); err != nil {
 			return fmt.Errorf("failed to decode log search response: %w", err)
 		}
 	}
 	return nil
 }
 
+// decodeVolumeField reads volume as raw bytes (see the skip in
+// decodeEnvelopeField) and splits it into series with the byte scanner.
 func decodeVolumeField(
 	dec *json.Decoder,
 	env *decodedLogEnvelope,
 	scratch *json.RawMessage,
 	seriesBuckets *[]logBucketCount,
 ) error {
-	tok, err := dec.Token()
-	if err != nil {
+	*scratch = (*scratch)[:0]
+	if err := dec.Decode(scratch); err != nil {
 		return fmt.Errorf("failed to decode log search response: %w", err)
 	}
-	d, ok := tok.(json.Delim)
-	if !ok {
+	data := *scratch
+	i := skipJSONWS(data, 0)
+	if i >= len(data) || data[i] != '[' {
 		return nil
 	}
-	if d == '{' {
-		if err := skipJSONContainer(dec); err != nil {
-			return fmt.Errorf("failed to decode log search response: %w", err)
-		}
-		return nil
-	}
-	if d != '[' {
-		return fmt.Errorf("failed to decode log search response: unexpected %v", tok)
-	}
-	for dec.More() {
-		*scratch = (*scratch)[:0]
-		if err := dec.Decode(scratch); err != nil {
-			return fmt.Errorf("failed to decode log search response: %w", err)
-		}
-		// One malformed series must not sink the whole volume summary or leave
-		// it half-built from partial values — drop just that series.
-		parsed, ok := parseLogVolumeSeries(*scratch, (*seriesBuckets)[:0])
+	// Decode already validated the syntax, so the scanner only finds bounds.
+	for i = skipJSONWS(data, i+1); i < len(data) && data[i] != ']'; {
+		end, ok := skipJSONRawValue(data, i)
 		if !ok {
-			continue
+			return nil
 		}
-		*seriesBuckets = parsed
-		env.validSeries++
-		if env.volumeTotals == nil && len(parsed) > 0 {
-			env.volumeTotals = make(map[int64]float64, len(parsed))
+		env.addVolumeSeries(data[i:end], seriesBuckets)
+		i = skipJSONWS(data, end)
+		if i < len(data) && data[i] == ',' {
+			i = skipJSONWS(data, i+1)
 		}
-		for _, v := range parsed {
-			env.volumeTotals[v.TS] += v.Count
-		}
-	}
-	if _, err := dec.Token(); err != nil {
-		return fmt.Errorf("failed to decode log search response: %w", err)
 	}
 	return nil
+}
+
+// addVolumeSeries folds one series into the totals. One malformed series must
+// not sink the whole volume summary or leave it half-built from partial values,
+// so it is dropped whole.
+func (env *decodedLogEnvelope) addVolumeSeries(series []byte, seriesBuckets *[]logBucketCount) {
+	parsed, ok := parseLogVolumeSeries(series, (*seriesBuckets)[:0])
+	if !ok {
+		return
+	}
+	*seriesBuckets = parsed
+	env.validSeries++
+	if env.volumeTotals == nil && len(parsed) > 0 {
+		env.volumeTotals = make(map[int64]float64, len(parsed))
+	}
+	for _, v := range parsed {
+		env.volumeTotals[v.TS] += v.Count
+	}
 }
 
 // DecodeLogSearchResponse flattens the endpoint's envelope into the shape
