@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `get_alert_rule_state` now uses the single-request alert history endpoint when available and falls back to per-timestamp sampling on older backends, and adjusts explicit-step coarsening to keep the inclusive end-time sample within the 100-sample limit.
+
 ### Added
 - MCP Events: `events/poll` and `events/subscribe` accept `since` (RFC3339, at most 1 hour ago, not combinable with `cursor`) to start from an earlier point instead of the current watermark; the first poll from `since` omits events dated before it. The webhook dispatcher now skips subscriptions the API reports `paused` or in backoff until their `next_retry_at`. New webhook-only event `last9.investigation.completed`, listed under the `alerts` toolset and omitted on read-only servers; it is delivered by the API, so this server only records its subscriptions (#1056).
 - MCP Events adds `events/subscriptions/list`, which returns each webhook subscription's callback, status, delivery health, last error and failure count but never its signing secret or sealed caller token, and `events/test`, which sends one signed synthetic event (`data.synthetic: true`) to a subscription's callback and reports whether it was delivered and, if not, why. `events/test` is a write and is not served under `--read-only`; on a backend without webhook subscriptions it reports the capability as unavailable instead of "subscription not found", and when the API's response is lost (504, dropped connection) it reports the outcome as unknown and points to `events/subscriptions/list` and the callback before a retry, which would send another event (#1055).

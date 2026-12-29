@@ -21,6 +21,10 @@ import (
 // every request and replies with an empty (but valid) alert_rules payload.
 func countUpstream(hits *int64) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		atomic.AddInt64(hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"timestamp":0,"window":1,"alert_rules":[]}`))
