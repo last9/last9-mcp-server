@@ -37,11 +37,11 @@ type CatalogV1 struct {
 
 // TargetV1Schema describes one stable deep-link target and its allowed parameters.
 type TargetV1Schema struct {
-	Required          []string                  `json:"required"`
-	Optional          []string                  `json:"optional"`
-	Parent            string                    `json:"parent,omitempty"`
-	Charts            map[string]ChartV1Schema  `json:"charts,omitempty"`
-	SyntheticExamples []string                  `json:"synthetic_examples,omitempty"`
+	Required          []string                 `json:"required"`
+	Optional          []string                 `json:"optional"`
+	Parent            string                   `json:"parent,omitempty"`
+	Charts            map[string]ChartV1Schema `json:"charts,omitempty"`
+	SyntheticExamples []string                 `json:"synthetic_examples,omitempty"`
 }
 
 // ChartV1Schema lists the allowed signal keys for a chart inside a target.

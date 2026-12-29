@@ -228,8 +228,8 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 			envDisplay:    envDisplay,
 			operationType: "messagingProducer",
 			throughput:    messagingThroughputRaw,
-			respTimes:   messagingRespTimeRaw,
-			errorRates:  messagingErrorRateRaw,
+			respTimes:     messagingRespTimeRaw,
+			errorRates:    messagingErrorRateRaw,
 			keyFn: func(m map[string]string) opJoinKey {
 				return opJoinKey{
 					spanName:        m["span_name"],
