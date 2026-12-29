@@ -24,8 +24,8 @@ For agents consuming this skill outside Claude Code (copy-pasted into a custom s
 | Tool | Purpose | Key params |
 |------|---------|-----------|
 | `get_trace_attributes` | Discover available trace field names (`filter_field`) | time params |
-| `get_traces` | Filter / aggregate via tracejson pipeline | tracejson pipeline, time params |
-| `get_service_traces` | Service-scoped traces or a specific trace | `service`, optional `trace_id`, time params |
+| `get_traces` | Filter / aggregate via tracejson pipeline | `tracejson_query` (array of stages), time params |
+| `get_service_traces` | Service-scoped traces or a specific trace | `service_name`, optional `trace_id`, time params |
 
 **Time params (every tool):** `lookback_minutes` for relative windows, or `start_time_iso` + `end_time_iso` for explicit ranges — see Time discipline below.
 
