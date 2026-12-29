@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,6 +73,45 @@ func TestOpenAIPluginBundle(t *testing.T) {
 	// Submission reviewers read and copy this file; keep the URL literal, not \u0026-escaped.
 	if !strings.Contains(string(mcpData), wantURL) {
 		t.Fatalf("mcp.json does not contain the literal URL %q:\n%s", wantURL, mcpData)
+	}
+}
+
+// TestOpenAIPluginSkillsMatchConnection keeps the bundle to the skills the server
+// serves for the toolsets its mcp.json selects, so every shipped workflow can run.
+func TestOpenAIPluginSkillsMatchConnection(t *testing.T) {
+	root := filepath.Join("plugins", "openai")
+	var mcpConfig struct {
+		MCPServers map[string]struct {
+			URL string `json:"url"`
+		} `json:"mcpServers"`
+	}
+	readJSONFile(t, filepath.Join(root, "mcp.json"), &mcpConfig)
+	serverURL, err := url.Parse(mcpConfig.MCPServers["last9"].URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter, err := toolsets.NewFilter(serverURL.Query().Get("toolsets"), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := loadSkillCatalogForTest(t, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]string, len(catalog))
+	for i, skill := range catalog {
+		want[i] = skill.Frontmatter.Name
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "skills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("bundled skills = %v, want the skills served for %s: %v", got, serverURL, want)
 	}
 }
 

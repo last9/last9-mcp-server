@@ -9,14 +9,21 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
+	"last9-mcp/internal/toolsets"
 	last9skills "last9-mcp/skills"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const serverURL = "https://app.last9.io/api/v4/organizations/${LAST9_ORG_SLUG}/mcp"
-const openaiServerURL = "https://app.last9.io/api/mcp?ref=openai&toolsets=investigate"
+
+// openaiToolsets is the toolset spec the OpenAI bundle connects with; it also selects its skills.
+const openaiToolsets = "investigate"
+const openaiServerURL = "https://app.last9.io/api/mcp?ref=openai&toolsets=" + openaiToolsets
 const agentPluginsSchemas = "https://agent-plugins.org/schemas/1.0.0/"
 
 // identifier matches every snake_case word; generateAmp keeps only served tool names.
@@ -57,7 +64,7 @@ func generate(out, toolsPath string) error {
 	if err := writeJSON(filepath.Join(out, "cursor", ".cursor-plugin", "plugin.json"), manifest("last9")); err != nil {
 		return err
 	}
-	if err := generateOpenAI(filepath.Join(out, "openai")); err != nil {
+	if err := generateOpenAI(filepath.Join(out, "openai"), toolsPath); err != nil {
 		return err
 	}
 	codexManifest := manifest("last9")
@@ -138,8 +145,12 @@ func manifest(name string) map[string]any {
 
 // generateOpenAI writes the portable Agent Plugins layout OpenAI submission accepts:
 // root plugin.json and mcp.json, with skills/ discovered by path rather than declared.
-func generateOpenAI(dst string) error {
-	if err := copySkills(filepath.Join(dst, "skills")); err != nil {
+func generateOpenAI(dst, toolsPath string) error {
+	skills, err := servedSkills(openaiToolsets, toolsPath)
+	if err != nil {
+		return err
+	}
+	if err := copySelectedSkills(filepath.Join(dst, "skills"), skills); err != nil {
 		return err
 	}
 	openaiManifest := manifest("last9")
@@ -169,6 +180,81 @@ func openaiAuth() map[string]any {
 		"registrationUrl":  oauthBase + "register",
 		"client":           map[string]any{"mode": "dcr"},
 	}
+}
+
+// servedSkills returns the skills a server started with toolsetSpec lists, mirroring
+// loadSkillCatalog: one of the skill's last9-toolsets is selected and every tool it names is served.
+func servedSkills(toolsetSpec, toolsPath string) (map[string]bool, error) {
+	selected, err := toolsets.Parse(toolsetSpec)
+	if err != nil {
+		return nil, err
+	}
+	known, err := servedToolNames(toolsPath)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir("skills")
+	if err != nil {
+		return nil, err
+	}
+	skills := map[string]bool{}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		served, err := skillServed(entry.Name(), selected, known)
+		if err != nil {
+			return nil, err
+		}
+		skills[entry.Name()] = served
+	}
+	return skills, nil
+}
+
+func skillServed(skill string, selected toolsets.Set, known map[string]bool) (bool, error) {
+	data, err := os.ReadFile(filepath.Join("skills", skill, "SKILL.md"))
+	if err != nil {
+		return false, err
+	}
+	parts := strings.SplitN(string(data), "---\n", 3)
+	if len(parts) != 3 {
+		return false, fmt.Errorf("%s: missing YAML frontmatter", skill)
+	}
+	var frontmatter struct {
+		Metadata struct {
+			Toolsets string `yaml:"last9-toolsets"`
+		} `yaml:"metadata"`
+	}
+	if err := yaml.Unmarshal([]byte(parts[1]), &frontmatter); err != nil {
+		return false, fmt.Errorf("%s: %w", skill, err)
+	}
+	if !slices.ContainsFunc(strings.Fields(frontmatter.Metadata.Toolsets), selected.Includes) {
+		return false, nil
+	}
+	served := true
+	err = filepath.WalkDir(filepath.Join("skills", skill), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel("skills", path)
+		if err != nil {
+			return err
+		}
+		if data, err = last9skills.Render(filepath.ToSlash(rel), data); err != nil {
+			return err
+		}
+		for _, name := range identifier.FindAllString(string(data), -1) {
+			if known[name] && !selected.Allows(name) {
+				served = false
+			}
+		}
+		return nil
+	})
+	return served, err
 }
 
 func generateAmp(dst, toolsPath string) error {
@@ -262,6 +348,11 @@ func copyTree(src, dst string) error {
 }
 
 func copySkills(dst string) error {
+	return copySelectedSkills(dst, nil)
+}
+
+// copySelectedSkills renders the skills marked true in selected into dst; nil selects every skill.
+func copySelectedSkills(dst string, selected map[string]bool) error {
 	return filepath.WalkDir("skills", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
@@ -270,7 +361,8 @@ func copySkills(dst string) error {
 		if err != nil {
 			return err
 		}
-		if !strings.Contains(rel, string(filepath.Separator)) {
+		skill, _, nested := strings.Cut(filepath.ToSlash(rel), "/")
+		if !nested || (selected != nil && !selected[skill]) {
 			return nil
 		}
 		data, err := os.ReadFile(path)
