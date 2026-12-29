@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- `events/poll` ends a batch early to keep the result under 32 KB; the result is marked `truncated` with `size_capped` and a hint to poll again, since its cursor resumes after the last returned event. Stream and webhook delivery are unchanged (#978).
+- `events/poll` ends a batch early to keep the result under 32 KB; the result is marked `truncated` with `size_capped` and a hint to poll again, since its cursor resumes after the last returned event and, for alerts and other current-state events, carries the events the page left out. Stream and webhook delivery are unchanged (#978).
 - `events/stream` notifications now match the SEP-3415 shapes, so spec-following clients can track push streams. Every frame's `_meta["io.modelcontextprotocol/subscriptionId"]`, and the final `events/stream` result's, is the stream request's own JSON-RPC `id` over stdio and HTTP. `notifications/events/error` nests `code`, `message` and `data` under `error`. A rejected token (HTTP 401/403) or an event that is no longer served ends the stream with `notifications/events/terminated`, while other upstream failures still send a retryable `error`. A mid-stream gap (`state_overflow`, `cursor_expired`) sends one fresh `notifications/events/active` with `truncated: true` and then resumes from the new cursor, so the stream keeps delivering events and heartbeats, and the granted `heartbeatMs` is never shorter than the poll interval (#1065).
 
 ## [0.28.0] - 2026-12-28

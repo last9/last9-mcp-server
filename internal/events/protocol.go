@@ -106,6 +106,8 @@ type PollEventsResult struct {
 	NextPollMs     int64             `json:"nextPollMs,omitempty"`
 	Meta           map[string]any    `json:"_meta,omitempty"`
 	acceptedCursor *string
+	// batchCapped is set when the batch stopped at maxPollOccurrences with more events waiting.
+	batchCapped bool
 }
 
 // StreamEventsParams are the parameters for events/stream.

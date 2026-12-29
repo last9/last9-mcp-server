@@ -2529,6 +2529,19 @@ func pollAllPages(t *testing.T, mgr *Manager, name, cursor string, maxPolls int)
 	return nil
 }
 
+// assertResumesAfterLastEvent checks that a size-capped page's cursor for a current-state source resumes after its last event and carries the rest of the batch.
+func assertResumesAfterLastEvent(t *testing.T, mgr *Manager, result *PollEventsResult) {
+	t.Helper()
+	last := result.Events[len(result.Events)-1]
+	state, err := mgr.decodeIssuedCursor(*result.Cursor, last.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.LastID != last.EventID || state.Deferred == nil || len(state.Deferred.Events) == 0 {
+		t.Fatalf("cursor last ID = %q, deferred = %v, want resume after %q with deferred events", state.LastID, state.Deferred != nil, last.EventID)
+	}
+}
+
 func TestPollResultStaysUnderResponseBound(t *testing.T) {
 	mgr, cursor := changeEventBatchManager(t, 60, 0, "")
 	result, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor})
@@ -2615,6 +2628,58 @@ func TestPollPagesThroughByteCappedAlertBatchesWithoutLossOrRepeat(t *testing.T)
 	}
 	if len(seen) != len(rules) {
 		t.Fatalf("delivered rules = %d, want %d", len(seen), len(rules))
+	}
+}
+
+func TestPollBoundedDeliversObservedAlertsAfterUpstreamRecovers(t *testing.T) {
+	var recovered atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		state := "firing"
+		if recovered.Load() {
+			state = "normal"
+		}
+		rules := make([]map[string]any, 60)
+		for i := range rules {
+			id := fmt.Sprintf("rule-%03d", i)
+			rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": state, "last_fired_at": 1765965600, "alerts": []any{}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": rules})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	state := map[string]string{}
+	for i := range 60 {
+		state[fmt.Sprintf("rule-%03d", i)] = "normal"
+	}
+	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().Add(-time.Minute).UnixMilli(), State: state}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Truncated || len(first.Events) >= 60 {
+		t.Fatalf("events = %d, truncated = %v, want a size-cut first page", len(first.Events), first.Truncated)
+	}
+	assertResumesAfterLastEvent(t, mgr, first)
+	// The rules recover before the client polls again; the firing transitions the server already observed must still arrive.
+	recovered.Store(true)
+	delivered := append(first.Events, pollAllPages(t, mgr, EventAlertStateChanged, *first.Cursor, 20)...)
+
+	firing := map[any]bool{}
+	for _, event := range delivered {
+		if event.Data["state"] != "firing" {
+			continue
+		}
+		if firing[event.Data["rule_id"]] {
+			t.Fatalf("%v firing delivered twice", event.Data["rule_id"])
+		}
+		firing[event.Data["rule_id"]] = true
+	}
+	if len(firing) != 60 {
+		t.Fatalf("delivered %d of 60 observed firing transitions", len(firing))
 	}
 }
 
