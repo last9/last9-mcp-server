@@ -82,3 +82,32 @@ func TestSetupConfigLeavesToolSignalsOffByDefault(t *testing.T) {
 		t.Fatal("ReportToolSignals = true, want opt-in default")
 	}
 }
+
+func TestSetupConfigOpenV1DeepLinksFromEnv(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		want bool
+	}{
+		{name: "unset", env: "", want: false},
+		{name: "true", env: "true", want: true},
+		{name: "false", env: "false", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("LAST9_REFRESH_TOKEN", "from-env")
+			t.Setenv("LAST9_ENABLE_OPEN_V1_DEEPLINKS", tt.env)
+			old := os.Args
+			t.Cleanup(func() { os.Args = old })
+			os.Args = []string{"last9-mcp"}
+
+			cfg, err := SetupConfig(models.Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.EnableOpenV1DeepLinks != tt.want {
+				t.Fatalf("EnableOpenV1DeepLinks = %v, want %v", cfg.EnableOpenV1DeepLinks, tt.want)
+			}
+		})
+	}
+}
