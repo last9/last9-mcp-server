@@ -666,6 +666,26 @@ func TestTestSubscriptionRejectsMissingID(t *testing.T) {
 	}
 }
 
+// A callback URL can carry tokens in its path or query, so a rejection must
+// never quote it back into error text and logs.
+func TestSubscribeRejectsMalformedURLWithoutEchoingIt(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, testConfig("http://unused.test"), nil)
+	mgr.SetSubscriptionStoreForTests(NewMemorySubscriptionStore())
+	for _, raw := range []string{"ht!tp://%%sentinel-host", "https://sentinel-host/%zz", "https://[sentinel-host"} {
+		_, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: raw, Secret: "whsec_c2VjcmV0"},
+		})
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams {
+			t.Fatalf("url %q: error = %v, want invalid params", raw, err)
+		}
+		if strings.Contains(rpcErr.Message, "sentinel") {
+			t.Errorf("url %q: error echoes the URL: %q", raw, rpcErr.Message)
+		}
+	}
+}
+
 // The SDK's own decode error echoes the raw params, _meta included, so a
 // non-string id must decode and be refused by the handler instead.
 func TestSubscriptionIDMethodsRejectNonStringIDWithoutEcho(t *testing.T) {

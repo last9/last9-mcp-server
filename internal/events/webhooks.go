@@ -918,7 +918,9 @@ func SignStandardWebhook(secret, messageID, timestamp string, body []byte) (stri
 func validateHTTPSCallbackURL(raw string) error {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
-		return fmt.Errorf("invalid delivery url: %w", err)
+		// Parse errors quote the URL, or parts of it, and a callback URL can
+		// carry tokens.
+		return errors.New("invalid delivery url: it could not be parsed")
 	}
 	if !strings.EqualFold(parsed.Scheme, "https") || parsed.Hostname() == "" || parsed.User != nil {
 		return fmt.Errorf("delivery.url must be a valid https URL without credentials")
