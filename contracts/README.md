@@ -44,3 +44,72 @@ Never edit an existing `-vN.json` in place: the sync check fails until both repo
 1. Read the diff and SHA-256 values the failing check prints; it names both files.
 2. For accidental drift, make the out-of-date copy match the other byte for byte, update the pinned SHA-256 in the repository you changed, and re-run the check.
 3. For an intentional wire change, revert the in-place edit and follow the versioned rollout above.
+
+## Webhook verification and handshake
+
+When creating or updating a webhook subscription, Last9 verifies your callback endpoint with a challenge request before delivering events.
+
+### 1. Challenge handshake
+
+Last9 sends an HTTP `POST` to your `callback_url` with:
+
+```json
+{
+  "type": "challenge",
+  "challenge": "<random-token>",
+  "subscriptionId": "<subscription-uuid>"
+}
+```
+
+Verify the request signature (below) and respond with HTTP `200 OK` and:
+
+```json
+{
+  "challenge": "<random-token>"
+}
+```
+
+### 2. HMAC signature headers (Standard Webhooks)
+
+Every challenge and event delivery `POST` includes these headers:
+
+- `webhook-id`: unique delivery identifier
+- `webhook-timestamp`: Unix timestamp in seconds (string)
+- `webhook-signature`: `v1,<base64-encoded-hmac-sha256>`
+- `X-MCP-Subscription-Id`: subscription UUID
+
+The signing key is your subscription `secret` with surrounding whitespace trimmed. A secret starting with `whsec_` is base64-decoded after that prefix (padded or unpadded); any other secret is used as raw bytes. The signed message is:
+
+```
+<webhook-id>.<webhook-timestamp>.<raw-request-body>
+```
+
+### 3. Replay window
+
+Reject deliveries whose `webhook-timestamp` differs from your server clock by more than **5 minutes** (300 seconds), and deduplicate incoming event deliveries using `eventId` (falling back to `webhook-id`).
+
+### 4. Go verification snippet
+
+```go
+func verifyWebhook(secret string, headers http.Header, rawBody []byte, now time.Time) bool {
+	id := headers.Get("webhook-id")
+	ts := headers.Get("webhook-timestamp")
+	sig := headers.Get("webhook-signature")
+	unixSec, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil || math.Abs(float64(now.Unix()-unixSec)) > 300 {
+		return false
+	}
+	secret = strings.TrimSpace(secret)
+	key := []byte(secret)
+	if encoded, ok := strings.CutPrefix(secret, "whsec_"); ok {
+		if key, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(encoded, "=")); err != nil {
+			return false
+		}
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(id + "." + ts + "."))
+	mac.Write(rawBody)
+	expected := "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	return hmac.Equal([]byte(sig), []byte(expected))
+}
+```

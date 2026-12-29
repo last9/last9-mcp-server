@@ -23,7 +23,7 @@ type GetLogAttributesArgs struct {
 	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
 	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 	Region          string `json:"region,omitempty" jsonschema:"Region override, default configured region"`
-	Index           string `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit if unknown."`
+	Index           string `json:"index,omitempty" jsonschema:"physical_index:<name>, rehydration_index:<block>, physical:<id>, or rehydration:<id> (UUID=ID). Omit default/unknown."`
 }
 
 // fetchLogLabels calls GET /logs/api/v1/labels and returns the attribute names.
@@ -68,6 +68,16 @@ func fetchLogLabels(ctx context.Context, client *http.Client, cfg models.Config,
 	}
 
 	return result.Data, nil
+}
+
+// withRequestedIndex names an explicitly requested index in a discovery
+// failure. A missing index can surface upstream as a 5xx or a parse error, which
+// otherwise reads as an outage and invites a retry against another index.
+func withRequestedIndex(index string, err error) error {
+	if strings.TrimSpace(index) == "" {
+		return err
+	}
+	return fmt.Errorf("%w\n\nRequested index %q: if the name may be wrong, confirm it with the user; do not query another index without their authorization.", err, index)
 }
 
 // NewGetLogAttributesHandler creates a handler for fetching log attributes
@@ -124,7 +134,7 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 
 		data, err := fetchLogLabels(ctx, client, requestCfg, queryParams)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, withRequestedIndex(args.Index, err)
 		}
 
 		summary := formatLogAttributes(data, startTime, endTime)
