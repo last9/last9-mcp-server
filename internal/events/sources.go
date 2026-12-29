@@ -357,16 +357,9 @@ func (m *Manager) PollBounded(ctx context.Context, params *PollEventsParams) (*P
 // deferRest cuts a page whose result cursor carries the rest of the batch, shrinking
 // the page until its events and that cursor fit the bound. It returns the kept count and the cursor.
 func (m *Manager) deferRest(res *PollEventsResult, sizes []int) (int, string, error) {
-	cut := batchCut{events: res.Events, states: make([]cursorState, len(res.Events)), capped: res.batchCapped}
-	var err error
-	event := res.Events[0].Name
-	if cut.terminal, err = m.decodeIssuedCursor(*res.Cursor, event); err != nil {
+	cut, err := m.newBatchCut(res.Events, *res.Cursor, res.batchCapped)
+	if err != nil {
 		return 0, "", err
-	}
-	for i := range res.Events {
-		if cut.states[i], err = m.decodeIssuedCursor(*res.Events[i].Cursor, event); err != nil {
-			return 0, "", err
-		}
 	}
 	for keep := len(sizes); ; keep-- {
 		cursor, err := m.encodeOccurrenceCursor(cut.after(keep))
@@ -384,9 +377,24 @@ type batchCut struct {
 	capped   bool
 }
 
+// newBatchCut decodes the cursors a batch was issued with: one per event and the terminal one.
+func (m *Manager) newBatchCut(events []EventOccurrence, terminal string, capped bool) (batchCut, error) {
+	cut := batchCut{events: events, states: make([]cursorState, len(events)), capped: capped}
+	var err error
+	event := events[0].Name
+	if cut.terminal, err = m.decodeIssuedCursor(terminal, event); err != nil {
+		return batchCut{}, err
+	}
+	for i := range events {
+		if cut.states[i], err = m.decodeIssuedCursor(*events[i].Cursor, event); err != nil {
+			return batchCut{}, err
+		}
+	}
+	return cut, nil
+}
+
 // after resumes after events[keep-1] and carries events[keep:] with the batch's terminal
-// state, so the next poll delivers exactly what this batch observed. Per-event cursors
-// do not carry the deferred events; only the result cursor does.
+// state, so the next poll delivers exactly what this batch observed.
 func (c batchCut) after(keep int) cursorState {
 	progress := c.states[keep-1]
 	deferred := &deferredBatch{Terminal: c.terminal, Capped: c.capped, Events: make([]deferredOccurrence, 0, len(c.events)-keep)}
@@ -407,7 +415,9 @@ func (c batchCut) after(keep int) cursorState {
 	return progress
 }
 
-// resumeDeferred serves the events a size-capped page deferred, ending at that batch's terminal cursor.
+// resumeDeferred serves the events a size-capped page deferred, ending at that batch's terminal
+// cursor. Each event's cursor also carries the events after it: stream and webhook delivery
+// resume from per-event cursors, and the source may no longer report those events.
 func (m *Manager) resumeDeferred(prev cursorState) ([]EventOccurrence, string, error) {
 	deferred := prev.Deferred
 	prev.Deferred = nil
@@ -420,8 +430,23 @@ func (m *Manager) resumeDeferred(prev cursorState) ([]EventOccurrence, string, e
 	if _, err := m.assignOccurrenceCursorsWithDeltas(events, prev, deltas); err != nil {
 		return nil, "", err
 	}
-	cursor, err := m.encodeOccurrenceCursor(deferred.Terminal)
-	return events, cursor, err
+	terminal, err := m.encodeOccurrenceCursor(deferred.Terminal)
+	if err != nil {
+		return nil, "", err
+	}
+	cut, err := m.newBatchCut(events, terminal, deferred.Capped)
+	if err != nil {
+		return nil, "", err
+	}
+	// The last event has nothing after it, so its cursor stays as assigned.
+	for i := range len(events) - 1 {
+		cursor, err := m.encodeOccurrenceCursor(cut.after(i + 1))
+		if err != nil {
+			return nil, "", err
+		}
+		events[i].Cursor = &cursor
+	}
+	return events, terminal, nil
 }
 
 // decodeIssuedCursor decodes a cursor this manager just issued, ignoring its age.
