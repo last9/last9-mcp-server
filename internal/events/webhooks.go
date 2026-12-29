@@ -55,6 +55,11 @@ type SubscriptionRecord struct {
 	FailedSince          string
 	CallerOwner          string
 	AuthorizationContext string
+
+	// The event a failed delivery left pending and the webhook-id it was sent
+	// with: a retry of that event resends the same id so receivers can dedupe.
+	pendingEventID   string
+	pendingMessageID string
 }
 
 // SubscriptionStore persists and delivers webhook subscriptions.
@@ -222,7 +227,6 @@ func (s *APISubscriptionStore) CommitCursor(ctx context.Context, record Subscrip
 type MemorySubscriptionStore struct {
 	mu         sync.Mutex
 	items      map[string]SubscriptionRecord
-	seq        int64
 	httpClient *http.Client
 	now        func() time.Time
 }
@@ -268,6 +272,8 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 		record.LastDeliveryAt = existing.LastDeliveryAt
 		record.LastError = existing.LastError
 		record.FailedSince = existing.FailedSince
+		record.pendingEventID = existing.pendingEventID
+		record.pendingMessageID = existing.pendingMessageID
 	}
 	if _, err := validateStandardWebhookSecret(record.Secret); err != nil {
 		return SubscriptionRecord{}, NewEventsError(CodeInvalidParams, err.Error())
@@ -318,7 +324,7 @@ func (s *MemorySubscriptionStore) Deliver(ctx context.Context, record Subscripti
 	if err != nil {
 		return err
 	}
-	msgID, err := randomWebhookMessageID("msg")
+	msgID, err := s.deliveryMessageID(record.ID, occurrence.EventID)
 	if err != nil {
 		return err
 	}
@@ -332,6 +338,8 @@ func (s *MemorySubscriptionStore) Deliver(ctx context.Context, record Subscripti
 			if item.FailedSince == "" {
 				item.FailedSince = nowStr
 			}
+			item.pendingEventID = occurrence.EventID
+			item.pendingMessageID = msgID
 			s.items[record.ID] = item
 		}
 		s.mu.Unlock()
@@ -344,10 +352,24 @@ func (s *MemorySubscriptionStore) Deliver(ctx context.Context, record Subscripti
 		item.LastDeliveryAt = nowStr
 		item.LastError = ""
 		item.FailedSince = ""
+		item.pendingEventID = ""
+		item.pendingMessageID = ""
 		s.items[record.ID] = item
 	}
 	s.mu.Unlock()
 	return nil
+}
+
+// deliveryMessageID reuses the webhook-id of a failed attempt at the same
+// event, since SEP-3415 retries keep it; any other delivery gets a fresh one.
+func (s *MemorySubscriptionStore) deliveryMessageID(subscriptionID, eventID string) (string, error) {
+	s.mu.Lock()
+	item, ok := s.items[subscriptionID]
+	s.mu.Unlock()
+	if ok && item.pendingMessageID != "" && item.pendingEventID == eventID {
+		return item.pendingMessageID, nil
+	}
+	return randomWebhookMessageID("msg")
 }
 
 func (s *MemorySubscriptionStore) CommitCursor(_ context.Context, record SubscriptionRecord, nextCursor string) error {

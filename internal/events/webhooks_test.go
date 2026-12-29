@@ -560,3 +560,59 @@ func TestCanonicalizeArgumentsKeepsLargeIntegersDistinct(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookRetryReusesMessageID(t *testing.T) {
+	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	var (
+		mu         sync.Mutex
+		webhookIDs []string
+		fail       atomic.Bool
+	)
+	mgr, store, receiver := newWebhookTestManager(t, verificationEchoHandler(t, func(r *http.Request, _ map[string]any, w http.ResponseWriter) {
+		mu.Lock()
+		webhookIDs = append(webhookIDs, r.Header.Get("webhook-id"))
+		mu.Unlock()
+		if fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	if _, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name:     EventAlertStateChanged,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: receiver.URL + "/hook", Secret: secret},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	active, _ := store.ListActive(context.Background())
+	if len(active) != 1 {
+		t.Fatalf("active = %d, want 1", len(active))
+	}
+	first := EventOccurrence{EventID: "evt-1", Name: EventAlertStateChanged, Timestamp: "2026-01-01T00:00:00Z", Data: map[string]any{}}
+	second := EventOccurrence{EventID: "evt-2", Name: EventAlertStateChanged, Timestamp: "2026-01-01T00:00:01Z", Data: map[string]any{}}
+
+	fail.Store(true)
+	if err := store.Deliver(context.Background(), active[0], first, "cur-1"); err == nil {
+		t.Fatal("expected delivery error on 503")
+	}
+	fail.Store(false)
+	if err := store.Deliver(context.Background(), active[0], first, "cur-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Deliver(context.Background(), active[0], second, "cur-2"); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	ids := append([]string(nil), webhookIDs...)
+	mu.Unlock()
+	if len(ids) != 3 {
+		t.Fatalf("webhook-ids = %v, want 3 deliveries", ids)
+	}
+	if ids[0] != ids[1] {
+		t.Fatalf("retry webhook-id = %q, want the failed attempt's %q", ids[1], ids[0])
+	}
+	if ids[2] == ids[1] {
+		t.Fatalf("next event reused webhook-id %q", ids[2])
+	}
+}
