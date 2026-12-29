@@ -7,11 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- Log index lookups by ID (`get_logs`, `get_service_logs`, `get_log_attributes`, `get_log_patterns`, `get_service_profile`, dashboard preview/validation) cache successful index lists for 60 seconds per endpoint, region, org, token and caller, so a newly created or deleted index can take up to 60 seconds to resolve; timezone lookups for local timestamps are cached in process (#1005).
-
 ### Fixed
 - `events/stream` notifications now match the SEP-3415 shapes, so spec-following clients can track push streams. Every frame's `_meta["io.modelcontextprotocol/subscriptionId"]`, and the final `events/stream` result's, is the stream request's own JSON-RPC `id` over stdio and HTTP. `notifications/events/error` nests `code`, `message` and `data` under `error`. A rejected token (HTTP 401/403) or an event that is no longer served ends the stream with `notifications/events/terminated`, while other upstream failures still send a retryable `error`. A mid-stream gap (`state_overflow`, `cursor_expired`) sends one fresh `notifications/events/active` with `truncated: true` and then resumes from the new cursor, so the stream keeps delivering events and heartbeats, and the granted `heartbeatMs` is never shorter than the poll interval (#1065).
+
+### Changed
+- Log index lookups by ID (`get_logs`, `get_service_logs`, `get_log_attributes`, `get_log_patterns`, `get_service_profile`, dashboard preview/validation) cache successful index lists for 60 seconds per endpoint, region, org, token and caller, so a newly created or deleted index can take up to 60 seconds to resolve; timezone lookups for local timestamps are cached in process (#1005).
 
 ## [0.28.0] - 2026-12-28
 
