@@ -54,7 +54,6 @@ type SubscriptionRecord struct {
 	RefreshBefore        string
 	ExpiresAt            time.Time
 	DeliveryStatus       string
-	LastDeliveryAt       string
 	LastDeliveredAt      string
 	LastError            string
 	FailedSince          string
@@ -293,7 +292,7 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 		if record.Secret == "" {
 			record.Secret = existing.Secret
 		}
-		record.LastDeliveryAt = existing.LastDeliveryAt
+		record.LastDeliveredAt = existing.LastDeliveredAt
 		record.LastError = existing.LastError
 		record.FailedSince = existing.FailedSince
 	}
@@ -397,7 +396,6 @@ func (s *MemorySubscriptionStore) recordDelivery(sent SubscriptionRecord, delive
 		item.LastError = ""
 		item.FailureCount = 0
 		item.FailedSince = ""
-		item.LastDeliveryAt = nowStr
 		item.LastDeliveredAt = nowStr
 	}
 	s.items[sent.ID] = item
@@ -1241,8 +1239,8 @@ func buildDeliveryStatus(rec SubscriptionRecord) *DeliveryStatus {
 		Active:      rec.DeliveryStatus != "paused" && rec.DeliveryStatus != "suspended",
 		FailedSince: rec.FailedSince,
 	}
-	if rec.LastDeliveryAt != "" {
-		ts := rec.LastDeliveryAt
+	if rec.LastDeliveredAt != "" {
+		ts := rec.LastDeliveredAt
 		status.LastDeliveryAt = &ts
 	}
 	if rec.LastError != "" {
