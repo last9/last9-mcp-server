@@ -107,6 +107,7 @@ func TestResolve(t *testing.T) {
 		wantErrContain string
 		wantErrAbsent  string
 		wantSystemErr  bool
+		wantRetryable  bool // every other failure is stable: a retry cannot change it
 	}{
 		{
 			name:      "empty index makes no requests",
@@ -280,6 +281,7 @@ func TestResolve(t *testing.T) {
 			wantCalls:      1,
 			wantErrContain: "rehydration index settings failed with HTTP 500",
 			wantSystemErr:  true,
+			wantRetryable:  true,
 		},
 		{
 			name:           "malformed bare value rejected before requests",
@@ -344,6 +346,9 @@ func TestResolve(t *testing.T) {
 				}
 				if tt.wantSystemErr && !utils.IsSystemError(err) {
 					t.Fatalf("Resolve() expected SystemError, got %T", err)
+				}
+				if IsStable(err) == tt.wantRetryable {
+					t.Fatalf("Resolve() IsStable = %v, want %v for %q", IsStable(err), !tt.wantRetryable, err)
 				}
 				if strings.Contains(err.Error(), "raw-upstream-token") {
 					t.Fatalf("Resolve() leaked upstream body: %q", err.Error())
