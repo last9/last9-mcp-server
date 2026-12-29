@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -450,7 +451,10 @@ func fetchPerfDetailsTopKChunk[V float64 | int64](
 	return items, structured, nil
 }
 
-func mergeTopItems(chunkResults [][]TopOperationItem, limit int) []TopOperationItem {
+// mergeTopItems merges same-identity items across chunks and rows, combining
+// values like the matching legacy list: math.Max for latencies (mergeTopFloat),
+// addition for counts (mergeTopInt64).
+func mergeTopItems(chunkResults [][]TopOperationItem, limit int, combine func(cur, next float64) float64) []TopOperationItem {
 	best := map[string]TopOperationItem{}
 	var order []string
 	for _, items := range chunkResults {
@@ -462,9 +466,8 @@ func mergeTopItems(chunkResults [][]TopOperationItem, limit int) []TopOperationI
 				best[idKey] = item
 				continue
 			}
-			if item.Value > cur.Value {
-				best[idKey] = item
-			}
+			cur.Value = combine(cur.Value, item.Value)
+			best[idKey] = cur
 		}
 	}
 	sort.SliceStable(order, func(i, j int) bool { return best[order[i]].Value > best[order[j]].Value })
@@ -831,13 +834,13 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 			details.TopOperations.ByResponseTime = mergeTopFloat(topRTChunks, topN)
 		}
 		if topRTItems := collectTopItems(perfMetricTopRT); len(topRTItems) > 0 {
-			details.TopOperationItems.ByResponseTime = mergeTopItems(topRTItems, topN)
+			details.TopOperationItems.ByResponseTime = mergeTopItems(topRTItems, topN, math.Max)
 		}
 		if topErrChunks := collectTopInt(perfMetricTopErr); len(topErrChunks) > 0 {
 			details.TopOperations.ByErrorRate = mergeTopInt64(topErrChunks, topN)
 		}
 		if topErrItems := collectTopItems(perfMetricTopErr); len(topErrItems) > 0 {
-			details.TopOperationItems.ByErrorRate = mergeTopItems(topErrItems, topN)
+			details.TopOperationItems.ByErrorRate = mergeTopItems(topErrItems, topN, func(cur, next float64) float64 { return cur + next })
 		}
 		if topErrorsChunks := collectTopInt(perfMetricTopErrors); len(topErrorsChunks) > 0 {
 			details.TopErrors = mergeTopInt64(topErrorsChunks, topN)
