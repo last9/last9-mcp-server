@@ -32,7 +32,9 @@ The API repository keeps its own copy of every `mcp-event-subscriptions-v*.json`
 
 ## Changing the contract on purpose
 
-Never edit an existing `-vN.json` in place: the sync check fails until both repositories match, and either side can ship in between. Add a new version and move both sides over in this order:
+An additive change may go into the current `-vN.json` in place: a new optional field (such as `next_retry_at`) or a new call section (such as `test_subscription`) that the API already serves. Ship it in the same PR as the client support and its `contract_test.go` assertions, update the pinned SHA-256, and land the API's copy and pin right after it; the sync check fails until both repositories match.
+
+Never edit an existing `-vN.json` in place for a breaking change: removing, renaming or retyping a field, making an optional field required, or changing what a field or status code means. Either side can ship while the other still reads the old shape. Add a new version and move both sides over in this order:
 
 1. **Add `-v2` here.** Commit `contracts/mcp-event-subscriptions-v2.json` next to `-v1.json`, leaving `-v1.json` untouched. The sync check stays green because it only compares versions the API repository holds.
 2. **Adopt `-v2` in the API.** Copy the file into the API repository, add API support and tests while keeping `-v1` working, pin the `-v2` SHA-256, and merge. The sync check now compares both versions.
@@ -43,7 +45,7 @@ Never edit an existing `-vN.json` in place: the sync check fails until both repo
 
 1. Read the diff and SHA-256 values the failing check prints; it names both files.
 2. For accidental drift, make the out-of-date copy match the other byte for byte, update the pinned SHA-256 in the repository you changed, and re-run the check.
-3. For an intentional wire change, revert the in-place edit and follow the versioned rollout above.
+3. For an intentional breaking change, revert the in-place edit and follow the versioned rollout above.
 
 ## Webhook verification and handshake
 

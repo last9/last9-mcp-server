@@ -463,9 +463,9 @@ predicate, and table-test conflicting inputs through every tool that calls it.
 `contracts/` holds JSON schemas and fixtures pinned by sha256 in `contracts_test.go`.
 Editing one without updating its pin fails a test whose message will not explain itself.
 
-`contracts/mcp-event-subscriptions-v*.json` is shared with the API repository. Do not edit
-an existing `-vN.json` file in place; follow the versioned (`-v2`) rollout in
-`contracts/README.md`. While coding on either copy, run the API repository's contract sync
+`contracts/mcp-event-subscriptions-v*.json` is shared with the API repository. Only additive
+changes (a new optional field or call section) may edit an existing `-vN.json` in place;
+breaking ones follow the versioned (`-v2`) rollout in `contracts/README.md`. While coding on either copy, run the API repository's contract sync
 check (its coding instructions give the command) to confirm byte-for-byte parity.
 
 ## Pull requests

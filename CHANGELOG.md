@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `validate_dashboard` and `preview_dashboard` run panel queries concurrently (up to 10 at a time) instead of one after another, resolve each log index once per run, and reuse compiled dashboard schemas; reports, panel order and error classification are unchanged (#992).
-- `contracts/README.md` now explains how to change the MCP Events subscription contract shared with the API: add a new `-vN.json` file and move both repositories over in four steps instead of editing it in place, run the API's local sync check while editing either copy, and repair accidental drift (#1049).
+- `contracts/README.md` now explains how to change the MCP Events subscription contract shared with the API: extend the current `-vN.json` in place only for additive changes, add a new `-vN.json` file and move both repositories over in four steps for breaking ones, run the API's local sync check while editing either copy, and repair accidental drift (#1049).
 
 ## [0.28.0] - 2026-12-28
 
