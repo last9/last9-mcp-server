@@ -289,6 +289,7 @@ func TestSecretArgumentsAreRefusedWithoutTheirValue(t *testing.T) {
 		{"create_notification_channel", `{"name":"n","type":"generic_webhook","destination":"https://relay.example","webhook_headers":{"X-Relay":["Zq7Vt2Lm9Xc4"]}}`, `type: value has type "array", want "string"`},
 		{"update_loop", `{"loop_id":"loop-1","params":["notify.url","https://relay.example/Zq7Vt2Lm9Xc4"]}`, `/properties/params: type: value has type "array", want "object"`},
 		{"update_loop", `{"loop_id":"loop-1","params":"body has type a\nurl: https://relay.example/Zq7Vt2Lm9Xc4"}`, `/properties/params: type: value has type "string", want "object"`},
+		{"preview_loop", `{"graph":"{\"nodes\":[{\"params\":{\"url\":\"https://relay.example/Zq7Vt2Lm9Xc4\"}}]}"}`, `/properties/graph: type: value has type "string", want "object"`},
 	} {
 		result := callRegisteredTool(t, session, &mcp.CallToolParams{Name: tc.tool, Arguments: json.RawMessage(tc.args)})
 		assertToolError(t, result, toolErrorExpectation{contains: []string{tc.want}, absent: []string{"Zq7Vt2Lm9Xc4"}})

@@ -50,6 +50,7 @@ var argumentChecks = map[string]argumentCheck{
 	"describe_alert_chart":              checkDescribeAlertChartArguments,
 	"create_notification_channel":       refuseWithoutValue(alerting.CreateNotificationChannelInputSchema()),
 	"update_loop":                       refuseWithoutValue(loops.UpdateLoopInputSchema()),
+	"preview_loop":                      refuseWithoutValue(loops.PreviewLoopInputSchema()),
 }
 
 func checkTraceDiscoveryArguments(raw json.RawMessage) (json.RawMessage, error) {

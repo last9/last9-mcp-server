@@ -1100,6 +1100,7 @@ func TestDumpToolsMarksSecretArguments(t *testing.T) {
 	want := map[string][]string{
 		"create_notification_channel": {"destination", "webhook_headers"},
 		"update_loop":                 {"params"},
+		"preview_loop":                {"graph"},
 	}
 	if !reflect.DeepEqual(marked, want) {
 		t.Errorf("writeOnly arguments = %v, want %v", marked, want)

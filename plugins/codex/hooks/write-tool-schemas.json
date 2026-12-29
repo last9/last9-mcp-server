@@ -1385,9 +1385,10 @@
       },
       "graph": {
         "additionalProperties": true,
-        "description": "Unsaved Loop graph object (send either graph or template_slug, not both)",
+        "description": "Unsaved Loop graph (send either graph or template_slug, not both)",
         "properties": {},
-        "type": "object"
+        "type": "object",
+        "writeOnly": true
       },
       "inputs": {
         "additionalProperties": true,

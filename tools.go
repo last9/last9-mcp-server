@@ -1349,6 +1349,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "preview_loop",
 		Annotations: writeTool("Preview Loop", false, false),
 		Description: prompts.PreviewLoopDescription,
+		InputSchema: loops.PreviewLoopInputSchema(),
 	}, "list_loops to confirm no draft was saved",
 		loops.NewPreviewLoopHandler(client, cfg)))
 
