@@ -287,12 +287,13 @@ func buildTraceDetailsRequestURL(cfg models.Config, params *GetTracesQueryParams
 
 // GetServiceTracesHandler creates a handler for getting traces by service or ID
 func GetServiceTracesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetServiceTracesArgs) (*mcp.CallToolResult, any, error) {
-	guard := guardrail.New(client, cfg)
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetServiceTracesArgs) (*mcp.CallToolResult, any, error) {
 		cfg, err := cfg.ResolveRegion(args.Region)
 		if err != nil {
 			return nil, nil, err
 		}
+		// Built per call so estimates go to the region the query will read.
+		guard := guardrail.New(client, cfg)
 		// Parse and validate parameters
 		queryParams, err := parseGetServiceTraceParams(args, cfg)
 		if err != nil {
