@@ -17,6 +17,8 @@ Last9 implements the SEP-3415 MCP Events extension (`io.modelcontextprotocol/eve
 
 - The **first** `events/poll` call with no cursor establishes a high-water mark and returns `events: []` plus a `cursor`. This does not mean no future events will arrive — always persist and pass the returned `cursor` on subsequent polls.
 - Cursors are bound to the event name and caller identity, not to arguments. Keep a cursor per event-and-arguments pair; when arguments change, omit `cursor` to establish a fresh watermark. If a poll returns `-32602` for an invalid or mismatched cursor, omit `cursor` to establish a fresh watermark and backfill with the tool named in the error's `data.backfillTool`.
+- A poll returns at most 100 events, or `maxEvents` if smaller. When it sets `hasMore: true`, poll again at once with the returned cursor, ignoring `nextPollMs`.
+- To bound replay from an old cursor, pass `maxAgeMs` (poll, stream, or subscribe): events older than `now - maxAgeMs` are skipped and the response sets `truncated: true` with `_meta.truncationReason: "max_age"` (on subscribe, the cursor resets to now). It is ignored without a cursor.
 - If a response sets `truncated: true`, read `_meta.truncationReason`, `_meta.backfillTool`, and `_meta.hint`, backfill missed events with that tool, and continue polling with the returned cursor.
 
 ## 4. Event-to-Tool Routing
