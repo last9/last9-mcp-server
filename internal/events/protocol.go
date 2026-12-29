@@ -148,12 +148,14 @@ type SubscribeEventsParams struct {
 // SubscribeEventsResult is the response payload for events/subscribe.
 type SubscribeEventsResult struct {
 	mcp.ResultBase
-	ResultType     string  `json:"resultType"`
-	ID             string  `json:"id"`
-	RefreshBefore  string  `json:"refreshBefore"`
-	Cursor         *string `json:"cursor,omitempty"`
-	Truncated      bool    `json:"truncated,omitempty"`
-	DeliveryStatus string  `json:"deliveryStatus,omitempty"`
+	ResultType          string  `json:"resultType"`
+	ID                  string  `json:"id"`
+	RefreshBefore       string  `json:"refreshBefore"`
+	Cursor              *string `json:"cursor,omitempty"`
+	Truncated           bool    `json:"truncated,omitempty"`
+	DeliveryStatus      string  `json:"deliveryStatus,omitempty"`
+	EffectiveTTLMs      int64   `json:"effectiveTtlMs,omitempty"`
+	CappedByTokenExpiry bool    `json:"cappedByTokenExpiry,omitempty"`
 }
 
 // UnsubscribeEventsParams are the parameters for events/unsubscribe.

@@ -4,14 +4,14 @@ Last9 implements the SEP-3415 MCP Events extension (`io.modelcontextprotocol/eve
 
 ## 1. Discovery Flow
 
-1. Call `server/discover` (protocol revision `2026-07-28` or later) and verify `capabilities.extensions["io.modelcontextprotocol/events"]` is present. Events are not advertised on legacy `initialize`.
+1. Call `server/discover` (protocol revision `2026-07-28` or later) and verify `capabilities.extensions["io.modelcontextprotocol/events"]` is present. Events are not advertised on legacy `initialize`. An `events/*` call on an older revision fails with `-32026` naming the `Mcp-Protocol-Version` header to send.
 2. Call `events/list` to inspect each event's `delivery` modes, `inputSchema`, `payloadSchema`, and `_meta` hints (`discoveryTools`, `investigateWith`, `bootstrapBehavior`).
 
 ## 2. Delivery Modes
 
 - **`poll` (`events/poll`)**: Best for stateless, cron, or turn-based agents.
 - **`push` (`events/stream`)**: Best for live stdio or SSE sessions receiving `notifications/events/event`.
-- **`webhook` (`events/subscribe` / `events/unsubscribe`)**: Best for headless cloud workflows with a public HTTPS endpoint and Standard Webhooks (`whsec_`) HMAC-SHA256 verification. Omitted automatically in read-only mode; fall back to `poll` or `push`.
+- **`webhook` (`events/subscribe` / `events/unsubscribe`)**: Best for headless cloud workflows with a public HTTPS endpoint and Standard Webhooks (`whsec_`) HMAC-SHA256 verification. Omitted automatically in read-only mode; fall back to `poll` or `push`. `events/subscribe` returns `effectiveTtlMs`; `cappedByTokenExpiry: true` means the subscription ends with your access token, so resubscribe with a fresh token before `refreshBefore`.
 
 ## 3. Cursor & Bootstrap Behavior
 
