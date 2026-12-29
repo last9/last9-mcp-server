@@ -246,7 +246,9 @@ func TestUserScopesGateWebhookMutationsOverHTTP(t *testing.T) {
 			if err := mcp.AddSendingCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](client, "events/unsubscribe"); err != nil {
 				t.Fatal(err)
 			}
-			headers := map[string]string{}
+			headers := map[string]string{
+				"Mcp-Name": events.EventAlertStateChanged,
+			}
 			if tt.scopes != "" {
 				headers[userScopesHeader] = tt.scopes
 			}
