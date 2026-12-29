@@ -80,15 +80,14 @@ func dashboardDefaults(dashboard map[string]any) map[string]any {
 }
 
 // windowRangeBuiltins copies builtinDefaults with $__range / $__range_s /
-// $__range_ms derived from the requested validation window.
-func windowRangeBuiltins(window map[string]string) map[string]string {
+// $__range_ms derived from the validation window, keeping the defaults when
+// end is not after start.
+func windowRangeBuiltins(start, end time.Time) map[string]string {
 	builtins := make(map[string]string, len(builtinDefaults))
 	for k, v := range builtinDefaults {
 		builtins[k] = v
 	}
-	start, startErr := parseValidateISO(window["start"])
-	end, endErr := parseValidateISO(window["end"])
-	if startErr != nil || endErr != nil || !end.After(start) {
+	if !end.After(start) {
 		return builtins
 	}
 	duration := end.Sub(start)
@@ -129,7 +128,7 @@ func interpolateWithBuiltins(expr string, callerVars, defaults map[string]any, b
 		var source string
 		if v, ok := callerVars[name]; ok {
 			value, source = v, "caller"
-		} else 		if v, ok := defaults[name]; ok {
+		} else if v, ok := defaults[name]; ok {
 			value, source = v, "dashboard_default"
 		} else if v, ok := builtins[name]; ok {
 			value, source = v, "builtin_default"
