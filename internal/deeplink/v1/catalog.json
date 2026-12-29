@@ -1,0 +1,141 @@
+{
+  "version": "v1",
+  "targets": {
+    "service.overview": {
+      "required": ["service"],
+      "optional": ["env", "cluster", "from", "to"],
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=service.overview&service=checkout&env=prod&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "service.chart": {
+      "required": ["service", "chart"],
+      "optional": ["signal", "series", "env", "cluster", "from", "to"],
+      "parent": "service.overview",
+      "charts": {
+        "apdex": {
+          "signals": ["apdex"]
+        },
+        "throughput": {
+          "signals": ["throughput"]
+        },
+        "availability": {
+          "signals": ["availability"]
+        },
+        "error_rate": {
+          "signals": ["error_rate_4xx", "error_rate_5xx"]
+        },
+        "response_time": {
+          "signals": [
+            "response_time_p50",
+            "response_time_p95",
+            "response_time_p99",
+            "response_time_avg",
+            "response_time_max"
+          ]
+        },
+        "error_distribution": {
+          "signals": [
+            "error_rate_4xx",
+            "error_rate_4xx_rpm",
+            "error_rate_5xx",
+            "error_rate_5xx_rpm",
+            "grpc_error_rate",
+            "grpc_error_rate_rpm"
+          ]
+        },
+        "db_response_time": {
+          "signals": ["p50", "p95", "p99", "avg"]
+        },
+        "outgoing_response_time": {
+          "signals": ["p50", "p95", "p99", "avg"]
+        },
+        "operations_response_time": {
+          "signals": ["p50", "p95", "p99", "avg"]
+        }
+      },
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=service.chart&service=checkout&chart=response_time&signal=response_time_p95&env=prod&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "service.operations": {
+      "required": ["service"],
+      "optional": ["env", "cluster", "from", "to"],
+      "parent": "service.overview",
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=service.operations&service=checkout&env=prod&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "operation.detail": {
+      "required": ["service", "operation"],
+      "optional": [
+        "operation_type",
+        "operation_name",
+        "operation_value",
+        "net_peer_name",
+        "env",
+        "cluster",
+        "from",
+        "to"
+      ],
+      "parent": "service.operations",
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=operation.detail&service=checkout&operation=GET%20%2Fapi%2Fv1%2Forders%2F%7Bid%7D&operation_type=httpServer&env=prod&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "operation.chart": {
+      "required": ["service", "operation", "chart"],
+      "optional": [
+        "signal",
+        "series",
+        "operation_type",
+        "operation_name",
+        "operation_value",
+        "net_peer_name",
+        "env",
+        "cluster",
+        "from",
+        "to"
+      ],
+      "parent": "operation.detail",
+      "charts": {
+        "apdex": {
+          "signals": ["apdex"]
+        },
+        "throughput": {
+          "signals": ["throughput"]
+        },
+        "availability": {
+          "signals": ["availability"]
+        },
+        "error_rate": {
+          "signals": ["error_rate_4xx", "error_rate_5xx"]
+        },
+        "response_time": {
+          "signals": [
+            "response_time_p50",
+            "response_time_p95",
+            "response_time_p99",
+            "response_time_avg",
+            "response_time_max"
+          ]
+        },
+        "error_distribution": {
+          "signals": [
+            "error_rate_4xx",
+            "error_rate_4xx_rpm",
+            "error_rate_5xx",
+            "error_rate_5xx_rpm",
+            "error_rate_all"
+          ]
+        },
+        "operation_breakdown": {
+          "signals": ["p50", "p95", "p99", "avg"]
+        }
+      },
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=operation.chart&service=checkout&operation=GET%20%2Fapi%2Fv1%2Forders%2F%7Bid%7D&operation_type=httpServer&chart=operation_breakdown&signal=p95&env=prod&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    }
+  }
+}

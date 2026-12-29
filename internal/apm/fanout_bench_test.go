@@ -598,6 +598,16 @@ func TestServiceOperationsSummary_JoinEquivalenceEdgeCases(t *testing.T) {
 		},
 	}
 
+	for i := range got.Operations {
+		if got.Operations[i].URL == "" {
+			t.Fatalf("operation %d (%s) missing deep-link URL", i, got.Operations[i].Name)
+		}
+		if got.Operations[i].OperationType == "" {
+			t.Fatalf("operation %d (%s) missing operation_type", i, got.Operations[i].Name)
+		}
+		got.Operations[i].URL = ""
+		got.Operations[i].OperationType = ""
+	}
 	if !reflect.DeepEqual(got.Operations, want) {
 		t.Fatalf("operations mismatch\ngot:  %+v\nwant: %+v", got.Operations, want)
 	}

@@ -70,6 +70,24 @@ const (
 	perfDetailsMaxDataPoints = 200
 )
 
+// TopOperationItem preserves structured operation identity and its deep link
+// before flattening into legacy single-key display maps.
+type TopOperationItem struct {
+	DisplayKey     string  `json:"display_key"`
+	Operation      string  `json:"operation"`
+	OperationType  string  `json:"operation_type,omitempty"`
+	OperationName  string  `json:"operation_name,omitempty"`
+	OperationValue string  `json:"operation_value,omitempty"`
+	NetPeerName    string  `json:"net_peer_name,omitempty"`
+	Value          float64 `json:"value"`
+	URL            string  `json:"url,omitempty"`
+}
+
+type TopOperationItems struct {
+	ByResponseTime []TopOperationItem `json:"by_response_time,omitempty"`
+	ByErrorRate    []TopOperationItem `json:"by_error_rate,omitempty"`
+}
+
 type ServicePerformanceDetails struct {
 	ServiceName   string       `json:"service_name"`
 	Env           string       `json:"env"`
@@ -84,8 +102,9 @@ type ServicePerformanceDetails struct {
 		ByResponseTime []map[string]float64 `json:"by_response_time"`
 		ByErrorRate    []map[string]int64   `json:"by_error_rate"`
 	} `json:"top_operations"`
-	TopErrors     []map[string]int64 `json:"top_errors"`
-	PartialErrors []string           `json:"partial_errors,omitempty"`
+	TopOperationItems TopOperationItems  `json:"top_operation_items,omitempty"`
+	TopErrors         []map[string]int64 `json:"top_errors"`
+	PartialErrors     []string           `json:"partial_errors,omitempty"`
 }
 
 type perfDetailsChunk struct {
@@ -289,6 +308,7 @@ type perfDetailsJobOutput struct {
 	series    []TimeSeries
 	topFloats []map[string]float64
 	topInts   []map[string]int64
+	topItems  []TopOperationItem
 }
 
 var errPerfDetailsSiblingHardFail = errors.New("aborted after sibling query failed")
@@ -363,26 +383,48 @@ func fetchPerfDetailsRangeChunk(ctx context.Context, up perfDetailsUpstream, job
 	return seriesList, nil
 }
 
+func operationTypeFromMetric(m map[string]string) string {
+	switch {
+	case m["db_system"] != "":
+		return "database"
+	case m["messaging_system"] != "" && m["span_kind"] == "SPAN_KIND_PRODUCER":
+		return "messagingProducer"
+	case m["messaging_system"] != "":
+		return "messagingConsumer"
+	case m["rpc_system"] == "grpc" && m["span_kind"] == "SPAN_KIND_CLIENT":
+		return "grpcClient"
+	case m["rpc_system"] == "grpc":
+		return "grpcServer"
+	case m["span_kind"] == "SPAN_KIND_CLIENT":
+		return "httpClient"
+	case m["span_kind"] == "SPAN_KIND_SERVER":
+		return "httpServer"
+	default:
+		return ""
+	}
+}
+
 func fetchPerfDetailsTopKChunk[V float64 | int64](
 	ctx context.Context,
 	up perfDetailsUpstream,
 	job perfDetailsJob,
 	parseVal func(string) (V, bool),
-) ([]map[string]V, error) {
+) ([]map[string]V, []TopOperationItem, error) {
 	httpResp, err := utils.MakePromInstantAPIQuery(ctx, up.client, job.query, job.chunk.end, up.cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer httpResp.Body.Close()
 
 	if httpResp.StatusCode != http.StatusOK {
-		return nil, &chunkStatusError{promErr(httpResp, job.label)}
+		return nil, nil, &chunkStatusError{promErr(httpResp, job.label)}
 	}
 	var resp apiPromInstantResp
 	if err := json.NewDecoder(httpResp.Body).Decode(&resp); err != nil {
-		return nil, fmt.Errorf("failed to decode %s response: %w", job.label, err)
+		return nil, nil, fmt.Errorf("failed to decode %s response: %w", job.label, err)
 	}
 	items := make([]map[string]V, 0, len(resp))
+	structured := make([]TopOperationItem, 0, len(resp))
 	for _, r := range resp {
 		key, ok := job.keyFn(r.Metric)
 		if !ok {
@@ -391,10 +433,49 @@ func fetchPerfDetailsTopKChunk[V float64 | int64](
 		if valStr, ok := r.Value[1].(string); ok {
 			if val, ok := parseVal(valStr); ok {
 				items = append(items, map[string]V{key: val})
+				if spanName := r.Metric["span_name"]; spanName != "" {
+					structured = append(structured, TopOperationItem{
+						DisplayKey:     key,
+						Operation:      spanName,
+						OperationType:  operationTypeFromMetric(r.Metric),
+						OperationName:  spanName,
+						OperationValue: operationValueFor(r.Metric["db_system"], r.Metric["messaging_system"], r.Metric["rpc_system"]),
+						NetPeerName:    r.Metric["net_peer_name"],
+						Value:          float64(val),
+					})
+				}
 			}
 		}
 	}
-	return items, nil
+	return items, structured, nil
+}
+
+func mergeTopItems(chunkResults [][]TopOperationItem, limit int) []TopOperationItem {
+	best := map[string]TopOperationItem{}
+	var order []string
+	for _, items := range chunkResults {
+		for _, item := range items {
+			idKey := strings.Join([]string{item.Operation, item.OperationType, item.OperationValue, item.NetPeerName}, "\x00")
+			cur, ok := best[idKey]
+			if !ok {
+				order = append(order, idKey)
+				best[idKey] = item
+				continue
+			}
+			if item.Value > cur.Value {
+				best[idKey] = item
+			}
+		}
+	}
+	sort.SliceStable(order, func(i, j int) bool { return best[order[i]].Value > best[order[j]].Value })
+	if len(order) > limit {
+		order = order[:limit]
+	}
+	out := make([]TopOperationItem, 0, len(order))
+	for _, k := range order {
+		out = append(out, best[k])
+	}
+	return out
 }
 
 // mergeTopFloat merges topk-style instant-query results (one single-key map
@@ -644,9 +725,9 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 				var jobErr error
 				switch job.metric {
 				case perfMetricTopRT:
-					out.topFloats, jobErr = fetchPerfDetailsTopKChunk(chunkCtx, up, job, parseFloatOK)
+					out.topFloats, out.topItems, jobErr = fetchPerfDetailsTopKChunk(chunkCtx, up, job, parseFloatOK)
 				case perfMetricTopErr, perfMetricTopErrors:
-					out.topInts, jobErr = fetchPerfDetailsTopKChunk(chunkCtx, up, job, parseIntOK)
+					out.topInts, out.topItems, jobErr = fetchPerfDetailsTopKChunk(chunkCtx, up, job, parseIntOK)
 				default:
 					out.series, jobErr = fetchPerfDetailsRangeChunk(chunkCtx, up, job)
 				}
@@ -727,6 +808,19 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 			return chunkItems
 		}
 
+		collectTopItems := func(metric perfDetailsMetricKind) [][]TopOperationItem {
+			base := int(metric) * numChunks
+			var chunkItems [][]TopOperationItem
+			for i := range numChunks {
+				r := results[base+i]
+				if r.Err != nil {
+					continue
+				}
+				chunkItems = append(chunkItems, r.Value.topItems)
+			}
+			return chunkItems
+		}
+
 		details.ApdexScore = collectSeries(perfMetricApdex)
 		details.ResponseTimes = collectSeries(perfMetricResponseTimes)
 		details.Availability = collectSeries(perfMetricAvailability)
@@ -736,12 +830,56 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 		if topRTChunks := collectTopFloat(perfMetricTopRT); len(topRTChunks) > 0 {
 			details.TopOperations.ByResponseTime = mergeTopFloat(topRTChunks, topN)
 		}
+		if topRTItems := collectTopItems(perfMetricTopRT); len(topRTItems) > 0 {
+			details.TopOperationItems.ByResponseTime = mergeTopItems(topRTItems, topN)
+		}
 		if topErrChunks := collectTopInt(perfMetricTopErr); len(topErrChunks) > 0 {
 			details.TopOperations.ByErrorRate = mergeTopInt64(topErrChunks, topN)
+		}
+		if topErrItems := collectTopItems(perfMetricTopErr); len(topErrItems) > 0 {
+			details.TopOperationItems.ByErrorRate = mergeTopItems(topErrItems, topN)
 		}
 		if topErrorsChunks := collectTopInt(perfMetricTopErrors); len(topErrorsChunks) > 0 {
 			details.TopErrors = mergeTopInt64(topErrorsChunks, topN)
 		}
+
+		// Attach deep link URLs on structured operation items and Meta["links"].
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
+		catalogEnv := deeplink.APMCatalogEnvExact(literalEnv)
+		overviewURL := dlBuilder.BuildServiceOverviewLink(startTimeParam*1000, endTimeParam*1000, serviceName, catalogEnv)
+		responseTimeURL := dlBuilder.BuildServiceChartLink(startTimeParam*1000, endTimeParam*1000, serviceName, catalogEnv, "response_time", "response_time_p95")
+		links := make([]deeplink.LinkEntry, 0, deeplink.MaxAttachedLinks)
+		if responseTimeURL != "" {
+			links = append(links, deeplink.LinkEntry{
+				Label:  serviceName + " p95 response time",
+				URL:    responseTimeURL,
+				Target: "service.chart",
+			})
+		}
+		attachItemLinks := func(items []TopOperationItem) {
+			for i := range items {
+				item := &items[i]
+				opURL := dlBuilder.BuildOperationDetailLink(startTimeParam*1000, endTimeParam*1000, deeplink.OperationIdentity{
+					Service:        serviceName,
+					Env:            catalogEnv,
+					Operation:      item.Operation,
+					OperationType:  item.OperationType,
+					OperationName:  item.OperationName,
+					OperationValue: item.OperationValue,
+					NetPeerName:    item.NetPeerName,
+				})
+				item.URL = opURL
+				if len(links) < deeplink.MaxAttachedLinks && opURL != "" {
+					links = append(links, deeplink.LinkEntry{
+						Label:  item.Operation,
+						URL:    opURL,
+						Target: "operation.detail",
+					})
+				}
+			}
+		}
+		attachItemLinks(details.TopOperationItems.ByResponseTime)
+		attachItemLinks(details.TopOperationItems.ByErrorRate)
 
 		var payload any = details
 		if !args.IncludeSeries {
@@ -752,12 +890,8 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
 
-		// Build deep link URL
-		dlBuilder := deeplink.NewBuilderForConfig(cfg)
-		dashboardURL := dlBuilder.BuildAPMServiceLink(startTimeParam*1000, endTimeParam*1000, serviceName, deeplink.APMCatalogEnvExact(literalEnv), "")
-
 		return &mcp.CallToolResult{
-			Meta: deeplink.ToMeta(dashboardURL),
+			Meta: deeplink.ToMetaWithLinks(overviewURL, links),
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: string(resultJSON),

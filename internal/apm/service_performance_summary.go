@@ -43,8 +43,9 @@ type ServicePerformanceSummary struct {
 	ApdexScore    []PerfSeriesSummary `json:"apdex_score"`
 	Availability  []PerfSeriesSummary `json:"availability"`
 	SeriesOmitted map[string]int      `json:"series_omitted,omitempty"`
-	TopOperations perfTopOperations   `json:"top_operations"`
-	TopErrors     []map[string]int64  `json:"top_errors"`
+	TopOperations     perfTopOperations  `json:"top_operations"`
+	TopOperationItems TopOperationItems  `json:"top_operation_items,omitempty"`
+	TopErrors         []map[string]int64 `json:"top_errors"`
 	PartialErrors []string            `json:"partial_errors,omitempty"`
 }
 

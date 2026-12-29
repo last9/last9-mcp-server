@@ -15,32 +15,41 @@ import (
 
 // GetResourceLinkArgs holds input arguments for get_resource_link.
 type GetResourceLinkArgs struct {
-	ResourceType    string            `json:"resource_type" jsonschema:"(Required) Resource type"`
+	ResourceType    string            `json:"resource_type,omitempty" jsonschema:"Resource type (required unless target is set)"`
+	Target          string            `json:"target,omitempty" jsonschema:"Versioned v1 target (e.g. service.chart, operation.detail)"`
 	ID              string            `json:"id,omitempty" jsonschema:"Resource ID"`
 	TraceID         string            `json:"trace_id,omitempty" jsonschema:"32-hex trace ID"`
 	SpanID          string            `json:"span_id,omitempty" jsonschema:"16-hex span ID"`
 	Service         string            `json:"service,omitempty" jsonschema:"Service"`
 	Env             string            `json:"env,omitempty" jsonschema:"Environment"`
+	Operation       string            `json:"operation,omitempty" jsonschema:"Operation span name for operation.* targets"`
+	Chart           string            `json:"chart,omitempty" jsonschema:"Chart key for *.chart targets"`
+	Signal          string            `json:"signal,omitempty" jsonschema:"Signal key for *.chart targets"`
+	Series          []string          `json:"series,omitempty" jsonschema:"Optional series values for *.chart targets"`
 	Query           string            `json:"query,omitempty" jsonschema:"PromQL query"`
 	Index           string            `json:"index,omitempty" jsonschema:"Log index"`
 	PipelineJSON    string            `json:"pipeline_json,omitempty" jsonschema:"Pipeline JSON array"`
 	StartTimeISO    string            `json:"start_time_iso,omitempty" jsonschema:"Start RFC3339"`
 	EndTimeISO      string            `json:"end_time_iso,omitempty" jsonschema:"End RFC3339"`
 	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Minutes >= 1"`
-	Params          map[string]string `json:"params,omitempty" jsonschema:"Keys per resource_type, see description"`
+	Params          map[string]string `json:"params,omitempty" jsonschema:"Keys per resource_type or target, see description"`
 }
 
 var allowedResourceLinkParams = map[string]bool{
-	"group_id":     true,
-	"group_name":   true,
-	"severity":     true,
-	"tab":          true,
-	"grafana_path": true,
-	"profile_type": true,
-	"profile_tab":  true,
-	"namespace":    true,
-	"cluster":      true,
-	"runtime":      true,
+	"group_id":        true,
+	"group_name":      true,
+	"severity":        true,
+	"tab":             true,
+	"grafana_path":    true,
+	"profile_type":    true,
+	"profile_tab":     true,
+	"namespace":       true,
+	"cluster":         true,
+	"runtime":         true,
+	"operation_type":  true,
+	"operation_name":  true,
+	"operation_value": true,
+	"net_peer_name":   true,
 }
 
 // ResourceLinkResult is returned by get_resource_link.
@@ -98,9 +107,12 @@ func firstNonEmpty(values ...string) string {
 }
 
 func buildResourceLinkURL(builder *Builder, args GetResourceLinkArgs) (string, string, error) {
+	if target := strings.TrimSpace(args.Target); target != "" {
+		return buildTargetResourceLinkURL(builder, target, args)
+	}
 	resourceType := strings.ToLower(strings.TrimSpace(args.ResourceType))
 	if resourceType == "" {
-		return "", "", fmt.Errorf("resource_type is required")
+		return "", "", fmt.Errorf("resource_type or target is required")
 	}
 	if err := validateResourceLinkParams(args.Params); err != nil {
 		return "", "", err
@@ -125,6 +137,48 @@ func buildResourceLinkURL(builder *Builder, args GetResourceLinkArgs) (string, s
 		return "", "", fmt.Errorf("could not build link for resource_type %q", resourceType)
 	}
 	return resourceType, targetURL, nil
+}
+
+func buildTargetResourceLinkURL(builder *Builder, target string, args GetResourceLinkArgs) (string, string, error) {
+	if err := validateResourceLinkParams(args.Params); err != nil {
+		return "", "", err
+	}
+	fromMs, toMs, err := parseOptionalResourceTimeWindow(args)
+	if err != nil {
+		return "", "", err
+	}
+	params := nonEmptyMap(map[string]string{
+		"service":         args.Service,
+		"env":             APMCatalogEnvExact(args.Env),
+		"operation":       args.Operation,
+		"chart":           args.Chart,
+		"signal":          args.Signal,
+		"cluster":         paramValue(args.Params, "cluster"),
+		"operation_type":  paramValue(args.Params, "operation_type"),
+		"operation_name":  paramValue(args.Params, "operation_name"),
+		"operation_value": paramValue(args.Params, "operation_value"),
+		"net_peer_name":   paramValue(args.Params, "net_peer_name"),
+	})
+	targetURL, err := builder.BuildOpenV1Link(OpenV1Request{
+		Target: target,
+		Params: params,
+		Series: args.Series,
+		FromMs: fromMs,
+		ToMs:   toMs,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return target, targetURL, nil
+}
+
+func parseOptionalResourceTimeWindow(args GetResourceLinkArgs) (int64, int64, error) {
+	if strings.TrimSpace(args.StartTimeISO) == "" &&
+		strings.TrimSpace(args.EndTimeISO) == "" &&
+		args.LookbackMinutes == 0 {
+		return 0, 0, nil
+	}
+	return parseResourceTimeWindow(args)
 }
 
 type timeRangeMs struct {
