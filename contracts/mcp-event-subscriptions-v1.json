@@ -63,5 +63,22 @@
       "cursor": "cur-1"
     },
     "conflict_status": 409
+  },
+  "test_subscription": {
+    "method": "POST",
+    "path": "/mcp_event_subscriptions/11111111-1111-4111-8111-111111111111/test",
+    "response": {
+      "delivered": true,
+      "subscription_id": "11111111-1111-4111-8111-111111111111",
+      "event_id": "evt_test_7f3c9a1e5b2d4086",
+      "delivery_status": "healthy"
+    },
+    "failed_response": {
+      "delivered": false,
+      "subscription_id": "11111111-1111-4111-8111-111111111111",
+      "event_id": "evt_test_c41d08b29e6a3f57",
+      "delivery_status": "failing",
+      "error": "callback returned 500"
+    }
   }
 }
