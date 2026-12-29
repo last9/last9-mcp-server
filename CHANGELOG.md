@@ -7,11 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- CI no longer runs twice for a pull request push and cancels superseded PR runs, the release `test` job runs only for merged PRs, every CI and release job has a `timeout-minutes` deadline, and release images build through `docker/build-push-action` with a per-arch GitHub Actions layer cache. A rerun of a timed-out release resumes when the version tag already marks the merge commit (#994).
-
 ### Fixed
 - `events/stream` notifications now match the SEP-3415 shapes, so spec-following clients can track push streams. Every frame's `_meta["io.modelcontextprotocol/subscriptionId"]`, and the final `events/stream` result's, is the stream request's own JSON-RPC `id` over stdio and HTTP. `notifications/events/error` nests `code`, `message` and `data` under `error`. A rejected token (HTTP 401/403) or an event that is no longer served ends the stream with `notifications/events/terminated`, while other upstream failures still send a retryable `error`. A mid-stream gap (`state_overflow`, `cursor_expired`) sends one fresh `notifications/events/active` with `truncated: true` and then resumes from the new cursor, so the stream keeps delivering events and heartbeats, and the granted `heartbeatMs` is never shorter than the poll interval (#1065).
+
+### Changed
+- CI no longer runs twice for a pull request push and cancels superseded PR runs, the release `test` job runs only for merged PRs, every CI and release job has a `timeout-minutes` deadline, and release images build through `docker/build-push-action` with a per-arch GitHub Actions layer cache. A rerun of a timed-out release resumes when the version tag already marks the merge commit (#994).
 
 ## [0.28.0] - 2026-12-28
 
