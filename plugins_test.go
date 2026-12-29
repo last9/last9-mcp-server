@@ -4,15 +4,128 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"last9-mcp/internal/toolsets"
 )
+
+// TestOpenAIPluginBundle pins the portable Agent Plugins layout OpenAI accepts for
+// submission: root plugin.json and mcp.json with their schemas, skills/ discovered by path.
+// See https://developers.openai.com/plugins/build/plugins#plugin-structure.
+func TestOpenAIPluginBundle(t *testing.T) {
+	root := filepath.Join("plugins", "openai")
+	if info, err := os.Stat(filepath.Join(root, "skills")); err != nil || !info.IsDir() {
+		t.Fatalf("skills/ must be a directory at the plugin root: %v", err)
+	}
+	// A Codex-format leftover would make OpenAI read a second, conflicting manifest.
+	for _, name := range []string{".codex-plugin", ".mcp.json", "hooks"} {
+		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s must not exist in the portable OpenAI bundle (stat err: %v)", name, err)
+		}
+	}
+
+	var manifest map[string]any
+	readJSONFile(t, filepath.Join(root, "plugin.json"), &manifest)
+	wantManifest := map[string]any{
+		"$schema":     "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+		"name":        "last9",
+		"version":     "0.1.0",
+		"description": "Investigate production telemetry and manage Last9 observability resources.",
+		"author":      map[string]any{"name": "Last9"},
+		"homepage":    "https://last9.io/mcp",
+		"repository":  "https://github.com/last9/last9-mcp-server",
+		"license":     "Apache-2.0",
+	}
+	if !reflect.DeepEqual(manifest, wantManifest) {
+		t.Fatalf("plugin.json = %#v, want %#v", manifest, wantManifest)
+	}
+
+	const wantURL = "https://app.last9.io/api/mcp?ref=openai&toolsets=investigate"
+	var mcpConfig map[string]any
+	mcpData := readJSONFile(t, filepath.Join(root, "mcp.json"), &mcpConfig)
+	wantMCP := map[string]any{
+		"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+		"mcpServers": map[string]any{"last9": map[string]any{
+			"type": "streamable-http",
+			"url":  wantURL,
+			// OpenAI rejects fixed remote servers without complete auth metadata; Last9
+			// publishes these endpoints at /.well-known/oauth-authorization-server/api/mcp.
+			"extensions": map[string]any{"com.openai": map[string]any{"auth": map[string]any{
+				"type":             "oauth",
+				"authorizationUrl": "https://app.last9.io/api/mcp/oauth/authorize",
+				"tokenUrl":         "https://app.last9.io/api/mcp/oauth/token",
+				"registrationUrl":  "https://app.last9.io/api/mcp/oauth/register",
+				"client":           map[string]any{"mode": "dcr"},
+			}}},
+		}},
+	}
+	if !reflect.DeepEqual(mcpConfig, wantMCP) {
+		t.Fatalf("mcp.json = %#v, want %#v", mcpConfig, wantMCP)
+	}
+	// Submission reviewers read and copy this file; keep the URL literal, not \u0026-escaped.
+	if !strings.Contains(string(mcpData), wantURL) {
+		t.Fatalf("mcp.json does not contain the literal URL %q:\n%s", wantURL, mcpData)
+	}
+}
+
+// TestOpenAIPluginSkillsMatchConnection keeps the bundle to the skills the server
+// serves for the toolsets its mcp.json selects, so every shipped workflow can run.
+func TestOpenAIPluginSkillsMatchConnection(t *testing.T) {
+	root := filepath.Join("plugins", "openai")
+	var mcpConfig struct {
+		MCPServers map[string]struct {
+			URL string `json:"url"`
+		} `json:"mcpServers"`
+	}
+	readJSONFile(t, filepath.Join(root, "mcp.json"), &mcpConfig)
+	serverURL, err := url.Parse(mcpConfig.MCPServers["last9"].URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter, err := toolsets.NewFilter(serverURL.Query().Get("toolsets"), false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := loadSkillCatalogForTest(t, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]string, len(catalog))
+	for i, skill := range catalog {
+		want[i] = skill.Frontmatter.Name
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "skills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("bundled skills = %v, want the skills served for %s: %v", got, serverURL, want)
+	}
+}
+
+func readJSONFile(t *testing.T, path string, value any) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, value); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return data
+}
 
 func TestCodexWriteGuardUsesPluginRoot(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("plugins", "codex", "hooks", "hooks.json"))
@@ -60,7 +173,7 @@ func TestGeneratedPluginsAreCurrent(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generate plugins: %v\n%s", err, output)
 	}
-	for _, client := range []string{"amp", "claude", "codex", "cursor"} {
+	for _, client := range []string{"amp", "claude", "codex", "cursor", "openai"} {
 		assertSameTree(t, filepath.Join("plugins", client), filepath.Join(out, client))
 	}
 	if data, err := os.ReadFile(unmanaged); err != nil || string(data) != "unmanaged\n" {
@@ -69,7 +182,7 @@ func TestGeneratedPluginsAreCurrent(t *testing.T) {
 }
 
 func TestGeneratedPluginSkillsAreRendered(t *testing.T) {
-	for _, client := range []string{"amp", "claude", "codex", "cursor", "skills"} {
+	for _, client := range []string{"amp", "claude", "codex", "cursor", "openai", "skills"} {
 		root := filepath.Join("plugins", client)
 		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
