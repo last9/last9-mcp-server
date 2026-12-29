@@ -7,10 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- MCP Events adds `events/subscriptions/list`, which returns each webhook subscription's callback, status, delivery health, last error and failure count but never its signing secret or sealed caller token, and `events/test`, which sends one signed synthetic event (`data.synthetic: true`) to a subscription's callback and reports whether it was delivered. `events/test` is a write and is not served under `--read-only`; on a backend without webhook subscriptions it reports the capability as unavailable instead of "subscription not found", and when the API's response is lost (504, dropped connection) it reports the outcome as unknown and points to `events/subscriptions/list` and the callback before a retry, which would send another event (#1055).
+
 ## [0.28.0] - 2026-12-28
 
 ### Added
-- MCP Events adds `events/subscriptions/list`, which returns each webhook subscription's callback, status, delivery health, last error and failure count but never its signing secret or sealed caller token, and `events/test`, which sends one signed synthetic event (`data.synthetic: true`) to a subscription's callback and reports whether it was delivered. `events/test` is a write and is not served under `--read-only`; on a backend without webhook subscriptions it reports the capability as unavailable instead of "subscription not found", and when the API's response is lost (504, dropped connection) it reports the outcome as unknown and points to `events/subscriptions/list` and the callback before a retry, which would send another event (#1055).
 - `list_loop_runbooks` lists published, enabled Loops that opted in as runbooks (`runbook.enabled`), with slug, summary, declared inputs and whether live runs are allowed. `run_loop_runbook` runs one by slug or loop id: it checks required inputs and their declared types before calling the API, defaults to `dry_run=true`, and refuses `dry_run=false` unless the runbook sets `allowLiveRun`. It is a write tool, hidden in read-only mode (#1022).
 - `get_loop_run` (`loops` toolset, read-only) fetches one Loop run as a compact summary (`steps[]` with `status`, `duration_ms`, `error`, `warning` and a truncated `output_preview`); pass `step_id` (step id or `node_id`) for that step's full input and output. `get_loops_status` now also returns up to 10 sorted `sample_slack_channels` and `sample_github_repos` from the readiness calls it already makes (#1021).
 
