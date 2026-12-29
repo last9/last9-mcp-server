@@ -179,20 +179,20 @@ func isUUID(s string) bool {
 	return true
 }
 
-// A region with no index settings answers 404; that is an empty list, so the
-// caller reports the index as not found in that region rather than an API failure.
-func ignoreNotFound(err error) error {
+// A region with no index settings answers 404. That is not an API failure, and
+// the region is the likelier mistake than the index, so the error says so.
+func settingsReadError(err error, k kind, name, region string) error {
 	var upstream *utils.UpstreamHTTPError
 	if errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound {
-		return nil
+		return fmt.Errorf("%s index %q not found: region %q has no %s index settings; confirm the region", k, name, region, k)
 	}
 	return err
 }
 
 func resolveRehydration(ctx context.Context, api *last9api.Client, parsed parsedIndex) (Resolved, error) {
 	items, err := apilogs.ListRehydrationIndexes(ctx, api)
-	if err := ignoreNotFound(err); err != nil {
-		return Resolved{}, err
+	if err != nil {
+		return Resolved{}, settingsReadError(err, kindRehydration, parsed.name, api.Region())
 	}
 
 	matched := findRehydration(items, parsed)
@@ -247,8 +247,8 @@ func findRehydration(items []apilogs.RehydrationIndex, parsed parsedIndex) *apil
 
 func resolvePhysical(ctx context.Context, api *last9api.Client, parsed parsedIndex) (Resolved, error) {
 	items, err := apilogs.ListPhysicalIndexes(ctx, api)
-	if err := ignoreNotFound(err); err != nil {
-		return Resolved{}, err
+	if err != nil {
+		return Resolved{}, settingsReadError(err, kindPhysical, parsed.name, api.Region())
 	}
 
 	matched := findPhysical(items, parsed)
