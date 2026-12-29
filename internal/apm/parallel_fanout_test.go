@@ -252,12 +252,23 @@ func TestGetDatabaseServerMetrics_ProbeLimitAndBoundedConcurrency(t *testing.T) 
 			body, _ := io.ReadAll(req.Body)
 			if strings.Contains(req.URL.Path, "prom_label_values") {
 				var in struct {
-					Limit uint64 `json:"limit"`
+					Limit   uint64   `json:"limit"`
+					Matches []string `json:"matches"`
 				}
 				_ = json.Unmarshal(body, &in)
 				probeMu.Lock()
 				probeLimits = append(probeLimits, in.Limit)
 				probeMu.Unlock()
+				match := strings.Join(in.Matches, "")
+				if strings.Contains(match, "bdb_") || strings.Contains(match, "mongodb_connection_count") || strings.Contains(match, "amazonaws_com_AWS_ES_") {
+					return jsonResponse(req, `[]`), nil
+				}
+				if i := strings.Index(match, "("); i >= 0 {
+					rest := match[i+1:]
+					if j := strings.IndexAny(rest, "|)"); j > 0 {
+						return jsonResponse(req, `["`+rest[:j]+`"]`), nil
+					}
+				}
 				return jsonResponse(req, `["metric_one"]`), nil
 			}
 			queryCalls.Add(1)
@@ -276,8 +287,12 @@ func TestGetDatabaseServerMetrics_ProbeLimitAndBoundedConcurrency(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(probeLimits) != len(dbExporterConfigs) {
-		t.Fatalf("probe count = %d, want %d", len(probeLimits), len(dbExporterConfigs))
+	wantProbes := 0
+	for _, exporterCfg := range dbExporterConfigs {
+		wantProbes += len(metricVariants(exporterCfg))
+	}
+	if len(probeLimits) != wantProbes {
+		t.Fatalf("probe count = %d, want %d", len(probeLimits), wantProbes)
 	}
 	for i, limit := range probeLimits {
 		if limit != 1 {
