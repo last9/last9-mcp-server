@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Breaking:** In `--http` mode, `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe` requests that name an event must send a matching `Mcp-Name` header, as SEP-3415 requires. A missing, mismatched or undecodable header now returns HTTP `400` with JSON-RPC `HeaderMismatch` (`-32020`) instead of passing (missing) or returning `-32602` (mismatched). The header may use the SEP-2243 `=?base64?...?=` form (#1071).
 - `events/stream` notifications now match the SEP-3415 shapes, so spec-following clients can track push streams. Every frame's `_meta["io.modelcontextprotocol/subscriptionId"]`, and the final `events/stream` result's, is the stream request's own JSON-RPC `id` over stdio and HTTP. `notifications/events/error` nests `code`, `message` and `data` under `error`. A rejected token (HTTP 401/403) or an event that is no longer served ends the stream with `notifications/events/terminated`, while other upstream failures still send a retryable `error`. A mid-stream gap (`state_overflow`, `cursor_expired`) sends one fresh `notifications/events/active` with `truncated: true` and then resumes from the new cursor, so the stream keeps delivering events and heartbeats, and the granted `heartbeatMs` is never shorter than the poll interval (#1065).
 
 ## [0.28.0] - 2026-12-28
