@@ -50,6 +50,10 @@ type waterfallCall struct {
 }
 
 func callWaterfallHandler(t *testing.T, status int, body []byte, args GetTraceWaterfallArgs) waterfallCall {
+	return callWaterfallHandlerWithRequest(t, status, body, &mcp.CallToolRequest{}, args)
+}
+
+func callWaterfallHandlerWithRequest(t *testing.T, status int, body []byte, req *mcp.CallToolRequest, args GetTraceWaterfallArgs) waterfallCall {
 	t.Helper()
 	var call waterfallCall
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,8 +64,20 @@ func callWaterfallHandler(t *testing.T, status int, body []byte, args GetTraceWa
 	}))
 	defer server.Close()
 	handler := NewGetTraceWaterfallHandler(server.Client(), verifyTraceCfg(server.URL))
-	call.result, _, call.err = handler(context.Background(), &mcp.CallToolRequest{}, args)
+	call.result, _, call.err = handler(context.Background(), req, args)
 	return call
+}
+
+func TestGetTraceWaterfallPreservesContentAddressedEvidenceWithClientTimezone(t *testing.T) {
+	fixture := waterfallFixture(t)
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Meta: mcp.Meta{"last9/client-timezone": "Asia/Kolkata"}}}
+	call := callWaterfallHandlerWithRequest(t, http.StatusOK, fixture, req, GetTraceWaterfallArgs{TraceID: testValidTraceID})
+	if call.err != nil {
+		t.Fatal(call.err)
+	}
+	if got := waterfallText(t, call.result); got != string(fixture) {
+		t.Fatalf("tool output with client timezone differs from content-addressed evidence:\n%s", got)
+	}
 }
 
 func waterfallText(t *testing.T, result *mcp.CallToolResult) string {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,27 @@ func testConfig(baseURL string) models.Config {
 	}
 }
 
+func TestSendFeedbackIncludesEnabledReceipt(t *testing.T) {
+	var got apifeedback.SendMCPFeedbackInput
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"feedback_id":"fb-1"}`))
+	}))
+	defer srv.Close()
+
+	receipt := apifeedback.Receipt{ToolName: "get_logs", TraceID: "0123456789abcdef0123456789abcdef", ErrorClass: "tool_error", DurationMS: 12}
+	handler := newSendFeedbackHandler(srv.Client(), testConfig(srv.URL), func(context.Context, string) *apifeedback.Receipt { return &receipt })
+	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SendFeedbackArgs{Category: "bug", Summary: "logs failed", ToolName: "get_logs"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Receipt == nil || *got.Receipt != receipt {
+		t.Fatalf("receipt = %+v, want %+v", got.Receipt, receipt)
+	}
+}
+
 func resultText(t *testing.T, result *mcp.CallToolResult) string {
 	t.Helper()
 	if result == nil || len(result.Content) != 1 {
@@ -39,12 +61,60 @@ func resultText(t *testing.T, result *mcp.CallToolResult) string {
 	return text.Text
 }
 
-func TestSendFeedbackSendsNormalizedReportWithServerVersion(t *testing.T) {
+func TestSendFeedbackRedactsCredentialsAndEmailsBeforeSending(t *testing.T) {
 	var got apifeedback.SendMCPFeedbackInput
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 			t.Errorf("decode body: %v", err)
 		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"feedback_id":"fb-1"}`))
+	}))
+	defer srv.Close()
+
+	// Synthetic values, assembled so secret scanners do not flag the test source.
+	jwt := "eyJ" + strings.Repeat("A", 16) + "." + strings.Repeat("B", 16) + "." + strings.Repeat("C", 16)
+	apiKey := "synthetic" + "-key-" + "123"
+	unsigned := "eyJ" + strings.Repeat("D", 12) + "." + strings.Repeat("E", 12) + "."
+	basic := "cWE6" + "ZHVtbXk="
+	unpadded := "YTpC"         // a:B
+	noDigits := "YWJjOmRlZmdo" // abc:defgh
+	handler := NewSendFeedbackHandler(srv.Client(), testConfig(srv.URL))
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SendFeedbackArgs{
+		Category: "bug",
+		Summary:  "get_logs failed for oncall.person@example.com on service=checkout",
+		Details:  "sent api_key=" + apiKey + " and Authorization: Bearer abcdefgh12345678, then " + jwt + " in env=prod, Basic " + basic + " and " + unsigned + ", basic " + unpadded + ", Basic " + noDigits + " for basic usage and basic auth",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("result is an error: %s", resultText(t, result))
+	}
+	if want := "get_logs failed for [REDACTED_EMAIL] on service=checkout"; got.Summary != want {
+		t.Errorf("summary = %q, want %q", got.Summary, want)
+	}
+	for _, secret := range []string{apiKey, "abcdefgh12345678", jwt, basic, unsigned, unpadded, noDigits} {
+		if strings.Contains(got.Details, secret) {
+			t.Errorf("details %q still contains %q", got.Details, secret)
+		}
+	}
+	for _, kept := range []string{"sent api_key=", "then ", " in env=prod", "for basic usage and basic auth"} {
+		if !strings.Contains(got.Details, kept) {
+			t.Errorf("details %q lost %q", got.Details, kept)
+		}
+	}
+}
+
+func TestSendFeedbackSendsNormalizedReportWithServerVersion(t *testing.T) {
+	var got apifeedback.SendMCPFeedbackInput
+	var gotFields map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&gotFields); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		raw, _ := json.Marshal(gotFields)
+		_ = json.Unmarshal(raw, &got)
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"feedback_id":"fb-1"}`))
 	}))
@@ -68,8 +138,13 @@ func TestSendFeedbackSendsNormalizedReportWithServerVersion(t *testing.T) {
 		ToolName:      "get_service_summary",
 		ServerVersion: "1.2.3",
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("body = %+v, want %+v", got, want)
+	}
+	for _, field := range []string{"receipt", "recent_calls"} {
+		if _, ok := gotFields[field]; ok {
+			t.Errorf("default body includes %q", field)
+		}
 	}
 	var out sendFeedbackResult
 	if err := json.Unmarshal([]byte(resultText(t, result)), &out); err != nil {

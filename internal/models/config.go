@@ -46,10 +46,13 @@ type Config struct {
 	LogSearchTimeout time.Duration
 
 	// HTTP server configuration
-	HTTPMode          bool   // Enable HTTP server mode instead of STDIO
-	UserTokenFallback bool   // Validate user tokens without using them for tool calls
-	Port              string // HTTP server port
-	Host              string // HTTP server host
+	HTTPMode            bool         // Enable HTTP server mode instead of STDIO
+	CodeMode            bool         // Serve search_tools + execute_code for read-only tools
+	CodeModeDirectTools toolsets.Set // Read tools also served directly while Code Mode is enabled
+	DisableElicitation  bool         // Disable server-initiated user questions
+	UserTokenFallback   bool         // Validate user tokens without using them for tool calls
+	Port                string       // HTTP server port
+	Host                string       // HTTP server host
 
 	OrgSlug    string // Organization slug for multi-tenant support
 	ActionURL  string
@@ -58,9 +61,10 @@ type Config struct {
 	// https://{api-host}/gp/v1/organizations/{org-slug}/api
 	GrafanaAPIBaseURL string
 	// Datasource configuration
-	DatasourceName   string // Datasource name to use (overrides default datasource)
-	APIHost          string // API host (defaults to app.last9.io)
-	DisableTelemetry bool   // Disable OpenTelemetry tracing/metrics
+	DatasourceName    string // Datasource name to use (overrides default datasource)
+	APIHost           string // API host (defaults to app.last9.io)
+	DisableTelemetry  bool   // Disable OpenTelemetry tracing/metrics
+	ReportToolSignals bool   // Report content-free per-session tool struggle signals
 	// Prometheus configuration
 	PrometheusReadURL  string // URL for Prometheus read API
 	PrometheusUsername string // Username for Prometheus authentication

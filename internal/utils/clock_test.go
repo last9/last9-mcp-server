@@ -66,8 +66,12 @@ func TestNoRawTimeNowInQueryWindows(t *testing.T) {
 	allowed := map[string]bool{
 		"session.go":                    true, // guardrail idle expiry must advance even under the fake query clock
 		"clock.go":                      true,
+		"tasks_extension.go":            true, // saturation warning rate limiting
 		"tool_phase.go":                 true, // elapsed-time measurement
 		"validate_dashboard_execute.go": true, // elapsed-time measurement
+		"executor.go":                   true, // elapsed-time measurement
+		"tracker.go":                    true, // elapsed-time measurement and retention
+		"worker.go":                     true, // elapsed-time measurement
 		"test_helpers.go":               true, // fixture token expiry
 		"user_token_verifier.go":        true, // token expiry
 		"user_token_middleware.go":      true, // token expiry

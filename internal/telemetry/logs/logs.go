@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -12,6 +13,9 @@ import (
 
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/last9api"
+	apilogs "last9-mcp/internal/last9api/logs"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/telemetry/guardrail"
 	"last9-mcp/internal/utils"
@@ -28,23 +32,34 @@ const (
 // GetLogsArgs represents the input arguments for the get_logs tool
 type GetLogsArgs struct {
 	LogjsonQuery    []map[string]interface{} `json:"logjson_query,omitempty" jsonschema:"(Required) JSON pipeline query for logs"`
-	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
+	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 5, minimum: 1)"`
 	Limit           int                      `json:"limit,omitempty" jsonschema:"Maximum rows to return (optional; default: 1000 for aggregate/dataframe queries, 5000 for chunked raw queries)"`
-	Index           string                   `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
+	Index           string                   `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit if unknown."`
 	ResponseMode    string                   `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
+	Region          string                   `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
+	MessageField    string                   `json:"message_field,omitempty" jsonschema:"Attribute used as summary message text; empty values fall back to Body"`
 }
 
 // NewGetLogsHandler creates a handler for getting logs using logjson_query parameter
 func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogsArgs) (*mcp.CallToolResult, any, error) {
-	guard := guardrail.New(client, cfg)
+	attributeCache := newAttributeDiscoveryCache()
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogsArgs) (*mcp.CallToolResult, any, error) {
+		requestCfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Built per call so estimates go to the region the query will read.
+		guard := guardrail.New(client, requestCfg)
 		// Check if logjson_query is provided
 		if len(args.LogjsonQuery) == 0 {
 			return nil, nil, fmt.Errorf("logjson_query parameter is required. logjson_query is a JSON array of stages (filter/parse/aggregate/window_aggregate) — see last9://reference/logjson")
 		}
 		if err := validateLogResponseMode(args.ResponseMode); err != nil {
+			return nil, nil, err
+		}
+		if _, err := compileLogProjection(args.MessageField, nil); err != nil {
 			return nil, nil, err
 		}
 
@@ -56,6 +71,9 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 			return nil, nil, err
 		}
 		args.LogjsonQuery = sanitizedQuery
+		if err := logindex.Validate(args.Index); err != nil {
+			return nil, nil, err
+		}
 		if args.LookbackMinutes < 0 {
 			return nil, nil, fmt.Errorf("lookback_minutes must be at least 1")
 		}
@@ -67,7 +85,7 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to parse time range: %v", err)
 		}
-		if err := validateGetLogsChunkBudget(cfg, sanitizedQuery, startTime, endTime); err != nil {
+		if err := validateGetLogsChunkBudget(requestCfg, sanitizedQuery, startTime, endTime); err != nil {
 			return nil, nil, err
 		}
 		queries := []guardrail.Query{{
@@ -85,9 +103,10 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 			return verdict.RejectionResult(), nil, nil
 		}
 
-		result, err := handleLogJSONQuery(ctx, client, cfg, getLogsQuery{
+		result, err := handleLogJSONQuery(ctx, client, requestCfg, getLogsQuery{
 			req: req, args: args, startTime: startTime, endTime: endTime,
-			includeOutcomeSummary: !guardrailModeActive(cfg.QueryGuardrail.Mode), guardrailVerdict: verdict,
+			includeOutcomeSummary: !guardrailModeActive(requestCfg.QueryGuardrail.Mode), guardrailVerdict: verdict,
+			attributeCache: attributeCache,
 		})
 		if err != nil {
 			return nil, nil, err
@@ -149,26 +168,33 @@ type getLogsQuery struct {
 	endTime               int64
 	includeOutcomeSummary bool
 	guardrailVerdict      guardrail.Verdict
+	attributeCache        *attributeDiscoveryCache
 }
 
 func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, q getLogsQuery) (*mcp.CallToolResult, error) {
 	req, args, startTime, endTime := q.req, q.args, q.startTime, q.endTime
-	normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
+	resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
 	if err != nil {
 		return nil, err
 	}
-	args.Index = normalizedIndex
-	hasExplicitIndex := normalizedIndex != ""
+	args.Index = resolvedIndex.QueryParam
+	check := unparsedAttributeCheck{client: client, cfg: cfg, stages: args.LogjsonQuery, startMs: startTime, endMs: endTime, index: resolvedIndex.QueryParam}
+	if rejection := q.attributeCache.check(ctx, check); rejection != nil {
+		return rejection, nil
+	}
+
+	hasExplicitIndex := resolvedIndex.QueryParam != ""
+	dashboardIndex := resolvedIndex.DashboardParam
 	var cancelLink context.CancelFunc
 	var resolvedIndexCh chan string
-	if hasExplicitIndex {
+	if hasExplicitIndex && dashboardIndex == "" {
 		var linkCtx context.Context
 		linkCtx, cancelLink = context.WithCancel(ctx)
 		defer cancelLink()
 		resolvedIndexCh = make(chan string, 1)
 		go func() {
-			resolvedIndex, _ := utils.ResolveLogIndexDashboardParam(linkCtx, client, cfg, normalizedIndex)
-			resolvedIndexCh <- resolvedIndex
+			resolved, _ := logindex.ResolveDashboardParam(linkCtx, client, cfg, resolvedIndex.QueryParam)
+			resolvedIndexCh <- resolved
 		}()
 	}
 
@@ -183,7 +209,7 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 		if rangeResult := rangeLimitResult(err, args.LogjsonQuery, utils.TimeChunk{StartMs: startTime, EndMs: endTime}); rangeResult != nil {
 			return rangeResult, nil
 		}
-		if scanResult := scanErrorResult(err, getLogsScanSteps); scanResult != nil {
+		if scanResult := scanErrorResult(err, getLogsScanSteps, cfg.Region); scanResult != nil {
 			return scanResult, nil
 		}
 		return nil, err
@@ -213,9 +239,8 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 		setDefaultWindowEmptyGuidance(result, "logs", defaultGetLogsLookbackMinutes)
 	}
 	endLink := utils.StartToolPhase(ctx, "get_logs", "deep_link")
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
-	dashboardIndex := ""
-	if hasExplicitIndex {
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
+	if resolvedIndexCh != nil {
 		dashboardIndex = <-resolvedIndexCh
 	}
 	dashboardURL := dlBuilder.BuildLogsLink(startTime, endTime, args.LogjsonQuery, dashboardIndex)
@@ -227,19 +252,22 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 
 	serialized := result
 	summarized := false
+	var text string
 	if args.ResponseMode != logResponseModeRaw {
 		kind, items, extractErr := extractResultItems(result)
 		rawResultOverBudget := false
 		var rawSerialized map[string]interface{}
+		var rawText string
 		if extractErr == nil && summaryModeNeedsRawSize(kind, countLogEntriesInResultItems(items)) {
 			rawSerialized = mapsClone(result)
 			projectLogTimes(req, rawSerialized)
-			rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: formatJSON(rawSerialized)}}}
+			rawText = formatJSON(rawSerialized)
+			rawFull := &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: rawText}}}
 			rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
 			rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
 		}
 		processed := summarizeLogResultForWire(result, logSummaryScope{
-			startMs: startTime, endMs: endTime, truncated: truncated, rawResultOverBudget: rawResultOverBudget,
+			startMs: startTime, endMs: endTime, truncated: truncated, rawResultOverBudget: rawResultOverBudget, messageField: args.MessageField,
 		})
 		if _, ok := processed["summary"]; ok {
 			result, serialized = processed, processed
@@ -247,6 +275,7 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 			summarized = true
 		} else if rawSerialized != nil {
 			serialized = rawSerialized
+			text = rawText
 		} else {
 			serialized = mapsClone(result)
 			projectLogTimes(req, serialized)
@@ -255,7 +284,9 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 		serialized = mapsClone(result)
 		projectLogTimes(req, serialized)
 	}
-	text := formatJSON(serialized)
+	if text == "" {
+		text = formatJSON(serialized)
+	}
 	endProcess(nil)
 
 	full := utils.EnvelopeToolResult(text, env)
@@ -418,7 +449,7 @@ func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Conf
 			chunkCtx, cancel := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
 			defer cancel()
 			return executeLogJSONQuery(chunkCtx, client, cfg, logjsonQuery, chunk.StartMs, chunk.EndMs, effectiveLimit+1, args.Index)
-		})
+		}, utils.StopOnClientError())
 
 	var (
 		baseResponse map[string]interface{}
@@ -435,6 +466,9 @@ func fetchLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Conf
 	for _, r := range results {
 		chunkNum := r.Index + 1
 
+		if errors.Is(r.Err, utils.ErrSiblingChunkFailed) {
+			continue
+		}
 		if r.Err != nil {
 			slog.Error("chunked log query failed",
 				"tool", "get_logs",
@@ -702,7 +736,8 @@ func shouldChunkGetLogsQuery(logjsonQuery interface{}) bool {
 }
 
 func executeLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, logjsonQuery interface{}, startTime, endTime int64, limit int, index string) (map[string]interface{}, error) {
-	resp, err := utils.MakeLogsJSONQueryAPI(ctx, client, cfg, logjsonQuery, startTime, endTime, limit, index)
+	in := apilogs.QueryRangeInput{Pipeline: logjsonQuery, StartMs: startTime, EndMs: endTime, Limit: limit, Index: index}
+	resp, err := apilogs.QueryRange(ctx, last9api.NewClient(client, cfg), in, apilogs.WithDeadlinePropagation())
 	if err != nil {
 		return nil, fmt.Errorf("failed to call log JSON query API: %w", err)
 	}
@@ -848,9 +883,12 @@ func parseTimeRangeFromArgsAt(args GetLogsArgs, now time.Time) (int64, int64, er
 	return startTime.UnixMilli(), endTime.UnixMilli(), nil
 }
 
+// marshalJSON is a test seam: tests wrap it to count how often a payload is serialized.
+var marshalJSON = json.Marshal
+
 // formatJSON formats JSON for display
 func formatJSON(data interface{}) string {
-	bytes, err := json.MarshalIndent(data, "", "  ")
+	bytes, err := marshalJSON(data)
 	if err != nil {
 		return fmt.Sprintf("%v", data)
 	}

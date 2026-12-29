@@ -53,7 +53,7 @@ func TestListDashboardSnapshotsHandler_QueriesByDashboardID(t *testing.T) {
 		t.Fatalf("body %s", text)
 	}
 	refURL, ok := result.Meta["reference_url"].(string)
-	if !ok || refURL != "/v2/organizations/test-org/dashboards/dash-1" {
+	if !ok || refURL != "https://app.last9.io/v2/organizations/test-org/dashboards/dash-1" {
 		t.Fatalf("reference_url %q", refURL)
 	}
 }
@@ -83,7 +83,7 @@ func TestListDashboardSnapshotsHandler_PreservesLiteralHTMLCharacters(t *testing
 	if !strings.Contains(text, `a<b>&c`) || !strings.Contains(text, "12345678901234567890") {
 		t.Fatalf("body %s", text)
 	}
-	if refURL, _ := result.Meta["reference_url"].(string); refURL != "/v2/organizations/test-org/dashboards/dash-1" {
+	if refURL, _ := result.Meta["reference_url"].(string); refURL != "https://app.last9.io/v2/organizations/test-org/dashboards/dash-1" {
 		t.Fatalf("reference_url %q", refURL)
 	}
 }

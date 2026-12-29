@@ -189,7 +189,7 @@ func Analyze(ctx context.Context, client *http.Client, cfg models.Config, req Re
 			TraceAttributes: TraceDeviations{Items: []traces.AttributeDeviation{}},
 		},
 		Alerts: AlertsSection{Started: []StartedAlert{}},
-		DashboardURL: deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildAPMServiceLink(
+		DashboardURL: deeplink.NewBuilderForConfig(cfg).BuildAPMServiceLink(
 			w.baseline.Start.UnixMilli(), w.after.End.UnixMilli(), req.Service, deeplink.APMCatalogEnvExact(req.Env), ""),
 	}
 

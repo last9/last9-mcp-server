@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -186,6 +187,46 @@ func TestDefaultSmallOversizedResponsesAreSummarized(t *testing.T) {
 	}
 }
 
+func TestRawServiceLogsByteLimitKeepsUnfilteredHint(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		severity []string
+		wantHint bool
+	}{
+		{name: "unfiltered", wantHint: true},
+		{name: "severity filter", severity: []string{"ERROR"}, wantHint: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lines := repeatedLines(30, "ERROR", func(int) string { return strings.Repeat("x", 2000) })
+			srv, _ := streamSearchServer(t, lines)
+			result, _, err := NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{ServiceName: "api", SeverityFilters: tt.severity, Limit: 50, ResponseMode: "raw", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(result)
+			if err != nil || len(encoded) > maxRawResultBytes || result.IsError {
+				t.Fatalf("invalid bounded result: %d bytes, %v", len(encoded), err)
+			}
+			var out struct {
+				Rows []any  `json:"rows"`
+				Hint string `json:"hint"`
+			}
+			if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Rows) == 0 || len(out.Rows) >= len(lines) {
+				t.Fatalf("returned %d of %d rows, want a byte-trimmed prefix", len(out.Rows), len(lines))
+			}
+			if !strings.Contains(out.Hint, "Response limited to 32000 bytes") {
+				t.Fatalf("hint %q missing the byte-limit advice", out.Hint)
+			}
+			if got := strings.Contains(out.Hint, unfilteredServiceLogsHint); got != tt.wantHint {
+				t.Fatalf("hint %q: contains unfiltered hint = %v, want %v", out.Hint, got, tt.wantHint)
+			}
+		})
+	}
+}
+
 func TestRawDefaultFiveThousandLines(t *testing.T) {
 	lines := repeatedLines(5000, "ERROR", func(int) string { return strings.Repeat("x", 100) })
 	srv, _ := streamSearchServer(t, lines)
@@ -298,6 +339,59 @@ func TestSmallSummaryResponsesOverRawBudgetAreSummarized(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Summary mode passes raw rows through only while their wire size is within
+// maxRawResultBytes; the passthrough must be byte-identical to raw mode.
+func TestGetLogsSummaryModeRawBudgetBoundary(t *testing.T) {
+	call := func(t *testing.T, messageLen int, mode string) *mcp.CallToolResult {
+		t.Helper()
+		srv, _ := streamSearchServer(t, repeatedLines(1, "ERROR", func(int) string { return strings.Repeat("x", messageLen) }))
+		result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}}, Limit: 4, ResponseMode: mode, StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:13:50Z"})
+		if err != nil || result.IsError {
+			t.Fatalf("get_logs %s: %v %v", mode, err, result)
+		}
+		return result
+	}
+	// Count serializations per output so a passthrough that re-formats the
+	// payload already measured for the budget check fails below.
+	formatted := map[string]int{}
+	marshal := marshalJSON
+	marshalJSON = func(v any) ([]byte, error) {
+		b, err := marshal(v)
+		formatted[string(b)]++
+		return b, err
+	}
+	t.Cleanup(func() { marshalJSON = marshal })
+	const probeLen = 20000
+	probeSize, err := rawResultSize(call(t, probeLen, logResponseModeRaw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, delta := range []int{-1, 0, 1} {
+		t.Run(fmt.Sprintf("limit%+d", delta), func(t *testing.T) {
+			messageLen := probeLen + maxRawResultBytes - probeSize + delta
+			clear(formatted)
+			summary := call(t, messageLen, "summary")
+			text := summary.Content[0].(*mcp.TextContent).Text
+			if n := formatted[text]; delta <= 0 && n != 1 {
+				t.Fatalf("summary-mode passthrough serialized its %d-byte payload %d times, want 1", maxRawResultBytes+delta, n)
+			}
+			if delta > 0 {
+				if !strings.Contains(text, `"summary"`) {
+					t.Fatalf("%d-byte raw result was not summarized", maxRawResultBytes+delta)
+				}
+				return
+			}
+			raw := call(t, messageLen, logResponseModeRaw)
+			if size, err := rawResultSize(raw, nil); err != nil || size != maxRawResultBytes+delta {
+				t.Fatalf("bad boundary fixture: %d bytes, %v", size, err)
+			}
+			if text != raw.Content[0].(*mcp.TextContent).Text {
+				t.Fatalf("summary-mode passthrough at %d bytes differs from raw mode", maxRawResultBytes+delta)
+			}
+		})
 	}
 }
 
@@ -456,6 +550,40 @@ func BenchmarkSummaryModeLargeResults(b *testing.B) {
 			for range b.N {
 				if err := tc.call(srv); err != nil {
 					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkSummaryMessageDiversity(b *testing.B) {
+	for _, distinct := range []int{1, 100, 1000} {
+		b.Run(fmt.Sprintf("%d_distinct", distinct), func(b *testing.B) {
+			lines := repeatedLines(1000, "ERROR", func(i int) string {
+				const message = "worker failed to open connection to 127.0.0.1:443 due to timeout after 30s"
+				if distinct == 1 {
+					return message
+				}
+				return message + " id=" + time.Unix(int64(i%distinct), 0).UTC().Format(time.RFC3339Nano)
+			})
+			body, err := json.Marshal(map[string]any{"query_result": streamsResult(lines)})
+			if err != nil {
+				b.Fatal(err)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+			defer srv.Close()
+			b.ReportAllocs()
+			b.SetBytes(int64(len(body)))
+			for b.Loop() {
+				result, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(b.Context(), &mcp.CallToolRequest{}, GetLogsArgs{
+					LogjsonQuery: []map[string]any{{"type": "filter", "query": map[string]any{"$eq": []any{"ServiceName", "api"}}}},
+					ResponseMode: "summary", StartTimeISO: "2023-11-14T22:13:20Z", EndTimeISO: "2023-11-14T22:23:20Z",
+				})
+				if err != nil {
+					b.Fatal(err)
+				}
+				if result == nil || result.IsError || len(result.Content) == 0 {
+					b.Fatal("expected a log summary")
 				}
 			}
 		})

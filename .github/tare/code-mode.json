@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "last9": {
+      "command": "./last9.test",
+      "args": ["-test.run=^TestTareStdioServer$"],
+      "env": { "LAST9_TARE_STDIO": "1", "LAST9_TARE_PROFILE": "code-mode" }
+    }
+  }
+}

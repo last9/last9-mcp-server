@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -54,7 +53,7 @@ type notificationChannelService struct {
 }
 
 type GetNotificationChannelsArgs struct {
-	Scope string `json:"scope,omitempty" jsonschema:"attached (default) lists per-alert-group attachment rows; channels lists the org's channels (id, name, type, send_resolved), keyed by channel id rather than attachment id"`
+	Scope string `json:"scope,omitempty" jsonschema:"attached (default) for group attachment IDs, channels for channel IDs"`
 }
 
 func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetNotificationChannelsArgs) (*mcp.CallToolResult, any, error) {
@@ -63,7 +62,7 @@ func NewGetNotificationChannelsHandler(client *http.Client, cfg models.Config) f
 		if scope != "" && scope != "attached" && scope != "channels" {
 			return utils.ToolErrorResult("scope must be attached or channels"), nil, nil
 		}
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildNotificationChannelsLink()
 
 		if scope == "channels" {
@@ -141,7 +140,7 @@ func fetchNotificationChannels(ctx context.Context, client *http.Client, cfg mod
 		return nil, utils.NewUpstreamHTTPError(resp, "notification channels")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}

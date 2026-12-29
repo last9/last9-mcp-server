@@ -13,6 +13,8 @@ import (
 	"sync"
 
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/last9api"
+	apilogs "last9-mcp/internal/last9api/logs"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/telemetry/traces"
 	"last9-mcp/internal/utils"
@@ -23,7 +25,7 @@ import (
 // --- get_database_slow_queries tool ---
 
 type GetDatabaseSlowQueriesArgs struct {
-	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Database system filter (e.g. postgresql, mysql, mongodb, redis)"`
+	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Database system filter"`
 	Host            string  `json:"host,omitempty" jsonschema:"Database host filter (net_peer_name)"`
 	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Calling service name filter"`
 	Env             string  `json:"env,omitempty" jsonschema:"Deployment environment filter"`
@@ -174,7 +176,7 @@ func NewGetDatabaseSlowQueriesHandler(client *http.Client, cfg models.Config) fu
 		}
 
 		// Build deep link to traces with db_system filter
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildTracesLink(startMs, endMs, pipeline, "", "")
 
 		return &mcp.CallToolResult{
@@ -283,7 +285,8 @@ func fetchSlowQueryLogs(ctx context.Context, client *http.Client, cfg models.Con
 		},
 	}
 
-	resp, err := utils.MakeLogsJSONQueryAPI(ctx, client, cfg, pipeline, startMs, endMs, limit, "")
+	in := apilogs.QueryRangeInput{Pipeline: pipeline, StartMs: startMs, EndMs: endMs, Limit: limit}
+	resp, err := apilogs.QueryRange(ctx, last9api.NewClient(client, cfg), in)
 	if err != nil {
 		return nil
 	}

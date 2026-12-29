@@ -25,13 +25,13 @@ type RemappingPrecondition struct {
 type AddRemappingRuleArgs struct {
 	RuleType        string                  `json:"rule_type" jsonschema:"(Required) Remapping rule type: logs_extract, logs_map, or traces_map"`
 	Name            string                  `json:"name" jsonschema:"(Required) Descriptive name for the rule"`
-	RemapKeys       []string                `json:"remap_keys" jsonschema:"(Required) Source field(s) to remap from, evaluated left to right for map rules"`
+	RemapKeys       []string                `json:"remap_keys" jsonschema:"(Required) Ordered source fields"`
 	TargetAttribute string                  `json:"target_attribute" jsonschema:"(Required) Target attribute. logs_extract: log_attributes or resource_attributes. logs_map: service, severity, or resource_deployment.environment. traces_map: service"`
 	Region          string                  `json:"region,omitempty" jsonschema:"AWS region (defaults to configured datasource region)"`
-	ExtractType     string                  `json:"extract_type,omitempty" jsonschema:"logs_extract only. Extraction method: json or pattern (regex with named capture groups)"`
+	ExtractType     string                  `json:"extract_type,omitempty" jsonschema:"logs_extract only: json or pattern with named captures"`
 	Action          string                  `json:"action,omitempty" jsonschema:"logs_extract only. insert or upsert (default: upsert)"`
-	Prefix          string                  `json:"prefix,omitempty" jsonschema:"logs_extract only. Optional prefix added to extracted field names"`
-	Preconditions   []RemappingPrecondition `json:"preconditions,omitempty" jsonschema:"logs_extract only. At most one scope filter; apply extraction only to matching lines"`
+	Prefix          string                  `json:"prefix,omitempty" jsonschema:"logs_extract field prefix"`
+	Preconditions   []RemappingPrecondition `json:"preconditions,omitempty" jsonschema:"logs_extract only, at most one filter"`
 }
 
 func validateRemapKeys(remapKeys []string) error {

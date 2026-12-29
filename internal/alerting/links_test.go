@@ -91,7 +91,7 @@ func TestAlertRuleStateHandler_AlertingGroupsLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := alertingReferenceURL(t, res).String(); got != "/v2/organizations/test-org/alerting/groups" {
+	if got := alertingReferenceURL(t, res).String(); got != "https://app.last9.io/v2/organizations/test-org/alerting/groups" {
 		t.Fatalf("reference_url = %q", got)
 	}
 }
@@ -182,4 +182,40 @@ func TestDescribeAlertChart_NoLinkForOtherSurfacesOrErrors(t *testing.T) {
 		t.Fatalf("expected tool error result, got %+v", res)
 	}
 	assertNoAlertingLink(t, res)
+}
+
+func TestGetAlertsHandler_MetaRuleLinks(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"timestamp": 1718000000,
+			"window": 900,
+			"alert_rules": [
+				{"rule_id": "rule-1", "rule_name": "High Error Rate", "alert_group_id": "grp-1", "alert_group_name": "api", "state": "firing", "severity": "breach"},
+				{"rule_id": "rule-2", "rule_name": "High Latency", "alert_group_id": "grp-1", "alert_group_name": "api", "state": "firing", "severity": "threat"}
+			]
+		}`))
+	}))
+	defer server.Close()
+
+	cfg := newAlertRuleStateTestConfig(server.URL)
+	cfg.OrgSlug = "acme"
+	res, _, err := NewGetAlertsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetAlertsArgs{
+		Timestamp: 1718000000,
+		Window:    900,
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	u := alertingReferenceURL(t, res)
+	if u.Scheme != "https" || u.Host != "app.last9.io" || u.Path != "/v2/organizations/acme/alerting/monitor" {
+		t.Fatalf("unexpected reference_url: %s", u.String())
+	}
+	links, ok := res.Meta["links"].([]map[string]string)
+	if !ok || len(links) != 2 {
+		t.Fatalf("expected 2 rule links in meta, got %#v", res.Meta["links"])
+	}
+	if links[0]["label"] != "High Error Rate" || links[1]["label"] != "High Latency" {
+		t.Fatalf("unexpected rule link labels: %+v", links)
+	}
 }

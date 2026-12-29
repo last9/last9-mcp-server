@@ -947,10 +947,14 @@ func decodeGetLogsBody(t *testing.T, result *mcp.CallToolResult) map[string]inte
 func TestGetLogsHandlerAcceptsSafeQuantileInputs(t *testing.T) {
 	field := "attributes['latency_ms']"
 	numericFilter, aggregate := testCanonicalNumericFilter(field), testQuantileAggregate(field)
-	requestCount := 0
+	var requestCount atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestCount++
+		requestCount.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == constants.EndpointLogsSeries {
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"latency_ms":"123"}]}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"dataframe","result":[]}}`))
 	}))
 	defer server.Close()
@@ -983,17 +987,20 @@ func TestGetLogsHandlerAcceptsSafeQuantileInputs(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+			result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
 				LogjsonQuery:    tc.stages,
 				LookbackMinutes: 5,
 			})
 			if err != nil {
 				t.Fatalf("handler rejected safe quantile pipeline: %v", err)
 			}
+			if result.IsError {
+				t.Fatalf("handler returned a tool error for safe quantile pipeline: %#v", result)
+			}
 		})
 	}
-	if requestCount != 3 {
-		t.Fatalf("expected one API request per safe case, got %d", requestCount)
+	if got := requestCount.Load(); got != 5 {
+		t.Fatalf("expected discovery and sampling before the unparsed indexed case, plus one query per safe case; got %d requests", got)
 	}
 }
 
@@ -1056,16 +1063,18 @@ func TestPrepareLogJSONQueryRejectsNonMandatoryOrNonNumericRegexGuards(t *testin
 }
 
 func TestGetLogsHandlerPartialGroupedCountSkipsCountSanity(t *testing.T) {
-	logsRequests := 0
-	baselineRequests := 0
+	var logsRequests atomic.Int32
+	var baselineRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case constants.EndpointLogsQueryRange:
-			logsRequests++
+			logsRequests.Add(1)
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"dataframe","result":[{"metric":{"row_count":7,"route":"/a"},"values":[]},{"metric":{"row_count":11,"route":"/b"},"values":[]}]}}`))
+		case constants.EndpointLogsSeries:
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"example-service","route":"/a"}]}`))
 		case constants.EndpointPromQueryInstant:
-			baselineRequests++
+			baselineRequests.Add(1)
 			_, _ = w.Write([]byte(`[{"metric":{},"value":[1700000000,"100"]}]`))
 		default:
 			http.Error(w, "unexpected path", http.StatusNotFound)
@@ -1096,11 +1105,11 @@ func TestGetLogsHandlerPartialGroupedCountSkipsCountSanity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}
-	if logsRequests != 1 {
-		t.Fatalf("expected one logs request, got %d", logsRequests)
+	if got := logsRequests.Load(); got != 2 {
+		t.Fatalf("expected body sampling and the aggregate query, got %d logs requests", got)
 	}
-	if baselineRequests != 0 {
-		t.Fatalf("partial aggregate must skip count sanity baseline, got %d requests", baselineRequests)
+	if got := baselineRequests.Load(); got != 0 {
+		t.Fatalf("partial aggregate must skip count sanity baseline, got %d requests", got)
 	}
 
 	body := decodeGetLogsBody(t, result)
@@ -1662,32 +1671,54 @@ func TestPrepareLogJSONQueryTypedWrongDomainField(t *testing.T) {
 	}
 }
 
-// TestPrepareLogJSONQueryAcceptsTraceIdFilter verifies that TraceId, SpanId, and
-// ParentSpanId are accepted as log field references for log↔trace correlation.
+// TestPrepareLogJSONQueryAcceptsTraceIdFilter verifies that TraceId is accepted
+// as a log field reference for log↔trace correlation.
 func TestPrepareLogJSONQueryAcceptsTraceIdFilter(t *testing.T) {
-	for _, field := range []string{"TraceId", "SpanId", "ParentSpanId"} {
+	_, err := prepareLogJSONQuery([]map[string]interface{}{
+		{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$and": []interface{}{
+					map[string]interface{}{"$neq": []interface{}{"TraceId", ""}},
+				},
+			},
+		},
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{
+				map[string]interface{}{
+					"function": map[string]interface{}{"$count": []interface{}{}},
+					"as":       "log_count",
+				},
+			},
+		},
+	}, "logjson_query")
+	if err != nil {
+		t.Fatalf("TraceId filter should be accepted for log-trace correlation, got: %v", err)
+	}
+}
+
+// The logs API answers a bare SpanId filter with HTTP 400 "invalid JSON
+// pipeline", and ParentSpanId is not a log column; reject both locally and
+// point at the attribute get_log_attributes_for_pipeline returns for span_id.
+func TestPrepareLogJSONQueryRejectsBareSpanIDFields(t *testing.T) {
+	if got := logFieldFilterField("span_id"); got != "attributes['span_id']" {
+		t.Fatalf("logFieldFilterField(span_id) = %q, want attributes['span_id']", got)
+	}
+	for _, field := range []string{"SpanId", "ParentSpanId"} {
 		t.Run(field, func(t *testing.T) {
-			_, err := prepareLogJSONQuery([]map[string]interface{}{
-				{
-					"type": "filter",
-					"query": map[string]interface{}{
-						"$and": []interface{}{
-							map[string]interface{}{"$neq": []interface{}{field, ""}},
-						},
-					},
-				},
-				{
-					"type": "aggregate",
-					"aggregates": []interface{}{
-						map[string]interface{}{
-							"function": map[string]interface{}{"$count": []interface{}{}},
-							"as":       "log_count",
-						},
-					},
-				},
-			}, "logjson_query")
-			if err != nil {
-				t.Fatalf("%s filter should be accepted for log-trace correlation, got: %v", field, err)
+			_, err := prepareLogJSONQuery(logFilterStage(map[string]interface{}{
+				"$eq": []interface{}{field, logTestValidSpanID},
+			}), "logjson_query")
+			var typed *LogPipelineValidationError
+			if !errors.As(err, &typed) {
+				t.Fatalf("expected *LogPipelineValidationError, got %v", err)
+			}
+			if typed.Category != LogValidationWrongDomainField {
+				t.Errorf("category=%q, want %q", typed.Category, LogValidationWrongDomainField)
+			}
+			if !strings.Contains(typed.Message, "attributes['span_id']") {
+				t.Errorf("message should point at attributes['span_id'], got: %q", typed.Message)
 			}
 		})
 	}
@@ -1722,12 +1753,16 @@ func TestQuotedJSONParseSourceKeys(t *testing.T) {
 		{"json", "`-flag`", "flag", "invalid"},
 		{"json", "`/root`", "root", "invalid"},
 		{"logfmt", "`@timestamp`", "parsed_timestamp", "invalid"},
-		{"regexp", "`@timestamp`", "parsed_timestamp", "invalid"},
+		{"regexp", "`@timestamp`", "parsed_timestamp", "capture group number"},
 	} {
 		t.Run(tc.parser+"/"+tc.key, func(t *testing.T) {
-			got, err := prepareLogJSONQuery([]map[string]interface{}{{
+			stage := map[string]interface{}{
 				"type": "parse", "parser": tc.parser, "labels": map[string]interface{}{tc.key: tc.alias},
-			}}, "logjson_query")
+			}
+			if tc.parser == "regexp" {
+				stage["pattern"] = `(?P<ts>\S+)`
+			}
+			got, err := prepareLogJSONQuery([]map[string]interface{}{stage}, "logjson_query")
 			if tc.wantError == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -2084,5 +2119,72 @@ func TestPrepareLogJSONQueryCatchAllTips(t *testing.T) {
 				t.Errorf("error must not contain 'anonymous schema' (opaque validator message leaking through): %q", msg)
 			}
 		})
+	}
+}
+
+func TestSanitizeLogJSONQueryUnwrapsOuterQuotedAndRawMapFields(t *testing.T) {
+	sanitized, err := sanitizeLogJSONQuery([]map[string]interface{}{
+		{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$eq": []interface{}{`"attributes['http.method']"`, "POST"},
+			},
+		},
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{
+				map[string]interface{}{
+					"function": map[string]interface{}{"$count": []interface{}{}},
+					"as":       "count",
+				},
+			},
+			"groupby": map[string]interface{}{
+				`"attributes['http.status_code']"`:          "status",
+				`'resources['deployment.environment']'`:     "env",
+				"LogAttributes['route']":                    "route",
+				"ResourceAttributes['k8s.deployment.name']": "dep",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("sanitizeLogJSONQuery returned error: %v", err)
+	}
+
+	filterEq := sanitized[0]["query"].(map[string]interface{})["$eq"].([]interface{})
+	if filterEq[0] != "attributes['http.method']" {
+		t.Fatalf("expected unwrapped filter field, got %#v", filterEq[0])
+	}
+
+	groupBy := sanitized[1]["groupby"].(map[string]interface{})
+	for _, wantKey := range []string{
+		"attributes['http.status_code']",
+		"resources['deployment.environment']",
+		"attributes['route']",
+		"resources['k8s.deployment.name']",
+	} {
+		if _, ok := groupBy[wantKey]; !ok {
+			t.Errorf("missing normalized groupby key %q in %#v", wantKey, groupBy)
+		}
+	}
+}
+
+func TestSanitizeLogJSONQueryRejectsCollisionAfterQuoteUnwrap(t *testing.T) {
+	_, err := sanitizeLogJSONQuery([]map[string]interface{}{
+		{
+			"type": "aggregate",
+			"aggregates": []interface{}{
+				map[string]interface{}{
+					"function": map[string]interface{}{"$count": []interface{}{}},
+					"as":       "count",
+				},
+			},
+			"groupby": map[string]interface{}{
+				"attributes['route']":   "r1",
+				`"attributes['route']"`: "r2",
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "groupby collision") {
+		t.Fatalf("expected groupby collision error, got %v", err)
 	}
 }

@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
@@ -46,72 +44,7 @@ type LogSearchRequest struct {
 	Direction string
 }
 
-func (r LogSearchRequest) body(region string) (map[string]any, error) {
-	index, err := NormalizeLogIndex(r.Index)
-	if err != nil {
-		return nil, err
-	}
-
-	body := map[string]any{
-		"region":   region,
-		"start":    r.StartMs / 1000,
-		"end":      r.EndMs / 1000,
-		"pipeline": r.Pipeline,
-	}
-	if index != "" {
-		body["index"] = index
-	}
-	if r.Direction != "" {
-		body["direction"] = r.Direction
-	}
-	if r.Limit > 0 {
-		limit := r.Limit
-		if limit > LogSearchMaxSampleSize {
-			limit = LogSearchMaxSampleSize
-		}
-		body["limit"] = limit
-	}
-	return body, nil
-}
-
-// MakeLogSearchAPI posts one search to the server-side log search endpoint.
-// Non-200 responses are returned rather than raised, so the caller can run them
-// through NewUpstreamHTTPError with its own operation name and hint.
-func MakeLogSearchAPI(
-	ctx context.Context, client *http.Client, cfg models.Config, req LogSearchRequest,
-) (*http.Response, error) {
-	if client == nil {
-		return nil, errors.New("http client cannot be nil")
-	}
-	if strings.TrimSpace(cfg.APIBaseURL) == "" {
-		return nil, errors.New("API base URL cannot be empty")
-	}
-	if strings.TrimSpace(cfg.TokenManager.GetAccessToken(ctx)) == "" {
-		return nil, errors.New("access token cannot be empty")
-	}
-
-	body, err := req.body(cfg.Region)
-	if err != nil {
-		return nil, err
-	}
-	bodyBytes, err := json.Marshal(body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal log search request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(
-		ctx, http.MethodPost, cfg.APIBaseURL+constants.EndpointLogSearch, bytes.NewBuffer(bodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	setServiceLogsHeaders(httpReq, cfg.TokenManager.GetAccessToken(ctx))
-
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
-	}
-	return resp, nil
-}
+type PostLogSearch func(context.Context, LogSearchRequest) (*http.Response, error)
 
 var logSearchRetryDelay = time.Second
 
@@ -166,14 +99,14 @@ func logSearchBudget(cfg models.Config) time.Duration {
 // search budget, whichever comes first. The endpoint takes no budget of its own,
 // so it is applied here and covers reading the body as well as the headers.
 func SearchLogs(
-	ctx context.Context, client *http.Client, cfg models.Config, req LogSearchRequest,
+	ctx context.Context, cfg models.Config, req LogSearchRequest, post PostLogSearch,
 ) (map[string]any, error) {
 	TagLogSearchPath(ctx, LogSearchPathAPI)
 	budget := logSearchBudget(cfg)
 	searchCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
-	result, err := searchLogs(searchCtx, client, cfg, req)
+	result, err := searchLogs(searchCtx, req, post)
 	switch {
 	case err == nil:
 		return result, nil
@@ -186,9 +119,9 @@ func SearchLogs(
 }
 
 func searchLogs(
-	ctx context.Context, client *http.Client, cfg models.Config, req LogSearchRequest,
+	ctx context.Context, req LogSearchRequest, post PostLogSearch,
 ) (map[string]any, error) {
-	resp, err := postLogSearchWithRetry(ctx, client, cfg, req)
+	resp, err := postLogSearchWithRetry(ctx, req, post)
 	if err != nil {
 		return nil, fmt.Errorf("failed to call log search API: %w", err)
 	}
@@ -210,10 +143,10 @@ func searchLogs(
 // those name a gateway or backend that was briefly unavailable. Other statuses
 // are returned as is, since an unchanged rerun would fail the same way.
 func postLogSearchWithRetry(
-	ctx context.Context, client *http.Client, cfg models.Config, req LogSearchRequest,
+	ctx context.Context, req LogSearchRequest, post PostLogSearch,
 ) (*http.Response, error) {
 	span := trace.SpanFromContext(ctx)
-	resp, err := MakeLogSearchAPI(ctx, client, cfg, req)
+	resp, err := post(ctx, req)
 	if err != nil || !retryableLogSearchStatus(resp.StatusCode) {
 		span.SetAttributes(attrLogSearchAttempts.Int(1))
 		return resp, err
@@ -230,7 +163,7 @@ func postLogSearchWithRetry(
 		return nil, ctx.Err()
 	case <-timer.C:
 	}
-	return MakeLogSearchAPI(ctx, client, cfg, req)
+	return post(ctx, req)
 }
 
 func retryableLogSearchStatus(status int) bool {

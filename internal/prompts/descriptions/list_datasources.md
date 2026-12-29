@@ -1,28 +1,20 @@
+List Last9 datasources.
 
-	List all available datasources configured for this organization.
-	Use this tool to discover valid datasource names before passing them to
-	prometheus_range_query, prometheus_instant_query, prometheus_label_values,
-	prometheus_labels, or get_metric_status via the datasource parameter.
+## When to use
+Choose a Prometheus datasource.
 
-	Returns an array of objects, each with:
-	- name: the datasource name to use in the datasource parameter
-	- is_default: true for the datasource that is used when no datasource is specified
+## When not to use
+- Grafana: `grafana_list_datasources`
+- Signal presence: `get_workspace_overview`
 
-	## When to use
-	Pick a datasource name for the `datasource` parameter of the Prometheus tools.
+## Pairs well with
+- `prometheus_range_query`
+- `prometheus_instant_query`
+- `prometheus_label_values`
+- `prometheus_labels`
 
-	## When not to use
-	- Grafana datasources: `grafana_list_datasources`
-	- Whether metrics exist at all: `get_workspace_overview`
+## Output shape
+Array of {name, is_default}.
 
-	## Pairs well with
-	- `prometheus_range_query`
-	- `prometheus_instant_query`
-	- `prometheus_label_values`
-	- `prometheus_labels`
-
-	## Output shape
-	Array of `{name, is_default}`.
-
-	## Known traps
-	The list is read at startup; a datasource added later appears after a restart.
+## Known traps
+Restart to refresh this list.

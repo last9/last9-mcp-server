@@ -14,6 +14,13 @@ func TestPrioritizeChangelogScript(t *testing.T) {
 	}
 }
 
+func TestValidateAgentSkillsScript(t *testing.T) {
+	output, err := exec.Command("bash", "scripts/validate-agent-skills_test.sh").CombinedOutput()
+	if err != nil {
+		t.Fatalf("validate Agent Skills script test: %v\n%s", err, output)
+	}
+}
+
 func TestPullRequestChecksChangelogOrder(t *testing.T) {
 	workflow, err := os.ReadFile(".github/workflows/test.yaml")
 	if err != nil {

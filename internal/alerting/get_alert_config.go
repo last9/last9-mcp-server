@@ -14,24 +14,25 @@ import (
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 )
 
 type GetAlertConfigArgs struct {
-	RuleID                         string   `json:"rule_id,omitempty" jsonschema:"Case-insensitive exact match on alert rule ID; surrounding spaces are ignored (optional; preferred over alert_rule_id)"`
-	AlertRuleID                    string   `json:"alert_rule_id,omitempty" jsonschema:"Alias for rule_id (optional; if both are supplied they must identify the same rule)"`
-	SearchTerm                     string   `json:"search_term,omitempty" jsonschema:"Case-insensitive substring search across rule name and alert group metadata (optional)"`
-	RuleName                       string   `json:"rule_name,omitempty" jsonschema:"Case-insensitive substring match on rule name (optional)"`
-	Severity                       string   `json:"severity,omitempty" jsonschema:"Exact case-insensitive severity filter (optional, e.g. breach or threat)"`
+	RuleID                         string   `json:"rule_id,omitempty" jsonschema:"Preferred exact rule ID, case-insensitive. Ignores surrounding spaces."`
+	AlertRuleID                    string   `json:"alert_rule_id,omitempty" jsonschema:"Alias, must agree with rule_id"`
+	SearchTerm                     string   `json:"search_term,omitempty" jsonschema:"Rule/group metadata substring, case-insensitive"`
+	RuleName                       string   `json:"rule_name,omitempty" jsonschema:"Rule substring, case-insensitive"`
+	Severity                       string   `json:"severity,omitempty" jsonschema:"Exact severity, case-insensitive"`
 	RuleType                       string   `json:"rule_type,omitempty" jsonschema:"Derived rule type filter (optional, allowed values: static, anomaly, or adaptive)"`
 	AlertGroupID                   string   `json:"alert_group_id,omitempty" jsonschema:"Exact alert group ID from get_alert_groups (optional; omit to include all groups)"`
-	AlertGroupName                 string   `json:"alert_group_name,omitempty" jsonschema:"Case-insensitive substring match on alert group name (optional)"`
-	AlertGroupType                 string   `json:"alert_group_type,omitempty" jsonschema:"Case-insensitive substring match on alert group type (optional)"`
-	DataSourceName                 string   `json:"data_source_name,omitempty" jsonschema:"Case-insensitive substring match on alert group data source name (optional)"`
-	Tags                           []string `json:"tags,omitempty" jsonschema:"Alert group tag filters combined with AND semantics (optional)"`
-	OnlyWithoutNotificationChannel bool     `json:"only_without_notification_channel,omitempty" jsonschema:"If true, include rules whose alert group has no per-entity notification channel binding (dashboard Not configured). OR-combined with notification_channel_types when both are set. Global org-wide channels do not satisfy per-entity filters."`
-	NotificationChannelTypes       []string `json:"notification_channel_types,omitempty" jsonschema:"Include rules whose alert group has a per-entity channel binding with any listed type (case-insensitive, e.g. slack, email, pagerduty, generic_webhook). OR-combined with only_without_notification_channel when both are set."`
-	NotificationChannelNames       []string `json:"notification_channel_names,omitempty" jsonschema:"Include rules whose alert group has a per-entity channel binding with any listed channel name (case-insensitive exact match). AND-combined with other notification_channel_* filters on the same binding row."`
-	NotificationChannelSeverities  []string `json:"notification_channel_severities,omitempty" jsonschema:"Include rules whose alert group has a per-entity channel binding with any listed severity (breach or threat, case-insensitive). AND-combined with notification_channel_types and notification_channel_names on the same binding row. OR-combined with only_without_notification_channel when both are set."`
+	AlertGroupName                 string   `json:"alert_group_name,omitempty" jsonschema:"Group name substring, case-insensitive"`
+	AlertGroupType                 string   `json:"alert_group_type,omitempty" jsonschema:"Group type substring, case-insensitive"`
+	DataSourceName                 string   `json:"data_source_name,omitempty" jsonschema:"Datasource substring, case-insensitive"`
+	Tags                           []string `json:"tags,omitempty" jsonschema:"All group tags must match"`
+	OnlyWithoutNotificationChannel bool     `json:"only_without_notification_channel,omitempty" jsonschema:"Include groups without per-entity bindings, OR with notification_channel_types. Ignore global channels."`
+	NotificationChannelTypes       []string `json:"notification_channel_types,omitempty" jsonschema:"Any per-entity channel type (case-insensitive), OR with only_without_notification_channel."`
+	NotificationChannelNames       []string `json:"notification_channel_names,omitempty" jsonschema:"Any exact channel name, case-insensitive. Match the same binding as other channel filters."`
+	NotificationChannelSeverities  []string `json:"notification_channel_severities,omitempty" jsonschema:"Any binding severity (breach or threat, case-insensitive). Match the same row as other channel filters."`
 }
 
 func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetAlertConfigArgs) (*mcp.CallToolResult, any, error) {
@@ -53,21 +54,38 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 		// when it is prepended.
 		unconfiguredOnly := isUnconfiguredOnlyRequest(args)
 
-		channels, chErr := fetchNotificationChannels(ctx, client, cfg)
-		if chErr != nil {
-			if requiresNotificationChannelJoin(args) {
-				return nil, nil, fmt.Errorf("failed to fetch notification channels: %w", chErr)
+		var (
+			channels    []NotificationChannel
+			chErr       error
+			alertConfig AlertConfigResponse
+		)
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var err error
+			channels, err = fetchNotificationChannels(gctx, client, cfg)
+			if err != nil {
+				if requiresNotificationChannelJoin(args) {
+					return fmt.Errorf("failed to fetch notification channels: %w", err)
+				}
+				chErr = err
 			}
+			return nil
+		})
+		g.Go(func() error {
+			var err error
+			alertConfig, err = fetchAlertConfig(gctx, client, cfg)
+			return err
+		})
+		if err := g.Wait(); err != nil {
+			return nil, nil, err
+		}
+
+		if chErr != nil {
 			notificationChannelsErr = chErr.Error()
 		} else {
 			channelIndex = buildEntityNotificationChannelIndex(channels)
 			entityChannelsByID = groupPerEntityNotificationChannels(channels)
 			globalChannelAdvisory = formatGlobalNotificationChannelAdvisory(channels)
-		}
-
-		alertConfig, err := fetchAlertConfig(ctx, client, cfg)
-		if err != nil {
-			return nil, nil, err
 		}
 
 		filteredAlertConfig := filterAlertConfigByRuleFields(alertConfig, args)
@@ -118,7 +136,7 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 		formattedResponse = evaluationNote + formattedResponse
 
 		// Build deep link URL to alerting groups page
-		dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		dashboardURL := dlBuilder.BuildAlertingGroupsLink()
 
 		return &mcp.CallToolResult{

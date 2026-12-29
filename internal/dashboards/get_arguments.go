@@ -23,10 +23,6 @@ func GetDashboardInputSchema() map[string]any {
 				"description": "AWS region for query population (defaults to configured datasource region)",
 			},
 		},
-		"anyOf": []any{
-			map[string]any{"required": []any{"id"}},
-			map[string]any{"required": []any{"dashboard_id"}},
-		},
 	}
 }
 
@@ -37,6 +33,14 @@ func PrepareGetDashboardArguments(raw json.RawMessage) (json.RawMessage, error) 
 	}
 	alias, ok := fields["dashboard_id"]
 	if !ok {
+		canonical, exists := fields["id"]
+		if !exists {
+			return nil, errors.New("id or dashboard_id is required")
+		}
+		var id string
+		if err := json.Unmarshal(canonical, &id); err == nil && id == "" {
+			return nil, errors.New("id or dashboard_id is required")
+		}
 		return raw, nil
 	}
 	var id *string
@@ -48,6 +52,9 @@ func PrepareGetDashboardArguments(raw json.RawMessage) (json.RawMessage, error) 
 		if err := json.Unmarshal(canonical, &other); err != nil || other == nil || *other != *id {
 			return nil, errors.New("conflicting id and dashboard_id: supply one dashboard UUID")
 		}
+	}
+	if *id == "" {
+		return nil, errors.New("id or dashboard_id is required")
 	}
 	fields["id"] = alias
 	delete(fields, "dashboard_id")

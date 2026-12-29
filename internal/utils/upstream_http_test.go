@@ -170,6 +170,42 @@ func TestNewUpstreamHTTPErrorAuthNamesScopeAndRole(t *testing.T) {
 	}
 }
 
+func TestReadUpstreamConfigurationCodeAllowlistsMachineCodes(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "configuration code", body: `{"error":"ERR_S3_CONFIG_MISSING"}`, want: "ERR_S3_CONFIG_MISSING"},
+		{name: "free text", body: `{"error":"storage is missing"}`},
+		{name: "lowercase", body: `{"error":"ERR_s3_CONFIG_MISSING"}`},
+		{name: "too long", body: `{"error":"ERR_` + strings.Repeat("A", 49) + `"}`},
+		{name: "html", body: `<html>internal.example</html>`},
+		{name: "empty", body: ``},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := ReadUpstreamConfigurationCode(strings.NewReader(test.body)); got != test.want {
+				t.Fatalf("code = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestNewUpstreamHTTPErrorDoesNotRecommendUnsupportedRegionArgument(t *testing.T) {
+	err := NewUpstreamHTTPError(&http.Response{
+		StatusCode: http.StatusInternalServerError,
+		Body:       io.NopCloser(strings.NewReader(`{"error":"ERR_S3_CONFIG_MISSING"}`)),
+	}, "alerts")
+	got := err.Error()
+	if !strings.Contains(got, "ERR_S3_CONFIG_MISSING") {
+		t.Fatalf("configuration code missing from error: %s", got)
+	}
+	if strings.Contains(got, "region") {
+		t.Fatalf("generic upstream error recommends an unsupported argument: %s", got)
+	}
+}
+
 func TestNewUpstreamHTTPErrorTimeoutAndRateLimitGuideRetry(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -208,6 +244,30 @@ func TestSanitizeUpstreamBodyRedactsAndBounds(t *testing.T) {
 	}
 }
 
+func TestSanitizeUpstreamBodyRedactsBareTokensAndPreservesProse(t *testing.T) {
+	secrets := []string{
+		"sk-proj-AbCdEfGhIjKlMnOpQrSt",
+		"ghp_1234567890AbCdEfGhIj",
+		"xoxb-1234567890-abcdef",
+		"AKIAIOSFODNN7EXAMPLE",
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+	}
+	for _, secret := range secrets {
+		got := SanitizeUpstreamBody("invalid value " + secret + " rejected")
+		if strings.Contains(got, secret) {
+			t.Errorf("SanitizeUpstreamBody leaked bare secret %q: %s", secret, got)
+		}
+		if !strings.Contains(got, "[redacted-credential]") {
+			t.Errorf("SanitizeUpstreamBody did not replace %q with marker: %s", secret, got)
+		}
+	}
+	for _, prose := range []string{"invalid token is required", "token expired"} {
+		if got := SanitizeUpstreamBody(prose); got != prose {
+			t.Errorf("SanitizeUpstreamBody(%q) = %q, want unchanged", prose, got)
+		}
+	}
+}
+
 func TestNewUpstreamHTTPErrorIsTyped(t *testing.T) {
 	resp := &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader("unknown chart key"))}
 	var typed *UpstreamHTTPError
@@ -242,4 +302,40 @@ func TestNewUpstreamHTTPErrorKeeps4xxBodyOutOfMessage(t *testing.T) {
 			t.Fatalf("status %d: body in Error() = %v: %s", tt.status, got, err)
 		}
 	}
+}
+
+type repeatByteReader struct{ b byte }
+
+func (r repeatByteReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r.b
+	}
+	return len(p), nil
+}
+
+func TestReadResponseBody(t *testing.T) {
+	t.Run("within limit", func(t *testing.T) {
+		got, err := ReadResponseBody(strings.NewReader("hello"), 5)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if string(got) != "hello" {
+			t.Fatalf("got %q, want %q", got, "hello")
+		}
+	})
+
+	t.Run("exceeds explicit limit", func(t *testing.T) {
+		_, err := ReadResponseBody(strings.NewReader("hello!"), 5)
+		if err == nil || !strings.Contains(err.Error(), "exceeds 5 bytes") {
+			t.Fatalf("want size-exceeded error, got %v", err)
+		}
+	})
+
+	t.Run("exceeds default 32 MiB limit", func(t *testing.T) {
+		r := io.LimitReader(repeatByteReader{'a'}, DefaultMaxResponseBytes+1)
+		_, err := ReadResponseBody(r, 0)
+		if err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("want default size-exceeded error, got %v", err)
+		}
+	})
 }

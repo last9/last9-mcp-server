@@ -18,6 +18,8 @@ const sdkResultTypeBytes = len(`,"resultType":"complete"`)
 type rawResultBudget struct {
 	count        int
 	responseMode string
+	// upperBound, when positive, caps the prefix search below count.
+	upperBound int
 }
 
 func boundResult(full *mcp.CallToolResult, info *mcp.Implementation) (*mcp.CallToolResult, error) {
@@ -32,16 +34,22 @@ func boundResult(full *mcp.CallToolResult, info *mcp.Implementation) (*mcp.CallT
 }
 
 func boundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.Implementation, prefix func(int) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
-	n, err := rawEntryResultSize(full, info)
-	if err != nil {
-		return nil, err
-	}
-	if n <= maxRawResultBytes {
-		return full, nil
+	if payload := rawBudgetPayload(full); !textContentExceedsRawLimit(payload) {
+		n, err := rawResultSize(payload, info)
+		if err != nil {
+			return nil, err
+		}
+		if n <= maxRawResultBytes {
+			return full, nil
+		}
 	}
 	var best *mcp.CallToolResult
 	first := full
-	for low, high := 1, budget.count; low <= high; {
+	high := budget.count
+	if budget.upperBound > 0 {
+		high = min(budget.upperBound, budget.count)
+	}
+	for low := 1; low <= high; {
 		mid := low + (high-low)/2
 		candidate, err := prefix(mid)
 		if err != nil {
@@ -79,7 +87,7 @@ func boundRawResult(full *mcp.CallToolResult, budget rawResultBudget, info *mcp.
 		message += "To avoid returning whole log bodies, use get_logs with a pipeline that parses and aggregates or selects specific fields. You can also open logs in the UI."
 	}
 	fallback := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
-	n, err = rawEntryResultSize(fallback, info)
+	n, err := rawEntryResultSize(fallback, info)
 	if err != nil {
 		return nil, err
 	}
@@ -126,16 +134,45 @@ func oversizedMetadataResult(info *mcp.Implementation) (*mcp.CallToolResult, err
 	return fallback, nil
 }
 
+type countingWriter struct{ n int }
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	w.n += len(p)
+	return len(p), nil
+}
+
+func textContentExceedsRawLimit(result *mcp.CallToolResult) bool {
+	for _, c := range result.Content {
+		if tc, ok := c.(*mcp.TextContent); ok && len(tc.Text) > maxRawResultBytes {
+			return true
+		}
+	}
+	return false
+}
+
 func rawResultSize(result *mcp.CallToolResult, info *mcp.Implementation) (int, error) {
 	projected := *result
 	if info != nil {
-		projected.Meta = mapsClone(result.Meta)
-		if _, ok := projected.Meta[mcp.MetaKeyServerInfo]; !ok {
+		if _, ok := result.Meta[mcp.MetaKeyServerInfo]; !ok {
+			projected.Meta = mapsClone(result.Meta)
 			projected.Meta[mcp.MetaKeyServerInfo] = info
 		}
 	}
-	encoded, err := json.Marshal(&projected)
-	return len(encoded) + sdkResultTypeBytes, err
+	size, err := compactJSONBytes(&projected)
+	if err != nil {
+		return 0, err
+	}
+	return size + sdkResultTypeBytes, nil
+}
+
+// compactJSONBytes returns len(json.Marshal(v)) without building the bytes.
+func compactJSONBytes(v any) (int, error) {
+	var w countingWriter
+	if err := json.NewEncoder(&w).Encode(v); err != nil {
+		return 0, err
+	}
+	// Encode appends one trailing newline not emitted by json.Marshal.
+	return w.n - 1, nil
 }
 
 func rawLimitHint(returned, fetched, fetchLimit int) string {

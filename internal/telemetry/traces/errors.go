@@ -26,6 +26,16 @@ type traceUpstreamError struct {
 	system     bool
 }
 
+type traceHTTPErrorOptions struct {
+	advice         utils.UpstreamAdvice
+	recoveryRegion *string
+}
+
+var tracePipelineAdvice = utils.UpstreamAdvice{
+	SchemaHint:    tracePipelineSchemaHint,
+	DiscoveryTool: "get_trace_attributes_for_pipeline",
+}
+
 func (e *traceUpstreamError) SystemError() bool {
 	return e.system || utils.IsSystemStatus(e.statusCode)
 }
@@ -52,6 +62,12 @@ func (e *traceUpstreamError) Unwrap() error {
 	return e.cause
 }
 
+func isTraceClientRequestError(err error) bool {
+	var upstream *traceUpstreamError
+	return errors.As(err, &upstream) &&
+		(upstream.statusCode == http.StatusBadRequest || upstream.statusCode == http.StatusUnprocessableEntity)
+}
+
 func traceUpstreamStatusMessage(statusCode int) string {
 	switch statusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
@@ -73,17 +89,22 @@ func traceUpstreamStatusMessage(statusCode int) string {
 }
 
 func newTraceHTTPError(response *http.Response) error {
-	return newTraceHTTPErrorWithAdvice(response, utils.UpstreamAdvice{})
+	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{})
+}
+
+func newTraceHTTPErrorForRegion(response *http.Response, region string) error {
+	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{recoveryRegion: &region})
 }
 
 func newTracePipelineHTTPError(response *http.Response) error {
-	return newTraceHTTPErrorWithAdvice(response, utils.UpstreamAdvice{
-		SchemaHint:    tracePipelineSchemaHint,
-		DiscoveryTool: "get_trace_attributes_for_pipeline",
-	})
+	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{advice: tracePipelineAdvice})
 }
 
-func newTraceHTTPErrorWithAdvice(response *http.Response, advice utils.UpstreamAdvice) error {
+func newTracePipelineHTTPErrorForRegion(response *http.Response, region string) error {
+	return newTraceHTTPErrorWithOptions(response, traceHTTPErrorOptions{advice: tracePipelineAdvice, recoveryRegion: &region})
+}
+
+func newTraceHTTPErrorWithOptions(response *http.Response, options traceHTTPErrorOptions) error {
 	status := response.StatusCode
 	err := &traceUpstreamError{
 		statusCode: status,
@@ -91,17 +112,27 @@ func newTraceHTTPErrorWithAdvice(response *http.Response, advice utils.UpstreamA
 	}
 	if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
 		body := utils.ReadLimitedResponseBody(response.Body, 4<<10)
-		next := utils.UnknownFieldNextAction(body, advice.DiscoveryTool)
+		next := utils.UnknownFieldNextAction(body, options.advice.DiscoveryTool)
 		if next == "" {
 			next = "Review the tool arguments and retry."
 		}
 		err.message = fmt.Sprintf("%s Upstream response: %s", next, body)
-		if advice.SchemaHint != "" {
-			err.message += "\n\n" + advice.SchemaHint
+		if options.advice.SchemaHint != "" {
+			err.message += "\n\n" + options.advice.SchemaHint
 		}
 		return err
 	}
-	utils.DrainResponseBody(response.Body)
+	if status >= http.StatusInternalServerError {
+		if code := utils.ReadUpstreamConfigurationCode(response.Body); code != "" {
+			err.message = fmt.Sprintf("The backend reported %s. This is a configuration error; retrying will not help.", code)
+			if options.recoveryRegion != nil {
+				err.message = utils.UpstreamConfigurationErrorMessage(code, *options.recoveryRegion)
+			}
+			return err
+		}
+	} else {
+		utils.DrainResponseBody(response.Body)
+	}
 	return err
 }
 
