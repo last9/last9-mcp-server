@@ -104,8 +104,11 @@ func TestEventsRequireDiscoveryProtocolRevision(t *testing.T) {
 		context.Background(), cs, "events/list", &events.ListEventsParams{},
 	)
 	var rpcErr *jsonrpc.Error
-	if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeMethodNotFound {
-		t.Fatalf("events/list error = %v, want Method not found", err)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != events.CodeUnsupported {
+		t.Fatalf("events/list error = %v, want unsupported protocol error (%d)", err, events.CodeUnsupported)
+	}
+	if !strings.Contains(rpcErr.Message, "Mcp-Protocol-Version: 2026-07-28") {
+		t.Fatalf("events/list error message = %q, want Mcp-Protocol-Version hint", rpcErr.Message)
 	}
 }
 
@@ -383,8 +386,8 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	var legacyBody bytes.Buffer
 	_, _ = legacyBody.ReadFrom(legacyResp.Body)
 	legacyResp.Body.Close()
-	if !strings.Contains(legacyBody.String(), `"code":-32601`) {
-		t.Fatalf("legacy events/stream response = %s, want Method not found", legacyBody.String())
+	if !strings.Contains(legacyBody.String(), `"code":-32026`) || !strings.Contains(legacyBody.String(), "Mcp-Protocol-Version: 2026-07-28") {
+		t.Fatalf("legacy events/stream response = %s, want unsupported error (-32026) with Mcp-Protocol-Version hint", legacyBody.String())
 	}
 
 	// SSE events/stream streams active + event frames over HTTP and stops on client cancel.
