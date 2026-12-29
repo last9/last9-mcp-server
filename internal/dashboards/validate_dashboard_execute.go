@@ -107,8 +107,9 @@ func (c *logIndexCache) cached(key string) (logIndexEntry, bool) {
 
 func (c *logIndexCache) lookup(ctx context.Context, exec *validateExecutor, key, index string) (logindex.Resolved, error) {
 	resolved, err := logindex.Resolve(ctx, exec.client, exec.cfg, index)
-	// Cache successes and deterministic failures, leaving transient system errors retryable.
-	if ctx.Err() == nil && (err == nil || !utils.IsSystemError(err)) {
+	// Cache only outcomes a retry cannot change: a rate limit, auth blip or bad
+	// body from the index list must fail one target, not every target sharing it.
+	if ctx.Err() == nil && (err == nil || logindex.IsStable(err)) {
 		c.mu.Lock()
 		c.entries[key] = logIndexEntry{resolved: resolved, err: err}
 		c.mu.Unlock()
