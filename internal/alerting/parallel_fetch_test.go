@@ -113,12 +113,14 @@ func TestResolveAlertConfigKPIs_ParallelAndDedup(t *testing.T) {
 		}),
 	}
 
+	// One KPI per entity keeps every lookup on the single-KPI path, so each
+	// distinct (entity, KPI) pair costs exactly one GET.
 	rules := make(AlertConfigResponse, 0, uniqueKPIs+5)
 	for i := range uniqueKPIs {
 		kpiID := fmt.Sprintf("kpi-%02d", i)
 		rules = append(rules, AlertRule{
 			ID:       fmt.Sprintf("rule-%02d", i),
-			EntityID: "entity-1",
+			EntityID: fmt.Sprintf("entity-%02d", i),
 			ExpressionArgs: map[string]AlertRuleExpressionArg{
 				"ind": {ID: kpiID},
 			},
@@ -129,7 +131,7 @@ func TestResolveAlertConfigKPIs_ParallelAndDedup(t *testing.T) {
 		kpiID := fmt.Sprintf("kpi-%02d", i)
 		rules = append(rules, AlertRule{
 			ID:       fmt.Sprintf("rule-dup-%02d", i),
-			EntityID: "entity-1",
+			EntityID: fmt.Sprintf("entity-%02d", i),
 			ExpressionArgs: map[string]AlertRuleExpressionArg{
 				"ind": {ID: kpiID},
 			},

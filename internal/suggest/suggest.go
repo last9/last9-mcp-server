@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -172,7 +171,7 @@ func (s suggestionSource) fetch(ctx context.Context, query, entityType string) (
 		return nil, utils.NewUpstreamHTTPError(resp, "suggest API")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}

@@ -227,8 +227,12 @@ func TestDumpTools(t *testing.T) {
 		if err := json.Unmarshal(schemaBytes, &schema); err != nil {
 			t.Fatalf("unmarshal %s inputSchema: %v", tool.Name, err)
 		}
-		if lookback := schema.Properties["lookback_minutes"].Description; (tool.Name == "prometheus_labels" || tool.Name == "prometheus_label_values") && !strings.Contains(lookback, "5760 (4 days)") {
-			t.Fatalf("%s lookback_minutes must document the 4-day retry: %q", tool.Name, lookback)
+		// These tools share resolveLabelWindow: explicit 60 retries like an omitted value.
+		switch tool.Name {
+		case "prometheus_labels", "prometheus_label_values", "get_log_services":
+			if lookback := schema.Properties["lookback_minutes"].Description; !strings.Contains(lookback, "At 60") || !strings.Contains(lookback, "5760 (4 days)") {
+				t.Fatalf("%s lookback_minutes must document the 4-day retry at 60: %q", tool.Name, lookback)
+			}
 		}
 		for name, property := range schema.Properties {
 			if strings.TrimSpace(property.Description) == "" {
@@ -633,9 +637,11 @@ func TestDumpToolsRUMToolset(t *testing.T) {
 func TestDumpToolsLoopsToolset(t *testing.T) {
 	wantRead := map[string]string{
 		"get_loop":            prompts.GetLoopDescription,
+		"get_loop_run":        prompts.GetLoopRunDescription,
 		"get_loops_status":    prompts.GetLoopsStatusDescription,
 		"list_loop_templates": prompts.ListLoopTemplatesDescription,
 		"list_loops":          prompts.ListLoopsDescription,
+		"list_loop_runbooks":  prompts.ListLoopRunbooksDescription,
 	}
 	wantWrite := map[string]string{
 		"create_loop":                     prompts.CreateLoopDescription,
@@ -645,6 +651,7 @@ func TestDumpToolsLoopsToolset(t *testing.T) {
 		"update_loop":                     prompts.UpdateLoopDescription,
 		"set_loop_lifecycle":              prompts.SetLoopLifecycleDescription,
 		"run_loop":                        prompts.RunLoopDescription,
+		"run_loop_runbook":                prompts.RunLoopRunbookDescription,
 		"delete_loop":                     prompts.DeleteLoopDescription,
 	}
 	for _, spec := range []string{"loops", "logs"} {

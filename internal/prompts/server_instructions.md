@@ -9,7 +9,7 @@
 {{- $alertRules := tools "get_alert_groups" "get_alert_config" "get_entity_alert_rules" "get_entity_kpis" "get_notification_channels" -}}
 {{- $dashboards := tools "list_dashboards" "list_dashboard_snapshots" "grafana_search_dashboards" "grafana_list_folders" "grafana_list_folder_dashboards" -}}
 {{- $dashboardReads := tools "get_dashboard" "get_dashboard_snapshot" "grafana_get_dashboard" -}}
-{{- $loops := tools "get_loops_status" "list_loop_templates" "list_loops" "get_loop" -}}
+{{- $loops := tools "get_loops_status" "list_loop_templates" "list_loops" "list_loop_runbooks" "get_loop" "get_loop_run" -}}
 {{- $serviceProfile := tools "get_service_profile" -}}
 {{- $health := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" -}}
 {{- $alerts := tools "get_alerts" "get_alert_rule_state" -}}
@@ -37,7 +37,7 @@
 {{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
 {{- $loopCreate := tools "create_loop" "create_alert_investigation_loop" "create_dashboard_report_loop" "create_alert_health_loop" -}}
 {{- $updateLoop := tools "update_loop" -}}
-{{- $runLoop := tools "run_loop" -}}
+{{- $runLoop := tools "run_loop" "run_loop_runbook" -}}
 {{- $loopLifecycle := tools "set_loop_lifecycle" -}}
 {{- $deleteLoop := tools "delete_loop" -}}
 Last9 observability for the caller's organization. Discover names first, answer with the most specific tool, and treat writes with care.
@@ -55,6 +55,9 @@ For today's date or dated bounds ("since 9am IST"), call {{.}}.
 
 ## Discover before you query
 Never guess service, environment, attribute, metric or label names, or dashboard ids; look them up and reuse the exact values.
+{{- if has "list_datasources"}}
+If the user names the exact datasource, pass it without listing datasources.
+{{- end}}
 {{- with $docs}}
 - Last9 documentation: {{.}}.
 {{- end}}
@@ -117,7 +120,7 @@ They return computed answers with the right scoping; reach for them before writi
 - Profiles: {{.}}.
 {{- end}}
 {{- with $rum}}
-- Frontend apps (RUM): {{.}}.
+- Frontend apps (RUM): {{.}}. RUM apps are not APM services; list them first.
 {{- end}}
 {{- with $coverage}}
 - Alert coverage gaps: {{.}}.

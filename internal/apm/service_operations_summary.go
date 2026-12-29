@@ -17,7 +17,7 @@ import (
 )
 
 type ServiceOperationsSummaryArgs struct {
-	Limit           *int    `json:"limit,omitempty" jsonschema:"Top operations by descending requests/minute. Positive, default all."`
+	Limit           *int    `json:"limit,omitempty" jsonschema:"Top N by throughput (requests/min); omit for latency/p95. Default all."`
 	ServiceName     string  `json:"service_name" jsonschema:"(Required) Service name"`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`
@@ -249,6 +249,9 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				return cmp.Or(cmp.Compare(b.Throughput, a.Throughput), cmp.Compare(a.Name, b.Name), cmp.Compare(a.DBSystem, b.DBSystem), cmp.Compare(a.MessagingSystem, b.MessagingSystem), cmp.Compare(a.RPCSystem, b.RPCSystem), cmp.Compare(a.NetPeerName, b.NetPeerName))
 			})
 			details.Operations = details.Operations[:min(*args.Limit, total)]
+			if *args.Limit < total {
+				details.Hint = "limit kept the busiest operations by requests per minute; to rank by latency or errors, omit limit and sort all operations"
+			}
 		}
 		if len(operationsSummary) == 0 {
 			details.Hint = apmEmptyAdvice(

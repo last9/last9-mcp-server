@@ -27,6 +27,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// streamStartTimeout bounds HTTP events/stream calls that return as soon as the
+// server answers (an error, or the first active frame). Loaded -race CI runners
+// can take well over 100ms to get there; a passing run never waits this long.
+const streamStartTimeout = 5 * time.Second
+
 func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
 	server, err := buildServer(models.Config{})
 	if err != nil {
@@ -264,7 +269,7 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	}
 
 	// Raw SSE follows the same discovery revision gate as standard Events methods.
-	legacyCtx, legacyCancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	legacyCtx, legacyCancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer legacyCancel()
 	legacyReq, _ := http.NewRequestWithContext(legacyCtx, http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`))
 	legacyReq.Header.Set("Content-Type", "application/json")
@@ -310,7 +315,7 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	if !strings.Contains(joined, events.NotifyActive) || !strings.Contains(joined, events.NotifyEvent) {
 		t.Fatalf("expected active and event SSE frames, got: %s", joined)
 	}
-	for _, field := range []string{`"cursor":`, `"truncated":false`, `"heartbeatMs":15`} {
+	for _, field := range []string{`"cursor":`, `"truncated":false`, `"io.modelcontextprotocol/subscriptionId":2`} {
 		if !strings.Contains(joined, field) {
 			t.Fatalf("active SSE frame missing %s: %s", field, joined)
 		}
@@ -565,7 +570,7 @@ func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 	}
 
 	valid := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-a"})
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer cancel()
 	resp, err := call(ctx, valid)
 	if err != nil {
@@ -653,7 +658,7 @@ func TestRawNarrowedEventsStreamBindsCursorToVerifiedCaller(t *testing.T) {
 		t.Fatalf("cross-caller stream response = %s", otherBody.String())
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer cancel()
 	same, err := call(ctx, userA)
 	if err != nil {
@@ -746,7 +751,7 @@ func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
 		t.Fatalf("cross-caller stream response = %s", otherBody.String())
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer cancel()
 	renewed, err := call(ctx, userA2)
 	if err != nil {
@@ -959,5 +964,79 @@ func TestReadOnlyModeStartsNoWebhookPoller(t *testing.T) {
 
 	if hasRunningWebhookDispatcher() {
 		t.Fatal("read-only mode started a webhook dispatcher goroutine")
+	}
+}
+
+// TestEventsHeaderMiddlewareTagsStreamWithRequestID covers the stdio/in-memory
+// transport site; HTTP tags the stream in http_server.go instead.
+func TestEventsHeaderMiddlewareTagsStreamWithRequestID(t *testing.T) {
+	mustID := func(v any) jsonrpc.ID {
+		id, err := jsonrpc.MakeID(v)
+		if err != nil {
+			t.Fatalf("MakeID(%v): %v", v, err)
+		}
+		return id
+	}
+	tests := []struct {
+		name   string
+		method string
+		id     jsonrpc.ID
+		preset any
+		want   any
+	}{
+		{name: "string_id", method: "events/stream", id: mustID("req-1"), want: "req-1"},
+		{name: "integer_id", method: "events/stream", id: mustID(float64(7)), want: int64(7)},
+		{name: "missing_id", method: "events/stream", want: nil},
+		{name: "preset_kept", method: "events/stream", id: mustID("req-2"), preset: "http-id", want: "http-id"},
+		{name: "other_method", method: "events/poll", id: mustID("req-3"), want: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			params := &events.StreamEventsParams{Name: "last9.alert.state_changed", SubscriptionID: tt.preset}
+			req := &mcp.ServerRequest[*events.StreamEventsParams]{Params: params, ID: tt.id}
+			handler := eventsHeaderMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+				return nil, nil
+			})
+			if _, err := handler(context.Background(), tt.method, req); err != nil {
+				t.Fatalf("handler: %v", err)
+			}
+			if params.SubscriptionID != tt.want {
+				t.Fatalf("SubscriptionID = %#v, want %#v", params.SubscriptionID, tt.want)
+			}
+		})
+	}
+}
+
+func TestNormalizedJSONRPCID(t *testing.T) {
+	tests := []struct {
+		name string
+		in   json.RawMessage
+		want any
+	}{
+		{name: "empty", in: nil, want: nil},
+		{name: "whitespace", in: json.RawMessage("  \t\n "), want: nil},
+		{name: "null", in: json.RawMessage("null"), want: nil},
+		{name: "padded_null", in: json.RawMessage(" null "), want: nil},
+		{name: "integer", in: json.RawMessage(" 2 "), want: json.RawMessage("2")},
+		{name: "string", in: json.RawMessage(`"req-1"`), want: json.RawMessage(`"req-1"`)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := normalizedJSONRPCID(tt.in)
+			if tt.want == nil {
+				if got != nil {
+					t.Fatalf("normalizedJSONRPCID(%q) = %#v, want nil", tt.in, got)
+				}
+				return
+			}
+			gotRaw, ok := got.(json.RawMessage)
+			if !ok {
+				t.Fatalf("normalizedJSONRPCID(%q) type = %T, want json.RawMessage", tt.in, got)
+			}
+			wantRaw := tt.want.(json.RawMessage)
+			if string(gotRaw) != string(wantRaw) {
+				t.Fatalf("normalizedJSONRPCID(%q) = %q, want %q", tt.in, gotRaw, wantRaw)
+			}
+		})
 	}
 }

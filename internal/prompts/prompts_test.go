@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "d5db85f623fab8cdf904832dabbe646aadfbdcfbce6f1aa937ff8f4bfd6457da"
+	const want = "7d600183d4a03776cc670f26f38839d66f23ac6e10792f5083ad81eb747c28c4"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -43,6 +43,30 @@ func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 	} {
 		if !strings.Contains(prompts.GetChangeEventsDescription, want) {
 			t.Errorf("get_change_events description missing %q", want)
+		}
+	}
+}
+
+// Each sample is an instant, so short firings need the smallest step the
+// 100-sample cap allows; alert_state_since evals fail without this advice.
+func TestGetAlertRuleStateDescriptionSteersDidItFireToSmallestStep(t *testing.T) {
+	if want := "For “did it fire” use step = floor((end_time - start_time) / 100) + 1"; !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
+		t.Errorf("get_alert_rule_state description missing %q", want)
+	}
+}
+
+// The handler defaults an omitted step, coarsens past 100 samples and returns
+// partial results on timeout; callers must learn each from the description.
+func TestGetAlertRuleStateDescriptionStatesStepDefaultAndPartialResults(t *testing.T) {
+	for _, want := range []string{
+		"set `step` (seconds) too",
+		"Default step: ~25 samples, more for long ranges",
+		"finer steps are coarsened",
+		"Samples can miss firings between steps",
+		"After 60s: partial samples with a Note, or an error if none",
+	} {
+		if !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
+			t.Errorf("get_alert_rule_state description missing %q", want)
 		}
 	}
 }
@@ -135,9 +159,12 @@ var promptDescriptionFiles = map[string]string{
 	"grafana_search_dashboards.md":         prompts.GrafanaSearchDashboardsDescription,
 	"list_dashboard_snapshots.md":          prompts.ListDashboardSnapshotsDescription,
 	"get_loop.md":                          prompts.GetLoopDescription,
+	"get_loop_run.md":                      prompts.GetLoopRunDescription,
 	"get_loops_status.md":                  prompts.GetLoopsStatusDescription,
 	"list_loop_templates.md":               prompts.ListLoopTemplatesDescription,
 	"list_loops.md":                        prompts.ListLoopsDescription,
+	"list_loop_runbooks.md":                prompts.ListLoopRunbooksDescription,
+	"run_loop_runbook.md":                  prompts.RunLoopRunbookDescription,
 	"run_loop.md":                          prompts.RunLoopDescription,
 	"set_loop_lifecycle.md":                prompts.SetLoopLifecycleDescription,
 	"update_loop.md":                       prompts.UpdateLoopDescription,
@@ -262,6 +289,23 @@ func TestServiceLogsRoutesOnlyUntargetedRequestsToPatternTools(t *testing.T) {
 	for _, want := range []string{"Only when there is nothing to search for", "`get_log_patterns` (overview)", "`get_emerging_log_patterns` (new or changed)"} {
 		if !strings.Contains(prompts.GetServiceLogsDescription, want) {
 			t.Errorf("get_service_logs description missing %q", want)
+		}
+	}
+}
+
+// The direct-call wording was eval-measured (atd-001); agents otherwise detour
+// through get_workspace_overview before index-wide attribute discovery.
+func TestLogAttributesRoutesIndexWideDiscoveryDirectly(t *testing.T) {
+	for _, want := range []string{
+		"Call directly to list available log attributes",
+		"skip `get_workspace_overview`",
+		"`get_log_attributes_for_pipeline` scoped to ServiceName",
+		"physical_index:<name> or rehydration_index:<name>",
+		"get_service_profile.log_index_envs",
+		"Never infer index environments from deployment.envs.",
+	} {
+		if !strings.Contains(prompts.GetLogAttributesDescription, want) {
+			t.Errorf("get_log_attributes description missing %q", want)
 		}
 	}
 }
@@ -393,6 +437,8 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 		{"\"function\":{\"$quantile\":[0.99,\"attributes['latency_ms']\"]},\"as\":\"p99\",\"window\":[\"24\",\"hours\"]", "must show a complete day-wise percentile window"},
 		{"\"type\":\"window_aggregate\",\"function\":{\"$quantile\":[0.99,\"attributes['latency_ms']\"]}", "must include the required stage type in the windowed percentile example"},
 		{"Day-wise: exactly ONE get_logs call over the full half-open start_time_iso/end_time_iso range with one window_aggregate; NEVER one call per day; honor requested timezone.", "must require one timezone-aware full-range day-wise call"},
+		{"Bucketed JSON Body ALWAYS: filter→parse→filter→window_aggregate", "must limit the window_aggregate rule to bucketed percentiles"},
+		{"→parse→filter→aggregate.", "must keep aggregate as the path for unbucketed percentiles"},
 		{"Never template/merge/recombine aggregated percentile rows", "must forbid client-side percentile reconstruction"},
 		{"use the canonical anchored numeric `$regex` shown", "must require the deliberate canonical numeric allowlist"},
 		{"excludes non-matching values from percentile calculations; disclose that exclusion in the answer", "must disclose the numeric filter's effect"},
@@ -498,6 +544,18 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 	}
 	if !strings.Contains(desc, `[{"type":"filter","query":{"$and":[{"$eq":["StatusCode","STATUS_CODE_ERROR"]}]}}]`) {
 		t.Error("GetTracesDescription must include its canonical JSON stage-array example")
+	}
+}
+
+// Services record either http.status_code or http.response.status_code, so a
+// hard-coded key silently returns zero rows for the other; agents must discover it.
+func TestGetTracesDescriptionDiscoversHTTPStatusField(t *testing.T) {
+	desc := prompts.GetTracesDescription
+	if !strings.Contains(desc, "HTTP status key varies: `get_trace_attributes_for_pipeline`") {
+		t.Error("GetTracesDescription must route HTTP status filters through scoped field discovery")
+	}
+	if strings.Contains(desc, "attributes['http.status_code']") {
+		t.Error("GetTracesDescription must not hard-code one HTTP status key")
 	}
 }
 
@@ -695,6 +753,16 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 			name:        "get_logs percentile service scope",
 			description: prompts.GetLogsDescription,
 			phrases:     []string{"Before any percentile aggregation, filter `ServiceName` to an exact service named by the user"},
+		},
+		{
+			name:        "get_exceptions first for a named service",
+			description: prompts.GetExceptionsInstructions,
+			phrases:     []string{"Call first, even for a named service/type."},
+		},
+		{
+			name:        "get_service_operations_summary latency ranking omits limit",
+			description: prompts.GetServiceOperationsSummaryDescription,
+			phrases:     []string{"Slowest by latency (p95/p99): ALWAYS omit `limit`", "descending locally, then take the requested count", "Busiest by throughput: pass `limit: N`"},
 		},
 	}
 
@@ -1085,6 +1153,7 @@ func TestWriteToolDescriptionSteerability(t *testing.T) {
 		reason string
 	}{
 		{"net-new", "must name net-new write intent"},
+		{"If the user gives a panel count, `panels` has exactly that many.", "must not add panels beyond a requested count"},
 		{"Create once", "must say create once"},
 		{"update_dashboard", "must name the refine tool"},
 		{"do not call create_dashboard again", "must forbid same-turn re-create"},
@@ -1343,10 +1412,10 @@ func TestCreateToolDescriptionsExplainUnknownOutcome(t *testing.T) {
 		"create_kpi":                      {prompts.CreateKPIDescription, "get_entity_kpis"},
 		"create_alert_group":              {prompts.CreateAlertGroupDescription, "get_alert_groups (alert_group_name)"},
 		"create_notification_channel":     {prompts.CreateNotificationChannelDescription, "get_notification_channels (scope=channels)"},
-		"create_loop":                     {prompts.CreateLoopDescription, "get_loop"},
-		"create_alert_investigation_loop": {prompts.CreateAlertInvestigationLoopDescription, "get_loop"},
-		"create_dashboard_report_loop":    {prompts.CreateDashboardReportLoopDescription, "get_loop"},
-		"create_alert_health_loop":        {prompts.CreateAlertHealthLoopDescription, "get_loop"},
+		"create_loop":                     {prompts.CreateLoopDescription, "list_loops (query)"},
+		"create_alert_investigation_loop": {prompts.CreateAlertInvestigationLoopDescription, "list_loops (query)"},
+		"create_dashboard_report_loop":    {prompts.CreateDashboardReportLoopDescription, "list_loops (query)"},
+		"create_alert_health_loop":        {prompts.CreateAlertHealthLoopDescription, "list_loops (query)"},
 	} {
 		if !strings.Contains(c.desc, createRetrySentence(c.readCall)) {
 			t.Errorf("%s description does not say how to check a create after a timeout: want %q", name, createRetrySentence(c.readCall))

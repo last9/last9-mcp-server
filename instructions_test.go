@@ -483,7 +483,7 @@ func TestSearchDocsInstructionStaysRoutingOnly(t *testing.T) {
 // maxInvestigateInstructionsBytes caps the policy automation sessions receive,
 // near its size: it precedes every tool description and growing it moved
 // log_query evals, so each increase is a reviewed decision.
-const maxInvestigateInstructionsBytes = 3496
+const maxInvestigateInstructionsBytes = 3566
 
 func TestInvestigateInstructionsBounded(t *testing.T) {
 	instructions, _ := initializeOver(t, "investigate")
@@ -604,8 +604,14 @@ func TestLoopAndRUMDescriptionsCarryTheirOwnRules(t *testing.T) {
 		{"create_loop", prompts.CreateLoopDescription, "Create once and keep the returned `loop_id`"},
 		{"create_loop", prompts.CreateLoopDescription, "disabled, simulated draft"},
 		{"create_alert_investigation_loop", prompts.CreateAlertInvestigationLoopDescription, "disabled, simulated draft"},
+		{"create_alert_investigation_loop", prompts.CreateAlertInvestigationLoopDescription, "Create once, keep `loop_id`, and change it with `update_loop`"},
+		{"create_alert_investigation_loop", prompts.CreateAlertInvestigationLoopDescription, "do not enable or go live here"},
 		{"create_dashboard_report_loop", prompts.CreateDashboardReportLoopDescription, "disabled, simulated draft"},
+		{"create_dashboard_report_loop", prompts.CreateDashboardReportLoopDescription, "Create once, keep `loop_id`, and change it with `update_loop`"},
+		{"create_dashboard_report_loop", prompts.CreateDashboardReportLoopDescription, "do not enable or go live here"},
 		{"create_alert_health_loop", prompts.CreateAlertHealthLoopDescription, "disabled, simulated draft"},
+		{"create_alert_health_loop", prompts.CreateAlertHealthLoopDescription, "Create once, keep `loop_id`, and change it with `update_loop`"},
+		{"create_alert_health_loop", prompts.CreateAlertHealthLoopDescription, "do not enable or go live here"},
 		{"update_loop", prompts.UpdateLoopDescription, "never delete and recreate a loop"},
 		{"set_loop_lifecycle", prompts.SetLoopLifecycleDescription, "Ask the user first"},
 		{"set_loop_lifecycle", prompts.SetLoopLifecycleDescription, "`run_loop` (dry run)"},
