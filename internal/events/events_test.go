@@ -2437,17 +2437,11 @@ func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Truncated {
-		t.Fatal("expected truncated result for a batch over maxPollOccurrences")
+	if !result.HasMore {
+		t.Fatal("expected hasMore=true for a batch over maxPollOccurrences")
 	}
-	if got := result.Meta["truncationReason"]; got != "batch_capped" {
-		t.Fatalf("truncationReason = %v, want batch_capped", got)
-	}
-	if got := result.Meta["backfillTool"]; got != "get_change_events" {
-		t.Fatalf("backfillTool = %v, want get_change_events", got)
-	}
-	if hint, _ := result.Meta["hint"].(string); !strings.Contains(hint, "get_change_events") {
-		t.Fatalf("hint = %q, want backfill tool named", hint)
+	if result.Truncated {
+		t.Fatal("expected truncated=false for a batch capped without a gap")
 	}
 
 	if len(result.Events) != maxPollOccurrences {
@@ -2466,6 +2460,58 @@ func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
 		if url, _ := occ.Data["url"].(string); !strings.Contains(url, "/organizations/test-org/") {
 			t.Fatalf("%s url = %q, want deep link for test-org", occ.EventID, url)
 		}
+	}
+}
+
+func TestPollReplayBoundsAndHasMore(t *testing.T) {
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"metric": map[string]any{"event_name": "deploy-old", "event_state": "start", "service_name": "api", "env": "prod"}, "values": [][]any{{float64(base.Add(-10 * time.Minute).Unix()), "1"}}},
+			{"metric": map[string]any{"event_name": "deploy-1", "event_state": "start", "service_name": "api", "env": "prod"}, "values": [][]any{{float64(base.Add(-2 * time.Minute).Unix()), "1"}}},
+			{"metric": map[string]any{"event_name": "deploy-2", "event_state": "start", "service_name": "api", "env": "prod"}, "values": [][]any{{float64(base.Add(-1 * time.Minute).Unix()), "1"}}},
+		})
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return base })
+
+	cursor, err := encodeCursor(cursorState{
+		Version: cursorVersion, Event: EventChangeEventRecorded,
+		SinceMs: base.Add(-15 * time.Minute).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, MaxEvents: -1}); err == nil {
+		t.Fatal("expected error for negative maxEvents")
+	}
+	if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, MaxAgeMs: -1}); err == nil {
+		t.Fatal("expected error for negative maxAgeMs")
+	}
+
+	maxAgeRes, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangeEventRecorded, Cursor: &cursor, MaxAgeMs: int64((5 * time.Minute).Milliseconds()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(maxAgeRes.Events) != 2 {
+		t.Fatalf("maxAgeMs events = %d, want 2 (stale event dropped)", len(maxAgeRes.Events))
+	}
+
+	maxEvtRes, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangeEventRecorded, Cursor: &cursor, MaxAgeMs: int64((5 * time.Minute).Milliseconds()), MaxEvents: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(maxEvtRes.Events) != 1 || !maxEvtRes.HasMore || maxEvtRes.Truncated {
+		t.Fatalf("maxEvents=1 got len=%d hasMore=%v truncated=%v, want len=1 hasMore=true truncated=false",
+			len(maxEvtRes.Events), maxEvtRes.HasMore, maxEvtRes.Truncated)
 	}
 }
 

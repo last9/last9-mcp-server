@@ -61,6 +61,8 @@ func RunStream(
 		Name:      params.Name,
 		Arguments: params.Arguments,
 		Cursor:    params.Cursor,
+		MaxEvents: params.MaxEvents,
+		MaxAgeMs:  params.MaxAgeMs,
 	})
 	if err != nil {
 		return nil, err

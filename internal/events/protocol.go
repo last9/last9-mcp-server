@@ -93,6 +93,8 @@ type PollEventsParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Cursor    *string         `json:"cursor,omitempty"`
+	MaxEvents int             `json:"maxEvents,omitempty"`
+	MaxAgeMs  int64           `json:"maxAgeMs,omitempty"`
 }
 
 // PollEventsResult is the response payload for events/poll.
@@ -115,6 +117,8 @@ type StreamEventsParams struct {
 	Arguments      json.RawMessage `json:"arguments,omitempty"`
 	Cursor         *string         `json:"cursor,omitempty"`
 	HeartbeatMs    int64           `json:"heartbeatMs,omitempty"`
+	MaxEvents      int             `json:"maxEvents,omitempty"`
+	MaxAgeMs       int64           `json:"maxAgeMs,omitempty"`
 	SubscriptionID any             `json:"-"`
 }
 
@@ -139,6 +143,7 @@ type SubscribeEventsParams struct {
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Delivery  DeliveryConfig  `json:"delivery"`
 	Cursor    *string         `json:"cursor,omitempty"`
+	MaxEvents int             `json:"maxEvents,omitempty"`
 	MaxAgeMs  int64           `json:"maxAgeMs,omitempty"`
 	TTLMs     int64           `json:"ttlMs,omitempty"`
 }

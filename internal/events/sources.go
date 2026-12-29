@@ -174,6 +174,16 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	if err != nil {
 		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
 	}
+	if params.MaxEvents < 0 {
+		return nil, NewEventsError(CodeInvalidParams, "maxEvents must be non-negative")
+	}
+	if params.MaxAgeMs < 0 {
+		return nil, NewEventsError(CodeInvalidParams, "maxAgeMs must be non-negative")
+	}
+	batchLimit := maxPollOccurrences
+	if params.MaxEvents > 0 && params.MaxEvents < batchLimit {
+		batchLimit = params.MaxEvents
+	}
 
 	rawCursor := ""
 	if params.Cursor != nil {
@@ -214,7 +224,10 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 
 	identity, _ := auth.CallerIdentityFromContext(ctx)
-	flightKey := pollFlightKey(pollFlightInput{name: params.Name, args: argsMap, cursor: rawCursor, identity: identity})
+	flightKey := pollFlightKey(pollFlightInput{
+		name: params.Name, args: argsMap, cursor: rawCursor, identity: identity,
+		maxEvents: params.MaxEvents, maxAgeMs: params.MaxAgeMs,
+	})
 	call, leader := m.acquireFlight(flightKey)
 	if !leader {
 		select {
@@ -241,20 +254,21 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 			truncationReason = "state_overflow"
 		}
 	}
-	occurrences, nextCursorStr, capped, err := m.finalizePollBatch(occurrences, prev, nextState)
+	if params.MaxAgeMs > 0 {
+		cutoff := now.Add(-time.Duration(params.MaxAgeMs) * time.Millisecond)
+		occurrences = filterOccurrencesMaxAge(occurrences, cutoff)
+	}
+	occurrences, nextCursorStr, hasMore, err := m.finalizePollBatch(occurrences, prev, nextState, batchLimit)
 	if err != nil {
 		call.err = err
 		return nil, err
 	}
-	if capped && truncationReason == "" {
-		truncationReason = "batch_capped"
-	}
-	truncated = truncated || capped
 	res := &PollEventsResult{
 		ResultType: "complete",
 		Events:     occurrences,
 		Cursor:     &nextCursorStr,
 		Truncated:  truncated,
+		HasMore:    hasMore,
 		NextPollMs: m.defaultPollMs,
 	}
 	if params.Name == EventChangelogPublished {
@@ -315,9 +329,23 @@ func parseOccurrences(occurrences []EventOccurrence) []parsedOccurrence {
 	return parsed
 }
 
-func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, terminal cursorState) ([]EventOccurrence, string, bool, error) {
+func filterOccurrencesMaxAge(occurrences []EventOccurrence, cutoff time.Time) []EventOccurrence {
+	kept := make([]EventOccurrence, 0, len(occurrences))
+	for _, occ := range occurrences {
+		ts := parseRFC3339Nano(occ.Timestamp)
+		if !ts.ok || !ts.ts.Before(cutoff) {
+			kept = append(kept, occ)
+		}
+	}
+	return kept
+}
+
+func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, terminal cursorState, limit int) ([]EventOccurrence, string, bool, error) {
 	if occurrences == nil {
 		occurrences = []EventOccurrence{}
+	}
+	if limit <= 0 || limit > maxPollOccurrences {
+		limit = maxPollOccurrences
 	}
 	parsed := parseOccurrences(occurrences)
 	if refetchesHistoricalOccurrences(previous.Event) {
@@ -330,9 +358,9 @@ func (m *Manager) finalizePollBatch(occurrences []EventOccurrence, previous, ter
 		}
 		return parsed[i].occ.EventID < parsed[j].occ.EventID
 	})
-	capped := len(parsed) > maxPollOccurrences
+	capped := len(parsed) > limit
 	if capped {
-		parsed = parsed[:maxPollOccurrences]
+		parsed = parsed[:limit]
 	}
 	result := occurrences[:len(parsed)]
 	for i := range parsed {
@@ -765,15 +793,17 @@ func (m *Manager) releaseFlight(key string, call *inflightPoll) {
 }
 
 type pollFlightInput struct {
-	name     string
-	args     map[string]any
-	cursor   string
-	identity auth.CallerIdentity
+	name      string
+	args      map[string]any
+	cursor    string
+	identity  auth.CallerIdentity
+	maxEvents int
+	maxAgeMs  int64
 }
 
 func pollFlightKey(in pollFlightInput) string {
 	encoded, _ := json.Marshal(in.args)
-	return in.name + "|" + string(encoded) + "|" + in.cursor + "|" + hex.EncodeToString(in.identity[:])
+	return fmt.Sprintf("%s|%s|%s|%s|%d|%d", in.name, encoded, in.cursor, hex.EncodeToString(in.identity[:]), in.maxEvents, in.maxAgeMs)
 }
 
 func (m *Manager) pollSource(ctx context.Context, in pollSourceInput) ([]EventOccurrence, cursorState, error) {
