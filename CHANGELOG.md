@@ -9,11 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `set_notification_timezone` sets or resets a channel's or the organization's alert timezone with readback; `get_notification_channels` shows configured, effective and inherited timezones and previews sample firing, repeat and recovery times plus which channels an organization default would change; `create_notification_channel` accepts `timezone` (#1044).
+- MCP Events adds `events/subscriptions/list`, which returns each webhook subscription's callback, status, delivery health, last error and failure count but never its signing secret or sealed caller token, and `events/test`, which sends one signed synthetic event (`data.synthetic: true`) to a subscription's callback and reports whether it was delivered and, if not, why. `events/test` is a write and is not served under `--read-only`; on a backend without webhook subscriptions it reports the capability as unavailable instead of "subscription not found", and when the API's response is lost (504, dropped connection) it reports the outcome as unknown and points to `events/subscriptions/list` and the callback before a retry, which would send another event (#1055).
 
 ### Fixed
+- **Breaking:** In `--http` mode, `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe` requests that name an event must send a matching `Mcp-Name` header, as SEP-3415 requires. A missing, mismatched or undecodable header is rejected before the user-token check with HTTP `400` and JSON-RPC `HeaderMismatch` (`-32020`), instead of passing (missing) or returning `-32602` (mismatched). The header may use the SEP-2243 `=?base64?...?=` form with the standard Base64 alphabet (#1071).
 - A log index ID looked up in a region with no index settings now says to confirm the region, instead of reporting only that the index was not found (#873).
 - Log index resolution now reports unavailable upstream settings when a successful physical or rehydration settings response has no body, instead of misreporting explicitly requested indexes as unknown (#873).
 - `events/stream` notifications now match the SEP-3415 shapes, so spec-following clients can track push streams. Every frame's `_meta["io.modelcontextprotocol/subscriptionId"]`, and the final `events/stream` result's, is the stream request's own JSON-RPC `id` over stdio and HTTP. `notifications/events/error` nests `code`, `message` and `data` under `error`. A rejected token (HTTP 401/403) or an event that is no longer served ends the stream with `notifications/events/terminated`, while other upstream failures still send a retryable `error`. A mid-stream gap (`state_overflow`, `cursor_expired`) sends one fresh `notifications/events/active` with `truncated: true` and then resumes from the new cursor, so the stream keeps delivering events and heartbeats, and the granted `heartbeatMs` is never shorter than the poll interval (#1065).
+
+### Changed
+- `validate_dashboard` and `preview_dashboard` run panel queries concurrently (up to 10 at a time) instead of one after another, resolve each log index once per run, and reuse compiled dashboard schemas; reports, panel order and error classification are unchanged (#992).
 
 ## [0.28.0] - 2026-12-28
 

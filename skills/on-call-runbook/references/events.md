@@ -12,6 +12,7 @@ Last9 implements the SEP-3415 MCP Events extension (`io.modelcontextprotocol/eve
 - **`poll` (`events/poll`)**: Best for stateless, cron, or turn-based agents.
 - **`push` (`events/stream`)**: Best for live stdio or SSE sessions receiving `notifications/events/event`.
 - **`webhook` (`events/subscribe` / `events/unsubscribe`)**: Best for headless cloud workflows with a public HTTPS endpoint and Standard Webhooks (`whsec_`) HMAC-SHA256 verification. Omitted automatically in read-only mode; fall back to `poll` or `push`. `events/subscribe` returns `effectiveTtlMs`; `cappedByTokenExpiry: true` means the subscription ends with your access token, so resubscribe with a fresh token before `refreshBefore`.
+- **Managing webhooks**: `events/subscriptions/list` returns each subscription's `id`, `eventName`, `callbackUrl`, `status`, `deliveryStatus`, and `lastError` and `failureCount` once a delivery has failed, never its secret. `events/test` with `{"id": ...}` sends one signed synthetic event (`data.synthetic: true`) with a fresh event ID to that callback and reports `delivered`, plus `error` when it failed; it is omitted in read-only mode.
 
 ## 3. Cursor & Bootstrap Behavior
 
