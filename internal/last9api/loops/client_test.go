@@ -538,6 +538,30 @@ func TestDecodeLastRunKeepsRunWhenNewFieldsAreMistyped(t *testing.T) {
 	}
 }
 
+// The API reports a refusal as a string or as an object under "error"; either way the
+// message is its text, never the raw JSON body.
+func TestRejectionOf_ErrorShapes(t *testing.T) {
+	cases := []struct {
+		body, wantMessage, wantCode string
+	}{
+		{`{"error":"forbidden"}`, "forbidden", ""},
+		{`{"error":{"code":"no_role","message":"viewer cannot test"}}`, "viewer cannot test", "no_role"},
+		{`{"code":"no_role","message":"viewer cannot test"}`, "viewer cannot test", "no_role"},
+		{`plain text refusal`, "plain text refusal", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.body, func(t *testing.T) {
+			rejection, ok := RejectionOf(&utils.UpstreamHTTPError{StatusCode: http.StatusForbidden, Body: tc.body})
+			if !ok {
+				t.Fatal("RejectionOf did not recognise a 403")
+			}
+			if rejection.Message != tc.wantMessage || rejection.Code != tc.wantCode {
+				t.Fatalf("rejection = %+v, want message %q code %q", rejection, tc.wantMessage, tc.wantCode)
+			}
+		})
+	}
+}
+
 func TestRejectionOf_RedactsSecretsHiddenByJSONEscapes(t *testing.T) {
 	err := &utils.UpstreamHTTPError{StatusCode: http.StatusConflict, Body: `{"error":{"code":"x",` +
 		`"message":"see https:\/\/internal.example\/x \u0042earer abc.def.ghi-secret",` +
