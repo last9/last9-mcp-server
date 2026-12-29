@@ -108,16 +108,26 @@ func computeGetMetricStatus(ctx context.Context, client *http.Client, queryCfg m
 	}
 
 	ageQuery := fmt.Sprintf("time() - timestamp(%s[%s])", sel, dur)
-	ages, err := queryInstantValues(ctx, client, queryCfg, ageQuery, endTime)
+	var (
+		ages     []float64
+		interval *float64
+	)
+	err = utils.RunOrdered(ctx,
+		func(ctx context.Context) error {
+			var err error
+			ages, err = queryInstantValues(ctx, client, queryCfg, ageQuery, endTime)
+			return err
+		},
+		func(ctx context.Context) error {
+			var err error
+			interval, err = inferIntervalSeconds(ctx, client, queryCfg, sel, dur, endTime)
+			return err
+		},
+	)
 	if err != nil {
 		return GetMetricStatusResult{}, err
 	}
 	lastAge := minPositiveOrZero(ages)
-
-	interval, err := inferIntervalSeconds(ctx, client, queryCfg, sel, dur, endTime)
-	if err != nil {
-		return GetMetricStatusResult{}, err
-	}
 
 	status := GetMetricStatusResult{
 		Live:                    true,

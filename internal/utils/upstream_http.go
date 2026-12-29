@@ -38,6 +38,16 @@ const CredentialKeyAlternation = `token|api[_.-]?key|secret|password|authorizati
 // SanitizeUpstreamBody redacts URLs/credentials, strips controls, and bounds size
 // so 400 bodies can be relayed to the model without leaking internals.
 func SanitizeUpstreamBody(raw string) string {
+	cleaned := RedactUpstreamText(raw)
+	if len(cleaned) > UpstreamBodyLimit {
+		cleaned = strings.ToValidUTF8(cleaned[:UpstreamBodyLimit], "") + "… (truncated)"
+	}
+	return cleaned
+}
+
+// RedactUpstreamText is SanitizeUpstreamBody without the size bound, for callers
+// that apply their own documented limit.
+func RedactUpstreamText(raw string) string {
 	cleaned := upstreamBodyURLPattern.ReplaceAllString(raw, "[redacted-url]")
 	cleaned = upstreamBodyBearerPattern.ReplaceAllString(cleaned, "[redacted-credential]")
 	cleaned = upstreamBodySecretPattern.ReplaceAllString(cleaned, "[redacted-credential]")
@@ -52,11 +62,7 @@ func SanitizeUpstreamBody(raw string) string {
 		}
 		return r
 	}, cleaned)
-	cleaned = strings.Join(strings.Fields(cleaned), " ")
-	if len(cleaned) > UpstreamBodyLimit {
-		cleaned = strings.ToValidUTF8(cleaned[:UpstreamBodyLimit], "") + "… (truncated)"
-	}
-	return cleaned
+	return strings.Join(strings.Fields(cleaned), " ")
 }
 
 // UpstreamHTTPError is the typed form of a non-OK upstream response; use errors.As to

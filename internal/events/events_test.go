@@ -24,6 +24,7 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 )
@@ -61,8 +62,8 @@ func TestCatalogToolsetGatingAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(allListed.Events) != 7 {
-		t.Fatalf("all events = %d, want 7", len(allListed.Events))
+	if len(allListed.Events) != 8 {
+		t.Fatalf("all events = %d, want 8", len(allListed.Events))
 	}
 	if _, err := allMgr.List(context.Background(), "bad-cursor"); err == nil {
 		t.Fatal("expected invalid cursor error")
@@ -467,6 +468,76 @@ func TestPollDoesNotCoalesceDifferentCallers(t *testing.T) {
 	}
 }
 
+func TestInvestigationCompletedDescriptorIsWebhookOnly(t *testing.T) {
+	alerts, err := toolsets.Parse("alerts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs, err := toolsets.Parse("logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor, ok := LookupDescriptor(alerts, false, EventInvestigationCompleted)
+	if !ok {
+		t.Fatal("alerts toolset does not offer last9.investigation.completed")
+	}
+	if !slices.Equal(descriptor.Delivery, []string{DeliveryModeWebhook}) {
+		t.Fatalf("delivery = %v, want [webhook]", descriptor.Delivery)
+	}
+	bootstrap, _ := descriptor.Meta["bootstrapBehavior"].(string)
+	if strings.Contains(bootstrap, "events/poll without a cursor") || strings.Contains(bootstrap, changelogPageURL) {
+		t.Fatalf("bootstrapBehavior = %q, want webhook-only guidance", bootstrap)
+	}
+	// The descriptor is served to every client from events/list, so it must use
+	// public product names only.
+	served, err := json.Marshal(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(served)), "supervisor") {
+		t.Fatalf("served descriptor names an internal codename: %s", served)
+	}
+	if _, ok := LookupDescriptor(logs, false, EventInvestigationCompleted); ok {
+		t.Fatal("logs toolset offers last9.investigation.completed")
+	}
+	if _, ok := LookupDescriptor(alerts, true, EventInvestigationCompleted); ok {
+		t.Fatal("read-only server offers a webhook-only event it cannot subscribe to")
+	}
+}
+
+func TestPollDoesNotCoalesceDifferentSinceWindows(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		started <- struct{}{}
+		<-release
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []any{}})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	now := time.Now().UTC()
+	done := make(chan struct{}, 2)
+	for _, ago := range []time.Duration{10 * time.Minute, 20 * time.Minute} {
+		go func(since string) {
+			defer func() { done <- struct{}{} }()
+			if _, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Since: since}); err != nil {
+				t.Errorf("Poll(since=%s): %v", since, err)
+			}
+		}(now.Add(-ago).Format(time.RFC3339))
+	}
+	<-started
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("polls with different since windows were coalesced")
+	}
+	close(release)
+	<-done
+	<-done
+}
+
 func TestPollRebaselinesOverflowedAlertState(t *testing.T) {
 	for _, count := range []int{maxStateEntries, maxStateEntries + 1} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
@@ -598,15 +669,22 @@ func TestPollCapResultCursorDoesNotSkipUndeliveredOccurrence(t *testing.T) {
 
 	t.Run("push", func(t *testing.T) {
 		mgr.SetStreamTimingForTests(1, 1000)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		// The sender cancels once every event arrives; the timeout is only a backstop for -race.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		sender := &recordingSender{}
 		canceling := &cancelAfterEventsSender{sender: sender, cancel: cancel, count: len(rules)}
 		if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged, Cursor: &cursor}, canceling); err != nil {
 			t.Fatal(err)
 		}
-		if got := len(sender.params) - 1; got != len(rules) {
-			t.Fatalf("pushed events = %d, want %d", got, len(rules))
+		pushed := 0
+		for _, method := range sender.snapshot() {
+			if method == NotifyEvent {
+				pushed++
+			}
+		}
+		if pushed != len(rules) {
+			t.Fatalf("pushed events = %d, want %d", pushed, len(rules))
 		}
 	})
 
@@ -694,8 +772,14 @@ func TestPollCapResumesBeyondSeenIDCapacity(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if got := len(sender.snapshot()) - 1; got != eventCount {
-			t.Fatalf("unique pushed events = %d, want %d", got, eventCount)
+		pushed := 0
+		for _, method := range sender.snapshot() {
+			if method == NotifyEvent {
+				pushed++
+			}
+		}
+		if pushed != eventCount {
+			t.Fatalf("unique pushed events = %d, want %d", pushed, eventCount)
 		}
 	})
 
@@ -1717,6 +1801,75 @@ func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
 	}
 }
 
+func TestSubscribeToWebhookOnlyEventWithoutCursorOrSince(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
+	before := time.Now().UnixMilli()
+	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name:     EventInvestigationCompleted,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+	})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	if sub.Cursor == nil {
+		t.Fatal("subscription has no starting cursor")
+	}
+	state, _, err := mgr.decodeCursorForOwner(*sub.Cursor, EventInvestigationCompleted, time.Now(), mgr.cursorOwner(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.SinceMs < before {
+		t.Fatalf("cursor starts at %d, want subscription time (>= %d)", state.SinceMs, before)
+	}
+}
+
+func TestSubscribeWebhookOnlyEventRebaselinesExpiredCursor(t *testing.T) {
+	now := time.Unix(1765965600, 0).UTC()
+	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr.SetClockForTests(func() time.Time { return now })
+	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
+	owner := mgr.cursorOwner(context.Background())
+
+	for _, tc := range []struct {
+		name          string
+		sinceMs       int64
+		wantTruncated bool
+		wantSinceMs   int64
+	}{
+		{name: "current", sinceMs: now.Add(-time.Hour).UnixMilli(), wantSinceMs: now.Add(-time.Hour).UnixMilli()},
+		{name: "expired", sinceMs: now.Add(-cursorRetention - time.Minute).UnixMilli(), wantTruncated: true, wantSinceMs: now.UnixMilli()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			supplied, err := encodeCursor(cursorState{
+				Version: cursorVersion, Event: EventInvestigationCompleted, Owner: owner,
+				SinceMs: tc.sinceMs, State: map[string]string{},
+			}, mgr.cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+				Name:     EventInvestigationCompleted,
+				Cursor:   &supplied,
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+			})
+			if err != nil {
+				t.Fatalf("Subscribe: %v", err)
+			}
+			if sub.Truncated != tc.wantTruncated {
+				t.Fatalf("truncated = %v, want %v", sub.Truncated, tc.wantTruncated)
+			}
+			state, _, err := mgr.decodeCursorForOwner(*sub.Cursor, EventInvestigationCompleted, now, owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.SinceMs != tc.wantSinceMs {
+				t.Fatalf("cursor starts at %d, want %d", state.SinceMs, tc.wantSinceMs)
+			}
+		})
+	}
+}
+
 func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "cursor-order"}, nil)
 	previous := cursorState{
@@ -2138,6 +2291,10 @@ func TestCatalogOffersWebhookDeliveryOnlyWhenWritable(t *testing.T) {
 		{readOnly: true, want: []string{DeliveryModePoll, DeliveryModePush}},
 	} {
 		for _, descriptor := range CatalogFor(nil, tc.readOnly) {
+			// TestInvestigationCompletedDescriptorIsWebhookOnly covers the webhook-only event.
+			if descriptor.Name == EventInvestigationCompleted {
+				continue
+			}
 			if !slices.Equal(descriptor.Delivery, tc.want) {
 				t.Errorf("readOnly=%v %s delivery = %v, want %v", tc.readOnly, descriptor.Name, descriptor.Delivery, tc.want)
 			}
@@ -2218,14 +2375,14 @@ func TestServiceDeviationMaxServicesMatchesAPMLimit(t *testing.T) {
 
 func TestCatalogDescriptorAXMetadataAndToolsetFiltering(t *testing.T) {
 	catalog := CatalogFor(nil, false)
-	if len(catalog) != 7 {
-		t.Fatalf("len(catalog) = %d, want 7", len(catalog))
+	if len(catalog) != 8 {
+		t.Fatalf("len(catalog) = %d, want 8", len(catalog))
 	}
 	for _, d := range catalog {
 		if got, _ := d.Meta["referenceUri"].(string); got != "last9://reference/events" {
 			t.Fatalf("%s referenceUri = %q, want last9://reference/events", d.Name, got)
 		}
-		if got, _ := d.Meta["bootstrapBehavior"].(string); !strings.Contains(got, "events: []") {
+		if got, _ := d.Meta["bootstrapBehavior"].(string); SupportsDelivery(d, DeliveryModePoll) && !strings.Contains(got, "events: []") {
 			t.Fatalf("%s missing bootstrapBehavior hint: %q", d.Name, got)
 		}
 		if _, ok := d.PayloadSchema["properties"].(map[string]any)["url"]; !ok {
@@ -2498,5 +2655,622 @@ func TestManagerReadOnlyWebhookMutationsReturnUnsupported(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("expected 0 upstream HTTP calls in read-only mode, got %d", hits.Load())
+	}
+}
+
+func TestRunStreamSpecConformance(t *testing.T) {
+	t.Run("request_id_nested_error_no_terminated_on_cancel_and_heartbeat_clamp", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) >= 2 {
+				http.Error(w, "upstream down", http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": []any{},
+			})
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetStreamTimingForTests(50, 10)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		sender := &recordingSender{}
+		const reqID = "stream-req-42"
+		if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			HeartbeatMs:    10,
+			SubscriptionID: reqID,
+		}, &cancelOnMethodSender{recordingSender: sender, cancel: cancel, method: NotifyError, count: 1}); err != nil {
+			t.Fatal(err)
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		if len(sender.events) < 2 {
+			t.Fatalf("events = %v, want active and error", sender.events)
+		}
+		if sender.events[0] != NotifyActive {
+			t.Fatalf("first method = %q, want %q", sender.events[0], NotifyActive)
+		}
+		active := sender.params[0].(ActiveNotificationParams)
+		if active.Meta[SubscriptionIDMetaKey] != reqID {
+			t.Fatalf("active subscriptionId = %v, want %q", active.Meta[SubscriptionIDMetaKey], reqID)
+		}
+		if active.HeartbeatMs < 50 {
+			t.Fatalf("active heartbeatMs = %d, want clamped >= 50", active.HeartbeatMs)
+		}
+		sawError := false
+		for i, method := range sender.events {
+			switch method {
+			case NotifyError:
+				sawError = true
+				errParams := sender.params[i].(ErrorNotificationParams)
+				if errParams.Error.Code == 0 || errParams.Error.Message == "" {
+					t.Fatalf("error params = %+v, want nested error.code and error.message", errParams)
+				}
+				if errParams.Meta[SubscriptionIDMetaKey] != reqID {
+					t.Fatalf("error subscriptionId = %v, want %q", errParams.Meta[SubscriptionIDMetaKey], reqID)
+				}
+			case NotifyTerminated:
+				t.Fatalf("client cancel must not emit %s, got events=%v", NotifyTerminated, sender.events)
+			}
+		}
+		if !sawError {
+			t.Fatalf("events = %v, want %s", sender.events, NotifyError)
+		}
+	})
+
+	t.Run("mid_stream_auth_revoked_emits_terminated_with_error", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) >= 2 {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": []any{},
+			})
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetStreamTimingForTests(10, 1000)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+
+		sender := &recordingSender{}
+		res, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: "auth-req-9",
+		}, sender)
+		if err != nil {
+			t.Fatalf("RunStream err = %v, want nil with terminated notification", err)
+		}
+		if res.ResultType != "complete" {
+			t.Fatalf("resultType = %q, want complete", res.ResultType)
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		if len(sender.events) != 2 || sender.events[0] != NotifyActive || sender.events[1] != NotifyTerminated {
+			t.Fatalf("events = %v, want [active terminated]", sender.events)
+		}
+		term := sender.params[1].(TerminatedNotificationParams)
+		if term.Error.Code != CodeForbidden || term.Error.Message == "" {
+			t.Fatalf("terminated error = %+v, want code %d and message", term.Error, CodeForbidden)
+		}
+		if term.Meta[SubscriptionIDMetaKey] != "auth-req-9" {
+			t.Fatalf("terminated subscriptionId = %v, want auth-req-9", term.Meta[SubscriptionIDMetaKey])
+		}
+	})
+
+	t.Run("mid_stream_batch_capped_does_not_emit_active", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			n := calls.Add(1)
+			rules := []map[string]any{}
+			if n >= 2 {
+				for i := range maxPollOccurrences + 2 {
+					rules = append(rules, map[string]any{
+						"alert_group_id": "ag",
+						"rule_id":        fmt.Sprintf("r-%03d", i),
+						"rule_name":      "Rule",
+						"state":          "firing",
+						"alerts":         []any{},
+					})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": rules,
+			})
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetStreamTimingForTests(10, 1000)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		sender := &recordingSender{}
+		canceling := &cancelAfterEventsSender{sender: sender, cancel: cancel, count: 1}
+		if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: int64(7),
+		}, canceling); err != nil {
+			t.Fatal(err)
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		activeCount := 0
+		for _, method := range sender.events {
+			if method == NotifyActive {
+				activeCount++
+			}
+		}
+		if activeCount != 1 {
+			t.Fatalf("events=%v activeCount=%d, want 1 (batch_capped must not emit mid-stream active)", sender.events, activeCount)
+		}
+	})
+
+	t.Run("mid_stream_state_overflow_emits_active_with_truncated_true", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			n := calls.Add(1)
+			rules := []map[string]any{}
+			if n >= 2 {
+				for i := range maxStateEntries + 5 {
+					rules = append(rules, map[string]any{
+						"alert_group_id": "ag",
+						"rule_id":        fmt.Sprintf("r-%04d", i),
+						"rule_name":      "Rule",
+						"state":          "firing",
+						"alerts":         []any{},
+					})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": rules,
+			})
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetStreamTimingForTests(10, 1000)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		sender := &recordingSender{}
+		if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: int64(8),
+		}, &cancelOnMethodSender{recordingSender: sender, cancel: cancel, method: NotifyActive, count: 2}); err != nil {
+			t.Fatal(err)
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		activeCount := 0
+		sawTruncatedActive := false
+		for i, method := range sender.events {
+			if method == NotifyActive {
+				activeCount++
+				ap := sender.params[i].(ActiveNotificationParams)
+				if ap.Meta[SubscriptionIDMetaKey] != int64(8) {
+					t.Fatalf("active subscriptionId = %v, want 8", ap.Meta[SubscriptionIDMetaKey])
+				}
+				if i > 0 && ap.Truncated {
+					sawTruncatedActive = true
+				}
+			}
+		}
+		if activeCount < 2 || !sawTruncatedActive {
+			t.Fatalf("events=%v activeCount=%d sawTruncatedActive=%v, want mid-stream active(truncated=true)", sender.events, activeCount, sawTruncatedActive)
+		}
+	})
+
+	t.Run("mid_stream_overflow_active_carries_recovery_cursor", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			rules      int
+			wantActive int
+		}{
+			{name: "under_cap", rules: maxStateEntries - 1, wantActive: 1},
+			{name: "over_cap", rules: maxStateEntries + 1, wantActive: 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var calls atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					rules := []map[string]any{}
+					if calls.Add(1) >= 2 {
+						for i := range tc.rules {
+							rules = append(rules, map[string]any{
+								"alert_group_id": "ag",
+								"rule_id":        fmt.Sprintf("r-%04d", i),
+								"rule_name":      "Rule",
+								"state":          "normal",
+								"alerts":         []any{},
+							})
+						}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"timestamp": 1765965600, "window": 900, "alert_rules": rules,
+					})
+				}))
+				defer srv.Close()
+
+				var clockTicks atomic.Int64
+				base := time.Unix(1765965600, 0).UTC()
+				mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+				mgr.SetClockForTests(func() time.Time {
+					return base.Add(time.Duration(clockTicks.Add(1)) * 25 * time.Millisecond)
+				})
+				mgr.SetStreamTimingForTests(10, 40)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+
+				sender := &recordingSender{}
+				if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+					Name:           EventAlertStateChanged,
+					SubscriptionID: "overflow-cursor-1",
+				}, &cancelOnMethodSender{recordingSender: sender, cancel: cancel, method: NotifyHeartbeat, count: 2}); err != nil {
+					t.Fatal(err)
+				}
+
+				sender.mu.Lock()
+				defer sender.mu.Unlock()
+				var actives []ActiveNotificationParams
+				for i, method := range sender.events {
+					if method == NotifyActive {
+						actives = append(actives, sender.params[i].(ActiveNotificationParams))
+					}
+				}
+				if len(actives) != tc.wantActive {
+					t.Fatalf("events=%v active=%d, want %d", sender.events, len(actives), tc.wantActive)
+				}
+				if tc.wantActive < 2 {
+					return
+				}
+				initial, gap := actives[0].Cursor, actives[1].Cursor
+				if initial == nil || gap == nil {
+					t.Fatalf("active cursors = %v, %v, want both set", initial, gap)
+				}
+				if *gap == *initial {
+					t.Fatalf("gap active cursor = %q, want a fresh recovery cursor, not the initial one", *gap)
+				}
+			})
+		}
+	})
+
+	t.Run("mid_stream_cursor_expiry_advances_cursor_and_delivers_next_alert", func(t *testing.T) {
+		var expired, fireAlert atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			state := "normal"
+			if fireAlert.Load() {
+				state = "firing"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600,
+				"window":    900,
+				"alert_rules": []map[string]any{{
+					"alert_group_id": "ag-exp",
+					"rule_id":        "r-exp",
+					"rule_name":      "Expiry Rule",
+					"state":          state,
+					"alerts":         []any{},
+				}},
+			})
+		}))
+		defer srv.Close()
+
+		base := time.Unix(1765965600, 0).UTC()
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetClockForTests(func() time.Time {
+			if expired.Load() {
+				return base.Add(25 * time.Hour)
+			}
+			return base
+		})
+		mgr.SetStreamTimingForTests(10, 5000)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		sender := &recordingSender{}
+		hook := &callbackSender{
+			recordingSender: sender,
+			onSend: func(method string, _ any) {
+				if method == NotifyActive {
+					if !expired.Load() {
+						expired.Store(true)
+					} else {
+						fireAlert.Store(true)
+					}
+				} else if method == NotifyEvent {
+					cancel()
+				}
+			},
+		}
+		res, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: "expiry-req-1",
+		}, hook)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Meta[SubscriptionIDMetaKey] != "expiry-req-1" {
+			t.Fatalf("result _meta[%s] = %v, want expiry-req-1", SubscriptionIDMetaKey, res.Meta[SubscriptionIDMetaKey])
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		activeCount, eventCount := 0, 0
+		for i, method := range sender.events {
+			switch method {
+			case NotifyActive:
+				activeCount++
+				if i > 0 && !sender.params[i].(ActiveNotificationParams).Truncated {
+					t.Fatalf("mid-stream active must be truncated=true, got %+v", sender.params[i])
+				}
+			case NotifyEvent:
+				eventCount++
+			}
+		}
+		if activeCount != 2 || eventCount != 1 {
+			t.Fatalf("events=%v activeCount=%d eventCount=%d, want 2 active and 1 alert event", sender.events, activeCount, eventCount)
+		}
+	})
+
+	t.Run("steady_state_overflow_sends_no_repeated_active_and_heartbeats_continue", func(t *testing.T) {
+		rules := make([]map[string]any, 0, maxStateEntries+5)
+		for i := range maxStateEntries + 5 {
+			rules = append(rules, map[string]any{
+				"alert_group_id": "ag",
+				"rule_id":        fmt.Sprintf("r-%04d", i),
+				"rule_name":      "Rule",
+				"state":          "firing",
+				"alerts":         []any{},
+			})
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": rules,
+			})
+		}))
+		defer srv.Close()
+
+		var clockTicks atomic.Int64
+		base := time.Unix(1765965600, 0).UTC()
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetClockForTests(func() time.Time {
+			return base.Add(time.Duration(clockTicks.Add(1)) * 25 * time.Millisecond)
+		})
+		mgr.SetStreamTimingForTests(10, 40)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		sender := &recordingSender{}
+		res, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: "overflow-req-1",
+		}, &cancelOnMethodSender{recordingSender: sender, cancel: cancel, method: NotifyHeartbeat, count: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Meta[SubscriptionIDMetaKey] != "overflow-req-1" {
+			t.Fatalf("result _meta[%s] = %v, want overflow-req-1", SubscriptionIDMetaKey, res.Meta[SubscriptionIDMetaKey])
+		}
+
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		activeCount, heartbeatCount := 0, 0
+		for _, method := range sender.events {
+			switch method {
+			case NotifyActive:
+				activeCount++
+			case NotifyHeartbeat:
+				heartbeatCount++
+			}
+		}
+		if activeCount != 1 || heartbeatCount < 2 {
+			t.Fatalf("events=%v activeCount=%d heartbeatCount=%d, want 1 active and >=2 heartbeats", sender.events, activeCount, heartbeatCount)
+		}
+	})
+
+	t.Run("mid_stream_overflow_gap_with_events_reconnect_recovers_batch", func(t *testing.T) {
+		const totalRules = maxStateEntries + 5
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			rules := []map[string]any{}
+			if calls.Add(1) >= 2 {
+				for i := range totalRules {
+					rules = append(rules, map[string]any{
+						"alert_group_id": "ag",
+						"rule_id":        fmt.Sprintf("r-%04d", i),
+						"rule_name":      "Rule",
+						"state":          "firing",
+						"alerts":         []any{},
+					})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600, "window": 900, "alert_rules": rules,
+			})
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+		mgr.SetStreamTimingForTests(10, 5000)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		var gapCursor *string
+		var activeSeen atomic.Int32
+		sender := &recordingSender{}
+		hook := &callbackSender{
+			recordingSender: sender,
+			onSend: func(method string, params any) {
+				if method == NotifyActive && activeSeen.Add(1) == 2 {
+					ap := params.(ActiveNotificationParams)
+					gapCursor = ap.Cursor
+					cancel()
+				}
+			},
+		}
+		if _, err := RunStream(ctx, mgr, &StreamEventsParams{
+			Name:           EventAlertStateChanged,
+			SubscriptionID: "gap-reconnect-1",
+		}, hook); err != nil {
+			t.Fatal(err)
+		}
+		if gapCursor == nil {
+			t.Fatalf("did not capture mid-stream gap cursor")
+		}
+
+		// Reconnect from the gap active frame's cursor and drain all pages.
+		received := map[string]struct{}{}
+		reconnectCursor := gapCursor
+		for range 10 {
+			polled, err := mgr.Poll(context.Background(), &PollEventsParams{
+				Name:   EventAlertStateChanged,
+				Cursor: reconnectCursor,
+			})
+			if err != nil {
+				t.Fatalf("reconnect Poll failed: %v", err)
+			}
+			for _, ev := range polled.Events {
+				if id, ok := ev.Data["rule_id"].(string); ok {
+					received[id] = struct{}{}
+				}
+			}
+			reconnectCursor = polled.Cursor
+			if len(polled.Events) == 0 {
+				break
+			}
+		}
+		if len(received) != totalRules {
+			t.Fatalf("recovered %d of %d firing rules after reconnecting from gap frame cursor", len(received), totalRules)
+		}
+	})
+}
+
+type callbackSender struct {
+	*recordingSender
+	onSend func(method string, params any)
+}
+
+func (c *callbackSender) SendNotification(ctx context.Context, method string, params any) error {
+	if err := c.recordingSender.SendNotification(ctx, method, params); err != nil {
+		return err
+	}
+	if c.onSend != nil {
+		c.onSend(method, params)
+	}
+	return nil
+}
+
+// cancelOnMethodSender records notifications and cancels the stream once method has been
+// sent count times, so tests stop on the signal they wait for rather than a wall-clock budget.
+type cancelOnMethodSender struct {
+	*recordingSender
+	cancel context.CancelFunc
+	method string
+	count  int
+}
+
+func (s *cancelOnMethodSender) SendNotification(ctx context.Context, method string, params any) error {
+	if err := s.recordingSender.SendNotification(ctx, method, params); err != nil {
+		return err
+	}
+	seen := 0
+	for _, sent := range s.snapshot() {
+		if sent == s.method {
+			seen++
+		}
+	}
+	if seen >= s.count {
+		s.cancel()
+	}
+	return nil
+}
+
+func upstreamError(status int) error {
+	return utils.NewUpstreamHTTPError(&http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(""))}, "events poll")
+}
+
+func TestTerminalStreamError(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		terminal bool
+		code     int64
+	}{
+		{"upstream 401", upstreamError(http.StatusUnauthorized), true, CodeForbidden},
+		{"upstream 403", upstreamError(http.StatusForbidden), true, CodeForbidden},
+		{"upstream 502 is transient", upstreamError(http.StatusBadGateway), false, 0},
+		{"upstream 429 is transient", upstreamError(http.StatusTooManyRequests), false, 0},
+		{"forbidden", NewEventsError(CodeForbidden, "no", nil), true, CodeForbidden},
+		{"not found", NewEventsError(CodeNotFound, "gone", nil), true, CodeNotFound},
+		{"unsupported", NewEventsError(CodeUnsupported, "no push", nil), true, CodeUnsupported},
+		{"unauthorized caller token", &jsonrpc.Error{Code: CodeUnauthorized, Message: "token expired"}, true, CodeUnauthorized},
+		{"resource exhausted is transient", NewEventsError(CodeResourceExhausted, "slow down", nil), false, 0},
+		{"internal error is transient", &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "boom"}, false, 0},
+		{"wrapped forbidden", fmt.Errorf("poll: %w", NewEventsError(CodeForbidden, "no", nil)), true, CodeForbidden},
+		{"plain error is transient", errors.New("dial tcp: refused"), false, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			detail, terminal := terminalStreamError(tt.err)
+			if terminal != tt.terminal || detail.Code != tt.code {
+				t.Fatalf("terminalStreamError = (%+v, %v), want code %d terminal %v", detail, terminal, tt.code, tt.terminal)
+			}
+			if terminal && detail.Message == "" {
+				t.Fatalf("terminal detail has no message: %+v", detail)
+			}
+		})
+	}
+}
+
+type failingTerminatedSender struct{ recordingSender }
+
+func (s *failingTerminatedSender) SendNotification(ctx context.Context, method string, params any) error {
+	if method == NotifyTerminated {
+		return errors.New("connection closed")
+	}
+	return s.recordingSender.SendNotification(ctx, method, params)
+}
+
+func TestRunStreamReturnsTerminatedSendFailure(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) >= 2 {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600, "window": 900, "alert_rules": []any{},
+		})
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+	mgr.SetStreamTimingForTests(10, 1000)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	_, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged}, &failingTerminatedSender{})
+	if err == nil || !strings.Contains(err.Error(), "connection closed") {
+		t.Fatalf("RunStream err = %v, want the terminated send failure", err)
 	}
 }

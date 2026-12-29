@@ -32,7 +32,7 @@ type GetLogServicesArgs struct {
 	Query           string  `json:"query,omitempty" jsonschema:"Rank by service name similarity"`
 	Env             string  `json:"env,omitempty" jsonschema:"Exact environment"`
 	Index           string  `json:"index,omitempty" jsonschema:"Exact physical index name"`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Omit for automatic retry."`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). At 60, empty results retry over 5760 (4 days)."`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start overrides lookback_minutes"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End of the window, RFC3339 (default: now)."`
 	Limit           *int    `json:"limit,omitempty" jsonschema:"Rows (1–100, default 10). total counts all matches."`
