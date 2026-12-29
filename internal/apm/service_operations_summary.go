@@ -200,9 +200,9 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 			keyFn: func(m map[string]string) opJoinKey {
 				return opJoinKey{spanName: m["span_name"], dbSystem: m["db_system"], netPeerName: m["net_peer_name"]}
 			},
-			applyKey: func(op *ServiceOperationSummary, k opJoinKey) {
-				op.DBSystem = k.dbSystem
-				op.NetPeerName = k.netPeerName
+			applyLabels: func(op *ServiceOperationSummary, m map[string]string) {
+				op.DBSystem = m["db_system"]
+				op.NetPeerName = m["net_peer_name"]
 			},
 		})...)
 		operationsSummary = append(operationsSummary, buildCategoryOperations(opCategoryInput{
@@ -215,12 +215,13 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 			keyFn: func(m map[string]string) opJoinKey {
 				return opJoinKey{spanName: m["span_name"], netPeerName: m["net_peer_name"], rpcSystem: m["rpc_system"]}
 			},
-			applyKey: func(op *ServiceOperationSummary, k opJoinKey) {
-				op.NetPeerName = k.netPeerName
-				op.RPCSystem = k.rpcSystem
-				if k.rpcSystem == "grpc" {
-					op.OperationType = "grpcClient"
-				}
+			// This query filters only on span kind, so it also returns
+			// database and gRPC spans: classify each row by its labels.
+			applyLabels: func(op *ServiceOperationSummary, m map[string]string) {
+				op.DBSystem = m["db_system"]
+				op.NetPeerName = m["net_peer_name"]
+				op.RPCSystem = m["rpc_system"]
+				op.OperationType = cmp.Or(operationTypeFromMetric(m), op.OperationType)
 			},
 		})...)
 		operationsSummary = append(operationsSummary, buildCategoryOperations(opCategoryInput{
@@ -238,10 +239,10 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 					rpcSystem:       m["rpc_system"],
 				}
 			},
-			applyKey: func(op *ServiceOperationSummary, k opJoinKey) {
-				op.MessagingSystem = k.messagingSystem
-				op.NetPeerName = k.netPeerName
-				op.RPCSystem = k.rpcSystem
+			applyLabels: func(op *ServiceOperationSummary, m map[string]string) {
+				op.MessagingSystem = m["messaging_system"]
+				op.NetPeerName = m["net_peer_name"]
+				op.RPCSystem = m["rpc_system"]
 			},
 		})...)
 		// Prepare the final response structure
@@ -334,7 +335,7 @@ type opCategoryInput struct {
 	respTimes     apiPromInstantResp
 	errorRates    apiPromInstantResp
 	keyFn         func(map[string]string) opJoinKey
-	applyKey      func(*ServiceOperationSummary, opJoinKey)
+	applyLabels   func(*ServiceOperationSummary, map[string]string)
 }
 
 func operationValueFor(dbSystem, messagingSystem, rpcSystem string) string {
@@ -415,8 +416,8 @@ func buildCategoryOperations(in opCategoryInput) []ServiceOperationSummary {
 			OperationType: in.operationType,
 			ResponseTime:  rt,
 		}
-		if in.applyKey != nil {
-			in.applyKey(&op, k)
+		if in.applyLabels != nil {
+			in.applyLabels(&op, r.Metric)
 		}
 		if valStr, ok := r.Value[1].(string); ok {
 			if throughputVal, err := strconv.ParseFloat(valStr, 64); err == nil {
