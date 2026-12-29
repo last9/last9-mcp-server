@@ -173,3 +173,35 @@ func TestGetTracesGuardrailEstimateUnavailableStillRuns(t *testing.T) {
 		t.Fatalf("hints = %v", utils.GetResultEnvelope(t, result).Hints)
 	}
 }
+
+// A region override must price the scan in the region the query reads.
+func TestTraceGuardrailEstimatesInRequestedRegion(t *testing.T) {
+	regionConfig := func(url string) models.Config {
+		cfg := guardrailConfig(url, guardrail.ModeShadow)
+		cfg.Datasources = []models.DatasourceInfo{{Name: "eu-ds", Region: "eu-west-1"}}
+		return cfg
+	}
+	calls := map[string]func(s *guardrailtest.Server) error{
+		"get_traces": func(s *guardrailtest.Server) error {
+			_, _, err := NewGetTracesHandler(s.Client(), regionConfig(s.URL))(context.Background(), &mcp.CallToolRequest{},
+				GetTracesArgs{TracejsonQuery: serviceSpanFilter, LookbackMinutes: 60, Region: "eu-west-1"})
+			return err
+		},
+		"get_service_traces": func(s *guardrailtest.Server) error {
+			_, _, err := GetServiceTracesHandler(s.Client(), regionConfig(s.URL))(context.Background(), &mcp.CallToolRequest{},
+				GetServiceTracesArgs{ServiceName: "api", LookbackMinutes: 60, Region: "eu-west-1"})
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			s := newGuardrailServer(t, http.StatusOK, `{"data":{"bytes":10}}`)
+			if err := call(s); err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			if got, _ := s.EstimateRegion.Load().(string); got != "eu-west-1" {
+				t.Errorf("estimate region = %q, want eu-west-1", got)
+			}
+		})
+	}
+}

@@ -23,6 +23,8 @@ type Server struct {
 	*httptest.Server
 	EstimateCalls atomic.Int32
 	QueryCalls    atomic.Int32
+	// EstimateRegion holds the region query parameter of the last estimate call.
+	EstimateRegion atomic.Value
 }
 
 func NewServer(t *testing.T, estimateStatus int, estimate, queryBody string) *Server {
@@ -32,6 +34,7 @@ func NewServer(t *testing.T, estimateStatus int, estimate, queryBody string) *Se
 		_, _ = io.Copy(io.Discard, r.Body)
 		if strings.HasSuffix(r.URL.Path, "/estimate") {
 			s.EstimateCalls.Add(1)
+			s.EstimateRegion.Store(r.URL.Query().Get("region"))
 			w.WriteHeader(estimateStatus)
 			_, _ = w.Write([]byte(estimate))
 			return
