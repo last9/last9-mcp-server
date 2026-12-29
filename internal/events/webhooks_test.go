@@ -498,6 +498,25 @@ func TestTestSubscriptionReportsFailedDelivery(t *testing.T) {
 	}
 }
 
+// Both stores report why a test delivery failed; the API's text is sanitized
+// like any other upstream text.
+func TestAPISubscriptionStoreTestReportsFailureReason(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"delivered":false,"subscription_id":"sub-1","event_id":"evt_test_1",` +
+			`"delivery_status":"failing","error":"callback https://client.example/hook?token=abc returned 500"}`))
+	}))
+	defer server.Close()
+
+	store := NewAPISubscriptionStore(server.Client(), testConfig(server.URL))
+	res, err := store.Test(context.Background(), "sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Delivered || res.DeliveryStatus != "failing" || res.Error != "callback [redacted-url] returned 500" {
+		t.Fatalf("result = %+v, want a failing delivery with the sanitized reason", res)
+	}
+}
+
 func TestMemoryTestFailureAppearsInSubscriptionList(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)

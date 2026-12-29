@@ -696,6 +696,7 @@ func (s *APISubscriptionStore) Test(ctx context.Context, id string) (TestEventRe
 		SubscriptionID: res.SubscriptionID,
 		EventID:        res.EventID,
 		DeliveryStatus: res.DeliveryStatus,
+		Error:          utils.SanitizeUpstreamBody(res.Error),
 	}, nil
 }
 

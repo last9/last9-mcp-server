@@ -71,6 +71,7 @@ type DeliverEventResponse struct {
 	EventID        string `json:"event_id"`
 	Cursor         string `json:"cursor,omitempty"`
 	DeliveryStatus string `json:"delivery_status"`
+	Error          string `json:"error,omitempty"`
 }
 
 // CreateSubscription calls POST /mcp_event_subscriptions.

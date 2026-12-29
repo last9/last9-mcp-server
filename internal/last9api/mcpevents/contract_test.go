@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"last9-mcp/internal/last9api"
@@ -20,7 +21,7 @@ const (
 	subscriptionContractPath = "../../../contracts/mcp-event-subscriptions-v1.json"
 	// The API vendors the same file and pins the same hash, so neither side can
 	// change the shape alone. Update both together.
-	subscriptionContractSHA256 = "2d8168d886d2242019af608b971196ae36d4f9864a94fbb5342fdaea22033b0f"
+	subscriptionContractSHA256 = "af0be13f5e6559663cd9dc21579d1284e963e64542a4733a6f33eb04704054ce"
 )
 
 type contractCall struct {
@@ -29,6 +30,7 @@ type contractCall struct {
 	Request        json.RawMessage `json:"request"`
 	Response       json.RawMessage `json:"response"`
 	ConflictStatus int             `json:"conflict_status"`
+	FailedResponse json.RawMessage `json:"failed_response"`
 }
 
 type subscriptionContract struct {
@@ -157,17 +159,30 @@ func TestDeliverEventMatchesContract(t *testing.T) {
 	assertSameJSON(t, "deliver request", *sent, call.Request)
 }
 
+// Each test sends a fresh event ID, so receivers with replay protection
+// accept a second test; a failed delivery says why.
 func TestTestSubscriptionMatchesContract(t *testing.T) {
 	call := loadSubscriptionContract(t).TestSubscription
-	client, _ := contractServer(t, call, http.StatusOK)
+	var eventIDs []string
+	for name, response := range map[string]json.RawMessage{"test response": call.Response, "failed test response": call.FailedResponse} {
+		call.Response = response
+		client, _ := contractServer(t, call, http.StatusOK)
 
-	res, err := TestSubscription(context.Background(), client, "11111111-1111-4111-8111-111111111111")
-	if err != nil {
-		t.Fatal(err)
+		res, err := TestSubscription(context.Background(), client, "11111111-1111-4111-8111-111111111111")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSameJSON(t, name, got, response)
+		if strings.Contains(res.EventID, res.SubscriptionID) {
+			t.Errorf("%s event_id %q is derived from the subscription id", name, res.EventID)
+		}
+		eventIDs = append(eventIDs, res.EventID)
 	}
-	got, err := json.Marshal(res)
-	if err != nil {
-		t.Fatal(err)
+	if eventIDs[0] == eventIDs[1] {
+		t.Errorf("both test responses use event_id %q", eventIDs[0])
 	}
-	assertSameJSON(t, "test response", got, call.Response)
 }
