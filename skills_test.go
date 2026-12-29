@@ -61,8 +61,8 @@ func TestAgentSkillsStructure(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if found != 11 {
-		t.Errorf("found %d skills, want 11", found)
+	if found != 12 {
+		t.Errorf("found %d skills, want 12", found)
 	}
 }
 
@@ -135,20 +135,20 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 	want := map[string]string{
 		"analyze-slow-queries/SKILL.md":                         "b521510578715154d3a789013085caf5dc749cc4f8eedb1072fc9621df5e6c99",
 		"author-alert/SKILL.md":                                 "f71eb37a4030360a3b7695d56223d9501a8ea38a232a49b089f3d8f4395d7f4e",
-		"diagnose-error-rate/SKILL.md":                          "de7c6443c474af8119349e21e80b396a7ad9fd496be6479598c2d1135825c4a3",
-		"exception-root-cause-investigation/SKILL.md":           "8c570d11ed6baa5bb6321f84eeda44b78438942f75a0fd929ff903386d22f94a",
+		"diagnose-error-rate/SKILL.md":                          "1212331cdfecdbcdace1bdd24693751aa77752bb91ec35ff5379b479b7182bea",
+		"exception-root-cause-investigation/SKILL.md":           "63afa54db8e5a3344758a185de9ceeb6883f786d89b9f4c2551f1c3ea28d567a",
 		"investigate-latency-spike/SKILL.md":                    "5dad5bfb71b6391f4b75da6335abf0f8df07a379304f93c3efd0af21f265e15d",
 		"last9-dashboards/SKILL.md":                             "42e43c2e0d1c27d0dad11aa5a156c1b726ca0d887cd56b82e8c2f02030be67e0",
 		"last9-dashboards/references/dashboard_examples.md":     "4f08f4cf5cb4bd60407a07f174b566ddd876fc49b1d4b3b585aa47d2ae412ec1",
 		"last9-query-languages/SKILL.md":                        "9ff863b3d2c12a626eb6cdc576b2cd030e61babb9d4e217cbfd367dc322bc704",
-		"last9-query-languages/references/logjson.md":           "010e073fac83e5042441639f3c18ad1b9e72027d34043ed3f0bbedccea9cac18",
+		"last9-query-languages/references/logjson.md":           "942fd014fc23b20e431963c88df2f11d95e15ebfe54bc4f7911e8719fbe8ba56",
 		"last9-query-languages/references/metrics.md":           "d07e4f4c260d7e5c769a17edf08532cd9869a54e140ef8196b0a237d30d3fd75",
-		"last9-query-languages/references/service_logs.md":      "39f1fcc4a1f087ea5863eb6c8942fc987c3a45a8a43e57275258c452abb2f776",
+		"last9-query-languages/references/service_logs.md":      "f9b2331ec2dd25308ca357c6b44766e0a7d3e19aac6fd5585813448abeb0b453",
 		"last9-query-languages/references/tracejson.md":         "a93bc99204a922871776314ee433271503305dee71229f541e765cc931f1f233",
-		"on-call-runbook/SKILL.md":                              "8bd1f9c0d3ce9717759f5b8012c42bb33b47b3de7e08e4926097ddf9ea870e9c",
+		"on-call-runbook/SKILL.md":                              "8d0eb5032ec8115adf8679dd65f1a86c3f75c1b91c3b7f82e7d7226dcb76cc0a",
 		"on-call-runbook/references/tool_recipes.md":            "18b42201443a587ecac63cc8f1b97ea08c27038c8797e7c188215852ce619124",
 		"scoped-log-attribute-discovery/SKILL.md":               "6470c0e42bc841585981db575252f61a097cc0aeb3710b3d5197129311df603d",
-		"scoped-log-attribute-discovery/references/partials.md": "f69fa92e593dd01f745c71d6a21ca0b53cf9baf775e9b6f16f0a5cfd8057cfd3",
+		"scoped-log-attribute-discovery/references/partials.md": "c78fef27dd69f9fa81282a27bcfd7046f4dd1d6c0aa889ccbdf07171c90b5f12",
 		"investigate-latency-spike/references/investigation.md": "91ea9857afee1fcb75a2a0b4f6bac76bcb5243168be6f11ad313e0e90e87ec87",
 		"author-alert/references/alerting.md":                   "1cc4497211d307be900dddaac88a7548fdc570e9b5c11ef7de8018de3fde9b1c",
 	}

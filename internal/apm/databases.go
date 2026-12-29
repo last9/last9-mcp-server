@@ -13,6 +13,8 @@ import (
 	"sync"
 
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/last9api"
+	apilogs "last9-mcp/internal/last9api/logs"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/telemetry/traces"
 	"last9-mcp/internal/utils"
@@ -283,7 +285,8 @@ func fetchSlowQueryLogs(ctx context.Context, client *http.Client, cfg models.Con
 		},
 	}
 
-	resp, err := utils.MakeLogsJSONQueryAPI(ctx, client, cfg, pipeline, startMs, endMs, limit, "")
+	in := apilogs.QueryRangeInput{Pipeline: pipeline, StartMs: startMs, EndMs: endMs, Limit: limit}
+	resp, err := apilogs.QueryRange(ctx, last9api.NewClient(client, cfg), in)
 	if err != nil {
 		return nil
 	}

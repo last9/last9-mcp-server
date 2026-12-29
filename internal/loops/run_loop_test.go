@@ -134,3 +134,46 @@ func TestRunLoop_RedactsBareTokensInStepMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestRunLoop_ConflictSaysWhyNothingRan(t *testing.T) {
+	cases := []struct {
+		name, body    string
+		want, notWant []string
+	}{
+		{"draft", `{"error":{"code":"draft","message":"\"checkout\" is a draft. Publish it before it can be triggered."}}`,
+			[]string{"Not run", `loop "loop-1" is a draft`, "set_loop_lifecycle", "status=published", "dry_run=true"}, nil},
+		{"other reason", `{"error":{"code":"paused","message":"Runs are paused here."}}`, []string{"Not run", "Runs are paused here."}, nil},
+		{"no envelope", ``, []string{"Not run", "Conflict"}, nil},
+		{"reason with secrets", `{"error":{"code":"paused","message":"Retry at https://internal.example/x or ` +
+			`https:\/\/escaped.example\/y with \u0042earer abc123def456ghi789"}}`,
+			[]string{"Not run", "Retry at"}, []string{"internal.example", "escaped.example", "abc123def456ghi789"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api, srv := newFakeLoopsAPI(t, map[string]fakeResponse{
+				"POST /loops/loops/loop-1/runs": {status: http.StatusConflict, body: tc.body},
+			})
+			result, _, err := NewRunLoopHandler(srv.Client(), testCfg(srv.URL))(context.Background(), nil, RunLoopArgs{LoopID: "loop-1", DryRun: boolPtr(false)})
+			if err != nil {
+				t.Fatalf("err = %v, want an isError result", err)
+			}
+			text := resultText(t, result)
+			if !result.IsError {
+				t.Fatalf("not isError: %s", text)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(text, w) {
+					t.Fatalf("result %q missing %q", text, w)
+				}
+			}
+			for _, leak := range tc.notWant {
+				if strings.Contains(text, leak) {
+					t.Fatalf("result %q leaked %q", text, leak)
+				}
+			}
+			if n := len(api.seen()); n != 1 {
+				t.Fatalf("sent %d requests, want exactly 1", n)
+			}
+		})
+	}
+}

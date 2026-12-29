@@ -185,3 +185,63 @@ func TestServeStdioSurvivesInvalidLines(t *testing.T) {
 		})
 	}
 }
+
+func TestServeStdioRejectsBatchReusingRunningCallID(t *testing.T) {
+	server := newTestServer(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	mcp.AddTool(server.Server, &mcp.Tool{Name: "slow"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return &mcp.CallToolResult{}, nil, nil
+	})
+	stdin, in := io.Pipe()
+	out, stdout := io.Pipe()
+	t.Cleanup(func() { in.Close(); out.Close() })
+	done := make(chan error, 1)
+	go func() {
+		done <- serveStdio(t.Context(), server, wrapNotifyTransport(newStdioTransport(stdin, stdout), newSessionRegistry()))
+		stdout.Close()
+	}()
+	defer time.AfterFunc(10*time.Second, func() { in.Close(); out.Close() }).Stop()
+
+	replies := bufio.NewScanner(out)
+	send := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(in, line+"\n"); err != nil {
+			t.Fatalf("send %s: %v", line, err)
+		}
+	}
+	next := func() string {
+		t.Helper()
+		if !replies.Scan() {
+			t.Fatal("no reply")
+		}
+		return replies.Text()
+	}
+	expect := func(want string) {
+		t.Helper()
+		if got := next(); got != want {
+			t.Fatalf("reply = %s, want %s", got, want)
+		}
+	}
+
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}`)
+	next()
+	send(`[{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"slow","arguments":{}}}]`)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("slow tool never started")
+	}
+	send(`[{"jsonrpc":"2.0","id":5,"method":"ping"}]`)
+	expect(`{"jsonrpc":"2.0","error":{"code":-32600,"message":"invalid request: batch rejected: request ID 5 already in use"}}`)
+	send(`{"jsonrpc":"2.0","id":6,"method":"ping"}`)
+	expect(`{"jsonrpc":"2.0","id":6,"result":{}}`)
+	close(release)
+	expect(`[{"jsonrpc":"2.0","id":5,"result":{"content":[]}}]`)
+	in.Close()
+	waitServe(t, done)
+}

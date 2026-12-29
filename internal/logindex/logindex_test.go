@@ -101,11 +101,24 @@ func TestResolve(t *testing.T) {
 		want           Resolved
 		wantCalls      int32
 		wantErrContain string
+		wantErrAbsent  string
 		wantSystemErr  bool
 	}{
 		{
 			name:      "empty index makes no requests",
 			index:     "   ",
+			want:      Resolved{},
+			wantCalls: 0,
+		},
+		{
+			name:      "default physical index is the omitted index",
+			index:     "physical_index:default",
+			want:      Resolved{},
+			wantCalls: 0,
+		},
+		{
+			name:      "default physical index with the ID prefix is the omitted index",
+			index:     " physical: default ",
 			want:      Resolved{},
 			wantCalls: 0,
 		},
@@ -119,6 +132,12 @@ func TestResolve(t *testing.T) {
 			name:      "named rehydration index passes through without lookup",
 			index:     "rehydration_index:oct_rehyd",
 			want:      Resolved{QueryParam: "rehydration_index:oct_rehyd"},
+			wantCalls: 0,
+		},
+		{
+			name:      "qualified non-UUID ID is a block name, not an ID lookup",
+			index:     "rehydration_index:rehyd-1",
+			want:      Resolved{QueryParam: "rehydration_index:rehyd-1"},
 			wantCalls: 0,
 		},
 		{
@@ -228,15 +247,25 @@ func TestResolve(t *testing.T) {
 			response:       `{"properties":[]}`,
 			wantCalls:      1,
 			wantErrContain: `not found in region "us-east-1"`,
+			wantErrAbsent:  "confirm the region",
 		},
 		{
-			name:           "404 from logs settings maps to not found in region",
+			name:           "404 from rehydration settings points at the region",
 			index:          "rehydration_index:" + rehydUUID,
 			endpoint:       "/logs_settings/rehydration",
 			statusCode:     http.StatusNotFound,
 			response:       `{"error":"rehydration logs settings not found"}`,
 			wantCalls:      1,
-			wantErrContain: `not found in region "us-east-1"`,
+			wantErrContain: `rehydration index "` + rehydUUID + `" not found: region "us-east-1" has no rehydration index settings; confirm the region`,
+		},
+		{
+			name:           "404 from physical settings points at the region",
+			index:          "physical:" + physUUID,
+			endpoint:       "/logs_settings/physical_indexes",
+			statusCode:     http.StatusNotFound,
+			response:       `{"error":"physical logs settings not found"}`,
+			wantCalls:      1,
+			wantErrContain: `physical index "` + physUUID + `" not found: region "us-east-1" has no physical index settings; confirm the region`,
 		},
 		{
 			name:           "500 from logs settings returns sanitized system error",
@@ -305,6 +334,9 @@ func TestResolve(t *testing.T) {
 				}
 				if !strings.Contains(err.Error(), tt.wantErrContain) {
 					t.Fatalf("Resolve() error = %q, want substring %q", err.Error(), tt.wantErrContain)
+				}
+				if tt.wantErrAbsent != "" && strings.Contains(err.Error(), tt.wantErrAbsent) {
+					t.Fatalf("Resolve() error = %q, must not contain %q", err.Error(), tt.wantErrAbsent)
 				}
 				if tt.wantSystemErr && !utils.IsSystemError(err) {
 					t.Fatalf("Resolve() expected SystemError, got %T", err)

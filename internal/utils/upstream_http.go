@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	UpstreamBodyLimit              = 512
-	MetricsTooManySamplesErrorCode = "METRICS_QUERY_TOO_MANY_SAMPLES"
-	AlertingNotEnabledMessage      = "Alerting is not enabled for this org, so there is no alert data. Enable alerting in the Last9 app to use alert tools."
+	UpstreamBodyLimit                    = 512
+	DefaultMaxResponseBytes        int64 = 32 << 20
+	MetricsTooManySamplesErrorCode       = "METRICS_QUERY_TOO_MANY_SAMPLES"
+	AlertingNotEnabledMessage            = "Alerting is not enabled for this org, so there is no alert data. Enable alerting in the Last9 app to use alert tools."
 
 	timeoutNarrowingAdvice = "Try narrowing the time range, such as a smaller time window, or adding a service filter. Do not retry the same request unchanged."
 )
@@ -37,6 +38,16 @@ const CredentialKeyAlternation = `token|api[_.-]?key|secret|password|authorizati
 // SanitizeUpstreamBody redacts URLs/credentials, strips controls, and bounds size
 // so 400 bodies can be relayed to the model without leaking internals.
 func SanitizeUpstreamBody(raw string) string {
+	cleaned := RedactUpstreamText(raw)
+	if len(cleaned) > UpstreamBodyLimit {
+		cleaned = strings.ToValidUTF8(cleaned[:UpstreamBodyLimit], "") + "… (truncated)"
+	}
+	return cleaned
+}
+
+// RedactUpstreamText is SanitizeUpstreamBody without the size bound, for callers
+// that apply their own documented limit.
+func RedactUpstreamText(raw string) string {
 	cleaned := upstreamBodyURLPattern.ReplaceAllString(raw, "[redacted-url]")
 	cleaned = upstreamBodyBearerPattern.ReplaceAllString(cleaned, "[redacted-credential]")
 	cleaned = upstreamBodySecretPattern.ReplaceAllString(cleaned, "[redacted-credential]")
@@ -51,11 +62,7 @@ func SanitizeUpstreamBody(raw string) string {
 		}
 		return r
 	}, cleaned)
-	cleaned = strings.Join(strings.Fields(cleaned), " ")
-	if len(cleaned) > UpstreamBodyLimit {
-		cleaned = strings.ToValidUTF8(cleaned[:UpstreamBodyLimit], "") + "… (truncated)"
-	}
-	return cleaned
+	return strings.Join(strings.Fields(cleaned), " ")
 }
 
 // UpstreamHTTPError is the typed form of a non-OK upstream response; use errors.As to
@@ -214,4 +221,20 @@ func ReadLimitedResponseBody(body io.Reader, limit int64) string {
 	_, _ = io.CopyN(&buf, body, limit)
 	_, _ = io.CopyN(io.Discard, body, 4<<10)
 	return SanitizeUpstreamBody(buf.String())
+}
+
+// ReadResponseBody reads up to maxBytes from r, returning an error instead of
+// truncating JSON if the response exceeds the limit.
+func ReadResponseBody(r io.Reader, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxResponseBytes
+	}
+	body, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, fmt.Errorf("response exceeds %d bytes", maxBytes)
+	}
+	return body, nil
 }

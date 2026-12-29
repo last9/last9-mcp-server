@@ -18,6 +18,7 @@ import (
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -77,21 +78,38 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 		// when it is prepended.
 		unconfiguredOnly := isUnconfiguredOnlyRequest(args)
 
-		channels, chErr := fetchNotificationChannels(ctx, client, cfg)
-		if chErr != nil {
-			if requiresNotificationChannelJoin(args) {
-				return nil, nil, fmt.Errorf("failed to fetch notification channels: %w", chErr)
+		var (
+			channels    []NotificationChannel
+			chErr       error
+			alertConfig AlertConfigResponse
+		)
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var err error
+			channels, err = fetchNotificationChannels(gctx, client, cfg)
+			if err != nil {
+				if requiresNotificationChannelJoin(args) {
+					return fmt.Errorf("failed to fetch notification channels: %w", err)
+				}
+				chErr = err
 			}
+			return nil
+		})
+		g.Go(func() error {
+			var err error
+			alertConfig, err = fetchAlertConfig(gctx, client, cfg)
+			return err
+		})
+		if err := g.Wait(); err != nil {
+			return nil, nil, err
+		}
+
+		if chErr != nil {
 			notificationChannelsErr = chErr.Error()
 		} else {
 			channelIndex = buildEntityNotificationChannelIndex(channels)
 			entityChannelsByID = groupPerEntityNotificationChannels(channels)
 			globalChannelAdvisory = formatGlobalNotificationChannelAdvisory(channels)
-		}
-
-		alertConfig, err := fetchAlertConfig(ctx, client, cfg)
-		if err != nil {
-			return nil, nil, err
 		}
 
 		filteredAlertConfig := filterAlertConfigByRuleFields(alertConfig, args)
@@ -130,15 +148,15 @@ func NewGetAlertConfigHandler(client *http.Client, cfg models.Config) func(conte
 		}
 		heading += formatAlertConfigCount(page.total, unconfiguredOnly)
 
-		// Rules join one at a time, so a page the byte cap cuts short looks up KPIs for one
-		// dropped rule at most. The first always joins so paging advances.
+		// Rules join one at a time and their KPIs are looked up as they join, so a page the byte
+		// cap cuts short wastes one lookup batch at most. The first always joins so paging advances.
 		details := alertConfigRuleDetails{entitiesByID: entitiesByID, channelsByID: entityChannelsByID, channelsErr: notificationChannelsErr}
-		kpis := newKPIResolver(client, cfg)
+		kpis := newPageKPIResolver(client, cfg, page.rules)
 		budget := alertConfigResponseBound - alertConfigPagingNoteReserve - len(heading)
 		entries := make([]string, 0, len(page.rules))
 		for i := range page.rules {
 			if !unconfiguredOnly {
-				kpis.resolve(ctx, &page.rules[i])
+				kpis.resolve(ctx, i)
 			}
 			entry := formatAlertConfigRule(page.start+i+1, page.rules[i], details)
 			if budget -= len(entry); budget < 0 && i > 0 {

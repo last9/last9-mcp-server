@@ -103,7 +103,7 @@ func createLoopError(err error) (*mcp.CallToolResult, any, error) {
 	case http.StatusConflict:
 		return utils.ToolErrorResult(fmt.Sprintf("The Loops API refused the create: %s. Call list_loop_templates to check availability, finish setup under Connectors in the Loops app, or call list_loops / get_loop if an earlier attempt may already have created it.", reason)), nil, nil
 	case http.StatusForbidden:
-		return utils.ToolErrorResult(fmt.Sprintf("Your Last9 role lacks permission to create this loop: %s. Ask an org admin to create it or grant access.", reason)), nil, nil
+		return roleRefusedResult("create", "created", reason), nil, nil
 	}
 	return nil, nil, err
 }

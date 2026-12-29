@@ -22,14 +22,15 @@ var (
 	listedNextCursor = regexp.MustCompile(`cursor="([^"]+)"`)
 )
 
-// pagingRules mirrors a production rule: an indicator, an expression and a runbook.
+// pagingRules mirrors a production rule: an indicator, an expression and a runbook. Each rule
+// is in its own alert group, so each needs its own KPI lookup.
 func pagingRules(n, descriptionLen int) AlertConfigResponse {
 	rules := make(AlertConfigResponse, n)
 	for i := range rules {
 		rules[i] = AlertRule{
 			ID:             fmt.Sprintf("00000000-0000-4000-8000-%012d", i),
 			RuleName:       fmt.Sprintf("Checkout latency %03d", i),
-			EntityID:       "entity-1",
+			EntityID:       fmt.Sprintf("entity-%03d", i),
 			State:          "active",
 			Severity:       "breach",
 			Algorithm:      "static_threshold",
@@ -115,6 +116,23 @@ func TestGetAlertConfigDefaultPageIsBounded(t *testing.T) {
 	}
 }
 
+func TestGetAlertConfigPageLooksUpEachAlertGroupOnce(t *testing.T) {
+	rules := pagingRules(40, 0)
+	for i := range rules {
+		rules[i].EntityID = fmt.Sprintf("entity-%d", i%5)
+	}
+	state := pagingState(rules)
+
+	text := alertConfigText(t, state, GetAlertConfigArgs{})
+
+	if got := state.kpiCalls.Load(); got != 5 {
+		t.Errorf("KPI lookups = %d, want one per alert group on the page (5)", got)
+	}
+	if got := strings.Count(text, "      Unit: ms\n"); got != maxAlertConfigPageRules {
+		t.Errorf("rules with a resolved KPI = %d, want %d", got, maxAlertConfigPageRules)
+	}
+}
+
 func TestGetAlertConfigCursorPagingReturnsEveryRuleOnce(t *testing.T) {
 	for name, tc := range map[string]struct {
 		descriptionLen     int
@@ -150,8 +168,8 @@ func TestGetAlertConfigCursorPagingReturnsEveryRuleOnce(t *testing.T) {
 					if page < tc.minPages || page > tc.maxPages {
 						t.Errorf("paged in %d calls, want %d to %d", page, tc.minPages, tc.maxPages)
 					}
-					if got := int(state.kpiCalls.Load()); got > len(rules)+page {
-						t.Errorf("KPI lookups = %d for %d rules in %d pages, want at most one extra per page", got, len(rules), page)
+					if got, most := int(state.kpiCalls.Load()), len(rules)+page*(kpiLookupConcurrency-1); got > most {
+						t.Errorf("KPI lookups = %d for %d rules in %d pages, want at most %d (one batch wasted per page)", got, len(rules), page, most)
 					}
 					break
 				}

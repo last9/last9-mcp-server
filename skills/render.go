@@ -31,6 +31,7 @@ var optionalRenderValues = map[string][]string{
 	"frontend-performance-investigation": {"env", "vital"},
 	"investigate-latency-spike":          {"env"},
 	"on-call-runbook":                    {"env", "service"},
+	"otel-instrumentation-audit":         {"env", "service"},
 	"rum-setup":                          {"app", "env", "framework"},
 }
 

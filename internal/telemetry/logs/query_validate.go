@@ -53,16 +53,16 @@ func newLogValidationError(category, path, message string) error {
 	}
 }
 
-// traceOnlyLogFields are span/trace fields that have no meaning as top-level
-// log filters. Accepting them silently produces zero results; rejecting them
-// surfaces the model error before the API call.
-// TraceId, SpanId, ParentSpanId are intentionally excluded — they are valid
-// log fields used for log↔trace correlation queries.
+// traceOnlyLogFields are span fields the logs API cannot filter on (zero rows,
+// or HTTP 400 for SpanId; span IDs are attributes['span_id']). TraceId is not
+// one: it is the log↔trace correlation column.
 var traceOnlyLogFields = map[string]struct{}{
-	"SpanKind":   {},
-	"StatusCode": {},
-	"Duration":   {},
-	"SpanName":   {},
+	"SpanKind":     {},
+	"StatusCode":   {},
+	"Duration":     {},
+	"SpanName":     {},
+	"SpanId":       {},
+	"ParentSpanId": {},
 }
 
 // validParserValues are the accepted values for the parse stage "parser" key.
@@ -653,7 +653,7 @@ func walkFilterForTraceFields(node interface{}, path string) error {
 						path+"."+key,
 						fmt.Sprintf(
 							"log filter at %s references trace-only field %q — this field does not exist in logs and will match nothing; "+
-								"use SeverityText for severity, Body for message content, or call get_log_attributes to discover the correct log field",
+								"use SeverityText for severity, Body for message content, attributes['span_id'] for span IDs, or call get_log_attributes to discover the correct log field",
 							path+"."+key, fieldRef,
 						),
 					)
