@@ -1156,6 +1156,58 @@ func TestRunStreamDrainsFullBatchesWithoutWaiting(t *testing.T) {
 	}
 }
 
+func TestRunStreamKeepsMaxAgeFloorAfterFirstPoll(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		maxAgeMs int64
+		want     []string
+	}{
+		{name: "unbounded", want: []string{"old", "fresh"}},
+		{name: "bounded", maxAgeMs: (5 * time.Minute).Milliseconds(), want: []string{"fresh"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": now.Unix(), "window": 900,
+					"alert_rules": []map[string]any{
+						{"rule_id": "old", "state": "firing", "last_fired_at": now.Add(-10 * time.Minute).Unix()},
+						{"rule_id": "fresh", "state": "firing", "last_fired_at": now.Add(-time.Minute).Unix()},
+					}})
+			}))
+			defer srv.Close()
+			mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+			mgr.SetClockForTests(func() time.Time { return now })
+			mgr.SetStreamTimingForTests(1, 1)
+			cursor, err := encodeCursor(cursorState{
+				Event: EventAlertStateChanged, SinceMs: now.Add(-15 * time.Minute).UnixMilli(), State: map[string]string{},
+			}, mgr.cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Later polls run every millisecond; a lost floor would deliver "old" well before the deadline.
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			sender := &recordingSender{}
+			if _, err := RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged, Cursor: &cursor, MaxAgeMs: tc.maxAgeMs},
+				&cancelAfterEventsSender{sender: sender, cancel: cancel, count: 2}); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			sender.mu.Lock()
+			for i, method := range sender.events {
+				if method == NotifyEvent {
+					got = append(got, sender.params[i].(EventOccurrence).Data["rule_id"].(string))
+				}
+			}
+			sender.mu.Unlock()
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("delivered %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunStreamPublishesAcceptedStartCursor(t *testing.T) {
 	now := time.Unix(1765965600, 0).UTC()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

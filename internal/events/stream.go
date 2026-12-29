@@ -57,6 +57,9 @@ func RunStream(
 	}
 	meta := map[string]any{SubscriptionIDMetaKey: subID}
 
+	// The replay floor is fixed at stream start: later polls keep excluding
+	// events the first poll skipped, without dropping live ones as time passes.
+	replayFloor := maxAgeFloor(manager.now(), params.MaxAgeMs)
 	initialPoll, err := manager.Poll(ctx, &PollEventsParams{
 		Name:      params.Name,
 		Arguments: params.Arguments,
@@ -104,11 +107,11 @@ func RunStream(
 		case <-ctx.Done():
 			return completeResult, nil
 		case <-pollTimer.C:
-			polled, pollErr := manager.Poll(ctx, &PollEventsParams{
-				Name:      params.Name,
-				Arguments: params.Arguments,
-				Cursor:    cursor,
-			})
+			next := &PollEventsParams{Name: params.Name, Arguments: params.Arguments, Cursor: cursor}
+			if params.MaxAgeMs > 0 {
+				next.MaxAgeMs = manager.now().Sub(replayFloor).Milliseconds()
+			}
+			polled, pollErr := manager.Poll(ctx, next)
 			if ctx.Err() != nil {
 				return completeResult, nil
 			}
