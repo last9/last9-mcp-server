@@ -1,0 +1,252 @@
+{
+  "version": "v1",
+  "cases": [
+    {
+      "name": "service_overview_full_scope",
+      "version": "v1",
+      "target": "service.overview",
+      "params": {
+        "service": ["checkout"],
+        "env": ["prod"],
+        "cluster": ["c1"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "service_chart_response_time_p95",
+      "version": "v1",
+      "target": "service.chart",
+      "params": {
+        "service": ["checkout"],
+        "chart": ["response_time"],
+        "signal": ["response_time_p95"],
+        "env": ["prod"],
+        "cluster": ["c1"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "service_chart_with_series",
+      "version": "v1",
+      "target": "service.chart",
+      "params": {
+        "service": ["checkout"],
+        "chart": ["error_distribution"],
+        "signal": ["error_rate_5xx"],
+        "series": ["500", "502"],
+        "env": ["prod"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "service_operations",
+      "version": "v1",
+      "target": "service.operations",
+      "params": {
+        "service": ["checkout"],
+        "env": ["prod"],
+        "cluster": ["c1"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "operation_detail_special_chars",
+      "version": "v1",
+      "target": "operation.detail",
+      "params": {
+        "service": ["checkout"],
+        "operation": ["GET /api/v1/users/{id}/orders + items"],
+        "operation_type": ["httpServer"],
+        "env": ["prod"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "operation_detail_disambiguated_peer_a",
+      "version": "v1",
+      "target": "operation.detail",
+      "params": {
+        "service": ["checkout"],
+        "operation": ["SELECT"],
+        "operation_type": ["database"],
+        "operation_name": ["SELECT"],
+        "operation_value": ["postgresql"],
+        "net_peer_name": ["orders-db.internal"],
+        "env": ["prod"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "operation_detail_disambiguated_peer_b",
+      "version": "v1",
+      "target": "operation.detail",
+      "params": {
+        "service": ["checkout"],
+        "operation": ["SELECT"],
+        "operation_type": ["database"],
+        "operation_name": ["SELECT"],
+        "operation_value": ["mysql"],
+        "net_peer_name": ["billing-db.internal"],
+        "env": ["prod"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "operation_chart_breakdown_p95",
+      "version": "v1",
+      "target": "operation.chart",
+      "params": {
+        "service": ["checkout"],
+        "operation": ["POST /api/v1/pay"],
+        "operation_type": ["httpServer"],
+        "chart": ["operation_breakdown"],
+        "signal": ["p95"],
+        "env": ["prod"],
+        "cluster": ["c1"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "reject_unknown_version",
+      "version": "v99",
+      "target": "service.overview",
+      "params": {
+        "service": ["checkout"]
+      },
+      "expect_valid": false,
+      "expect_reason": "unsupported_version"
+    },
+    {
+      "name": "reject_unknown_target",
+      "version": "v1",
+      "target": "service.unknown",
+      "params": {
+        "service": ["checkout"]
+      },
+      "expect_valid": false,
+      "expect_reason": "unknown_target"
+    },
+    {
+      "name": "reject_unknown_param",
+      "version": "v1",
+      "target": "service.overview",
+      "params": {
+        "service": ["checkout"],
+        "redirect": ["https://evil.example"]
+      },
+      "expect_valid": false,
+      "expect_reason": "unknown_param"
+    },
+    {
+      "name": "reject_missing_service",
+      "version": "v1",
+      "target": "service.overview",
+      "params": {
+        "env": ["prod"]
+      },
+      "expect_valid": false,
+      "expect_reason": "missing_required_param"
+    },
+    {
+      "name": "reject_missing_operation",
+      "version": "v1",
+      "target": "operation.detail",
+      "params": {
+        "service": ["checkout"]
+      },
+      "expect_valid": false,
+      "expect_reason": "missing_required_param"
+    },
+    {
+      "name": "reject_unknown_chart",
+      "version": "v1",
+      "target": "service.chart",
+      "params": {
+        "service": ["checkout"],
+        "chart": ["nonexistent_chart"]
+      },
+      "expect_valid": false,
+      "expect_reason": "unknown_chart"
+    },
+    {
+      "name": "reject_unknown_signal",
+      "version": "v1",
+      "target": "service.chart",
+      "params": {
+        "service": ["checkout"],
+        "chart": ["response_time"],
+        "signal": ["response_time_p999"]
+      },
+      "expect_valid": false,
+      "expect_reason": "unknown_signal"
+    },
+    {
+      "name": "reject_inverted_time_window",
+      "version": "v1",
+      "target": "service.overview",
+      "params": {
+        "service": ["checkout"],
+        "from": ["1798454400"],
+        "to": ["1797244800"]
+      },
+      "expect_valid": false,
+      "expect_reason": "invalid_time_window"
+    },
+    {
+      "name": "reject_millisecond_timestamp",
+      "version": "v1",
+      "target": "service.overview",
+      "params": {
+        "service": ["checkout"],
+        "from": ["1797244800000"],
+        "to": ["1798454400000"]
+      },
+      "expect_valid": false,
+      "expect_reason": "invalid_time_window"
+    },
+    {
+      "name": "reject_partial_time_window",
+      "version": "v1",
+      "target": "service.overview",
+      "params": {
+        "service": ["checkout"],
+        "from": ["1797244800"]
+      },
+      "expect_valid": false,
+      "expect_reason": "invalid_time_window"
+    },
+    {
+      "name": "reject_control_char",
+      "version": "v1",
+      "target": "service.overview",
+      "params": {
+        "service": ["checkout\nadmin"]
+      },
+      "expect_valid": false,
+      "expect_reason": "invalid_value"
+    },
+    {
+      "name": "reject_live_param",
+      "version": "v1",
+      "target": "service.overview",
+      "params": {
+        "service": ["checkout"],
+        "live": ["true"]
+      },
+      "expect_valid": false,
+      "expect_reason": "unknown_param"
+    }
+  ]
+}
