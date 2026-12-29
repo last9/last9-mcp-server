@@ -21,7 +21,7 @@ const (
 	subscriptionContractPath = "../../../contracts/mcp-event-subscriptions-v1.json"
 	// The API vendors the same file and pins the same hash, so neither side can
 	// change the shape alone. Update both together.
-	subscriptionContractSHA256 = "af0be13f5e6559663cd9dc21579d1284e963e64542a4733a6f33eb04704054ce"
+	subscriptionContractSHA256 = "593e657c1852f62d275de9ce0427316e27b4d68d986c874441d05c649c4dd227"
 )
 
 type contractCall struct {
