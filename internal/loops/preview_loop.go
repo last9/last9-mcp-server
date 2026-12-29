@@ -11,15 +11,27 @@ import (
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type PreviewLoopArgs struct {
 	TemplateSlug string         `json:"template_slug,omitempty" jsonschema:"Starter template slug from list_loop_templates (send either template_slug or graph, not both)"`
 	Inputs       map[string]any `json:"inputs,omitempty" jsonschema:"Inputs for template_slug (only valid with template_slug)"`
-	Graph        map[string]any `json:"graph,omitempty" jsonschema:"Unsaved Loop graph object (send either graph or template_slug, not both)"`
+	Graph        map[string]any `json:"graph,omitempty" jsonschema:"Unsaved Loop graph (send either graph or template_slug, not both)"`
 	Event        map[string]any `json:"event,omitempty" jsonschema:"Optional trigger payload to preview with; omit to use the default sample event"`
 	Name         string         `json:"name,omitempty" jsonschema:"Optional display name for the preview"`
+}
+
+// PreviewLoopInputSchema marks graph writeOnly, since its HTTP steps and config can carry the same
+// credentials as update_loop params.
+func PreviewLoopInputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[PreviewLoopArgs](nil)
+	if err != nil {
+		panic(fmt.Sprintf("preview_loop input schema: %v", err))
+	}
+	schema.Properties["graph"].WriteOnly = true
+	return schema
 }
 
 func NewPreviewLoopHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, PreviewLoopArgs) (*mcp.CallToolResult, any, error) {
