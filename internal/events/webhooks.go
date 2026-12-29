@@ -860,9 +860,15 @@ func canonicalizeArguments(raw json.RawMessage) (string, error) {
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return "{}", nil
 	}
+	// UseNumber keeps integers beyond 2^53 exact, so distinct arguments never share a key.
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
 	var parsed any
-	if err := json.Unmarshal(trimmed, &parsed); err != nil {
+	if err := decoder.Decode(&parsed); err != nil {
 		return "", fmt.Errorf("invalid arguments JSON: %w", err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("invalid arguments JSON: trailing data after value")
 	}
 	encoded, err := json.Marshal(parsed)
 	if err != nil {

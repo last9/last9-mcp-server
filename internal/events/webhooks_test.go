@@ -534,3 +534,29 @@ func TestWebhookDeliverRandomMessageIDAndDeliveryStatusObject(t *testing.T) {
 		t.Fatalf("deliveryStatus.FailedSince is empty, want timestamp")
 	}
 }
+
+func TestCanonicalizeArgumentsKeepsLargeIntegersDistinct(t *testing.T) {
+	a, err := canonicalizeArguments(json.RawMessage(`{"limit":9007199254740993,"state":"firing"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := canonicalizeArguments(json.RawMessage(`{"limit":9007199254740992,"state":"firing"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a == b {
+		t.Fatalf("arguments differing beyond 2^53 canonicalized to the same key %s", a)
+	}
+	reordered, err := canonicalizeArguments(json.RawMessage(`{"state":"firing","limit":9007199254740993}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reordered != a {
+		t.Fatalf("reordered keys = %s, want %s", reordered, a)
+	}
+	for _, trailing := range []string{`{} {}`, `{} }`, `{"a":1} x`} {
+		if _, err := canonicalizeArguments(json.RawMessage(trailing)); err == nil {
+			t.Fatalf("canonicalizeArguments(%s) accepted trailing data", trailing)
+		}
+	}
+}
