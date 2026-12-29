@@ -637,6 +637,7 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
+	params.SubscriptionID = normalizedJSONRPCID(envelope.ID)
 	sender := &sseEventSender{w: w}
 	sender.flush()
 
@@ -715,8 +716,9 @@ func (s *sseEventSender) flush() {
 }
 
 func normalizedJSONRPCID(id json.RawMessage) any {
-	if len(id) == 0 {
+	trimmed := bytes.TrimSpace(id)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
-	return id
+	return json.RawMessage(trimmed)
 }
