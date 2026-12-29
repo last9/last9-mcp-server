@@ -369,11 +369,12 @@ func isUUID(s string) bool {
 }
 
 // A region with no index settings answers 404. That is not an API failure, and
-// the region is the likelier mistake than the index, so the error says so.
+// the region is the likelier mistake than the index, so the error says so. A
+// retry gets the same 404, so the error is stable.
 func settingsReadError(err error, k kind, name, region string) error {
 	var upstream *utils.UpstreamHTTPError
 	if errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("%s index %q not found: region %q has no %s index settings; confirm the region", k, name, region, k)
+		return stableError{fmt.Errorf("%s index %q not found: region %q has no %s index settings; confirm the region", k, name, region, k)}
 	}
 	return err
 }
