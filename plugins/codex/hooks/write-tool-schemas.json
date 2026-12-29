@@ -1372,6 +1372,38 @@
     ],
     "type": "object"
   },
+  "preview_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "event": {
+        "additionalProperties": true,
+        "description": "Optional trigger payload to preview with; omit to use the default sample event",
+        "properties": {},
+        "type": "object"
+      },
+      "graph": {
+        "additionalProperties": true,
+        "description": "Unsaved Loop graph object (send either graph or template_slug, not both)",
+        "properties": {},
+        "type": "object"
+      },
+      "inputs": {
+        "additionalProperties": true,
+        "description": "Inputs for template_slug (only valid with template_slug)",
+        "properties": {},
+        "type": "object"
+      },
+      "name": {
+        "description": "Optional display name for the preview",
+        "type": "string"
+      },
+      "template_slug": {
+        "description": "Starter template slug from list_loop_templates (send either template_slug or graph, not both)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
   "reassign_alert": {
     "additionalProperties": false,
     "properties": {
