@@ -388,3 +388,49 @@ func TestSubscribeOmitsCappedByTokenExpiryWhenTTLHonoured(t *testing.T) {
 		t.Fatalf("EffectiveTTLMs = %d, want %d", res.EffectiveTTLMs, want)
 	}
 }
+
+// slowHandshakeStore keeps the requested expiry but advances the clock, as a
+// slow callback challenge does inside CreateOrRefresh.
+type slowHandshakeStore struct {
+	countingListStore
+	advance func()
+}
+
+func (s *slowHandshakeStore) CreateOrRefresh(_ context.Context, r SubscriptionRecord) (SubscriptionRecord, error) {
+	s.advance()
+	r.ID = "sub-slow-1"
+	return r, nil
+}
+
+func TestSubscribeHandshakeLatencyIsNotTokenExpiryCap(t *testing.T) {
+	start := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	handshake := 6 * time.Second
+	now := start
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer api.Close()
+	mgr := NewManager(api.Client(), testConfig(api.URL), nil)
+	mgr.now = func() time.Time { return now }
+	mgr.SetSubscriptionStoreForTests(&slowHandshakeStore{advance: func() { now = now.Add(handshake) }})
+
+	res, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name: EventAlertStateChanged,
+		Delivery: DeliveryConfig{
+			Mode:   DeliveryModeWebhook,
+			URL:    "https://client.example.com/hook",
+			Secret: "whsec_c2VjcmV0",
+		},
+		TTLMs: int64(time.Hour / time.Millisecond),
+	})
+	if err != nil {
+		t.Fatalf("Subscribe failed: %v", err)
+	}
+	if res.CappedByTokenExpiry {
+		t.Fatalf("CappedByTokenExpiry = true after a %v handshake with the requested expiry kept", handshake)
+	}
+	if want := (time.Hour - handshake).Milliseconds(); res.EffectiveTTLMs != want {
+		t.Fatalf("EffectiveTTLMs = %d, want %d", res.EffectiveTTLMs, want)
+	}
+}
