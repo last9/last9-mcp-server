@@ -447,9 +447,13 @@ func TestDockerBuildCacheGoesThroughBuildPushAction(t *testing.T) {
 		"uses: docker/setup-buildx-action@v3",
 		"uses: docker/build-push-action@v6",
 		"cache-from: type=gha,scope=mcp-${{ matrix.arch }}",
-		"cache-to: type=gha,mode=max,scope=mcp-${{ matrix.arch }}",
 		"push: true",
 	)
+	// A merged PR runs on pull_request: closed, which gets read-only cache
+	// access, so a fatal export would fail the build and skip the manifest.
+	if !strings.Contains(job, "cache-to: type=gha,mode=max,scope=mcp-${{ matrix.arch }},ignore-error=true") {
+		t.Error("build-docker cache export must set ignore-error=true; a denied cache write must not block the release image")
+	}
 	for _, flag := range []string{"--cache-from", "--cache-to"} {
 		if strings.Contains(job, flag) {
 			t.Errorf("build-docker passes %s on the CLI; run: steps have no gha cache credentials", flag)

@@ -327,7 +327,9 @@ jobs:
       # the docker-manifest job merges the two into the real tags.
       # Only actions get the gha cache token, so build-push-action, not a run:
       # step. provenance: false keeps each staging tag single-platform for
-      # imagetools.
+      # imagetools. The cache is optional: merged PRs run on pull_request with
+      # read-only cache access, so ignore-error keeps a denied export from
+      # failing the build and skipping the manifest job.
       - name: Build and push (${{ matrix.arch }})
         uses: docker/build-push-action@v6
         with:
@@ -341,7 +343,7 @@ jobs:
             TARGETARCH=${{ matrix.arch }}
           tags: 652845092827.dkr.ecr.ap-south-1.amazonaws.com/mcp-server:sha-${{ steps.meta.outputs.sha_short }}-${{ matrix.arch }}
           cache-from: type=gha,scope=mcp-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=mcp-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=mcp-${{ matrix.arch }},ignore-error=true
           provenance: false
           push: true
 
