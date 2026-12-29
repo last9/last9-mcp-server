@@ -114,13 +114,12 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		return err
 	}
 
-	if !in.allowMutations {
-		return nil
-	}
-
 	if err := mcp.AddReceivingCustomMethod(in.server, "events/subscribe", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.SubscribeEventsParams,
 	) (*events.SubscribeEventsResult, error) {
+		if !in.allowMutations {
+			return nil, events.WebhookReadOnlyError()
+		}
 		if params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing params"}
 		}
@@ -134,17 +133,22 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		return err
 	}
 
-	if err := mcp.AddReceivingCustomMethod(in.server, "events/test", func(
-		ctx context.Context, _ *mcp.ServerSession, params *events.TestEventParams,
-	) (*events.TestEventResult, error) {
-		return in.manager.TestSubscription(ctx, params)
-	}); err != nil {
-		return err
+	if in.allowMutations {
+		if err := mcp.AddReceivingCustomMethod(in.server, "events/test", func(
+			ctx context.Context, _ *mcp.ServerSession, params *events.TestEventParams,
+		) (*events.TestEventResult, error) {
+			return in.manager.TestSubscription(ctx, params)
+		}); err != nil {
+			return err
+		}
 	}
 
 	return mcp.AddReceivingCustomMethod(in.server, "events/unsubscribe", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.UnsubscribeEventsParams,
 	) (*events.UnsubscribeEventsResult, error) {
+		if !in.allowMutations {
+			return nil, events.WebhookReadOnlyError()
+		}
 		return in.manager.Unsubscribe(ctx, params)
 	})
 }
@@ -158,7 +162,7 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		extra := req.GetExtra()
 		if extra != nil && extra.Header != nil {
-			if header := strings.TrimSpace(extra.Header.Get(events.EventNameHeader)); header != "" {
+			if header := extra.Header.Get(events.EventNameHeader); strings.TrimSpace(header) != "" {
 				var target string
 				if mcp.HasParams(req) {
 					switch p := req.GetParams().(type) {
@@ -170,8 +174,8 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 						target = p.Name
 					}
 				}
-				if target != "" && header != strings.TrimSpace(target) {
-					return nil, events.NewEventsError(events.CodeInvalidParams, "Mcp-Name header does not match params.name")
+				if errMsg := validateMcpNameHeader(header, target); errMsg != "" {
+					return nil, events.NewEventsError(events.CodeHeaderMismatch, errMsg)
 				}
 			}
 		}

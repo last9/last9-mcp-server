@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,6 +58,9 @@ func TestServedQueryToolSchemas(t *testing.T) {
 		"get_metric_status": {valid: map[string]any{"metric": "up", "window_minutes": 60}, invalid: []map[string]any{
 			{"metric": "up", "unexpected": true}, {}, {"metric": 1},
 		}, requiredFields: []string{"metric", "window_minutes"}},
+		"update_loop": {valid: map[string]any{"loop_id": "loop-1", "params": map[string]any{"cron": "0 9 * * 1", "url": "https://hooks.example.test/x", "notify.URL": "https://hooks.example.test/y", "config.headers": "X-Relay: k"}}, invalid: []map[string]any{
+			{"loop_id": "loop-1", "unexpected": true},
+		}, requiredFields: []string{"loop_id"}},
 	}
 	for _, tool := range out.Tools {
 		test, ok := tests[tool.Name]
@@ -697,6 +701,7 @@ func TestDumpToolsLoopsToolset(t *testing.T) {
 		"create_alert_health_loop":        prompts.CreateAlertHealthLoopDescription,
 		"update_loop":                     prompts.UpdateLoopDescription,
 		"set_loop_lifecycle":              prompts.SetLoopLifecycleDescription,
+		"preview_loop":                    prompts.PreviewLoopDescription,
 		"run_loop":                        prompts.RunLoopDescription,
 		"run_loop_runbook":                prompts.RunLoopRunbookDescription,
 		"delete_loop":                     prompts.DeleteLoopDescription,
@@ -1063,6 +1068,42 @@ func TestDumpToolsLogPatternToolsServeTheirExplicitSchemas(t *testing.T) {
 		if got["additionalProperties"] != false {
 			t.Errorf("%s additionalProperties = %v, want false", name, got["additionalProperties"])
 		}
+	}
+}
+
+// Clients hide writeOnly arguments when they show a call for approval.
+func TestDumpToolsMarksSecretArguments(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
+		t.Fatalf("dumpTools failed: %v", err)
+	}
+	var out struct {
+		Tools []struct {
+			Name        string            `json:"name"`
+			InputSchema jsonschema.Schema `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	marked := map[string][]string{}
+	for _, tool := range out.Tools {
+		for name, property := range tool.InputSchema.Properties {
+			if property.WriteOnly {
+				marked[tool.Name] = append(marked[tool.Name], name)
+			}
+		}
+		slices.Sort(marked[tool.Name])
+	}
+	// All of update_loop params: scoped keys (notify.url, config.headers) and key
+	// spellings that differ in case or separators reach the same graph fields.
+	want := map[string][]string{
+		"create_notification_channel": {"destination", "webhook_headers"},
+		"update_loop":                 {"params"},
+		"preview_loop":                {"graph"},
+	}
+	if !reflect.DeepEqual(marked, want) {
+		t.Errorf("writeOnly arguments = %v, want %v", marked, want)
 	}
 }
 

@@ -57,6 +57,7 @@ type SubscriptionRecord struct {
 	LastDeliveredAt      string
 	LastError            string
 	FailureCount         int
+	NextRetryAt          time.Time
 	AuthorizationContext string
 	// revision identifies one stored version of the subscription in
 	// MemorySubscriptionStore, so a delivery that began before a refresh
@@ -119,18 +120,30 @@ func (s *APISubscriptionStore) CreateOrRefresh(ctx context.Context, record Subsc
 		}
 		return SubscriptionRecord{}, err
 	}
+	return recordFromAPI(sub), nil
+}
+
+// recordFromAPI is the one mapping from the API's subscription to the
+// dispatcher's record, so create and list cannot drift apart.
+func recordFromAPI(sub apievents.Subscription) SubscriptionRecord {
 	expiresAt, _ := time.Parse(time.RFC3339, sub.ExpiresAt)
+	nextRetryAt, _ := time.Parse(time.RFC3339, sub.NextRetryAt)
 	return SubscriptionRecord{
 		ID:                   sub.ID,
 		EventName:            sub.EventName,
 		Arguments:            sub.Arguments,
 		CallbackURL:          sub.CallbackURL,
 		Cursor:               sub.Cursor,
+		Status:               sub.Status,
 		RefreshBefore:        sub.RefreshBefore,
 		ExpiresAt:            expiresAt,
 		DeliveryStatus:       sub.DeliveryStatus,
+		LastDeliveredAt:      sub.LastDeliveredAt,
+		LastError:            sub.LastError,
+		FailureCount:         sub.FailureCount,
+		NextRetryAt:          nextRetryAt,
 		AuthorizationContext: sub.AuthorizationContext,
-	}, nil
+	}
 }
 
 func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
@@ -143,6 +156,10 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 		return uncertainWriteError("events/unsubscribe", cause, recovery)
 	}
 	return err
+}
+
+func WebhookReadOnlyError() *jsonrpc.Error {
+	return NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable in read-only mode", webhookUnavailableErrorData())
 }
 
 // notFoundCause tells a backend without the subscriptions API, which 404s on
@@ -196,22 +213,7 @@ func (s *APISubscriptionStore) ListActive(ctx context.Context) ([]SubscriptionRe
 	}
 	records := make([]SubscriptionRecord, 0, len(items))
 	for _, item := range items {
-		expiresAt, _ := time.Parse(time.RFC3339, item.ExpiresAt)
-		records = append(records, SubscriptionRecord{
-			ID:                   item.ID,
-			EventName:            item.EventName,
-			Arguments:            item.Arguments,
-			CallbackURL:          item.CallbackURL,
-			Cursor:               item.Cursor,
-			Status:               item.Status,
-			RefreshBefore:        item.RefreshBefore,
-			ExpiresAt:            expiresAt,
-			DeliveryStatus:       item.DeliveryStatus,
-			LastDeliveredAt:      item.LastDeliveredAt,
-			LastError:            item.LastError,
-			FailureCount:         item.FailureCount,
-			AuthorizationContext: item.AuthorizationContext,
-		})
+		records = append(records, recordFromAPI(item))
 	}
 	return records, nil
 }
@@ -446,6 +448,9 @@ func (s *MemorySubscriptionStore) postSigned(ctx context.Context, record Subscri
 
 // Subscribe creates or refreshes a webhook subscription after validating mode, URL, and arguments.
 func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) (*SubscribeEventsResult, error) {
+	if m.cfg.ToolFilter.ReadOnly {
+		return nil, WebhookReadOnlyError()
+	}
 	if params == nil || strings.TrimSpace(params.Name) == "" {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing event name"}
 	}
@@ -473,14 +478,16 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if params.Cursor != nil {
 		initialCursor = strings.TrimSpace(*params.Cursor)
 	}
+	rawSince := strings.TrimSpace(params.Since)
+	if initialCursor != "" && rawSince != "" {
+		return nil, NewEventsError(CodeInvalidParams, "cursor and since cannot be used together")
+	}
 	if initialCursor == "" {
-		polled, err := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
+		started, err := m.startingCursor(ctx, descriptor, rawSince, params)
 		if err != nil {
 			return nil, err
 		}
-		if polled.Cursor != nil {
-			initialCursor = *polled.Cursor
-		}
+		initialCursor = started
 	} else {
 		_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), m.cursorOwner(ctx))
 		if err != nil {
@@ -488,13 +495,11 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		}
 		if expired {
 			truncated = true
-			polled, pollErr := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
-			if pollErr != nil {
-				return nil, pollErr
+			started, err := m.startingCursor(ctx, descriptor, "", params)
+			if err != nil {
+				return nil, err
 			}
-			if polled.Cursor != nil {
-				initialCursor = *polled.Cursor
-			}
+			initialCursor = started
 		}
 	}
 	initialCursor, err := m.durableCursor(initialCursor, params.Name)
@@ -544,6 +549,35 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		EffectiveTTLMs:      effectiveTTLMs,
 		CappedByTokenExpiry: cappedByTokenExpiry,
 	}, nil
+}
+
+// startingCursor picks where a subscription without a usable cursor begins:
+// at since when given, otherwise at the event's current watermark. Events
+// without poll support have no watermark, so they start at subscription time.
+func (m *Manager) startingCursor(ctx context.Context, descriptor EventDescriptor, rawSince string, params *SubscribeEventsParams) (string, error) {
+	if rawSince == "" && SupportsDelivery(descriptor, DeliveryModePoll) {
+		polled, err := m.Poll(ctx, &PollEventsParams{Name: params.Name, Arguments: params.Arguments})
+		if err != nil || polled.Cursor == nil {
+			return "", err
+		}
+		return *polled.Cursor, nil
+	}
+	now := m.now().UTC()
+	state := cursorState{
+		Version: cursorVersion,
+		Event:   params.Name,
+		Owner:   m.cursorOwner(ctx),
+		SinceMs: now.UnixMilli(),
+		State:   map[string]string{},
+	}
+	if rawSince != "" {
+		sinceTime, err := parseBoundedSince(rawSince, now)
+		if err != nil {
+			return "", err
+		}
+		state = sinceCursorState(state, sinceTime)
+	}
+	return encodeCursor(state, m.cursorKey)
 }
 
 func isWebhookUnsupportedError(err error) bool {
@@ -755,6 +789,9 @@ func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEven
 
 // Unsubscribe removes an active webhook subscription.
 func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsParams) (*UnsubscribeEventsResult, error) {
+	if m.cfg.ToolFilter.ReadOnly {
+		return nil, WebhookReadOnlyError()
+	}
 	if params == nil {
 		return nil, errMissingSubscriptionID
 	}
@@ -795,6 +832,12 @@ func (m *Manager) dispatchWebhooksPass(ctx context.Context) (int, error) {
 	for _, sub := range subs {
 		if ctx.Err() != nil {
 			return len(subs), ctx.Err()
+		}
+		if sub.Status == "paused" || sub.EventName == EventInvestigationCompleted {
+			continue
+		}
+		if !sub.NextRetryAt.IsZero() && sub.NextRetryAt.After(m.now()) {
+			continue
 		}
 		// The Last9 API delivers change events itself and stores no
 		// authorization_context for them, so they are not this dispatcher's to
@@ -856,6 +899,23 @@ func (m *Manager) durableCursor(raw, eventName string) (string, error) {
 		return "", err
 	}
 	return encodeCursor(state, m.cursorKey)
+}
+
+const maxSinceLookback = time.Hour
+
+func parseBoundedSince(raw string, now time.Time) (time.Time, error) {
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, NewEventsError(CodeInvalidParams, "since must be a valid RFC3339 timestamp")
+	}
+	parsed = parsed.UTC()
+	if parsed.After(now) {
+		return time.Time{}, NewEventsError(CodeInvalidParams, "since cannot be in the future")
+	}
+	if parsed.Before(now.Add(-maxSinceLookback)) {
+		return time.Time{}, NewEventsError(CodeInvalidParams, "since cannot be older than 1 hour")
+	}
+	return parsed, nil
 }
 
 // The callback URL is authenticated with the token because others in the

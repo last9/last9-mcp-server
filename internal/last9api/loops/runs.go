@@ -29,11 +29,12 @@ type RunLoopInput struct {
 
 // RunStep is one node's outcome in a run (agent-facing snake_case).
 type RunStep struct {
-	NodeID  string `json:"node_id"`
-	Label   string `json:"label,omitempty"`
-	Status  string `json:"status,omitempty"`
-	Error   string `json:"error,omitempty"`
-	Warning string `json:"warning,omitempty"`
+	NodeID        string `json:"node_id"`
+	Label         string `json:"label,omitempty"`
+	Status        string `json:"status,omitempty"`
+	Error         string `json:"error,omitempty"`
+	Warning       string `json:"warning,omitempty"`
+	OutputPreview string `json:"output_preview,omitempty"`
 }
 
 // RunLoopResponse is run_loop output: the run and its step summaries, never node config.
