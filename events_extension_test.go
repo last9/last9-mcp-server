@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -250,7 +251,7 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	ts := httptest.NewServer(httpSrv.Handler())
 	defer ts.Close()
 
-	// Mcp-Name mismatch on events/poll returns InvalidParams (-32602).
+	// Mcp-Name mismatch on events/poll returns HTTP 400 and HeaderMismatch (-32020).
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"last9.alert.state_changed","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -1016,6 +1017,7 @@ func TestHTTPMcpNameConformance(t *testing.T) {
 	tests := []struct {
 		name      string
 		method    string
+		params    string
 		header    string
 		wantCode  int
 		wantRPC   int64
@@ -1029,10 +1031,24 @@ func TestHTTPMcpNameConformance(t *testing.T) {
 		{name: "subscribe_matching_header", method: "events/subscribe", header: "last9.alert.state_changed", wantAllow: true},
 		{name: "stream_missing_header", method: "events/stream", header: "", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
 		{name: "stream_mismatch_header", method: "events/stream", header: "other.event", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "stream_base64_mismatch_header", method: "events/stream", header: base64Header("other.event"), wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "unsubscribe_missing_header", method: "events/unsubscribe", header: "", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "unsubscribe_mismatch_header", method: "events/unsubscribe", header: "other.event", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "unsubscribe_matching_header", method: "events/unsubscribe", header: "last9.alert.state_changed", wantAllow: true},
+		{name: "unsubscribe_by_id_without_name", method: "events/unsubscribe", params: `{"id":"sub-1"}`, wantAllow: true},
+		{name: "poll_base64_matching_header", method: "events/poll", header: base64Header("last9.alert.state_changed"), wantAllow: true},
+		{name: "poll_base64_mismatch_header", method: "events/poll", header: base64Header("other.event"), wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "poll_base64_undecodable_header", method: "events/poll", header: "=?base64?not*base64?=", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "poll_base64_sentinel_name", method: "events/poll", params: `{"name":"=?base64?x?="}`, header: base64Header("=?base64?x?="), wantAllow: true},
+		{name: "poll_literal_sentinel_name", method: "events/poll", params: `{"name":"=?base64?x?="}`, header: "=?base64?x?=", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			body := `{"jsonrpc":"2.0","id":1,"method":"` + tt.method + `","params":{"name":"last9.alert.state_changed"}}`
+			params := tt.params
+			if params == "" {
+				params = `{"name":"last9.alert.state_changed"}`
+			}
+			body := `{"jsonrpc":"2.0","id":1,"method":"` + tt.method + `","params":` + params + `}`
 			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
@@ -1063,6 +1079,54 @@ func TestHTTPMcpNameConformance(t *testing.T) {
 			}
 			if resp.Error.Code != tt.wantRPC {
 				t.Fatalf("JSON-RPC code = %d, want %d", resp.Error.Code, tt.wantRPC)
+			}
+		})
+	}
+}
+
+// base64Header encodes v in the SEP-2243 sentinel form clients use for header-unsafe values.
+func base64Header(v string) string {
+	return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(v)) + "?="
+}
+
+// The SDK path re-checks Mcp-Name after the HTTP pre-filter, so it must accept
+// the same Base64 sentinel form or valid requests fail there.
+func TestEventsHeaderMiddlewareMcpName(t *testing.T) {
+	tests := []struct {
+		name    string
+		header  string
+		wantErr bool
+	}{
+		{name: "absent", header: ""},
+		{name: "plain_match", header: "last9.alert.state_changed"},
+		{name: "plain_mismatch", header: "other.event", wantErr: true},
+		{name: "base64_match", header: base64Header("last9.alert.state_changed")},
+		{name: "base64_mismatch", header: base64Header("other.event"), wantErr: true},
+		{name: "base64_undecodable", header: "=?base64?not*base64?=", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			header := http.Header{}
+			if tt.header != "" {
+				header.Set(events.EventNameHeader, tt.header)
+			}
+			req := &mcp.ServerRequest[*events.PollEventsParams]{
+				Params: &events.PollEventsParams{Name: "last9.alert.state_changed"},
+				Extra:  &mcp.RequestExtra{Header: header},
+			}
+			handler := eventsHeaderMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+				return nil, nil
+			})
+			_, err := handler(context.Background(), "events/poll", req)
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("handler: %v", err)
+				}
+				return
+			}
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != events.CodeHeaderMismatch {
+				t.Fatalf("err = %v, want JSON-RPC code %d", err, events.CodeHeaderMismatch)
 			}
 		})
 	}
