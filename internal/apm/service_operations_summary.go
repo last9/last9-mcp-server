@@ -276,7 +276,6 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				"try get_service_profile for the service before choosing log or trace tools",
 			)
 		}
-		// Build deep link URLs on every structured item and attach up to 10 in Meta["links"].
 		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		catalogEnv := deeplink.APMCatalogEnvExact(literalEnv)
 		dashboardURL := dlBuilder.BuildServiceOperationsLink(startTimeParam*1000, endTimeParam*1000, serviceName, catalogEnv)

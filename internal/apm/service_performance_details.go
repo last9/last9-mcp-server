@@ -846,7 +846,6 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 			details.TopErrors = mergeTopInt64(topErrorsChunks, topN)
 		}
 
-		// Attach deep link URLs on structured operation items and Meta["links"].
 		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		catalogEnv := deeplink.APMCatalogEnvExact(literalEnv)
 		overviewURL := dlBuilder.BuildServiceOverviewLink(startTimeParam*1000, endTimeParam*1000, serviceName, catalogEnv)
