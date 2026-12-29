@@ -13,7 +13,7 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "4db7db1b94251e613ca5f1292dfa3701ea8893c7b1622ff8bb8302fcb5c9138c"
+	const want = "7d600183d4a03776cc670f26f38839d66f23ac6e10792f5083ad81eb747c28c4"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
@@ -32,6 +32,16 @@ func TestGetLogsDescriptionKeepsArgumentRoutingConcise(t *testing.T) {
 	const want = "Pass JSON stages in `logjson_query`, never `pipeline`.\n\n"
 	if !strings.HasPrefix(prompts.GetLogsDescription, want) {
 		t.Fatalf("get_logs description must lead with only the argument routing fact: %q", strings.SplitN(prompts.GetLogsDescription, "\n", 2)[0])
+	}
+}
+
+func TestLogAttributeDescriptionPreservesExplicitIndexScope(t *testing.T) {
+	description := prompts.GetLogAttributesForPipelineDescription
+	if strings.Contains(description, "retry without index") {
+		t.Fatal("get_log_attributes_for_pipeline must not silently drop an explicitly requested index")
+	}
+	if !strings.Contains(description, "Only query a different index when the user authorizes that scope") {
+		t.Fatal("get_log_attributes_for_pipeline must require user authorization before changing index scope")
 	}
 }
 
@@ -163,6 +173,8 @@ var promptDescriptionFiles = map[string]string{
 	"get_loops_status.md":                  prompts.GetLoopsStatusDescription,
 	"list_loop_templates.md":               prompts.ListLoopTemplatesDescription,
 	"list_loops.md":                        prompts.ListLoopsDescription,
+	"list_loop_runbooks.md":                prompts.ListLoopRunbooksDescription,
+	"run_loop_runbook.md":                  prompts.RunLoopRunbookDescription,
 	"run_loop.md":                          prompts.RunLoopDescription,
 	"set_loop_lifecycle.md":                prompts.SetLoopLifecycleDescription,
 	"update_loop.md":                       prompts.UpdateLoopDescription,
