@@ -146,13 +146,31 @@ func (c *indexCache) fetch(
 	if !cacheable {
 		return load(ctx)
 	}
+	entry, led, err := c.fetchShared(ctx, key, load)
+	// A joined caller shares only success: after the leader's transient failure
+	// it fetches once more, so one blip fails one lookup, not all coalesced onto
+	// it. A 404 or the shared deadline would only repeat, so those are final.
+	if err != nil && !led && ctx.Err() == nil && !isNotFound(err) && !errors.Is(err, context.DeadlineExceeded) {
+		entry, _, err = c.fetchShared(ctx, key, load)
+	}
+	return entry, err
+}
+
+// fetchShared returns the cached lists or joins the in-flight fetch for key,
+// reporting whether this caller led that fetch.
+func (c *indexCache) fetchShared(
+	ctx context.Context, key indexCacheKey,
+	load func(context.Context) (cachedIndexes, error),
+) (cachedIndexes, bool, error) {
 	if entry, ok := c.get(key); ok {
-		return entry, nil
+		return entry, false, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return cachedIndexes{}, err
+		return cachedIndexes{}, false, err
 	}
+	led := false
 	ch := c.group.DoChan(key.singleflightKey(), func() (any, error) {
+		led = true
 		if entry, ok := c.get(key); ok {
 			return entry, nil
 		}
@@ -167,12 +185,12 @@ func (c *indexCache) fetch(
 	})
 	select {
 	case <-ctx.Done():
-		return cachedIndexes{}, ctx.Err()
+		return cachedIndexes{}, false, ctx.Err()
 	case res := <-ch:
 		if res.Err != nil {
-			return cachedIndexes{}, res.Err
+			return cachedIndexes{}, led, res.Err
 		}
-		return res.Val.(cachedIndexes), nil
+		return res.Val.(cachedIndexes), led, nil
 	}
 }
 
@@ -372,11 +390,15 @@ func isUUID(s string) bool {
 // the region is the likelier mistake than the index, so the error says so; a
 // retry against the same region cannot change it, so it is stable.
 func settingsReadError(err error, k kind, name, region string) error {
-	var upstream *utils.UpstreamHTTPError
-	if errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound {
+	if isNotFound(err) {
 		return stableError{fmt.Errorf("%s index %q not found: region %q has no %s index settings; confirm the region", k, name, region, k)}
 	}
 	return err
+}
+
+func isNotFound(err error) bool {
+	var upstream *utils.UpstreamHTTPError
+	return errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound
 }
 
 func resolveRehydration(ctx context.Context, client *http.Client, cfg models.Config, parsed parsedIndex) (Resolved, error) {

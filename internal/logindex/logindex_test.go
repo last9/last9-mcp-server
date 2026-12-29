@@ -648,6 +648,40 @@ func TestLogIndexCacheTransientFailureFailsOnlyLeader(t *testing.T) {
 	}
 }
 
+func TestLogIndexCacheSharedNotFoundIsNotRefetched(t *testing.T) {
+	resetIndexCacheForTest(t)
+
+	var calls atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			time.Sleep(50 * time.Millisecond)
+			return jsonResponse(r, http.StatusNotFound, `{"error":"no settings"}`), nil
+		}),
+	}
+	cfg := testLogIndexConfig("https://shared-404.invalid")
+
+	const lookups = 5
+	var failed atomic.Int32
+	var wg sync.WaitGroup
+	for range lookups {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := ResolveDashboardParam(context.Background(), client, cfg, "physical_index:payments"); err != nil {
+				failed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if failed.Load() != lookups {
+		t.Fatalf("failed lookups = %d, want %d", failed.Load(), lookups)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("upstream calls = %d, want 1 (a retry gets the same 404)", calls.Load())
+	}
+}
+
 func TestLogIndexCacheWaiterCancelDoesNotCancelLeader(t *testing.T) {
 	resetIndexCacheForTest(t)
 
