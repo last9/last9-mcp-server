@@ -2408,7 +2408,7 @@ func TestManagerCursorRejectionsCarryRecoveryHint(t *testing.T) {
 	}
 }
 
-func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
+func TestPollFullBatchSetsHasMoreAndEnrichesEvents(t *testing.T) {
 	start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
 	series := make([]map[string]any, maxPollOccurrences+1)
 	for i := range series {
@@ -2502,9 +2502,34 @@ func TestPollReplayBoundsAndHasMore(t *testing.T) {
 	if len(maxAgeRes.Events) != 2 {
 		t.Fatalf("maxAgeMs events = %d, want 2 (stale event dropped)", len(maxAgeRes.Events))
 	}
+	// SEP-3415: a maxAgeMs floor past the cursor skips events, so the result must say so.
+	if !maxAgeRes.Truncated || maxAgeRes.Meta["truncationReason"] != "max_age" || maxAgeRes.Meta["backfillTool"] != "get_change_events" {
+		t.Fatalf("maxAgeMs past cursor: truncated=%v meta=%v, want truncated=true, reason max_age, backfillTool get_change_events", maxAgeRes.Truncated, maxAgeRes.Meta)
+	}
+
+	withinFloor, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangeEventRecorded, Cursor: &cursor, MaxAgeMs: int64((15 * time.Minute).Milliseconds()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withinFloor.Events) != 3 || withinFloor.Truncated {
+		t.Fatalf("maxAgeMs at cursor: len=%d truncated=%v, want len=3 truncated=false", len(withinFloor.Events), withinFloor.Truncated)
+	}
+
+	// maxAgeMs is ignored without a cursor: null already means "start from now".
+	bootstrap, err := mgr.Poll(context.Background(), &PollEventsParams{
+		Name: EventChangeEventRecorded, MaxAgeMs: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bootstrap.Truncated {
+		t.Fatalf("maxAgeMs without cursor: truncated=true meta=%v, want ignored", bootstrap.Meta)
+	}
 
 	maxEvtRes, err := mgr.Poll(context.Background(), &PollEventsParams{
-		Name: EventChangeEventRecorded, Cursor: &cursor, MaxAgeMs: int64((5 * time.Minute).Milliseconds()), MaxEvents: 1,
+		Name: EventChangeEventRecorded, Cursor: &cursor, MaxEvents: 1,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -254,9 +254,17 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 			truncationReason = "state_overflow"
 		}
 	}
-	if params.MaxAgeMs > 0 {
-		cutoff := now.Add(-time.Duration(params.MaxAgeMs) * time.Millisecond)
-		occurrences = filterOccurrencesMaxAge(occurrences, cutoff)
+	// SEP-3415: maxAgeMs bounds replay from a supplied cursor; a floor past the
+	// cursor skips events, which is a gap the client must see.
+	if params.MaxAgeMs > 0 && !isBootstrap {
+		floor := now.Add(-time.Duration(params.MaxAgeMs) * time.Millisecond)
+		if prev.SinceMs < floor.UnixMilli() {
+			truncated = true
+			if truncationReason == "" {
+				truncationReason = "max_age"
+			}
+		}
+		occurrences = filterOccurrencesMaxAge(occurrences, floor)
 	}
 	occurrences, nextCursorStr, hasMore, err := m.finalizePollBatch(occurrences, prev, nextState, batchLimit)
 	if err != nil {
