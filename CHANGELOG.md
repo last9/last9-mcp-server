@@ -7,9 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- `get_alert_rule_state` now uses the single-request alert history endpoint when available and falls back to per-timestamp sampling on older backends, and adjusts explicit-step coarsening to keep the inclusive end-time sample within the 100-sample limit.
-
 ### Added
 - `preview_loop` (`loops` toolset) dry-runs a starter template (`template_slug` plus optional `inputs`) or an unsaved `graph` and returns per-step status with a bounded, sanitized `output_preview` (the whole result stays within 32 KiB; `steps_omitted` counts trailing steps that did not fit), without creating a draft loop or saving runs. In `user_token_fallback` mode it requires a verified caller token like the other Loops write tools (#1020).
 - MCP Events: `events/poll` and `events/subscribe` accept `since` (RFC3339, at most 1 hour ago, not combinable with `cursor`) to start from an earlier point instead of the current watermark; the first poll from `since` omits events dated before it. The webhook dispatcher now skips subscriptions the API reports `paused` or in backoff until their `next_retry_at`. New webhook-only event `last9.investigation.completed`, listed under the `alerts` toolset and omitted on read-only servers; it is delivered by the API, so this server only records its subscriptions (#1056).
@@ -23,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `events/stream` notifications now match the SEP-3415 shapes, so spec-following clients can track push streams. Every frame's `_meta["io.modelcontextprotocol/subscriptionId"]`, and the final `events/stream` result's, is the stream request's own JSON-RPC `id` over stdio and HTTP. `notifications/events/error` nests `code`, `message` and `data` under `error`. A rejected token (HTTP 401/403) or an event that is no longer served ends the stream with `notifications/events/terminated`, while other upstream failures still send a retryable `error`. A mid-stream gap (`state_overflow`, `cursor_expired`) sends one fresh `notifications/events/active` with `truncated: true` and then resumes from the new cursor, so the stream keeps delivering events and heartbeats, and the granted `heartbeatMs` is never shorter than the poll interval (#1065).
 
 ### Changed
+- `get_alert_rule_state` fetches the whole window in one request to the alert history API instead of one request per sample (up to 100), so wide windows no longer time out into partial results. Backends without that API (HTTP 404, 405 or 501) and windows over 30 days still use per-sample requests; any other history error is returned as is. An explicit `step` now also samples `end_time` itself, and is raised to keep that sample within the 100-sample limit. With `state`, the history API omits samples in the other state instead of reporting them as `0` (#1077).
 - `validate_dashboard` and `preview_dashboard` run panel queries concurrently (up to 10 at a time) instead of one after another, resolve each log index once per run, and reuse compiled dashboard schemas; reports, panel order and error classification are unchanged (#992).
 
 ## [0.28.0] - 2026-12-28
