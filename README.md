@@ -1013,7 +1013,7 @@ Returns a JSON map of `rule_id -> [{timestamp, is_firing}]`. A timestamp at whic
 ### get_notification_channels
 
 - `scope` (string, optional): `attached` (default) returns one row per alert-group attachment; the `id` is an attachment id, as taken by `detach_notification_channel`. `channels` returns the org's channels (`id`, `name`, `type`, `send_resolved`, `created_via`); the `id` is a channel id, as taken by `attach_notification_channel`. Destinations, headers, and certificates are never returned.
-- `include_organization` reads the organization timezone default.
+- `include_organization` reads the organization timezone default. If it cannot be read, the value is `unavailable (not authorized)`, `unavailable (lookup failed)` or `unavailable (not supported)`, and the channel list is still returned.
 - `preview_timezone` previews a sample alert without sending or saving. Set `preview_at` to the firing time in RFC 3339. The structured preview includes repeat and recovery times and duration in seconds. With `scope="channels"`, check each channel’s `timezone_source`, `effective_timezone` and `would_change` before changing the organization default. Missing `would_change` means the source is unknown.
 
 Returns configured notification channels (Slack, PagerDuty, email, webhooks, etc.) as a TSV table. Attachment rows (`service_fqid` set) show `global` false and `services` `-`; `services` lists only legacy service bindings. On attachment rows `send_resolved` is the row's stored default, not what delivery uses; resolve notifications follow the channel's own `send_resolved` (`scope=channels`). Both scopes include `created_via` (`last9-mcp` for rows an MCP agent created, else `-`).

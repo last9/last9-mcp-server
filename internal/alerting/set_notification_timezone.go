@@ -63,7 +63,11 @@ func NewSetNotificationTimezoneHandler(client *http.Client, cfg models.Config) f
 			}
 		}
 		if err := notifications.SetTimezone(ctx, c, a.ChannelID, a.Timezone); err != nil {
-			return notificationChannelErrorResult(err, map[int]string{400: "Check the channel ID, supported display format and timezone.", 403: "Write access is required. Only admins can set the organization default."})
+			return notificationChannelErrorResult(err, map[int]string{
+				400: "Check the channel ID, supported display format and timezone.",
+				403: "Write access is required. Only admins can set the organization default.",
+				405: "This Last9 API does not support notification timezones yet; nothing was changed.",
+			})
 		}
 		return verifyTimezone(ctx, c, cfg, a)
 	}
@@ -133,7 +137,7 @@ func organizationTimezone(ctx context.Context, c *last9api.Client) string {
 	case err != nil:
 		return "unavailable (lookup failed)"
 	case !org.Supported:
-		return "unavailable"
+		return "unavailable (not supported)"
 	}
 	return orDash(org.Properties.Timezone)
 }
@@ -144,6 +148,9 @@ const timezoneHeader = "\ttimezone\teffective_timezone\ttimezone_source\tdisplay
 func timezonePreview(a GetNotificationChannelsArgs) (*notificationPreview, error) {
 	if a.PreviewAt == "" && a.PreviewTimezone == "" {
 		return nil, nil
+	}
+	if a.PreviewTimezone == "" {
+		return nil, fmt.Errorf("preview_at needs preview_timezone (UTC or an IANA location such as Asia/Kolkata)")
 	}
 	loc, err := fixedZone(a.PreviewTimezone)
 	if err != nil {
