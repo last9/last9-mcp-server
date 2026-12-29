@@ -1087,6 +1087,51 @@ func TestHTTPMcpNameConformance(t *testing.T) {
 	}
 }
 
+// events/stream must reject a bad Mcp-Name before the user-token check, as the
+// pre-filter does for poll, subscribe and unsubscribe; auth still gates valid headers.
+func TestHTTPStreamMcpNameBeforeAuth(t *testing.T) {
+	srv := &HTTPServer{config: models.Config{HTTPMode: true}}
+	tests := []struct {
+		name     string
+		header   string
+		wantCode int
+		wantRPC  int64
+	}{
+		{name: "missing_header", header: "", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "mismatch_header", header: "other.event", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "matching_header_without_token", header: "last9.alert.state_changed", wantCode: http.StatusOK, wantRPC: jsonrpcCodeUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+			if tt.header != "" {
+				req.Header.Set(events.EventNameHeader, tt.header)
+			}
+			rec := httptest.NewRecorder()
+			if !srv.tryServeEventsStream(rec, req, toolsets.Set{}) {
+				t.Fatal("expected events/stream to be handled")
+			}
+			if rec.Code != tt.wantCode {
+				t.Fatalf("HTTP status = %d, want %d (body=%s)", rec.Code, tt.wantCode, rec.Body.String())
+			}
+			var resp struct {
+				Error struct {
+					Code int64 `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal: %v (body=%s)", err, rec.Body.String())
+			}
+			if resp.Error.Code != tt.wantRPC {
+				t.Fatalf("JSON-RPC code = %d, want %d", resp.Error.Code, tt.wantRPC)
+			}
+		})
+	}
+}
+
 // base64Header encodes v in the SEP-2243 sentinel form clients use for header-unsafe values.
 func base64Header(v string) string {
 	return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(v)) + "?="
