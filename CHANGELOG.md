@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - MCP Events adds `events/subscriptions/list`, which returns each webhook subscription's callback, status, delivery health, last error and failure count but never its signing secret or sealed caller token, and `events/test`, which sends one signed synthetic event (`data.synthetic: true`) to a subscription's callback and reports whether it was delivered. `events/test` is a write and is not served under `--read-only`; on a backend without webhook subscriptions it reports the capability as unavailable instead of "subscription not found", and when the API's response is lost (504, dropped connection) it reports the outcome as unknown and points to `events/subscriptions/list` and the callback before a retry, which would send another event (#1055).
 
+### Fixed
+- `events/stream` notifications now match the SEP-3415 shapes, so spec-following clients can track push streams. Every frame's `_meta["io.modelcontextprotocol/subscriptionId"]`, and the final `events/stream` result's, is the stream request's own JSON-RPC `id` over stdio and HTTP. `notifications/events/error` nests `code`, `message` and `data` under `error`. A rejected token (HTTP 401/403) or an event that is no longer served ends the stream with `notifications/events/terminated`, while other upstream failures still send a retryable `error`. A mid-stream gap (`state_overflow`, `cursor_expired`) sends one fresh `notifications/events/active` with `truncated: true` and then resumes from the new cursor, so the stream keeps delivering events and heartbeats, and the granted `heartbeatMs` is never shorter than the poll interval (#1065).
+
 ## [0.28.0] - 2026-12-28
 
 ### Added
@@ -73,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `last9.changelog.published` skips feed links whose path leaves `/changelog/` through `..` segments or contains a backslash (#977).
 - `create_dashboard` now tells agents that a panel count given by the user is exact. Asked for five panels, agents sometimes created six or more (#1034).
 - `get_service_operations_summary` now returns a `hint` when `limit` cuts the list. The kept operations are the busiest by requests per minute, so an agent asked for the slowest ones could report the busiest instead; the hint tells it to omit `limit` and sort all operations (#1033).
 - `get_alerts` again says how to ask for all states and how to turn a past interval into `time_iso` and `window`. The shortened description made agents send `state: "all"`, which the server rejects, or decline an interval that one call can answer (#1030).

@@ -137,6 +137,11 @@ func registerEventsMethods(in eventMethodRegistration) error {
 
 func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method == "events/stream" && req.GetID().IsValid() && mcp.HasParams(req) {
+			if params, ok := req.GetParams().(*events.StreamEventsParams); ok && params != nil && params.SubscriptionID == nil {
+				params.SubscriptionID = req.GetID().Raw()
+			}
+		}
 		extra := req.GetExtra()
 		if extra != nil && extra.Header != nil {
 			if header := strings.TrimSpace(extra.Header.Get(events.EventNameHeader)); header != "" {
