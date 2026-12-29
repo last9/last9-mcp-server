@@ -35,6 +35,16 @@ func TestGetLogsDescriptionKeepsArgumentRoutingConcise(t *testing.T) {
 	}
 }
 
+func TestLogAttributeDescriptionPreservesExplicitIndexScope(t *testing.T) {
+	description := prompts.GetLogAttributesForPipelineDescription
+	if strings.Contains(description, "retry without index") {
+		t.Fatal("get_log_attributes_for_pipeline must not silently drop an explicitly requested index")
+	}
+	if !strings.Contains(description, "Only query a different index when the user authorizes that scope") {
+		t.Fatal("get_log_attributes_for_pipeline must require user authorization before changing index scope")
+	}
+}
+
 func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 	for _, want := range []string{
 		"`service_name` first; legacy `service` only when `service_name` is absent",
@@ -164,6 +174,7 @@ var promptDescriptionFiles = map[string]string{
 	"list_loop_templates.md":               prompts.ListLoopTemplatesDescription,
 	"list_loops.md":                        prompts.ListLoopsDescription,
 	"list_loop_runbooks.md":                prompts.ListLoopRunbooksDescription,
+	"preview_loop.md":                      prompts.PreviewLoopDescription,
 	"run_loop_runbook.md":                  prompts.RunLoopRunbookDescription,
 	"run_loop.md":                          prompts.RunLoopDescription,
 	"set_loop_lifecycle.md":                prompts.SetLoopLifecycleDescription,

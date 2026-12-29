@@ -45,6 +45,7 @@ type Subscription struct {
 	RefreshBefore        string          `json:"refresh_before"`
 	ExpiresAt            string          `json:"expires_at"`
 	LastDeliveredAt      string          `json:"last_delivered_at,omitempty"`
+	NextRetryAt          string          `json:"next_retry_at,omitempty"`
 	LastError            string          `json:"last_error,omitempty"`
 	FailureCount         int             `json:"failure_count"`
 	AuthorizationContext string          `json:"authorization_context,omitempty"`
@@ -71,6 +72,7 @@ type DeliverEventResponse struct {
 	EventID        string `json:"event_id"`
 	Cursor         string `json:"cursor,omitempty"`
 	DeliveryStatus string `json:"delivery_status"`
+	Error          string `json:"error,omitempty"`
 }
 
 // CreateSubscription calls POST /mcp_event_subscriptions.
@@ -147,6 +149,24 @@ func DeliverEvent(ctx context.Context, client *last9api.Client, in DeliverEventI
 			}
 			return nil
 		}),
+	)
+	if err != nil {
+		return DeliverEventResponse{}, err
+	}
+	return out, nil
+}
+
+// TestSubscription calls POST /mcp_event_subscriptions/{id}/test.
+func TestSubscription(ctx context.Context, client *last9api.Client, subscriptionID string) (DeliverEventResponse, error) {
+	var out DeliverEventResponse
+	err := client.Do(ctx, "test event subscription",
+		last9api.Request{
+			Method: http.MethodPost,
+			Path:   fmt.Sprintf("%s/%s/test", pathEventSubscriptions, url.PathEscape(subscriptionID)),
+		},
+		&out,
+		last9api.WithRequiredBody(),
+		last9api.WithMaxResponseBytes(maxResponseBytes),
 	)
 	if err != nil {
 		return DeliverEventResponse{}, err
