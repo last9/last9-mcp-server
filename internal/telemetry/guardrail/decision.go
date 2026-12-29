@@ -59,14 +59,22 @@ func decide(l models.QueryGuardrail, s scan) Decision {
 	}
 	bytes := *s.Estimate
 	if !s.anyScope() && bytes > l.ScopeThresholdBytes {
-		return Decision{Reject, ReasonUnscopedQuery, fmt.Sprintf(
-			"The query would scan about %s with no service or stream filter; above %s one is required. Add a service filter such as %s. To find the service, first count by ServiceName over a short window.",
-			formatBytes(bytes), formatBytes(l.ScopeThresholdBytes), serviceFilterExample)}
+		return Decision{Reject, ReasonUnscopedQuery, unscopedGuidance(l, s, bytes)}
 	}
 	if bytes > l.QueryBudgetBytes {
 		return Decision{Reject, ReasonScanBudgetExceeded, budgetGuidance(l, s, bytes)}
 	}
 	return Decision{Action: Allow}
+}
+
+func unscopedGuidance(l models.QueryGuardrail, s scan, bytes int64) string {
+	g := fmt.Sprintf("The query would scan about %s with no service or stream filter; above %s one is required.", formatBytes(bytes), formatBytes(l.ScopeThresholdBytes))
+	if window := fittingWindow(s.Range, l.ScopeThresholdBytes, bytes); window > 0 {
+		g += fmt.Sprintf(" Narrow the window to the last %s, or add a service filter such as %s.", formatDuration(window), serviceFilterExample)
+	} else {
+		g += " Add a service filter such as " + serviceFilterExample + "."
+	}
+	return g + " Do not invent a service name; to find one, first count by ServiceName over a short window."
 }
 
 func budgetGuidance(l models.QueryGuardrail, s scan, bytes int64) string {

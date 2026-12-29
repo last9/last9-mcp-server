@@ -77,12 +77,24 @@ func TestGuidance(t *testing.T) {
 			}
 		}
 	})
-	t.Run("unscoped names the estimate, the threshold and a service filter", func(t *testing.T) {
+	t.Run("unscoped names the estimate, the threshold, window narrowing and a service filter", func(t *testing.T) {
 		limits := testLimits
 		limits.ScopeThresholdBytes = 10 << 30
 		limits.QueryBudgetBytes = 1 << 40
 		g := decide(limits, scan{Range: time.Hour, Estimate: bytesPtr(15 << 30)}).Guidance
-		for _, want := range []string{"15.0 GiB", "10.0 GiB", `"ServiceName"`} {
+		for _, want := range []string{"15.0 GiB", "10.0 GiB", "last 40m", `"ServiceName"`, "Do not invent a service name"} {
+			if !strings.Contains(g, want) {
+				t.Errorf("guidance %q lacks %q", g, want)
+			}
+		}
+	})
+	t.Run("unscoped omits a window under a minute", func(t *testing.T) {
+		limits := testLimits
+		g := decide(limits, scan{Range: time.Minute, Estimate: bytesPtr(1 << 30)}).Guidance
+		if strings.Contains(g, "last ") {
+			t.Errorf("guidance %q suggests a sub-minute window", g)
+		}
+		for _, want := range []string{`"ServiceName"`, "Do not invent a service name"} {
 			if !strings.Contains(g, want) {
 				t.Errorf("guidance %q lacks %q", g, want)
 			}
