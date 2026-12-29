@@ -273,7 +273,7 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 		type probeResult struct {
 			dbSys       string
 			exporterCfg dbExporterConfig
-			variant     dbMetricVariant
+			variants    []dbMetricVariant
 			probeError  error
 			prefixes    []string
 		}
@@ -285,7 +285,7 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 		for dbSys, exporterCfg := range configsToCheck {
 			probeGroup.Go(func() error {
 				variants := metricVariants(exporterCfg)
-				var selected dbMetricVariant
+				var matched []dbMetricVariant
 				var probeErrors []error
 				var prefixes []string
 				for _, variant := range variants {
@@ -296,13 +296,12 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 						continue
 					}
 					if available {
-						selected = variant
-						break
+						matched = append(matched, variant)
 					}
 				}
 				probeMu.Lock()
 				probeResults = append(probeResults, probeResult{
-					dbSys: dbSys, exporterCfg: exporterCfg, variant: selected,
+					dbSys: dbSys, exporterCfg: exporterCfg, variants: matched,
 					probeError: errors.Join(probeErrors...), prefixes: prefixes,
 				})
 				probeMu.Unlock()
@@ -314,6 +313,7 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 		// For available exporters, query key metrics with bounded concurrency.
 		type pendingDB struct {
 			pr      probeResult
+			variant dbMetricVariant
 			metrics map[string]any
 			missing []string
 			mu      sync.Mutex
@@ -324,7 +324,7 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 		metricGroup.SetLimit(maxDBMetricConcurrency)
 
 		for _, pr := range probeResults {
-			if pr.variant.Name == "" {
+			if len(pr.variants) == 0 {
 				if args.DBSystem != "" || pr.probeError != nil {
 					result := dbResult{
 						DBSystem:       pr.dbSys,
@@ -340,25 +340,28 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 				continue
 			}
 
-			pdb := &pendingDB{
-				pr:      pr,
-				metrics: make(map[string]any, len(pr.variant.KeyMetrics)),
-			}
-			pending = append(pending, pdb)
-			for _, km := range pr.variant.KeyMetrics {
-				metricGroup.Go(func() error {
-					var val any
-					if ctx.Err() == nil {
-						val = keyMetricValue(km, queryPromInstantSeries(ctx, client, cfg, km.Query, endTime))
-					}
-					pdb.mu.Lock()
-					pdb.metrics[km.Name] = val
-					if val == nil {
-						pdb.missing = append(pdb.missing, km.Name)
-					}
-					pdb.mu.Unlock()
-					return nil
-				})
+			for _, variant := range pr.variants {
+				pdb := &pendingDB{
+					pr:      pr,
+					variant: variant,
+					metrics: make(map[string]any, len(variant.KeyMetrics)),
+				}
+				pending = append(pending, pdb)
+				for _, km := range variant.KeyMetrics {
+					metricGroup.Go(func() error {
+						var val any
+						if ctx.Err() == nil {
+							val = keyMetricValue(km, queryPromInstantSeries(ctx, client, cfg, km.Query, endTime))
+						}
+						pdb.mu.Lock()
+						pdb.metrics[km.Name] = val
+						if val == nil {
+							pdb.missing = append(pdb.missing, km.Name)
+						}
+						pdb.mu.Unlock()
+						return nil
+					})
+				}
 			}
 		}
 		_ = metricGroup.Wait()
@@ -371,7 +374,7 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 				Available:      true,
 				Metrics:        pdb.metrics,
 				MissingMetrics: pdb.missing,
-				Variant:        pdb.pr.variant.Name,
+				Variant:        pdb.variant.Name,
 			}
 			if pdb.pr.probeError != nil {
 				result.ProbeError = "metric prefix probe failed: " + pdb.pr.probeError.Error()
@@ -379,7 +382,12 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 			results = append(results, result)
 		}
 		// Probes and key-metric queries finish in goroutine order; sort so repeated calls list databases identically.
-		sort.Slice(results, func(i, j int) bool { return results[i].DBSystem < results[j].DBSystem })
+		sort.Slice(results, func(i, j int) bool {
+			if results[i].DBSystem != results[j].DBSystem {
+				return results[i].DBSystem < results[j].DBSystem
+			}
+			return results[i].Variant < results[j].Variant
+		})
 
 		dbLinkMeta := deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildDatabasesLink())
 		if len(results) == 0 {
@@ -450,7 +458,14 @@ func probeMetricPrefix(ctx context.Context, client *http.Client, cfg models.Conf
 	if err != nil {
 		return false, err
 	}
-	return len(values) > 0, nil
+	for _, value := range values {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(value, prefix) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // queryPromInstantSeries runs a PromQL instant query and returns its series, or nil on any failure.
@@ -492,7 +507,11 @@ func keyMetricValue(km dbKeyMetric, series apiPromInstantResp) any {
 	byLabel := make(map[string]float64, len(series))
 	for _, s := range series {
 		if v := parsePromValue(s.Value); isFinite(v) {
-			byLabel[s.Metric[km.ByLabel]] = v
+			key := s.Metric[km.ByLabel]
+			if km.ByLabel == "mongodb_instance" {
+				key = strings.TrimSuffix(key, ":")
+			}
+			byLabel[key] = v
 		}
 	}
 	if len(byLabel) == 0 {

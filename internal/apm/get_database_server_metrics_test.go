@@ -281,6 +281,94 @@ func TestGetDatabaseServerMetricsHandler_RedisEnterpriseVariant(t *testing.T) {
 	}
 }
 
+func TestGetDatabaseServerMetricsHandler_MongoDBOTelTrimsTrailingColonWhenPortEmpty(t *testing.T) {
+	km := mongoOTelKeyMetric("current_connections", "max by (server_address, server_port) (mongodb_connection_count{type='current'})")
+	series := apiPromInstantResp{
+		{Metric: map[string]string{"mongodb_instance": "db-1:"}, Value: []any{1700000000, "42"}},
+		{Metric: map[string]string{"mongodb_instance": "db-2:27018"}, Value: []any{1700000000, "84"}},
+	}
+	got, ok := keyMetricValue(km, series).(map[string]float64)
+	if !ok {
+		t.Fatalf("expected map[string]float64, got %T", got)
+	}
+	if got["db-1"] != 42 {
+		t.Errorf("db-1 = %v, want 42 (keys: %v)", got["db-1"], got)
+	}
+	if _, hasColon := got["db-1:"]; hasColon {
+		t.Errorf("unexpected trailing-colon key db-1: in %v", got)
+	}
+	if got["db-2:27018"] != 84 {
+		t.Errorf("db-2:27018 = %v, want 84", got["db-2:27018"])
+	}
+}
+
+func TestGetDatabaseServerMetricsHandler_RedisReturnsBothExporterAndEnterprise(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+			Query   string   `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			if strings.Contains(strings.Join(body.Matches, ""), "bdb_") {
+				json.NewEncoder(w).Encode([]string{"bdb_conns"})
+				return
+			}
+			json.NewEncoder(w).Encode([]string{"redis_connected_clients"})
+			return
+		}
+		if strings.Contains(body.Query, "bdb_name") {
+			json.NewEncoder(w).Encode([]map[string]any{{
+				"metric": map[string]string{"bdb_name": "payments-cache"},
+				"value":  []any{1700000000, "140"},
+			}})
+			return
+		}
+		if strings.Contains(body.Query, "redis_connected_clients") {
+			json.NewEncoder(w).Encode([]map[string]any{{
+				"metric": map[string]string{},
+				"value":  []any{1700000000, "12"},
+			}})
+			return
+		}
+		json.NewEncoder(w).Encode([]map[string]any{})
+	}))
+	defer server.Close()
+
+	handler := NewGetDatabaseServerMetricsHandler(server.Client(), testDBConfig(server.URL))
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetDatabaseServerMetricsArgs{
+		DBSystem:        "redis",
+		LookbackMinutes: 60,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var parsed struct {
+		Count     int `json:"count"`
+		Databases []struct {
+			DBSystem  string         `json:"db_system"`
+			Available bool           `json:"available"`
+			Variant   string         `json:"variant"`
+			Metrics   map[string]any `json:"metrics"`
+		} `json:"databases"`
+	}
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &parsed); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if parsed.Count != 2 || len(parsed.Databases) != 2 {
+		t.Fatalf("count = %d (len=%d), want 2", parsed.Count, len(parsed.Databases))
+	}
+	if parsed.Databases[0].Variant != "exporter" || parsed.Databases[0].Metrics["connected_clients"] != float64(12) {
+		t.Errorf("first variant = %+v, want exporter with connected_clients=12", parsed.Databases[0])
+	}
+	conns, _ := parsed.Databases[1].Metrics["connections"].(map[string]any)
+	if parsed.Databases[1].Variant != "redis_enterprise" || conns["payments-cache"] != float64(140) {
+		t.Errorf("second variant = %+v, want redis_enterprise with connections[payments-cache]=140", parsed.Databases[1])
+	}
+}
+
 // mongodbreceiver records connections, memory and document operations once per
 // database, from the server-wide serverStatus, and splits them by a type label.
 func TestMongoDBOTelKeyMetricsCountEachServerOnce(t *testing.T) {
