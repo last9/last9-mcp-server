@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"text/template"
 
 	"last9-mcp/internal/auth"
@@ -22,7 +23,28 @@ func serverInstructions(served toolsets.Set) (string, error) {
 	return transportInstructions(served, served)
 }
 
+var loadServerInstructionsTemplate = sync.OnceValues(func() (*template.Template, error) {
+	stub := template.FuncMap{
+		"has":    func(string) bool { return false },
+		"hidden": func(string) bool { return false },
+		"tools":  func(...string) string { return "" },
+	}
+	tmpl, err := template.New("server_instructions").Funcs(stub).Parse(prompts.ServerInstructions)
+	if err != nil {
+		return nil, fmt.Errorf("parse server instructions: %w", err)
+	}
+	return tmpl, nil
+})
+
 func transportInstructions(available, direct toolsets.Set) (string, error) {
+	base, err := loadServerInstructionsTemplate()
+	if err != nil {
+		return "", err
+	}
+	tmpl, err := base.Clone()
+	if err != nil {
+		return "", fmt.Errorf("clone server instructions: %w", err)
+	}
 	funcs := template.FuncMap{
 		"has": available.Allows,
 		"hidden": func(name string) bool {
@@ -46,10 +68,7 @@ func transportInstructions(available, direct toolsets.Set) (string, error) {
 			return strings.Join(directNames, ", ")
 		},
 	}
-	tmpl, err := template.New("server_instructions").Funcs(funcs).Parse(prompts.ServerInstructions)
-	if err != nil {
-		return "", fmt.Errorf("parse server instructions: %w", err)
-	}
+	tmpl.Funcs(funcs)
 	var b strings.Builder
 	if err := tmpl.Execute(&b, nil); err != nil {
 		return "", fmt.Errorf("render server instructions: %w", err)
