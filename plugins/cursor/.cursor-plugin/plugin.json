@@ -2,9 +2,24 @@
   "author": {
     "name": "Last9"
   },
-  "description": "Investigate production telemetry and manage Last9 observability resources.",
+  "description": "Build and debug with live production context from Last9: logs, metrics, traces, and profiles in Cursor.",
+  "displayName": "Last9 Observability",
   "homepage": "https://last9.io/mcp",
+  "keywords": [
+    "observability",
+    "opentelemetry",
+    "logs",
+    "metrics",
+    "traces",
+    "profiles",
+    "profiling",
+    "monitoring",
+    "apm",
+    "incident-response",
+    "sre"
+  ],
   "license": "Apache-2.0",
+  "logo": "assets/logo.png",
   "name": "last9",
   "repository": "https://github.com/last9/last9-mcp-server",
   "version": "0.1.0"

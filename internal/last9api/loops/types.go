@@ -11,6 +11,8 @@ type Status struct {
 	ConnectedConnectors []string          `json:"connected_connectors,omitzero"`
 	SlackChannelsCount  *int              `json:"slack_channels_count,omitempty"`
 	GitHubReposCount    *int              `json:"github_repos_count,omitempty"`
+	SampleSlackChannels []string          `json:"sample_slack_channels,omitempty"`
+	SampleGitHubRepos   []string          `json:"sample_github_repos,omitempty"`
 	ConnectURLs         map[string]string `json:"connect_urls,omitempty"`
 	// ReadinessUnavailable names readiness fields whose lookup failed, so an
 	// omitted field is never mistaken for "nothing connected".
@@ -24,6 +26,8 @@ type Readiness struct {
 	ConnectedConnectors []string
 	SlackChannelsCount  *int
 	GitHubReposCount    *int
+	SampleSlackChannels []string
+	SampleGitHubRepos   []string
 	Unavailable         []string
 }
 
@@ -59,15 +63,40 @@ type LastRun struct {
 	SkipReason string `json:"skip_reason,omitempty"`
 }
 
+// RunbookInput declares one caller-supplied parameter for an opted-in runbook Loop.
+type RunbookInput struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+	Type        string `json:"type,omitempty"`
+}
+
+// RunbookConfig describes opt-in MCP runbook exposure on a published Loop.
+type RunbookConfig struct {
+	Enabled      bool           `json:"enabled"`
+	Slug         string         `json:"slug,omitempty"`
+	Summary      string         `json:"summary,omitempty"`
+	Inputs       []RunbookInput `json:"inputs,omitempty"`
+	AllowLiveRun bool           `json:"allowLiveRun,omitempty"`
+}
+
 // Summary is the list/get projection agents need before create or lifecycle tools.
 type Summary struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Status     string   `json:"status,omitempty"`
-	Enabled    bool     `json:"enabled"`
-	ActionMode string   `json:"action_mode,omitempty"`
-	LastRun    *LastRun `json:"last_run,omitempty"`
-	Version    *int64   `json:"version,omitempty"`
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	Status     string         `json:"status,omitempty"`
+	Enabled    bool           `json:"enabled"`
+	ActionMode string         `json:"action_mode,omitempty"`
+	LastRun    *LastRun       `json:"last_run,omitempty"`
+	Runbook    *RunbookConfig `json:"runbook,omitempty"`
+	Version    *int64         `json:"version,omitempty"`
+}
+
+// IsRunbook reports whether the loop may be listed and invoked as a runbook:
+// published, enabled, and opted in with runbook.enabled. Every runbook tool
+// checks this one rule so a backend that skips its own filter cannot widen it.
+func (s Summary) IsRunbook() bool {
+	return s.Status == "published" && s.Enabled && s.Runbook != nil && s.Runbook.Enabled
 }
 
 // Throttle limits how often a loop runs for the same key within a window.

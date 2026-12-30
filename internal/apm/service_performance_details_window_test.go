@@ -842,9 +842,9 @@ func TestServicePerformanceDetails_QueryStrings_ChunkedUsesRateIntervalAndChunkW
 		if !ok {
 			t.Fatalf("topRTQuery timestamp %d doesn't match any expected chunk end", ts)
 		}
-		wantSelector := fmt.Sprintf("[%dm]", wantWidth)
+		wantSelector := fmt.Sprintf("[%dm:1m]", wantWidth)
 		if !strings.Contains(q, wantSelector) {
-			t.Errorf("expected topRTQuery for chunk ending %d to use its own width %s as inner selector, got: %s", ts, wantSelector, q)
+			t.Errorf("expected topRTQuery for chunk ending %d to use its own width %s as subquery selector, got: %s", ts, wantSelector, q)
 		}
 		if strings.Contains(q, "[5m]") {
 			t.Errorf("topRTQuery should use the chunk's own width, not the fixed 5m selector: %s", q)
