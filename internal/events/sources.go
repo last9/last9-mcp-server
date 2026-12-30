@@ -2,7 +2,6 @@ package events
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -51,6 +50,7 @@ type Manager struct {
 	now        func() time.Time
 	store      SubscriptionStore
 	cursorKey  []byte
+	webhookKey []byte
 	changelog  changelogFeed
 
 	defaultPollMs      int64
@@ -92,12 +92,6 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 	} else {
 		store = NewMemorySubscriptionStore()
 	}
-	cursorKey := sha256.Sum256([]byte("last9-mcp-events-cursor\x00" + cfg.RefreshToken))
-	if cfg.RefreshToken == "" {
-		if _, err := rand.Read(cursorKey[:]); err != nil {
-			panic(fmt.Sprintf("generate event cursor key: %v", err))
-		}
-	}
 	feedURL := changelogFeedURL
 	if v := strings.TrimSpace(os.Getenv(ChangelogFeedURLEnv)); v != "" {
 		feedURL = v
@@ -108,7 +102,8 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 		served:             served,
 		now:                func() time.Time { return utils.Now().UTC() },
 		store:              store,
-		cursorKey:          cursorKey[:],
+		cursorKey:          cfg.SigningKeys.Cursor.Bytes,
+		webhookKey:         cfg.SigningKeys.Webhook.Bytes,
 		changelog:          changelogFeed{url: feedURL},
 		defaultPollMs:      defaultNextPollMs,
 		defaultHeartbeatMs: defaultHeartbeatMs,

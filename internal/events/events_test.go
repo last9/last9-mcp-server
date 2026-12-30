@@ -1,6 +1,7 @@
 package events
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -23,6 +24,7 @@ import (
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/signingkeys"
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/utils"
 
@@ -36,11 +38,19 @@ func testConfig(baseURL string) models.Config {
 		OrgSlug:           "test-org",
 		ClusterID:         "cluster-1",
 		Region:            "us-east-1",
+		SigningKeys:       testKeys(),
 		TokenManager: &auth.TokenManager{
 			AccessToken: "test-token",
 			ExpiresAt:   time.Now().Add(time.Hour),
 		},
 	}
+}
+
+func testKeys() signingkeys.Keys {
+	key := func(b byte) signingkeys.Key {
+		return signingkeys.Key{Bytes: bytes.Repeat([]byte{b}, 32), Source: "configured"}
+	}
+	return signingkeys.Keys{Cursor: key(1), Webhook: key(2), Confirmation: key(3)}
 }
 
 func TestCatalogToolsetGatingAndList(t *testing.T) {
@@ -1079,9 +1089,8 @@ func TestCursorRejectsTamperedState(t *testing.T) {
 }
 
 func TestCursorKeyIsStableAcrossManagers(t *testing.T) {
-	cfg := models.Config{RefreshToken: "stable-refresh-token"}
-	first := NewManager(http.DefaultClient, cfg, nil)
-	second := NewManager(http.DefaultClient, cfg, nil)
+	first := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys(), RefreshToken: "first"}, nil)
+	second := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys(), RefreshToken: "second"}, nil)
 	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().UnixMilli()}, first.cursorKey)
 	if err != nil {
 		t.Fatal(err)
@@ -1089,6 +1098,59 @@ func TestCursorKeyIsStableAcrossManagers(t *testing.T) {
 	if _, _, err := decodeCursor(cursor, EventAlertStateChanged, time.Now(), second.cursorKey); err != nil {
 		t.Fatalf("second manager rejected cursor: %v", err)
 	}
+}
+
+func TestCursorRejectedWithDifferentKey(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys(), RefreshToken: "token"}, nil)
+	previousRelease := sha256.Sum256([]byte("last9-mcp-events-cursor\x00token"))
+	for _, tc := range []struct {
+		name string
+		key  []byte
+	}{
+		{name: "another configured key", key: bytes.Repeat([]byte{9}, 32)},
+		{name: "key derived from the refresh token", key: previousRelease[:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().UnixMilli()}, tc.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := mgr.decodeCursor(cursor, EventAlertStateChanged, time.Now()); err == nil || !strings.Contains(err.Error(), "invalid event cursor") {
+				t.Fatalf("decodeCursor() error = %v, want invalid event cursor", err)
+			}
+		})
+	}
+}
+
+func TestWebhookSealUsesWebhookKey(t *testing.T) {
+	const callbackURL = "https://subscriber.example/hook"
+	sealer := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
+	sub := SubscriptionRecord{
+		CallbackURL:          callbackURL,
+		AuthorizationContext: sealedTestToken(t, sealer, "subscriber-token", callbackURL),
+	}
+	open := func(keys signingkeys.Keys) (context.Context, error) {
+		return NewManager(http.DefaultClient, models.Config{SigningKeys: keys}, nil).subscriptionContext(context.Background(), sub)
+	}
+
+	t.Run("same webhook key and different cursor key", func(t *testing.T) {
+		keys := testKeys()
+		keys.Cursor.Bytes = bytes.Repeat([]byte{9}, 32)
+		ctx, err := open(keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token, _ := auth.RequestTokenFromContext(ctx); token != "subscriber-token" {
+			t.Fatalf("request token = %q, want subscriber-token", token)
+		}
+	})
+	t.Run("different webhook key and same cursor key", func(t *testing.T) {
+		keys := testKeys()
+		keys.Webhook.Bytes = bytes.Repeat([]byte{9}, 32)
+		if _, err := open(keys); err == nil || !strings.Contains(err.Error(), "invalid subscription authorization context") {
+			t.Fatalf("subscriptionContext() error = %v, want invalid subscription authorization context", err)
+		}
+	})
 }
 
 type recordingSender struct {
@@ -1591,18 +1653,16 @@ func TestWebhookDispatchUsesSubscriberAuthorization(t *testing.T) {
 }
 
 func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
-	refreshToken := "stable-refresh-token"
-	key := sha256.Sum256([]byte("last9-mcp-events-cursor\x00" + refreshToken))
-	seed := &Manager{cursorKey: key[:]}
+	seed := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	const callbackURL = "https://subscriber.example/hook"
 	authorizationContext := sealedTestToken(t, seed, "subscriber-token", callbackURL)
 	cursor, err := encodeCursor(cursorState{
 		Version: cursorVersion,
 		Event:   EventAlertStateChanged,
-		Owner:   cursorOwner("subscriber-token", key[:]),
+		Owner:   cursorOwner("subscriber-token", seed.cursorKey),
 		SinceMs: time.Now().Add(-time.Minute).UnixMilli(),
 		State:   map[string]string{},
-	}, key[:])
+	}, seed.cursorKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1616,6 +1676,9 @@ func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
 				"expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "authorization_context": authorizationContext,
 			}}})
 		case r.Method == http.MethodGet && r.URL.Path == "/alerts/monitor":
+			if token != "subscriber-token" {
+				t.Errorf("poll authorization = %q, want the subscriber's token", token)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []map[string]any{
 				{"rule_id": "rule", "rule_name": "Rule", "state": "firing", "alerts": []any{}},
 			}})
@@ -1633,9 +1696,7 @@ func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	cfg := testConfig(upstream.URL)
-	cfg.RefreshToken = refreshToken
-	mgr := NewManager(upstream.Client(), cfg, nil)
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
 	mgr.StartWebhookDispatcher()
 	defer mgr.Close()
 	select {
@@ -1778,7 +1839,7 @@ func TestDispatchWebhooksDeliversPostOccurrenceCursors(t *testing.T) {
 }
 
 func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	store := &failingDeliveryStore{failAt: -1}
 	mgr.SetSubscriptionStoreForTests(store)
 	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().UnixMilli(), State: map[string]string{}}, mgr.cursorKey)
@@ -1802,7 +1863,7 @@ func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
 }
 
 func TestSubscribeToWebhookOnlyEventWithoutCursorOrSince(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
 	before := time.Now().UnixMilli()
 	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
@@ -1826,7 +1887,7 @@ func TestSubscribeToWebhookOnlyEventWithoutCursorOrSince(t *testing.T) {
 
 func TestSubscribeWebhookOnlyEventRebaselinesExpiredCursor(t *testing.T) {
 	now := time.Unix(1765965600, 0).UTC()
-	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	mgr.SetClockForTests(func() time.Time { return now })
 	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
 	owner := mgr.cursorOwner(context.Background())
@@ -1871,7 +1932,7 @@ func TestSubscribeWebhookOnlyEventRebaselinesExpiredCursor(t *testing.T) {
 }
 
 func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "cursor-order"}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	previous := cursorState{
 		Version: cursorVersion,
 		Event:   EventChangeEventRecorded,
@@ -1912,7 +1973,7 @@ func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 }
 
 func TestOccurrenceCursorsAreSelfContainedAndBounded(t *testing.T) {
-	cfg := models.Config{RefreshToken: "bounded-cursors"}
+	cfg := models.Config{SigningKeys: testKeys()}
 	mgr := NewManager(http.DefaultClient, cfg, nil)
 	state := cursorState{
 		Event: EventChangeEventRecorded, SinceMs: time.Now().UnixMilli(), State: map[string]string{}, BoundarySeen: []string{},
@@ -1941,7 +2002,7 @@ func TestOccurrenceCursorsAreSelfContainedAndBounded(t *testing.T) {
 }
 
 func TestLargeSameTimestampCursorRemainsResumable(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "large-boundary"}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	state := cursorState{
 		Event: EventChangeEventRecorded, SinceMs: time.Now().UnixMilli(), State: map[string]string{},
 		LastTimestamp: "2026-12-20T12:00:00Z",
@@ -1971,7 +2032,6 @@ func TestPollCursorSurvivesManagerReplacementAndReferenceEviction(t *testing.T) 
 
 	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	cfg := testConfig(upstream.URL)
-	cfg.RefreshToken = "stable-poll-cursor"
 	first := NewManager(upstream.Client(), cfg, nil)
 	first.SetClockForTests(func() time.Time { return start })
 	baseline, err := first.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged})
@@ -2008,7 +2068,6 @@ func TestPollCursorIsBoundToVerifiedCallerAcrossManagerReplacement(t *testing.T)
 	defer upstream.Close()
 
 	cfg := testConfig(upstream.URL)
-	cfg.RefreshToken = "stable-caller-bound-cursor"
 	callerA := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "user-a"), "user-a")
 	callerB := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "user-b"), "user-b")
 	first := NewManager(upstream.Client(), cfg, nil)
@@ -2060,7 +2119,6 @@ func TestPollCursorResumesAcrossTokenRenewalAndRejectsMismatchedPrincipal(t *tes
 	defer upstream.Close()
 
 	cfg := testConfig(upstream.URL)
-	cfg.RefreshToken = "stable-principal-bound-cursor"
 	withToken := func(token string) context.Context {
 		return auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), token), token)
 	}
@@ -2178,7 +2236,6 @@ func TestPollCursorResumesAcrossOAuthTokenRenewalWithoutSub(t *testing.T) {
 	defer upstream.Close()
 
 	cfg := testConfig(upstream.URL)
-	cfg.RefreshToken = "stable-oauth-principal-bound-cursor"
 	withToken := func(token string) context.Context {
 		return auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), token), token)
 	}
