@@ -286,7 +286,7 @@ func (d taskDispatcher) handleToolCall(ctx context.Context, req mcp.Request) (mc
 
 func (d taskDispatcher) runHeavy(ctx context.Context, call *mcp.CallToolRequest) (mcp.Result, error) {
 	taskCtx, cancel := context.WithTimeout(detachRequestLifetime(ctx), d.opts.TaskTimeout)
-	rec := newTaskRecord(ctx, call, d.opts, cancel)
+	rec := d.newTaskRecord(ctx, call, cancel, d.opts.Store.Now())
 	if err := d.opts.Store.Create(rec); err != nil {
 		cancel()
 		if errors.Is(err, errTaskStoreFull) {
@@ -306,10 +306,13 @@ func (d taskDispatcher) runAdaptive(ctx context.Context, call *mcp.CallToolReque
 	if d.opts.AdaptiveThreshold < 0 {
 		return d.next(ctx, "tools/call", call)
 	}
+	// The task clock starts with the call, as for heavy tools, even though
+	// the record is only built if the call outlives the threshold.
+	startedAt := d.opts.Store.Now()
 	taskCtx, cancel := context.WithTimeout(detachRequestLifetime(ctx), d.opts.TaskTimeout)
-	rec := newTaskRecord(ctx, call, d.opts, cancel)
 	var mu sync.Mutex
 	handedOff := false
+	var taskID string
 	var early *toolCallOutcome
 	done := make(chan struct{})
 
@@ -318,9 +321,10 @@ func (d taskDispatcher) runAdaptive(ctx context.Context, call *mcp.CallToolReque
 		out := toolCallOutcome{res: res, err: err}
 		mu.Lock()
 		if handedOff {
+			id := taskID
 			mu.Unlock()
 			defer cancel()
-			d.finish(call, rec.ID, out)
+			d.finish(call, id, out)
 			return
 		}
 		early = &out
@@ -345,6 +349,7 @@ func (d taskDispatcher) runAdaptive(ctx context.Context, call *mcp.CallToolReque
 			cancel()
 			return out.res, out.err
 		}
+		rec := d.newTaskRecord(ctx, call, cancel, startedAt)
 		if err := d.opts.Store.Create(rec); err != nil {
 			if errors.Is(err, errTaskStoreFull) {
 				d.opts.SaturationReporter.report(ctx, call.Params.Name, "adaptive")
@@ -359,6 +364,7 @@ func (d taskDispatcher) runAdaptive(ctx context.Context, call *mcp.CallToolReque
 				return nil, ctx.Err()
 			}
 		}
+		taskID = rec.ID
 		handedOff = true
 		mu.Unlock()
 		return buildCreateTaskResult(rec), nil
@@ -411,8 +417,7 @@ func (d taskDispatcher) buildResume(orig *mcp.CallToolRequest, taskID, requestSt
 	}
 }
 
-func newTaskRecord(ctx context.Context, call *mcp.CallToolRequest, opts tasksOptions, cancel context.CancelFunc) TaskRecord {
-	now := opts.Store.Now()
+func (d taskDispatcher) newTaskRecord(ctx context.Context, call *mcp.CallToolRequest, cancel context.CancelFunc, now time.Time) TaskRecord {
 	return TaskRecord{
 		ID:            newTaskID(),
 		OwnerKey:      taskOwnerKey(ctx, call.Extra),
@@ -421,8 +426,8 @@ func newTaskRecord(ctx context.Context, call *mcp.CallToolRequest, opts tasksOpt
 		StatusMessage: fmt.Sprintf("Running %s", call.Params.Name),
 		CreatedAt:     now,
 		LastUpdatedAt: now,
-		TTL:           opts.TTL,
-		PollInterval:  opts.PollInterval,
+		TTL:           d.opts.TTL,
+		PollInterval:  d.opts.PollInterval,
 		Cancel:        cancel,
 	}
 }
