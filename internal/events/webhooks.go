@@ -923,7 +923,7 @@ func parseBoundedSince(raw string, now time.Time) (time.Time, error) {
 // Without a caller token, an empty one is sealed to prove this server subscribed.
 func (m *Manager) authorizationContext(ctx context.Context, callbackURL string) (string, error) {
 	token, _ := auth.RequestTokenFromContext(ctx)
-	block, err := aes.NewCipher(m.cursorKey)
+	block, err := aes.NewCipher(m.webhookKey)
 	if err != nil {
 		return "", err
 	}
@@ -947,7 +947,7 @@ func (m *Manager) subscriptionContext(ctx context.Context, sub SubscriptionRecor
 	if err != nil {
 		return nil, fmt.Errorf("invalid subscription authorization context")
 	}
-	block, err := aes.NewCipher(m.cursorKey)
+	block, err := aes.NewCipher(m.webhookKey)
 	if err != nil {
 		return nil, err
 	}
