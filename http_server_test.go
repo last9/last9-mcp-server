@@ -1197,8 +1197,8 @@ func TestHTTPPostFastPathPreservesSemantics(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
-			if !strings.Contains(w.Body.String(), `"code":-32601`) {
-				t.Fatalf("status=%d body=%s, want -32601", w.Code, w.Body.String())
+			if !strings.Contains(w.Body.String(), `"code":-32026`) {
+				t.Fatalf("status=%d body=%s, want -32026", w.Code, w.Body.String())
 			}
 		})
 	}

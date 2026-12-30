@@ -315,7 +315,7 @@ type cachedPostBody struct {
 
 var (
 	initializeNeedle   = []byte("initialize")
-	eventsStreamNeedle = []byte("events/stream")
+	eventsStreamNeedle = []byte("events/")
 	jsonUnicodeEscape  = []byte(`\u`)
 	jsonSlashEscape    = []byte(`\/`)
 )
@@ -334,7 +334,7 @@ func mayContainMethod(body, needle []byte, allowSlashEscape bool) bool {
 
 func wantsEventsStreamCheck(r *http.Request) bool {
 	mcpMethod := strings.TrimSpace(r.Header.Get("Mcp-Method"))
-	return mcpMethod == "" || mcpMethod == "events/stream"
+	return mcpMethod == "" || mcpMethod == "events/stream" || namesEventInHeader(mcpMethod)
 }
 
 // maxBodyPrealloc caps the buffer reserved from Content-Length: this runs before
@@ -674,7 +674,7 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	if hasCached && cached.methodChecked {
-		if cached.method != "events/stream" {
+		if cached.method != "events/stream" && !namesEventInHeader(cached.method) {
 			return false
 		}
 	} else {
@@ -684,7 +684,7 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 		var probe struct {
 			Method string `json:"method"`
 		}
-		if json.Unmarshal(body, &probe) != nil || probe.Method != "events/stream" {
+		if json.Unmarshal(body, &probe) != nil || (probe.Method != "events/stream" && !namesEventInHeader(probe.Method)) {
 			return false
 		}
 	}
