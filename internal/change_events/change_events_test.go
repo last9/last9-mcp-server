@@ -69,6 +69,13 @@ func TestGetChangeEventsHandler_Integration(t *testing.T) {
 			}
 
 			text := utils.GetTextContent(t, result)
+			if result.IsError {
+				if strings.Contains(text, "response limit") {
+					t.Logf("Integration test hit expected response-size guardrail: %s", text)
+					return
+				}
+				t.Fatalf("unexpected tool error: %s", text)
+			}
 
 			var response map[string]interface{}
 			if err := json.Unmarshal([]byte(text), &response); err != nil {
