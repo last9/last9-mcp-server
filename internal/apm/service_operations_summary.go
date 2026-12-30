@@ -76,15 +76,15 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 		timeRange := fmt.Sprintf("%dm", windowMin)
 		queries := []string{
 			fmt.Sprintf(
-				`sum by (span_name, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d`,
+				`sum by (span_name, rpc_system, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d`,
 				escSvc, escEnv, timeRange, windowMin,
 			),
 			fmt.Sprintf(
-				`quantile_over_time(0.95, (sum by (quantile, span_name, span_kind) (trace_endpoint_duration{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}))[%s:1m])`,
+				`quantile_over_time(0.95, (sum by (quantile, span_name, rpc_system, span_kind) (trace_endpoint_duration{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}))[%s:1m])`,
 				escSvc, escEnv, timeRange,
 			),
 			fmt.Sprintf(
-				`100 * (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s", http_status_code=~'4.*|5.*'}[%s])) / %d) / (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d)`,
+				`100 * (sum by (span_name, rpc_system, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s", http_status_code=~'4.*|5.*'}[%s])) / %d) / (sum by (span_name, rpc_system, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d)`,
 				escSvc, escEnv, timeRange, windowMin,
 				escSvc, escEnv, timeRange, windowMin,
 			),
@@ -188,7 +188,15 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 			throughput:    promResp,
 			respTimes:     respTimeRaw,
 			errorRates:    errorRateRaw,
-			keyFn:         func(m map[string]string) opJoinKey { return opJoinKey{spanName: m["span_name"]} },
+			keyFn: func(m map[string]string) opJoinKey {
+				return opJoinKey{spanName: m["span_name"], rpcSystem: m["rpc_system"]}
+			},
+			applyLabels: func(op *ServiceOperationSummary, m map[string]string) {
+				op.RPCSystem = m["rpc_system"]
+				if opType := operationTypeFromMetric(m); opType != "" {
+					op.OperationType = opType
+				}
+			},
 		})...)
 		operationsSummary = append(operationsSummary, buildCategoryOperations(opCategoryInput{
 			serviceName:   serviceName,

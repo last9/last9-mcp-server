@@ -165,3 +165,23 @@ func TestServiceOperationsErrorPercentIndependentOfThroughput(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceOperationsSummary_ServerGRPCKeepsProtocol(t *testing.T) {
+	grpcRow := map[string]string{"span_name": "orders.OrdersService/GetOrder", "rpc_system": "grpc", "span_kind": "SPAN_KIND_SERVER"}
+	resp := callOpsSummaryHandler(t, map[string]string{
+		"server_throughput": opsSumRows(opsSumRow(grpcRow, "12")),
+	}, "prod")
+	if len(resp.Operations) != 1 {
+		t.Fatalf("got %d operations, want 1", len(resp.Operations))
+	}
+	op := resp.Operations[0]
+	if op.OperationType != "grpcServer" {
+		t.Fatalf("got operation_type=%q, want grpcServer", op.OperationType)
+	}
+	if op.RPCSystem != "grpc" {
+		t.Fatalf("got rpc_system=%q, want grpc", op.RPCSystem)
+	}
+	if !strings.Contains(op.URL, "operation_type=grpcServer") || !strings.Contains(op.URL, "operation_value=grpc") {
+		t.Fatalf("expected grpcServer URL identity, got %q", op.URL)
+	}
+}
