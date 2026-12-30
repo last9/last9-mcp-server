@@ -1114,6 +1114,100 @@ func TestWebhookRefreshExplicitCursorAndSinceOverrides(t *testing.T) {
 	})
 }
 
+func TestWebhookRefreshEventChangeRebuildsCursorAndDelivers(t *testing.T) {
+	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	var (
+		mu        sync.Mutex
+		ruleState = "normal"
+		delivered []string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		state := ruleState
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600,
+			"window":    900,
+			"alert_rules": []map[string]any{
+				{"rule_id": "rule-a", "rule_name": "rule-a", "state": state, "alerts": []any{}},
+			},
+		})
+	}))
+	t.Cleanup(upstream.Close)
+
+	mgr, store, receiver := newWebhookTestManager(t, verificationEchoHandler(t, func(_ *http.Request, msg map[string]any, w http.ResponseWriter) {
+		mu.Lock()
+		eventName, _ := msg["name"].(string)
+		delivered = append(delivered, eventName)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	mgr.httpClient = upstream.Client()
+	mgr.cfg = testConfig(upstream.URL)
+	caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+	hookURL := receiver.URL + "/hook"
+
+	initial, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+		Name:     EventInvestigationCompleted,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.Cursor == nil || *initial.Cursor == "" {
+		t.Fatal("initial investigation subscription returned empty cursor")
+	}
+
+	refreshed, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+		ID:       initial.ID,
+		Name:     EventAlertStateChanged,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Cursor == nil || *refreshed.Cursor == *initial.Cursor {
+		t.Fatalf("refreshed cursor = %v, want new cursor for %s (distinct from %q)", refreshed.Cursor, EventAlertStateChanged, *initial.Cursor)
+	}
+
+	mu.Lock()
+	ruleState = "firing"
+	mu.Unlock()
+	if err := mgr.DispatchWebhooksOnce(caller); err != nil {
+		t.Fatalf("DispatchWebhooksOnce after event change failed: %v", err)
+	}
+	mu.Lock()
+	gotDelivered := append([]string(nil), delivered...)
+	mu.Unlock()
+	if len(gotDelivered) != 1 || gotDelivered[0] != EventAlertStateChanged {
+		t.Fatalf("delivered = %v, want [%s]", gotDelivered, EventAlertStateChanged)
+	}
+
+	store.mu.Lock()
+	store.messageIDs[initial.ID] = map[string]string{"old-event": "msg_old"}
+	store.mu.Unlock()
+	updated, err := store.CreateOrRefresh(caller, SubscriptionRecord{
+		ID:             initial.ID,
+		EventName:      EventInvestigationCompleted,
+		CallbackURL:    hookURL,
+		Secret:         secret,
+		Cursor:         *initial.Cursor,
+		preserveCursor: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Cursor != *initial.Cursor {
+		t.Fatalf("CreateOrRefresh cursor = %q, want new event cursor %q", updated.Cursor, *initial.Cursor)
+	}
+	store.mu.Lock()
+	_, keptPending := store.messageIDs[initial.ID]
+	store.mu.Unlock()
+	if keptPending {
+		t.Fatal("messageIDs not cleared when CreateOrRefresh changed EventName")
+	}
+}
+
 func TestAPISubscriptionRefreshByKeyPreservesCursor(t *testing.T) {
 	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 	const hookURL = "https://receiver.example/hook"

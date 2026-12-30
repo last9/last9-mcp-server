@@ -317,11 +317,12 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 
 	s.mu.Lock()
 	if current, stillActive := s.activeLocked(record.ID); stillActive {
-		if record.preserveCursor || record.Cursor == "" {
+		sameEvent := current.EventName == record.EventName
+		if sameEvent && (record.preserveCursor || record.Cursor == "") {
 			if current.Cursor != "" || record.Cursor == "" {
 				record.Cursor = current.Cursor
 			}
-		} else if record.Cursor != current.Cursor {
+		} else if !sameEvent || record.Cursor != current.Cursor {
 			delete(s.messageIDs, record.ID)
 		}
 		if record.CallbackURL == current.CallbackURL {
@@ -599,7 +600,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		if lookupID == "" {
 			lookupID = deriveSubscriptionID(callerOwner, callbackURL, params.Name, canonicalArgs)
 		}
-		if existingSub, found := mem.activeRecord(lookupID); found && existingSub.Cursor != "" {
+		if existingSub, found := mem.activeRecord(lookupID); found && existingSub.EventName == params.Name && existingSub.Cursor != "" {
 			initialCursor = existingSub.Cursor
 			reusedCursor = true
 		}
