@@ -109,7 +109,7 @@ type wireEnvelope struct {
 	VersionTag string          `json:"jsonrpc"`
 	ID         json.RawMessage `json:"id"`
 	Method     json.RawMessage `json:"method"`
-	Error      *jsonrpc.Error  `json:"error,omitempty"`
+	Error      json.RawMessage `json:"error"`
 }
 
 // rejectLine returns the error response for a line the SDK cannot decode, or nil.
@@ -190,11 +190,8 @@ func validateWireEnvelope(env *wireEnvelope) (jsonrpc.ID, bool) {
 func checkMessage(obj []byte, env *wireEnvelope, decodeErr error) (id jsonrpc.ID, call, ok bool) {
 	// encoding/json matches struct fields case-insensitively but the SDK does
 	// not, so env may hold fields the SDK never sees: ask the SDK instead.
-	if hasCaseVariantKey(obj) {
+	if hasCaseVariantKey(obj) || len(env.Error) > 0 || decodeErr != nil {
 		return checkMessageCaseSensitively(obj)
-	}
-	if decodeErr != nil {
-		return requestID(obj), false, false
 	}
 	id, ok = validateWireEnvelope(env)
 	return id, ok && len(env.Method) > 0 && id.IsValid(), ok

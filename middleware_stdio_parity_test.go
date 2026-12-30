@@ -274,6 +274,10 @@ func TestRejectLineEdgeCases(t *testing.T) {
 		{"uppercase ID key is a notification", `{"jsonrpc":"2.0","ID":1.5,"method":"ping"}`, true, 0, jsonrpc.ID{}},
 		{"uppercase ID key does not repeat a batch call", `[{"jsonrpc":"2.0","ID":7,"method":"ping"},{"jsonrpc":"2.0","id":7,"method":"ping"}]`, true, 0, jsonrpc.ID{}},
 		{"capitalised Error key is ignored", `{"jsonrpc":"2.0","id":7,"method":"ping","Error":"oops"}`, true, 0, jsonrpc.ID{}},
+		{"nested Code extension on error response", `{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"failed","Code":"opaque"}}`, true, 0, jsonrpc.ID{}},
+		{"nested Code extension on error batch", `[{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"failed","Code":"opaque"}}]`, true, 0, jsonrpc.ID{}},
+		{"escaped nested Code extension on error response", `{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"failed","\u0043ode":"opaque"}}`, true, 0, jsonrpc.ID{}},
+		{"nested capitalised Code without lowercase code", `{"jsonrpc":"2.0","id":7,"error":{"Code":-32603,"Message":"failed"}}`, true, 0, jsonrpc.ID{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
