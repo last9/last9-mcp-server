@@ -592,22 +592,25 @@ func TestValidateDashboard_LogIndexCacheIsolation(t *testing.T) {
 	defer srv.Close()
 
 	cfg := testDashboardConfig(srv.URL)
-	handler := NewValidateDashboardHandler(srv.Client(), cfg)
+	// Use distinct regions per phase so each phase starts cold against the shared logindex TTL cache.
+	repeatCfg := cfg
+	repeatCfg.Region = "cache-repeat"
+	repeatHandler := NewValidateDashboardHandler(srv.Client(), repeatCfg)
 	args := ValidateDashboardArgs{
 		DashboardDefinition: benchLogUUIDDashboard(20, indexUUID),
 		StartTimeISO:        "2026-09-10T08:00:00Z",
 		EndTimeISO:          "2026-09-10T09:00:00Z",
 	}
 	for run := 1; run <= 2; run++ {
-		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
+		res, _, err := repeatHandler(context.Background(), &mcp.CallToolRequest{}, args)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(res.Content[0].(*mcp.TextContent).Text, `"overall":"pass"`) {
 			t.Fatalf("run %d failed: %s", run, res.Content[0].(*mcp.TextContent).Text)
 		}
-		if got := indexReqs.Load(); got != int32(run) {
-			t.Fatalf("run %d indexReqs=%d want %d", run, got, run)
+		if got := indexReqs.Load(); got != 1 {
+			t.Fatalf("run %d indexReqs=%d want 1", run, got)
 		}
 		if got := queryReqs.Load(); got != int32(run*20) {
 			t.Fatalf("run %d queryReqs=%d want %d", run, got, run*20)
@@ -616,9 +619,12 @@ func TestValidateDashboard_LogIndexCacheIsolation(t *testing.T) {
 
 	// Deterministic not-found is cached within a run.
 	indexReqs.Store(0)
+	missingCfg := cfg
+	missingCfg.Region = "cache-missing"
+	missingHandler := NewValidateDashboardHandler(srv.Client(), missingCfg)
 	missingArgs := args
 	missingArgs.DashboardDefinition = benchLogUUIDDashboard(10, missingUUID)
-	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, missingArgs)
+	_, _, err := missingHandler(context.Background(), &mcp.CallToolRequest{}, missingArgs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -629,8 +635,10 @@ func TestValidateDashboard_LogIndexCacheIsolation(t *testing.T) {
 	// Transient 500 is not cached on the same cache instance.
 	indexReqs.Store(0)
 	failIndexOnce.Store(true)
+	transientCfg := cfg
+	transientCfg.Region = "cache-transient"
 	cache := newLogIndexCache()
-	exec := &validateExecutor{client: srv.Client(), cfg: cfg}
+	exec := &validateExecutor{client: srv.Client(), cfg: transientCfg}
 	if _, err := cache.resolve(context.Background(), exec, "physical_index:"+indexUUID); err == nil {
 		t.Fatal("expected transient error on first attempt")
 	}
@@ -647,9 +655,12 @@ func TestValidateDashboard_LogIndexCacheIsolation(t *testing.T) {
 	queryReqs.Store(0)
 	failIndexOnce.Store(true)
 	failDelay.Store(int64(200 * time.Millisecond))
+	waiterCfg := cfg
+	waiterCfg.Region = "cache-waiter"
+	waiterHandler := NewValidateDashboardHandler(srv.Client(), waiterCfg)
 	waiterArgs := args
 	waiterArgs.DashboardDefinition = benchLogUUIDDashboard(10, indexUUID)
-	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, waiterArgs)
+	res, _, err := waiterHandler(context.Background(), &mcp.CallToolRequest{}, waiterArgs)
 	if err != nil {
 		t.Fatal(err)
 	}
