@@ -8,7 +8,7 @@ import (
 
 // Files contains every Agent Skill and its references.
 //
-//go:embed */SKILL.md */references/*.md
+//go:embed */SKILL.md */references/*.md */scripts/*
 var Files embed.FS
 
 var readFile = Files.ReadFile
