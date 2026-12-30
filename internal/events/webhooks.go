@@ -64,7 +64,8 @@ type SubscriptionRecord struct {
 	// revision identifies one stored version of the subscription in
 	// MemorySubscriptionStore, so a delivery that began before a refresh
 	// does not record its outcome on the replacement.
-	revision uint64
+	revision       uint64
+	preserveCursor bool
 }
 
 // SubscriptionStore persists and delivers webhook subscriptions.
@@ -272,6 +273,12 @@ func (s *MemorySubscriptionStore) SetHTTPClientForTests(client *http.Client) {
 	s.httpClient = client
 }
 
+func (s *MemorySubscriptionStore) activeRecord(id string) (SubscriptionRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeLocked(id)
+}
+
 func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record SubscriptionRecord) (SubscriptionRecord, error) {
 	canonicalArgs, err := canonicalizeArguments(record.Arguments)
 	if err != nil {
@@ -282,23 +289,18 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 	if record.ID == "" {
 		record.ID = deriveSubscriptionID(record.CallerOwner, record.CallbackURL, record.EventName, canonicalArgs)
 		s.mu.Lock()
-		existing, hasExisting = s.items[record.ID]
+		existing, hasExisting = s.activeLocked(record.ID)
 		s.mu.Unlock()
 	} else {
 		s.mu.Lock()
-		existing, hasExisting = s.items[record.ID]
+		existing, hasExisting = s.activeLocked(record.ID)
 		s.mu.Unlock()
 		if !hasExisting {
 			return SubscriptionRecord{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 		}
 	}
-	if hasExisting {
-		if record.Secret == "" {
-			record.Secret = existing.Secret
-		}
-		record.LastDeliveredAt = existing.LastDeliveredAt
-		record.LastError = existing.LastError
-		record.FailedSince = existing.FailedSince
+	if hasExisting && record.Secret == "" {
+		record.Secret = existing.Secret
 	}
 	if _, err := validateStandardWebhookSecret(record.Secret); err != nil {
 		return SubscriptionRecord{}, NewEventsError(CodeInvalidParams, err.Error())
@@ -310,9 +312,32 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 		record.ExpiresAt = s.now().Add(time.Hour)
 	}
 	record.RefreshBefore = record.ExpiresAt.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
-	record.DeliveryStatus = "healthy"
 
 	s.mu.Lock()
+	if current, stillActive := s.activeLocked(record.ID); stillActive {
+		if record.preserveCursor || record.Cursor == "" {
+			record.Cursor = current.Cursor
+		} else if record.Cursor != current.Cursor {
+			delete(s.messageIDs, record.ID)
+		}
+		if record.CallbackURL == current.CallbackURL {
+			if current.DeliveryStatus == "" {
+				record.DeliveryStatus = "healthy"
+			} else {
+				record.DeliveryStatus = current.DeliveryStatus
+			}
+			record.LastDeliveredAt = current.LastDeliveredAt
+			record.LastError = current.LastError
+			record.FailedSince = current.FailedSince
+			record.FailureCount = current.FailureCount
+			record.NextRetryAt = current.NextRetryAt
+		} else {
+			record.DeliveryStatus = "healthy"
+		}
+	} else {
+		record.DeliveryStatus = "healthy"
+	}
+	record.preserveCursor = false
 	s.revisions++
 	record.revision = s.revisions
 	s.items[record.ID] = record
@@ -543,44 +568,69 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if initialCursor != "" && rawSince != "" {
 		return nil, NewEventsError(CodeInvalidParams, "cursor and since cannot be used together")
 	}
-	if initialCursor == "" {
-		started, err := m.startingCursor(ctx, descriptor, rawSince, params)
-		if err != nil {
-			return nil, err
+
+	callbackURL := strings.TrimSpace(params.Delivery.URL)
+	subID := strings.TrimSpace(params.ID)
+	callerOwner := m.cursorOwner(ctx)
+	reusedCursor := false
+	preserveCursor := false
+	if subID == "" {
+		if _, isAPI := m.store.(*APISubscriptionStore); isAPI {
+			existingSub, found, err := m.findMatchingSubscription(ctx, callbackURL, params.Name, canonicalArgs)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				subID = existingSub.ID
+				if initialCursor == "" && rawSince == "" && existingSub.Cursor != "" {
+					initialCursor = existingSub.Cursor
+					reusedCursor = true
+				}
+			}
 		}
-		initialCursor = started
-	} else {
-		_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), m.cursorOwner(ctx))
-		if err != nil {
-			return nil, err
+	}
+	if mem, isMem := m.store.(*MemorySubscriptionStore); isMem {
+		lookupID := subID
+		if lookupID == "" {
+			lookupID = deriveSubscriptionID(callerOwner, callbackURL, params.Name, canonicalArgs)
 		}
-		if expired {
-			truncated = true
-			started, err := m.startingCursor(ctx, descriptor, "", params)
+		if existingSub, found := mem.activeRecord(lookupID); found && initialCursor == "" && rawSince == "" {
+			initialCursor = existingSub.Cursor
+			preserveCursor = true
+			reusedCursor = true
+		}
+	}
+
+	if !reusedCursor {
+		if initialCursor == "" {
+			started, err := m.startingCursor(ctx, descriptor, rawSince, params)
 			if err != nil {
 				return nil, err
 			}
 			initialCursor = started
+		} else {
+			_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), callerOwner)
+			if err != nil {
+				return nil, err
+			}
+			if expired {
+				truncated = true
+				started, err := m.startingCursor(ctx, descriptor, "", params)
+				if err != nil {
+					return nil, err
+				}
+				initialCursor = started
+			}
 		}
-	}
-	initialCursor, err = m.durableCursor(initialCursor, params.Name)
-	if err != nil {
-		return nil, err
+		initialCursor, err = m.durableCursor(initialCursor, params.Name)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	ttlMs := params.TTLMs
 	if ttlMs <= 0 {
 		ttlMs = defaultSubscriptionTTLMs
-	}
-	callbackURL := strings.TrimSpace(params.Delivery.URL)
-	subID := strings.TrimSpace(params.ID)
-	if subID == "" {
-		if _, isAPI := m.store.(*APISubscriptionStore); isAPI {
-			subID, err = m.findMatchingSubscriptionID(ctx, callbackURL, params.Name, canonicalArgs)
-			if err != nil {
-				return nil, err
-			}
-		}
 	}
 	sealed, err := m.authorizationContext(ctx, callbackURL)
 	if err != nil {
@@ -595,8 +645,9 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		Secret:               strings.TrimSpace(params.Delivery.Secret),
 		Cursor:               initialCursor,
 		ExpiresAt:            requestedExpiry,
-		CallerOwner:          m.cursorOwner(ctx),
+		CallerOwner:          callerOwner,
 		AuthorizationContext: sealed,
+		preserveCursor:       preserveCursor,
 	})
 	if err != nil {
 		return nil, err
@@ -892,13 +943,14 @@ func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsPara
 	if _, isMem := m.store.(*MemorySubscriptionStore); isMem {
 		targetID = deriveSubscriptionID(m.cursorOwner(ctx), callbackURL, name, canonicalArgs)
 	} else {
-		targetID, err = m.findMatchingSubscriptionID(ctx, callbackURL, name, canonicalArgs)
+		sub, found, err := m.findMatchingSubscription(ctx, callbackURL, name, canonicalArgs)
 		if err != nil {
 			return nil, err
 		}
-		if targetID == "" {
+		if !found {
 			return nil, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 		}
+		targetID = sub.ID
 	}
 	if err := m.store.Delete(ctx, targetID); err != nil {
 		return nil, err
@@ -906,20 +958,20 @@ func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsPara
 	return &UnsubscribeEventsResult{ResultType: "complete"}, nil
 }
 
-// findMatchingSubscriptionID returns the caller's subscription with this key, or
-// "" when the listing succeeded without a match. A failed listing is an error,
+// findMatchingSubscription returns the caller's subscription with this key, or
+// false when the listing succeeded without a match. A failed listing is an error,
 // never an empty match: it does not prove the subscription is absent.
-func (m *Manager) findMatchingSubscriptionID(ctx context.Context, callbackURL, eventName, canonicalArgs string) (string, error) {
+func (m *Manager) findMatchingSubscription(ctx context.Context, callbackURL, eventName, canonicalArgs string) (SubscriptionRecord, bool, error) {
 	subs, err := m.store.ListActive(ctx)
 	if err != nil {
-		return "", err
+		return SubscriptionRecord{}, false, err
 	}
 	for _, sub := range subs {
 		if webhookSubscriptionKeyMatch(sub, callbackURL, eventName, canonicalArgs) && m.subscriptionMatchesCaller(ctx, sub) {
-			return sub.ID, nil
+			return sub, true, nil
 		}
 	}
-	return "", nil
+	return SubscriptionRecord{}, false, nil
 }
 
 func (m *Manager) subscriptionMatchesCaller(ctx context.Context, sub SubscriptionRecord) bool {
