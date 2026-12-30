@@ -857,6 +857,16 @@ func (s *APISubscriptionStore) Test(ctx context.Context, id string) (TestEventRe
 	if isNotFound(err) {
 		return TestEventResult{}, s.notFoundCause(ctx)
 	}
+	var deliveryFailed *apievents.TestDeliveryFailedError
+	if errors.As(err, &deliveryFailed) {
+		return TestEventResult{
+			ResultType:     "complete",
+			Delivered:      false,
+			SubscriptionID: id,
+			DeliveryStatus: "failing",
+			Error:          deliveryFailed.Reason,
+		}, nil
+	}
 	if cause, ok := unknownWriteOutcome(err); ok {
 		recovery := fmt.Sprintf("Check events/subscriptions/list for subscription %q and the callback's received events before retrying; a retry sends a fresh synthetic event.", id)
 		return TestEventResult{}, uncertainWriteError("events/test", cause, recovery)

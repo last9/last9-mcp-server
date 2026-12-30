@@ -1845,6 +1845,47 @@ func TestAPISubscriptionStoreTestReportsFailureReason(t *testing.T) {
 	}
 }
 
+func TestAPISubscriptionStoreTestHandlesAPI502DeliveryFailure(t *testing.T) {
+	t.Run("structured delivery failure", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"status":502,"error":"webhook test delivery failed: callback https://client.example/hook?token=abc returned 503"}`))
+		}))
+		defer server.Close()
+
+		store := NewAPISubscriptionStore(server.Client(), testConfig(server.URL))
+		res, err := store.Test(context.Background(), "sub-1")
+		if err != nil {
+			t.Fatalf("Test err = %v, want structured failing result", err)
+		}
+		if res.ResultType != "complete" || res.Delivered || res.SubscriptionID != "sub-1" || res.DeliveryStatus != "failing" {
+			t.Fatalf("result = %+v, want failing TestEventResult", res)
+		}
+		want := "webhook test delivery failed: callback [redacted-url] returned 503"
+		if res.Error != want {
+			t.Fatalf("Error = %q, want %q", res.Error, want)
+		}
+	})
+
+	t.Run("gateway html 502 remains uncertain outcome", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("<html>502 Bad Gateway</html>"))
+		}))
+		defer server.Close()
+
+		store := NewAPISubscriptionStore(server.Client(), testConfig(server.URL))
+		_, err := store.Test(context.Background(), "sub-1")
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) {
+			t.Fatalf("err = %v, want JSON-RPC uncertain write error", err)
+		}
+		if !strings.Contains(rpcErr.Message, "events/test may or may not have been applied") || !strings.Contains(rpcErr.Message, "HTTP 502") {
+			t.Fatalf("message = %q, want uncertain write 502 guidance", rpcErr.Message)
+		}
+	})
+}
+
 func TestMemoryTestFailureAppearsInSubscriptionList(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)
