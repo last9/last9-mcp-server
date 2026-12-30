@@ -99,7 +99,7 @@ func buildChangeCandidates(prev cursorState, count int) []EventOccurrence {
 }
 
 func BenchmarkFinalizePollBatch(b *testing.B) {
-	cfg := models.Config{RefreshToken: "bench-token", OrgSlug: "bench-org", APIHost: "app.example.test"}
+	cfg := models.Config{SigningKeys: testKeys(), OrgSlug: "bench-org", APIHost: "app.example.test"}
 	mgr := NewManager(http.DefaultClient, cfg, nil)
 
 	for _, count := range []int{100, 1000} {
@@ -170,7 +170,6 @@ func BenchmarkPollAlertsEndToEnd(b *testing.B) {
 				b.Fatal(err)
 			}
 			cfg := testConfig("https://bench.example.test")
-			cfg.RefreshToken = "bench-token"
 			client := &http.Client{Transport: staticRoundTripper{body: body}}
 			mgr := NewManager(client, cfg, nil)
 			mgr.SetClockForTests(func() time.Time { return now })
@@ -352,6 +351,14 @@ func TestCursorContinuationWireCompatAndPoolSafety(t *testing.T) {
 		Overflow:       true,
 		LowerBoundMs:   654321,
 		Continuation:   "cont",
+		Deferred: &deferredBatch{
+			Events: []deferredOccurrence{{
+				Occurrence: EventOccurrence{EventID: "evt<1>", Name: EventLogEmergingPattern, Timestamp: "2026-12-20T10:00:00Z", Data: map[string]any{"k": "v&"}},
+				State:      map[string]string{"k": "v"},
+			}},
+			Terminal: cursorState{Version: cursorVersion, Event: EventLogEmergingPattern, SinceMs: 1},
+			Capped:   true,
+		},
 	}
 	// Every field must be set, so a field the hand-written encoder skips fails here.
 	for i, field := range reflect.VisibleFields(reflect.TypeOf(special)) {
