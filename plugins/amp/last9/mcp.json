@@ -61,6 +61,7 @@
       "prometheus_labels",
       "prometheus_range_query",
       "recommend_alert_config",
+      "search_docs",
       "search_rum_sessions",
       "update_alert",
       "update_dashboard",

@@ -160,6 +160,10 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 	return err
 }
 
+func WebhookReadOnlyError() *jsonrpc.Error {
+	return NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable in read-only mode", webhookUnavailableErrorData())
+}
+
 // notFoundCause tells a backend without the subscriptions API, which 404s on
 // every route, from a subscription id it does not know.
 func (s *APISubscriptionStore) notFoundCause(ctx context.Context) error {
@@ -498,6 +502,9 @@ func (s *MemorySubscriptionStore) postSigned(ctx context.Context, record Subscri
 
 // Subscribe creates or refreshes a webhook subscription after validating mode, URL, and arguments.
 func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) (*SubscribeEventsResult, error) {
+	if m.cfg.ToolFilter.ReadOnly {
+		return nil, WebhookReadOnlyError()
+	}
 	if params == nil || strings.TrimSpace(params.Name) == "" {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing event name"}
 	}
@@ -854,6 +861,9 @@ func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEven
 // Unsubscribe removes an active webhook subscription by (caller, delivery.url, name, arguments)
 // or by legacy subscription id.
 func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsParams) (*UnsubscribeEventsResult, error) {
+	if m.cfg.ToolFilter.ReadOnly {
+		return nil, WebhookReadOnlyError()
+	}
 	if params == nil {
 		return nil, errMissingSubscriptionID
 	}
