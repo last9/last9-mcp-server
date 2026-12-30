@@ -136,6 +136,147 @@
       "synthetic_examples": [
         "/v2/organizations/acme/open/v1?target=operation.chart&service=checkout&operation=GET%20%2Fapi%2Fv1%2Forders%2F%7Bid%7D&operation_type=httpServer&chart=operation_breakdown&signal=p95&env=prod&cluster=c1&from=1797244800&to=1798454400"
       ]
+    },
+    "exceptions.overview": {
+      "required": [],
+      "optional": [
+        "service",
+        "operation",
+        "operation_type",
+        "exception_type",
+        "exception_type_ref",
+        "env",
+        "cluster",
+        "from",
+        "to"
+      ],
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=exceptions.overview&service=checkout&env=prod&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "exceptions.chart": {
+      "required": ["chart"],
+      "optional": [
+        "signal",
+        "series",
+        "service",
+        "operation",
+        "operation_type",
+        "exception_type",
+        "exception_type_ref",
+        "env",
+        "cluster",
+        "from",
+        "to"
+      ],
+      "parent": "exceptions.overview",
+      "charts": {
+        "exception_count": {
+          "signals": ["exception_count", "exception_count_operation"]
+        }
+      },
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=exceptions.chart&service=checkout&chart=exception_count&signal=exception_count_operation&env=prod&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "database.detail": {
+      "required": ["db_system", "host"],
+      "optional": ["source", "cluster", "from", "to"],
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=database.detail&db_system=dynamodb&host=orders-prod&source=cloudwatch&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "database.chart": {
+      "required": ["db_system", "host", "chart"],
+      "optional": ["source", "signal", "series", "cluster", "from", "to"],
+      "parent": "database.detail",
+      "charts": {
+        "read_throttles": {
+          "signals": ["read_throttles"]
+        },
+        "write_throttles": {
+          "signals": ["write_throttles"]
+        }
+      },
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=database.chart&db_system=dynamodb&host=orders-prod&source=cloudwatch&chart=read_throttles&signal=read_throttles&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "synthetic.detail": {
+      "required": ["check_id"],
+      "optional": ["cluster", "from", "to"],
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=synthetic.detail&check_id=check-123&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "synthetic.chart": {
+      "required": ["check_id", "chart"],
+      "optional": ["signal", "series", "cluster", "from", "to"],
+      "parent": "synthetic.detail",
+      "charts": {
+        "uptime": {
+          "signals": ["uptime"]
+        }
+      },
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=synthetic.chart&check_id=check-123&chart=uptime&signal=uptime&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "llm.overview": {
+      "required": [],
+      "optional": ["env", "cluster", "from", "to"],
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=llm.overview&env=prod&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "llm.chart": {
+      "required": ["chart"],
+      "optional": ["signal", "series", "env", "cluster", "from", "to"],
+      "parent": "llm.overview",
+      "charts": {
+        "templates": {
+          "signals": [
+            "llm-error-rate",
+            "llm-p95-latency",
+            "llm-daily-spend",
+            "llm-token-surge"
+          ]
+        }
+      },
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=llm.chart&chart=templates&signal=llm-daily-spend&env=prod&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "coding_agents.overview": {
+      "required": [],
+      "optional": ["agent", "cluster", "from", "to"],
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=coding_agents.overview&agent=claude-code&cluster=c1&from=1797244800&to=1798454400"
+      ]
+    },
+    "coding_agents.chart": {
+      "required": ["chart"],
+      "optional": ["signal", "series", "agent", "cluster", "from", "to"],
+      "parent": "coding_agents.overview",
+      "charts": {
+        "templates": {
+          "signals": [
+            "claude-daily-spend",
+            "claude-token-burn",
+            "claude-low-acceptance",
+            "claude-sessions-drop",
+            "codex-token-burn",
+            "codex-tool-spike",
+            "gemini-token-burn",
+            "gemini-tool-errors",
+            "copilot-error-rate",
+            "copilot-p95-latency"
+          ]
+        }
+      },
+      "synthetic_examples": [
+        "/v2/organizations/acme/open/v1?target=coding_agents.chart&chart=templates&signal=claude-daily-spend&agent=claude-code&cluster=c1&from=1797244800&to=1798454400"
+      ]
     }
   }
 }

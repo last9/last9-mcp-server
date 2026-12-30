@@ -247,6 +247,178 @@
       },
       "expect_valid": false,
       "expect_reason": "unknown_param"
+    },
+    {
+      "name": "exceptions_overview_scoped",
+      "version": "v1",
+      "target": "exceptions.overview",
+      "params": {
+        "service": ["checkout"],
+        "operation": ["GET /orders"],
+        "operation_type": ["SPAN_KIND_SERVER"],
+        "exception_type": ["TypeError"],
+        "env": ["prod"],
+        "cluster": ["c1"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "exceptions_chart_count_operation",
+      "version": "v1",
+      "target": "exceptions.chart",
+      "params": {
+        "service": ["checkout"],
+        "chart": ["exception_count"],
+        "signal": ["exception_count_operation"],
+        "env": ["prod"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "database_detail_dynamodb",
+      "version": "v1",
+      "target": "database.detail",
+      "params": {
+        "db_system": ["dynamodb"],
+        "host": ["orders-prod"],
+        "source": ["cloudwatch"],
+        "cluster": ["c1"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "database_chart_read_throttles",
+      "version": "v1",
+      "target": "database.chart",
+      "params": {
+        "db_system": ["dynamodb"],
+        "host": ["orders-prod"],
+        "chart": ["read_throttles"],
+        "signal": ["read_throttles"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "reject_database_missing_host",
+      "version": "v1",
+      "target": "database.detail",
+      "params": {
+        "db_system": ["dynamodb"]
+      },
+      "expect_valid": false,
+      "expect_reason": "missing_required_param"
+    },
+    {
+      "name": "synthetic_detail",
+      "version": "v1",
+      "target": "synthetic.detail",
+      "params": {
+        "check_id": ["check-123"],
+        "cluster": ["c1"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "synthetic_chart_uptime",
+      "version": "v1",
+      "target": "synthetic.chart",
+      "params": {
+        "check_id": ["check-123"],
+        "chart": ["uptime"],
+        "signal": ["uptime"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "reject_synthetic_missing_check_id",
+      "version": "v1",
+      "target": "synthetic.detail",
+      "params": {},
+      "expect_valid": false,
+      "expect_reason": "missing_required_param"
+    },
+    {
+      "name": "llm_overview",
+      "version": "v1",
+      "target": "llm.overview",
+      "params": {
+        "env": ["prod"],
+        "cluster": ["c1"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "llm_chart_daily_spend",
+      "version": "v1",
+      "target": "llm.chart",
+      "params": {
+        "chart": ["templates"],
+        "signal": ["llm-daily-spend"],
+        "env": ["prod"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "reject_llm_unknown_signal",
+      "version": "v1",
+      "target": "llm.chart",
+      "params": {
+        "chart": ["templates"],
+        "signal": ["llm-unknown"]
+      },
+      "expect_valid": false,
+      "expect_reason": "unknown_signal"
+    },
+    {
+      "name": "coding_agents_overview",
+      "version": "v1",
+      "target": "coding_agents.overview",
+      "params": {
+        "agent": ["claude-code"],
+        "cluster": ["c1"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "coding_agents_chart_claude_spend",
+      "version": "v1",
+      "target": "coding_agents.chart",
+      "params": {
+        "chart": ["templates"],
+        "signal": ["claude-daily-spend"],
+        "agent": ["claude-code"],
+        "from": ["1797244800"],
+        "to": ["1798454400"]
+      },
+      "expect_valid": true
+    },
+    {
+      "name": "reject_coding_agents_unknown_chart",
+      "version": "v1",
+      "target": "coding_agents.chart",
+      "params": {
+        "chart": ["wrong-chart"]
+      },
+      "expect_valid": false,
+      "expect_reason": "unknown_chart"
     }
   ]
 }

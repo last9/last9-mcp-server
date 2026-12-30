@@ -48,8 +48,15 @@ var allowedResourceLinkParams = map[string]bool{
 	"series":          true,
 	"operation_type":  true,
 	"operation_name":  true,
-	"operation_value": true,
-	"net_peer_name":   true,
+	"operation_value":    true,
+	"net_peer_name":      true,
+	"db_system":          true,
+	"host":               true,
+	"source":             true,
+	"check_id":           true,
+	"agent":              true,
+	"exception_type":     true,
+	"exception_type_ref": true,
 }
 
 // ResourceLinkResult is returned by get_resource_link.
@@ -148,16 +155,23 @@ func buildTargetResourceLinkURL(builder *Builder, target string, args GetResourc
 		return "", "", err
 	}
 	params := nonEmptyMap(map[string]string{
-		"service":         args.Service,
-		"env":             APMCatalogEnvExact(args.Env),
-		"operation":       paramValue(args.Params, "operation"),
-		"chart":           paramValue(args.Params, "chart"),
-		"signal":          paramValue(args.Params, "signal"),
-		"cluster":         paramValue(args.Params, "cluster"),
-		"operation_type":  paramValue(args.Params, "operation_type"),
-		"operation_name":  paramValue(args.Params, "operation_name"),
-		"operation_value": paramValue(args.Params, "operation_value"),
-		"net_peer_name":   paramValue(args.Params, "net_peer_name"),
+		"service":            args.Service,
+		"env":                APMCatalogEnvExact(args.Env),
+		"operation":          paramValue(args.Params, "operation"),
+		"chart":              paramValue(args.Params, "chart"),
+		"signal":             paramValue(args.Params, "signal"),
+		"cluster":            paramValue(args.Params, "cluster"),
+		"operation_type":     paramValue(args.Params, "operation_type"),
+		"operation_name":     paramValue(args.Params, "operation_name"),
+		"operation_value":    paramValue(args.Params, "operation_value"),
+		"net_peer_name":      paramValue(args.Params, "net_peer_name"),
+		"db_system":          paramValue(args.Params, "db_system"),
+		"host":               paramValue(args.Params, "host"),
+		"source":             paramValue(args.Params, "source"),
+		"check_id":           paramValue(args.Params, "check_id"),
+		"agent":              paramValue(args.Params, "agent"),
+		"exception_type":     paramValue(args.Params, "exception_type"),
+		"exception_type_ref": paramValue(args.Params, "exception_type_ref"),
 	})
 	var series []string
 	if rawSeries := paramValue(args.Params, "series"); rawSeries != "" {

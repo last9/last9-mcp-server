@@ -36,8 +36,8 @@ func TestLoadCatalogV1_validSyntheticExamples(t *testing.T) {
 	if cat.Version != OpenV1Version {
 		t.Fatalf("got version %q, want %q", cat.Version, OpenV1Version)
 	}
-	if len(cat.Targets) != 5 {
-		t.Fatalf("got %d targets, want 5", len(cat.Targets))
+	if len(cat.Targets) != 15 {
+		t.Fatalf("got %d targets, want 15", len(cat.Targets))
 	}
 }
 
@@ -170,5 +170,98 @@ func TestToMetaWithLinks_capsAtTen(t *testing.T) {
 	}
 	if len(links) != MaxAttachedLinks {
 		t.Fatalf("got %d links, want %d", len(links), MaxAttachedLinks)
+	}
+}
+
+func TestGetResourceLink_phase4Targets(t *testing.T) {
+	handler := NewGetResourceLinkHandler(models.Config{OrgSlug: "acme", ClusterID: "c1"})
+	cases := []struct {
+		name       string
+		args       GetResourceLinkArgs
+		wantTarget string
+		wantParams map[string]string
+	}{
+		{
+			name: "exceptions_chart",
+			args: GetResourceLinkArgs{
+				Target:  "exceptions.chart",
+				Service: "checkout",
+				Env:     "prod",
+				Params: map[string]string{
+					"operation":      "GET /orders",
+					"operation_type": "SPAN_KIND_SERVER",
+					"exception_type": "TypeError",
+					"chart":          "exception_count",
+					"signal":         "exception_count_operation",
+				},
+			},
+			wantTarget: "exceptions.chart",
+			wantParams: map[string]string{"exception_type": "TypeError", "signal": "exception_count_operation"},
+		},
+		{
+			name: "database_chart",
+			args: GetResourceLinkArgs{
+				Target: "database.chart",
+				Params: map[string]string{
+					"db_system": "dynamodb",
+					"host":      "orders-prod",
+					"source":    "cloudwatch",
+					"chart":     "read_throttles",
+					"signal":    "read_throttles",
+				},
+			},
+			wantTarget: "database.chart",
+			wantParams: map[string]string{"db_system": "dynamodb", "host": "orders-prod", "source": "cloudwatch"},
+		},
+		{
+			name: "synthetic_chart",
+			args: GetResourceLinkArgs{
+				Target: "synthetic.chart",
+				Params: map[string]string{"check_id": "check-123", "chart": "uptime", "signal": "uptime"},
+			},
+			wantTarget: "synthetic.chart",
+			wantParams: map[string]string{"check_id": "check-123", "chart": "uptime"},
+		},
+		{
+			name: "llm_chart",
+			args: GetResourceLinkArgs{
+				Target: "llm.chart",
+				Env:    "prod",
+				Params: map[string]string{"chart": "templates", "signal": "llm-daily-spend"},
+			},
+			wantTarget: "llm.chart",
+			wantParams: map[string]string{"env": "prod", "signal": "llm-daily-spend"},
+		},
+		{
+			name: "coding_agents_chart",
+			args: GetResourceLinkArgs{
+				Target: "coding_agents.chart",
+				Params: map[string]string{"agent": "claude-code", "chart": "templates", "signal": "claude-daily-spend"},
+			},
+			wantTarget: "coding_agents.chart",
+			wantParams: map[string]string{"agent": "claude-code", "signal": "claude-daily-spend"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, err := handler(context.Background(), nil, tc.args)
+			if err != nil {
+				t.Fatalf("handler error = %v", err)
+			}
+			refURL, _ := res.Meta["reference_url"].(string)
+			parsed, err := url.Parse(refURL)
+			if err != nil {
+				t.Fatalf("parse URL %q: %v", refURL, err)
+			}
+			q := parsed.Query()
+			if q.Get("target") != tc.wantTarget {
+				t.Fatalf("got target %q, want %q (url=%s)", q.Get("target"), tc.wantTarget, refURL)
+			}
+			for key, want := range tc.wantParams {
+				if got := q.Get(key); got != want {
+					t.Fatalf("param %s=%q, want %q (url=%s)", key, got, want, refURL)
+				}
+			}
+		})
 	}
 }
