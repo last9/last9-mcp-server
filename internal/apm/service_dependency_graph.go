@@ -70,7 +70,7 @@ func NewServiceDependencyGraphHandler(client *http.Client, cfg models.Config) fu
 		queries := []string{
 			incomingCallersQuery(escSvc, escEnv, windowMin),
 			fmt.Sprintf(
-				`quantile_over_time(0.95 ,sum by (client, quantile) (trace_call_graph_duration{server="%s", env=~"%s"}[%s]))`,
+				`quantile_over_time(0.95, (sum by (client, quantile) (trace_call_graph_duration{server="%s", env=~"%s"}))[%s:1m])`,
 				escSvc, escEnv, timeRange,
 			),
 			fmt.Sprintf(
@@ -82,7 +82,7 @@ func NewServiceDependencyGraphHandler(client *http.Client, cfg models.Config) fu
 				escSvc, escEnv, timeRange, windowMin,
 			),
 			fmt.Sprintf(
-				`quantile_over_time(0.95 ,sum by (server, quantile) (trace_call_graph_duration{client="%s", env=~"%s"}[%s]))`,
+				`quantile_over_time(0.95, (sum by (server, quantile) (trace_call_graph_duration{client="%s", env=~"%s"}))[%s:1m])`,
 				escSvc, escEnv, timeRange,
 			),
 			fmt.Sprintf(
@@ -94,7 +94,7 @@ func NewServiceDependencyGraphHandler(client *http.Client, cfg models.Config) fu
 				escSvc, escEnv, timeRange, windowMin,
 			),
 			fmt.Sprintf(
-				`quantile_over_time(0.95 ,sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service, quantile) (trace_internal_call_graph_duration{client="%s", env=~"%s"}[%s]))`,
+				`quantile_over_time(0.95, (sum by (server_host, server_db_system, server_rpc_system, server_messaging_system, server_rpc_service, quantile) (trace_internal_call_graph_duration{client="%s", env=~"%s"}))[%s:1m])`,
 				escSvc, escEnv, timeRange,
 			),
 			fmt.Sprintf(
