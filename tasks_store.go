@@ -67,11 +67,12 @@ type TaskStore interface {
 }
 
 type memoryTaskStore struct {
-	mu       sync.Mutex
-	tasks    map[string]*TaskRecord
-	order    []string
-	maxTasks int
-	now      func() time.Time
+	mu         sync.Mutex
+	tasks      map[string]*TaskRecord
+	order      []string
+	nextExpiry time.Time
+	maxTasks   int
+	now        func() time.Time
 }
 
 // processTaskStore is shared across per-toolset and code-mode servers in this
@@ -98,10 +99,11 @@ func (s *memoryTaskStore) Now() time.Time {
 
 func (s *memoryTaskStore) Create(record TaskRecord) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.now()
-	s.pruneLocked(now)
+	cancels := s.pruneLocked(now)
 	if len(s.tasks) >= s.maxTasks {
+		s.mu.Unlock()
+		cancelExpired(cancels)
 		return errTaskStoreFull
 	}
 	copyRec := record
@@ -111,21 +113,33 @@ func (s *memoryTaskStore) Create(record TaskRecord) error {
 	if copyRec.LastUpdatedAt.IsZero() {
 		copyRec.LastUpdatedAt = copyRec.CreatedAt
 	}
+	if copyRec.TTL > 0 {
+		exp := copyRec.CreatedAt.Add(copyRec.TTL)
+		if s.nextExpiry.IsZero() || exp.Before(s.nextExpiry) {
+			s.nextExpiry = exp
+		}
+	}
 	s.tasks[copyRec.ID] = &copyRec
 	s.order = append(s.order, copyRec.ID)
+	s.mu.Unlock()
+	cancelExpired(cancels)
 	return nil
 }
 
 func (s *memoryTaskStore) Get(id, ownerKey string) (TaskRecord, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.now()
-	s.pruneLocked(now)
+	cancels := s.pruneLocked(now)
 	rec, ok := s.tasks[id]
 	if !ok || rec.OwnerKey != ownerKey {
+		s.mu.Unlock()
+		cancelExpired(cancels)
 		return TaskRecord{}, false
 	}
-	return cloneTaskRecord(rec), true
+	copied := cloneTaskRecord(rec)
+	s.mu.Unlock()
+	cancelExpired(cancels)
+	return copied, true
 }
 
 func (s *memoryTaskStore) Complete(id string, result *mcp.CallToolResult) bool {
@@ -185,14 +199,17 @@ func (s *memoryTaskStore) RequireInput(id string, result *mcp.CallToolResult, re
 
 func (s *memoryTaskStore) ResumeInput(id, ownerKey string) (taskResumeFunc, bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.now()
-	s.pruneLocked(now)
+	cancels := s.pruneLocked(now)
 	rec, ok := s.tasks[id]
 	if !ok || rec.OwnerKey != ownerKey {
+		s.mu.Unlock()
+		cancelExpired(cancels)
 		return nil, false, errTaskNotFound
 	}
 	if rec.Status != taskStatusInputRequired || rec.Resume == nil {
+		s.mu.Unlock()
+		cancelExpired(cancels)
 		return nil, false, errTaskNotInputPending
 	}
 	resume := rec.Resume
@@ -201,6 +218,8 @@ func (s *memoryTaskStore) ResumeInput(id, ownerKey string) (taskResumeFunc, bool
 	rec.InputRequests = nil
 	rec.Resume = nil
 	rec.LastUpdatedAt = now
+	s.mu.Unlock()
+	cancelExpired(cancels)
 	return resume, true, nil
 }
 
@@ -217,14 +236,17 @@ func (s *memoryTaskStore) SetCancel(id string, cancel context.CancelFunc) bool {
 
 func (s *memoryTaskStore) Cancel(id, ownerKey string) (context.CancelFunc, bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.now()
-	s.pruneLocked(now)
+	cancels := s.pruneLocked(now)
 	rec, ok := s.tasks[id]
 	if !ok || rec.OwnerKey != ownerKey {
+		s.mu.Unlock()
+		cancelExpired(cancels)
 		return nil, false, errTaskNotFound
 	}
 	if isTerminalTaskStatus(rec.Status) {
+		s.mu.Unlock()
+		cancelExpired(cancels)
 		return nil, false, nil
 	}
 	cancel := rec.Cancel
@@ -234,26 +256,47 @@ func (s *memoryTaskStore) Cancel(id, ownerKey string) (context.CancelFunc, bool,
 	rec.Cancel = nil
 	rec.Resume = nil
 	rec.LastUpdatedAt = now
+	s.mu.Unlock()
+	cancelExpired(cancels)
 	return cancel, true, nil
 }
 
-func (s *memoryTaskStore) pruneLocked(now time.Time) {
+func (s *memoryTaskStore) pruneLocked(now time.Time) []context.CancelFunc {
+	if s.nextExpiry.IsZero() || now.Before(s.nextExpiry) {
+		return nil
+	}
 	kept := s.order[:0]
+	var nextExpiry time.Time
+	var cancels []context.CancelFunc
 	for _, id := range s.order {
 		rec, ok := s.tasks[id]
 		if !ok {
 			continue
 		}
-		if rec.TTL > 0 && now.Sub(rec.CreatedAt) >= rec.TTL {
-			if rec.Cancel != nil {
-				rec.Cancel()
+		if rec.TTL > 0 {
+			exp := rec.CreatedAt.Add(rec.TTL)
+			if !now.Before(exp) {
+				if rec.Cancel != nil {
+					cancels = append(cancels, rec.Cancel)
+				}
+				delete(s.tasks, id)
+				continue
 			}
-			delete(s.tasks, id)
-			continue
+			if nextExpiry.IsZero() || exp.Before(nextExpiry) {
+				nextExpiry = exp
+			}
 		}
 		kept = append(kept, id)
 	}
 	s.order = kept
+	s.nextExpiry = nextExpiry
+	return cancels
+}
+
+func cancelExpired(cancels []context.CancelFunc) {
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 func cloneTaskRecord(rec *TaskRecord) TaskRecord {
