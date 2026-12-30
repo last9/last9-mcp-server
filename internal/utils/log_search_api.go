@@ -631,7 +631,7 @@ func decodeAdvisoryFields(dec *json.Decoder) (decodedLogEnvelope, error) {
 		return env, nil
 	}
 	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return env, fmt.Errorf("failed to decode log search response: expected object, got %v", tok)
+		return env, fmt.Errorf("failed to decode log search response: expected object, got %T", tok)
 	}
 
 	var scratch json.RawMessage
@@ -643,7 +643,7 @@ func decodeAdvisoryFields(dec *json.Decoder) (decodedLogEnvelope, error) {
 		}
 		key, ok := keyTok.(string)
 		if !ok {
-			return env, fmt.Errorf("failed to decode log search response: expected key, got %v", keyTok)
+			return env, fmt.Errorf("failed to decode log search response: expected key, got %T", keyTok)
 		}
 		if err := decodeEnvelopeField(dec, key, &env, &scratch, &seriesBuckets); err != nil {
 			return env, err

@@ -734,3 +734,31 @@ func TestDecodeLogSearchResponse_EdgeCasesAndCorruptJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeLogSearchResponse_NonObjectOmitsUpstreamValue(t *testing.T) {
+	const secret = "sensitive-upstream-payload-value"
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "json_string", body: `"` + secret + `"`},
+		{name: "json_array", body: `["` + secret + `"]`},
+		{name: "json_number", body: `123456789`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeLogSearchResponse(&http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			})
+			if err == nil {
+				t.Fatal("expected error for non-object JSON response")
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("error leaked upstream value: %v", err)
+			}
+			if !strings.Contains(err.Error(), "expected object, got ") {
+				t.Fatalf("unexpected error diagnostic: %v", err)
+			}
+		})
+	}
+}
