@@ -8,9 +8,9 @@ This package declares the hosted MCP connection at **https://app.last9.io/api/mc
 
 - `plugin.json` and `mcp.json`: [Agent Plugins](https://agent-plugins.org) format, supported by Cursor, Codex, GitHub Copilot CLI, and Kiro powers.
 - `.claude-plugin/plugin.json`: Claude compatibility manifest, with its native `http` transport spelling.
-- `.cursor-plugin/plugin.json`: Cursor compatibility manifest for the repository's marketplace entry. Direct portable-package imports use the root manifest.
+- `.cursor-plugin/plugin.json`: Cursor compatibility manifest for direct imports of this folder. Direct portable-package imports use the root manifest.
 
-The repository's `.claude-plugin/marketplace.json` and `.cursor-plugin/marketplace.json` point to this folder. Copilot CLI also discovers the Claude marketplace file. A Last9-owned marketplace is an installation source, not acceptance into a vendor's curated catalog. Plugin versions are independent of the npm server version; update the three plugin manifests together when the package changes.
+The repository's `.claude-plugin/marketplace.json` points to this folder; Copilot CLI also discovers it. The Cursor marketplace entry, `.cursor-plugin/marketplace.json`, points to the generated `plugins/cursor` bundle instead, so edit its generator (`internal/cmd/generate-plugins`) or assets (`internal/pluginbundle/cursor`) and run `make plugins` to change what Cursor Marketplace users install. A Last9-owned marketplace is an installation source, not acceptance into a vendor's curated catalog. Plugin versions are independent of the npm server version; update the three plugin manifests together when the package changes.
 
 ## Test a local installation
 
@@ -50,7 +50,7 @@ Package validation does not establish working OAuth or a live listing. Before su
 | Destination | Submission |
 | --- | --- |
 | Claude directory | Submit this folder as a Plugin bundle at [the developer portal](https://claude.ai/directory/manage); submit the hosted MCP connector separately. `claude-plugins-official` inclusion has a separate partner route. |
-| Cursor Marketplace | Submit the public repository at [marketplace/publish](https://cursor.com/marketplace/publish), using the root marketplace entry for `plugins/last9`. |
+| Cursor Marketplace | Submit the public repository at [marketplace/publish](https://cursor.com/marketplace/publish), using the root marketplace entry for `plugins/cursor`. |
 | OpenAI directory / Codex | ZIP the contents of this folder, including hidden compatibility directories, so `plugin.json` is at the archive root. Follow [With MCP submission](https://developers.openai.com/plugins/deploy/submission); complete listing, identity, authentication, and review requirements. |
 | Kiro powers | Submit the public package-folder URL through [Submit a power](https://kiro.dev/powers/submit). Confirm the hosted service meets Kiro's non-preview requirement. |
 
