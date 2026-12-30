@@ -1,24 +1,27 @@
 package exceptionfixer
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
+
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/last9api"
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/prompts"
 )
 
 // Tool names exposed by the Exception Fixer MCP surface (ENG-3518).
 const (
-	ToolListCandidates     = "list_exception_fix_candidates"
-	ToolInvestigateCase    = "investigate_exception_case"
-	ToolPreviewFix         = "preview_exception_fix"
-	ToolRequestPR          = "request_exception_fix_pr"
-	ToolGetStatus          = "get_exception_fix_status"
-	ToolCancelFix          = "cancel_exception_fix"
+	ToolListCandidates  = "list_exception_fix_candidates"
+	ToolInvestigateCase = "investigate_exception_case"
+	ToolPreviewFix      = "preview_exception_fix"
+	ToolRequestPR       = "request_exception_fix_pr"
+	ToolGetStatus       = "get_exception_fix_status"
+	ToolCancelFix       = "cancel_exception_fix"
 )
 
 // Client talks to the authenticated last9-api exception-fixer routes.
@@ -52,32 +55,32 @@ func Catalog() []ToolDescriptor {
 	return []ToolDescriptor{
 		{
 			Name:        ToolListCandidates,
-			Description: "List existing and recurring production exception fix candidates with frozen-window cursor pagination, impact ranking, readiness, and exclusion reasons. Read-only; zero GitHub writes.",
+			Description: prompts.ListExceptionFixCandidatesDescription,
 			ReadOnly:    true,
 		},
 		{
 			Name:        ToolInvestigateCase,
-			Description: "Fetch bounded redacted evidence, source mapping provenance, and allowed next actions for one exception case ID.",
+			Description: prompts.InvestigateExceptionCaseDescription,
 			ReadOnly:    true,
 		},
 		{
 			Name:        ToolPreviewFix,
-			Description: "Return the immutable proposed patch, before/after regression test results, and approval hashes for a ready exception case.",
+			Description: prompts.PreviewExceptionFixDescription,
 			ReadOnly:    true,
 		},
 		{
 			Name:        ToolRequestPR,
-			Description: "Request publication of an explicitly approved exception-fix proposal as a draft PR. Never self-approves; returns receipt or pending_reconciliation.",
+			Description: prompts.RequestExceptionFixPRDescription,
 			ReadOnly:    false,
 		},
 		{
 			Name:        ToolGetStatus,
-			Description: "Read lifecycle state (draft_open, ci_status, merged_awaiting_rollout, observing, recovered, recurring, inconclusive) for an exception case.",
+			Description: prompts.GetExceptionFixStatusDescription,
 			ReadOnly:    true,
 		},
 		{
 			Name:        ToolCancelFix,
-			Description: "Cancel an unpublished exception-fix proposal.",
+			Description: prompts.CancelExceptionFixDescription,
 			ReadOnly:    false,
 		},
 	}
@@ -90,47 +93,29 @@ func (c *Client) httpClient() *http.Client {
 	return http.DefaultClient
 }
 
-func (c *Client) doJSON(ctx context.Context, method, path string, body any) (map[string]any, error) {
+func (c *Client) bearerToken() string {
+	token := strings.TrimSpace(c.AuthHeader)
+	if len(token) >= len("bearer ") && strings.EqualFold(token[:len("bearer ")], "bearer ") {
+		return strings.TrimSpace(token[len("bearer "):])
+	}
+	return token
+}
+
+func (c *Client) doJSON(ctx context.Context, req last9api.Request, op string) (map[string]any, error) {
 	if strings.TrimSpace(c.BaseURL) == "" || strings.TrimSpace(c.OrgSlug) == "" {
 		return nil, fmt.Errorf("exceptionfixer client requires BaseURL and OrgSlug")
 	}
-	endpoint := strings.TrimRight(c.BaseURL, "/") + "/v4/organizations/" + url.PathEscape(c.OrgSlug) + path
-	var reader io.Reader
-	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
-			return nil, fmt.Errorf("marshal request: %w", err)
-		}
-		reader = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
-	if err != nil {
-		return nil, err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("Accept", "application/json")
-	if c.AuthHeader != "" {
-		req.Header.Set("Authorization", c.AuthHeader)
-	}
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("last9 API %s %s returned %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(data)))
+	cfg := models.Config{
+		APIBaseURL: strings.TrimRight(strings.TrimSpace(c.BaseURL), "/") + "/v4/organizations/" + url.PathEscape(strings.TrimSpace(c.OrgSlug)),
+		TokenManager: &auth.TokenManager{
+			AccessToken: c.bearerToken(),
+			ExpiresAt:   time.Now().Add(24 * time.Hour),
+		},
 	}
 	out := map[string]any{}
-	if len(data) > 0 {
-		if err := json.Unmarshal(data, &out); err != nil {
-			return nil, fmt.Errorf("decode response: %w", err)
-		}
+	err := last9api.NewClient(c.httpClient(), cfg).Do(ctx, op, req, &out, last9api.WithMaxResponseBytes(4<<20))
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -146,7 +131,11 @@ func (c *Client) ListCandidates(ctx context.Context, req ListCandidatesRequest) 
 	if req.Cursor != "" {
 		payload["cursor"] = req.Cursor
 	}
-	return c.doJSON(ctx, http.MethodPost, "/exceptions/fix-candidates", payload)
+	return c.doJSON(ctx, last9api.Request{
+		Method: http.MethodPost,
+		Path:   "/exceptions/fix-candidates",
+		Body:   payload,
+	}, "list exception fix candidates")
 }
 
 // GetCaseStatus reads one case scoped to the authenticated organization.
@@ -154,7 +143,10 @@ func (c *Client) GetCaseStatus(ctx context.Context, caseID string) (map[string]a
 	if strings.TrimSpace(caseID) == "" {
 		return nil, fmt.Errorf("case_id is required")
 	}
-	return c.doJSON(ctx, http.MethodGet, "/exceptions/cases/"+url.PathEscape(caseID), nil)
+	return c.doJSON(ctx, last9api.Request{
+		Method: http.MethodGet,
+		Path:   "/exceptions/cases/" + url.PathEscape(caseID),
+	}, "get exception fix status")
 }
 
 // CancelProposal cancels an unpublished proposal.
@@ -162,5 +154,8 @@ func (c *Client) CancelProposal(ctx context.Context, proposalID string) (map[str
 	if strings.TrimSpace(proposalID) == "" {
 		return nil, fmt.Errorf("proposal_id is required")
 	}
-	return c.doJSON(ctx, http.MethodPost, "/exceptions/proposals/"+url.PathEscape(proposalID)+"/cancel", nil)
+	return c.doJSON(ctx, last9api.Request{
+		Method: http.MethodPost,
+		Path:   "/exceptions/proposals/" + url.PathEscape(proposalID) + "/cancel",
+	}, "cancel exception fix proposal")
 }
