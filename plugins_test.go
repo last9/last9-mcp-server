@@ -236,7 +236,7 @@ func TestGeneratedPluginsAreCurrent(t *testing.T) {
 }
 
 func TestGeneratedPluginSkillsAreRendered(t *testing.T) {
-	for _, client := range []string{"amp", "claude", "codex", "cursor", "openai"} {
+	for _, client := range []string{"amp", "claude", "codex", "cursor", "openai", "skills"} {
 		root := filepath.Join("plugins", client)
 		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
@@ -246,7 +246,7 @@ func TestGeneratedPluginSkillsAreRendered(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if strings.Contains(string(data), "{{") {
+			if filepath.Ext(path) == ".md" && strings.Contains(string(data), "{{") {
 				t.Errorf("%s contains an unrendered template action", path)
 			}
 			if entry.Name() == "SKILL.md" && strings.Contains(path, "diagnose-error-rate") && !strings.Contains(string(data), "get_emerging_log_patterns") {

@@ -31,7 +31,7 @@ const agentPluginsSchemas = "https://agent-plugins.org/schemas/1.0.0/"
 // identifier matches every snake_case word; generateAmp keeps only served tool names.
 var identifier = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
 
-var generatedClients = []string{"amp", "claude", "codex", "cursor", "openai"}
+var generatedClients = []string{"amp", "claude", "codex", "cursor", "openai", "skills"}
 
 func main() {
 	out := flag.String("out", "plugins", "generated bundle directory")
@@ -97,6 +97,9 @@ func generate(out, toolsPath string) error {
 		}); err != nil {
 			return err
 		}
+	}
+	if err := copySkills(filepath.Join(out, "skills")); err != nil {
+		return err
 	}
 	if err := writeJSON(filepath.Join(out, "cursor", "mcp.json"), map[string]any{
 		"mcpServers": map[string]any{"last9": map[string]string{"type": "http", "url": cursorServerURL}},
@@ -243,7 +246,8 @@ func skillServed(skill string, selected toolsets.Set, known map[string]bool) (bo
 	if err := yaml.Unmarshal([]byte(parts[1]), &frontmatter); err != nil {
 		return false, fmt.Errorf("%s: %w", skill, err)
 	}
-	if !slices.ContainsFunc(strings.Fields(frontmatter.Metadata.Toolsets), selected.Includes) {
+	rawToolsets := strings.Fields(frontmatter.Metadata.Toolsets)
+	if !slices.Contains(rawToolsets, "none") && !slices.ContainsFunc(rawToolsets, selected.Includes) {
 		return false, nil
 	}
 	served := true
@@ -358,7 +362,7 @@ func copyTree(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		return writeFile(filepath.Join(dst, rel), data)
+		return writeSourceFile(filepath.Join(dst, rel), data, entry)
 	})
 }
 
@@ -384,12 +388,28 @@ func copySelectedSkills(dst string, selected map[string]bool) error {
 		if err != nil {
 			return err
 		}
-		data, err = last9skills.Render(filepath.ToSlash(rel), data)
-		if err != nil {
-			return err
+		if strings.HasSuffix(rel, ".md") {
+			data, err = last9skills.Render(filepath.ToSlash(rel), data)
+			if err != nil {
+				return err
+			}
 		}
-		return writeFile(filepath.Join(dst, rel), data)
+		return writeSourceFile(filepath.Join(dst, rel), data, entry)
 	})
+}
+
+// writeSourceFile keeps a source file's executable bit so scripts that skills
+// invoke directly stay runnable from every generated bundle.
+func writeSourceFile(path string, data []byte, src fs.DirEntry) error {
+	info, err := src.Info()
+	if err != nil {
+		return err
+	}
+	perm := fs.FileMode(0o644)
+	if info.Mode().Perm()&0o111 != 0 {
+		perm = 0o755
+	}
+	return writeFileMode(path, data, perm)
 }
 
 // writeJSON disables HTML escaping so URLs and comparison operators stay readable
@@ -406,6 +426,10 @@ func writeJSON(path string, value any) error {
 }
 
 func writeFile(path string, data []byte) error {
+	return writeFileMode(path, data, 0o644)
+}
+
+func writeFileMode(path string, data []byte, perm fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -413,5 +437,5 @@ func writeFile(path string, data []byte) error {
 	if utf8.Valid(data) {
 		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	}
-	return os.WriteFile(path, data, 0o644)
+	return os.WriteFile(path, data, perm)
 }
