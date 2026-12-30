@@ -165,7 +165,7 @@ func TestSinceRejectsAnyFutureTimestamp(t *testing.T) {
 			assertSinceAccepted(t, err, !tc.wantErr)
 		})
 		t.Run("subscribe "+tc.offset.String(), func(t *testing.T) {
-			mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+			mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 			mgr.SetClockForTests(func() time.Time { return now })
 			mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
 			_, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{

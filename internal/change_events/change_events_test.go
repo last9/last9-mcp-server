@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/constants"
+	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -37,9 +41,9 @@ func TestGetChangeEventsHandler_Integration(t *testing.T) {
 		args GetChangeEventsArgs
 	}{
 		{
-			name: "Get change events with default parameters",
+			name: "Get change events with narrow window",
 			args: GetChangeEventsArgs{
-				LookbackMinutes: intPtr(60),
+				LookbackMinutes: intPtr(5),
 			},
 		},
 		{
@@ -52,7 +56,7 @@ func TestGetChangeEventsHandler_Integration(t *testing.T) {
 		{
 			name: "Get change events with environment filter",
 			args: GetChangeEventsArgs{
-				LookbackMinutes: intPtr(60),
+				LookbackMinutes: intPtr(15),
 				Env:             "prod",
 			},
 		},
@@ -69,6 +73,9 @@ func TestGetChangeEventsHandler_Integration(t *testing.T) {
 			}
 
 			text := utils.GetTextContent(t, result)
+			if result.IsError {
+				t.Fatalf("unexpected tool error: %s", text)
+			}
 
 			var response map[string]interface{}
 			if err := json.Unmarshal([]byte(text), &response); err != nil {
@@ -85,6 +92,80 @@ func TestGetChangeEventsHandler_Integration(t *testing.T) {
 			}
 			t.Logf("Integration test successful: %d change event(s), %d available event name(s)",
 				count, availableEventNames)
+		})
+	}
+}
+
+func TestGetChangeEventsHandler_OversizedRefusalAndBoundedSuccess(t *testing.T) {
+	ts := float64(utils.Now().Add(-time.Minute).Unix())
+	cases := []struct {
+		name      string
+		summary   string
+		wantError bool
+	}{
+		{
+			name:      "oversized response refused",
+			summary:   strings.Repeat("x", 31000),
+			wantError: true,
+		},
+		{
+			name:      "bounded response returns JSON",
+			summary:   "deploy checkout v12",
+			wantError: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := json.Marshal(apiPromRangeResp{{
+				Metric: map[string]string{
+					"event_name":   "deployment",
+					"service_name": "checkout",
+					"summary":      tc.summary,
+				},
+				Values: [][]any{{ts, "1"}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set(constants.HeaderContentType, constants.HeaderContentTypeJSON)
+				_, _ = w.Write(payload)
+			}))
+			defer server.Close()
+
+			cfg := models.Config{
+				APIBaseURL: server.URL,
+				TokenManager: &auth.TokenManager{
+					AccessToken: "test-token",
+					ExpiresAt:   utils.Now().Add(time.Hour),
+				},
+			}
+			result, _, err := NewGetChangeEventsHandler(server.Client(), cfg)(
+				context.Background(),
+				&mcp.CallToolRequest{},
+				GetChangeEventsArgs{LookbackMinutes: intPtr(5)},
+			)
+			if err != nil {
+				t.Fatalf("handler returned error: %v", err)
+			}
+			text := utils.GetTextContent(t, result)
+			if result.IsError != tc.wantError {
+				t.Fatalf("IsError = %t (%s), want %t", result.IsError, text, tc.wantError)
+			}
+			if tc.wantError {
+				if !strings.Contains(text, "response limit") {
+					t.Fatalf("oversized error = %q, want response limit", text)
+				}
+				return
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+				t.Fatalf("unmarshal response: %v", err)
+			}
+			events, ok := decoded["change_events"].([]any)
+			if !ok || len(events) != 1 {
+				t.Fatalf("change_events = %#v, want 1 event", decoded["change_events"])
+			}
 		})
 	}
 }
