@@ -100,12 +100,13 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter, reg
 		byURI[skill.URI] = skill
 		for _, resource := range skill.Resources {
 			resource := resource
-			server.Server.AddResource(&mcp.Resource{URI: resource.URI, Name: resourceName(resource.URI), MIMEType: "text/markdown"}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			mimeType := skillResourceMIMEType(resource.URI)
+			server.Server.AddResource(&mcp.Resource{URI: resource.URI, Name: resourceName(resource.URI), MIMEType: mimeType}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 				data, err := readSkillResourceText(req.Params.URI)
 				if err != nil {
 					return nil, mcp.ResourceNotFoundError(req.Params.URI)
 				}
-				return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: "text/markdown", Text: data}}}, nil
+				return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: mimeType, Text: data}}}, nil
 			})
 		}
 	}
@@ -119,7 +120,7 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter, reg
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid skills cursor"}
 		}
 		end := min(start+skillsPageSize, len(catalog))
-		result := &listSkillsResult{ResultType: "complete", Skills: catalog[start:end], TTLMs: 0, CacheScope: "public"}
+		result := &listSkillsResult{ResultType: "complete", Skills: catalog[start:end], TTLMs: 0, CacheScope: "private"}
 		if end < len(catalog) {
 			result.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end)))
 		}
@@ -135,7 +136,7 @@ func registerSkills(server *last9mcp.Last9MCPServer, filter toolsets.Filter, reg
 		if !ok {
 			return nil, mcp.ResourceNotFoundError(params.URI)
 		}
-		return &getSkillResult{ResultType: "complete", Skill: skill, TTLMs: 0, CacheScope: "public"}, nil
+		return &getSkillResult{ResultType: "complete", Skill: skill, TTLMs: 0, CacheScope: "private"}, nil
 	}); err != nil {
 		return err
 	}
@@ -220,12 +221,14 @@ func buildStaticSkillCatalog() (*cachedSkillCatalog, error) {
 				return err
 			}
 			text := string(contents)
-			for _, name := range skillToolReferencePattern.FindAllString(text, -1) {
-				if _, ok := seenRefs[name]; ok {
-					continue
+			if strings.HasSuffix(path, ".md") {
+				for _, name := range skillToolReferencePattern.FindAllString(text, -1) {
+					if _, ok := seenRefs[name]; ok {
+						continue
+					}
+					seenRefs[name] = struct{}{}
+					toolRefs = append(toolRefs, name)
 				}
-				seenRefs[name] = struct{}{}
-				toolRefs = append(toolRefs, name)
 			}
 			uri := "skill://" + path
 			cached.resources[uri] = text
@@ -316,6 +319,9 @@ func parseSkillFrontmatter(data []byte) (skillFrontmatter, error) {
 
 func skillAllowed(frontmatter skillFrontmatter, filter toolsets.Filter) bool {
 	required, _ := frontmatter.Metadata["last9-toolsets"].(string)
+	if strings.TrimSpace(required) == "none" {
+		return true
+	}
 	for _, name := range strings.Fields(required) {
 		if filter.Tools.Includes(name) {
 			return true
@@ -367,7 +373,23 @@ func readSkillPath(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !strings.HasSuffix(path, ".md") {
+		return contents, nil
+	}
 	return last9skills.Render(path, contents)
+}
+
+func skillResourceMIMEType(uri string) string {
+	switch {
+	case strings.HasSuffix(uri, ".md"):
+		return "text/markdown"
+	case strings.HasSuffix(uri, ".py"):
+		return "text/x-python"
+	case strings.HasSuffix(uri, ".sh"):
+		return "text/x-shellscript"
+	default:
+		return "text/plain"
+	}
 }
 
 func resourceName(uri string) string {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -689,11 +690,26 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	}
 
 	var envelope rawStreamEnvelope
-	if json.Unmarshal(body, &envelope) != nil || envelope.Method != "events/stream" {
+	if json.Unmarshal(body, &envelope) != nil {
+		return false
+	}
+	if supportsEventsProtocol(strings.TrimSpace(r.Header.Get("Mcp-Protocol-Version"))) && namesEventInHeader(envelope.Method) {
+		var named struct {
+			Name string `json:"name"`
+		}
+		if len(envelope.Params) > 0 && json.Unmarshal(envelope.Params, &named) == nil {
+			if errMsg := validateMcpNameHeader(r.Header.Get(events.EventNameHeader), named.Name); errMsg != "" {
+				writeJSONRPCErrorStatus(w, http.StatusBadRequest, envelope.ID, events.NewEventsError(events.CodeHeaderMismatch, errMsg))
+				return true
+			}
+		}
+		return false
+	}
+	if envelope.Method != "events/stream" {
 		return false
 	}
 	if !supportsEventsProtocol(strings.TrimSpace(r.Header.Get("Mcp-Protocol-Version"))) {
-		writeJSONRPCError(w, envelope.ID, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "method not found"})
+		writeJSONRPCError(w, envelope.ID, eventsProtocolRequiredError(envelope.Method))
 		return true
 	}
 
@@ -704,6 +720,12 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 			writeJSONRPCError(w, envelope.ID, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid events/stream params"})
 			return true
 		}
+	}
+
+	// Validate routing headers before auth, as the pre-filter above does for the other events methods.
+	if errMsg := validateMcpNameHeader(r.Header.Get(events.EventNameHeader), params.Name); errMsg != "" {
+		writeJSONRPCErrorStatus(w, http.StatusBadRequest, envelope.ID, events.NewEventsError(events.CodeHeaderMismatch, errMsg))
+		return true
 	}
 
 	if h.config.HTTPMode {
@@ -719,11 +741,6 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 		ctx = callerContext(ctx, token, true)
 	}
 
-	if header := strings.TrimSpace(r.Header.Get(events.EventNameHeader)); header != "" && header != strings.TrimSpace(params.Name) {
-		writeJSONRPCError(w, envelope.ID, events.NewEventsError(events.CodeInvalidParams, "Mcp-Name header does not match params.name"))
-		return true
-	}
-
 	accept := r.Header.Get("Accept")
 	if accept != "" && !strings.Contains(accept, "text/event-stream") && !strings.Contains(accept, "*/*") {
 		reject(w, r, "Accept header must include text/event-stream", http.StatusNotAcceptable)
@@ -737,6 +754,7 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
+	params.SubscriptionID = normalizedJSONRPCID(envelope.ID)
 	sender := &sseEventSender{w: w}
 	sender.flush()
 
@@ -753,9 +771,63 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	return true
 }
 
+// namesEventInHeader reports whether SEP-3415 requires Mcp-Name on method,
+// other than events/stream, which tryServeEventsStream validates itself.
+func namesEventInHeader(method string) bool {
+	switch method {
+	case "events/poll", "events/subscribe", "events/unsubscribe":
+		return true
+	}
+	return false
+}
+
+// validateMcpNameHeader returns why the Mcp-Name header fails SEP-2243 checks, or "":
+// it is required whenever the request names an event, and must equal params.name
+// after decoding the =?base64?...?= form clients use for header-unsafe names.
+func validateMcpNameHeader(headerValue, paramName string) string {
+	if strings.TrimSpace(paramName) == "" {
+		return ""
+	}
+	header := strings.TrimSpace(headerValue)
+	if header == "" {
+		return "missing Mcp-Name header"
+	}
+	name, ok := decodeHeaderValue(header)
+	if !ok {
+		return "Mcp-Name header has invalid Base64 encoding"
+	}
+	if name != paramName {
+		return "Mcp-Name header does not match params.name"
+	}
+	return ""
+}
+
+// decodeHeaderValue decodes a SEP-2243 =?base64?...?= header value; any other
+// value is returned as is. Only the standard alphabet (RFC 4648 §4) decodes, so
+// URL-safe payloads are invalid; an empty payload decodes to "".
+func decodeHeaderValue(v string) (string, bool) {
+	encoded, ok := strings.CutPrefix(v, "=?base64?")
+	if !ok {
+		return v, true
+	}
+	encoded, ok = strings.CutSuffix(encoded, "?=")
+	if !ok {
+		return v, true
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", false
+	}
+	return string(decoded), true
+}
+
 func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, rpcErr *jsonrpc.Error) {
+	writeJSONRPCErrorStatus(w, http.StatusOK, id, rpcErr)
+}
+
+func writeJSONRPCErrorStatus(w http.ResponseWriter, status int, id json.RawMessage, rpcErr *jsonrpc.Error) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	payload := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      normalizedJSONRPCID(id),
@@ -815,8 +887,9 @@ func (s *sseEventSender) flush() {
 }
 
 func normalizedJSONRPCID(id json.RawMessage) any {
-	if len(id) == 0 {
+	trimmed := bytes.TrimSpace(id)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
-	return id
+	return json.RawMessage(trimmed)
 }
