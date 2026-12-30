@@ -99,6 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_workspace_overview` now reports `rum_application_count`, and `get_service_environments` falls back to RUM spans to surface RUM application environments and route callers to RUM tools (#913).
 
 ### Fixed
+- `get_alerts` and the alert operations summary now recognise a 422 `alerting_not_enabled` code anywhere in the first 4096 bytes of the error body, not only in the first 512, so they report the empty state instead of an error (#998).
 - `last9.changelog.published` skips feed links whose path leaves `/changelog/` through `..` segments or contains a backslash (#977).
 - `create_dashboard` now tells agents that a panel count given by the user is exact. Asked for five panels, agents sometimes created six or more (#1034).
 - `get_service_operations_summary` now returns a `hint` when `limit` cuts the list. The kept operations are the busiest by requests per minute, so an agent asked for the slowest ones could report the busiest instead; the hint tells it to omit `limit` and sort all operations (#1033).
@@ -141,6 +142,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_logs`, `get_service_logs` and `get_traces` stop a chunked query once any chunk gets HTTP 400 or 422: queued chunks no longer start, in-flight ones are cancelled without logging their own failure, and the call returns the original 400/422 error. A query the API rejects used to send every planned chunk (up to 24). 5xx and timeout failures still run every chunk (#923).
 
 ### Changed
+- `get_logs` and `get_service_logs` now return an error when a log search response exceeds 67108864 bytes (64 MiB) instead of reading it without limit (#998).
 - Switched `get_alerts` text formatting from quadratic string concatenation to `strings.Builder` and bounded remaining upstream response reads at 32 MiB with an explicit size-exceeded error instead of unbounded `io.ReadAll` (#1018).
 - Parallelized independent metadata fetches in `get_alert_config`, `get_alert_groups`, and `get_alert_hygiene`, and bounded concurrent deduplicated KPI lookups in `get_alert_config` (up to 6 in flight) to reduce alert-inspection latency (#1017).
 - `get_service_operations_summary` and `get_service_dependency_graph` run their Prometheus queries concurrently, up to 12 at a time, instead of one after another, so they return sooner. The queries and results are unchanged (#986).
