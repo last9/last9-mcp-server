@@ -111,7 +111,7 @@ Clients supporting the MCP skills extension discover Last9's bundled skills auto
 
 ### Plugins
 
-The generated bundles in [`plugins/`](plugins/) combine the Last9 Agent Skills with the hosted MCP connection. Set `LAST9_ORG_SLUG` to the slug in your Last9 URL before installing; if a client does not expand environment variables in MCP URLs, replace `${LAST9_ORG_SLUG}` in its generated `.mcp.json`.
+The generated bundles in [`plugins/`](plugins/) combine the Last9 Agent Skills with the hosted MCP connection. The Cursor bundle connects to `https://app.last9.io/api/mcp` with the `investigate` toolset and signs in with OAuth. The Claude Code, Codex, and Amp bundles use your organization's URL: set `LAST9_ORG_SLUG` to the slug in your Last9 URL before installing; if a client does not expand environment variables in MCP URLs, replace `${LAST9_ORG_SLUG}` in its generated `.mcp.json`.
 
 - Claude Code: `claude --plugin-dir ./plugins/claude`
 - Cursor: import the repository as a marketplace, then install the `last9` plugin from **Customize**.
