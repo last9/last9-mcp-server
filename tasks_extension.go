@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +20,7 @@ import (
 const (
 	tasksExtension           = "io.modelcontextprotocol/tasks"
 	defaultAdaptiveThreshold = 2 * time.Second
+	serverTaskOwner          = "server"
 )
 
 var defaultHeavyTaskTools = map[string]struct{}{
@@ -182,9 +181,13 @@ func registerTaskMethods(server *mcp.Server, opts tasksOptions) error {
 		if params == nil || strings.TrimSpace(params.TaskID) == "" {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing taskId"}
 		}
-		rec, ok := opts.Store.Get(params.TaskID, taskOwnerKey(ctx, extraFromContext(ctx)))
+		owner, err := taskOwner(ctx)
+		if err != nil {
+			return nil, taskNotFoundRPCError()
+		}
+		rec, ok := opts.Store.Get(params.TaskID, owner)
 		if !ok {
-			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "task not found"}
+			return nil, taskNotFoundRPCError()
 		}
 		return buildGetTaskResult(rec), nil
 	}); err != nil {
@@ -197,7 +200,11 @@ func registerTaskMethods(server *mcp.Server, opts tasksOptions) error {
 		if len(params.InputResponses) == 0 {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing inputResponses"}
 		}
-		resume, ok, err := opts.Store.ResumeInput(params.TaskID, taskOwnerKey(ctx, extraFromContext(ctx)))
+		owner, err := taskOwner(ctx)
+		if err != nil {
+			return nil, taskNotFoundRPCError()
+		}
+		resume, ok, err := opts.Store.ResumeInput(params.TaskID, owner)
 		if err != nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
 		}
@@ -212,9 +219,13 @@ func registerTaskMethods(server *mcp.Server, opts tasksOptions) error {
 		if params == nil || strings.TrimSpace(params.TaskID) == "" {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing taskId"}
 		}
-		cancelFn, _, err := opts.Store.Cancel(params.TaskID, taskOwnerKey(ctx, extraFromContext(ctx)))
+		owner, err := taskOwner(ctx)
 		if err != nil {
-			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "task not found"}
+			return nil, taskNotFoundRPCError()
+		}
+		cancelFn, _, err := opts.Store.Cancel(params.TaskID, owner)
+		if err != nil {
+			return nil, taskNotFoundRPCError()
 		}
 		if cancelFn != nil {
 			cancelFn()
@@ -223,15 +234,8 @@ func registerTaskMethods(server *mcp.Server, opts tasksOptions) error {
 	})
 }
 
-type taskExtraKey struct{}
-
-func withTaskExtra(ctx context.Context, extra *mcp.RequestExtra) context.Context {
-	return context.WithValue(ctx, taskExtraKey{}, extra)
-}
-
-func extraFromContext(ctx context.Context) *mcp.RequestExtra {
-	extra, _ := ctx.Value(taskExtraKey{}).(*mcp.RequestExtra)
-	return extra
+func taskNotFoundRPCError() *jsonrpc.Error {
+	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: errTaskNotFound.Error()}
 }
 
 func tasksMiddleware(opts tasksOptions) mcp.Middleware {
@@ -245,7 +249,7 @@ func tasksMiddleware(opts tasksOptions) mcp.Middleware {
 						Message: fmt.Sprintf("missing required client capability %q", tasksExtension),
 					}
 				}
-				return next(withTaskExtra(ctx, req.GetExtra()), method, req)
+				return next(ctx, method, req)
 			}
 			if method == "tools/call" {
 				return dispatcher.handleToolCall(ctx, req)
@@ -278,15 +282,21 @@ func (d taskDispatcher) handleToolCall(ctx context.Context, req mcp.Request) (mc
 	if !ok || call == nil || call.Params == nil || !requestSupportsTasks(call) || !d.opts.isEligibleTool(call.Params.Name) {
 		return d.next(ctx, "tools/call", req)
 	}
-	if d.opts.isHeavyTool(call.Params.Name) {
-		return d.runHeavy(ctx, call)
+	owner, err := taskOwner(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "tool call ran without a task: caller has no owner", "tool", call.Params.Name, "error", err)
+		return d.next(ctx, "tools/call", req)
 	}
-	return d.runAdaptive(ctx, call)
+	if d.opts.isHeavyTool(call.Params.Name) {
+		return d.runHeavy(ctx, call, owner)
+	}
+	return d.runAdaptive(ctx, call, owner)
 }
 
-func (d taskDispatcher) runHeavy(ctx context.Context, call *mcp.CallToolRequest) (mcp.Result, error) {
+func (d taskDispatcher) runHeavy(ctx context.Context, call *mcp.CallToolRequest, owner string) (mcp.Result, error) {
 	taskCtx, cancel := context.WithTimeout(detachRequestLifetime(ctx), d.opts.TaskTimeout)
-	rec := newTaskRecord(ctx, call, d.opts, cancel)
+	rec := newTaskRecord(owner, call, d.opts)
+	rec.Cancel = cancel
 	if err := d.opts.Store.Create(rec); err != nil {
 		cancel()
 		if errors.Is(err, errTaskStoreFull) {
@@ -302,12 +312,13 @@ func (d taskDispatcher) runHeavy(ctx context.Context, call *mcp.CallToolRequest)
 	return buildCreateTaskResult(rec), nil
 }
 
-func (d taskDispatcher) runAdaptive(ctx context.Context, call *mcp.CallToolRequest) (mcp.Result, error) {
+func (d taskDispatcher) runAdaptive(ctx context.Context, call *mcp.CallToolRequest, owner string) (mcp.Result, error) {
 	if d.opts.AdaptiveThreshold < 0 {
 		return d.next(ctx, "tools/call", call)
 	}
 	taskCtx, cancel := context.WithTimeout(detachRequestLifetime(ctx), d.opts.TaskTimeout)
-	rec := newTaskRecord(ctx, call, d.opts, cancel)
+	rec := newTaskRecord(owner, call, d.opts)
+	rec.Cancel = cancel
 	var mu sync.Mutex
 	handedOff := false
 	var early *toolCallOutcome
@@ -411,11 +422,11 @@ func (d taskDispatcher) buildResume(orig *mcp.CallToolRequest, taskID, requestSt
 	}
 }
 
-func newTaskRecord(ctx context.Context, call *mcp.CallToolRequest, opts tasksOptions, cancel context.CancelFunc) TaskRecord {
+func newTaskRecord(owner string, call *mcp.CallToolRequest, opts tasksOptions) TaskRecord {
 	now := opts.Store.Now()
 	return TaskRecord{
 		ID:            newTaskID(),
-		OwnerKey:      taskOwnerKey(ctx, call.Extra),
+		OwnerKey:      owner,
 		ToolName:      call.Params.Name,
 		Status:        taskStatusWorking,
 		StatusMessage: fmt.Sprintf("Running %s", call.Params.Name),
@@ -423,7 +434,6 @@ func newTaskRecord(ctx context.Context, call *mcp.CallToolRequest, opts tasksOpt
 		LastUpdatedAt: now,
 		TTL:           opts.TTL,
 		PollInterval:  opts.PollInterval,
-		Cancel:        cancel,
 	}
 }
 
@@ -505,22 +515,10 @@ func hasTasksExtension(extensions map[string]any) bool {
 	return isObject
 }
 
-func taskOwnerKey(ctx context.Context, extra *mcp.RequestExtra) string {
-	if token, ok := auth.RequestTokenFromContext(ctx); ok && token != "" {
-		return "tok:" + sha256Hex(token)
+func taskOwner(ctx context.Context) (string, error) {
+	token, ok := auth.RequestTokenFromContext(ctx)
+	if !ok {
+		return serverTaskOwner, nil
 	}
-	if extra != nil && extra.Header != nil {
-		if user := strings.TrimSpace(extra.Header.Get("X-Last9-User")); user != "" {
-			return "usr:" + sha256Hex(user)
-		}
-		if sid := strings.TrimSpace(extra.Header.Get(sessionIDHeader)); sid != "" {
-			return "sid:" + sha256Hex(sid)
-		}
-	}
-	return "stdio"
-}
-
-func sha256Hex(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:])
+	return auth.OwnerFromToken(token)
 }
