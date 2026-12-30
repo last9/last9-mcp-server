@@ -46,12 +46,16 @@ func TestValidateCreateNotificationChannel(t *testing.T) {
 	}{
 		"ok slack webhook":      {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: hook}, ""},
 		"ok slack app":          {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: "C123", SlackAppMode: true}, ""},
+		"ok msteams webhook":    {CreateNotificationChannelArgs{Name: "n", Type: "msteams", Destination: "https://prod.logic.azure.com/workflows/" + channelSecret}, ""},
+		"ok msteams app":        {CreateNotificationChannelArgs{Name: "n", Type: "msteams", Destination: "19:abc_123@thread.tacv2", MSTeamsAppMode: true, MSTeamsTeamID: "team-1"}, ""},
+		"ok msteams skype":      {CreateNotificationChannelArgs{Name: "n", Type: "msteams", Destination: "19:abc_123@thread.skype", MSTeamsAppMode: true}, ""},
 		"ok pagerduty":          {CreateNotificationChannelArgs{Name: "n", Type: "pagerduty", Destination: channelSecret}, ""},
 		"ok opsgenie":           {CreateNotificationChannelArgs{Name: "n", Type: "opsgenie", Destination: channelSecret}, ""},
 		"ok email":              {CreateNotificationChannelArgs{Name: "n", Type: "email", Destination: "a@x.io, b@x.io"}, ""},
 		"ok webhook with cert":  {CreateNotificationChannelArgs{Name: "n", Type: "generic_webhook", Destination: "https://h.example", WebhookCACertificate: cert, WebhookHeaders: map[string]string{"Authorization": channelSecret}}, ""},
 		"webhook plain http":    {CreateNotificationChannelArgs{Name: "n", Type: "generic_webhook", Destination: "http://example.invalid/hook"}, "HTTPS"},
 		"ok mentions":           {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: hook, MentionHandles: "alice, user|U123|bob,usergroup|S1|g,special|here"}, ""},
+		"ok msteams mentions":   {CreateNotificationChannelArgs{Name: "n", Type: "msteams", Destination: "19:abc@thread.tacv2", MSTeamsAppMode: true, MentionHandles: "oncall, user|aad-1|Alice, tag|tag-1|Backend"}, ""},
 		"empty name":            {CreateNotificationChannelArgs{Name: "", Type: "slack", Destination: hook}, "name is required"},
 		"colon in name":         {CreateNotificationChannelArgs{Name: "a:b", Type: "slack", Destination: hook}, "name is required"},
 		"bad type":              {CreateNotificationChannelArgs{Name: "n", Type: "sms", Destination: "1"}, "type must be"},
@@ -59,6 +63,11 @@ func TestValidateCreateNotificationChannel(t *testing.T) {
 		"slack non-hook url":    {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: "https://evil.example/" + channelSecret}, "hooks.slack.com"},
 		"slack app with url":    {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: hook, SlackAppMode: true}, "channel ID"},
 		"app mode on non-slack": {CreateNotificationChannelArgs{Name: "n", Type: "email", Destination: "a@x.io", SlackAppMode: true}, "only to type slack"},
+		"msteams mode on slack": {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: hook, MSTeamsAppMode: true}, "only to type msteams"},
+		"msteams team no mode":  {CreateNotificationChannelArgs{Name: "n", Type: "msteams", Destination: "https://prod.logic.azure.com/hook", MSTeamsTeamID: "team-1"}, "msteams_app_mode is true"},
+		"msteams app non-id":    {CreateNotificationChannelArgs{Name: "n", Type: "msteams", Destination: "https://prod.logic.azure.com/hook", MSTeamsAppMode: true}, "thread channel ID"},
+		"msteams plain http":    {CreateNotificationChannelArgs{Name: "n", Type: "msteams", Destination: "http://example.invalid/hook"}, "HTTPS"},
+		"msteams bad mention":   {CreateNotificationChannelArgs{Name: "n", Type: "msteams", Destination: "19:abc@thread.tacv2", MSTeamsAppMode: true, MentionHandles: "tag||Backend"}, "mention_handles"},
 		"email bad address":     {CreateNotificationChannelArgs{Name: "n", Type: "email", Destination: "a@x.io,nope"}, "email addresses"},
 		"headers on slack":      {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: hook, WebhookHeaders: map[string]string{"a": "b"}}, "only to type generic_webhook"},
 		"cert on slack":         {CreateNotificationChannelArgs{Name: "n", Type: "slack", Destination: hook, WebhookCACertificate: cert}, "only to type generic_webhook"},
@@ -92,6 +101,26 @@ func TestCreateNotificationChannelSendsBodyAndHidesSecrets(t *testing.T) {
 	assertNoSecret(t, text, err)
 	want := `{"name":"oncall","type":"slack","destination":"https://hooks.slack.com/services/` + channelSecret + `","send_resolved":false,"property":{"service_owner_handle":"special|here"},"created_via":"last9-mcp","created_via_client":"unknown/unknown"}`
 	if err != nil || isErr || text != `{"id":9,"name":"oncall","type":"slack","send_resolved":true}` ||
+		len(s.calls) != 1 || s.calls[0].method != "POST" || s.calls[0].uri != "/notification_settings/" || s.calls[0].body != want {
+		t.Fatalf("text=%s isErr=%v err=%v calls=%+v", text, isErr, err, s.calls)
+	}
+}
+
+func TestCreateNotificationChannelSendsMSTeamsAppProperty(t *testing.T) {
+	s := newChannelServer(t, func(*http.Request) (int, string) {
+		return 200, `{"id":11,"name":"teams-alerts","type":"msteams","send_resolved":true,"destination":"19:abc_123@thread.tacv2"}`
+	})
+	text, isErr, err := runCreateChannel(s, CreateNotificationChannelArgs{
+		Name:           "teams-alerts",
+		Type:           "MSTeams",
+		Destination:    "19:abc_123@thread.tacv2",
+		MSTeamsAppMode: true,
+		MSTeamsTeamID:  "team-42",
+		MentionHandles: "user|aad-1|Alice, tag|tag-1|OnCall",
+	})
+	assertNoSecret(t, text, err)
+	want := `{"name":"teams-alerts","type":"msteams","destination":"19:abc_123@thread.tacv2","property":{"service_owner_handle":"user|aad-1|Alice, tag|tag-1|OnCall","msteams_app_mode":true,"msteams_team_id":"team-42"},"created_via":"last9-mcp","created_via_client":"unknown/unknown"}`
+	if err != nil || isErr || text != `{"id":11,"name":"teams-alerts","type":"msteams","send_resolved":true}` ||
 		len(s.calls) != 1 || s.calls[0].method != "POST" || s.calls[0].uri != "/notification_settings/" || s.calls[0].body != want {
 		t.Fatalf("text=%s isErr=%v err=%v calls=%+v", text, isErr, err, s.calls)
 	}
