@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"last9-mcp/internal/toolsets"
 	last9skills "last9-mcp/skills"
@@ -20,6 +21,7 @@ import (
 )
 
 const serverURL = "https://app.last9.io/api/v4/organizations/${LAST9_ORG_SLUG}/mcp"
+const cursorServerURL = "https://app.last9.io/api/mcp?ref=cursor-marketplace&toolsets=investigate"
 
 // openaiToolsets is the toolset spec the OpenAI bundle connects with; it also selects its skills.
 const openaiToolsets = "investigate"
@@ -61,7 +63,15 @@ func generate(out, toolsPath string) error {
 	if err := writeJSON(filepath.Join(out, "claude", ".claude-plugin", "plugin.json"), manifest("last9")); err != nil {
 		return err
 	}
-	if err := writeJSON(filepath.Join(out, "cursor", ".cursor-plugin", "plugin.json"), manifest("last9")); err != nil {
+	cursorManifest := manifest("last9")
+	cursorManifest["displayName"] = "Last9 Observability"
+	cursorManifest["description"] = "Build and debug with live production context from Last9: logs, metrics, traces, and profiles in Cursor."
+	cursorManifest["keywords"] = []string{"observability", "opentelemetry", "logs", "metrics", "traces", "profiles", "profiling", "monitoring", "apm", "incident-response", "sre"}
+	cursorManifest["logo"] = "assets/logo.png"
+	if err := writeJSON(filepath.Join(out, "cursor", ".cursor-plugin", "plugin.json"), cursorManifest); err != nil {
+		return err
+	}
+	if err := copyTree("internal/pluginbundle/cursor", filepath.Join(out, "cursor")); err != nil {
 		return err
 	}
 	if err := generateOpenAI(filepath.Join(out, "openai"), toolsPath); err != nil {
@@ -81,7 +91,7 @@ func generate(out, toolsPath string) error {
 	if err := writeJSON(filepath.Join(out, "codex", ".codex-plugin", "plugin.json"), codexManifest); err != nil {
 		return err
 	}
-	for _, client := range []string{"claude", "cursor", "codex"} {
+	for _, client := range []string{"claude", "codex"} {
 		if err := writeJSON(filepath.Join(out, client, ".mcp.json"), map[string]any{
 			"mcpServers": map[string]any{"last9": map[string]string{"type": "http", "url": serverURL}},
 		}); err != nil {
@@ -89,6 +99,11 @@ func generate(out, toolsPath string) error {
 		}
 	}
 	if err := copySkills(filepath.Join(out, "skills")); err != nil {
+		return err
+	}
+	if err := writeJSON(filepath.Join(out, "cursor", "mcp.json"), map[string]any{
+		"mcpServers": map[string]any{"last9": map[string]string{"type": "http", "url": cursorServerURL}},
+	}); err != nil {
 		return err
 	}
 	if err := generateCodexGuard(filepath.Join(out, "codex"), toolsPath); err != nil {
@@ -418,5 +433,9 @@ func writeFileMode(path string, data []byte, perm fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(strings.ReplaceAll(string(data), "\r\n", "\n")), perm)
+	// Normalize line endings only in text; in binaries like PNG, \r\n is data.
+	if utf8.Valid(data) {
+		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	}
+	return os.WriteFile(path, data, perm)
 }
