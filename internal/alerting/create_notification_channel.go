@@ -30,15 +30,15 @@ var (
 
 type CreateNotificationChannelArgs struct {
 	Name                 string            `json:"name" jsonschema:"(Required) Unique per type, no colon"`
-	Type                 string            `json:"type" jsonschema:"(Required) One of slack, msteams, pagerduty, opsgenie, email, generic_webhook"`
-	Destination          string            `json:"destination" jsonschema:"(Required) Slack webhook URL or channel ID in app mode, MS Teams webhook URL or thread channel ID (19:...@thread.tacv2) in app mode, PagerDuty routing key, Opsgenie API key, comma-separated emails or HTTPS webhook URL"`
-	SlackAppMode         bool              `json:"slack_app_mode,omitempty" jsonschema:"Slack app channel ID instead of webhook (default false)"`
-	MSTeamsAppMode       bool              `json:"msteams_app_mode,omitempty" jsonschema:"msteams only. Teams app thread channel ID instead of webhook (default false)"`
-	MSTeamsTeamID        string            `json:"msteams_team_id,omitempty" jsonschema:"msteams with msteams_app_mode only. Parent Teams team ID"`
-	MentionHandles       string            `json:"mention_handles,omitempty" jsonschema:"Comma-separated handles to mention or notify, e.g. user|U123ABC|name, usergroup|S123ABC|name, special|here, special|channel (or user|<aad-id>|<name>, tag|<tag-id>|<name> for msteams). Default none"`
-	WebhookHeaders       map[string]string `json:"webhook_headers,omitempty" jsonschema:"generic_webhook only. Optional HTTP headers."`
-	WebhookCACertificate string            `json:"webhook_ca_certificate,omitempty" jsonschema:"generic_webhook only. Optional private CA certificate (PEM, max 64 KiB)."`
-	SendResolved         *bool             `json:"send_resolved,omitempty" jsonschema:"Also notify when the alert resolves. Default true"`
+	Type                 string            `json:"type" jsonschema:"(Required) slack, msteams, pagerduty, opsgenie, email, or generic_webhook"`
+	Destination          string            `json:"destination" jsonschema:"(Required) Webhook URL, app channel ID (Slack/Teams 19:...@thread.tacv2), PagerDuty/Opsgenie key, or emails"`
+	SlackAppMode         bool              `json:"slack_app_mode,omitempty" jsonschema:"Slack app channel ID mode (default false)"`
+	MSTeamsAppMode       bool              `json:"msteams_app_mode,omitempty" jsonschema:"msteams: app channel ID mode (default false)"`
+	MSTeamsTeamID        string            `json:"msteams_team_id,omitempty" jsonschema:"msteams app mode: parent team ID"`
+	MentionHandles       string            `json:"mention_handles,omitempty" jsonschema:"Comma-separated mentions: user|id|name, usergroup|S..|name, special|here|channel; msteams: user|aad|name, tag|id|name"`
+	WebhookHeaders       map[string]string `json:"webhook_headers,omitempty" jsonschema:"generic_webhook HTTP headers"`
+	WebhookCACertificate string            `json:"webhook_ca_certificate,omitempty" jsonschema:"generic_webhook PEM CA cert (<=64 KiB)"`
+	SendResolved         *bool             `json:"send_resolved,omitempty" jsonschema:"Notify on resolve (default true)"`
 }
 
 // CreateNotificationChannelInputSchema marks the arguments that carry credentials writeOnly,
