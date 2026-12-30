@@ -37,6 +37,27 @@
           "isRequired": true,
           "isSecret": true,
           "format": "string"
+        },
+        {
+          "name": "LAST9_EVENTS_CURSOR_KEY",
+          "description": "Signs event cursors.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "LAST9_EVENTS_WEBHOOK_KEY",
+          "description": "Encrypts the caller token stored with a webhook subscription.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "LAST9_CONFIRMATION_KEY",
+          "description": "Signs delete confirmations and service choices.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
         }
       ]
     }
