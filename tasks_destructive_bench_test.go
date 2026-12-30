@@ -69,7 +69,7 @@ func BenchmarkRunAdaptiveFastTool(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		if _, err := dispatcher.runAdaptive(ctx, call); err != nil {
+		if _, err := dispatcher.runAdaptive(ctx, call, serverTaskOwner); err != nil {
 			b.Fatal(err)
 		}
 	}
