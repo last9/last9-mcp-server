@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"last9-mcp/internal/logindex"
 )
 
 func benchPromDashboard(targets int) map[string]any {
@@ -598,7 +600,10 @@ func TestValidateDashboard_LogIndexCacheIsolation(t *testing.T) {
 		StartTimeISO:        "2026-09-10T08:00:00Z",
 		EndTimeISO:          "2026-09-10T09:00:00Z",
 	}
+	// Each phase resets the process-level index cache so it exercises the
+	// per-run cache alone.
 	for run := 1; run <= 2; run++ {
+		logindex.ResetCache()
 		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
 		if err != nil {
 			t.Fatal(err)
@@ -615,6 +620,7 @@ func TestValidateDashboard_LogIndexCacheIsolation(t *testing.T) {
 	}
 
 	// Deterministic not-found is cached within a run.
+	logindex.ResetCache()
 	indexReqs.Store(0)
 	missingArgs := args
 	missingArgs.DashboardDefinition = benchLogUUIDDashboard(10, missingUUID)
@@ -627,6 +633,7 @@ func TestValidateDashboard_LogIndexCacheIsolation(t *testing.T) {
 	}
 
 	// Transient 500 is not cached on the same cache instance.
+	logindex.ResetCache()
 	indexReqs.Store(0)
 	failIndexOnce.Store(true)
 	cache := newLogIndexCache()
@@ -643,6 +650,7 @@ func TestValidateDashboard_LogIndexCacheIsolation(t *testing.T) {
 	}
 
 	// Concurrent targets waiting on a transient failure retry instead of sharing it.
+	logindex.ResetCache()
 	indexReqs.Store(0)
 	queryReqs.Store(0)
 	failIndexOnce.Store(true)

@@ -2,12 +2,25 @@ package utils
 
 import (
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const clientTimezoneMetaKey = "last9/client-timezone"
+const (
+	clientTimezoneMetaKey     = "last9/client-timezone"
+	maxCachedValidLocations   = 1024
+	maxCachedInvalidLocations = 256
+	maxTimezoneNameLen        = 128
+)
+
+var (
+	locationCache        sync.Map
+	validLocationCount   atomic.Int64
+	invalidLocationCount atomic.Int64
+)
 
 // RequestLocation returns a validated IANA timezone supplied by the caller.
 func RequestLocation(req *mcp.CallToolRequest) (string, *time.Location) {
@@ -18,11 +31,40 @@ func RequestLocation(req *mcp.CallToolRequest) (string, *time.Location) {
 	if !ok || name == "" || name == "Local" {
 		return "", nil
 	}
-	loc, err := time.LoadLocation(name)
-	if err != nil {
+	loc := loadLocation(name)
+	if loc == nil {
 		return "", nil
 	}
 	return name, loc
+}
+
+func loadLocation(name string) *time.Location {
+	if name == "UTC" {
+		return time.UTC
+	}
+	if len(name) > maxTimezoneNameLen {
+		return nil
+	}
+	if v, ok := locationCache.Load(name); ok {
+		return v.(*time.Location)
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return cacheLocation(name, nil, &invalidLocationCount, maxCachedInvalidLocations)
+	}
+	return cacheLocation(name, loc, &validLocationCount, maxCachedValidLocations)
+}
+
+func cacheLocation(name string, loc *time.Location, count *atomic.Int64, limit int64) *time.Location {
+	if count.Add(1) > limit {
+		count.Add(-1)
+		return loc
+	}
+	if actual, loaded := locationCache.LoadOrStore(name, loc); loaded {
+		count.Add(-1)
+		return actual.(*time.Location)
+	}
+	return loc
 }
 
 // ProjectedTime renders an instant in the caller's timezone.
