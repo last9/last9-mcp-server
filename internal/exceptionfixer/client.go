@@ -12,6 +12,7 @@ import (
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/prompts"
+	"last9-mcp/internal/utils"
 )
 
 // Tool names exposed by the Exception Fixer MCP surface (ENG-3518).
@@ -109,7 +110,7 @@ func (c *Client) doJSON(ctx context.Context, req last9api.Request, op string) (m
 		APIBaseURL: strings.TrimRight(strings.TrimSpace(c.BaseURL), "/") + "/v4/organizations/" + url.PathEscape(strings.TrimSpace(c.OrgSlug)),
 		TokenManager: &auth.TokenManager{
 			AccessToken: c.bearerToken(),
-			ExpiresAt:   time.Now().Add(24 * time.Hour),
+			ExpiresAt:   utils.Now().Add(24 * time.Hour),
 		},
 	}
 	out := map[string]any{}
