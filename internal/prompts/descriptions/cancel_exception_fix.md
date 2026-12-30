@@ -1,0 +1,1 @@
+Cancel an unpublished exception-fix proposal (`proposal_id`).
