@@ -128,3 +128,72 @@ func TestChangeEventSampleBounds(t *testing.T) {
 		t.Fatalf("got %+v, want %v", got, want)
 	}
 }
+
+func TestExtractSummaryAndCommentPrecedence(t *testing.T) {
+	cases := []struct {
+		name   string
+		metric map[string]string
+		want   string
+	}{
+		{name: "summary wins", metric: map[string]string{"summary": "  s ", "title": "t", "commit_message": "c"}, want: "s"},
+		{name: "title fallback", metric: map[string]string{"summary": "   ", "title": "t", "commit_message": "c"}, want: "t"},
+		{name: "commit_message fallback", metric: map[string]string{"commit_message": "c"}, want: "c"},
+		{name: "empty", metric: map[string]string{"service_name": "api"}, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ExtractSummary(tc.metric); got != tc.want {
+				t.Fatalf("ExtractSummary() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := ExtractChangeComment(map[string]string{"change_comment": "reason", "comment": "other"}); got != "reason" {
+		t.Fatalf("ExtractChangeComment() = %q, want %q", got, "reason")
+	}
+	if got := ExtractChangeComment(map[string]string{"comment": "fallback"}); got != "fallback" {
+		t.Fatalf("ExtractChangeComment() = %q, want %q", got, "fallback")
+	}
+}
+
+func TestParseChangeEventsPromotesSummaryAndFlagsMissing(t *testing.T) {
+	raw := []byte(`[
+		{"metric":{"service_name":"api","summary":"Decreased rollout to 43%","change_comment":"Adjusting targeting"},"values":[[105,"1"]]},
+		{"metric":{"service_name":"api","title":"updated flag"},"values":[[106,"1"]]},
+		{"metric":{"service_name":"api","event_name":"deploy"},"values":[[107,"1"]]}
+	]`)
+	got, err := parseChangeEventsTimeSeries(raw, time.Unix(100, 0), time.Unix(110, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("got %d series, want 3", len(got))
+	}
+
+	if got[0].Summary != "Decreased rollout to 43%" || got[0].SummaryMissing || got[0].ChangeComment != "Adjusting targeting" {
+		t.Fatalf("series[0] = %+v", got[0])
+	}
+	if got[1].Summary != "updated flag" || got[1].SummaryMissing || got[1].ChangeComment != "" {
+		t.Fatalf("series[1] = %+v", got[1])
+	}
+	if got[2].Summary != "" || !got[2].SummaryMissing {
+		t.Fatalf("series[2] = %+v", got[2])
+	}
+
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded []map[string]any
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasMissing := decoded[0]["summary_missing"]; hasMissing {
+		t.Fatalf("expected summary_missing omitted when summary present, got %v", decoded[0])
+	}
+	if missing, ok := decoded[2]["summary_missing"].(bool); !ok || !missing {
+		t.Fatalf("expected summary_missing:true when summary absent, got %v", decoded[2])
+	}
+	if _, hasSummary := decoded[2]["summary"]; hasSummary {
+		t.Fatalf("expected summary omitted when empty, got %v", decoded[2])
+	}
+}
