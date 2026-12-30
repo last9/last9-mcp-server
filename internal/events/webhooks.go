@@ -64,7 +64,9 @@ type SubscriptionRecord struct {
 	// revision identifies one stored version of the subscription in
 	// MemorySubscriptionStore, so a delivery that began before a refresh
 	// does not record its outcome on the replacement.
-	revision       uint64
+	revision uint64
+	// preserveCursor is true when the caller omitted cursor/since, so
+	// CreateOrRefresh keeps stored progress even across concurrent creates.
 	preserveCursor bool
 }
 
@@ -316,7 +318,9 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 	s.mu.Lock()
 	if current, stillActive := s.activeLocked(record.ID); stillActive {
 		if record.preserveCursor || record.Cursor == "" {
-			record.Cursor = current.Cursor
+			if current.Cursor != "" || record.Cursor == "" {
+				record.Cursor = current.Cursor
+			}
 		} else if record.Cursor != current.Cursor {
 			delete(s.messageIDs, record.ID)
 		}
@@ -572,8 +576,9 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	callbackURL := strings.TrimSpace(params.Delivery.URL)
 	subID := strings.TrimSpace(params.ID)
 	callerOwner := m.cursorOwner(ctx)
+	explicitPosition := initialCursor != "" || rawSince != ""
+	preserveCursor := !explicitPosition
 	reusedCursor := false
-	preserveCursor := false
 	if subID == "" {
 		if _, isAPI := m.store.(*APISubscriptionStore); isAPI {
 			existingSub, found, err := m.findMatchingSubscription(ctx, callbackURL, params.Name, canonicalArgs)
@@ -582,21 +587,20 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 			}
 			if found {
 				subID = existingSub.ID
-				if initialCursor == "" && rawSince == "" && existingSub.Cursor != "" {
+				if !explicitPosition && existingSub.Cursor != "" {
 					initialCursor = existingSub.Cursor
 					reusedCursor = true
 				}
 			}
 		}
 	}
-	if mem, isMem := m.store.(*MemorySubscriptionStore); isMem {
+	if mem, isMem := m.store.(*MemorySubscriptionStore); isMem && !explicitPosition {
 		lookupID := subID
 		if lookupID == "" {
 			lookupID = deriveSubscriptionID(callerOwner, callbackURL, params.Name, canonicalArgs)
 		}
-		if existingSub, found := mem.activeRecord(lookupID); found && initialCursor == "" && rawSince == "" {
+		if existingSub, found := mem.activeRecord(lookupID); found && existingSub.Cursor != "" {
 			initialCursor = existingSub.Cursor
-			preserveCursor = true
 			reusedCursor = true
 		}
 	}

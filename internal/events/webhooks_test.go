@@ -623,6 +623,497 @@ func TestWebhookRefreshByKeyPreservesPendingEvents(t *testing.T) {
 	}
 }
 
+func TestWebhookOverlappingKeyedSubscribePreservesPendingEvents(t *testing.T) {
+	const (
+		secretA = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+		secretB = "whsec_ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA="
+	)
+	var (
+		mu             sync.Mutex
+		ruleState      = "normal"
+		rejectDelivery = true
+		verifyCount    int
+		seenEvents     []string
+		seenWebhookIDs []string
+		seenSigs       []string
+		seenTimestamps []string
+		seenBodies     [][]byte
+	)
+	verifyStartedA := make(chan struct{})
+	verifyStartedB := make(chan struct{})
+	releaseVerifyA := make(chan struct{})
+	releaseVerifyB := make(chan struct{})
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		state := ruleState
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600,
+			"window":    900,
+			"alert_rules": []map[string]any{
+				{"rule_id": "rule-a", "rule_name": "rule-a", "state": state, "alerts": []any{}},
+			},
+		})
+	}))
+	t.Cleanup(upstream.Close)
+
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var msg map[string]any
+		if err := json.Unmarshal(body, &msg); err != nil {
+			t.Errorf("decode webhook body: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if msg["type"] == "verification" {
+			mu.Lock()
+			verifyCount++
+			call := verifyCount
+			mu.Unlock()
+			switch call {
+			case 1:
+				close(verifyStartedA)
+				<-releaseVerifyA
+			case 2:
+				close(verifyStartedB)
+				<-releaseVerifyB
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": msg["challenge"].(string)})
+			return
+		}
+		mu.Lock()
+		reject := rejectDelivery
+		if !reject {
+			eventID, _ := msg["eventId"].(string)
+			seenEvents = append(seenEvents, eventID)
+			seenWebhookIDs = append(seenWebhookIDs, r.Header.Get("webhook-id"))
+			seenSigs = append(seenSigs, r.Header.Get("webhook-signature"))
+			seenTimestamps = append(seenTimestamps, r.Header.Get("webhook-timestamp"))
+			seenBodies = append(seenBodies, body)
+		} else {
+			seenWebhookIDs = append(seenWebhookIDs, r.Header.Get("webhook-id"))
+		}
+		mu.Unlock()
+		if reject {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(receiver.Close)
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	store := NewMemorySubscriptionStore()
+	store.SetHTTPClientForTests(receiver.Client())
+	mgr.SetSubscriptionStoreForTests(store)
+
+	caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+	hookURL := receiver.URL + "/hook"
+
+	type subResult struct {
+		res *SubscribeEventsResult
+		err error
+	}
+	doneA := make(chan subResult, 1)
+	go func() {
+		res, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secretA},
+			TTLMs:    120000,
+		})
+		doneA <- subResult{res: res, err: err}
+	}()
+	<-verifyStartedA
+
+	mu.Lock()
+	ruleState = "firing"
+	mu.Unlock()
+
+	doneB := make(chan subResult, 1)
+	go func() {
+		res, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secretB},
+			TTLMs:    240000,
+		})
+		doneB <- subResult{res: res, err: err}
+	}()
+	<-verifyStartedB
+
+	close(releaseVerifyA)
+	outA := <-doneA
+	if outA.err != nil {
+		t.Fatalf("subscribe A failed: %v", outA.err)
+	}
+	if outA.res.Cursor == nil || *outA.res.Cursor == "" {
+		t.Fatal("subscribe A returned empty cursor")
+	}
+
+	if err := mgr.DispatchWebhooksOnce(caller); err == nil {
+		t.Fatal("dispatch after A succeeded, want HTTP 503 error")
+	}
+
+	close(releaseVerifyB)
+	outB := <-doneB
+	if outB.err != nil {
+		t.Fatalf("subscribe B failed: %v", outB.err)
+	}
+	if outB.res.ID != outA.res.ID {
+		t.Fatalf("subscribe B id = %q, want %q", outB.res.ID, outA.res.ID)
+	}
+	if outB.res.Cursor == nil || *outB.res.Cursor != *outA.res.Cursor {
+		t.Fatalf("subscribe B cursor = %v, want preserved %q", outB.res.Cursor, *outA.res.Cursor)
+	}
+	if outB.res.DeliveryStatus == nil || !outB.res.DeliveryStatus.Active ||
+		outB.res.DeliveryStatus.LastError == nil || *outB.res.DeliveryStatus.LastError != "http_5xx" ||
+		outB.res.DeliveryStatus.FailedSince == "" {
+		t.Fatalf("subscribe B deliveryStatus = %+v, want active with preserved http_5xx failure state", outB.res.DeliveryStatus)
+	}
+
+	mu.Lock()
+	rejectDelivery = false
+	mu.Unlock()
+	if err := mgr.DispatchWebhooksOnce(caller); err != nil {
+		t.Fatalf("recovery dispatch failed: %v", err)
+	}
+	if err := mgr.DispatchWebhooksOnce(caller); err != nil {
+		t.Fatalf("follow-up dispatch failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenEvents) != 1 {
+		t.Fatalf("accepted events = %d (%v), want 1 retried alert transition", len(seenEvents), seenEvents)
+	}
+	if len(seenWebhookIDs) != 2 || seenWebhookIDs[0] != seenWebhookIDs[1] {
+		t.Fatalf("webhook-ids = %v, want 503 attempt and retry to share webhook-id", seenWebhookIDs)
+	}
+	wantSig, err := SignStandardWebhook(secretB, seenWebhookIDs[1], seenTimestamps[0], seenBodies[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seenSigs[0] != wantSig {
+		t.Fatalf("signature = %q, want secret B signature %q", seenSigs[0], wantSig)
+	}
+}
+
+func TestWebhookRefreshExplicitCursorAndSinceOverrides(t *testing.T) {
+	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+
+	t.Run("explicit cursor override", func(t *testing.T) {
+		var (
+			mu             sync.Mutex
+			ruleState      = "normal"
+			rejectDelivery = true
+			delivered      []string
+		)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			state := ruleState
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600,
+				"window":    900,
+				"alert_rules": []map[string]any{
+					{"rule_id": "rule-a", "rule_name": "rule-a", "state": state, "alerts": []any{}},
+				},
+			})
+		}))
+		t.Cleanup(upstream.Close)
+		mgr, _, receiver := newWebhookTestManager(t, verificationEchoHandler(t, func(_ *http.Request, msg map[string]any, w http.ResponseWriter) {
+			mu.Lock()
+			reject := rejectDelivery
+			if !reject {
+				eventID, _ := msg["eventId"].(string)
+				delivered = append(delivered, eventID)
+			}
+			mu.Unlock()
+			if reject {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+		}))
+		mgr.httpClient = upstream.Client()
+		mgr.cfg = testConfig(upstream.URL)
+		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		hookURL := receiver.URL + "/hook"
+
+		initial, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mu.Lock()
+		ruleState = "firing"
+		mu.Unlock()
+		if err := mgr.DispatchWebhooksOnce(caller); err == nil {
+			t.Fatal("dispatch succeeded, want HTTP 503 error")
+		}
+
+		polled, err := mgr.Poll(caller, &PollEventsParams{Name: EventAlertStateChanged})
+		if err != nil || polled.Cursor == nil {
+			t.Fatalf("Poll = %+v, %v", polled, err)
+		}
+		firingCursor := *polled.Cursor
+		wantCursor, err := mgr.durableCursor(firingCursor, EventAlertStateChanged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refreshed, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+			Cursor:   &firingCursor,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refreshed.Cursor == nil || *refreshed.Cursor != wantCursor || *refreshed.Cursor == *initial.Cursor {
+			t.Fatalf("refreshed cursor = %v, want explicit %q (distinct from %q)", refreshed.Cursor, wantCursor, *initial.Cursor)
+		}
+
+		mu.Lock()
+		rejectDelivery = false
+		mu.Unlock()
+		if err := mgr.DispatchWebhooksOnce(caller); err != nil {
+			t.Fatalf("dispatch after cursor override failed: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 0 {
+			t.Fatalf("delivered = %v, want 0 after explicit firing watermark override", delivered)
+		}
+	})
+
+	t.Run("explicit since override", func(t *testing.T) {
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		var (
+			mu        sync.Mutex
+			delivered []string
+		)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": now.Unix(),
+				"window":    900,
+				"alert_rules": []map[string]any{
+					{
+						"rule_id":       "rule-a",
+						"rule_name":     "rule-a",
+						"state":         "firing",
+						"last_fired_at": now.Add(-1 * time.Minute).Unix(),
+						"alerts":        []any{},
+					},
+				},
+			})
+		}))
+		t.Cleanup(upstream.Close)
+		receiver := httptest.NewTLSServer(verificationEchoHandler(t, func(_ *http.Request, msg map[string]any, w http.ResponseWriter) {
+			mu.Lock()
+			eventID, _ := msg["eventId"].(string)
+			delivered = append(delivered, eventID)
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+		}))
+		t.Cleanup(receiver.Close)
+
+		mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+		mgr.now = func() time.Time { return now }
+		store := NewMemorySubscriptionStore()
+		store.now = func() time.Time { return now }
+		store.SetHTTPClientForTests(receiver.Client())
+		mgr.SetSubscriptionStoreForTests(store)
+
+		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		hookURL := receiver.URL + "/hook"
+
+		initial, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.DispatchWebhooksOnce(caller); err != nil {
+			t.Fatalf("initial dispatch failed: %v", err)
+		}
+		mu.Lock()
+		initialCount := len(delivered)
+		mu.Unlock()
+		if initialCount != 0 {
+			t.Fatalf("initial delivered = %d, want 0 when created without since", initialCount)
+		}
+
+		refreshed, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+			Since:    now.Add(-5 * time.Minute).Format(time.RFC3339),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refreshed.Cursor == nil || *refreshed.Cursor == *initial.Cursor {
+			t.Fatalf("refreshed cursor = %v, want new since cursor distinct from %q", refreshed.Cursor, *initial.Cursor)
+		}
+		if err := mgr.DispatchWebhooksOnce(caller); err != nil {
+			t.Fatalf("dispatch after since override failed: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 1 {
+			t.Fatalf("delivered = %v, want 1 alert after explicit since override", delivered)
+		}
+	})
+
+	t.Run("overlapping explicit cursor override", func(t *testing.T) {
+		var (
+			mu             sync.Mutex
+			ruleState      = "normal"
+			rejectDelivery = true
+			verifyCount    int
+			delivered      []string
+		)
+		verifyStartedA := make(chan struct{})
+		verifyStartedB := make(chan struct{})
+		releaseVerifyA := make(chan struct{})
+		releaseVerifyB := make(chan struct{})
+
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			state := ruleState
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timestamp": 1765965600,
+				"window":    900,
+				"alert_rules": []map[string]any{
+					{"rule_id": "rule-a", "rule_name": "rule-a", "state": state, "alerts": []any{}},
+				},
+			})
+		}))
+		t.Cleanup(upstream.Close)
+
+		receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var msg map[string]any
+			if err := json.Unmarshal(body, &msg); err != nil {
+				t.Errorf("decode webhook body: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if msg["type"] == "verification" {
+				mu.Lock()
+				verifyCount++
+				call := verifyCount
+				mu.Unlock()
+				switch call {
+				case 1:
+					close(verifyStartedA)
+					<-releaseVerifyA
+				case 2:
+					close(verifyStartedB)
+					<-releaseVerifyB
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]string{"challenge": msg["challenge"].(string)})
+				return
+			}
+			mu.Lock()
+			reject := rejectDelivery
+			if !reject {
+				eventID, _ := msg["eventId"].(string)
+				delivered = append(delivered, eventID)
+			}
+			mu.Unlock()
+			if reject {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+		}))
+		t.Cleanup(receiver.Close)
+
+		mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+		store := NewMemorySubscriptionStore()
+		store.SetHTTPClientForTests(receiver.Client())
+		mgr.SetSubscriptionStoreForTests(store)
+
+		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		hookURL := receiver.URL + "/hook"
+
+		type subResult struct {
+			res *SubscribeEventsResult
+			err error
+		}
+		doneA := make(chan subResult, 1)
+		go func() {
+			res, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+				Name:     EventAlertStateChanged,
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+			})
+			doneA <- subResult{res: res, err: err}
+		}()
+		<-verifyStartedA
+
+		mu.Lock()
+		ruleState = "firing"
+		mu.Unlock()
+		polled, err := mgr.Poll(caller, &PollEventsParams{Name: EventAlertStateChanged})
+		if err != nil || polled.Cursor == nil {
+			t.Fatalf("Poll = %+v, %v", polled, err)
+		}
+		firingCursor := *polled.Cursor
+
+		doneB := make(chan subResult, 1)
+		go func() {
+			res, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+				Name:     EventAlertStateChanged,
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+				Cursor:   &firingCursor,
+			})
+			doneB <- subResult{res: res, err: err}
+		}()
+		<-verifyStartedB
+
+		close(releaseVerifyA)
+		outA := <-doneA
+		if outA.err != nil {
+			t.Fatalf("subscribe A failed: %v", outA.err)
+		}
+		if err := mgr.DispatchWebhooksOnce(caller); err == nil {
+			t.Fatal("dispatch after A succeeded, want HTTP 503 error")
+		}
+
+		wantCursor, err := mgr.durableCursor(firingCursor, EventAlertStateChanged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		close(releaseVerifyB)
+		outB := <-doneB
+		if outB.err != nil {
+			t.Fatalf("subscribe B failed: %v", outB.err)
+		}
+		if outB.res.Cursor == nil || *outB.res.Cursor != wantCursor || *outB.res.Cursor == *outA.res.Cursor {
+			t.Fatalf("subscribe B cursor = %v, want explicit %q (distinct from %q)", outB.res.Cursor, wantCursor, *outA.res.Cursor)
+		}
+
+		mu.Lock()
+		rejectDelivery = false
+		mu.Unlock()
+		if err := mgr.DispatchWebhooksOnce(caller); err != nil {
+			t.Fatalf("dispatch after overlapping cursor override failed: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 0 {
+			t.Fatalf("delivered = %v, want 0 after overlapping explicit cursor override", delivered)
+		}
+	})
+}
+
 func TestAPISubscriptionRefreshByKeyPreservesCursor(t *testing.T) {
 	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 	const hookURL = "https://receiver.example/hook"
