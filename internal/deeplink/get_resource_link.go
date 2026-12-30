@@ -25,10 +25,10 @@ type GetResourceLinkArgs struct {
 	Query           string            `json:"query,omitempty" jsonschema:"PromQL query"`
 	Index           string            `json:"index,omitempty" jsonschema:"Log index"`
 	PipelineJSON    string            `json:"pipeline_json,omitempty" jsonschema:"Pipeline JSON array"`
-	StartTimeISO    string            `json:"start_time_iso,omitempty" jsonschema:"Start RFC3339"`
-	EndTimeISO      string            `json:"end_time_iso,omitempty" jsonschema:"End RFC3339"`
-	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Minutes >= 1"`
-	Params          map[string]string `json:"params,omitempty" jsonschema:"Keys per type, see description"`
+	StartTimeISO    string            `json:"start_time_iso,omitempty" jsonschema:"RFC3339"`
+	EndTimeISO      string            `json:"end_time_iso,omitempty" jsonschema:"RFC3339"`
+	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Min >= 1"`
+	Params          map[string]string `json:"params,omitempty" jsonschema:"Params"`
 }
 
 var allowedResourceLinkParams = map[string]bool{
