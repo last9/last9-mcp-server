@@ -18,7 +18,7 @@ type PromqlLabelValuesArgs struct {
 	Label           string  `json:"label" jsonschema:"(Required) Label name to get values for"`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start or use lookback_minutes"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default now"`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Only implicit windows retry empty single metrics over 5760 (4 days)."`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). At 60, empty single metrics retry over 5760 (4 days)."`
 	Datasource      string  `json:"datasource,omitempty" jsonschema:"Omit for default. Near misses use the closest match, reported separately."`
 }
 
