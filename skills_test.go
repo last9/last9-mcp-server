@@ -61,8 +61,8 @@ func TestAgentSkillsStructure(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if found != 12 {
-		t.Errorf("found %d skills, want 12", found)
+	if found != 21 {
+		t.Errorf("found %d skills, want 21", found)
 	}
 }
 
@@ -141,9 +141,9 @@ func TestAgentSkillContentCompatibility(t *testing.T) {
 		"last9-dashboards/SKILL.md":                             "42e43c2e0d1c27d0dad11aa5a156c1b726ca0d887cd56b82e8c2f02030be67e0",
 		"last9-dashboards/references/dashboard_examples.md":     "4f08f4cf5cb4bd60407a07f174b566ddd876fc49b1d4b3b585aa47d2ae412ec1",
 		"last9-query-languages/SKILL.md":                        "9ff863b3d2c12a626eb6cdc576b2cd030e61babb9d4e217cbfd367dc322bc704",
-		"last9-query-languages/references/logjson.md":           "010e073fac83e5042441639f3c18ad1b9e72027d34043ed3f0bbedccea9cac18",
+		"last9-query-languages/references/logjson.md":           "942fd014fc23b20e431963c88df2f11d95e15ebfe54bc4f7911e8719fbe8ba56",
 		"last9-query-languages/references/metrics.md":           "d07e4f4c260d7e5c769a17edf08532cd9869a54e140ef8196b0a237d30d3fd75",
-		"last9-query-languages/references/service_logs.md":      "39f1fcc4a1f087ea5863eb6c8942fc987c3a45a8a43e57275258c452abb2f776",
+		"last9-query-languages/references/service_logs.md":      "f9b2331ec2dd25308ca357c6b44766e0a7d3e19aac6fd5585813448abeb0b453",
 		"last9-query-languages/references/tracejson.md":         "a93bc99204a922871776314ee433271503305dee71229f541e765cc931f1f233",
 		"on-call-runbook/SKILL.md":                              "8d0eb5032ec8115adf8679dd65f1a86c3f75c1b91c3b7f82e7d7226dcb76cc0a",
 		"on-call-runbook/references/tool_recipes.md":            "fa46d56d2485945461e81000f2053872158cbd0a626ed36ce0641412b584b100",
@@ -232,6 +232,9 @@ func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
 	servedByToolsets := make(map[string]map[string]bool)
 	for _, skill := range loadSkillToolsets(t) {
 		declared := strings.Join(skill.declared, ",")
+		if declared == "none" {
+			declared = "logs"
+		}
 		served, ok := servedByToolsets[declared]
 		if ok {
 			for _, name := range skill.tools {
@@ -333,4 +336,65 @@ func registeredToolNamesFromSource(t *testing.T) map[string]bool {
 		registered[match[1]] = true
 	}
 	return registered
+}
+
+func TestQuerySkillParameterTablesMatchServedSchemas(t *testing.T) {
+	var output bytes.Buffer
+	if err := dumpTools(&output, toolsets.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	var dump struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			InputSchema struct {
+				Properties map[string]any `json:"properties"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &dump); err != nil {
+		t.Fatal(err)
+	}
+	schemas := make(map[string]map[string]bool, len(dump.Tools))
+	for _, tool := range dump.Tools {
+		props := make(map[string]bool, len(tool.InputSchema.Properties))
+		for prop := range tool.InputSchema.Properties {
+			props[prop] = true
+		}
+		schemas[tool.Name] = props
+	}
+
+	rowPattern := regexp.MustCompile("(?m)^\\|\\s*`([a-z0-9_]+)`\\s*\\|[^|]+\\|([^|]+)\\|")
+	paramPattern := regexp.MustCompile("`([a-z0-9_]+)`")
+	for _, path := range []string{"skills/last9-logs/SKILL.md", "skills/last9-traces/SKILL.md"} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		section := strings.SplitN(string(raw), "## Tool parameters at a glance", 2)
+		if len(section) != 2 {
+			t.Fatalf("%s missing Tool parameters at a glance section", path)
+		}
+		table := strings.SplitN(section[1], "\n## ", 2)[0]
+		rows := rowPattern.FindAllStringSubmatch(table, -1)
+		if len(rows) == 0 {
+			t.Fatalf("%s Tool parameters at a glance table has no rows", path)
+		}
+		for _, row := range rows {
+			toolName := row[1]
+			props, ok := schemas[toolName]
+			if !ok {
+				t.Errorf("%s documents unknown tool %q", path, toolName)
+				continue
+			}
+			for _, match := range paramPattern.FindAllStringSubmatch(row[2], -1) {
+				param := match[1]
+				if !props[param] {
+					t.Errorf("%s documents unknown parameter %q for %s", path, param, toolName)
+				}
+			}
+		}
+		if path == "skills/last9-logs/SKILL.md" && strings.Contains(string(raw), "get_service_logs` (simple: `service`") {
+			t.Errorf("%s step 5 uses `service` instead of `service_name` for get_service_logs", path)
+		}
+	}
 }

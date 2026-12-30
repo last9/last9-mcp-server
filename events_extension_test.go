@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -72,8 +73,8 @@ func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Events) != 7 {
-		t.Fatalf("events/list count = %d, want 7", len(listed.Events))
+	if len(listed.Events) != 8 {
+		t.Fatalf("events/list count = %d, want 8", len(listed.Events))
 	}
 }
 
@@ -104,8 +105,11 @@ func TestEventsRequireDiscoveryProtocolRevision(t *testing.T) {
 		context.Background(), cs, "events/list", &events.ListEventsParams{},
 	)
 	var rpcErr *jsonrpc.Error
-	if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeMethodNotFound {
-		t.Fatalf("events/list error = %v, want Method not found", err)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != events.CodeUnsupported {
+		t.Fatalf("events/list error = %v, want unsupported protocol error (%d)", err, events.CodeUnsupported)
+	}
+	if !strings.Contains(rpcErr.Message, "Mcp-Protocol-Version: 2026-07-28") {
+		t.Fatalf("events/list error message = %q, want Mcp-Protocol-Version hint", rpcErr.Message)
 	}
 }
 
@@ -156,14 +160,230 @@ func TestReadOnlyEventsOmitWebhookDelivery(t *testing.T) {
 	_, subscribeErr := mcp.CallCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](
 		context.Background(), cs, "events/subscribe", &events.SubscribeEventsParams{},
 	)
+	_, subscribeRealErr := mcp.CallCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](
+		context.Background(), cs, "events/subscribe", &events.SubscribeEventsParams{
+			Name:     events.EventAlertStateChanged,
+			Delivery: events.DeliveryConfig{Mode: events.DeliveryModeWebhook, URL: "https://example.com/webhook"},
+		},
+	)
 	_, unsubscribeErr := mcp.CallCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](
 		context.Background(), cs, "events/unsubscribe", &events.UnsubscribeEventsParams{},
 	)
-	for method, err := range map[string]error{"events/subscribe": subscribeErr, "events/unsubscribe": unsubscribeErr} {
+	for method, err := range map[string]error{
+		"events/subscribe":            subscribeErr,
+		"events/subscribe (concrete)": subscribeRealErr,
+		"events/unsubscribe":          unsubscribeErr,
+	} {
 		var rpcErr *jsonrpc.Error
-		if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeMethodNotFound {
-			t.Errorf("%s error = %v, want Method not found", method, err)
+		if !errors.As(err, &rpcErr) || rpcErr.Code != events.CodeUnsupported {
+			t.Errorf("%s error = %v, want code %d", method, err, events.CodeUnsupported)
+			continue
 		}
+		var data struct {
+			Feature          string   `json:"feature"`
+			FallbackDelivery []string `json:"fallbackDelivery"`
+			Hint             string   `json:"hint"`
+		}
+		if err := json.Unmarshal(rpcErr.Data, &data); err != nil {
+			t.Errorf("%s error data = %s, unmarshal failed: %v", method, rpcErr.Data, err)
+			continue
+		}
+		if data.Feature != events.DeliveryModeWebhook {
+			t.Errorf("%s feature = %q, want %q", method, data.Feature, events.DeliveryModeWebhook)
+		}
+		if !slices.Equal(data.FallbackDelivery, []string{events.DeliveryModePoll, events.DeliveryModePush}) {
+			t.Errorf("%s fallbackDelivery = %v, want [poll push]", method, data.FallbackDelivery)
+		}
+		if data.Hint == "" {
+			t.Errorf("%s hint is empty, want actionable guidance", method)
+		}
+	}
+}
+
+func TestUserScopesGateWebhookMutationsOverHTTP(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		readOnly     bool
+		scopes       string
+		wantRefusals bool
+	}{
+		{name: "no header keeps webhook mutations"},
+		{name: "write scope keeps webhook mutations", scopes: "read write"},
+		{name: "read scope refuses webhook mutations", scopes: "read", wantRefusals: true},
+		{name: "write scope never widens a read-only startup", readOnly: true, scopes: "write", wantRefusals: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var webhookCalls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "subscription") {
+					webhookCalls.Add(1)
+				}
+				http.Error(w, "unexpected upstream call", http.StatusInternalServerError)
+			}))
+			t.Cleanup(upstream.Close)
+
+			cfg := testToolRegistrationConfig()
+			cfg.APIBaseURL = upstream.URL
+			cfg.ToolFilter.ReadOnly = tt.readOnly
+			registry := newSessionRegistry()
+			build := toolsetServerBuilderWithSharedRegistry(cfg, registry)
+			startup, err := build(cfg.ToolFilter.Tools)
+			if err != nil {
+				t.Fatalf("build startup server: %v", err)
+			}
+			server := httptest.NewServer(servingHTTPServer(cfg, startup, build, registry).Handler())
+			t.Cleanup(server.Close)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			t.Cleanup(cancel)
+			client := mcp.NewClient(&mcp.Implementation{Name: "scope-events", Version: "1"}, nil)
+			if err := mcp.AddSendingCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](client, "events/subscribe"); err != nil {
+				t.Fatal(err)
+			}
+			if err := mcp.AddSendingCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](client, "events/unsubscribe"); err != nil {
+				t.Fatal(err)
+			}
+			headers := map[string]string{
+				"Mcp-Name": events.EventAlertStateChanged,
+			}
+			if tt.scopes != "" {
+				headers[userScopesHeader] = tt.scopes
+			}
+			session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+				Endpoint:   server.URL + "/mcp",
+				HTTPClient: &http.Client{Transport: headerTransport(headers)},
+			}, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { _ = session.Close() })
+
+			_, subscribeErr := mcp.CallCustomMethod[*events.SubscribeEventsParams, *events.SubscribeEventsResult](
+				ctx, session, "events/subscribe", &events.SubscribeEventsParams{
+					Name:     events.EventAlertStateChanged,
+					Delivery: events.DeliveryConfig{Mode: events.DeliveryModeWebhook, URL: "https://example.com/webhook"},
+				},
+			)
+			_, unsubscribeErr := mcp.CallCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](
+				ctx, session, "events/unsubscribe", &events.UnsubscribeEventsParams{ID: "sub-1"},
+			)
+			for method, err := range map[string]error{"events/subscribe": subscribeErr, "events/unsubscribe": unsubscribeErr} {
+				var rpcErr *jsonrpc.Error
+				want := events.WebhookReadOnlyError()
+				refused := errors.As(err, &rpcErr) && rpcErr.Code == want.Code && rpcErr.Message == want.Message
+				if refused != tt.wantRefusals {
+					t.Errorf("%s error = %v, want read-only refusal %v", method, err, tt.wantRefusals)
+				}
+			}
+			upstream.Close()
+			if calls := webhookCalls.Load(); (calls == 0) != tt.wantRefusals {
+				t.Errorf("upstream subscription calls = %d, want none only for read-only refusals", calls)
+			}
+		})
+	}
+}
+
+func TestReadOnlyEventsListSubscriptionsWithoutSecretsAndHideTest(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/mcp_event_subscriptions" {
+			t.Errorf("unexpected API call %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"subscriptions":[{"id":"sub-1","event_name":"last9.alert.state_changed",` +
+			`"callback_url":"https://client.example.com/hook","status":"active","delivery_status":"healthy",` +
+			`"authorization_context":"sealed-caller-token","secret":"whsec_leak"}]}`))
+	}))
+	defer api.Close()
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	cfg.ToolFilter.ReadOnly = true
+	server, err := buildServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "read-only-subscriptions", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.ListSubscriptionsParams, *events.ListSubscriptionsResult](client, "events/subscriptions/list"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mcp.AddSendingCustomMethod[*events.TestEventParams, *events.TestEventResult](client, "events/test"); err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	listed, err := mcp.CallCustomMethod[*events.ListSubscriptionsParams, *events.ListSubscriptionsResult](
+		context.Background(), cs, "events/subscriptions/list", &events.ListSubscriptionsParams{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Subscriptions) != 1 || listed.Subscriptions[0].CallbackURL != "https://client.example.com/hook" {
+		t.Fatalf("subscriptions = %+v, want sub-1 with its callback", listed.Subscriptions)
+	}
+	raw, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leaked := range []string{"sealed-caller-token", "whsec_leak"} {
+		if strings.Contains(string(raw), leaked) {
+			t.Fatalf("events/subscriptions/list leaked %q: %s", leaked, raw)
+		}
+	}
+
+	_, err = mcp.CallCustomMethod[*events.TestEventParams, *events.TestEventResult](
+		context.Background(), cs, "events/test", &events.TestEventParams{ID: "sub-1"},
+	)
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeMethodNotFound {
+		t.Fatalf("read-only events/test error = %v, want Method not found", err)
+	}
+}
+
+type anyIDParams struct {
+	mcp.ParamsBase
+	ID any `json:"id"`
+}
+
+func TestEventsTestNonStringIDDoesNotEchoParams(t *testing.T) {
+	server, err := buildServer(testToolRegistrationConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "non-string-id", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*anyIDParams, *events.TestEventResult](client, "events/test"); err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	params := &anyIDParams{ID: 123}
+	params.Meta = mcp.Meta{"note": "sentinel-meta"}
+	_, err = mcp.CallCustomMethod[*anyIDParams, *events.TestEventResult](context.Background(), cs, "events/test", params)
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams || rpcErr.Message != "id must be a string" {
+		t.Fatalf("events/test error = %v, want invalid params %q", err, "id must be a string")
 	}
 }
 
@@ -250,7 +470,7 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	ts := httptest.NewServer(httpSrv.Handler())
 	defer ts.Close()
 
-	// Mcp-Name mismatch on events/poll returns InvalidParams (-32602).
+	// Mcp-Name mismatch on events/poll returns HTTP 400 and HeaderMismatch (-32020).
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"last9.alert.state_changed","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -264,8 +484,8 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	var errBody bytes.Buffer
 	_, _ = errBody.ReadFrom(resp.Body)
 	resp.Body.Close()
-	if !strings.Contains(errBody.String(), `"code":-32602`) {
-		t.Fatalf("expected header mismatch -32602, got %s", errBody.String())
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(errBody.String(), `"code":-32020`) {
+		t.Fatalf("expected HTTP 400 and header mismatch -32020, got status=%d body=%s", resp.StatusCode, errBody.String())
 	}
 
 	// Raw SSE follows the same discovery revision gate as standard Events methods.
@@ -282,8 +502,8 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	var legacyBody bytes.Buffer
 	_, _ = legacyBody.ReadFrom(legacyResp.Body)
 	legacyResp.Body.Close()
-	if !strings.Contains(legacyBody.String(), `"code":-32601`) {
-		t.Fatalf("legacy events/stream response = %s, want Method not found", legacyBody.String())
+	if !strings.Contains(legacyBody.String(), `"code":-32026`) || !strings.Contains(legacyBody.String(), "Mcp-Protocol-Version: 2026-07-28") {
+		t.Fatalf("legacy events/stream response = %s, want unsupported error (-32026) with Mcp-Protocol-Version hint", legacyBody.String())
 	}
 
 	// SSE events/stream streams active + event frames over HTTP and stops on client cancel.
@@ -294,6 +514,7 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	streamReq.Header.Set("Accept", "application/json, text/event-stream")
 	streamReq.Header.Set("Mcp-Protocol-Version", "2026-07-28")
 	streamReq.Header.Set("Mcp-Method", "events/stream")
+	streamReq.Header.Set(events.EventNameHeader, "last9.alert.state_changed")
 	streamResp, err := http.DefaultClient.Do(streamReq)
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +536,7 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	if !strings.Contains(joined, events.NotifyActive) || !strings.Contains(joined, events.NotifyEvent) {
 		t.Fatalf("expected active and event SSE frames, got: %s", joined)
 	}
-	for _, field := range []string{`"cursor":`, `"truncated":false`, `"heartbeatMs":15`} {
+	for _, field := range []string{`"cursor":`, `"truncated":false`, `"io.modelcontextprotocol/subscriptionId":2`} {
 		if !strings.Contains(joined, field) {
 			t.Fatalf("active SSE frame missing %s: %s", field, joined)
 		}
@@ -403,6 +624,7 @@ func TestHTTPEventsStreamEnforcesUserTokenInHTTPMode(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+	req.Header.Set(events.EventNameHeader, "last9.alert.state_changed")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -546,6 +768,7 @@ func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+		req.Header.Set(events.EventNameHeader, "last9.alert.state_changed")
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -643,6 +866,7 @@ func TestRawNarrowedEventsStreamBindsCursorToVerifiedCaller(t *testing.T) {
 		req.Header.Set("Accept", "text/event-stream")
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+		req.Header.Set(events.EventNameHeader, events.EventAlertStateChanged)
 		req.Header.Set("X-Last9-Toolsets", "alerts")
 		return http.DefaultClient.Do(req)
 	}
@@ -737,6 +961,7 @@ func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
 		req.Header.Set("Accept", "text/event-stream")
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+		req.Header.Set(events.EventNameHeader, events.EventAlertStateChanged)
 		return http.DefaultClient.Do(req)
 	}
 
@@ -964,5 +1189,247 @@ func TestReadOnlyModeStartsNoWebhookPoller(t *testing.T) {
 
 	if hasRunningWebhookDispatcher() {
 		t.Fatal("read-only mode started a webhook dispatcher goroutine")
+	}
+}
+
+// TestEventsHeaderMiddlewareTagsStreamWithRequestID covers the stdio/in-memory
+// transport site; HTTP tags the stream in http_server.go instead.
+func TestEventsHeaderMiddlewareTagsStreamWithRequestID(t *testing.T) {
+	mustID := func(v any) jsonrpc.ID {
+		id, err := jsonrpc.MakeID(v)
+		if err != nil {
+			t.Fatalf("MakeID(%v): %v", v, err)
+		}
+		return id
+	}
+	tests := []struct {
+		name   string
+		method string
+		id     jsonrpc.ID
+		preset any
+		want   any
+	}{
+		{name: "string_id", method: "events/stream", id: mustID("req-1"), want: "req-1"},
+		{name: "integer_id", method: "events/stream", id: mustID(float64(7)), want: int64(7)},
+		{name: "missing_id", method: "events/stream", want: nil},
+		{name: "preset_kept", method: "events/stream", id: mustID("req-2"), preset: "http-id", want: "http-id"},
+		{name: "other_method", method: "events/poll", id: mustID("req-3"), want: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			params := &events.StreamEventsParams{Name: "last9.alert.state_changed", SubscriptionID: tt.preset}
+			req := &mcp.ServerRequest[*events.StreamEventsParams]{Params: params, ID: tt.id}
+			handler := eventsHeaderMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+				return nil, nil
+			})
+			if _, err := handler(context.Background(), tt.method, req); err != nil {
+				t.Fatalf("handler: %v", err)
+			}
+			if params.SubscriptionID != tt.want {
+				t.Fatalf("SubscriptionID = %#v, want %#v", params.SubscriptionID, tt.want)
+			}
+		})
+	}
+}
+
+func TestHTTPMcpNameConformance(t *testing.T) {
+	srv := &HTTPServer{config: models.Config{HTTPMode: false}}
+	tests := []struct {
+		name      string
+		method    string
+		params    string
+		header    string
+		wantCode  int
+		wantRPC   int64
+		wantAllow bool
+	}{
+		{name: "poll_missing_header", method: "events/poll", header: "", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "poll_mismatch_header", method: "events/poll", header: "other.event", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "poll_matching_header", method: "events/poll", header: "last9.alert.state_changed", wantAllow: true},
+		{name: "subscribe_missing_header", method: "events/subscribe", header: "", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "subscribe_mismatch_header", method: "events/subscribe", header: "other.event", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "subscribe_matching_header", method: "events/subscribe", header: "last9.alert.state_changed", wantAllow: true},
+		{name: "stream_missing_header", method: "events/stream", header: "", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "stream_mismatch_header", method: "events/stream", header: "other.event", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "stream_base64_mismatch_header", method: "events/stream", header: base64Header("other.event"), wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "unsubscribe_missing_header", method: "events/unsubscribe", header: "", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "unsubscribe_mismatch_header", method: "events/unsubscribe", header: "other.event", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "unsubscribe_matching_header", method: "events/unsubscribe", header: "last9.alert.state_changed", wantAllow: true},
+		{name: "unsubscribe_by_id_without_name", method: "events/unsubscribe", params: `{"id":"sub-1"}`, wantAllow: true},
+		{name: "poll_base64_matching_header", method: "events/poll", header: base64Header("last9.alert.state_changed"), wantAllow: true},
+		{name: "poll_base64_mismatch_header", method: "events/poll", header: base64Header("other.event"), wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "poll_base64_undecodable_header", method: "events/poll", header: "=?base64?not*base64?=", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "poll_base64_sentinel_name", method: "events/poll", params: `{"name":"=?base64?x?="}`, header: base64Header("=?base64?x?="), wantAllow: true},
+		{name: "poll_literal_sentinel_name", method: "events/poll", params: `{"name":"=?base64?x?="}`, header: "=?base64?x?=", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "poll_base64_empty_payload", method: "events/poll", header: "=?base64??=", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "poll_base64_standard_alphabet", method: "events/poll", params: `{"name":"?>?"}`, header: "=?base64?Pz4/?=", wantAllow: true},
+		{name: "poll_base64_url_safe_alphabet", method: "events/poll", params: `{"name":"?>?"}`, header: "=?base64?Pz4_?=", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			params := tt.params
+			if params == "" {
+				params = `{"name":"last9.alert.state_changed"}`
+			}
+			body := `{"jsonrpc":"2.0","id":1,"method":"` + tt.method + `","params":` + params + `}`
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+			if tt.header != "" {
+				req.Header.Set(events.EventNameHeader, tt.header)
+			}
+			rec := httptest.NewRecorder()
+			handled := srv.tryServeEventsStream(rec, req, toolsets.Set{})
+			if tt.wantAllow {
+				if handled {
+					t.Fatalf("expected matching header request to pass through, got handled=true status=%d body=%s", rec.Code, rec.Body.String())
+				}
+				return
+			}
+			if !handled {
+				t.Fatal("expected invalid Mcp-Name request to be rejected")
+			}
+			if rec.Code != tt.wantCode {
+				t.Fatalf("HTTP status = %d, want %d (body=%s)", rec.Code, tt.wantCode, rec.Body.String())
+			}
+			var resp struct {
+				Error struct {
+					Code int64 `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal: %v (body=%s)", err, rec.Body.String())
+			}
+			if resp.Error.Code != tt.wantRPC {
+				t.Fatalf("JSON-RPC code = %d, want %d", resp.Error.Code, tt.wantRPC)
+			}
+		})
+	}
+}
+
+// events/stream must reject a bad Mcp-Name before the user-token check, as the
+// pre-filter does for poll, subscribe and unsubscribe; auth still gates valid headers.
+func TestHTTPStreamMcpNameBeforeAuth(t *testing.T) {
+	srv := &HTTPServer{config: models.Config{HTTPMode: true}}
+	tests := []struct {
+		name     string
+		header   string
+		wantCode int
+		wantRPC  int64
+	}{
+		{name: "missing_header", header: "", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "mismatch_header", header: "other.event", wantCode: http.StatusBadRequest, wantRPC: events.CodeHeaderMismatch},
+		{name: "matching_header_without_token", header: "last9.alert.state_changed", wantCode: http.StatusOK, wantRPC: jsonrpcCodeUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+			if tt.header != "" {
+				req.Header.Set(events.EventNameHeader, tt.header)
+			}
+			rec := httptest.NewRecorder()
+			if !srv.tryServeEventsStream(rec, req, toolsets.Set{}) {
+				t.Fatal("expected events/stream to be handled")
+			}
+			if rec.Code != tt.wantCode {
+				t.Fatalf("HTTP status = %d, want %d (body=%s)", rec.Code, tt.wantCode, rec.Body.String())
+			}
+			var resp struct {
+				Error struct {
+					Code int64 `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal: %v (body=%s)", err, rec.Body.String())
+			}
+			if resp.Error.Code != tt.wantRPC {
+				t.Fatalf("JSON-RPC code = %d, want %d", resp.Error.Code, tt.wantRPC)
+			}
+		})
+	}
+}
+
+// base64Header encodes v in the SEP-2243 sentinel form clients use for header-unsafe values.
+func base64Header(v string) string {
+	return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(v)) + "?="
+}
+
+// The SDK path re-checks Mcp-Name after the HTTP pre-filter, so it must accept
+// the same Base64 sentinel form or valid requests fail there.
+func TestEventsHeaderMiddlewareMcpName(t *testing.T) {
+	tests := []struct {
+		name    string
+		header  string
+		wantErr bool
+	}{
+		{name: "absent", header: ""},
+		{name: "plain_match", header: "last9.alert.state_changed"},
+		{name: "plain_mismatch", header: "other.event", wantErr: true},
+		{name: "base64_match", header: base64Header("last9.alert.state_changed")},
+		{name: "base64_mismatch", header: base64Header("other.event"), wantErr: true},
+		{name: "base64_undecodable", header: "=?base64?not*base64?=", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			header := http.Header{}
+			if tt.header != "" {
+				header.Set(events.EventNameHeader, tt.header)
+			}
+			req := &mcp.ServerRequest[*events.PollEventsParams]{
+				Params: &events.PollEventsParams{Name: "last9.alert.state_changed"},
+				Extra:  &mcp.RequestExtra{Header: header},
+			}
+			handler := eventsHeaderMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+				return nil, nil
+			})
+			_, err := handler(context.Background(), "events/poll", req)
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("handler: %v", err)
+				}
+				return
+			}
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != events.CodeHeaderMismatch {
+				t.Fatalf("err = %v, want JSON-RPC code %d", err, events.CodeHeaderMismatch)
+			}
+		})
+	}
+}
+
+func TestNormalizedJSONRPCID(t *testing.T) {
+	tests := []struct {
+		name string
+		in   json.RawMessage
+		want any
+	}{
+		{name: "empty", in: nil, want: nil},
+		{name: "whitespace", in: json.RawMessage("  \t\n "), want: nil},
+		{name: "null", in: json.RawMessage("null"), want: nil},
+		{name: "padded_null", in: json.RawMessage(" null "), want: nil},
+		{name: "integer", in: json.RawMessage(" 2 "), want: json.RawMessage("2")},
+		{name: "string", in: json.RawMessage(`"req-1"`), want: json.RawMessage(`"req-1"`)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := normalizedJSONRPCID(tt.in)
+			if tt.want == nil {
+				if got != nil {
+					t.Fatalf("normalizedJSONRPCID(%q) = %#v, want nil", tt.in, got)
+				}
+				return
+			}
+			gotRaw, ok := got.(json.RawMessage)
+			if !ok {
+				t.Fatalf("normalizedJSONRPCID(%q) type = %T, want json.RawMessage", tt.in, got)
+			}
+			wantRaw := tt.want.(json.RawMessage)
+			if string(gotRaw) != string(wantRaw) {
+				t.Fatalf("normalizedJSONRPCID(%q) = %q, want %q", tt.in, gotRaw, wantRaw)
+			}
+		})
 	}
 }

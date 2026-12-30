@@ -596,7 +596,7 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 		addJobs(perfDetailsMetricSpec{metric: perfMetricErrorPercent, label: "service performance details error_percent", parseErrMsg: "error percent response"}, func(perfDetailsChunk) string { return errorPercentQuery })
 		addJobs(perfDetailsMetricSpec{metric: perfMetricTopRT, label: "service performance details top_operations_by_response_time", keyFn: spanKindKeyFn}, func(c perfDetailsChunk) string {
 			return fmt.Sprintf(
-				`topk(%d, quantile_over_time(0.95, sum by (span_name, messaging_system, rpc_system, span_kind,net_peer_name,process_runtime_name,db_system)(trace_endpoint_duration{service_name="%s", span_kind!='SPAN_KIND_INTERNAL', env=~"%s", quantile='p95'}[%s])))`,
+				`topk(%d, quantile_over_time(0.95, (sum by (span_name, messaging_system, rpc_system, span_kind,net_peer_name,process_runtime_name,db_system)(trace_endpoint_duration{service_name="%s", span_kind!='SPAN_KIND_INTERNAL', env=~"%s", quantile='p95'}))[%s:1m]))`,
 				topRTLimit, escSvc, escEnv, chunkWindowSelector(c),
 			)
 		})
