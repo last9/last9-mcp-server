@@ -643,3 +643,219 @@ func TestUserTokenMiddlewareProtectsTaskMethods(t *testing.T) {
 		t.Fatalf("valid tasks/get token failed: %v", err)
 	}
 }
+
+func TestMemoryTaskStoreCancelsExpiredTasksAfterUnlock(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	store := newMemoryTaskStore(4, func() time.Time { return now })
+	cancelled := false
+	if err := store.Create(TaskRecord{
+		ID:       "expiring",
+		OwnerKey: "owner",
+		Status:   taskStatusWorking,
+		TTL:      time.Minute,
+		Cancel: func() {
+			cancelled = true
+			// Acquiring the store mutex here deadlocks if prune invokes Cancel while locked.
+			store.mu.Lock()
+			store.mu.Unlock()
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	now = now.Add(time.Minute)
+	if _, ok := store.Get("expiring", "owner"); ok {
+		t.Fatal("expired task returned by Get")
+	}
+	if !cancelled {
+		t.Fatal("expired task cancel func was not called")
+	}
+}
+
+func TestMemoryTaskStoreMixedTTLNextExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	store := newMemoryTaskStore(4, func() time.Time { return now })
+	if err := store.Create(TaskRecord{ID: "long", OwnerKey: "owner", Status: taskStatusWorking, TTL: 5 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Create(TaskRecord{ID: "short", OwnerKey: "owner", Status: taskStatusWorking, TTL: time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+
+	now = now.Add(time.Minute)
+	if _, ok := store.Get("short", "owner"); ok {
+		t.Fatal("short task still live after its TTL")
+	}
+	if _, ok := store.Get("long", "owner"); !ok {
+		t.Fatal("long task expired before its TTL")
+	}
+
+	now = now.Add(4 * time.Minute)
+	if _, ok := store.Get("long", "owner"); ok {
+		t.Fatal("long task still live after its TTL")
+	}
+	if !store.nextExpiry.IsZero() {
+		t.Fatalf("nextExpiry = %v after store emptied, want zero", store.nextExpiry)
+	}
+}
+
+type countingTaskStore struct {
+	*memoryTaskStore
+	createCalls atomic.Int64
+}
+
+func (s *countingTaskStore) Create(rec TaskRecord) error {
+	s.createCalls.Add(1)
+	return s.memoryTaskStore.Create(rec)
+}
+
+func TestRunAdaptiveDefersTaskCreationAndPreservesCancellation(t *testing.T) {
+	store := &countingTaskStore{memoryTaskStore: newMemoryTaskStore(4, time.Now)}
+	call := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "fast_tool"}}
+
+	fast := taskDispatcher{
+		opts: tasksOptions{
+			Store:             store,
+			AdaptiveThreshold: time.Second,
+			TaskTimeout:       time.Second,
+			PollInterval:      time.Second,
+			TTL:               time.Minute,
+		},
+		next: func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			return &mcp.CallToolResult{}, nil
+		},
+	}
+	if _, err := fast.runAdaptive(context.Background(), call); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.createCalls.Load(); got != 0 {
+		t.Fatalf("fast call created %d task records, want 0", got)
+	}
+
+	cancelledCtx, cancelReq := context.WithCancel(context.Background())
+	taskCancelled := make(chan struct{})
+	slow := taskDispatcher{
+		opts: fast.opts,
+		next: func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+			cancelReq()
+			<-ctx.Done()
+			close(taskCancelled)
+			return nil, ctx.Err()
+		},
+	}
+	if _, err := slow.runAdaptive(cancelledCtx, call); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled adaptive call err = %v, want context.Canceled", err)
+	}
+	select {
+	case <-taskCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("task context was not cancelled when request context ended before threshold")
+	}
+	if got := store.createCalls.Load(); got != 0 {
+		t.Fatalf("cancelled fast call created %d task records, want 0", got)
+	}
+}
+
+func TestRunAdaptiveHandsOffNonHeavyCallAfterThreshold(t *testing.T) {
+	store := &countingTaskStore{memoryTaskStore: newMemoryTaskStore(4, time.Now)}
+	call := &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{Name: "slow_read"},
+		Extra:  &mcp.RequestExtra{Header: http.Header{"X-Last9-User": []string{"alice"}}},
+	}
+	release := make(chan struct{})
+	d := taskDispatcher{
+		opts: tasksOptions{
+			Store:             store,
+			AdaptiveThreshold: 10 * time.Millisecond,
+			TaskTimeout:       time.Minute,
+			PollInterval:      time.Second,
+			TTL:               time.Minute,
+		},
+		next: func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			<-release
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow-done"}}}, nil
+		},
+	}
+
+	res, err := d.runAdaptive(context.Background(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, ok := res.(*createTaskResult)
+	if !ok || created.Status != taskStatusWorking {
+		t.Fatalf("result = %#v, want working CreateTaskResult", res)
+	}
+	if got := store.createCalls.Load(); got != 1 {
+		t.Fatalf("Create calls = %d, want 1", got)
+	}
+	owner := taskOwnerKey(context.Background(), call.Extra)
+	if _, ok := store.Get(created.TaskID, "usr:"+sha256Hex("bob")); ok {
+		t.Fatal("another identity can read the handed-off task")
+	}
+
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rec, ok := store.Get(created.TaskID, owner)
+		if !ok {
+			t.Fatal("owner cannot read the handed-off task")
+		}
+		if rec.Status == taskStatusCompleted {
+			if rec.ToolName != "slow_read" || rec.Result == nil {
+				t.Fatalf("completed record = %+v", rec)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task status = %q, want completed", rec.Status)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestRunAdaptiveTaskClockStartsAtCallStart(t *testing.T) {
+	callStart := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	var toolRunning atomic.Bool
+	// The clock jumps an hour once the tool runs, so a clock read at
+	// handoff instead of call start shows up in createdAt and the TTL.
+	clock := func() time.Time {
+		if toolRunning.Load() {
+			return callStart.Add(time.Hour)
+		}
+		return callStart
+	}
+	store := newMemoryTaskStore(4, clock)
+	call := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "slow_read"}}
+	release := make(chan struct{})
+	defer close(release)
+	d := taskDispatcher{
+		opts: tasksOptions{
+			Store:             store,
+			AdaptiveThreshold: 10 * time.Millisecond,
+			TaskTimeout:       time.Minute,
+			PollInterval:      time.Second,
+			TTL:               90 * time.Minute,
+		},
+		next: func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			toolRunning.Store(true)
+			<-release
+			return &mcp.CallToolResult{}, nil
+		},
+	}
+
+	res, err := d.runAdaptive(context.Background(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, ok := res.(*createTaskResult)
+	if !ok {
+		t.Fatalf("result = %#v, want CreateTaskResult", res)
+	}
+	want := callStart.Format(time.RFC3339Nano)
+	if created.CreatedAt != want || created.LastUpdatedAt != want {
+		t.Fatalf("createdAt=%s lastUpdatedAt=%s, want both %s", created.CreatedAt, created.LastUpdatedAt, want)
+	}
+	if !store.nextExpiry.Equal(callStart.Add(90 * time.Minute)) {
+		t.Fatalf("nextExpiry = %v, want TTL counted from call start %v", store.nextExpiry, callStart.Add(90*time.Minute))
+	}
+}
