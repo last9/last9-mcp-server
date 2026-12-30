@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -15,8 +16,10 @@ import (
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/dashboards"
+	"last9-mcp/internal/loops"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/telemetry/logs"
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 // argumentChecks run before the SDK validates a tool's arguments against its schema,
@@ -42,6 +45,9 @@ var argumentChecks = map[string]argumentCheck{
 	"get_entity_alert_rules":            checkEntityNameArguments("get_entity_alert_rules"),
 	"prometheus_label_values":           withoutToolContext(checkLabelValueArguments),
 	"describe_alert_chart":              checkDescribeAlertChartArguments,
+	"create_notification_channel":       refuseWithoutValue(alerting.CreateNotificationChannelInputSchema()),
+	"update_loop":                       refuseWithoutValue(loops.UpdateLoopInputSchema()),
+	"preview_loop":                      refuseWithoutValue(loops.PreviewLoopInputSchema()),
 }
 
 func checkTraceDiscoveryArguments(raw json.RawMessage) (json.RawMessage, error) {
@@ -328,6 +334,27 @@ func withoutToolContext(check func(json.RawMessage) (json.RawMessage, error)) ar
 	return func(raw json.RawMessage, _ func(string) bool) (json.RawMessage, error) {
 		return check(raw)
 	}
+}
+
+var refusedValue = regexp.MustCompile(`(?s)type: .* has type`)
+
+// refuseWithoutValue validates arguments against their schema before the SDK does. The SDK's
+// type error quotes the refused value, which can be the secret in a tool that takes one.
+func refuseWithoutValue(schema *jsonschema.Schema) argumentCheck {
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		panic(fmt.Sprintf("resolve input schema: %v", err))
+	}
+	return withoutToolContext(func(raw json.RawMessage) (json.RawMessage, error) {
+		var args any
+		if json.Unmarshal(raw, &args) != nil {
+			return raw, nil
+		}
+		if err := resolved.Validate(args); err != nil {
+			return nil, errors.New(`validating "arguments": ` + refusedValue.ReplaceAllString(err.Error(), "type: value has type"))
+		}
+		return raw, nil
+	})
 }
 
 func checkEntityNameArguments(tool string) argumentCheck {

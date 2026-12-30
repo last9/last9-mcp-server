@@ -994,6 +994,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "create_notification_channel",
 		Annotations: writeTool("Create Notification Channel", false, false),
 		Description: prompts.CreateNotificationChannelDescription,
+		InputSchema: alerting.CreateNotificationChannelInputSchema(),
 	}, "get_notification_channels with scope=channels, looking for a channel with the name you passed",
 		alerting.NewCreateNotificationChannelHandler(client, cfg)))
 
@@ -1431,6 +1432,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "update_loop",
 		Annotations: writeTool("Update Loop", false, true),
 		Description: prompts.UpdateLoopDescription,
+		InputSchema: loops.UpdateLoopInputSchema(),
 	}, "get_loop for loop_id; its name, description, throttle and version show whether the change landed",
 		loops.NewUpdateLoopHandler(client, cfg)))
 
@@ -1451,6 +1453,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "preview_loop",
 		Annotations: writeTool("Preview Loop", false, false),
 		Description: prompts.PreviewLoopDescription,
+		InputSchema: loops.PreviewLoopInputSchema(),
 	}, "list_loops to confirm no draft was saved",
 		loops.NewPreviewLoopHandler(client, cfg)))
 
