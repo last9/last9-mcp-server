@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"last9-mcp/internal/toolsets"
 	last9skills "last9-mcp/skills"
@@ -20,6 +21,7 @@ import (
 )
 
 const serverURL = "https://app.last9.io/api/v4/organizations/${LAST9_ORG_SLUG}/mcp"
+const cursorServerURL = "https://app.last9.io/api/mcp?ref=cursor-marketplace&toolsets=investigate"
 
 // openaiToolsets is the toolset spec the OpenAI bundle connects with; it also selects its skills.
 const openaiToolsets = "investigate"
@@ -29,7 +31,7 @@ const agentPluginsSchemas = "https://agent-plugins.org/schemas/1.0.0/"
 // identifier matches every snake_case word; generateAmp keeps only served tool names.
 var identifier = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
 
-var generatedClients = []string{"amp", "claude", "codex", "cursor", "openai"}
+var generatedClients = []string{"amp", "claude", "codex", "cursor", "openai", "skills"}
 
 func main() {
 	out := flag.String("out", "plugins", "generated bundle directory")
@@ -61,7 +63,15 @@ func generate(out, toolsPath string) error {
 	if err := writeJSON(filepath.Join(out, "claude", ".claude-plugin", "plugin.json"), manifest("last9")); err != nil {
 		return err
 	}
-	if err := writeJSON(filepath.Join(out, "cursor", ".cursor-plugin", "plugin.json"), manifest("last9")); err != nil {
+	cursorManifest := manifest("last9")
+	cursorManifest["displayName"] = "Last9 Observability"
+	cursorManifest["description"] = "Build and debug with live production context from Last9: logs, metrics, traces, and profiles in Cursor."
+	cursorManifest["keywords"] = []string{"observability", "opentelemetry", "logs", "metrics", "traces", "profiles", "profiling", "monitoring", "apm", "incident-response", "sre"}
+	cursorManifest["logo"] = "assets/logo.png"
+	if err := writeJSON(filepath.Join(out, "cursor", ".cursor-plugin", "plugin.json"), cursorManifest); err != nil {
+		return err
+	}
+	if err := copyTree("internal/pluginbundle/cursor", filepath.Join(out, "cursor")); err != nil {
 		return err
 	}
 	if err := generateOpenAI(filepath.Join(out, "openai"), toolsPath); err != nil {
@@ -81,12 +91,20 @@ func generate(out, toolsPath string) error {
 	if err := writeJSON(filepath.Join(out, "codex", ".codex-plugin", "plugin.json"), codexManifest); err != nil {
 		return err
 	}
-	for _, client := range []string{"claude", "cursor", "codex"} {
+	for _, client := range []string{"claude", "codex"} {
 		if err := writeJSON(filepath.Join(out, client, ".mcp.json"), map[string]any{
 			"mcpServers": map[string]any{"last9": map[string]string{"type": "http", "url": serverURL}},
 		}); err != nil {
 			return err
 		}
+	}
+	if err := copySkills(filepath.Join(out, "skills")); err != nil {
+		return err
+	}
+	if err := writeJSON(filepath.Join(out, "cursor", "mcp.json"), map[string]any{
+		"mcpServers": map[string]any{"last9": map[string]string{"type": "http", "url": cursorServerURL}},
+	}); err != nil {
+		return err
 	}
 	if err := generateCodexGuard(filepath.Join(out, "codex"), toolsPath); err != nil {
 		return err
@@ -228,7 +246,8 @@ func skillServed(skill string, selected toolsets.Set, known map[string]bool) (bo
 	if err := yaml.Unmarshal([]byte(parts[1]), &frontmatter); err != nil {
 		return false, fmt.Errorf("%s: %w", skill, err)
 	}
-	if !slices.ContainsFunc(strings.Fields(frontmatter.Metadata.Toolsets), selected.Includes) {
+	rawToolsets := strings.Fields(frontmatter.Metadata.Toolsets)
+	if !slices.Contains(rawToolsets, "none") && !slices.ContainsFunc(rawToolsets, selected.Includes) {
 		return false, nil
 	}
 	served := true
@@ -343,7 +362,7 @@ func copyTree(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		return writeFile(filepath.Join(dst, rel), data)
+		return writeSourceFile(filepath.Join(dst, rel), data, entry)
 	})
 }
 
@@ -369,12 +388,28 @@ func copySelectedSkills(dst string, selected map[string]bool) error {
 		if err != nil {
 			return err
 		}
-		data, err = last9skills.Render(filepath.ToSlash(rel), data)
-		if err != nil {
-			return err
+		if strings.HasSuffix(rel, ".md") {
+			data, err = last9skills.Render(filepath.ToSlash(rel), data)
+			if err != nil {
+				return err
+			}
 		}
-		return writeFile(filepath.Join(dst, rel), data)
+		return writeSourceFile(filepath.Join(dst, rel), data, entry)
 	})
+}
+
+// writeSourceFile keeps a source file's executable bit so scripts that skills
+// invoke directly stay runnable from every generated bundle.
+func writeSourceFile(path string, data []byte, src fs.DirEntry) error {
+	info, err := src.Info()
+	if err != nil {
+		return err
+	}
+	perm := fs.FileMode(0o644)
+	if info.Mode().Perm()&0o111 != 0 {
+		perm = 0o755
+	}
+	return writeFileMode(path, data, perm)
 }
 
 // writeJSON disables HTML escaping so URLs and comparison operators stay readable
@@ -391,8 +426,16 @@ func writeJSON(path string, value any) error {
 }
 
 func writeFile(path string, data []byte) error {
+	return writeFileMode(path, data, 0o644)
+}
+
+func writeFileMode(path string, data []byte, perm fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(strings.ReplaceAll(string(data), "\r\n", "\n")), 0o644)
+	// Normalize line endings only in text; in binaries like PNG, \r\n is data.
+	if utf8.Valid(data) {
+		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	}
+	return os.WriteFile(path, data, perm)
 }
