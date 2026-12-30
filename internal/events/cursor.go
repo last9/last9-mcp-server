@@ -188,6 +188,14 @@ func appendCursorStateJSON(dst []byte, state cursorState) ([]byte, error) {
 			return nil, err
 		}
 	}
+	if state.Deferred != nil {
+		deferred, err := json.Marshal(state.Deferred)
+		if err != nil {
+			return nil, err
+		}
+		dst = append(dst, `,"deferred":`...)
+		dst = append(dst, deferred...)
+	}
 	return append(dst, '}'), nil
 }
 
@@ -224,8 +232,24 @@ type cursorState struct {
 	Overflow       bool              `json:"overflow,omitempty"`
 	// LowerBoundMs is the since boundary of a cursor that has not yet
 	// completed a poll; occurrences dated before it are absorbed, not emitted.
-	LowerBoundMs int64  `json:"lb,omitempty"`
-	Continuation string `json:"c,omitempty"`
+	LowerBoundMs int64          `json:"lb,omitempty"`
+	Continuation string         `json:"c,omitempty"`
+	Deferred     *deferredBatch `json:"deferred,omitempty"`
+}
+
+// deferredBatch holds the occurrences a size-capped events/poll page left out. Sources
+// such as alerts report current state, so re-reading them on the next poll would lose
+// transitions that have since reverted; the next poll serves these instead.
+type deferredBatch struct {
+	Events   []deferredOccurrence `json:"events"`
+	Terminal cursorState          `json:"terminal"`
+	// Capped records that the batch hit maxPollOccurrences, so its last page stays batch_capped.
+	Capped bool `json:"capped,omitempty"`
+}
+
+type deferredOccurrence struct {
+	Occurrence EventOccurrence   `json:"o"`
+	State      map[string]string `json:"st,omitempty"`
 }
 
 func cursorOwner(token string, key []byte) string {

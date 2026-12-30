@@ -351,6 +351,14 @@ func TestCursorContinuationWireCompatAndPoolSafety(t *testing.T) {
 		Overflow:       true,
 		LowerBoundMs:   654321,
 		Continuation:   "cont",
+		Deferred: &deferredBatch{
+			Events: []deferredOccurrence{{
+				Occurrence: EventOccurrence{EventID: "evt<1>", Name: EventLogEmergingPattern, Timestamp: "2026-12-20T10:00:00Z", Data: map[string]any{"k": "v&"}},
+				State:      map[string]string{"k": "v"},
+			}},
+			Terminal: cursorState{Version: cursorVersion, Event: EventLogEmergingPattern, SinceMs: 1},
+			Capped:   true,
+		},
 	}
 	// Every field must be set, so a field the hand-written encoder skips fails here.
 	for i, field := range reflect.VisibleFields(reflect.TypeOf(special)) {
