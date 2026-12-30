@@ -142,7 +142,10 @@ func defaultAlertRuleStateStep(span int64) int64 {
 }
 
 func ceilDiv(a, b int64) int64 {
-	return (a + b - 1) / b
+	if a <= 0 {
+		return 0
+	}
+	return (a-1)/b + 1
 }
 
 // alertRuleStateTimeout bounds the whole sampling run well below the clients'
@@ -273,7 +276,12 @@ func NewAlertRuleStateHandler(client *http.Client, cfg models.Config) func(conte
 		if step > MaxAlertsMonitorWindowSeconds {
 			notes = append(notes, fmt.Sprintf("samples are %d seconds apart but each looks back only %d seconds, so firings between samples are missed; split the range for full coverage.", step, MaxAlertsMonitorWindowSeconds))
 		}
-		sampleTime := func(i int64) int64 { return min(startTime+i*step, endTime) }
+		sampleTime := func(i int64) int64 {
+			if i >= points-1 {
+				return endTime
+			}
+			return startTime + i*step
+		}
 		if msg := futureSampleError(startTime, sampleTime(points-1), now); msg != "" {
 			return utils.ToolErrorResult(msg), nil, nil
 		}

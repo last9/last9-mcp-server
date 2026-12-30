@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -103,5 +106,47 @@ func TestAlertRuleStateHandler_TransportBypassBlocked(t *testing.T) {
 	// The handler's guard, not schema validation, must be what rejects it.
 	if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "before 2000-01-01") {
 		t.Fatalf("want the handler's pre-2000 rejection, got %q", text)
+	}
+}
+
+func TestAlertRuleStateHandler_OversizedStepStaysWithinWindow(t *testing.T) {
+	var mu sync.Mutex
+	var gotTimestamps []int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		parsed, err := strconv.ParseInt(r.URL.Query().Get("timestamp"), 10, 64)
+		if err != nil {
+			t.Errorf("invalid timestamp %q: %v", r.URL.Query().Get("timestamp"), err)
+		} else {
+			mu.Lock()
+			gotTimestamps = append(gotTimestamps, parsed)
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"alert_rules":[]}`))
+	}))
+	defer upstream.Close()
+
+	handler := NewAlertRuleStateHandler(upstream.Client(), newAlertRuleStateTestConfig(upstream.URL))
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+		StartTime: ts(1718000000),
+		EndTime:   ts(1718000060),
+		Step:      9223372035781033984,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected IsError: %+v", result.Content)
+	}
+	mu.Lock()
+	slices.Sort(gotTimestamps)
+	got := slices.Clone(gotTimestamps)
+	mu.Unlock()
+	if !slices.Equal(got, []int64{1718000000, 1718000060}) {
+		t.Fatalf("sampled timestamps = %v, want [1718000000 1718000060]", got)
 	}
 }

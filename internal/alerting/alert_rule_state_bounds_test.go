@@ -91,7 +91,13 @@ func TestAlertRuleStateHandler_ReturnsGuidanceWhenSamplingTimesOut(t *testing.T)
 }
 
 func TestAlertRuleStateHandler_StopsQueuedSamplesOnUpstreamFailure(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var monitorCalls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		monitorCalls.Add(1)
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer upstream.Close()
@@ -101,8 +107,8 @@ func TestAlertRuleStateHandler_StopsQueuedSamplesOnUpstreamFailure(t *testing.T)
 	if err == nil || !strings.Contains(err.Error(), "HTTP 400") {
 		t.Fatalf("expected the upstream HTTP 400, got %v", err)
 	}
-	if n := transport.calls.Load(); n > alertRuleStateConcurrency {
-		t.Errorf("started %d HTTP requests for a failing batch, want at most %d", n, alertRuleStateConcurrency)
+	if got := monitorCalls.Load(); got < 1 || got > alertRuleStateConcurrency {
+		t.Errorf("started %d monitor HTTP requests for a failing batch, want between 1 and %d", got, alertRuleStateConcurrency)
 	}
 }
 
