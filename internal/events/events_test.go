@@ -1060,7 +1060,7 @@ func overflowAlertManager(t *testing.T) (*Manager, string) {
 }
 
 func TestCursorRejectsTamperedState(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	cursor, err := encodeCursor(cursorState{
 		Event: EventAlertStateChanged, SinceMs: time.Now().UnixMilli(),
 		State: map[string]string{"rule": "normal"},

@@ -126,6 +126,14 @@ func TestMCPRegistryInstallationMetadata(t *testing.T) {
 	if token.Name != "LAST9_REFRESH_TOKEN" || !token.IsRequired || !token.IsSecret || token.Value != "" || token.Default != "" {
 		t.Fatal("refresh token must be a required secret with no supplied value or default")
 	}
+	var optionalNames []string
+	for _, optional := range local.EnvironmentVariables[1:] {
+		optionalNames = append(optionalNames, optional.Name)
+	}
+	wantNames := []string{"LAST9_EVENTS_CURSOR_KEY", "LAST9_EVENTS_WEBHOOK_KEY", "LAST9_CONFIRMATION_KEY"}
+	if !reflect.DeepEqual(optionalNames, wantNames) {
+		t.Fatalf("optional environment variables: got %v, want %v", optionalNames, wantNames)
+	}
 	for _, optional := range local.EnvironmentVariables[1:] {
 		if optional.IsRequired || !optional.IsSecret || optional.Value != "" || optional.Default != "" {
 			t.Fatalf("%s must be an optional secret with no supplied value or default", optional.Name)

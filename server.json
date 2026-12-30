@@ -40,21 +40,21 @@
         },
         {
           "name": "LAST9_EVENTS_CURSOR_KEY",
-          "description": "Signs event cursors.",
+          "description": "Signs event cursors. Standard base64 of exactly 32 bytes.",
           "isRequired": false,
           "isSecret": true,
           "format": "string"
         },
         {
           "name": "LAST9_EVENTS_WEBHOOK_KEY",
-          "description": "Encrypts the caller token stored with a webhook subscription.",
+          "description": "Encrypts the caller token stored with a webhook subscription. Standard base64 of exactly 32 bytes.",
           "isRequired": false,
           "isSecret": true,
           "format": "string"
         },
         {
           "name": "LAST9_CONFIRMATION_KEY",
-          "description": "Signs delete confirmations and service choices.",
+          "description": "Signs confirmation prompts and service choices. Standard base64 of exactly 32 bytes.",
           "isRequired": false,
           "isSecret": true,
           "format": "string"
