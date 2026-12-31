@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -81,6 +82,10 @@ func (s ticketSigner) verify(ctx context.Context, raw string, action ticketActio
 		return refuseTicket("different arguments")
 	}
 	return ticket, nil
+}
+
+func logRefusedTicket(ctx context.Context, tool string, err error) {
+	slog.WarnContext(ctx, "confirmation ticket refused", "tool", tool, "error", err)
 }
 
 func ticketOwner(ctx context.Context) (string, error) {

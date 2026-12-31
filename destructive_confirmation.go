@@ -3,22 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/models"
-	"last9-mcp/internal/utils"
 )
 
 const destructiveConfirmationRequest = "confirm"
@@ -45,6 +39,7 @@ type destructiveConfirmationStore struct {
 type destructiveConfirmer struct {
 	key                 []byte
 	states              *destructiveConfirmationStore
+	tickets             ticketSigner
 	disableElicitation  bool
 	noElicitationRefuse map[string]func(json.RawMessage) *mcp.CallToolResult
 }
@@ -84,7 +79,7 @@ func newDestructiveConfirmationStore() *destructiveConfirmationStore {
 }
 
 func newDestructiveConfirmer(key []byte, states *destructiveConfirmationStore) *destructiveConfirmer {
-	return &destructiveConfirmer{key: key, states: states}
+	return &destructiveConfirmer{key: key, states: states, tickets: newTicketSigner(key)}
 }
 
 func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolName string, next mcp.ToolHandlerFor[In, Out], resolvers ...destructiveTargetResolver) mcp.ToolHandlerFor[In, Out] {
@@ -108,10 +103,11 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 			}
 			return next(ctx, req, in)
 		}
+		action := ticketAction{Tool: toolName, Arguments: arguments}
 		if !retry {
-			state, err := newDestructiveState(toolName, arguments, confirmer.key)
+			state, err := confirmer.tickets.issue(ctx, action, nil)
 			if err != nil {
-				return nil, *new(Out), fmt.Errorf("create destructive-write confirmation state: %w", err)
+				return nil, *new(Out), err
 			}
 			target := ""
 			if len(resolvers) != 0 {
@@ -121,14 +117,17 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 				}
 				target = resolved
 			}
-			confirmer.states.issue(state, utils.Now())
 			if isPrompted {
 				return confirmationResult(prompted.ConfirmationMessage(), "Confirm", state), *new(Out), nil
 			}
 			return destructiveConfirmationResult(toolName, arguments, state, target), *new(Out), nil
 		}
-		if !validDestructiveState(req.Params.RequestState, toolName, arguments, confirmer.key) || !confirmer.states.consume(req.Params.RequestState, utils.Now()) {
-			return nil, *new(Out), errors.New("invalid destructive-write confirmation state")
+		if _, err := confirmer.tickets.verify(ctx, req.Params.RequestState, action); err != nil {
+			if errors.Is(err, errTicketRefused) {
+				logRefusedTicket(ctx, toolName, err)
+				return nil, *new(Out), errors.New("invalid destructive-write confirmation state")
+			}
+			return nil, *new(Out), err
 		}
 		response, ok := req.Params.InputResponses[destructiveConfirmationRequest].(*mcp.ElicitResult)
 		if !ok {
@@ -159,34 +158,6 @@ func supportsFormElicitation(req *mcp.CallToolRequest) bool {
 	capabilities := req.ClientCapabilities()
 	return capabilities != nil && capabilities.Elicitation != nil &&
 		(capabilities.Elicitation.Form != nil || capabilities.Elicitation.URL == nil)
-}
-
-func newDestructiveState(toolName string, arguments json.RawMessage, key []byte) (string, error) {
-	nonce := make([]byte, 16)
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	encodedNonce := base64.RawURLEncoding.EncodeToString(nonce)
-	return encodedNonce + "." + destructiveStateMAC(toolName, arguments, encodedNonce, key), nil
-}
-
-func validDestructiveState(state, toolName string, arguments json.RawMessage, key []byte) bool {
-	nonce, mac, ok := strings.Cut(state, ".")
-	if !ok || nonce == "" || mac == "" {
-		return false
-	}
-	want := destructiveStateMAC(toolName, arguments, nonce, key)
-	return hmac.Equal([]byte(mac), []byte(want))
-}
-
-func destructiveStateMAC(toolName string, arguments json.RawMessage, nonce string, key []byte) string {
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte(toolName))
-	_, _ = mac.Write([]byte{0})
-	_, _ = mac.Write(arguments)
-	_, _ = mac.Write([]byte{0})
-	_, _ = mac.Write([]byte(nonce))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func (s *destructiveConfirmationStore) issue(state string, now time.Time) {
