@@ -26,7 +26,9 @@ func TestPullRequestChecksChangelogOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(workflow), "scripts/prioritize-changelog.sh ${{ github.event.pull_request.number }}") {
-		t.Fatal("pull request workflow does not check changelog order")
+	content := string(workflow)
+	if !strings.Contains(content, "PR_NUMBER: ${{ github.event.pull_request.number }}") ||
+		!strings.Contains(content, `scripts/prioritize-changelog.sh "$PR_NUMBER"`) {
+		t.Fatal("pull request workflow does not check changelog order via PR_NUMBER env var")
 	}
 }
