@@ -72,7 +72,7 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 				// ClickHouse). Rewrite both to the working idiom before
 				// validation ever sees them. Recurses through $and/$or/$not.
 				rewriteBrokenExistenceOperators(query)
-				if err := expandTraceInOperators(query, path+".query"); err != nil {
+				if err := expandTraceInOperators(query, path+".query", true); err != nil {
 					return err
 				}
 				rewriteLegacyDotNotationFields(query)
@@ -161,7 +161,7 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 			return nil, err
 		}
 		rewriteBrokenExistenceOperators(condition)
-		if err := expandTraceInOperators(condition, path); err != nil {
+		if err := expandTraceInOperators(condition, path, false); err != nil {
 			return nil, err
 		}
 		flat, err := splitFiltersElement(condition, path)
@@ -327,11 +327,14 @@ func rewriteBrokenExistenceOperators(value interface{}) {
 
 const maxTraceInFilterValues = 50
 
-func expandTraceInOperators(value interface{}, path string) error {
+// expandTraceInOperators rewrites $in/$nin into $eq/$neq conditions in place.
+// allowOr is false for a flat filters array, which cannot hold the $or that a
+// multi-value $in expands to.
+func expandTraceInOperators(value interface{}, path string, allowOr bool) error {
 	switch typed := value.(type) {
 	case []interface{}:
 		for i, item := range typed {
-			if err := expandTraceInOperators(item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+			if err := expandTraceInOperators(item, fmt.Sprintf("%s[%d]", path, i), allowOr); err != nil {
 				return err
 			}
 		}
@@ -341,7 +344,7 @@ func expandTraceInOperators(value interface{}, path string) error {
 		if !hasIn && !hasNin {
 			for key, item := range typed {
 				if _, isLogical := traceFilterLogicalOperators[key]; isLogical {
-					if err := expandTraceInOperators(item, path+"."+key); err != nil {
+					if err := expandTraceInOperators(item, path+"."+key, allowOr); err != nil {
 						return err
 					}
 				}
@@ -350,7 +353,7 @@ func expandTraceInOperators(value interface{}, path string) error {
 		}
 		if len(typed) == 1 {
 			for op, raw := range typed {
-				expKey, expVal, err := buildTraceInCondition(op, raw, path+"."+op)
+				expKey, expVal, err := buildTraceInCondition(op, raw, path+"."+op, allowOr)
 				if err != nil {
 					return err
 				}
@@ -367,7 +370,7 @@ func expandTraceInOperators(value interface{}, path string) error {
 		entries := make([]interface{}, 0, len(keys))
 		for _, key := range keys {
 			if key == "$in" || key == "$nin" {
-				expKey, expVal, err := buildTraceInCondition(key, typed[key], path+"."+key)
+				expKey, expVal, err := buildTraceInCondition(key, typed[key], path+"."+key, allowOr)
 				if err != nil {
 					return err
 				}
@@ -376,7 +379,7 @@ func expandTraceInOperators(value interface{}, path string) error {
 			}
 			child := map[string]interface{}{key: typed[key]}
 			if _, isLogical := traceFilterLogicalOperators[key]; isLogical {
-				if err := expandTraceInOperators(child[key], path+"."+key); err != nil {
+				if err := expandTraceInOperators(child[key], path+"."+key, allowOr); err != nil {
 					return err
 				}
 			}
@@ -390,7 +393,7 @@ func expandTraceInOperators(value interface{}, path string) error {
 	return nil
 }
 
-func buildTraceInCondition(operator string, raw interface{}, path string) (string, interface{}, error) {
+func buildTraceInCondition(operator string, raw interface{}, path string, allowOr bool) (string, interface{}, error) {
 	inShapeErr := func(detailPath string) error {
 		return fmt.Errorf("invalid %s filter at %s: expected [field, [value1, value2, ...]] with 1 to %d scalar values, or write explicit $or/$and with $eq/$neq", operator, detailPath, maxTraceInFilterValues)
 	}
@@ -405,6 +408,9 @@ func buildTraceInCondition(operator string, raw interface{}, path string) (strin
 	values, ok := args[1].([]interface{})
 	if !ok || len(values) == 0 || len(values) > maxTraceInFilterValues {
 		return "", nil, inShapeErr(path)
+	}
+	if operator == "$in" && len(values) > 1 && !allowOr {
+		return "", nil, fmt.Errorf("invalid $in filter at %s: a filters array ANDs its elements, so $in here takes exactly one value; call once per value or use get_traces with tracejson_query for OR matching", path)
 	}
 
 	eqOp, combiner := "$eq", "$or"
