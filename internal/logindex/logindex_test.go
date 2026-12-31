@@ -948,6 +948,135 @@ func TestLogIndexCacheRefreshesWhenCachedListMissesIndex(t *testing.T) {
 	}
 }
 
+// Concurrent refreshes from two tenants must each reach upstream with their own
+// token, and one tenant's refresh must not overwrite the other's cached list.
+func TestLogIndexCacheRefreshIsTenantScoped(t *testing.T) {
+	resetIndexCacheForTest(t)
+
+	var mu sync.Mutex
+	calls := make(map[string]int)
+	refreshing := make(chan string, 2)
+	release := make(chan struct{})
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			token := strings.TrimPrefix(r.Header.Get("X-Last9-API-Token"), "Bearer ")
+			mu.Lock()
+			calls[token]++
+			n := calls[token]
+			mu.Unlock()
+			items := `{"id":"payments-` + token + `","name":"payments"}`
+			if n >= 2 {
+				refreshing <- token
+				<-release
+				items += `,{"id":"orders-` + token + `","name":"orders"}`
+			}
+			return jsonResponse(r, http.StatusOK, `{"properties":[`+items+`]}`), nil
+		}),
+	}
+	cfg := testLogIndexConfig("https://refresh-iso.invalid")
+	ctxA := auth.WithRequestToken(context.Background(), "user-a")
+	ctxB := auth.WithRequestToken(context.Background(), "user-b")
+
+	for _, ctx := range []context.Context{ctxA, ctxB} {
+		if _, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:payments"); err != nil {
+			t.Fatalf("warm lookup error = %v", err)
+		}
+	}
+
+	type result struct {
+		got string
+		err error
+	}
+	lookup := func(ctx context.Context) <-chan result {
+		ch := make(chan result, 1)
+		go func() {
+			got, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:orders")
+			ch <- result{got, err}
+		}()
+		return ch
+	}
+	awaitRefresh := func(want string) {
+		t.Helper()
+		select {
+		case got := <-refreshing:
+			if got != want {
+				close(release)
+				t.Fatalf("refresh reached upstream with token %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatalf("refresh for %s never reached upstream: it joined another tenant's flight", want)
+		}
+	}
+
+	resA := lookup(ctxA)
+	awaitRefresh("user-a")
+	resB := lookup(ctxB)
+	awaitRefresh("user-b")
+	close(release)
+
+	for _, tc := range []struct {
+		res  <-chan result
+		want string
+	}{{resA, "physical:orders-user-a"}, {resB, "physical:orders-user-b"}} {
+		r := <-tc.res
+		if r.err != nil || r.got != tc.want {
+			t.Fatalf("refreshed lookup = (%q, %v), want (%q, nil)", r.got, r.err, tc.want)
+		}
+	}
+
+	got, err := ResolveDashboardParam(ctxA, client, cfg, "physical_index:orders")
+	if err != nil || got != "physical:orders-user-a" {
+		t.Fatalf("tenant A cache hit = (%q, %v), want (physical:orders-user-a, nil)", got, err)
+	}
+	if calls["user-a"] != 2 {
+		t.Fatalf("tenant A upstream calls = %d, want 2 (warm + refresh)", calls["user-a"])
+	}
+}
+
+// A failed refresh surfaces the upstream error and leaves the cached list in
+// place, so indexes already in it keep resolving without another GET.
+func TestLogIndexCacheRefreshErrorKeepsCachedList(t *testing.T) {
+	resetIndexCacheForTest(t)
+
+	var calls atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if calls.Add(1) == 2 {
+				return jsonResponse(r, http.StatusInternalServerError, `{"error":"boom"}`), nil
+			}
+			return jsonResponse(r, http.StatusOK, `{"properties":[{"id":"idx-payments","name":"payments"}]}`), nil
+		}),
+	}
+	cfg := testLogIndexConfig("https://refresh-err.invalid")
+	ctx := context.Background()
+
+	if _, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:payments"); err != nil {
+		t.Fatalf("warm lookup error = %v", err)
+	}
+
+	_, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:orders")
+	if err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("lookup during failed refresh error = %v, want the upstream HTTP 500", err)
+	}
+
+	got, err := ResolveDashboardParam(ctx, client, cfg, "physical_index:payments")
+	if err != nil || got != "physical:idx-payments" {
+		t.Fatalf("cached lookup after failed refresh = (%q, %v), want (physical:idx-payments, nil)", got, err)
+	}
+	if gotCalls := calls.Load(); gotCalls != 2 {
+		t.Fatalf("upstream calls after cached lookup = %d, want 2 (warm + failed refresh)", gotCalls)
+	}
+
+	_, err = ResolveDashboardParam(ctx, client, cfg, "physical_index:orders")
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("lookup after failed refresh error = %v, want not found", err)
+	}
+	if gotCalls := calls.Load(); gotCalls != 3 {
+		t.Fatalf("upstream calls = %d, want 3 (the refresh error was not cached)", gotCalls)
+	}
+}
+
 func TestLogIndexCacheBoundedEviction(t *testing.T) {
 	resetIndexCacheForTest(t)
 
