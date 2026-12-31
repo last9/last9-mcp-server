@@ -101,10 +101,16 @@ func TestValidateCreateNotificationChannel(t *testing.T) {
 // The webhook host allowlist is otherwise discoverable only by hitting the
 // validation error, so the description must name every host the check accepts.
 func TestCreateNotificationChannelDescriptionNamesMSTeamsModes(t *testing.T) {
-	for _, want := range append([]string{"msteams_app_mode"}, msTeamsWebhookHostSuffixes...) {
+	for _, want := range append([]string{"msteams_app_mode", "@thread.tacv2", ".skype"}, msTeamsWebhookHostSuffixes...) {
 		if !strings.Contains(prompts.CreateNotificationChannelDescription, want) {
 			t.Errorf("description does not mention %q", want)
 		}
+	}
+}
+
+func TestCreateNotificationChannelSchemaMarksMSTeamsTeamIDOptional(t *testing.T) {
+	if got := CreateNotificationChannelInputSchema().Properties["msteams_team_id"].Description; !strings.HasPrefix(got, "Optional") {
+		t.Errorf("msteams_team_id description = %q, want it to say it is optional", got)
 	}
 }
 
