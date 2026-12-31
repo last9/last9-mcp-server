@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 )
 
@@ -176,6 +177,7 @@ func BenchmarkPollAlertsEndToEnd(b *testing.B) {
 
 			prev := benchmarkCursorState(EventAlertStateChanged, maxStateEntries, maxSeenIDs)
 			prev.SinceMs = now.Add(-time.Minute).UnixMilli()
+			prev.Owner = hashCursorOwner(auth.ServerOwner, mgr.cursorKey)
 			cursor, err := mgr.encodeOccurrenceCursor(prev)
 			if err != nil {
 				b.Fatal(err)

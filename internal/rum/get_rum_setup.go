@@ -173,7 +173,7 @@ func verifySteps(platform string) []string {
 			"Keep sampleRate: 100 while verifying; the SDK default is 40, so a test session may not be sampled.",
 			"In the browser console run: await L9RUM.sendTestEvent(). ok: true means Last9 accepted it; an error such as \"token origin not allowed\" names the fix, and \"session_not_sampled\" means sampling dropped the session.",
 			"Then call list_rum_applications: the app should show setup_state active within a few minutes.",
-			"If Session Replay is enabled, call get_session_replay (omit session_id) to confirm recordings arrive; 403 means missing replay viewer access, and 503 means replay storage is not enabled for this workspace.",
+			"If Session Replay is enabled, call get_session_replay (omit session_id) to confirm recordings arrive; an unavailable error indicates missing replay viewer access, replay not enabled for this workspace, or an invalid time range.",
 		}
 	}
 	return []string{

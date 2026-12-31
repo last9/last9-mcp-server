@@ -92,9 +92,14 @@ func TestGetRUMSetupIncludesSessionReplayForWebOnly(t *testing.T) {
 			t.Errorf("web setup steps missing %q:\n%s", want, webSteps)
 		}
 	}
-	for _, want := range []string{"get_session_replay", "403", "503"} {
+	for _, want := range []string{"get_session_replay", "viewer access", "time range"} {
 		if !strings.Contains(webVerify, want) {
 			t.Errorf("web verify steps missing %q:\n%s", want, webVerify)
+		}
+	}
+	for _, unwanted := range []string{"403", "503"} {
+		if strings.Contains(webVerify, unwanted) {
+			t.Errorf("web verify steps should not claim raw HTTP status %q:\n%s", unwanted, webVerify)
 		}
 	}
 
