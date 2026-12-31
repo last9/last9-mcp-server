@@ -8,15 +8,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"hash"
 	"io"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"last9-mcp/internal/auth"
 )
 
 const (
@@ -188,6 +185,14 @@ func appendCursorStateJSON(dst []byte, state cursorState) ([]byte, error) {
 			return nil, err
 		}
 	}
+	if state.Deferred != nil {
+		deferred, err := json.Marshal(state.Deferred)
+		if err != nil {
+			return nil, err
+		}
+		dst = append(dst, `,"deferred":`...)
+		dst = append(dst, deferred...)
+	}
 	return append(dst, '}'), nil
 }
 
@@ -224,80 +229,30 @@ type cursorState struct {
 	Overflow       bool              `json:"overflow,omitempty"`
 	// LowerBoundMs is the since boundary of a cursor that has not yet
 	// completed a poll; occurrences dated before it are absorbed, not emitted.
-	LowerBoundMs int64  `json:"lb,omitempty"`
-	Continuation string `json:"c,omitempty"`
+	LowerBoundMs int64          `json:"lb,omitempty"`
+	Continuation string         `json:"c,omitempty"`
+	Deferred     *deferredBatch `json:"deferred,omitempty"`
 }
 
-func cursorOwner(token string, key []byte) string {
+// deferredBatch holds the occurrences a size-capped events/poll page left out. Sources
+// such as alerts report current state, so re-reading them on the next poll would lose
+// transitions that have since reverted; the next poll serves these instead.
+type deferredBatch struct {
+	Events   []deferredOccurrence `json:"events"`
+	Terminal cursorState          `json:"terminal"`
+	// Capped records that the batch hit maxPollOccurrences, so its last page stays batch_capped.
+	Capped bool `json:"capped,omitempty"`
+}
+
+type deferredOccurrence struct {
+	Occurrence EventOccurrence   `json:"o"`
+	State      map[string]string `json:"st,omitempty"`
+}
+
+func hashCursorOwner(owner string, key []byte) string {
 	mac := hmac.New(sha256.New, key)
-	if claims, err := auth.ExtractClaimsFromToken(token); err == nil {
-		if principalKind, principalValue := principalClaim(claims); principalKind != "" {
-			_, _ = mac.Write([]byte("principal\x00"))
-			writeCursorOwnerField(mac, trimmedStringClaim(claims, "iss"))
-			writeCursorOwnerField(mac, trimmedStringClaim(claims, "organization_slug"))
-			writeCursorOwnerField(mac, trimmedStringClaim(claims, "organization_id"))
-			writeCursorOwnerField(mac, trimmedStringClaim(claims, "kind"))
-			auds := canonicalAudienceClaims(claims["aud"])
-			_, _ = fmt.Fprintf(mac, "%d\x00", len(auds))
-			for _, aud := range auds {
-				writeCursorOwnerField(mac, aud)
-			}
-			writeCursorOwnerField(mac, principalKind)
-			writeCursorOwnerField(mac, principalValue)
-			return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-		}
-	}
-	_, _ = mac.Write([]byte("token\x00"))
-	_, _ = mac.Write([]byte(token))
+	_, _ = mac.Write([]byte(owner))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
-func principalClaim(claims map[string]any) (string, string) {
-	if sub := trimmedStringClaim(claims, "sub"); sub != "" {
-		return "sub", sub
-	}
-	if userID := trimmedStringClaim(claims, "user_id"); userID != "" {
-		return "user_id", userID
-	}
-	if refreshTokenID := trimmedStringClaim(claims, "refresh_token_id"); refreshTokenID != "" {
-		return "refresh_token_id", refreshTokenID
-	}
-	if email := trimmedStringClaim(claims, "email"); email != "" {
-		return "email", strings.ToLower(email)
-	}
-	return "", ""
-}
-
-func trimmedStringClaim(claims map[string]any, name string) string {
-	raw, ok := claims[name].(string)
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(raw)
-}
-
-func canonicalAudienceClaims(raw any) []string {
-	var auds []string
-	switch v := raw.(type) {
-	case string:
-		if s := strings.TrimSpace(v); s != "" {
-			auds = append(auds, s)
-		}
-	case []any:
-		for _, item := range v {
-			if str, ok := item.(string); ok {
-				if s := strings.TrimSpace(str); s != "" {
-					auds = append(auds, s)
-				}
-			}
-		}
-	}
-	slices.Sort(auds)
-	return slices.Compact(auds)
-}
-
-func writeCursorOwnerField(mac hash.Hash, value string) {
-	_, _ = fmt.Fprintf(mac, "%d:%s\x00", len(value), value)
 }
 
 func encodeCursorContinuation(state cursorState) (string, error) {

@@ -164,6 +164,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -193,6 +195,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -205,8 +209,10 @@ jobs:
 
       - name: Check changelog order
         if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          scripts/prioritize-changelog.sh ${{ github.event.pull_request.number }}
+          scripts/prioritize-changelog.sh "$PR_NUMBER"
           git diff --exit-code -- CHANGELOG.md
 
       - name: Lint test goroutine assertions
