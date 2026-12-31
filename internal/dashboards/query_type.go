@@ -50,7 +50,7 @@ func checkQueriesQueryTypes(queries any) error {
 
 func checkQueryMode(query map[string]any) error {
 	if mode, present := query["type"]; present {
-		if problem := valueProblem(queryModeSchema(), mode); problem != "" {
+		if problem := valueProblem(sharedQueryModeSchema(), mode); problem != "" {
 			return fmt.Errorf("type: %s", problem)
 		}
 	}

@@ -18,8 +18,7 @@ func logFilterStage(query map[string]interface{}) []map[string]interface{} {
 	return []map[string]interface{}{{"type": "filter", "query": query}}
 }
 
-// TraceId/SpanId/ParentSpanId are whitelisted as bare log fields for log-to-trace
-// correlation, so a malformed ID here silently returns an empty result set.
+// TraceId is whitelisted as a bare log field for log-to-trace correlation, so a malformed ID here silently returns an empty result set.
 func TestSanitizeLogJSONQueryRejectsMalformedTraceIdentifiers(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -32,11 +31,6 @@ func TestSanitizeLogJSONQueryRejectsMalformedTraceIdentifiers(t *testing.T) {
 			category: otelids.CategorySpanIDAsTraceID,
 		},
 		{
-			name:     "trace id in SpanId",
-			query:    map[string]interface{}{"$eq": []interface{}{"SpanId", logTestValidTraceID}},
-			category: otelids.CategoryInvalidSpanID,
-		},
-		{
 			name:     "non-hex TraceId",
 			query:    map[string]interface{}{"$eq": []interface{}{"TraceId", "not-a-trace-id-at-all-nope-nope"}},
 			category: otelids.CategoryInvalidTraceID,
@@ -45,11 +39,6 @@ func TestSanitizeLogJSONQueryRejectsMalformedTraceIdentifiers(t *testing.T) {
 			name:     "all-zero TraceId",
 			query:    map[string]interface{}{"$eq": []interface{}{"TraceId", strings.Repeat("0", 32)}},
 			category: otelids.CategoryAllZeroID,
-		},
-		{
-			name:     "malformed ParentSpanId",
-			query:    map[string]interface{}{"$neq": []interface{}{"ParentSpanId", "abc"}},
-			category: otelids.CategoryInvalidSpanID,
 		},
 	}
 	for _, tt := range cases {
@@ -65,12 +54,26 @@ func TestSanitizeLogJSONQueryRejectsMalformedTraceIdentifiers(t *testing.T) {
 	}
 }
 
+// Models asked for "logs for span ID …" filter TraceId on the span ID; the
+// rejection must name the log field that holds span IDs so the retry lands.
+func TestSanitizeLogJSONQuerySpanIDAsTraceIDPointsToSpanIDAttribute(t *testing.T) {
+	_, err := sanitizeLogJSONQuery(logFilterStage(map[string]interface{}{
+		"$eq": []interface{}{"TraceId", logTestSpanIDAsTraceID},
+	}))
+	if err == nil {
+		t.Fatal("expected a validation error, got nil")
+	}
+	if !strings.Contains(err.Error(), `{"$eq":["attributes['span_id']",`) {
+		t.Fatalf("error does not point to attributes['span_id']: %v", err)
+	}
+	if strings.Contains(err.Error(), logTestSpanIDAsTraceID) {
+		t.Fatalf("error leaks the identifier: %v", err)
+	}
+}
+
 func TestSanitizeLogJSONQueryLowercasesTraceIdentifiers(t *testing.T) {
 	sanitized, err := sanitizeLogJSONQuery(logFilterStage(map[string]interface{}{
-		"$and": []interface{}{
-			map[string]interface{}{"$eq": []interface{}{"TraceId", strings.ToUpper(logTestValidTraceID)}},
-			map[string]interface{}{"$eq": []interface{}{"SpanId", strings.ToUpper(logTestValidSpanID)}},
-		},
+		"$eq": []interface{}{"TraceId", strings.ToUpper(logTestValidTraceID)},
 	}))
 	if err != nil {
 		t.Fatalf("valid uppercase IDs rejected: %v", err)
@@ -82,8 +85,8 @@ func TestSanitizeLogJSONQueryLowercasesTraceIdentifiers(t *testing.T) {
 	if strings.Contains(string(encoded), strings.ToUpper(logTestValidTraceID)) {
 		t.Errorf("uppercase trace ID survived sanitization: %s", encoded)
 	}
-	if !strings.Contains(string(encoded), logTestValidTraceID) || !strings.Contains(string(encoded), logTestValidSpanID) {
-		t.Errorf("IDs were not lowercased in place: %s", encoded)
+	if !strings.Contains(string(encoded), logTestValidTraceID) {
+		t.Errorf("trace ID was not lowercased in place: %s", encoded)
 	}
 }
 
@@ -94,7 +97,7 @@ func TestSanitizeLogJSONQueryAllowsPartialAndExistenceIDChecks(t *testing.T) {
 		{"$contains": []interface{}{"TraceId", "abcdef"}},
 		{"$regex": []interface{}{"TraceId", "^abc"}},
 		{"$neq": []interface{}{"TraceId", ""}},
-		{"$eq": []interface{}{"SpanId", ""}},
+		{"$eq": []interface{}{"TraceId", ""}},
 	} {
 		if _, err := sanitizeLogJSONQuery(logFilterStage(query)); err != nil {
 			t.Errorf("query %v should be allowed: %v", query, err)

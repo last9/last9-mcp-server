@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"strings"
+	"sync"
 
 	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/utils"
@@ -21,6 +22,7 @@ const (
 	resourceURIInvestigation = "last9://reference/investigation"
 	resourceURIAlerting      = "last9://reference/alerting"
 	resourceURIToolRecipes   = "last9://reference/tool_recipes"
+	resourceURIEvents        = "last9://reference/events"
 	resourceURIMetricChart   = "ui://last9/metric-chart"
 	mcpAppsExtension         = "io.modelcontextprotocol/ui"
 	mcpAppsMIMEType          = "text/html;profile=mcp-app"
@@ -31,6 +33,10 @@ var metricChartHTML string
 
 //go:embed internal/apps/ext-apps-2.0.4.js
 var mcpAppsBridge string
+
+var metricChartPage = sync.OnceValue(func() string {
+	return strings.Replace(metricChartHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1)
+})
 
 // registerReferenceResources registers whale tool manuals as MCP resources.
 // Always registered (not gated by toolsets) so a metrics-only session can still
@@ -52,6 +58,7 @@ func registerReferenceResources(server *last9mcp.Last9MCPServer) {
 		{resourceURIInvestigation, "investigation", "Service-scoped investigation orchestration: tri-state semantics, severity routing, profile bootstrap", prompts.InvestigationReference},
 		{resourceURIAlerting, "alerting", "Alert authoring: expression grammar, static vs adaptive fields, units, validate_alert_expression behaviour, rule templates, dashboard-panel flow", prompts.AlertingReference},
 		{resourceURIToolRecipes, "tool_recipes", "Worked investigation, interpretation, dashboard and alert-authoring recipes", prompts.ToolRecipesReference},
+		{resourceURIEvents, "events", "SEP-3415 MCP Events guide: discovery, delivery modes, cursor bootstrap/backfill, routing, and untrusted payload isolation", prompts.EventsReference},
 	}
 
 	handler := func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
@@ -90,7 +97,7 @@ func registerMetricChart(server *last9mcp.Last9MCPServer) {
 			return nil, mcp.ResourceNotFoundError(req.Params.URI)
 		}
 		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
-			URI: resourceURIMetricChart, MIMEType: mcpAppsMIMEType, Text: strings.Replace(metricChartHTML, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1),
+			URI: resourceURIMetricChart, MIMEType: mcpAppsMIMEType, Text: metricChartPage(),
 			Meta: mcp.Meta{"ui": map[string]any{"prefersBorder": true}},
 		}}}, nil
 	})

@@ -3,6 +3,7 @@ package mcpevents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -14,6 +15,11 @@ const (
 	pathEventSubscriptions = "/mcp_event_subscriptions"
 	maxResponseBytes       = 1 << 20
 )
+
+// ErrCallbackReplaced is the API's 409 refusal of a delivery whose callback_url
+// no longer matches the subscription, so events read for one callback never
+// reach another.
+var ErrCallbackReplaced = errors.New("deliver event occurrence: refused because the subscription's callback URL was replaced after its events were read; nothing was delivered")
 
 // CreateSubscriptionInput holds parameters for creating or refreshing a webhook subscription.
 type CreateSubscriptionInput struct {
@@ -39,6 +45,7 @@ type Subscription struct {
 	RefreshBefore        string          `json:"refresh_before"`
 	ExpiresAt            string          `json:"expires_at"`
 	LastDeliveredAt      string          `json:"last_delivered_at,omitempty"`
+	NextRetryAt          string          `json:"next_retry_at,omitempty"`
 	LastError            string          `json:"last_error,omitempty"`
 	FailureCount         int             `json:"failure_count"`
 	AuthorizationContext string          `json:"authorization_context,omitempty"`
@@ -52,6 +59,7 @@ type ListSubscriptionsResponse struct {
 // DeliverEventInput triggers signed webhook delivery for one event occurrence.
 type DeliverEventInput struct {
 	SubscriptionID string          `json:"-"`
+	CallbackURL    string          `json:"callback_url"`
 	EventID        string          `json:"event_id"`
 	Payload        json.RawMessage `json:"payload"`
 	Cursor         string          `json:"cursor,omitempty"`
@@ -64,6 +72,7 @@ type DeliverEventResponse struct {
 	EventID        string `json:"event_id"`
 	Cursor         string `json:"cursor,omitempty"`
 	DeliveryStatus string `json:"delivery_status"`
+	Error          string `json:"error,omitempty"`
 }
 
 // CreateSubscription calls POST /mcp_event_subscriptions.
@@ -130,6 +139,30 @@ func DeliverEvent(ctx context.Context, client *last9api.Client, in DeliverEventI
 			Method: http.MethodPost,
 			Path:   fmt.Sprintf("%s/%s/deliver", pathEventSubscriptions, url.PathEscape(in.SubscriptionID)),
 			Body:   in,
+		},
+		&out,
+		last9api.WithRequiredBody(),
+		last9api.WithMaxResponseBytes(maxResponseBytes),
+		last9api.WithErrorHandler(func(status int, _ []byte) error {
+			if status == http.StatusConflict {
+				return ErrCallbackReplaced
+			}
+			return nil
+		}),
+	)
+	if err != nil {
+		return DeliverEventResponse{}, err
+	}
+	return out, nil
+}
+
+// TestSubscription calls POST /mcp_event_subscriptions/{id}/test.
+func TestSubscription(ctx context.Context, client *last9api.Client, subscriptionID string) (DeliverEventResponse, error) {
+	var out DeliverEventResponse
+	err := client.Do(ctx, "test event subscription",
+		last9api.Request{
+			Method: http.MethodPost,
+			Path:   fmt.Sprintf("%s/%s/test", pathEventSubscriptions, url.PathEscape(subscriptionID)),
 		},
 		&out,
 		last9api.WithRequiredBody(),

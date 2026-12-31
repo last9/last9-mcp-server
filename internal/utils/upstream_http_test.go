@@ -1,9 +1,12 @@
 package utils
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -238,4 +241,83 @@ func TestNewUpstreamHTTPErrorKeeps4xxBodyOutOfMessage(t *testing.T) {
 			t.Fatalf("status %d: body in Error() = %v: %s", tt.status, got, err)
 		}
 	}
+}
+
+func TestNewUpstreamHTTPError422ParsesRawErrorCodePastTruncation(t *testing.T) {
+	body := `{"error":"rejected https://example.invalid/v1?token=SECRET ` + strings.Repeat("details ", 100) + `","error_details":{"code":"alerting_not_enabled"}}`
+	err := NewUpstreamHTTPError(&http.Response{
+		StatusCode: http.StatusUnprocessableEntity,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}, "alerts")
+	msg, ok := ExpectedEmptyStateMessage(err)
+	if !ok || msg != AlertingNotEnabledMessage {
+		t.Fatalf("ExpectedEmptyStateMessage = (%q, %v), want (%q, true)", msg, ok, AlertingNotEnabledMessage)
+	}
+	if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "https://") {
+		t.Fatalf("422 error leaked raw internals: %s", err.Error())
+	}
+}
+
+func TestSearchLogs_ReusesHTTP1ConnectionAcrossLarge502Body(t *testing.T) {
+	withLogSearchRetryDelay(t, 0)
+	large502 := "<html>" + strings.Repeat("bad gateway ", 500) + "</html>"
+	var remoteAddrs []string
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		remoteAddrs = append(remoteAddrs, r.RemoteAddr)
+		calls++
+		if calls == 1 {
+			w.Header().Set("Content-Length", strconv.Itoa(len(large502)))
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(large502))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(okLogSearchBody))
+	}))
+	defer srv.Close()
+
+	if err := runSearchLogs(context.Background(), t, srv); err != nil {
+		t.Fatalf("SearchLogs: %v", err)
+	}
+	if len(remoteAddrs) != 2 || remoteAddrs[0] != remoteAddrs[1] {
+		t.Fatalf("remoteAddrs = %v, want reused HTTP/1.1 connection", remoteAddrs)
+	}
+}
+
+type repeatByteReader struct{ b byte }
+
+func (r repeatByteReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r.b
+	}
+	return len(p), nil
+}
+
+func TestReadResponseBody(t *testing.T) {
+	t.Run("within limit", func(t *testing.T) {
+		got, err := ReadResponseBody(strings.NewReader("hello"), 5)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if string(got) != "hello" {
+			t.Fatalf("got %q, want %q", got, "hello")
+		}
+	})
+
+	t.Run("exceeds explicit limit", func(t *testing.T) {
+		_, err := ReadResponseBody(strings.NewReader("hello!"), 5)
+		if err == nil || !strings.Contains(err.Error(), "exceeds 5 bytes") {
+			t.Fatalf("want size-exceeded error, got %v", err)
+		}
+	})
+
+	t.Run("exceeds default 32 MiB limit", func(t *testing.T) {
+		r := io.LimitReader(repeatByteReader{'a'}, DefaultMaxResponseBytes+1)
+		_, err := ReadResponseBody(r, 0)
+		if err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("want default size-exceeded error, got %v", err)
+		}
+	})
 }

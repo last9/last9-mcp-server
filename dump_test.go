@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,6 +58,9 @@ func TestServedQueryToolSchemas(t *testing.T) {
 		"get_metric_status": {valid: map[string]any{"metric": "up", "window_minutes": 60}, invalid: []map[string]any{
 			{"metric": "up", "unexpected": true}, {}, {"metric": 1},
 		}, requiredFields: []string{"metric", "window_minutes"}},
+		"update_loop": {valid: map[string]any{"loop_id": "loop-1", "params": map[string]any{"cron": "0 9 * * 1", "url": "https://hooks.example.test/x", "notify.URL": "https://hooks.example.test/y", "config.headers": "X-Relay: k"}}, invalid: []map[string]any{
+			{"loop_id": "loop-1", "unexpected": true},
+		}, requiredFields: []string{"loop_id"}},
 	}
 	for _, tool := range out.Tools {
 		test, ok := tests[tool.Name]
@@ -94,6 +98,53 @@ func TestServedQueryToolSchemas(t *testing.T) {
 	}
 	if len(tests) != 0 {
 		t.Fatalf("tools missing from served schema: %v", tests)
+	}
+}
+
+func TestAttributeToolSchemasDocumentRehydrationIDForm(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			InputSchema struct {
+				Properties map[string]struct {
+					Description string `json:"description"`
+				} `json:"properties"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	wantTools := map[string]bool{
+		"get_log_attributes":              false,
+		"get_log_attributes_for_pipeline": false,
+	}
+	for _, tool := range out.Tools {
+		if _, ok := wantTools[tool.Name]; !ok {
+			continue
+		}
+		wantTools[tool.Name] = true
+		for source, text := range map[string]string{
+			"description":              tool.Description,
+			"index schema description": tool.InputSchema.Properties["index"].Description,
+		} {
+			for _, want := range []string{"physical:<id>", "rehydration:<id>"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s %s missing %q: %q", tool.Name, source, want, text)
+				}
+			}
+		}
+	}
+	for name, found := range wantTools {
+		if !found {
+			t.Errorf("served tools missing %s", name)
+		}
 	}
 }
 
@@ -227,8 +278,12 @@ func TestDumpTools(t *testing.T) {
 		if err := json.Unmarshal(schemaBytes, &schema); err != nil {
 			t.Fatalf("unmarshal %s inputSchema: %v", tool.Name, err)
 		}
-		if lookback := schema.Properties["lookback_minutes"].Description; (tool.Name == "prometheus_labels" || tool.Name == "prometheus_label_values") && !strings.Contains(lookback, "5760 (4 days)") {
-			t.Fatalf("%s lookback_minutes must document the 4-day retry: %q", tool.Name, lookback)
+		// These tools share resolveLabelWindow: explicit 60 retries like an omitted value.
+		switch tool.Name {
+		case "prometheus_labels", "prometheus_label_values", "get_log_services":
+			if lookback := schema.Properties["lookback_minutes"].Description; !strings.Contains(lookback, "At 60") || !strings.Contains(lookback, "5760 (4 days)") {
+				t.Fatalf("%s lookback_minutes must document the 4-day retry at 60: %q", tool.Name, lookback)
+			}
 		}
 		for name, property := range schema.Properties {
 			if strings.TrimSpace(property.Description) == "" {
@@ -633,9 +688,11 @@ func TestDumpToolsRUMToolset(t *testing.T) {
 func TestDumpToolsLoopsToolset(t *testing.T) {
 	wantRead := map[string]string{
 		"get_loop":            prompts.GetLoopDescription,
+		"get_loop_run":        prompts.GetLoopRunDescription,
 		"get_loops_status":    prompts.GetLoopsStatusDescription,
 		"list_loop_templates": prompts.ListLoopTemplatesDescription,
 		"list_loops":          prompts.ListLoopsDescription,
+		"list_loop_runbooks":  prompts.ListLoopRunbooksDescription,
 	}
 	wantWrite := map[string]string{
 		"create_loop":                     prompts.CreateLoopDescription,
@@ -644,7 +701,9 @@ func TestDumpToolsLoopsToolset(t *testing.T) {
 		"create_alert_health_loop":        prompts.CreateAlertHealthLoopDescription,
 		"update_loop":                     prompts.UpdateLoopDescription,
 		"set_loop_lifecycle":              prompts.SetLoopLifecycleDescription,
+		"preview_loop":                    prompts.PreviewLoopDescription,
 		"run_loop":                        prompts.RunLoopDescription,
+		"run_loop_runbook":                prompts.RunLoopRunbookDescription,
 		"delete_loop":                     prompts.DeleteLoopDescription,
 	}
 	for _, spec := range []string{"loops", "logs"} {
@@ -1012,6 +1071,42 @@ func TestDumpToolsLogPatternToolsServeTheirExplicitSchemas(t *testing.T) {
 	}
 }
 
+// Clients hide writeOnly arguments when they show a call for approval.
+func TestDumpToolsMarksSecretArguments(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
+		t.Fatalf("dumpTools failed: %v", err)
+	}
+	var out struct {
+		Tools []struct {
+			Name        string            `json:"name"`
+			InputSchema jsonschema.Schema `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	marked := map[string][]string{}
+	for _, tool := range out.Tools {
+		for name, property := range tool.InputSchema.Properties {
+			if property.WriteOnly {
+				marked[tool.Name] = append(marked[tool.Name], name)
+			}
+		}
+		slices.Sort(marked[tool.Name])
+	}
+	// All of update_loop params: scoped keys (notify.url, config.headers) and key
+	// spellings that differ in case or separators reach the same graph fields.
+	want := map[string][]string{
+		"create_notification_channel": {"destination", "webhook_headers"},
+		"update_loop":                 {"params"},
+		"preview_loop":                {"graph"},
+	}
+	if !reflect.DeepEqual(marked, want) {
+		t.Errorf("writeOnly arguments = %v, want %v", marked, want)
+	}
+}
+
 // Unavailable alert API tools must not be served in any toolset or mode.
 func TestDumpToolsUnavailableAlertAPIsAreNotServed(t *testing.T) {
 	for _, spec := range []string{"all", "alerts", "investigate"} {
@@ -1308,7 +1403,7 @@ func TestDumpToolsDashboardWriteSteer(t *testing.T) {
 		t.Errorf("served update_dashboard description != embed\ngot:  %q\nwant: %q", got, want)
 	}
 	for _, name := range []string{"create_dashboard", "update_dashboard"} {
-		if !strings.Contains(byName[name], "plain `aggregate` stage does not satisfy the API's timeslice requirement") {
+		if !strings.Contains(byName[name], "not a plain `aggregate`") {
 			t.Errorf("%s description must distinguish window_aggregate from aggregate", name)
 		}
 	}
