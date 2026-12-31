@@ -490,7 +490,11 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		}
 		initialCursor = started
 	} else {
-		_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), m.cursorOwner(ctx))
+		owner, err := m.cursorOwner(ctx)
+		if err != nil {
+			return nil, err
+		}
+		_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), owner)
 		if err != nil {
 			return nil, err
 		}
@@ -563,11 +567,15 @@ func (m *Manager) startingCursor(ctx context.Context, descriptor EventDescriptor
 		}
 		return *polled.Cursor, nil
 	}
+	owner, err := m.cursorOwner(ctx)
+	if err != nil {
+		return "", err
+	}
 	now := m.now().UTC()
 	state := cursorState{
 		Version: cursorVersion,
 		Event:   params.Name,
-		Owner:   m.cursorOwner(ctx),
+		Owner:   owner,
 		SinceMs: now.UnixMilli(),
 		State:   map[string]string{},
 	}
