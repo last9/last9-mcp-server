@@ -172,6 +172,8 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 						target = p.Name
 					case *events.SubscribeEventsParams:
 						target = p.Name
+					case *events.UnsubscribeEventsParams:
+						target = p.Name
 					}
 				}
 				if errMsg := validateMcpNameHeader(header, target); errMsg != "" {

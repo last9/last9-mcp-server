@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -787,25 +788,44 @@ func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEven
 	return res, nil
 }
 
-// Unsubscribe removes an active webhook subscription.
+// Unsubscribe removes an active webhook subscription by id or by (name, arguments, delivery.url).
 func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsParams) (*UnsubscribeEventsResult, error) {
 	if m.cfg.ToolFilter.ReadOnly {
 		return nil, WebhookReadOnlyError()
 	}
 	if params == nil {
-		return nil, errMissingSubscriptionID
+		return nil, errMissingUnsubscribeTarget
 	}
-	id, err := requiredSubscriptionID(params.ID, params.idNotString)
+	if params.idNotString || strings.TrimSpace(params.ID) != "" {
+		id, err := requiredSubscriptionID(params.ID, params.idNotString)
+		if err != nil {
+			return nil, err
+		}
+		if err := m.store.Delete(ctx, id); err != nil {
+			return nil, err
+		}
+		return &UnsubscribeEventsResult{ResultType: "complete"}, nil
+	}
+	key, err := parseUnsubscribeKey(params)
 	if err != nil {
 		return nil, err
 	}
-	if err := m.store.Delete(ctx, id); err != nil {
+	if err := m.deleteMatchingSubscriptions(ctx, key); err != nil {
 		return nil, err
 	}
 	return &UnsubscribeEventsResult{ResultType: "complete"}, nil
 }
 
-var errMissingSubscriptionID = &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id"}
+type unsubscribeKey struct {
+	name        string
+	callbackURL string
+	arguments   map[string]any
+}
+
+var (
+	errMissingSubscriptionID    = &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id"}
+	errMissingUnsubscribeTarget = &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id (or event name and delivery.url)"}
+)
 
 func requiredSubscriptionID(id string, idNotString bool) (string, error) {
 	if idNotString {
@@ -815,6 +835,100 @@ func requiredSubscriptionID(id string, idNotString bool) (string, error) {
 		return "", errMissingSubscriptionID
 	}
 	return id, nil
+}
+
+func parseUnsubscribeKey(params *UnsubscribeEventsParams) (unsubscribeKey, error) {
+	if params.nameNotString {
+		return unsubscribeKey{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "name must be a string"}
+	}
+	if params.invalidDelivery {
+		return unsubscribeKey{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "delivery must be an object with a string url"}
+	}
+	name := strings.TrimSpace(params.Name)
+	var deliveryMode, callbackURL string
+	if params.Delivery != nil {
+		deliveryMode = strings.TrimSpace(params.Delivery.Mode)
+		callbackURL = strings.TrimSpace(params.Delivery.URL)
+	}
+	if name == "" && callbackURL == "" && deliveryMode == "" && len(bytes.TrimSpace(params.Arguments)) == 0 {
+		return unsubscribeKey{}, errMissingUnsubscribeTarget
+	}
+	if name == "" {
+		return unsubscribeKey{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing event name"}
+	}
+	if deliveryMode != "" && deliveryMode != DeliveryModeWebhook {
+		return unsubscribeKey{}, NewEventsError(CodeUnsupported, fmt.Sprintf("delivery mode %q is not supported", deliveryMode), map[string]any{
+			"feature":          "deliveryMode",
+			"value":            deliveryMode,
+			"fallbackDelivery": []string{DeliveryModePoll, DeliveryModePush},
+			"hint":             "Webhook delivery requires write access and backend support; use poll or push delivery instead.",
+		})
+	}
+	if callbackURL == "" {
+		return unsubscribeKey{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing delivery.url"}
+	}
+	if err := validateHTTPSCallbackURL(callbackURL); err != nil {
+		return unsubscribeKey{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
+	}
+	args, err := decodeEventArgumentsObject(params.Arguments)
+	if err != nil {
+		return unsubscribeKey{}, err
+	}
+	return unsubscribeKey{
+		name:        name,
+		callbackURL: callbackURL,
+		arguments:   args,
+	}, nil
+}
+
+func decodeEventArgumentsObject(raw json.RawMessage) (map[string]any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return map[string]any{}, nil
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(trimmed, &parsed); err != nil || parsed == nil {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "arguments must be a JSON object"}
+	}
+	return parsed, nil
+}
+
+func (m *Manager) deleteMatchingSubscriptions(ctx context.Context, key unsubscribeKey) error {
+	active, err := m.store.ListActive(ctx)
+	if err != nil {
+		return err
+	}
+	var matchedIDs []string
+	for _, sub := range active {
+		if strings.TrimSpace(sub.EventName) != key.name || strings.TrimSpace(sub.CallbackURL) != key.callbackURL {
+			continue
+		}
+		subArgs, err := decodeEventArgumentsObject(sub.Arguments)
+		if err != nil || !reflect.DeepEqual(subArgs, key.arguments) {
+			continue
+		}
+		matchedIDs = append(matchedIDs, sub.ID)
+	}
+	if len(matchedIDs) == 0 {
+		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+	}
+	var deleted int
+	var lastNotFound error
+	for _, id := range matchedIDs {
+		if err := m.store.Delete(ctx, id); err != nil {
+			var rpcErr *jsonrpc.Error
+			if errors.As(err, &rpcErr) && rpcErr.Code == CodeNotFound {
+				lastNotFound = err
+				continue
+			}
+			return err
+		}
+		deleted++
+	}
+	if deleted == 0 && lastNotFound != nil {
+		return lastNotFound
+	}
+	return nil
 }
 
 // DispatchWebhooksOnce polls active webhook subscriptions and delivers pending occurrences.

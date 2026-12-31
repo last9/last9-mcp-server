@@ -1742,3 +1742,179 @@ func TestAlertSnapshotSurvivesStreamReconnect(t *testing.T) {
 		})
 	}
 }
+
+func TestKeyedUnsubscribeEndToEndWithMcpNameHeader(t *testing.T) {
+	var deletedID atomic.Value
+	deletedID.Store("")
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/mcp_event_subscriptions":
+			_, _ = w.Write([]byte(`{"subscriptions":[{"id":"sub-keyed-1","event_name":"last9.alert.state_changed","arguments":{"state":"firing"},"callback_url":"https://client.example.com/hook","status":"active"}]}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/mcp_event_subscriptions/sub-keyed-1":
+			deletedID.Store("sub-keyed-1")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected API call %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	cfg.SigningKeys = testEventKeys()
+
+	t.Run("matching_mcp_name_over_http", func(t *testing.T) {
+		registry := newSessionRegistry()
+		build := toolsetServerBuilderWithSharedRegistry(cfg, registry)
+		startup, err := build(cfg.ToolFilter.Tools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer startup.Shutdown(context.Background())
+		httpSrv := httptest.NewServer(servingHTTPServer(cfg, startup, build, registry).Handler())
+		defer httpSrv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client := mcp.NewClient(&mcp.Implementation{Name: "http-keyed-unsub", Version: "1"}, nil)
+		if err := mcp.AddSendingCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](client, "events/unsubscribe"); err != nil {
+			t.Fatal(err)
+		}
+		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:   httpSrv.URL + "/mcp",
+			HTTPClient: &http.Client{Transport: headerTransport(map[string]string{events.EventNameHeader: events.EventAlertStateChanged})},
+		}, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+
+		res, err := mcp.CallCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](
+			ctx, session, "events/unsubscribe", &events.UnsubscribeEventsParams{
+				Name:      events.EventAlertStateChanged,
+				Arguments: json.RawMessage(`{"state":"firing"}`),
+				Delivery:  &events.UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"},
+			},
+		)
+		if err != nil || res.ResultType != "complete" {
+			t.Fatalf("events/unsubscribe = %+v, %v; want complete", res, err)
+		}
+		if got := deletedID.Load().(string); got != "sub-keyed-1" {
+			t.Fatalf("deleted ID = %q, want sub-keyed-1", got)
+		}
+	})
+
+	t.Run("header_middleware_enforces_mcp_name_for_keyed_unsubscribe", func(t *testing.T) {
+		handler := eventsHeaderMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			return &events.UnsubscribeEventsResult{ResultType: "complete"}, nil
+		})
+		for _, tc := range []struct {
+			name     string
+			header   string
+			params   *events.UnsubscribeEventsParams
+			wantCode int64
+		}{
+			{
+				name:   "matching_name",
+				header: events.EventAlertStateChanged,
+				params: &events.UnsubscribeEventsParams{Name: events.EventAlertStateChanged},
+			},
+			{
+				name:     "mismatched_name",
+				header:   events.EventChangeEventRecorded,
+				params:   &events.UnsubscribeEventsParams{Name: events.EventAlertStateChanged},
+				wantCode: events.CodeHeaderMismatch,
+			},
+			{
+				name:   "id_only_allows_any_header",
+				header: events.EventAlertStateChanged,
+				params: &events.UnsubscribeEventsParams{ID: "sub-1"},
+			},
+		} {
+			hdr := http.Header{}
+			if tc.header != "" {
+				hdr.Set(events.EventNameHeader, tc.header)
+			}
+			_, err := handler(context.Background(), "events/unsubscribe", &mcp.ServerRequest[*events.UnsubscribeEventsParams]{
+				Params: tc.params,
+				Extra:  &mcp.RequestExtra{Header: hdr},
+			})
+			if tc.wantCode == 0 {
+				if err != nil {
+					t.Errorf("%s: err = %v, want nil", tc.name, err)
+				}
+				continue
+			}
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != tc.wantCode {
+				t.Errorf("%s: err = %v, want code %d", tc.name, err, tc.wantCode)
+			}
+		}
+	})
+
+	t.Run("non_string_name_or_delivery_does_not_echo_meta", func(t *testing.T) {
+		server, err := buildServer(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer server.Shutdown(context.Background())
+
+		type anyKeyUnsubscribeParams struct {
+			mcp.ParamsBase
+			Name     any `json:"name,omitempty"`
+			Delivery any `json:"delivery,omitempty"`
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "non-string-unsub", Version: "1"}, nil)
+		if err := mcp.AddSendingCustomMethod[*anyKeyUnsubscribeParams, *events.UnsubscribeEventsResult](client, "events/unsubscribe"); err != nil {
+			t.Fatal(err)
+		}
+		st, ct := mcp.NewInMemoryTransports()
+		ss, err := server.Server.Connect(context.Background(), st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ss.Close()
+		cs, err := client.Connect(context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cs.Close()
+
+		for _, tc := range []struct {
+			name    string
+			params  *anyKeyUnsubscribeParams
+			wantMsg string
+		}{
+			{
+				name: "non_string_name",
+				params: &anyKeyUnsubscribeParams{
+					ParamsBase: mcp.ParamsBase{Meta: mcp.Meta{"note": "sentinel-meta"}},
+					Name:       123,
+					Delivery:   map[string]any{"url": "https://client.example.com/hook"},
+				},
+				wantMsg: "name must be a string",
+			},
+			{
+				name: "non_object_delivery",
+				params: &anyKeyUnsubscribeParams{
+					ParamsBase: mcp.ParamsBase{Meta: mcp.Meta{"note": "sentinel-meta"}},
+					Name:       events.EventAlertStateChanged,
+					Delivery:   "not-an-object",
+				},
+				wantMsg: "delivery must be an object with a string url",
+			},
+		} {
+			_, err = mcp.CallCustomMethod[*anyKeyUnsubscribeParams, *events.UnsubscribeEventsResult](
+				context.Background(), cs, "events/unsubscribe", tc.params,
+			)
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams || rpcErr.Message != tc.wantMsg {
+				t.Errorf("%s: err = %v, want invalid params %q", tc.name, err, tc.wantMsg)
+			}
+			if err != nil && strings.Contains(err.Error(), "sentinel-meta") {
+				t.Errorf("%s: error echoed _meta: %v", tc.name, err)
+			}
+		}
+	})
+}
