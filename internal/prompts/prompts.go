@@ -387,6 +387,24 @@ var GetRUMSessionDescription string
 //go:embed descriptions/get_rum_network.md
 var GetRUMNetworkDescription string
 
+//go:embed descriptions/list_exception_fix_candidates.md
+var ListExceptionFixCandidatesDescription string
+
+//go:embed descriptions/investigate_exception_case.md
+var InvestigateExceptionCaseDescription string
+
+//go:embed descriptions/preview_exception_fix.md
+var PreviewExceptionFixDescription string
+
+//go:embed descriptions/request_exception_fix_pr.md
+var RequestExceptionFixPRDescription string
+
+//go:embed descriptions/get_exception_fix_status.md
+var GetExceptionFixStatusDescription string
+
+//go:embed descriptions/cancel_exception_fix.md
+var CancelExceptionFixDescription string
+
 var ScopedLogAttributeDiscoveryWorkflow = agentskills.MustBody("scoped-log-attribute-discovery/SKILL.md")
 var ExceptionRootCauseInvestigationWorkflow = agentskills.MustBody("exception-root-cause-investigation/SKILL.md")
 var InvestigateLatencySpikeWorkflow = agentskills.MustBody("investigate-latency-spike/SKILL.md")

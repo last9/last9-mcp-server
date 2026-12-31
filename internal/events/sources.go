@@ -2,12 +2,12 @@ package events
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -55,6 +55,7 @@ type Manager struct {
 	now        func() time.Time
 	store      SubscriptionStore
 	cursorKey  []byte
+	webhookKey []byte
 	changelog  changelogFeed
 
 	defaultPollMs      int64
@@ -96,12 +97,6 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 	} else {
 		store = NewMemorySubscriptionStore()
 	}
-	cursorKey := sha256.Sum256([]byte("last9-mcp-events-cursor\x00" + cfg.RefreshToken))
-	if cfg.RefreshToken == "" {
-		if _, err := rand.Read(cursorKey[:]); err != nil {
-			panic(fmt.Sprintf("generate event cursor key: %v", err))
-		}
-	}
 	feedURL := changelogFeedURL
 	if v := strings.TrimSpace(os.Getenv(ChangelogFeedURLEnv)); v != "" {
 		feedURL = v
@@ -112,7 +107,8 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 		served:             served,
 		now:                func() time.Time { return utils.Now().UTC() },
 		store:              store,
-		cursorKey:          cursorKey[:],
+		cursorKey:          cfg.SigningKeys.Cursor.Bytes,
+		webhookKey:         cfg.SigningKeys.Webhook.Bytes,
 		changelog:          changelogFeed{url: feedURL},
 		defaultPollMs:      defaultNextPollMs,
 		defaultHeartbeatMs: defaultHeartbeatMs,
@@ -188,7 +184,10 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		return nil, NewEventsError(CodeInvalidParams, "cursor and since cannot be used together")
 	}
 	now := m.now().UTC()
-	owner := m.cursorOwner(ctx)
+	owner, err := m.cursorOwner(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var prev cursorState
 	isBootstrap := rawCursor == ""
 	truncated := false
@@ -908,11 +907,13 @@ func (m *Manager) decodeCursorForOwner(raw, expectedEvent string, now time.Time,
 	return state, false, nil
 }
 
-func (m *Manager) cursorOwner(ctx context.Context) string {
-	if token, ok := auth.RequestTokenFromContext(ctx); ok {
-		return cursorOwner(token, m.cursorKey)
+func (m *Manager) cursorOwner(ctx context.Context) (string, error) {
+	person, err := auth.OwnerFromContext(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "event call refused: caller has no owner", "error", err)
+		return "", NewEventsError(CodeUnauthorized, "user token rejected: "+err.Error())
 	}
-	return ""
+	return hashCursorOwner(person, m.cursorKey), nil
 }
 
 func appendOccurrence(events []EventOccurrence, state cursorState, occurrence EventOccurrence) []EventOccurrence {

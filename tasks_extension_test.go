@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
@@ -26,6 +28,24 @@ type taskToolArgs struct {
 
 func newTasksTestHandler(t *testing.T, opts tasksOptions, setup func(*mcp.Server)) http.Handler {
 	t.Helper()
+	srv := newTasksTestServer(t, opts, setup)
+	return NewHTTPServer(srv, models.Config{}, nil).Handler()
+}
+
+func newVerifiedTasksTestHandler(t *testing.T, userTokenFallback bool, opts tasksOptions) http.Handler {
+	t.Helper()
+	return newVerifiedHandler(newTasksTestServer(t, opts, addOwnerTestTools), userTokenFallback)
+}
+
+func newVerifiedHandler(srv *last9mcp.Last9MCPServer, userTokenFallback bool) http.Handler {
+	cfg := models.Config{APIBaseURL: "https://api.example.test/api/v4/organizations/acme", UserTokenFallback: userTokenFallback}
+	verifier := newUserTokenVerifier(func(context.Context, string) error { return nil })
+	srv.Server.AddReceivingMiddleware(userTokenMiddleware(cfg, verifier))
+	return NewHTTPServer(srv, models.Config{}, nil).Handler()
+}
+
+func newTasksTestServer(t *testing.T, opts tasksOptions, setup func(*mcp.Server)) *last9mcp.Last9MCPServer {
+	t.Helper()
 	srv, err := last9mcp.NewServerWithOptions("tasks-test", "0", last9mcp.WithSkipProviderInit())
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +55,82 @@ func newTasksTestHandler(t *testing.T, opts tasksOptions, setup func(*mcp.Server
 	if err := registerTasks(srv, opts); err != nil {
 		t.Fatal(err)
 	}
-	return NewHTTPServer(srv, models.Config{}, nil).Handler()
+	return srv
+}
+
+func addOwnerTestTools(s *mcp.Server) {
+	mcp.AddTool(s, &mcp.Tool{Name: "until_cancelled", Annotations: readOnlyTool("Until Cancelled")}, func(ctx context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "heavy_read", Annotations: readOnlyTool("Heavy Read")}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "heavy-done"}}}, nil, nil
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "slow_read", Annotations: readOnlyTool("Slow Read")}, func(_ context.Context, _ *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+		<-time.After(50 * time.Millisecond)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow-done"}}}, nil, nil
+	})
+}
+
+func ownerTestOptions(store TaskStore) tasksOptions {
+	return tasksOptions{
+		Store:             store,
+		AdaptiveThreshold: 5 * time.Millisecond,
+		HeavyTools:        map[string]struct{}{"until_cancelled": {}, "heavy_read": {}},
+		ReadOnlyTools:     map[string]bool{"until_cancelled": true, "heavy_read": true, "slow_read": true},
+	}
+}
+
+func taskUserClaims(email, tokenID string) map[string]any {
+	return map[string]any{
+		"iss":               "https://auth.example.test",
+		"organization_slug": "acme",
+		"email":             email,
+		"jti":               tokenID,
+		"aud":               "api.example.test",
+		"exp":               time.Now().Add(time.Hour).Unix(),
+	}
+}
+
+func bearerHeader(token string) http.Header {
+	return http.Header{"Authorization": []string{"Bearer " + token}}
+}
+
+func startUntilCancelledTask(t *testing.T, client tasksHTTPClient, header http.Header) string {
+	t.Helper()
+	return startTask(t, client, header, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"until_cancelled","arguments":{}}}`)
+}
+
+func startTask(t *testing.T, client tasksHTTPClient, header http.Header, toolCall string) string {
+	t.Helper()
+	msg := client.rpcWithTasks(t, header, toolCall)
+	result, ok := msg["result"].(map[string]any)
+	if !ok || result["resultType"] != "task" {
+		t.Fatalf("tool call did not return a task: %v", msg)
+	}
+	taskID := result["taskId"].(string)
+	t.Cleanup(func() { client.rpcWithTasks(t, header, taskRequest("tasks/cancel", taskID)) })
+	return taskID
+}
+
+func taskRequest(method, taskID string) string {
+	return `{"jsonrpc":"2.0","id":3,"method":"` + method + `","params":{"taskId":"` + taskID + `","inputResponses":{"confirm":{"action":"accept"}}}}`
+}
+
+func assertTaskStatus(t *testing.T, msg map[string]any, want string) {
+	t.Helper()
+	result, ok := msg["result"].(map[string]any)
+	if !ok || result["status"] != want {
+		t.Fatalf("task status, want %s: %v", want, msg)
+	}
+}
+
+func assertTaskNotFound(t *testing.T, method string, msg map[string]any) {
+	t.Helper()
+	rpcErr, ok := msg["error"].(map[string]any)
+	if !ok || rpcErr["message"] != "task not found" || rpcErr["code"] != float64(jsonrpc.CodeInvalidParams) {
+		t.Fatalf("%s: want -32602 task not found, got %v", method, msg)
+	}
 }
 
 type tasksHTTPClient struct {
@@ -44,13 +139,20 @@ type tasksHTTPClient struct {
 
 func (c tasksHTTPClient) post(t *testing.T, sessionID, body string) (int, string, string) {
 	t.Helper()
+	header := http.Header{}
+	if sessionID != "" {
+		header.Set("Mcp-Session-Id", sessionID)
+	}
+	return c.postWithHeader(t, header, body)
+}
+
+func (c tasksHTTPClient) postWithHeader(t *testing.T, header http.Header, body string) (int, string, string) {
+	t.Helper()
 	reqCtx, cancel := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body)).WithContext(reqCtx)
+	req.Header = header.Clone()
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	if sessionID != "" {
-		req.Header.Set("Mcp-Session-Id", sessionID)
-	}
 	rec := httptest.NewRecorder()
 	c.handler.ServeHTTP(rec, req)
 	cancel()
@@ -58,6 +160,22 @@ func (c tasksHTTPClient) post(t *testing.T, sessionID, body string) (int, string
 }
 
 func (c tasksHTTPClient) postWithTasks(t *testing.T, sessionID, body string) (int, string, string) {
+	t.Helper()
+	return c.post(t, sessionID, declareTasksCapability(t, body))
+}
+
+func (c tasksHTTPClient) postWithTasksAndHeader(t *testing.T, header http.Header, body string) (int, string, string) {
+	t.Helper()
+	return c.postWithHeader(t, header, declareTasksCapability(t, body))
+}
+
+func (c tasksHTTPClient) rpcWithTasks(t *testing.T, header http.Header, body string) map[string]any {
+	t.Helper()
+	_, _, raw := c.postWithTasksAndHeader(t, header, body)
+	return decodeSSEOrJSONRPC(t, raw)
+}
+
+func declareTasksCapability(t *testing.T, body string) string {
 	t.Helper()
 	var request struct {
 		JSONRPC string         `json:"jsonrpc"`
@@ -77,7 +195,7 @@ func (c tasksHTTPClient) postWithTasks(t *testing.T, sessionID, body string) (in
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c.post(t, sessionID, string(encoded))
+	return string(encoded)
 }
 
 func decodeSSEOrJSONRPC(t *testing.T, raw string) map[string]any {
@@ -194,10 +312,10 @@ func TestTaskStoreSaturationIsRecordedForSynchronousFallbacks(t *testing.T) {
 	}
 
 	heavy := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs"}}
-	if _, err := dispatcher.runHeavy(context.Background(), heavy); err != nil {
+	if _, err := dispatcher.runHeavy(context.Background(), heavy, auth.ServerOwner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dispatcher.runHeavy(context.Background(), heavy); err != nil {
+	if _, err := dispatcher.runHeavy(context.Background(), heavy, auth.ServerOwner); err != nil {
 		t.Fatal(err)
 	}
 	slowNext := make(chan struct{})
@@ -209,7 +327,7 @@ func TestTaskStoreSaturationIsRecordedForSynchronousFallbacks(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = dispatcher.runAdaptive(context.Background(), adaptive)
+		_, _ = dispatcher.runAdaptive(context.Background(), adaptive, auth.ServerOwner)
 	}()
 	time.Sleep(time.Millisecond)
 	close(slowNext)
@@ -398,7 +516,7 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 	store := newMemoryTaskStore(1, func() time.Time { return now })
 	releaseBlocking := make(chan struct{})
 	cancelledSignal := make(chan struct{})
-	handler := newTasksTestHandler(t, tasksOptions{
+	srv := newTasksTestServer(t, tasksOptions{
 		Store:             store,
 		AdaptiveThreshold: 5 * time.Millisecond,
 		TTL:               time.Minute,
@@ -418,22 +536,21 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "inline-fallback"}}}, nil, nil
 		})
 	})
+	handler := newVerifiedHandler(srv, false)
 
-	initA := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"clientA","version":"1"}}}`
-	initB := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"clientB","version":"1"}}}`
 	client := tasksHTTPClient{handler}
-	_, sessionA, _ := client.post(t, "", initA)
-	_, sessionB, _ := client.post(t, "", initB)
+	userA := bearerHeader(testUserJWT(t, taskUserClaims("asha@example.test", "token-a")))
+	userB := bearerHeader(testUserJWT(t, taskUserClaims("ravi@example.test", "token-r")))
 
-	_, _, raw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"blocking","arguments":{}}}`)
+	_, _, raw := client.postWithTasksAndHeader(t, userA, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"blocking","arguments":{}}}`)
 	taskID := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)["taskId"].(string)
 
-	_, _, rawB := client.postWithTasks(t, sessionB, `{"jsonrpc":"2.0","id":4,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+	_, _, rawB := client.postWithTasksAndHeader(t, userB, `{"jsonrpc":"2.0","id":4,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 	if decodeSSEOrJSONRPC(t, rawB)["error"] == nil {
 		t.Fatalf("expected owner isolation error for clientB, got %s", rawB)
 	}
 
-	_, _, inlineRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fallback_heavy","arguments":{}}}`)
+	_, _, inlineRaw := client.postWithTasksAndHeader(t, userA, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fallback_heavy","arguments":{}}}`)
 	inlineMsg := decodeSSEOrJSONRPC(t, inlineRaw)
 	inlineRes, ok := inlineMsg["result"].(map[string]any)
 	if !ok || inlineRes["resultType"] == "task" {
@@ -442,7 +559,7 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 
 	close(releaseBlocking)
 	for range 30 {
-		_, _, pollRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+		_, _, pollRaw := client.postWithTasksAndHeader(t, userA, `{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 		res := decodeSSEOrJSONRPC(t, pollRaw)["result"].(map[string]any)
 		if res["status"] == "completed" {
 			break
@@ -451,14 +568,14 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 	}
 
 	now = now.Add(2 * time.Minute)
-	_, _, expiredRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":8,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
+	_, _, expiredRaw := client.postWithTasksAndHeader(t, userA, `{"jsonrpc":"2.0","id":8,"method":"tasks/get","params":{"taskId":"`+taskID+`"}}`)
 	if decodeSSEOrJSONRPC(t, expiredRaw)["error"] == nil {
 		t.Fatalf("expected expired task error, got %s", expiredRaw)
 	}
 
-	_, _, cancelCallRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}`)
+	_, _, cancelCallRaw := client.postWithTasksAndHeader(t, userA, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}`)
 	cancelID := decodeSSEOrJSONRPC(t, cancelCallRaw)["result"].(map[string]any)["taskId"].(string)
-	_, _, cancelRaw := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":10,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
+	_, _, cancelRaw := client.postWithTasksAndHeader(t, userA, `{"jsonrpc":"2.0","id":10,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
 	if errObj := decodeSSEOrJSONRPC(t, cancelRaw)["error"]; errObj != nil {
 		t.Fatalf("tasks/cancel failed: %v", errObj)
 	}
@@ -467,11 +584,11 @@ func TestTasksOwnerIsolationStoreFullTTLAndCancel(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("cancellable handler ctx was not cancelled")
 	}
-	_, _, cancelAgain := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":11,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
+	_, _, cancelAgain := client.postWithTasksAndHeader(t, userA, `{"jsonrpc":"2.0","id":11,"method":"tasks/cancel","params":{"taskId":"`+cancelID+`"}}`)
 	if errObj := decodeSSEOrJSONRPC(t, cancelAgain)["error"]; errObj != nil {
 		t.Fatalf("idempotent tasks/cancel failed: %v", errObj)
 	}
-	_, _, getCancelled := client.postWithTasks(t, sessionA, `{"jsonrpc":"2.0","id":12,"method":"tasks/get","params":{"taskId":"`+cancelID+`"}}`)
+	_, _, getCancelled := client.postWithTasksAndHeader(t, userA, `{"jsonrpc":"2.0","id":12,"method":"tasks/get","params":{"taskId":"`+cancelID+`"}}`)
 	if status := decodeSSEOrJSONRPC(t, getCancelled)["result"].(map[string]any)["status"]; status != "cancelled" {
 		t.Fatalf("status after cancel = %v, want cancelled", status)
 	}
@@ -644,6 +761,328 @@ func TestUserTokenMiddlewareProtectsTaskMethods(t *testing.T) {
 	}
 }
 
+func TestTaskOpensAfterTokenRefresh(t *testing.T) {
+	handler := newVerifiedTasksTestHandler(t, false, ownerTestOptions(newMemoryTaskStore(16, time.Now)))
+	client := tasksHTTPClient{handler}
+	before := bearerHeader(testUserJWT(t, taskUserClaims("asha@example.test", "token-a")))
+	after := bearerHeader(testUserJWT(t, taskUserClaims("asha@example.test", "token-b")))
+	taskID := startUntilCancelledTask(t, client, before)
+
+	assertTaskStatus(t, client.rpcWithTasks(t, after, taskRequest("tasks/get", taskID)), taskStatusWorking)
+	if msg := client.rpcWithTasks(t, after, taskRequest("tasks/cancel", taskID)); msg["error"] != nil {
+		t.Fatalf("tasks/cancel after refresh: %v", msg)
+	}
+	assertTaskStatus(t, client.rpcWithTasks(t, after, taskRequest("tasks/get", taskID)), taskStatusCancelled)
+}
+
+func TestTaskHiddenFromAnotherUser(t *testing.T) {
+	handler := newVerifiedTasksTestHandler(t, false, ownerTestOptions(newMemoryTaskStore(16, time.Now)))
+	client := tasksHTTPClient{handler}
+	asha := bearerHeader(testUserJWT(t, taskUserClaims("asha@example.test", "token-a")))
+	ravi := bearerHeader(testUserJWT(t, taskUserClaims("ravi@example.test", "token-r")))
+	taskID := startUntilCancelledTask(t, client, asha)
+
+	for _, method := range []string{"tasks/get", "tasks/update", "tasks/cancel"} {
+		assertTaskNotFound(t, method, client.rpcWithTasks(t, ravi, taskRequest(method, taskID)))
+	}
+	assertTaskStatus(t, client.rpcWithTasks(t, asha, taskRequest("tasks/get", taskID)), taskStatusWorking)
+}
+
+func TestTaskOwnerIgnoresHeaders(t *testing.T) {
+	handler := newVerifiedTasksTestHandler(t, false, ownerTestOptions(newMemoryTaskStore(16, time.Now)))
+	client := tasksHTTPClient{handler}
+	asha := bearerHeader(testUserJWT(t, taskUserClaims("asha@example.test", "token-a")))
+	_, sessionID, _ := client.post(t, "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"asha-client","version":"1"}}}`)
+	if sessionID == "" {
+		t.Fatal("initialize returned no session ID")
+	}
+	asha.Set("Mcp-Session-Id", sessionID)
+	asha.Set("X-Last9-User", "asha@example.test")
+	taskID := startUntilCancelledTask(t, client, asha)
+
+	ravi := asha.Clone()
+	ravi.Set("Authorization", "Bearer "+testUserJWT(t, taskUserClaims("ravi@example.test", "token-r")))
+	assertTaskNotFound(t, "tasks/get", client.rpcWithTasks(t, ravi, taskRequest("tasks/get", taskID)))
+}
+
+func TestTasksShareServerOwnerWithoutVerifiedToken(t *testing.T) {
+	store := newMemoryTaskStore(16, time.Now)
+	handler := newVerifiedTasksTestHandler(t, true, ownerTestOptions(store))
+	client := tasksHTTPClient{handler}
+	asha := bearerHeader(testUserJWT(t, taskUserClaims("asha@example.test", "token-a")))
+	asha.Set("Mcp-Session-Id", "session-1")
+	ravi := bearerHeader(testUserJWT(t, taskUserClaims("ravi@example.test", "token-r")))
+	ravi.Set("Mcp-Session-Id", "session-2")
+	ravi.Set("X-Last9-User", "ravi@example.test")
+	taskID := startUntilCancelledTask(t, client, asha)
+
+	assertTaskStatus(t, client.rpcWithTasks(t, ravi, taskRequest("tasks/get", taskID)), taskStatusWorking)
+	store.mu.Lock()
+	owner := store.tasks[taskID].OwnerKey
+	store.mu.Unlock()
+	if owner != auth.ServerOwner {
+		t.Fatalf("stored owner = %q, want %q", owner, auth.ServerOwner)
+	}
+}
+
+func TestToolRunsWithoutTaskWhenOwnerUnknown(t *testing.T) {
+	var logs bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
+	store := newMemoryTaskStore(16, time.Now)
+	handler := newVerifiedTasksTestHandler(t, false, ownerTestOptions(store))
+	client := tasksHTTPClient{handler}
+	claims := taskUserClaims("asha@example.test", "token-a")
+	delete(claims, "email")
+	token := testUserJWT(t, claims)
+	header := bearerHeader(token)
+
+	for tool, want := range map[string]string{"heavy_read": "heavy-done", "slow_read": "slow-done"} {
+		msg := client.rpcWithTasks(t, header, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"`+tool+`","arguments":{}}}`)
+		result, ok := msg["result"].(map[string]any)
+		if !ok || result["taskId"] != nil {
+			t.Fatalf("%s did not return its own result: %v", tool, msg)
+		}
+		if text := result["content"].([]any)[0].(map[string]any)["text"]; text != want {
+			t.Fatalf("%s text = %v, want %s", tool, text, want)
+		}
+	}
+
+	store.mu.Lock()
+	stored := len(store.tasks)
+	store.mu.Unlock()
+	if stored != 0 {
+		t.Fatalf("stored tasks = %d, want 0", stored)
+	}
+	if err := store.Create(TaskRecord{ID: "shared", OwnerKey: auth.ServerOwner, Status: taskStatusWorking, TTL: time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"tasks/get", "tasks/update", "tasks/cancel"} {
+		assertTaskNotFound(t, method, client.rpcWithTasks(t, header, taskRequest(method, "shared")))
+	}
+
+	output := logs.String()
+	want := `"msg":"tool call ran without a task: caller has no owner"`
+	if !strings.Contains(output, want) || !strings.Contains(output, `"error":"token has no email claim"`) {
+		t.Fatalf("missing log: %s", output)
+	}
+	if strings.Contains(output, token) {
+		t.Fatal("log contains the token")
+	}
+}
+
+func TestResumedTaskUsesResumingToken(t *testing.T) {
+	store := newMemoryTaskStore(1, time.Now)
+	seen := make(chan string, 2)
+	dispatcher := taskDispatcher{
+		opts: tasksOptions{Store: store}.withDefaults(),
+		next: func(ctx context.Context, _ string, req mcp.Request) (mcp.Result, error) {
+			token, _ := auth.RequestTokenFromContext(ctx)
+			seen <- token
+			if req.(*mcp.CallToolRequest).Params.RequestState == "" {
+				return &mcp.CallToolResult{RequestState: "step-1"}, nil
+			}
+			return &mcp.CallToolResult{}, nil
+		},
+	}
+	tokenA := testUserJWT(t, taskUserClaims("asha@example.test", "token-a"))
+	tokenB := testUserJWT(t, taskUserClaims("asha@example.test", "token-b"))
+
+	ctxA := auth.WithRequestToken(context.Background(), tokenA)
+	ownerA, err := auth.OwnerFromContext(ctxA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := dispatcher.runHeavy(ctxA, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs"}}, ownerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID := res.(*createTaskResult).TaskID
+	if got := receiveToken(t, seen); got != tokenA {
+		t.Fatal("first run did not use the creating token")
+	}
+	awaitStoredStatus(t, store, taskID, taskStatusInputRequired)
+
+	ctxB := auth.WithRequestToken(context.Background(), tokenB)
+	ownerB, err := auth.OwnerFromContext(ctxB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume, ok, err := store.ResumeInput(taskID, ownerB)
+	if err != nil || !ok {
+		t.Fatalf("ResumeInput with the refreshed token: ok=%v err=%v", ok, err)
+	}
+	resume(ctxB, mcp.InputResponseMap{})
+	if got := receiveToken(t, seen); got != tokenB {
+		t.Fatal("resumed run did not use the resuming token")
+	}
+	awaitStoredStatus(t, store, taskID, taskStatusCompleted)
+}
+
+func receiveToken(t *testing.T, seen <-chan string) string {
+	t.Helper()
+	select {
+	case token := <-seen:
+		return token
+	case <-time.After(5 * time.Second):
+		t.Fatal("tool was not called")
+		return ""
+	}
+}
+
+func awaitStoredStatus(t *testing.T, store *memoryTaskStore, taskID, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		store.mu.Lock()
+		status := store.tasks[taskID].Status
+		store.mu.Unlock()
+		if status == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task status = %s, want %s", status, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestVerifiedOwnerResumesTaskAfterTokenRefresh(t *testing.T) {
+	seen := make(chan string, 2)
+	srv := newTasksTestServer(t, tasksOptions{
+		Store:         newMemoryTaskStore(16, time.Now),
+		HeavyTools:    map[string]struct{}{"interactive": {}},
+		ReadOnlyTools: map[string]bool{"interactive": true},
+	}, func(s *mcp.Server) {
+		mcp.AddTool(s, &mcp.Tool{Name: "interactive", Annotations: readOnlyTool("Interactive")}, func(ctx context.Context, req *mcp.CallToolRequest, _ taskToolArgs) (*mcp.CallToolResult, any, error) {
+			token, _ := auth.RequestTokenFromContext(ctx)
+			seen <- token
+			if req.Params.RequestState == "" {
+				return &mcp.CallToolResult{
+					RequestState: "step-1",
+					InputRequests: mcp.InputRequestMap{
+						"confirm": &mcp.ElicitParams{
+							Mode:            "form",
+							Message:         "continue?",
+							RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"ok": map[string]any{"type": "boolean"}}},
+						},
+					},
+				}, nil, nil
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "resumed"}}}, nil, nil
+		})
+	})
+	client := tasksHTTPClient{newVerifiedHandler(srv, false)}
+	tokenA := testUserJWT(t, taskUserClaims("asha@example.test", "token-a"))
+	tokenB := testUserJWT(t, taskUserClaims("asha@example.test", "token-b"))
+	before, after := bearerHeader(tokenA), bearerHeader(tokenB)
+
+	msg := client.rpcAt20260728(t, before, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"interactive","arguments":{}}}`)
+	result, ok := msg["result"].(map[string]any)
+	if !ok || result["resultType"] != "task" {
+		t.Fatalf("interactive did not return a task: %v", msg)
+	}
+	taskID := result["taskId"].(string)
+	if got := receiveToken(t, seen); got != tokenA {
+		t.Fatal("first run did not use the creating token")
+	}
+	awaitTaskStatus(t, client, before, taskID, taskStatusInputRequired)
+
+	if msg := client.rpcAt20260728(t, after, taskRequest("tasks/update", taskID)); msg["error"] != nil {
+		t.Fatalf("tasks/update after refresh: %v", msg)
+	}
+	if got := receiveToken(t, seen); got != tokenB {
+		t.Fatal("resumed run did not use the resuming token")
+	}
+	awaitTaskStatus(t, client, after, taskID, taskStatusCompleted)
+}
+
+func awaitTaskStatus(t *testing.T, client tasksHTTPClient, header http.Header, taskID, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		msg := client.rpcAt20260728(t, header, taskRequest("tasks/get", taskID))
+		result, ok := msg["result"].(map[string]any)
+		if ok && result["status"] == want {
+			return
+		}
+		if !ok || time.Now().After(deadline) {
+			t.Fatalf("task status, want %s: %v", want, msg)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (c tasksHTTPClient) rpcAt20260728(t *testing.T, header http.Header, body string) map[string]any {
+	t.Helper()
+	const version = "2026-07-28"
+	var request map[string]any
+	if err := json.Unmarshal([]byte(declareTasksCapability(t, body)), &request); err != nil {
+		t.Fatal(err)
+	}
+	params := request["params"].(map[string]any)
+	params["_meta"].(map[string]any)[mcp.MetaKeyProtocolVersion] = version
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versioned := header.Clone()
+	versioned.Set("Mcp-Protocol-Version", version)
+	versioned.Set("Mcp-Method", request["method"].(string))
+	if name, ok := params["name"].(string); ok {
+		versioned.Set("Mcp-Name", name)
+	}
+	_, _, raw := c.postWithHeader(t, versioned, string(encoded))
+	return decodeSSEOrJSONRPC(t, raw)
+}
+
+func TestTaskOpensAfterTokenRefreshThroughServedHTTPSurface(t *testing.T) {
+	release := make(chan struct{})
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, constants.EndpointDatasources) {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+			http.Error(w, "released", http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(api.Close)
+	t.Cleanup(func() { close(release) })
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	cfg.HTTPMode = true
+	cfg.UserTokenFallback = false
+	registry := newSessionRegistry()
+	build := toolsetServerBuilderWithSharedRegistry(cfg, registry)
+	startup, err := build(cfg.ToolFilter.Tools)
+	if err != nil {
+		t.Fatalf("build startup server: %v", err)
+	}
+	client := tasksHTTPClient{servingHTTPServer(cfg, startup, build, registry).Handler()}
+
+	header := func(email, tokenID string) http.Header {
+		claims := taskUserClaims(email, tokenID)
+		claims["aud"] = api.URL
+		return bearerHeader(testUserJWT(t, claims))
+	}
+	before := header("asha@example.test", "token-a")
+	after := header("asha@example.test", "token-b")
+	ravi := header("ravi@example.test", "token-r")
+	after.Set(toolsetsHeader, "logs")
+	ravi.Set(toolsetsHeader, "logs")
+
+	taskID := startTask(t, client, before, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_logs","arguments":{"logjson_query":[{"type":"filter","query":{"$and":[{"$eq":["ServiceName","checkout"]}]}}]}}}`)
+
+	assertTaskStatus(t, client.rpcWithTasks(t, after, taskRequest("tasks/get", taskID)), taskStatusWorking)
+	assertTaskNotFound(t, "tasks/get", client.rpcWithTasks(t, ravi, taskRequest("tasks/get", taskID)))
+}
+
 func TestMemoryTaskStoreCancelsExpiredTasksAfterUnlock(t *testing.T) {
 	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
 	store := newMemoryTaskStore(4, func() time.Time { return now })
@@ -725,7 +1164,7 @@ func TestRunAdaptiveDefersTaskCreationAndPreservesCancellation(t *testing.T) {
 			return &mcp.CallToolResult{}, nil
 		},
 	}
-	if _, err := fast.runAdaptive(context.Background(), call); err != nil {
+	if _, err := fast.runAdaptive(context.Background(), call, auth.ServerOwner); err != nil {
 		t.Fatal(err)
 	}
 	if got := store.createCalls.Load(); got != 0 {
@@ -743,7 +1182,7 @@ func TestRunAdaptiveDefersTaskCreationAndPreservesCancellation(t *testing.T) {
 			return nil, ctx.Err()
 		},
 	}
-	if _, err := slow.runAdaptive(cancelledCtx, call); !errors.Is(err, context.Canceled) {
+	if _, err := slow.runAdaptive(cancelledCtx, call, auth.ServerOwner); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled adaptive call err = %v, want context.Canceled", err)
 	}
 	select {
@@ -758,10 +1197,7 @@ func TestRunAdaptiveDefersTaskCreationAndPreservesCancellation(t *testing.T) {
 
 func TestRunAdaptiveHandsOffNonHeavyCallAfterThreshold(t *testing.T) {
 	store := &countingTaskStore{memoryTaskStore: newMemoryTaskStore(4, time.Now)}
-	call := &mcp.CallToolRequest{
-		Params: &mcp.CallToolParamsRaw{Name: "slow_read"},
-		Extra:  &mcp.RequestExtra{Header: http.Header{"X-Last9-User": []string{"alice"}}},
-	}
+	call := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "slow_read"}}
 	release := make(chan struct{})
 	d := taskDispatcher{
 		opts: tasksOptions{
@@ -777,7 +1213,7 @@ func TestRunAdaptiveHandsOffNonHeavyCallAfterThreshold(t *testing.T) {
 		},
 	}
 
-	res, err := d.runAdaptive(context.Background(), call)
+	res, err := d.runAdaptive(context.Background(), call, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -788,15 +1224,14 @@ func TestRunAdaptiveHandsOffNonHeavyCallAfterThreshold(t *testing.T) {
 	if got := store.createCalls.Load(); got != 1 {
 		t.Fatalf("Create calls = %d, want 1", got)
 	}
-	owner := taskOwnerKey(context.Background(), call.Extra)
-	if _, ok := store.Get(created.TaskID, "usr:"+sha256Hex("bob")); ok {
+	if _, ok := store.Get(created.TaskID, "bob"); ok {
 		t.Fatal("another identity can read the handed-off task")
 	}
 
 	close(release)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		rec, ok := store.Get(created.TaskID, owner)
+		rec, ok := store.Get(created.TaskID, "alice")
 		if !ok {
 			t.Fatal("owner cannot read the handed-off task")
 		}
@@ -843,7 +1278,7 @@ func TestRunAdaptiveTaskClockStartsAtCallStart(t *testing.T) {
 		},
 	}
 
-	res, err := d.runAdaptive(context.Background(), call)
+	res, err := d.runAdaptive(context.Background(), call, auth.ServerOwner)
 	if err != nil {
 		t.Fatal(err)
 	}

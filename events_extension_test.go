@@ -21,6 +21,7 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/events"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/signingkeys"
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/utils"
 
@@ -33,6 +34,13 @@ import (
 // server answers (an error, or the first active frame). Loaded -race CI runners
 // can take well over 100ms to get there; a passing run never waits this long.
 const streamStartTimeout = 5 * time.Second
+
+func testEventKeys() signingkeys.Keys {
+	return signingkeys.Keys{
+		Cursor:  signingkeys.Key{Bytes: bytes.Repeat([]byte{1}, 32)},
+		Webhook: signingkeys.Key{Bytes: bytes.Repeat([]byte{2}, 32)},
+	}
+}
 
 func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
 	server, err := buildServer(models.Config{})
@@ -228,6 +236,7 @@ func TestUserScopesGateWebhookMutationsOverHTTP(t *testing.T) {
 
 			cfg := testToolRegistrationConfig()
 			cfg.APIBaseURL = upstream.URL
+			cfg.SigningKeys = testEventKeys()
 			cfg.ToolFilter.ReadOnly = tt.readOnly
 			registry := newSessionRegistry()
 			build := toolsetServerBuilderWithSharedRegistry(cfg, registry)
@@ -808,6 +817,13 @@ func TestUserTokenMiddlewareEnforcesEventsMethodsInShadowMode(t *testing.T) {
 	}
 }
 
+func eventUserClaims(audience, email string) map[string]any {
+	claims := taskUserClaims(email, "token-events")
+	claims["aud"] = audience
+	claims["sub"] = "shared-subject"
+	return claims
+}
+
 func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -819,7 +835,7 @@ func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 	cfg := models.Config{
 		HTTPMode:          true,
 		APIBaseURL:        upstream.URL,
-		RefreshToken:      "shadow-stream-cursor-key",
+		SigningKeys:       testEventKeys(),
 		UserTokenFallback: true,
 		TokenManager:      &auth.TokenManager{AccessToken: "api-token", ExpiresAt: time.Now().Add(time.Hour)},
 	}
@@ -859,7 +875,9 @@ func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 		return http.DefaultClient.Do(req)
 	}
 
-	forged := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "forged": true})
+	forgedClaims := eventUserClaims(upstream.URL, "asha@example.test")
+	forgedClaims["forged"] = true
+	forged := testUserJWT(t, forgedClaims)
 	for _, tc := range []struct{ name, token string }{
 		{name: "missing"},
 		{name: "forged", token: forged},
@@ -876,7 +894,7 @@ func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 		}
 	}
 
-	valid := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-a"})
+	valid := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
 	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer cancel()
 	resp, err := call(ctx, valid)
@@ -906,7 +924,7 @@ func TestRawNarrowedEventsStreamBindsCursorToVerifiedCaller(t *testing.T) {
 	defer upstream.Close()
 
 	cfg := models.Config{
-		HTTPMode: true, APIBaseURL: upstream.URL, RefreshToken: "raw-stream-cursor-key",
+		HTTPMode: true, APIBaseURL: upstream.URL, SigningKeys: testEventKeys(),
 		TokenManager: &auth.TokenManager{AccessToken: "api-token", ExpiresAt: time.Now().Add(time.Hour)},
 	}
 	alerts, err := toolsets.Parse("alerts")
@@ -915,8 +933,8 @@ func TestRawNarrowedEventsStreamBindsCursorToVerifiedCaller(t *testing.T) {
 	}
 	mgr := events.NewManager(upstream.Client(), cfg, alerts)
 	mgr.SetStreamTimingForTests(20, 15)
-	userA := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-a"})
-	userB := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-b"})
+	userA := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
+	userB := testUserJWT(t, eventUserClaims(upstream.URL, "ravi@example.test"))
 	baseline, err := mgr.Poll(callerContext(context.Background(), userA, true), &events.PollEventsParams{Name: events.EventAlertStateChanged})
 	if err != nil {
 		t.Fatal(err)
@@ -995,23 +1013,17 @@ func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
 	defer upstream.Close()
 
 	cfg := models.Config{
-		HTTPMode: true, APIBaseURL: upstream.URL, RefreshToken: "raw-stream-renewal-key",
+		HTTPMode: true, APIBaseURL: upstream.URL, SigningKeys: testEventKeys(),
 		TokenManager: &auth.TokenManager{AccessToken: "api-token", ExpiresAt: time.Now().Add(time.Hour)},
 	}
 	mgr := events.NewManager(upstream.Client(), cfg, nil)
 	mgr.SetStreamTimingForTests(20, 15)
-	userA1 := testUserJWT(t, map[string]any{
-		"iss": "https://issuer.example", "organization_slug": "org-a",
-		"exp": time.Now().Add(time.Hour).Unix(), "jti": "jti-1", "aud": upstream.URL, "sub": "user-a",
-	})
-	userA2 := testUserJWT(t, map[string]any{
-		"iss": "https://issuer.example", "organization_slug": "org-a",
-		"exp": time.Now().Add(2 * time.Hour).Unix(), "jti": "jti-2", "aud": upstream.URL, "sub": "user-a",
-	})
-	userB := testUserJWT(t, map[string]any{
-		"iss": "https://issuer.example", "organization_slug": "org-a",
-		"exp": time.Now().Add(time.Hour).Unix(), "jti": "jti-b", "aud": upstream.URL, "sub": "user-b",
-	})
+	userA1 := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
+	renewedClaims := eventUserClaims(upstream.URL, "asha@example.test")
+	renewedClaims["exp"] = time.Now().Add(2 * time.Hour).Unix()
+	renewedClaims["jti"] = "token-renewed"
+	userA2 := testUserJWT(t, renewedClaims)
+	userB := testUserJWT(t, eventUserClaims(upstream.URL, "ravi@example.test"))
 	baseline, err := mgr.Poll(callerContext(context.Background(), userA1, true), &events.PollEventsParams{Name: events.EventAlertStateChanged})
 	if err != nil {
 		t.Fatal(err)
@@ -1046,6 +1058,9 @@ func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
 		req.Header.Set(events.EventNameHeader, events.EventAlertStateChanged)
+		if token == userB {
+			req.Header.Set("X-Last9-User", "asha@example.test")
+		}
 		return http.DefaultClient.Do(req)
 	}
 
@@ -1077,6 +1092,105 @@ func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
 	}
 	if !foundActive {
 		t.Fatal("renewed token did not resume raw SSE stream")
+	}
+}
+
+func TestPollCursorWorksOnStreamWithRandomKeys(t *testing.T) {
+	for _, name := range []string{"LAST9_EVENTS_CURSOR_KEY", "LAST9_EVENTS_WEBHOOK_KEY", "LAST9_CONFIRMATION_KEY"} {
+		t.Setenv(name, "")
+	}
+	keys, err := signingkeys.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600, "window": 900, "alert_rules": []any{},
+		})
+	}))
+	defer upstream.Close()
+
+	cfg := models.Config{
+		HTTPMode:     true,
+		APIBaseURL:   upstream.URL,
+		SigningKeys:  keys,
+		TokenManager: &auth.TokenManager{AccessToken: "api-token", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+	verifier := newUserTokenVerifier(func(context.Context, string) error { return nil })
+	srv, err := buildServer(cfg, userTokenMiddleware(cfg, verifier))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown(context.Background())
+	httpSrv := NewHTTPServer(srv, cfg, func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+		c := cfg
+		c.ToolFilter.Tools = allowed
+		return buildServer(c)
+	})
+	httpSrv.verifier = verifier
+	ts := httptest.NewServer(httpSrv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
+	defer cancel()
+	token := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
+	client := mcp.NewClient(&mcp.Implementation{Name: "poll-cursor", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.PollEventsParams, *events.PollEventsResult](client, "events/poll"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: ts.URL + "/mcp",
+		HTTPClient: &http.Client{Transport: headerTransport(map[string]string{
+			"Authorization":        "Bearer " + token,
+			events.EventNameHeader: events.EventAlertStateChanged,
+		})},
+	}, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	polled, err := mcp.CallCustomMethod[*events.PollEventsParams, *events.PollEventsResult](
+		ctx, session, "events/poll", &events.PollEventsParams{Name: events.EventAlertStateChanged},
+	)
+	if err != nil {
+		t.Fatalf("events/poll: %v", err)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "events/stream",
+		"params": map[string]any{"name": events.EventAlertStateChanged, "cursor": polled.Cursor},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamCtx, stopStream := context.WithCancel(ctx)
+	defer stopStream()
+	req, _ := http.NewRequestWithContext(streamCtx, http.MethodPost, ts.URL, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+	req.Header.Set(events.EventNameHeader, events.EventAlertStateChanged)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var frames strings.Builder
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		frames.WriteString(scanner.Text() + "\n")
+		if strings.Contains(scanner.Text(), events.NotifyActive) {
+			break
+		}
+	}
+	stopStream()
+	ts.Close()
+	streamBody := frames.String()
+	if strings.Contains(streamBody, "invalid event cursor") || !strings.Contains(streamBody, "notifications/events/active") {
+		t.Fatalf("stream did not accept the poll cursor: %s", streamBody)
 	}
 }
 
@@ -1169,6 +1283,7 @@ func hasRunningWebhookDispatcher() bool {
 
 func TestStdioStartupDoesNotPollWebhooksUntilSubscribe(t *testing.T) {
 	cfg := testToolRegistrationConfig()
+	cfg.SigningKeys = testEventKeys()
 	reg := newStdioSessionRegistry(cfg)
 	defer reg.closeEventManagers()
 	if reg.recoveryManager == nil {
