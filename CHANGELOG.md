@@ -7,10 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `create_notification_channel` now supports Microsoft Teams (`type: "msteams"`) in Incoming Webhook mode (HTTPS `destination` on a `*.logic.azure.com`, `*.api.powerplatform.com` or `*.webhook.office.com` host) and Teams App mode (`msteams_app_mode: true` with a `19:...@thread.tacv2` or `19:...@thread.skype` thread channel `destination` and optional `msteams_team_id`), plus `user|<Entra user object GUID>|<name>` and `tag|<id>|<name>` values in `mention_handles` (#1088).
+
 ## [0.29.0] - 2026-12-31
 
 ### Added
-- `create_notification_channel` now supports Microsoft Teams (`type: "msteams"`) in Incoming Webhook mode (HTTPS `destination` on a `*.logic.azure.com`, `*.api.powerplatform.com` or `*.webhook.office.com` host) and Teams App mode (`msteams_app_mode: true` with a `19:...@thread.tacv2` or `19:...@thread.skype` thread channel `destination` and optional `msteams_team_id`), plus `user|<Entra user object GUID>|<name>` and `tag|<id>|<name>` values in `mention_handles` (#1088).
 - QA-only `LAST9_DOCS_INDEX_URL` overrides the docs index URL `search_docs` reads; unset keeps `https://last9.io/docs-index.json` (#989).
 - QA-only `LAST9_DOCS_INDEX_TTL` shortens how long `search_docs` caches the docs index so refreshes can be tested live; unset keeps one hour (#989).
 - `get_change_events` now returns each event's `summary` (from its `summary`, `title` or `commit_message` label) and `change_comment` (from `change_comment` or `comment`), and sets `summary_missing: true` when it has none, so agents stop guessing what changed from a timestamp. `analyze_change_impact` carries them into its report as `change_summary` and `change_comment` (#1068).
