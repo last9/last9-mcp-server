@@ -87,16 +87,38 @@ Or directly in `settings.json`:
 
 ## Agent Skills
 
-Clients supporting the MCP skills extension discover Last9's bundled investigation, query, dashboard, and alert-authoring skills automatically. Claude Code v2.1.334 or later supports the extension; Team and Enterprise administrators must first enable MCP skills in managed settings. Once enabled, connect the server and use commands such as `/last9:investigate-latency-spike`; no separate skill installation is needed. Skills follow the server's selected toolsets, and write-oriented skills are hidden in read-only mode.
+Install all public Last9 Agent Skills from this single canonical repository:
+
+```bash
+npx skills add last9/last9-mcp-server
+```
+
+Install a single skill or target a specific agent:
+
+```bash
+npx skills add last9/last9-mcp-server --skill telemetry-optimization
+npx skills add last9/last9-mcp-server -a claude-code
+```
+
+| Pack | Skills |
+| --- | --- |
+| **Query & Reference** | `last9-query-languages`, `scoped-log-attribute-discovery`, `last9-cloudwatch`, `last9-logs`, `last9-traces`, `last9-api` |
+| **Investigation & Optimization** | `on-call-runbook`, `investigate-latency-spike`, `diagnose-error-rate`, `exception-root-cause-investigation`, `analyze-slow-queries`, `frontend-performance-investigation`, `telemetry-optimization` |
+| **Dashboards & Alerts** | `last9-dashboards`, `author-alert` |
+| **Instrumentation & Docs** | `otel-instrumentation-audit`, `rum-setup`, `go-agent-install`, `last9-emit-telemetry`, `coding-agent-otel`, `last9-docs` |
+
+Clients supporting the MCP skills extension discover Last9's bundled skills automatically. Claude Code v2.1.334 or later supports the extension; Team and Enterprise administrators must first enable MCP skills in managed settings. Once enabled, connect the server and use commands such as `/last9:investigate-latency-spike`; no separate skill installation is needed. Skills follow the server's selected toolsets, and write-oriented skills are hidden in read-only mode. Standalone skills (`go-agent-install`, `last9-api`, `coding-agent-otel`, `last9-docs`) work even without an MCP server connected and are served under every toolset and read-only mode.
 
 ### Plugins
 
-The generated bundles in [`plugins/`](plugins/) combine the Last9 Agent Skills with the hosted MCP connection. Set `LAST9_ORG_SLUG` to the slug in your Last9 URL before installing; if a client does not expand environment variables in MCP URLs, replace `${LAST9_ORG_SLUG}` in its generated `.mcp.json`.
+The generated bundles in [`plugins/`](plugins/) combine the Last9 Agent Skills with the hosted MCP connection. The Cursor bundle connects to `https://app.last9.io/api/mcp` with the `investigate` toolset and signs in with OAuth. The Claude Code, Codex, and Amp bundles use your organization's URL: set `LAST9_ORG_SLUG` to the slug in your Last9 URL before installing; if a client does not expand environment variables in MCP URLs, replace `${LAST9_ORG_SLUG}` in its generated `.mcp.json`.
 
 - Claude Code: `claude --plugin-dir ./plugins/claude`
 - Cursor: import the repository as a marketplace, then install the `last9` plugin from **Customize**.
-- Codex: copy `plugins/codex/.agents` into the repository, or install the published skills with `npx skills add last9/agent-skills`.
+- Codex: copy `plugins/codex/.agents` into the repository, or install the published skills with `npx skills add last9/last9-mcp-server`.
 - Amp: import `plugins/amp/last9`; its MCP server loads lazily with only the tools referenced by the bundled skills.
+- Client-agnostic rendered skills: [`plugins/skills/`](plugins/skills/) contains every skill with Go template directives pre-rendered and no Go source files, for downstream consumers that fetch skills from this repository.
+- OpenAI: `plugins/openai` is the plugin submission bundle in the portable Agent Plugins layout (root `plugin.json`, `mcp.json` and `skills/`, no hooks). Its `mcp.json` uses the universal OAuth endpoint with the `investigate` toolset, so it needs no `LAST9_ORG_SLUG`, and `skills/` holds only the skills that toolset serves.
 
 The Codex bundle includes an opt-in `PreToolUse` guard for Codex CLI 0.173.0 and newer. After installing the plugin, review and enable its hook when Codex asks you to trust it. The synchronous hook validates Last9 write arguments against schemas generated from `dump-tools` and explicitly denies arguments that fail validation. Read-only tools bypass the guard, and malformed hook events (invalid JSON, a missing or non-string `tool_name`, or a missing or non-object `tool_input`) are ignored without a traceback. Codex may continue a tool call if the hook crashes or exceeds its five-second timeout, so this guard is defense in depth: it does not replace server-side validation, OAuth scopes, or user approval.
 
@@ -241,11 +263,17 @@ The NPM route is easier on Windows — no path management.
 | `LAST9_REFRESH_TOKEN`        | *(required)*         | Refresh token from [API Access](https://app.last9.io/settings/api-access) |
 | `LAST9_DATASOURCE`           | org default          | Datasource/cluster name — useful when you have multiple Levitate clusters |
 | `LAST9_FAKE_NOW_ISO`         | *(unset)*            | **For evals/replays only; never set in production.** RFC3339 instant (e.g. `2026-01-02T15:04:05Z`) that replaces the current time when resolving relative windows such as `lookback_minutes`, so runs are reproducible. An invalid value is a startup error. Timeouts, caches and token expiry keep using real time |
+| `LAST9_CHANGELOG_FEED_URL`   | *(unset)*            | **For QA only; never set in production.** Overrides the feed URL the `last9.changelog.published` event reads (default `https://last9.io/rss.xml`) |
+| `LAST9_DOCS_INDEX_URL`       | *(unset)*            | **For QA only; never set in production.** Overrides the docs index URL `search_docs` reads (default `https://last9.io/docs-index.json`) |
+| `LAST9_DOCS_INDEX_TTL`       | `1h`                 | **For QA only; never set in production.** Go duration (e.g. `30s`, `0s`) after which `search_docs` refreshes its cached docs index; an invalid or negative value keeps `1h` |
 | `LAST9_API_HOST`             | `app.last9.io`       | Override the API host, also used for dashboard deep links. A bare `host[:port]`; a scheme or path is a startup error |
+| `LAST9_EVENTS_CURSOR_KEY`    | random per process   | Signs event cursors. Standard base64 of exactly 32 bytes (`openssl rand -base64 32`); anything else is a startup error. Use a different value for each key. Unset, cursors stop working when the server restarts |
+| `LAST9_EVENTS_WEBHOOK_KEY`   | random per process   | Encrypts the caller token stored with a webhook subscription. Same format. To keep deliveries working after a restart, set `LAST9_EVENTS_CURSOR_KEY` too; otherwise they stop until the client subscribes again |
+| `LAST9_CONFIRMATION_KEY`     | random per process   | Signs confirmation prompts (deletes and switching a loop to live) and service choices. Same format |
 | `LAST9_TOOLSETS`             | all tools            | Comma-separated toolsets to expose (`logs`, `traces`, `replay`, `metrics`, `alerts`, `dashboards`, `loops`, `profiles`, `rum`, `grafana`, `investigate`, `all`). Alias: `LAST9_MCP_TOOLSETS` |
 | `LAST9_MCP_READ_ONLY`        | `false`              | Set `true` to serve only read-only tools; see [Read-only mode](#read-only-mode). A value that is not a boolean is a startup error. Alias: `LAST9_READ_ONLY` |
 | `LAST9_MCP_ALLOW_WRITE_TOOLS`| —                    | Comma-separated write tools still served in read-only mode. Alias: `LAST9_ALLOW_WRITE_TOOLS` |
-| `LAST9_DISABLE_ELICITATION`  | `false`              | Set `true` to disable server-side questions and destructive-delete confirmation prompts. Clients without MCP elicitation support keep their existing behavior |
+| `LAST9_DISABLE_ELICITATION`  | `false`              | Set `true` to disable server-side questions and delete confirmation prompts. Clients without MCP elicitation support keep their existing delete behavior; `set_loop_lifecycle` refuses `action_mode=live` unless the client confirms via form elicitation |
 | `LAST9_MAX_GET_LOGS_ENTRIES` | `5000`               | Max entries for chunked `get_logs` requests |
 | `LAST9_USE_LOG_SEARCH_API`   | `false`              | Set `true` to answer `get_logs` and `get_service_logs` with one server-side search call instead of client-side chunking. Each call gets 90 seconds, then returns advice to narrow the window; a 502 or 503 is retried once within it |
 | `LAST9_DEBUG_CHUNKING`       | `false`              | Set `true` to log chunk-planning details for `get_logs`, `get_service_logs`, `get_traces` |
@@ -307,7 +335,7 @@ last9-mcp --read-only --allow-write-tools=acknowledge_alert,mute_alert_group
 - `--http` mode and `dump-tools` honor the same flags and env vars: `go run . dump-tools --read-only` prints the read-only surface, with the server instructions it serves in `instructions`.
 - Read tools' descriptions, schemas and results, and the server instructions, never name a hidden write tool. An allowed write tool can still name its hidden siblings (`create_alert` creates a disabled rule that `patch_alert` enables), so allow such pairs together.
 
-Clients that advertise MCP form elicitation are asked to confirm destructive `delete_*` calls before Last9 is changed. Declining or dismissing the prompt sends no delete request. The confirmation state is signed and bound to the tool arguments; clients without form elicitation continue to rely on tool annotations and the calling agent's approval flow. In `--http` mode only 2026-07-28 clients, which send capabilities with each request, are asked; the stateless HTTP transport cannot elicit from older clients, so their deletes run without a server prompt. A confirmation is one-time and held in the issuing process: behind a load balancer with several replicas, route a client's calls to one replica, or a confirmation answered on another replica is rejected and nothing is deleted. Set `--disable_elicitation` or `LAST9_DISABLE_ELICITATION=true` when the client already provides its own destructive-action confirmation and a second prompt is undesirable.
+Clients that advertise MCP form elicitation are asked to confirm destructive `delete_*` calls, and `set_loop_lifecycle` calls that switch a loop to live, before Last9 is changed. Declining or dismissing the prompt changes nothing. The confirmation state is signed and bound to the tool arguments. For `delete_*`, clients without form elicitation continue to rely on tool annotations and the calling agent's approval flow, and `--disable_elicitation` / `LAST9_DISABLE_ELICITATION=true` disables the prompt when the client already provides its own. For `set_loop_lifecycle`, switching a loop to `action_mode=live` requires form elicitation: clients without it (including pre-2026-07-28 clients over `--http`) or servers started with `--disable_elicitation` refuse the change even when `confirm_live: true` and return the Last9 UI link so the user can switch it there. In `--http` mode only 2026-07-28 clients, which send capabilities with each request, are asked. A confirmation is one-time and held in the issuing process: behind a load balancer with several replicas, route a client's calls to one replica, or a confirmation answered on another replica is rejected and nothing is changed.
 
 When `get_service_logs` finds no data for a non-exact service name and the catalog returns two or three close matches, clients that advertise MCP form elicitation are asked to choose the intended service or “None of these.” Accepting a service retries the read with that exact name. Declining, dismissing, or choosing “None of these” runs no additional query. The choice state is signed, one-time, expiring, and bound to the original arguments; clients without form elicitation receive the existing empty-result guidance unchanged. The same `--disable_elicitation` flag disables these questions.
 
@@ -487,7 +515,7 @@ CI checks [four token budgets](.github/tare/tare.config.json) and verifies the d
 
 | Tool catalog | Writes enabled | Read-only |
 | --- | ---: | ---: |
-| Standard | 77,400 | 55,800 |
+| Standard | 79,100 | 56,600 |
 | Code Mode | 25,000 | 3,000 |
 
 Each pull request gets an Actions summary comparing the proposed merge with its base. It shows the cost of each catalog, the remaining budget and the largest changes by tool or schema field. For same-repository PRs, CI updates one comment when costs change or a budget fails. Fork and Dependabot PRs get the summary only.
@@ -507,6 +535,8 @@ export LAST9_PORT=8080
 ```
 
 Server starts at `http://localhost:8080/mcp`.
+
+To keep event cursors and webhook subscriptions across restarts, set both `LAST9_EVENTS_CURSOR_KEY` and `LAST9_EVENTS_WEBHOOK_KEY`. If you run more than one replica, give every replica the same keys.
 
 ### Test with curl
 
@@ -618,6 +648,7 @@ Each row carries `fingerprint` (8 hex chars hashing `exception_type:service_name
 ### get_service_summary
 
 - `start_time_iso` / `end_time_iso` (string, optional)
+- `service_name` (string, optional): Exact service name; surrounding spaces are trimmed. Omit or leave empty to rank every service; a blank value is refused. Returns counts only; `get_service_performance_details` has latency, apdex and error rate.
 - `env` (string, optional): PromQL regex. Defaults to `.*`. Exact match needs anchors (e.g. `^prod$`).
 - `sort_by` (string, optional): `request_count` (default), `throughput_rpm`, `http_4xx_count`, `http_5xx_count`, or `grpc_error_count`.
 - `limit` (integer, optional): Max ranked rows. Omit or 0 means 10; values above 100 clamp to 100.
@@ -717,7 +748,7 @@ Returns a per-series summary by default: `points`, `missing_points` (availabilit
 - `lookback_minutes` (float, optional): Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional)
 
-When no window is given and `match_query` names one metric (`metric{...}` or `{__name__="metric"}`), an empty 60-minute result is retried once over 4 days; a second text block says which window the result covers.
+When no ISO bounds are given, `lookback_minutes` is unset or 60, and `match_query` names one metric (`metric{...}` or `{__name__="metric"}`), an empty 60-minute result is retried once over 4 days; a second text block says which window the result covers.
 
 ### prometheus_labels
 
@@ -725,7 +756,7 @@ When no window is given and `match_query` names one metric (`metric{...}` or `{_
 - `lookback_minutes` (float, optional): Default: 60.
 - `start_time_iso` / `end_time_iso` (string, optional)
 
-Retries an empty single-metric lookup over 4 days, like `prometheus_label_values`.
+Retries an empty single-metric lookup over 4 days, like `prometheus_label_values`. A result holding only `__name__` counts as empty.
 
 ### get_logs
 
@@ -786,7 +817,7 @@ Both thresholds must hold, so a high-volume template whose frequency did not cha
 
 - `query` (string, optional): Name to rank by; adds `similarity` (percent, word order ignored) and sorts by it, then name.
 - `env` / `index` (string, optional): Exact environment and physical index filters.
-- `lookback_minutes` (number, optional): Default: 60. With no window and nothing found, retried once over 4 days (noted).
+- `lookback_minutes` (number, optional): Default: 60. Unset or 60, with no ISO bounds and nothing found, retried once over 4 days (noted).
 - `start_time_iso` / `end_time_iso` (string, optional)
 - `limit` (integer, optional): 1-100, default 10. `total` counts every matching service; `truncated` says `limit` cut the rows.
 - `datasource` (string, optional)
@@ -918,11 +949,13 @@ Returns the trace service's `investigation-evidence/v1` envelope unchanged; the 
 
 Broad results over 30,000 bytes are refused; narrow the window or add a service, environment, or event-name filter. `lookback_minutes` must be positive when provided.
 
+Each event carries `summary` (its `summary` label, else `title`, else `commit_message`) and `change_comment` (`change_comment`, else `comment`); an event with no summary label has `summary_missing: true`.
+
 ### analyze_change_impact
 
 Pass exactly one of `change_event` or `service` + `timestamp`.
 
-- `change_event` (object, optional): One element of `get_change_events` `change_events[]`, unchanged. Uses `metric.service_name` (falling back to legacy `metric.service`), `metric.deployment_environment` and the earliest `values[].timestamp` as fractional Unix seconds.
+- `change_event` (object, optional): One element of `get_change_events` `change_events[]`, unchanged. Uses `metric.service_name` (falling back to legacy `metric.service`), `metric.deployment_environment` and the earliest `values[].timestamp` as fractional Unix seconds. Its `summary` and `change_comment` (else the same labels) are echoed in the report as `change_summary` and `change_comment`.
 - `service` (string, optional): Required with `timestamp` when `change_event` is omitted.
 - `timestamp` (string, optional): RFC3339 or unix seconds, rounded down to the minute.
 - `env` (string, optional): Exact environment. Default: the event's, else all.
@@ -998,14 +1031,14 @@ No MCP tool deletes or edits a KPI (use the Last9 UI), so confirm name, query an
 
 - `start_time` (integer or string, required): Start of the range (inclusive): Unix epoch seconds (`1718000000`) or RFC3339 (`2024-06-10T06:13:20Z`). Epoch milliseconds, microseconds and nanoseconds are converted to seconds; values before 2000-01-01 are rejected. There is no default window: a call without `start_time` or `end_time` returns an error naming them.
 - `end_time` (integer or string, required): End of the range (inclusive), in the same formats.
-- `step` (integer, required): Resolution in seconds between samples. The number of samples `(floor((end_time - start_time) / step) + 1)` is capped at 100. Each sample is one upstream call for the rule's state at its timestamp (lookback `min(step, 3600)` seconds), so a firing that starts and resolves between two samples is missed; to answer "did it fire", use the smallest allowed step, `floor((end_time - start_time) / 100) + 1` (the minimum the tool's too-many-samples error also suggests). Samples are fetched 5 at a time, and the tool returns an error with retry guidance if they take longer than 60s.
+- `step` (integer or duration string such as `"5m"`, optional): Resolution in seconds between samples. When omitted, the step gives about 25 samples (at least 60s, or the whole span when it is under a minute), but no more than 3600s unless the 100-sample cap needs a wider one, and always ends with a sample at `end_time`. An explicit `0` is rejected. The number of samples `(floor((end_time - start_time) / step) + 1)` is capped at 100: a finer step is raised to `floor((end_time - start_time) / 100) + 1` and a note says so. Each sample is one upstream call for the rule's state at its timestamp (lookback `min(step, 3600)` seconds), so a firing that starts and resolves between two samples is missed, and any step over 3600s adds a note that the range should be split; to answer "did it fire", use the smallest allowed step, `floor((end_time - start_time) / 100) + 1`. Samples are fetched 5 at a time. If they take longer than 60s, the fetched samples are returned with a partial-result note and unfetched timestamps are omitted; if none were fetched, the tool returns an error with retry guidance.
 - `alert_group_id` (string, optional): Filter by alert group ID.
 - `rule_name` (string, optional): Regex filter on rule name.
 - `alert_group_name` (string, optional): Regex filter on alert group name.
 - `label_filters` (string, optional): Exact label matches as comma-separated `key=value` pairs, e.g. `cluster=prod,env=staging` (`key:value` is also accepted). Regex (`=~`), negation (`!=`, `!~`) and alternatives (`a|b`) are rejected: make one call per value.
 - `state` (string, optional): Filter by state (e.g. `firing`).
 
-Returns a JSON map of `rule_id -> [{timestamp, is_firing}]`. A timestamp at which a rule is absent from the upstream response is reported as `is_firing=0` — this means "not observed as firing", not a confirmed normal state.
+Returns a JSON map of `rule_id -> [{timestamp, is_firing}]`. A timestamp at which a rule is absent from the upstream response is reported as `is_firing=0` — this means "not observed as firing", not a confirmed normal state. Filters that match no rule return `{}` without an error. Adjustments (a coarsened step, an `end_time` up to 15 minutes in the future clamped to now), lookback gaps and partial results are reported in a second `Note:` text block.
 
 ### get_notification_channels
 

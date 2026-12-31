@@ -1,6 +1,7 @@
 package grafana
 
 import (
+	"bytes"
 	"encoding/json"
 	"sort"
 )
@@ -148,38 +149,47 @@ type TargetSummary struct {
 
 // Known query panel types. Panels of any other type render as "rowCount-n
 // additional panels" so a plugin panel's JSON survives without us modeling it.
-func knownPanelTypes() map[string]bool {
-	return map[string]bool{
-		"graph": true, "timeseries": true, "table": true, "stat": true,
-		"gauge": true, "bargauge": true, "piechart": true, "heatmap": true,
-		"logs": true, "trace": true, "state-timeline": true, "status-history": true,
-		"candlestick": true, "trend": true,
-	}
+var knownPanelTypes = map[string]bool{
+	"graph": true, "timeseries": true, "table": true, "stat": true,
+	"gauge": true, "bargauge": true, "piechart": true, "heatmap": true,
+	"logs": true, "trace": true, "state-timeline": true, "status-history": true,
+	"candlestick": true, "trend": true,
 }
 
 // datasourceRef reduces Grafana's flexible datasource field (a bare uid string,
 // or {"type":..., "uid":...}) to a single stable string: "type/uid". Empty when
 // the panel inherits the default datasource.
 func datasourceRef(raw json.RawMessage) string {
-	if len(raw) == 0 || string(raw) == "null" {
+	if len(raw) == 0 {
 		return ""
 	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return s
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return string(raw)
 	}
-	var obj struct {
-		Type string `json:"type"`
-		UID  string `json:"uid"`
+	if len(trimmed) == 4 && string(trimmed) == "null" {
+		return ""
 	}
-	if err := json.Unmarshal(raw, &obj); err == nil {
-		switch {
-		case obj.Type != "" && obj.UID != "":
-			return obj.Type + "/" + obj.UID
-		case obj.Type != "":
-			return obj.Type
-		default:
-			return obj.UID
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err == nil {
+			return s
+		}
+	case '{':
+		var obj struct {
+			Type string `json:"type"`
+			UID  string `json:"uid"`
+		}
+		if err := json.Unmarshal(trimmed, &obj); err == nil {
+			switch {
+			case obj.Type != "" && obj.UID != "":
+				return obj.Type + "/" + obj.UID
+			case obj.Type != "":
+				return obj.Type
+			default:
+				return obj.UID
+			}
 		}
 	}
 	return string(raw)
@@ -236,7 +246,6 @@ func summarizeDashboard(d Dashboard) DashboardSummary {
 			})
 		}
 	}
-	known := knownPanelTypes()
 	unsupported := make(map[string]bool)
 	var walk func([]Panel)
 	walk = func(panels []Panel) {
@@ -245,7 +254,7 @@ func summarizeDashboard(d Dashboard) DashboardSummary {
 				walk(p.Panels)
 				continue
 			}
-			if !known[p.Type] {
+			if !knownPanelTypes[p.Type] {
 				unsupported[p.Type] = true
 			}
 			sum.Panels = append(sum.Panels, summarizePanel(p))

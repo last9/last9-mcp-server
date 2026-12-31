@@ -38,6 +38,13 @@ func loopNotFoundResult(id string) *mcp.CallToolResult {
 	return utils.ToolErrorResult(fmt.Sprintf("loop %q not found; list_loops lists loop ids", id))
 }
 
+// roleRefusedResult is how Loops writes report a 403: the API capped the
+// caller's role (a viewer, say), the write did not happen and a retry cannot help.
+func roleRefusedResult(verb, done, reason string) *mcp.CallToolResult {
+	return utils.ToolErrorResult(fmt.Sprintf("Your Last9 role lacks permission to %s this loop: %s; nothing was %s. Ask an org admin to %s it or grant access.",
+		verb, reason, done, verb))
+}
+
 func isUpstreamStatus(err error, status int) bool {
 	var upstream *utils.UpstreamHTTPError
 	return errors.As(err, &upstream) && upstream.StatusCode == status

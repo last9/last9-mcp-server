@@ -17,6 +17,7 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/signingkeys"
 	"last9-mcp/internal/telemetry/logs"
 	"last9-mcp/internal/toolsets"
 )
@@ -63,6 +64,42 @@ func TestServiceDisambiguationElicitsAndContinuesWithChoice(t *testing.T) {
 }
 
 func TestRegisteredServiceDisambiguationRoundTrip(t *testing.T) {
+	session := connectServiceLogsSession(t, models.Config{
+		SigningKeys: signingkeys.Keys{Confirmation: signingkeys.Key{Bytes: []byte("test-confirmation-key")}},
+	})
+	first, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_service_logs", Arguments: map[string]any{"service_name": "checkout"}})
+	if err != nil || !first.NeedsInput() {
+		t.Fatalf("first=%#v err=%v", first, err)
+	}
+	second, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "get_service_logs", Arguments: map[string]any{"service_name": "checkout"}, RequestState: first.RequestState,
+		InputResponses: mcp.InputResponseMap{serviceChoiceRequest: &mcp.ElicitResult{Action: "accept", Content: map[string]any{serviceChoiceRequest: "checkout-api"}}},
+	})
+	if err != nil || second.NeedsInput() || !strings.Contains(toolResultText(second), `"count":1`) {
+		t.Fatalf("second=%#v err=%v", second, err)
+	}
+}
+
+func TestConfirmationStateUsesConfirmationKey(t *testing.T) {
+	cfg := models.Config{
+		RefreshToken: "test-refresh-token",
+		SigningKeys:  signingkeys.Keys{Confirmation: signingkeys.Key{Bytes: []byte("test-confirmation-key")}},
+	}
+	session := connectServiceLogsSession(t, cfg)
+	first, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_service_logs", Arguments: map[string]any{"service_name": "checkout"}})
+	if err != nil || !first.NeedsInput() {
+		t.Fatalf("first=%#v err=%v", first, err)
+	}
+	if _, ok := parseServiceChoiceState(first.RequestState, cfg.SigningKeys.Confirmation.Bytes); !ok {
+		t.Fatal("state was not signed with the confirmation key")
+	}
+	if _, ok := parseServiceChoiceState(first.RequestState, []byte(cfg.RefreshToken)); ok {
+		t.Fatal("state was signed with the refresh token")
+	}
+}
+
+func connectServiceLogsSession(t *testing.T, cfg models.Config) *mcp.ClientSession {
+	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case constants.EndpointLogSearch:
@@ -88,13 +125,10 @@ func TestRegisteredServiceDisambiguationRoundTrip(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	server := newRegisterTestServer(t)
-	cfg := models.Config{
-		APIBaseURL:      upstream.URL,
-		RefreshToken:    "test-key",
-		UseLogSearchAPI: true,
-		TokenManager:    &auth.TokenManager{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)},
-		ToolFilter:      toolsets.Filter{Tools: toolsets.Set{"get_service_logs": {}}},
-	}
+	cfg.APIBaseURL = upstream.URL
+	cfg.UseLogSearchAPI = true
+	cfg.TokenManager = &auth.TokenManager{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)}
+	cfg.ToolFilter = toolsets.Filter{Tools: toolsets.Set{"get_service_logs": {}}}
 	if _, err := registerTools(server, cfg, upstream.Client()); err != nil {
 		t.Fatal(err)
 	}
@@ -113,17 +147,7 @@ func TestRegisteredServiceDisambiguationRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
-	first, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_service_logs", Arguments: map[string]any{"service_name": "checkout"}})
-	if err != nil || !first.NeedsInput() {
-		t.Fatalf("first=%#v err=%v", first, err)
-	}
-	second, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "get_service_logs", Arguments: map[string]any{"service_name": "checkout"}, RequestState: first.RequestState,
-		InputResponses: mcp.InputResponseMap{serviceChoiceRequest: &mcp.ElicitResult{Action: "accept", Content: map[string]any{serviceChoiceRequest: "checkout-api"}}},
-	})
-	if err != nil || second.NeedsInput() || !strings.Contains(toolResultText(second), `"count": 1`) {
-		t.Fatalf("second=%#v err=%v", second, err)
-	}
+	return session
 }
 
 func TestServiceDisambiguationPreservesLegacyResult(t *testing.T) {

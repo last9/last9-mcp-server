@@ -101,6 +101,14 @@ type toolGate struct {
 	callTimeout time.Duration // overall deadline of one tool call
 }
 
+var boundedLogTools = toolsets.Set{
+	"get_emerging_log_patterns":       {},
+	"get_log_attributes_for_pipeline": {},
+	"get_log_patterns":                {},
+	"get_logs":                        {},
+	"get_service_logs":                {},
+}
+
 func newToolGate(filter toolsets.Filter) *toolGate {
 	return &toolGate{
 		filter:      filter,
@@ -122,6 +130,13 @@ func (g *toolGate) admit(tool *mcp.Tool) bool {
 	g.served[tool.Name] = struct{}{}
 	g.servedOrder = append(g.servedOrder, tool.Name)
 	return true
+}
+
+func (g *toolGate) callTimeoutFor(name string) time.Duration {
+	if boundedLogTools.Allows(name) && g.callTimeout > constants.LogToolTimeoutBudget {
+		return constants.LogToolTimeoutBudget
+	}
+	return g.callTimeout
 }
 
 // checkAllowWrite fails when an --allow-write-tools name is not a registered
@@ -226,7 +241,7 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 	gate.pending = append(gate.pending, func() error {
 		readOnly := gate.readOnly[tool.Name]
 		if gate.codeMode && readOnly {
-			wrapped := withCallDeadline(gate.callTimeout, true, handler)
+			wrapped := withCallDeadline(gate.callTimeoutFor(tool.Name), true, handler)
 			entry, err := buildCodeModeEntry(tool, wrapped, gate.served.Allows)
 			if err != nil {
 				return err
@@ -237,8 +252,10 @@ func registerIfAllowed[In, Out any](server *last9mcp.Last9MCPServer, gate *toolG
 			}
 			return registerTool(server, tool, wrapped, gate.served.Allows)
 		}
-		wrapped := withCallDeadline(gate.callTimeout, readOnly, handler)
-		if !gate.disableElicitation && tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_") {
+		wrapped := withCallDeadline(gate.callTimeoutFor(tool.Name), readOnly, handler)
+		_, prompted := any(new(In)).(promptedWrite)
+		deletes := tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint && strings.HasPrefix(tool.Name, "delete_")
+		if prompted || (!gate.disableElicitation && deletes) {
 			wrapped = confirmDestructiveWrite(gate.confirmer, tool.Name, wrapped, targetResolvers...)
 		}
 		return registerTool(server, tool, wrapped, gate.served.Allows)
@@ -550,7 +567,11 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	gate := newToolGate(cfg.ToolFilter)
 	gate.codeMode = cfg.CodeMode
 	gate.codeModeDirect = cfg.CodeModeDirectTools
-	gate.confirmer.key = []byte(cfg.RefreshToken)
+	gate.confirmer.key = cfg.SigningKeys.Confirmation.Bytes
+	gate.confirmer.disableElicitation = cfg.DisableElicitation
+	gate.confirmer.noElicitationRefuse = map[string]func(json.RawMessage) *mcp.CallToolResult{
+		"set_loop_lifecycle": loops.NoElicitationLiveRefusal(cfg),
+	}
 	gate.disableElicitation = cfg.DisableElicitation
 	var regErr error
 	reg := func(err error) {
@@ -869,6 +890,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "create_notification_channel",
 		Annotations: writeTool("Create Notification Channel", false, false),
 		Description: prompts.CreateNotificationChannelDescription,
+		InputSchema: alerting.CreateNotificationChannelInputSchema(),
 	}, "get_notification_channels with scope=channels, looking for a channel with the name you passed",
 		alerting.NewCreateNotificationChannelHandler(client, cfg)))
 
@@ -1280,38 +1302,45 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetLoopDescription,
 	}, loops.NewGetLoopHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_loop_run",
+		Annotations: readOnlyTool("Get Loop Run"),
+		Description: prompts.GetLoopRunDescription,
+	}, loops.NewGetLoopRunHandler(client, cfg)))
+
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_loop",
 		Annotations: writeTool("Create Loop", false, false),
 		Description: prompts.CreateLoopDescription,
-	}, "get_loop for the returned loop_id",
+	}, "list_loops with query set to the loop name",
 		loops.NewCreateLoopHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_alert_investigation_loop",
 		Annotations: writeTool("Create Alert Investigation Loop", false, false),
 		Description: prompts.CreateAlertInvestigationLoopDescription,
-	}, "get_loop for the returned loop_id",
+	}, "list_loops with query set to the loop name",
 		loops.NewCreateAlertInvestigationLoopHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_dashboard_report_loop",
 		Annotations: writeTool("Create Dashboard Report Loop", false, false),
 		Description: prompts.CreateDashboardReportLoopDescription,
-	}, "get_loop for the returned loop_id",
+	}, "list_loops with query set to the loop name",
 		loops.NewCreateDashboardReportLoopHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "create_alert_health_loop",
 		Annotations: writeTool("Create Alert Health Loop", false, false),
 		Description: prompts.CreateAlertHealthLoopDescription,
-	}, "get_loop for the returned loop_id",
+	}, "list_loops with query set to the loop name",
 		loops.NewCreateAlertHealthLoopHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "update_loop",
 		Annotations: writeTool("Update Loop", false, true),
 		Description: prompts.UpdateLoopDescription,
+		InputSchema: loops.UpdateLoopInputSchema(),
 	}, "get_loop for loop_id; its name, description, throttle and version show whether the change landed",
 		loops.NewUpdateLoopHandler(client, cfg)))
 
@@ -1322,12 +1351,33 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	}, "get_loop for loop_id; its status, enabled, action_mode and version show whether the change landed",
 		loops.NewSetLoopLifecycleHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "list_loop_runbooks",
+		Annotations: readOnlyTool("List Loop Runbooks"),
+		Description: prompts.ListLoopRunbooksDescription,
+	}, loops.NewListLoopRunbooksHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "preview_loop",
+		Annotations: writeTool("Preview Loop", false, false),
+		Description: prompts.PreviewLoopDescription,
+		InputSchema: loops.PreviewLoopInputSchema(),
+	}, "list_loops to confirm no draft was saved",
+		loops.NewPreviewLoopHandler(client, cfg)))
+
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "run_loop",
 		Annotations: writeTool("Run Loop", false, false),
 		Description: prompts.RunLoopDescription,
 	}, "get_loop for loop_id; its last_run shows whether the run started",
 		loops.NewRunLoopHandler(client, cfg)))
+
+	reg(registerWriteTool(server, gate, &mcp.Tool{
+		Name:        "run_loop_runbook",
+		Annotations: writeTool("Run Loop Runbook", false, false),
+		Description: prompts.RunLoopRunbookDescription,
+	}, "list_loops or get_loop to confirm the runbook's last_run started",
+		loops.NewRunLoopRunbookHandler(client, cfg)))
 
 	reg(registerWriteTool(server, gate, &mcp.Tool{
 		Name:        "delete_loop",

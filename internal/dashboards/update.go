@@ -22,6 +22,8 @@ func NewUpdateDashboardHandler(client *http.Client, cfg models.Config) func(cont
 		if err := validateID(args.ID); err != nil {
 			return nil, nil, err
 		}
+		var changeNote string
+		args.Dashboard, changeNote = bucketTimeCharts(args.Dashboard)
 		if err := validateDashboardRequest(args.Dashboard); err != nil {
 			return nil, nil, err
 		}
@@ -68,6 +70,6 @@ func NewUpdateDashboardHandler(client *http.Client, cfg models.Config) func(cont
 		if err != nil {
 			return nil, nil, utils.MarkUnusableWriteResponse(fmt.Errorf("updated dashboard could not be encoded: %w", err))
 		}
-		return textResultWithDashboardLink(dlBuilder, withDashboardLockState(storedBody), args.ID), nil, nil
+		return textResultWithDashboardLink(dlBuilder, withChangeNote(withDashboardLockState(storedBody), changeNote), args.ID), nil, nil
 	}
 }

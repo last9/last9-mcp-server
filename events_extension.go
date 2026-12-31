@@ -2,9 +2,10 @@ package main
 
 import (
 	"context"
-	"net/http"
+	"fmt"
 	"strings"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/events"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/toolsets"
@@ -20,6 +21,19 @@ func supportsEventsProtocol(protocolVersion string) bool {
 	return protocolVersion >= eventsProtocolVersion
 }
 
+// eventsProtocolRequiredError tells a pre-2026-07-28 client which header to send.
+// It is not -32601 because go-sdk replaces that code's message, dropping the hint.
+func eventsProtocolRequiredError(method string) *jsonrpc.Error {
+	return events.NewEventsError(
+		events.CodeUnsupported,
+		fmt.Sprintf("method %q requires Mcp-Protocol-Version: %s", method, eventsProtocolVersion),
+		map[string]string{
+			"header":                  "Mcp-Protocol-Version",
+			"requiredProtocolVersion": eventsProtocolVersion,
+		},
+	)
+}
+
 type eventRegistration struct {
 	server   *last9mcp.Last9MCPServer
 	cfg      models.Config
@@ -28,7 +42,7 @@ type eventRegistration struct {
 }
 
 func registerEvents(in eventRegistration) (*events.Manager, error) {
-	manager := events.NewManager(http.DefaultClient, in.cfg, in.served)
+	manager := events.NewManager(auth.GetHTTPClient(), in.cfg, in.served)
 	methods := eventMethodRegistration{
 		server:         in.server.Server,
 		manager:        manager,
@@ -64,13 +78,21 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		return err
 	}
 
+	if err := mcp.AddReceivingCustomMethod(in.server, "events/subscriptions/list", func(
+		ctx context.Context, _ *mcp.ServerSession, _ *events.ListSubscriptionsParams,
+	) (*events.ListSubscriptionsResult, error) {
+		return in.manager.ListSubscriptions(ctx)
+	}); err != nil {
+		return err
+	}
+
 	if err := mcp.AddReceivingCustomMethod(in.server, "events/poll", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.PollEventsParams,
 	) (*events.PollEventsResult, error) {
 		if params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing params"}
 		}
-		return in.manager.Poll(ctx, params)
+		return in.manager.PollBounded(ctx, params)
 	}); err != nil {
 		return err
 	}
@@ -92,33 +114,55 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		return err
 	}
 
-	if !in.allowMutations {
-		return nil
-	}
-
 	if err := mcp.AddReceivingCustomMethod(in.server, "events/subscribe", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.SubscribeEventsParams,
 	) (*events.SubscribeEventsResult, error) {
+		if !in.allowMutations {
+			return nil, events.WebhookReadOnlyError()
+		}
 		if params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing params"}
 		}
-		return in.manager.Subscribe(ctx, params)
+		res, err := in.manager.Subscribe(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		in.registry.startWebhookDispatcher()
+		return res, nil
 	}); err != nil {
 		return err
+	}
+
+	if in.allowMutations {
+		if err := mcp.AddReceivingCustomMethod(in.server, "events/test", func(
+			ctx context.Context, _ *mcp.ServerSession, params *events.TestEventParams,
+		) (*events.TestEventResult, error) {
+			return in.manager.TestSubscription(ctx, params)
+		}); err != nil {
+			return err
+		}
 	}
 
 	return mcp.AddReceivingCustomMethod(in.server, "events/unsubscribe", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.UnsubscribeEventsParams,
 	) (*events.UnsubscribeEventsResult, error) {
+		if !in.allowMutations {
+			return nil, events.WebhookReadOnlyError()
+		}
 		return in.manager.Unsubscribe(ctx, params)
 	})
 }
 
 func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method == "events/stream" && req.GetID().IsValid() && mcp.HasParams(req) {
+			if params, ok := req.GetParams().(*events.StreamEventsParams); ok && params != nil && params.SubscriptionID == nil {
+				params.SubscriptionID = req.GetID().Raw()
+			}
+		}
 		extra := req.GetExtra()
 		if extra != nil && extra.Header != nil {
-			if header := strings.TrimSpace(extra.Header.Get(events.EventNameHeader)); header != "" {
+			if header := extra.Header.Get(events.EventNameHeader); strings.TrimSpace(header) != "" {
 				var target string
 				if mcp.HasParams(req) {
 					switch p := req.GetParams().(type) {
@@ -130,8 +174,8 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 						target = p.Name
 					}
 				}
-				if target != "" && header != strings.TrimSpace(target) {
-					return nil, events.NewEventsError(events.CodeInvalidParams, "Mcp-Name header does not match params.name")
+				if errMsg := validateMcpNameHeader(header, target); errMsg != "" {
+					return nil, events.NewEventsError(events.CodeHeaderMismatch, errMsg)
 				}
 			}
 		}
@@ -146,7 +190,7 @@ func eventsCapabilitiesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 			protocolVersion = versioned.ProtocolVersion()
 		}
 		if strings.HasPrefix(method, "events/") && !supportsEventsProtocol(protocolVersion) {
-			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "method not found"}
+			return nil, eventsProtocolRequiredError(method)
 		}
 		result, err := next(ctx, method, req)
 		if err != nil {

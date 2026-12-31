@@ -9,7 +9,7 @@
 {{- $alertRules := tools "get_alert_groups" "get_alert_config" "get_entity_alert_rules" "get_entity_kpis" "get_notification_channels" -}}
 {{- $dashboards := tools "list_dashboards" "list_dashboard_snapshots" "grafana_search_dashboards" "grafana_list_folders" "grafana_list_folder_dashboards" -}}
 {{- $dashboardReads := tools "get_dashboard" "get_dashboard_snapshot" "grafana_get_dashboard" -}}
-{{- $loops := tools "get_loops_status" "list_loop_templates" "list_loops" "get_loop" -}}
+{{- $loops := tools "get_loops_status" "list_loop_templates" "list_loops" "list_loop_runbooks" "get_loop" "get_loop_run" -}}
 {{- $serviceProfile := tools "get_service_profile" -}}
 {{- $health := tools "get_service_summary" "get_service_performance_details" "get_service_operations_summary" "get_service_dependency_graph" -}}
 {{- $alerts := tools "get_alerts" "get_alert_rule_state" -}}
@@ -25,7 +25,7 @@
 {{- $raw := tools "get_logs" "get_traces" -}}
 {{- $logInventory := "" -}}
 {{- with $metricNames}}{{$raw = tools "prometheus_range_query" "prometheus_instant_query" "get_logs" "get_traces"}}{{else}}{{$logInventory = tools "prometheus_instant_query"}}{{end -}}
-{{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" "create_alert_group" "create_loop" "create_alert_investigation_loop" "create_dashboard_report_loop" "create_alert_health_loop" -}}
+{{- $create := tools "create_dashboard" "create_alert" "create_kpi" "create_notification_channel" "create_alert_from_chart" "create_alert_group" -}}
 {{- $validate := tools "validate_dashboard" "preview_dashboard" -}}
 {{- $alertValidate := tools "validate_alert_expression" -}}
 {{- $alertDesign := tools "recommend_alert_config" "describe_alert_chart" -}}
@@ -36,9 +36,11 @@
 {{- $addDropRule := tools "add_drop_rule" -}}
 {{- $addRemappingRule := tools "add_remapping_rule" -}}
 {{- $destructive := tools "update_dashboard" "patch_dashboard" "delete_dashboard" "delete_dashboard_snapshot" "update_alert" "patch_alert" "delete_alert" "mute_alert_group" "detach_notification_channel" "delete_notification_channel" -}}
+{{- $loopCreate := tools "create_loop" "create_alert_investigation_loop" "create_dashboard_report_loop" "create_alert_health_loop" -}}
 {{- $updateLoop := tools "update_loop" -}}
+{{- $runLoop := tools "run_loop" "run_loop_runbook" -}}
+{{- $previewLoop := tools "preview_loop" -}}
 {{- $loopLifecycle := tools "set_loop_lifecycle" -}}
-{{- $runLoop := tools "run_loop" -}}
 {{- $deleteLoop := tools "delete_loop" -}}
 Last9 observability for the caller's organization. Discover names first, answer with the most specific tool, and treat writes with care.
 {{- if or $overview $time}}
@@ -55,6 +57,9 @@ For today's date or dated bounds ("since 9am IST"), call {{.}}.
 
 ## Discover before you query
 Never guess service, environment, attribute, metric or label names, or dashboard ids; look them up and reuse the exact values.
+{{- if has "list_datasources"}}
+If the user names the exact datasource, pass it without listing datasources.
+{{- end}}
 {{- with $docs}}
 - Last9 documentation: {{.}}.
 {{- end}}
@@ -120,7 +125,7 @@ They return computed answers with the right scoping; reach for them before writi
 - Profiles: {{.}}.
 {{- end}}
 {{- with $rum}}
-- Frontend apps (RUM): web vitals, page routes, browser errors, sessions, requests and SDK setup: {{.}}. RUM apps are not APM services; list them first.
+- Frontend apps (RUM): {{.}}. RUM apps are not APM services; list them first.
 {{- end}}
 {{- with $coverage}}
 - Alert coverage gaps: {{.}}.
@@ -204,7 +209,7 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 - List existing remapping rules of the same type with {{.}} before adding one.
 {{- end}}
 {{- end}}
-{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule $updateLoop $loopLifecycle $runLoop $deleteLoop}}
+{{- if or $create $refine $claim $destructive $addDropRule $addRemappingRule $loopCreate $updateLoop $runLoop $previewLoop $loopLifecycle $deleteLoop}}
 
 ## Write tools
 {{- with $create}}
@@ -213,8 +218,14 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 {{- with tools "create_alert" "create_alert_from_chart"}}
 - Alert rules from {{.}} are created disabled{{with tools "patch_alert"}}; enable them with {{.}} after validating{{end}}.
 {{- end}}
-{{- with tools "create_loop" "create_alert_investigation_loop" "create_dashboard_report_loop" "create_alert_health_loop"}}
-- Loops from {{.}} are always draft, simulated and disabled; keep the returned loop_id and review it before any later lifecycle change.
+{{- if or $loopCreate $updateLoop}}
+- Loops: {{with $loopCreate}}create with {{.}}{{end}}{{if and $loopCreate $updateLoop}}; {{end}}{{with $updateLoop}}change with {{.}}{{end}}.
+{{- end}}
+{{- with $previewLoop}}
+- Preview a starter template or unsaved loop graph with {{.}} before creating it; nothing is saved.
+{{- end}}
+{{- if or $runLoop $loopLifecycle $deleteLoop}}
+- {{with $runLoop}}Dry-run a loop with {{.}}.{{end}}{{if and $runLoop (or $loopLifecycle $deleteLoop)}} {{end}}{{if or $loopLifecycle $deleteLoop}}Before {{with $loopLifecycle}}{{.}} makes {{if $runLoop}}it{{else}}a loop{{end}} live{{end}}{{if and $loopLifecycle $deleteLoop}} or {{end}}{{with $deleteLoop}}{{.}} removes {{if or $runLoop $loopLifecycle}}it{{else}}a loop{{end}}{{end}}, ask the user and wait for a yes; the request itself is not a yes.{{end}}
 {{- end}}
 {{- with tools "create_alert_from_chart"}}
 - An alert on a Discover chart uses {{.}} with a catalog signal_key{{with tools "create_alert" "create_kpi"}}; never {{.}} even if the user pastes PromQL{{end}}.
@@ -239,17 +250,5 @@ Search organization-provided AI knowledge with {{.}} when the user asks about th
 {{- end}}
 {{- with $addRemappingRule}}
 - {{.}} rewrites attributes on future logs or traces: confirm with the user first.
-{{- end}}
-{{- with $updateLoop}}
-- Edit an existing loop's name, description, parameters or throttle with {{.}} instead of deleting and recreating it.
-{{- end}}
-{{- with $loopLifecycle}}
-- Publish, enable or switch a loop to live with {{.}}; {{with $runLoop}}dry-run it with {{.}} first, and {{end}}pass confirm_live only after the user agrees to live actions.
-{{- end}}
-{{- with $runLoop}}
-- Run a loop with {{.}}; it dry-runs by default, so pass dry_run: false only when the user wants a real run.
-{{- end}}
-{{- with $deleteLoop}}
-- Delete a loop with {{.}} only after the user confirms.
 {{- end}}
 {{- end}}

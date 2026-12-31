@@ -17,6 +17,7 @@ import (
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 )
 
 // Matches the API's own cap, so an oversized window fails here with the reason.
@@ -94,18 +95,37 @@ func NewGetAlertOperationsSummaryHandler(client *http.Client, cfg models.Config)
 		}
 
 		api := last9api.NewClient(client, cfg)
-		summary, err := alerts.GetHealthSummary(ctx, api, in)
-		if err != nil {
-			return opsSummaryErrorResult(err)
+		var (
+			summary    alerts.GetHealthSummaryResponse
+			summaryErr error
+			hygiene    alerts.GetHygieneResponse
+			hygieneErr error
+		)
+		if args.IncludeRules {
+			g, gctx := errgroup.WithContext(ctx)
+			g.Go(func() error {
+				summary, summaryErr = alerts.GetHealthSummary(gctx, api, in)
+				return summaryErr
+			})
+			g.Go(func() error {
+				hygiene, hygieneErr = alerts.GetHygiene(gctx, api, alerts.GetHygieneInput{
+					From: in.From, To: in.To, Timezone: in.Timezone, Services: in.Services, Severities: in.Severities,
+				})
+				// Hygiene is optional: failing it must not cancel the summary request.
+				return nil
+			})
+			_ = g.Wait()
+		} else {
+			summary, summaryErr = alerts.GetHealthSummary(ctx, api, in)
+		}
+		if summaryErr != nil {
+			return opsSummaryErrorResult(summaryErr)
 		}
 		result := shapeOpsSummary(window, summary)
 
 		if args.IncludeRules {
-			hygiene, err := alerts.GetHygiene(ctx, api, alerts.GetHygieneInput{
-				From: in.From, To: in.To, Timezone: in.Timezone, Services: in.Services, Severities: in.Severities,
-			})
-			if err != nil {
-				result.Errors = append(result.Errors, opsError{Field: "rules", Error: err.Error()})
+			if hygieneErr != nil {
+				result.Errors = append(result.Errors, opsError{Field: "rules", Error: hygieneErr.Error()})
 			} else {
 				result.Rules = shapeOpsRules(hygiene)
 			}
