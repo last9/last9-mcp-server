@@ -185,3 +185,57 @@ func TestServiceOperationsSummary_ServerGRPCKeepsProtocol(t *testing.T) {
 		t.Fatalf("expected grpcServer URL identity, got %q", op.URL)
 	}
 }
+
+// An HTTP and a gRPC operation can share a span name; each must keep its own
+// protocol, metrics and link rather than merging or inheriting the other's.
+func TestServiceOperationsSummary_EqualSpanNamesAcrossProtocols(t *testing.T) {
+	tests := []struct {
+		name     string
+		category string
+		kind     string
+		httpType string
+		grpcType string
+	}{
+		{name: "server", category: "server", kind: "SPAN_KIND_SERVER", httpType: "httpServer", grpcType: "grpcServer"},
+		{name: "client", category: "http", kind: "SPAN_KIND_CLIENT", httpType: "httpClient", grpcType: "grpcClient"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			httpRow := map[string]string{"span_name": "Get", "span_kind": tt.kind}
+			grpcRow := map[string]string{"span_name": "Get", "span_kind": tt.kind, "rpc_system": "grpc"}
+			withQuantile := func(m map[string]string) map[string]string {
+				out := map[string]string{"quantile": "p95"}
+				for k, v := range m {
+					out[k] = v
+				}
+				return out
+			}
+			resp := callOpsSummaryHandler(t, map[string]string{
+				tt.category + "_throughput": opsSumRows(opsSumRow(httpRow, "10"), opsSumRow(grpcRow, "20")),
+				tt.category + "_respTime":   opsSumRows(opsSumRow(withQuantile(httpRow), "100"), opsSumRow(withQuantile(grpcRow), "200")),
+			}, "prod")
+			if len(resp.Operations) != 2 {
+				t.Fatalf("got %d operations, want 2: %+v", len(resp.Operations), resp.Operations)
+			}
+			want := map[string]struct {
+				throughput, p95 float64
+			}{
+				tt.httpType: {throughput: 10, p95: 100},
+				tt.grpcType: {throughput: 20, p95: 200},
+			}
+			for _, op := range resp.Operations {
+				w, ok := want[op.OperationType]
+				if !ok {
+					t.Fatalf("unexpected operation_type %q", op.OperationType)
+				}
+				delete(want, op.OperationType)
+				if op.Throughput != w.throughput || op.ResponseTime["p95"] != w.p95 {
+					t.Errorf("%s: throughput=%g p95=%g, want %g and %g", op.OperationType, op.Throughput, op.ResponseTime["p95"], w.throughput, w.p95)
+				}
+				if !strings.Contains(op.URL, "operation_type="+op.OperationType) {
+					t.Errorf("%s: URL %q does not carry its operation_type", op.OperationType, op.URL)
+				}
+			}
+		})
+	}
+}
