@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- Clarified notification channel detach-before-delete ordering (`delete_notification_channel`, `detach_notification_channel`, `get_notification_channels`), surfaced top-level `lock_notice` and read-before-edit guards on locked dashboards (`get_dashboard`, `patch_dashboard`, `update_dashboard`), and routed log-field discovery directly to `get_log_attributes_for_pipeline` (`get_service_profile` brief/description, `did_you_mean`, and `scoped-log-attribute-discovery` skill) (#1095).
+- Clarified notification channel detach-before-delete ordering (`delete_notification_channel`, `detach_notification_channel`, `get_notification_channels`), surfaced top-level `lock_notice` (naming only tools the session serves) and read-before-edit guards on locked dashboards (`get_dashboard`, `patch_dashboard`, `update_dashboard`), and routed log-field discovery directly to `get_log_attributes_for_pipeline` (`get_service_profile` brief/description, `did_you_mean`, and `scoped-log-attribute-discovery` skill), which the `metrics` and `traces` toolsets now serve (#1095).
 
 ## [0.29.0] - 2026-12-31
 
