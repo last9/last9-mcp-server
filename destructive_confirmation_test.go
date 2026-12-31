@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/telemetry/logs"
 	"last9-mcp/internal/toolsets"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -393,6 +394,56 @@ func TestRefusedTicketIsLogged(t *testing.T) {
 		if secret == "" || strings.Contains(logged, secret) {
 			t.Errorf("log %q leaks or cannot check the %s", logged, name)
 		}
+	}
+}
+
+func TestMissingOwnerIsLogged(t *testing.T) {
+	confirmer := testDestructiveConfirmer()
+	deleteWidget := confirmDestructiveWrite(confirmer, "delete_widget", countingDelete(new(int)))
+	searchLogs := disambiguateService(newTestServiceDisambiguator(confirmer, countingSearch(new(int), `{"count":0}`), twoCheckoutServices))
+	answer := askToDeleteWidget(t, callerWithToken(t, "asha@example.test", "token-a"), deleteWidget)
+
+	for _, tc := range []struct {
+		name, tool, argument string
+		call                 func(context.Context) error
+	}{
+		{"ask before delete", "delete_widget", "widget-7", func(ctx context.Context) error {
+			_, _, err := deleteWidget(ctx, destructiveCallRequest(t, formCapabilities), widgetArgs{ID: "widget-7"})
+			return err
+		}},
+		{"answer to delete", "delete_widget", "widget-7", func(ctx context.Context) error {
+			_, _, err := deleteWidget(ctx, answer, widgetArgs{ID: "widget-7"})
+			return err
+		}},
+		{"ask which service", "get_service_logs", "checkout", func(ctx context.Context) error {
+			_, _, err := searchLogs(ctx, destructiveCallRequest(t, formCapabilities), logs.GetServiceLogsArgs{ServiceName: "checkout"})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := contextWithoutEmail(t)
+			var output bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			if err := tc.call(ctx); err == nil {
+				t.Fatal("caller without an owner accepted")
+			}
+
+			logged := output.String()
+			for _, want := range []string{`"msg":"confirmation refused: caller has no owner"`, `"tool":"` + tc.tool + `"`, "token has no email claim"} {
+				if strings.Count(logged, want) != 1 {
+					t.Errorf("log %q does not contain %q exactly once", logged, want)
+				}
+			}
+			raw, _ := auth.RequestTokenFromContext(ctx)
+			for name, secret := range map[string]string{"token": raw, "argument": tc.argument, "ticket": answer.Params.RequestState} {
+				if secret == "" || strings.Contains(logged, secret) {
+					t.Errorf("log %q leaks or cannot check the %s", logged, name)
+				}
+			}
+		})
 	}
 }
 

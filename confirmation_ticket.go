@@ -42,7 +42,7 @@ func newTicketSigner(key []byte) ticketSigner {
 }
 
 func (s ticketSigner) issue(ctx context.Context, action ticketAction, choices []string) (string, error) {
-	owner, err := ticketOwner(ctx)
+	owner, err := ticketOwner(ctx, action.Tool)
 	if err != nil {
 		return "", err
 	}
@@ -59,7 +59,7 @@ func (s ticketSigner) issue(ctx context.Context, action ticketAction, choices []
 }
 
 func (s ticketSigner) verify(ctx context.Context, raw string, action ticketAction) (confirmationTicket, error) {
-	owner, err := ticketOwner(ctx)
+	owner, err := ticketOwner(ctx, action.Tool)
 	if err != nil {
 		return confirmationTicket{}, err
 	}
@@ -92,9 +92,10 @@ func ticketErrorForCaller(ctx context.Context, tool string, err, refused error) 
 	return refused
 }
 
-func ticketOwner(ctx context.Context) (string, error) {
+func ticketOwner(ctx context.Context, tool string) (string, error) {
 	owner, err := auth.OwnerFromContext(ctx)
 	if err != nil {
+		slog.WarnContext(ctx, "confirmation refused: caller has no owner", "tool", tool, "error", err)
 		return "", fmt.Errorf("cannot ask the user: %w", err)
 	}
 	return owner, nil
