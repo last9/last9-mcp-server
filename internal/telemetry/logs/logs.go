@@ -88,14 +88,19 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 		if err := validateGetLogsChunkBudget(requestCfg, sanitizedQuery, startTime, endTime); err != nil {
 			return nil, nil, err
 		}
+		// Resolve before admission so the estimates cover the index the scans query.
+		resolvedIndex, err := logindex.Resolve(ctx, client, requestCfg, args.Index)
+		if err != nil {
+			return nil, nil, err
+		}
 		queries := []guardrail.Query{{
 			Tool: "get_logs", Signal: guardrail.Logs, Pipeline: sanitizedQuery,
-			StartMs: startTime, EndMs: endTime, Index: args.Index,
+			StartMs: startTime, EndMs: endTime, Index: resolvedIndex.QueryParam,
 		}}
 		if control, _, _, ok := parseCheckPlan(sanitizedQuery); ok {
 			queries = append(queries, guardrail.Query{
 				Tool: "get_logs", Signal: guardrail.Logs, Pipeline: control,
-				StartMs: startTime, EndMs: endTime, Index: args.Index,
+				StartMs: startTime, EndMs: endTime, Index: resolvedIndex.QueryParam,
 			})
 		}
 		verdict := guard.CheckAll(ctx, req, queries)
@@ -104,7 +109,7 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 		}
 
 		result, err := handleLogJSONQuery(ctx, client, requestCfg, getLogsQuery{
-			req: req, args: args, startTime: startTime, endTime: endTime,
+			req: req, args: args, index: resolvedIndex, startTime: startTime, endTime: endTime,
 			includeOutcomeSummary: !guardrailModeActive(requestCfg.QueryGuardrail.Mode), guardrailVerdict: verdict,
 			attributeCache: attributeCache,
 		})
@@ -159,11 +164,12 @@ func conditionHasFieldOperator(value any, field string, operators map[string]str
 	return false
 }
 
-// getLogsQuery is a validated get_logs call: sanitized args, resolved window
-// and the guardrail verdict whose hints the result carries.
+// getLogsQuery is a validated get_logs call: sanitized args, resolved index
+// and window, and the guardrail verdict whose hints the result carries.
 type getLogsQuery struct {
 	req                   *mcp.CallToolRequest
 	args                  GetLogsArgs
+	index                 logindex.Resolved
 	startTime             int64
 	endTime               int64
 	includeOutcomeSummary bool
@@ -172,11 +178,7 @@ type getLogsQuery struct {
 }
 
 func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, q getLogsQuery) (*mcp.CallToolResult, error) {
-	req, args, startTime, endTime := q.req, q.args, q.startTime, q.endTime
-	resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
-	if err != nil {
-		return nil, err
-	}
+	req, args, resolvedIndex, startTime, endTime := q.req, q.args, q.index, q.startTime, q.endTime
 	args.Index = resolvedIndex.QueryParam
 	check := unparsedAttributeCheck{client: client, cfg: cfg, stages: args.LogjsonQuery, startMs: startTime, endMs: endTime, index: resolvedIndex.QueryParam}
 	if rejection := q.attributeCache.check(ctx, check); rejection != nil {
