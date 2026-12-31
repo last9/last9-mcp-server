@@ -1528,6 +1528,9 @@ func TestENG3564ToolDescriptionGuidance(t *testing.T) {
 		if !strings.Contains(desc, "create_dashboard") || !strings.Contains(desc, "set_dashboard_lock") {
 			t.Errorf("%s description missing unlock/copy lock guidance", name)
 		}
+		if !strings.Contains(desc, "same turn") {
+			t.Errorf("%s description must forbid batching it with the first get_dashboard", name)
+		}
 	}
 	for _, phrase := range []string{
 		"STOP and refuse edits",
