@@ -5,7 +5,7 @@ JSON stage array, **NOT SQL**. Stages `"type"`: `filter`|`parse`|`transform`|`ag
 
 **Pattern:** wildcards→`$regex` (RE2: no lookaround). Trace ID substring → `$contains` on `TraceId`.
 
-**Existence:** scalar: `$neq` `""`; event: `$notnull` not `$neq`. No `$exists`.
+**Existence:** scalar/attrs: `$neq` `""`; events: `$notnull`. No `$exists`.
 
 **Scope:** `service.name`→`ServiceName`; tenant→`resources['last9.tenant']`; env→`resources['deployment.environment']`.
 

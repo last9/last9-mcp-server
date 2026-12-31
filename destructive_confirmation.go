@@ -3,39 +3,24 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
-	"sync"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"last9-mcp/internal/alerting"
+	"last9-mcp/internal/last9api"
+	"last9-mcp/internal/loops"
 	"last9-mcp/internal/models"
-	"last9-mcp/internal/utils"
 )
 
 const destructiveConfirmationRequest = "confirm"
 
-const (
-	destructiveConfirmationTTL  = 15 * time.Minute
-	maxDestructiveConfirmations = 4096
-)
-
-type destructiveConfirmationStore struct {
-	mu     sync.Mutex
-	issued map[string]time.Time
-}
+var errInvalidDestructiveWriteState = errors.New("invalid destructive-write confirmation state")
 
 type destructiveConfirmer struct {
-	key                 []byte
-	states              *destructiveConfirmationStore
+	tickets             ticketSigner
 	disableElicitation  bool
 	noElicitationRefuse map[string]func(json.RawMessage) *mcp.CallToolResult
 }
@@ -53,29 +38,43 @@ type promptedWrite interface {
 	ConfirmationMessage() string
 }
 
-type destructiveTargetResolver func(context.Context, json.RawMessage) (*mcp.CallToolResult, string, error)
+// versionedWrite is implemented by arguments of a write the API refuses once
+// the target has moved past the version the user was asked about.
+type versionedWrite interface {
+	ApplyToVersion(version int64)
+}
+
+type confirmationTarget struct {
+	Description string
+	Version     *int64
+}
+
+type destructiveTargetResolver func(context.Context, json.RawMessage) (*mcp.CallToolResult, confirmationTarget, error)
 
 func deleteNotificationChannelTargetResolver(client *http.Client, cfg models.Config) destructiveTargetResolver {
-	return func(ctx context.Context, arguments json.RawMessage) (*mcp.CallToolResult, string, error) {
+	return func(ctx context.Context, arguments json.RawMessage) (*mcp.CallToolResult, confirmationTarget, error) {
 		var args alerting.DeleteNotificationChannelArgs
 		if err := json.Unmarshal(arguments, &args); err != nil {
-			return nil, "", err
+			return nil, confirmationTarget{}, err
 		}
-		return alerting.ResolveDeleteNotificationChannelTarget(ctx, client, cfg, args.ChannelID)
+		result, description, err := alerting.ResolveDeleteNotificationChannelTarget(ctx, client, cfg, args.ChannelID)
+		return result, confirmationTarget{Description: description}, err
 	}
 }
 
-// processDestructiveConfirmations is shared by every registration in the
-// process, so a state issued by one toolset's server is accepted by another
-// serving the same tool. Replicas do not share it.
-var processDestructiveConfirmations = newDestructiveConfirmationStore()
-
-func newDestructiveConfirmationStore() *destructiveConfirmationStore {
-	return &destructiveConfirmationStore{issued: make(map[string]time.Time)}
+func loopVersionResolver(client *http.Client, cfg models.Config) destructiveTargetResolver {
+	return func(ctx context.Context, arguments json.RawMessage) (*mcp.CallToolResult, confirmationTarget, error) {
+		var args loops.SetLoopLifecycleArgs
+		if err := json.Unmarshal(arguments, &args); err != nil {
+			return nil, confirmationTarget{}, err
+		}
+		result, version, err := loops.ResolveLoopVersion(ctx, last9api.NewClient(client, cfg), args)
+		return result, confirmationTarget{Version: &version}, err
+	}
 }
 
-func newDestructiveConfirmer(key []byte, states *destructiveConfirmationStore) *destructiveConfirmer {
-	return &destructiveConfirmer{key: key, states: states}
+func newDestructiveConfirmer(key []byte) *destructiveConfirmer {
+	return &destructiveConfirmer{tickets: newTicketSigner(key)}
 }
 
 func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolName string, next mcp.ToolHandlerFor[In, Out], resolvers ...destructiveTargetResolver) mcp.ToolHandlerFor[In, Out] {
@@ -99,12 +98,12 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 			}
 			return next(ctx, req, in)
 		}
+		action := ticketAction{Tool: toolName, Arguments: arguments}
 		if !retry {
-			state, err := newDestructiveState(toolName, arguments, confirmer.key)
-			if err != nil {
-				return nil, *new(Out), fmt.Errorf("create destructive-write confirmation state: %w", err)
+			if _, err := ticketOwner(ctx, toolName); err != nil {
+				return nil, *new(Out), err
 			}
-			target := ""
+			var target confirmationTarget
 			if len(resolvers) != 0 {
 				result, resolved, err := resolvers[0](ctx, req.Params.Arguments)
 				if result != nil || err != nil {
@@ -112,14 +111,18 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 				}
 				target = resolved
 			}
-			confirmer.states.issue(state, utils.Now())
+			state, err := confirmer.tickets.issue(ctx, action, ticketDetails{Version: target.Version})
+			if err != nil {
+				return nil, *new(Out), err
+			}
 			if isPrompted {
 				return confirmationResult(prompted.ConfirmationMessage(), "Confirm", state), *new(Out), nil
 			}
-			return destructiveConfirmationResult(toolName, arguments, state, target), *new(Out), nil
+			return destructiveConfirmationResult(toolName, arguments, state, target.Description), *new(Out), nil
 		}
-		if !validDestructiveState(req.Params.RequestState, toolName, arguments, confirmer.key) || !confirmer.states.consume(req.Params.RequestState, utils.Now()) {
-			return nil, *new(Out), errors.New("invalid destructive-write confirmation state")
+		ticket, err := confirmer.tickets.verify(ctx, req.Params.RequestState, action)
+		if err != nil {
+			return nil, *new(Out), ticketErrorForCaller(ctx, toolName, err, errInvalidDestructiveWriteState)
 		}
 		response, ok := req.Params.InputResponses[destructiveConfirmationRequest].(*mcp.ElicitResult)
 		if !ok {
@@ -136,6 +139,9 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 		if confirmable, ok := any(&in).(promptConfirmable); ok {
 			confirmable.ConfirmedByPrompt()
 		}
+		if versioned, ok := any(&in).(versionedWrite); ok && ticket.Version != nil {
+			versioned.ApplyToVersion(*ticket.Version)
+		}
 		return next(ctx, req, in)
 	}
 }
@@ -150,63 +156,6 @@ func supportsFormElicitation(req *mcp.CallToolRequest) bool {
 	capabilities := req.ClientCapabilities()
 	return capabilities != nil && capabilities.Elicitation != nil &&
 		(capabilities.Elicitation.Form != nil || capabilities.Elicitation.URL == nil)
-}
-
-func newDestructiveState(toolName string, arguments json.RawMessage, key []byte) (string, error) {
-	nonce := make([]byte, 16)
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	encodedNonce := base64.RawURLEncoding.EncodeToString(nonce)
-	return encodedNonce + "." + destructiveStateMAC(toolName, arguments, encodedNonce, key), nil
-}
-
-func validDestructiveState(state, toolName string, arguments json.RawMessage, key []byte) bool {
-	nonce, mac, ok := strings.Cut(state, ".")
-	if !ok || nonce == "" || mac == "" {
-		return false
-	}
-	want := destructiveStateMAC(toolName, arguments, nonce, key)
-	return hmac.Equal([]byte(mac), []byte(want))
-}
-
-func destructiveStateMAC(toolName string, arguments json.RawMessage, nonce string, key []byte) string {
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte(toolName))
-	_, _ = mac.Write([]byte{0})
-	_, _ = mac.Write(arguments)
-	_, _ = mac.Write([]byte{0})
-	_, _ = mac.Write([]byte(nonce))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
-func (s *destructiveConfirmationStore) issue(state string, now time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for candidate, expires := range s.issued {
-		if !expires.After(now) {
-			delete(s.issued, candidate)
-		}
-	}
-	if len(s.issued) >= maxDestructiveConfirmations {
-		var oldestState string
-		var oldestExpiry time.Time
-		for candidate, expires := range s.issued {
-			if oldestState == "" || expires.Before(oldestExpiry) {
-				oldestState, oldestExpiry = candidate, expires
-			}
-		}
-		delete(s.issued, oldestState)
-	}
-	s.issued[state] = now.Add(destructiveConfirmationTTL)
-}
-
-func (s *destructiveConfirmationStore) consume(state string, now time.Time) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	expires, ok := s.issued[state]
-	delete(s.issued, state)
-	return ok && expires.After(now)
 }
 
 func destructiveConfirmationResult(toolName string, arguments json.RawMessage, state, resolvedTarget string) *mcp.CallToolResult {
