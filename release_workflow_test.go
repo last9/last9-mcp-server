@@ -119,12 +119,25 @@ func TestMCPRegistryInstallationMetadata(t *testing.T) {
 	if server.Version == "" || local.Version != server.Version || server.Version != pkg.Version {
 		t.Fatal("registry and npm installation versions must match package.json")
 	}
-	if len(local.EnvironmentVariables) != 1 {
+	if len(local.EnvironmentVariables) == 0 {
 		t.Fatal("local installation must request a refresh token")
 	}
 	token := local.EnvironmentVariables[0]
 	if token.Name != "LAST9_REFRESH_TOKEN" || !token.IsRequired || !token.IsSecret || token.Value != "" || token.Default != "" {
 		t.Fatal("refresh token must be a required secret with no supplied value or default")
+	}
+	var optionalNames []string
+	for _, optional := range local.EnvironmentVariables[1:] {
+		optionalNames = append(optionalNames, optional.Name)
+	}
+	wantNames := []string{"LAST9_EVENTS_CURSOR_KEY", "LAST9_EVENTS_WEBHOOK_KEY", "LAST9_CONFIRMATION_KEY"}
+	if !reflect.DeepEqual(optionalNames, wantNames) {
+		t.Fatalf("optional environment variables: got %v, want %v", optionalNames, wantNames)
+	}
+	for _, optional := range local.EnvironmentVariables[1:] {
+		if optional.IsRequired || !optional.IsSecret || optional.Value != "" || optional.Default != "" {
+			t.Fatalf("%s must be an optional secret with no supplied value or default", optional.Name)
+		}
 	}
 	remote := server.Remotes[0]
 	if remote.Type != "streamable-http" || remote.URL != "https://app.last9.io/api/mcp" {

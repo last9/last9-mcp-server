@@ -2,12 +2,12 @@ package events
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"sort"
@@ -41,6 +41,9 @@ const (
 	minStreamPollMs     = int64(250)
 	defaultHeartbeatMs  = int64(30000)
 	maxSanitizedTextLen = 512
+	maxPollResultBytes  = 32 * 1024
+	// Room for resultType, nextPollMs and the truncation hint.
+	pollResultEnvelopeBytes = 1024
 )
 
 // Manager serves event discovery, polling, streaming, and webhook subscriptions.
@@ -51,6 +54,7 @@ type Manager struct {
 	now        func() time.Time
 	store      SubscriptionStore
 	cursorKey  []byte
+	webhookKey []byte
 	changelog  changelogFeed
 
 	defaultPollMs      int64
@@ -92,12 +96,6 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 	} else {
 		store = NewMemorySubscriptionStore()
 	}
-	cursorKey := sha256.Sum256([]byte("last9-mcp-events-cursor\x00" + cfg.RefreshToken))
-	if cfg.RefreshToken == "" {
-		if _, err := rand.Read(cursorKey[:]); err != nil {
-			panic(fmt.Sprintf("generate event cursor key: %v", err))
-		}
-	}
 	feedURL := changelogFeedURL
 	if v := strings.TrimSpace(os.Getenv(ChangelogFeedURLEnv)); v != "" {
 		feedURL = v
@@ -108,7 +106,8 @@ func NewManager(httpClient *http.Client, cfg models.Config, served toolsets.Set)
 		served:             served,
 		now:                func() time.Time { return utils.Now().UTC() },
 		store:              store,
-		cursorKey:          cursorKey[:],
+		cursorKey:          cfg.SigningKeys.Cursor.Bytes,
+		webhookKey:         cfg.SigningKeys.Webhook.Bytes,
 		changelog:          changelogFeed{url: feedURL},
 		defaultPollMs:      defaultNextPollMs,
 		defaultHeartbeatMs: defaultHeartbeatMs,
@@ -238,22 +237,34 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 	defer m.releaseFlight(flightKey, call)
 
-	input := pollSourceInput{name: params.Name, args: argsMap, previous: prev, bootstrap: isBootstrap, now: now}
-	occurrences, nextState, err := m.pollSource(ctx, input)
-	if err != nil {
-		call.err = err
-		return nil, err
-	}
-	if len(nextState.State) > maxStateEntries {
-		nextState.Overflow = true
-	}
-	if prev.Overflow || nextState.Overflow {
-		truncated = true
-		if truncationReason == "" {
-			truncationReason = "state_overflow"
+	var occurrences []EventOccurrence
+	var nextCursorStr string
+	capped := false
+	if prev.Deferred != nil {
+		if prev.Overflow || prev.Deferred.Terminal.Overflow {
+			truncated, truncationReason = true, "state_overflow"
 		}
+		capped = prev.Deferred.Capped
+		occurrences, nextCursorStr, err = m.resumeDeferred(prev)
+	} else {
+		input := pollSourceInput{name: params.Name, args: argsMap, previous: prev, bootstrap: isBootstrap, now: now}
+		var nextState cursorState
+		occurrences, nextState, err = m.pollSource(ctx, input)
+		if err != nil {
+			call.err = err
+			return nil, err
+		}
+		if len(nextState.State) > maxStateEntries {
+			nextState.Overflow = true
+		}
+		if prev.Overflow || nextState.Overflow {
+			truncated = true
+			if truncationReason == "" {
+				truncationReason = "state_overflow"
+			}
+		}
+		occurrences, nextCursorStr, capped, err = m.finalizePollBatch(occurrences, prev, nextState)
 	}
-	occurrences, nextCursorStr, capped, err := m.finalizePollBatch(occurrences, prev, nextState)
 	if err != nil {
 		call.err = err
 		return nil, err
@@ -263,26 +274,18 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 	truncated = truncated || capped
 	res := &PollEventsResult{
-		ResultType: "complete",
-		Events:     occurrences,
-		Cursor:     &nextCursorStr,
-		Truncated:  truncated,
-		NextPollMs: m.defaultPollMs,
+		ResultType:  "complete",
+		Events:      occurrences,
+		Cursor:      &nextCursorStr,
+		Truncated:   truncated,
+		NextPollMs:  m.defaultPollMs,
+		batchCapped: capped,
 	}
 	if params.Name == EventChangelogPublished {
 		res.NextPollMs = changelogRefresh.Milliseconds()
 	}
 	if truncated {
-		res.Meta = map[string]any{
-			"truncationReason": truncationReason,
-			"hint": fmt.Sprintf(
-				"Events may have been omitted (%s); %s to backfill the gap and continue polling with the returned cursor.",
-				truncationReason, descriptor.backfillAction(),
-			),
-		}
-		if descriptor.RequiredTool != "" {
-			res.Meta["backfillTool"] = descriptor.RequiredTool
-		}
+		res.Meta = truncationMeta(descriptor, truncationReason)
 	}
 	if isBootstrap {
 		res.acceptedCursor = res.Cursor
@@ -291,6 +294,174 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 	}
 	call.result = res
 	return res, nil
+}
+
+// PollBounded is Poll for the events/poll request: it ends the batch early so the result stays under the response bound.
+func (m *Manager) PollBounded(ctx context.Context, params *PollEventsParams) (*PollEventsResult, error) {
+	res, err := m.Poll(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	// sizes[i] is the encoded size of a page holding events [0, i], without its result cursor.
+	sizes := make([]int, 0, len(res.Events))
+	size := pollResultEnvelopeBytes
+	for i, event := range res.Events {
+		if event.Cursor == nil {
+			return res, nil
+		}
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			return nil, err
+		}
+		size += len(encoded) + 1
+		// The result cursor is at least as long as the last kept event's cursor.
+		if i > 0 && size+len(*event.Cursor) > maxPollResultBytes {
+			break
+		}
+		sizes = append(sizes, size)
+	}
+	if len(sizes) == len(res.Events) {
+		return res, nil
+	}
+	keep := len(sizes)
+	cursor := *res.Events[keep-1].Cursor
+	if !refetchesHistoricalOccurrences(params.Name) {
+		// The source reports current state, so the next poll cannot re-read what this page leaves out.
+		keep, cursor, err = m.deferRest(res, sizes)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Poll shares res between concurrent callers, so cut a copy.
+	out := *res
+	out.Events = res.Events[:keep]
+	out.Cursor = &cursor
+	out.Truncated = true
+	out.Meta = maps.Clone(res.Meta)
+	if out.Meta == nil {
+		// Only the size cut truncated this page; the cursor resumes after its last event, so nothing needs a backfill.
+		out.Meta = map[string]any{
+			"truncationReason": "size_capped",
+			"hint":             "More events are waiting; poll again with the returned cursor.",
+		}
+	}
+	return &out, nil
+}
+
+// deferRest cuts a page whose result cursor carries the rest of the batch, shrinking
+// the page until its events and that cursor fit the bound. It returns the kept count and the cursor.
+func (m *Manager) deferRest(res *PollEventsResult, sizes []int) (int, string, error) {
+	cut, err := m.newBatchCut(res.Events, *res.Cursor, res.batchCapped)
+	if err != nil {
+		return 0, "", err
+	}
+	for keep := len(sizes); ; keep-- {
+		cursor, err := m.encodeOccurrenceCursor(cut.after(keep))
+		if err != nil || keep == 1 || sizes[keep-1]+len(cursor) <= maxPollResultBytes {
+			return keep, cursor, err
+		}
+	}
+}
+
+// batchCut is a polled batch with each event's decoded cursor state.
+type batchCut struct {
+	events   []EventOccurrence
+	states   []cursorState
+	terminal cursorState
+	capped   bool
+}
+
+// newBatchCut decodes the cursors a batch was issued with: one per event and the terminal one.
+func (m *Manager) newBatchCut(events []EventOccurrence, terminal string, capped bool) (batchCut, error) {
+	cut := batchCut{events: events, states: make([]cursorState, len(events)), capped: capped}
+	var err error
+	event := events[0].Name
+	if cut.terminal, err = m.decodeIssuedCursor(terminal, event); err != nil {
+		return batchCut{}, err
+	}
+	for i := range events {
+		if cut.states[i], err = m.decodeIssuedCursor(*events[i].Cursor, event); err != nil {
+			return batchCut{}, err
+		}
+	}
+	return cut, nil
+}
+
+// after resumes after events[keep-1] and carries events[keep:] with the batch's terminal
+// state, so the next poll delivers exactly what this batch observed.
+func (c batchCut) after(keep int) cursorState {
+	progress := c.states[keep-1]
+	deferred := &deferredBatch{Terminal: c.terminal, Capped: c.capped, Events: make([]deferredOccurrence, 0, len(c.events)-keep)}
+	prior := progress.State
+	for i := keep; i < len(c.events); i++ {
+		delta := map[string]string{}
+		for key, value := range c.states[i].State {
+			if prior[key] != value {
+				delta[key] = value
+			}
+		}
+		prior = c.states[i].State
+		occurrence := c.events[i]
+		occurrence.Cursor = nil
+		deferred.Events = append(deferred.Events, deferredOccurrence{Occurrence: occurrence, State: delta})
+	}
+	progress.Deferred = deferred
+	return progress
+}
+
+// resumeDeferred serves the events a size-capped page deferred, ending at that batch's terminal
+// cursor. Each event's cursor also carries the events after it: stream and webhook delivery
+// resume from per-event cursors, and the source may no longer report those events.
+func (m *Manager) resumeDeferred(prev cursorState) ([]EventOccurrence, string, error) {
+	deferred := prev.Deferred
+	prev.Deferred = nil
+	events := make([]EventOccurrence, len(deferred.Events))
+	deltas := make(map[string]map[string]string, len(deferred.Events))
+	for i, d := range deferred.Events {
+		events[i] = d.Occurrence
+		deltas[d.Occurrence.EventID] = d.State
+	}
+	if _, err := m.assignOccurrenceCursorsWithDeltas(events, prev, deltas); err != nil {
+		return nil, "", err
+	}
+	terminal, err := m.encodeOccurrenceCursor(deferred.Terminal)
+	if err != nil {
+		return nil, "", err
+	}
+	cut, err := m.newBatchCut(events, terminal, deferred.Capped)
+	if err != nil {
+		return nil, "", err
+	}
+	// The last event has nothing after it, so its cursor stays as assigned.
+	for i := range len(events) - 1 {
+		cursor, err := m.encodeOccurrenceCursor(cut.after(i + 1))
+		if err != nil {
+			return nil, "", err
+		}
+		events[i].Cursor = &cursor
+	}
+	return events, terminal, nil
+}
+
+// decodeIssuedCursor decodes a cursor this manager just issued, ignoring its age.
+func (m *Manager) decodeIssuedCursor(raw, event string) (cursorState, error) {
+	state, _, err := m.decodeCursor(raw, event, time.UnixMilli(0))
+	return state, err
+}
+
+func truncationMeta(descriptor EventDescriptor, reason string) map[string]any {
+	meta := map[string]any{
+		"truncationReason": reason,
+		"hint": fmt.Sprintf(
+			"Events may have been omitted (%s); %s to backfill the gap and continue polling with the returned cursor.",
+			reason, descriptor.backfillAction(),
+		),
+	}
+	if descriptor.RequiredTool != "" {
+		meta["backfillTool"] = descriptor.RequiredTool
+	}
+	return meta
 }
 
 // parsedTime is an RFC 3339 timestamp parsed once, kept with its raw text for
