@@ -53,7 +53,7 @@ type CreateNotificationChannelArgs struct {
 	Destination          string            `json:"destination" jsonschema:"(Required) Webhook URL, app channel ID, PagerDuty/Opsgenie key or emails"`
 	SlackAppMode         bool              `json:"slack_app_mode,omitempty" jsonschema:"Slack app channel ID mode"`
 	MSTeamsAppMode       bool              `json:"msteams_app_mode,omitempty" jsonschema:"msteams app channel ID mode"`
-	MSTeamsTeamID        string            `json:"msteams_team_id,omitempty" jsonschema:"msteams app mode team ID"`
+	MSTeamsTeamID        string            `json:"msteams_team_id,omitempty" jsonschema:"Optional, msteams_app_mode only"`
 	MentionHandles       string            `json:"mention_handles,omitempty" jsonschema:"Comma-separated: user|id|name, usergroup|S..|name, special|here|channel; msteams: user|guid|name, tag|id|name"`
 	WebhookHeaders       map[string]string `json:"webhook_headers,omitempty" jsonschema:"generic_webhook HTTP headers"`
 	WebhookCACertificate string            `json:"webhook_ca_certificate,omitempty" jsonschema:"generic_webhook PEM CA cert (<=64 KiB)"`

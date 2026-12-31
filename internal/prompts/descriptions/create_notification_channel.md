@@ -1,6 +1,6 @@
-Create once and keep `id`; attach via attach_notification_channel (group from get_alert_groups); edit in UI. Reuse existing channels via get_notification_channels scope=channels.
+Create once and keep `id`; attach via attach_notification_channel (group from get_alert_groups); edit in UI. Reuse channels from get_notification_channels scope=channels.
 
-msteams: webhook on *.logic.azure.com, *.api.powerplatform.com or *.webhook.office.com; or msteams_app_mode + 19:...@thread.tacv2 ID.
+msteams: webhook on *.logic.azure.com, *.api.powerplatform.com or *.webhook.office.com; or msteams_app_mode + 19:...@thread.tacv2/.skype ID.
 
 Email: work domains only (API rejects personal-provider addresses; personal-login orgs: admin only). Needs editor/admin scope. Never echo secrets, URLs, headers or certs.
 

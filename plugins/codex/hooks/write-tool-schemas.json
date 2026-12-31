@@ -1022,7 +1022,7 @@
         "type": "boolean"
       },
       "msteams_team_id": {
-        "description": "msteams app mode team ID",
+        "description": "Optional, msteams_app_mode only",
         "type": "string"
       },
       "name": {
