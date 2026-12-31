@@ -168,3 +168,24 @@ func TestFormatBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectGuidanceDistinguishesEstimateFromLimit(t *testing.T) {
+	limits := testLimits
+	limits.ScopeThresholdBytes = 2000
+	tests := []struct {
+		name string
+		scan scan
+		want string
+	}{
+		{"budget rounds equal", scan{Range: time.Hour, Scoped: true, Estimate: bytesPtr(5001)}, "about 4.9 KiB (5001 B), over the 4.9 KiB (5000 B) per-query budget"},
+		{"scope threshold rounds equal", scan{Range: time.Hour, Estimate: bytesPtr(2001)}, "about 2.0 KiB (2001 B) with no service or stream filter; above 2.0 KiB (2000 B)"},
+		{"budget distinct after rounding", scan{Range: time.Hour, Scoped: true, Estimate: bytesPtr(6000)}, "about 5.9 KiB, over the 4.9 KiB per-query budget"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := decide(limits, tt.scan).Guidance; !strings.Contains(got, tt.want) {
+				t.Errorf("guidance = %q, want it to contain %q", got, tt.want)
+			}
+		})
+	}
+}
