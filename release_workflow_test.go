@@ -611,65 +611,65 @@ func TestReleaseTagStepResumesOnlyAtMergeCommit(t *testing.T) {
 			if err != nil {
 				t.Fatalf("tag step failed: %v\n%s", err, out)
 			}
-				if got := git(remote, "rev-parse", tag+"^{commit}"); got != merge {
-					t.Errorf("remote %s points to %s, want merge commit %s", tag, got, merge)
-				}
-			})
-		}
-
-		badInputs := []struct {
-			name     string
-			tag      string
-			mergeSHA string
-		}{
-			{name: "prerelease tag", tag: "v9.9.9-rc.1"},
-			{name: "injected tag", tag: "v9.9.9;$(touch sentinel)"},
-			{name: "invalid merge sha", tag: tag, mergeSHA: "not-a-sha"},
-		}
-		for _, tc := range badInputs {
-			t.Run(tc.name, func(t *testing.T) {
-				dir := t.TempDir()
-				git := func(wd string, args ...string) string {
-					t.Helper()
-					cmd := exec.Command("git", args...)
-					cmd.Dir = wd
-					cmd.Env = isolatedGitEnv()
-					out, err := cmd.CombinedOutput()
-					if err != nil {
-						t.Fatalf("git %v: %v\n%s", args, err, out)
-					}
-					return strings.TrimSpace(string(out))
-				}
-				src := filepath.Join(dir, "src")
-				remote := filepath.Join(dir, "remote.git")
-				work := filepath.Join(dir, "work")
-				git(dir, "init", "-q", "-b", "main", src)
-				git(src, "commit", "-q", "--allow-empty", "-m", "merge")
-				merge := git(src, "rev-parse", "HEAD")
-				git(dir, "clone", "-q", "--bare", src, remote)
-				git(dir, "clone", "-q", remote, work)
-				git(work, "checkout", "-q", merge)
-
-				sha := tc.mergeSHA
-				if sha == "" {
-					sha = merge
-				}
-				cmd := exec.Command("bash", "-e", "-c", script)
-				cmd.Dir = work
-				cmd.Env = append(isolatedGitEnv(), "TAG="+tc.tag, "MERGE_SHA="+sha)
-				out, err := cmd.CombinedOutput()
-				if err == nil {
-					t.Fatalf("tag step accepted %s\n%s", tc.name, out)
-				}
-				if _, statErr := os.Stat(filepath.Join(work, "sentinel")); statErr == nil {
-					t.Fatal("command injection created sentinel file")
-				}
-				if tags := git(remote, "tag"); tags != "" {
-					t.Errorf("remote tags = %q, want empty", tags)
-				}
-			})
-		}
+			if got := git(remote, "rev-parse", tag+"^{commit}"); got != merge {
+				t.Errorf("remote %s points to %s, want merge commit %s", tag, got, merge)
+			}
+		})
 	}
+
+	badInputs := []struct {
+		name     string
+		tag      string
+		mergeSHA string
+	}{
+		{name: "prerelease tag", tag: "v9.9.9-rc.1"},
+		{name: "injected tag", tag: "v9.9.9;$(touch sentinel)"},
+		{name: "invalid merge sha", tag: tag, mergeSHA: "not-a-sha"},
+	}
+	for _, tc := range badInputs {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			git := func(wd string, args ...string) string {
+				t.Helper()
+				cmd := exec.Command("git", args...)
+				cmd.Dir = wd
+				cmd.Env = isolatedGitEnv()
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			src := filepath.Join(dir, "src")
+			remote := filepath.Join(dir, "remote.git")
+			work := filepath.Join(dir, "work")
+			git(dir, "init", "-q", "-b", "main", src)
+			git(src, "commit", "-q", "--allow-empty", "-m", "merge")
+			merge := git(src, "rev-parse", "HEAD")
+			git(dir, "clone", "-q", "--bare", src, remote)
+			git(dir, "clone", "-q", remote, work)
+			git(work, "checkout", "-q", merge)
+
+			sha := tc.mergeSHA
+			if sha == "" {
+				sha = merge
+			}
+			cmd := exec.Command("bash", "-e", "-c", script)
+			cmd.Dir = work
+			cmd.Env = append(isolatedGitEnv(), "TAG="+tc.tag, "MERGE_SHA="+sha)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("tag step accepted %s\n%s", tc.name, out)
+			}
+			if _, statErr := os.Stat(filepath.Join(work, "sentinel")); statErr == nil {
+				t.Fatal("command injection created sentinel file")
+			}
+			if tags := git(remote, "tag"); tags != "" {
+				t.Errorf("remote tags = %q, want empty", tags)
+			}
+		})
+	}
+}
 
 // isolatedGitEnv keeps the developer's git config and hooks out of the test.
 func isolatedGitEnv() []string {
