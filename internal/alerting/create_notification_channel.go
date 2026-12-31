@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -27,6 +28,23 @@ var (
 	slackUsergroupIDPattern     = regexp.MustCompile(`^S[A-Z0-9]+$`)
 	msTeamsThreadChannelPattern = regexp.MustCompile(`^19:[A-Za-z0-9._-]+@thread\.(tacv2|skype)$`)
 )
+
+// msTeamsWebhookHostSuffixes are the hosts the API accepts for msteams webhook destinations.
+var msTeamsWebhookHostSuffixes = []string{".logic.azure.com", ".api.powerplatform.com", ".webhook.office.com"}
+
+func isMSTeamsWebhookURL(destination string) bool {
+	u, err := url.Parse(destination)
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, suffix := range msTeamsWebhookHostSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
 
 type CreateNotificationChannelArgs struct {
 	Name                 string            `json:"name" jsonschema:"(Required) Unique per type, no colon"`
@@ -172,8 +190,8 @@ func validateDestinationForType(args CreateNotificationChannelArgs) string {
 		if args.MSTeamsAppMode && !msTeamsThreadChannelPattern.MatchString(args.Destination) {
 			return "with msteams_app_mode, destination must be a Teams thread channel ID (e.g. 19:...@thread.tacv2)"
 		}
-		if !args.MSTeamsAppMode && !strings.HasPrefix(args.Destination, "https://") {
-			return "an msteams webhook destination must be an HTTPS URL (or set msteams_app_mode with a thread channel ID)"
+		if !args.MSTeamsAppMode && !isMSTeamsWebhookURL(args.Destination) {
+			return "an msteams webhook destination must be an HTTPS URL on a Teams workflow host (*.logic.azure.com, *.api.powerplatform.com or *.webhook.office.com), or set msteams_app_mode with a thread channel ID"
 		}
 	case "email":
 		for _, addr := range strings.Split(args.Destination, ",") {
