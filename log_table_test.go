@@ -54,11 +54,12 @@ func connectLogTableServer(t *testing.T, caps *mcp.ClientCapabilities) *mcp.Clie
 	return connectAppsSession(t, server, caps)
 }
 
-// connectAppsSession serves server with its reference resources to a client
+// connectAppsSession serves server with its reference resources and every app to a client
 // declaring caps, over in-memory transports.
 func connectAppsSession(t *testing.T, server *last9mcp.Last9MCPServer, caps *mcp.ClientCapabilities) *mcp.ClientSession {
 	t.Helper()
 	registerReferenceResources(server)
+	registerMCPApps(server, nil)
 	return connectSession(t, server, caps)
 }
 

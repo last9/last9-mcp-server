@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- MCP Apps clients get an interactive Log Explorer (`ui://last9/log-table`) for `get_logs` and `get_service_logs`: rows with severity and text filters and an expandable inspector, summary histograms and patterns, sortable aggregate tables, and an "Open in Last9" link. The text result is unchanged, and other clients see neither the resource nor structured content (#917).
+- MCP Apps clients get an interactive Log Explorer (`ui://last9/log-table`) for `get_logs` and `get_service_logs`: rows with severity and text filters and an expandable inspector, summary histograms and patterns, sortable aggregate tables, and an "Open in Last9" link. The text result is unchanged, and other clients see neither the resource nor structured content. An app's resource is listed only when a tool it renders is served (#917).
 - QA-only `LAST9_DOCS_INDEX_URL` overrides the docs index URL `search_docs` reads; unset keeps `https://last9.io/docs-index.json` (#989).
 - QA-only `LAST9_DOCS_INDEX_TTL` shortens how long `search_docs` caches the docs index so refreshes can be tested live; unset keeps one hour (#989).
 - `get_change_events` now returns each event's `summary` (from its `summary`, `title` or `commit_message` label) and `change_comment` (from `change_comment` or `comment`), and sets `summary_missing: true` when it has none, so agents stop guessing what changed from a timestamp. `analyze_change_impact` carries them into its report as `change_summary` and `change_comment` (#1068).
