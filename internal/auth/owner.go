@@ -1,11 +1,22 @@
 package auth
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"strings"
 )
+
+const ServerOwner = "server"
+
+func OwnerFromContext(ctx context.Context) (string, error) {
+	token, ok := RequestTokenFromContext(ctx)
+	if !ok {
+		return ServerOwner, nil
+	}
+	return OwnerFromToken(token)
+}
 
 func OwnerFromToken(token string) (string, error) {
 	claims, err := ExtractClaimsFromToken(token)
