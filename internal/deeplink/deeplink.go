@@ -467,6 +467,14 @@ func (b *Builder) BuildLoopLink(loopID string) string {
 	return b.orgURL(RouteLoops + "/" + url.PathEscape(loopID))
 }
 
+// BuildLoopsConnectorsLink creates a deep link to Loops Connectors (or one connector slug).
+func (b *Builder) BuildLoopsConnectorsLink(slug string) string {
+	if strings.TrimSpace(slug) == "" {
+		return b.orgURL(RouteLoops + "/connectors")
+	}
+	return b.orgURL(RouteLoops + "/connectors/" + url.PathEscape(slug))
+}
+
 // ProfilesLinkParams are the Profiles page filters. Cluster is the k8s cluster
 // name (resources['k8s.cluster.name']), not the Last9 cluster ID.
 type ProfilesLinkParams struct {

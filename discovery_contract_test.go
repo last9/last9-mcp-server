@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,8 +61,12 @@ func TestDiscoveryCacheHints(t *testing.T) {
 
 func TestDiscoveryOrderAcrossToolsetAndModeVariants(t *testing.T) {
 	wantOrder := toolOfferOrder(t)
+	buildSlots := make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
 	for key, allowed := range requestableToolsets(t) {
 		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			buildSlots <- struct{}{}
+			t.Cleanup(func() { <-buildSlots })
 			cfg := testToolRegistrationConfig()
 			cfg.ToolFilter = toolsets.Filter{Tools: allowed}
 			assertRegistrationOrder(t, discoveryNames(t, cfg), wantOrder)
@@ -77,6 +82,9 @@ func TestDiscoveryOrderAcrossToolsetAndModeVariants(t *testing.T) {
 			for _, readOnly := range []bool{false, true} {
 				name := toolSetKey(allowed) + "/code=" + strconv.FormatBool(codeMode) + "/read_only=" + strconv.FormatBool(readOnly)
 				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					buildSlots <- struct{}{}
+					t.Cleanup(func() { <-buildSlots })
 					cfg := testToolRegistrationConfig()
 					cfg.CodeMode = codeMode
 					cfg.ToolFilter = toolsets.Filter{Tools: allowed, ReadOnly: readOnly}

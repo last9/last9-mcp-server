@@ -65,3 +65,66 @@ func TestPrepareLogJSONQueryAcceptsRE2Patterns(t *testing.T) {
 		t.Fatalf("valid RE2 patterns rejected: %v", err)
 	}
 }
+
+func regexpParseStage(labels map[string]interface{}) []map[string]interface{} {
+	stage := map[string]interface{}{"type": "parse", "parser": "regexp", "pattern": `cid=(?P<cid>\S+) user=(?P<user>\S+)`}
+	if labels != nil {
+		stage["labels"] = labels
+	}
+	return []map[string]interface{}{stage}
+}
+
+func TestPrepareLogJSONQueryDropsRedundantRegexpLabels(t *testing.T) {
+	stages := regexpParseStage(map[string]interface{}{"cid": "cid", "user": "user"})
+	got, err := prepareLogJSONQuery(stages, "logjson_query")
+	if err != nil {
+		t.Fatalf("prepareLogJSONQuery error = %v", err)
+	}
+	if _, ok := got[0]["labels"]; ok {
+		t.Errorf("labels = %v, want dropped", got[0]["labels"])
+	}
+	if _, ok := stages[0]["labels"]; !ok {
+		t.Error("caller's stage was mutated")
+	}
+}
+
+func TestPrepareLogJSONQueryKeepsPositionalRegexpLabels(t *testing.T) {
+	labels := map[string]interface{}{"$1": "cid"}
+	got, err := prepareLogJSONQuery(regexpParseStage(labels), "logjson_query")
+	if err != nil {
+		t.Fatalf("prepareLogJSONQuery error = %v", err)
+	}
+	if got[0]["labels"].(map[string]interface{})["$1"] != "cid" {
+		t.Errorf("labels = %v, want $1 kept", got[0]["labels"])
+	}
+}
+
+func TestPrepareLogJSONQueryReportsFirstInvalidRegexpLabelInKeyOrder(t *testing.T) {
+	labels := map[string]interface{}{"$c": "c", "$a": "a", "$b": "b", "$1": "one"}
+	for i := 0; i < 20; i++ {
+		_, err := prepareLogJSONQuery(regexpParseStage(labels), "logjson_query")
+		if err == nil || !strings.Contains(err.Error(), `"$a"`) {
+			t.Fatalf("error = %v, want the first invalid key in sorted order ($a)", err)
+		}
+	}
+}
+
+func TestPrepareLogJSONQueryRejectsUnusableRegexpLabels(t *testing.T) {
+	cases := map[string]map[string]interface{}{
+		"unknown capture": {"tenant": "tenant"},
+		"rename":          {"cid": "customer_id"},
+		"mixed":           {"cid": "cid", "$2": "user"},
+		"bad positional":  {"$c id": "cid"},
+		"zero group":      {"$0": "cid"},
+		"named key":       {"$cid": "cid"},
+		"leading zero":    {"$01": "cid"},
+	}
+	for name, labels := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := prepareLogJSONQuery(regexpParseStage(labels), "logjson_query")
+			if err == nil || !strings.Contains(err.Error(), "omit labels") {
+				t.Fatalf("error = %v, want guidance to omit labels", err)
+			}
+		})
+	}
+}

@@ -475,7 +475,7 @@ func TestLogExplorerKeepsFullResultInsideExecuteCode(t *testing.T) {
 		server := newRegisterTestServer(t)
 		server.Server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-				id := utils.NewClientSessionID(mcp.Implementation{Name: "stateless-http", Version: "1"}, apps)
+				id := utils.NewClientSessionID(mcp.Implementation{Name: "stateless-http", Version: "1"}, apps, "")
 				return next(utils.WithClientSession(ctx, id), method, req)
 			}
 		})

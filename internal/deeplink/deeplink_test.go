@@ -381,4 +381,10 @@ func TestNewBuilderForConfigAndNewRoutes(t *testing.T) {
 	if got := b.BuildWorkspaceOverviewLink(); got != "https://custom.last9.io/v2/organizations/acme/overview" {
 		t.Fatalf("overview link = %q", got)
 	}
+	if got := b.BuildLoopsConnectorsLink(""); got != "https://custom.last9.io/v2/organizations/acme/loops/connectors" {
+		t.Fatalf("loops connectors link = %q", got)
+	}
+	if got := b.BuildLoopsConnectorsLink("github"); got != "https://custom.last9.io/v2/organizations/acme/loops/connectors/github" {
+		t.Fatalf("loops github connector link = %q", got)
+	}
 }

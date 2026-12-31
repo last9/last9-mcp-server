@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -182,11 +184,14 @@ func TestFetchStartedAlertsPagesHourSlicesAndDedups(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.after.String(), func(t *testing.T) {
 			var calls []alerting.AlertsMonitorQuery
+			var callsMu sync.Mutex
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				ts, _ := strconv.ParseInt(r.URL.Query().Get("timestamp"), 10, 64)
 				win, _ := strconv.ParseInt(r.URL.Query().Get("window"), 10, 64)
+				callsMu.Lock()
 				calls = append(calls, alerting.AlertsMonitorQuery{Timestamp: ts, Window: win})
+				callsMu.Unlock()
 				// Every slice reports the same instance, as a rule still firing across slices does.
 				rule := alerting.AlertRuleData{RuleID: "r1", AlertGroupName: "checkout",
 					Alerts: []alerting.AlertInstance{{Since: change.Add(20 * time.Minute).Unix()}}}
@@ -202,6 +207,9 @@ func TestFetchStartedAlertsPagesHourSlicesAndDedups(t *testing.T) {
 			if len(calls) != len(tc.wantSpans) {
 				t.Fatalf("monitor calls = %+v, want %d slices", calls, len(tc.wantSpans))
 			}
+			sort.Slice(calls, func(i, j int) bool {
+				return calls[i].Timestamp > calls[j].Timestamp
+			})
 			wantEnd := end.Unix()
 			for i, c := range calls {
 				if c.Timestamp != wantEnd || c.Window != tc.wantSpans[i] {

@@ -3,6 +3,7 @@ package apm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -109,6 +111,338 @@ func TestGetDatabaseServerMetricsHandler_NotAvailable(t *testing.T) {
 	db := databases[0].(map[string]any)
 	if db["available"] != false {
 		t.Error("expected oracle to be unavailable")
+	}
+}
+
+func TestGetDatabaseServerMetricsHandler_MongoDBOTelVariant(t *testing.T) {
+	var queries []string
+	var queriesMu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+			Query   string   `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			if strings.Contains(strings.Join(body.Matches, ""), "mongodb_connection_count") {
+				json.NewEncoder(w).Encode([]string{"mongodb_connection_count"})
+				return
+			}
+			json.NewEncoder(w).Encode([]string{})
+			return
+		}
+		queriesMu.Lock()
+		queries = append(queries, body.Query)
+		queriesMu.Unlock()
+		json.NewEncoder(w).Encode([]map[string]any{{
+			"metric": map[string]string{"mongodb_instance": "mongo-01:27017"},
+			"value":  []any{1700000000, "24"},
+		}})
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "mongodb")
+	if !db.Available {
+		t.Fatal("expected OTel MongoDB metrics to be available")
+	}
+	if db.Variant != "otel_receiver" {
+		t.Errorf("variant = %q, want otel_receiver", db.Variant)
+	}
+	if got := db.Metrics["current_connections"].(map[string]any)["mongo-01:27017"]; got != float64(24) {
+		t.Errorf("current_connections[mongo-01:27017] = %v, want 24", got)
+	}
+	if len(queries) == 0 {
+		t.Fatal("expected OTel MongoDB key metric queries")
+	}
+}
+
+// mongodbreceiver labels an instance by server_address and server_port, not host_name.
+// The fake keeps only the labels a query groups by (then applies its label_join), so
+// grouping by a label the receiver does not emit collapses every instance into one key.
+func TestGetDatabaseServerMetricsHandler_MongoDBOTelKeysEachInstance(t *testing.T) {
+	stored := []map[string]string{
+		{"server_address": "mongo-a", "server_port": "27017", "database": "orders"},
+		{"server_address": "mongo-a", "server_port": "27018", "database": "orders"},
+	}
+	labelJoin := regexp.MustCompile(`^label_join\((.*), '(\w+)', '([^']*)', '(\w+)', '(\w+)'\)$`)
+	outerBy := regexp.MustCompile(`^\w+ by \(([^)]*)\)`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+			Query   string   `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			if strings.Contains(strings.Join(body.Matches, ""), "mongodb_connection_count") {
+				json.NewEncoder(w).Encode([]string{"mongodb_connection_count"})
+				return
+			}
+			json.NewEncoder(w).Encode([]string{})
+			return
+		}
+
+		query, joinTo, joinSep, joinFrom := body.Query, "", "", []string(nil)
+		if m := labelJoin.FindStringSubmatch(query); m != nil {
+			query, joinTo, joinSep, joinFrom = m[1], m[2], m[3], m[4:]
+		}
+		m := outerBy.FindStringSubmatch(query)
+		if m == nil {
+			t.Errorf("OTel MongoDB query is not grouped: %s", body.Query)
+			json.NewEncoder(w).Encode([]any{})
+			return
+		}
+		seen := map[string]bool{}
+		out := []map[string]any{}
+		for i, series := range stored {
+			labels := map[string]string{}
+			for _, name := range strings.Split(m[1], ", ") {
+				if v, ok := series[name]; ok {
+					labels[name] = v
+				}
+			}
+			if joinTo != "" {
+				var parts []string
+				for _, name := range joinFrom {
+					parts = append(parts, labels[name])
+				}
+				labels[joinTo] = strings.Join(parts, joinSep)
+			}
+			if key := fmt.Sprint(labels); !seen[key] {
+				seen[key] = true
+				out = append(out, map[string]any{"metric": labels, "value": []any{1700000000, strconv.Itoa(i + 1)}})
+			}
+		}
+		json.NewEncoder(w).Encode(out)
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "mongodb")
+	if db.Variant != "otel_receiver" {
+		t.Fatalf("variant = %q, want otel_receiver", db.Variant)
+	}
+	want := map[string]any{"mongo-a:27017": float64(1), "mongo-a:27018": float64(2)}
+	for _, km := range dbExporterConfigs["mongodb"].Variants[0].KeyMetrics {
+		if got := db.Metrics[km.Name]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %v, want %v", km.Name, got, want)
+		}
+	}
+}
+
+func TestGetDatabaseServerMetricsHandler_RedisEnterpriseVariant(t *testing.T) {
+	var queries []string
+	var queriesMu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+			Query   string   `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			if strings.Contains(strings.Join(body.Matches, ""), "bdb_") {
+				json.NewEncoder(w).Encode([]string{"bdb_conns"})
+				return
+			}
+			json.NewEncoder(w).Encode([]string{})
+			return
+		}
+		queriesMu.Lock()
+		queries = append(queries, body.Query)
+		queriesMu.Unlock()
+		json.NewEncoder(w).Encode([]map[string]any{{
+			"metric": map[string]string{"bdb_name": "payments-cache"},
+			"value":  []any{1700000000, "140"},
+		}})
+	}))
+	defer server.Close()
+
+	db := runDatabaseMetrics(t, server, "redis")
+	if !db.Available {
+		t.Fatal("expected Redis Enterprise metrics to be available")
+	}
+	if db.Variant != "redis_enterprise" {
+		t.Errorf("variant = %q, want redis_enterprise", db.Variant)
+	}
+	if got := db.Metrics["connections"].(map[string]any)["payments-cache"]; got != float64(140) {
+		t.Errorf("connections[payments-cache] = %v, want 140", got)
+	}
+	if len(queries) == 0 {
+		t.Fatal("expected Redis Enterprise key metric queries")
+	}
+	for _, query := range queries {
+		if !strings.Contains(query, " by (bdb_name)") {
+			t.Errorf("Redis Enterprise query is not grouped by bdb_name: %s", query)
+		}
+	}
+}
+
+func TestGetDatabaseServerMetricsHandler_MongoDBOTelTrimsTrailingColonWhenPortEmpty(t *testing.T) {
+	km := mongoOTelKeyMetric("current_connections", "max by (server_address, server_port) (mongodb_connection_count{type='current'})")
+	series := apiPromInstantResp{
+		{Metric: map[string]string{"mongodb_instance": "db-1:"}, Value: []any{1700000000, "42"}},
+		{Metric: map[string]string{"mongodb_instance": "db-2:27018"}, Value: []any{1700000000, "84"}},
+	}
+	got, ok := keyMetricValue(km, series).(map[string]float64)
+	if !ok {
+		t.Fatalf("expected map[string]float64, got %T", got)
+	}
+	if got["db-1"] != 42 {
+		t.Errorf("db-1 = %v, want 42 (keys: %v)", got["db-1"], got)
+	}
+	if _, hasColon := got["db-1:"]; hasColon {
+		t.Errorf("unexpected trailing-colon key db-1: in %v", got)
+	}
+	if got["db-2:27018"] != 84 {
+		t.Errorf("db-2:27018 = %v, want 84", got["db-2:27018"])
+	}
+}
+
+func TestGetDatabaseServerMetricsHandler_RedisReturnsBothExporterAndEnterprise(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+			Query   string   `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if strings.Contains(r.URL.Path, "prom_label_values") {
+			if strings.Contains(strings.Join(body.Matches, ""), "bdb_") {
+				json.NewEncoder(w).Encode([]string{"bdb_conns"})
+				return
+			}
+			json.NewEncoder(w).Encode([]string{"redis_connected_clients"})
+			return
+		}
+		if strings.Contains(body.Query, "bdb_name") {
+			json.NewEncoder(w).Encode([]map[string]any{{
+				"metric": map[string]string{"bdb_name": "payments-cache"},
+				"value":  []any{1700000000, "140"},
+			}})
+			return
+		}
+		if strings.Contains(body.Query, "redis_connected_clients") {
+			json.NewEncoder(w).Encode([]map[string]any{{
+				"metric": map[string]string{},
+				"value":  []any{1700000000, "12"},
+			}})
+			return
+		}
+		json.NewEncoder(w).Encode([]map[string]any{})
+	}))
+	defer server.Close()
+
+	handler := NewGetDatabaseServerMetricsHandler(server.Client(), testDBConfig(server.URL))
+	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetDatabaseServerMetricsArgs{
+		DBSystem:        "redis",
+		LookbackMinutes: 60,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var parsed struct {
+		Count     int `json:"count"`
+		Databases []struct {
+			DBSystem  string         `json:"db_system"`
+			Available bool           `json:"available"`
+			Variant   string         `json:"variant"`
+			Metrics   map[string]any `json:"metrics"`
+		} `json:"databases"`
+	}
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &parsed); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if parsed.Count != 2 || len(parsed.Databases) != 2 {
+		t.Fatalf("count = %d (len=%d), want 2", parsed.Count, len(parsed.Databases))
+	}
+	if parsed.Databases[0].Variant != "exporter" || parsed.Databases[0].Metrics["connected_clients"] != float64(12) {
+		t.Errorf("first variant = %+v, want exporter with connected_clients=12", parsed.Databases[0])
+	}
+	conns, _ := parsed.Databases[1].Metrics["connections"].(map[string]any)
+	if parsed.Databases[1].Variant != "redis_enterprise" || conns["payments-cache"] != float64(140) {
+		t.Errorf("second variant = %+v, want redis_enterprise with connections[payments-cache]=140", parsed.Databases[1])
+	}
+}
+
+// mongodbreceiver records connections, memory and document operations once per
+// database, from the server-wide serverStatus, and splits them by a type label.
+func TestMongoDBOTelKeyMetricsCountEachServerOnce(t *testing.T) {
+	want := map[string]string{
+		"current_connections":         "max by (server_address, server_port) (mongodb_connection_count{type='current'})",
+		"resident_memory_bytes":       "max by (server_address, server_port) (mongodb_memory_usage_bytes{type='resident'})",
+		"document_ops_per_sec":        "sum by (server_address, server_port) (max by (server_address, server_port, operation) (rate(mongodb_document_operation_count[5m])))",
+		"cache_ops_per_sec":           "sum by (server_address, server_port) (rate(mongodb_cache_operations_total[5m]))",
+		"global_lock_time_ms_per_sec": "sum by (server_address, server_port) (rate(mongodb_global_lock_time_milliseconds_total[5m]))",
+		"open_cursors":                "sum by (server_address, server_port) (mongodb_cursor_count)",
+		"data_size_bytes":             "sum by (server_address, server_port) (mongodb_data_size_bytes)",
+	}
+	for name, query := range want {
+		want[name] = "label_join(" + query + ", 'mongodb_instance', ':', 'server_address', 'server_port')"
+	}
+	got := map[string]string{}
+	for _, km := range dbExporterConfigs["mongodb"].Variants[0].KeyMetrics {
+		got[km.Name] = km.Query
+		if km.ByLabel != "mongodb_instance" {
+			t.Errorf("%s: ByLabel = %q, want mongodb_instance", km.Name, km.ByLabel)
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("otel_receiver queries:\n got %v\nwant %v", got, want)
+	}
+}
+
+// The probe fake evaluates each prefix regex against a metric catalog, so a
+// prefix broad enough to catch another collector's names picks the wrong variant.
+func TestGetDatabaseServerMetricsHandler_VariantFromMetricCatalog(t *testing.T) {
+	tests := []struct {
+		name     string
+		dbSystem string
+		catalog  []string
+		want     string
+	}{
+		{"percona mongodb exporter", "mongodb", []string{"mongodb_up", "mongodb_ss_connections"}, "exporter"},
+		{"otel mongodbreceiver", "mongodb", []string{"mongodb_connection_count", "mongodb_memory_usage_bytes", "mongodb_cursor_count"}, "otel_receiver"},
+		{"redis_exporter", "redis", []string{"redis_up", "redis_connected_clients"}, "exporter"},
+		{"redis enterprise with acl metrics", "redis", []string{"redis_acl_access_denied_auth", "bdb_conns", "bdb_used_memory"}, "redis_enterprise"},
+	}
+	matchFilter := regexp.MustCompile(`^\{__name__=~"(.*)"\}$`)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Matches []string `json:"matches"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				if !strings.Contains(r.URL.Path, "prom_label_values") {
+					json.NewEncoder(w).Encode([]map[string]any{{"metric": map[string]string{}, "value": []any{1700000000, "1"}}})
+					return
+				}
+				found := []string{}
+				for _, match := range body.Matches {
+					m := matchFilter.FindStringSubmatch(match)
+					if m == nil {
+						t.Errorf("unexpected probe matcher %q", match)
+						continue
+					}
+					name := regexp.MustCompile("^(?:" + m[1] + ")$")
+					found = append(found, slices.DeleteFunc(slices.Clone(tt.catalog), func(n string) bool { return !name.MatchString(n) })...)
+				}
+				json.NewEncoder(w).Encode(found)
+			}))
+			defer server.Close()
+
+			db := runDatabaseMetrics(t, server, tt.dbSystem)
+			if !db.Available || db.Variant != tt.want {
+				t.Errorf("available = %v, variant = %q; want true, %s", db.Available, db.Variant, tt.want)
+			}
+		})
 	}
 }
 
@@ -255,6 +589,54 @@ func TestGetDatabaseServerMetricsHandler_ReportsPreferredProbeFailureAfterFallba
 	}
 	if !strings.Contains(db.ProbeError, "exporter") {
 		t.Errorf("probe_error = %q, want exporter failure diagnostic", db.ProbeError)
+	}
+}
+
+func TestGetDatabaseServerMetricsHandler_AllSystemsSortedByDBSystem(t *testing.T) {
+	// Probes for postgres and mysql succeed; every other probe fails, so the
+	// response mixes available and failed-probe entries.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Matches []string `json:"matches"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if !strings.Contains(r.URL.Path, "prom_label_values") {
+			json.NewEncoder(w).Encode([]map[string]any{{"metric": map[string]string{}, "value": []any{1700000000, "1"}}})
+			return
+		}
+		matches := strings.Join(body.Matches, "")
+		if strings.Contains(matches, "pg_") || strings.Contains(matches, "mysql_") {
+			json.NewEncoder(w).Encode([]string{"pg_up", "mysql_up"})
+			return
+		}
+		http.Error(w, "upstream unavailable", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	want := slices.Sorted(maps.Keys(dbExporterConfigs))
+	handler := NewGetDatabaseServerMetricsHandler(server.Client(), testDBConfig(server.URL))
+	for run := range 5 {
+		result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetDatabaseServerMetricsArgs{LookbackMinutes: 60})
+		if err != nil {
+			t.Fatalf("handler returned error: %v", err)
+		}
+		var response struct {
+			Databases []struct {
+				DBSystem string `json:"db_system"`
+			} `json:"databases"`
+		}
+		if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &response); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		got := make([]string, 0, len(response.Databases))
+		for _, db := range response.Databases {
+			got = append(got, db.DBSystem)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("run %d: db_system order = %v, want %v", run, got, want)
+		}
 	}
 }
 

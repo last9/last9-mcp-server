@@ -14,6 +14,10 @@ func GetServiceSummaryInputSchema() map[string]interface{} {
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]interface{}{
+			"service_name": map[string]interface{}{
+				"type":        "string",
+				"description": "Exact service. Omit for all.",
+			},
 			"start_time_iso": map[string]interface{}{
 				"type":        "string",
 				"description": "RFC3339 start. Both bounds override lookback.",
