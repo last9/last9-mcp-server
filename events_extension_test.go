@@ -817,6 +817,13 @@ func TestUserTokenMiddlewareEnforcesEventsMethodsInShadowMode(t *testing.T) {
 	}
 }
 
+func eventUserClaims(audience, email string) map[string]any {
+	claims := taskUserClaims(email, "token-events")
+	claims["aud"] = audience
+	claims["sub"] = "shared-subject"
+	return claims
+}
+
 func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -868,7 +875,9 @@ func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 		return http.DefaultClient.Do(req)
 	}
 
-	forged := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "forged": true})
+	forgedClaims := eventUserClaims(upstream.URL, "asha@example.test")
+	forgedClaims["forged"] = true
+	forged := testUserJWT(t, forgedClaims)
 	for _, tc := range []struct{ name, token string }{
 		{name: "missing"},
 		{name: "forged", token: forged},
@@ -885,7 +894,7 @@ func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 		}
 	}
 
-	valid := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-a"})
+	valid := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
 	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer cancel()
 	resp, err := call(ctx, valid)
@@ -924,8 +933,8 @@ func TestRawNarrowedEventsStreamBindsCursorToVerifiedCaller(t *testing.T) {
 	}
 	mgr := events.NewManager(upstream.Client(), cfg, alerts)
 	mgr.SetStreamTimingForTests(20, 15)
-	userA := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-a"})
-	userB := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-b"})
+	userA := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
+	userB := testUserJWT(t, eventUserClaims(upstream.URL, "ravi@example.test"))
 	baseline, err := mgr.Poll(callerContext(context.Background(), userA, true), &events.PollEventsParams{Name: events.EventAlertStateChanged})
 	if err != nil {
 		t.Fatal(err)
@@ -1009,18 +1018,12 @@ func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
 	}
 	mgr := events.NewManager(upstream.Client(), cfg, nil)
 	mgr.SetStreamTimingForTests(20, 15)
-	userA1 := testUserJWT(t, map[string]any{
-		"iss": "https://issuer.example", "organization_slug": "org-a",
-		"exp": time.Now().Add(time.Hour).Unix(), "jti": "jti-1", "aud": upstream.URL, "sub": "user-a",
-	})
-	userA2 := testUserJWT(t, map[string]any{
-		"iss": "https://issuer.example", "organization_slug": "org-a",
-		"exp": time.Now().Add(2 * time.Hour).Unix(), "jti": "jti-2", "aud": upstream.URL, "sub": "user-a",
-	})
-	userB := testUserJWT(t, map[string]any{
-		"iss": "https://issuer.example", "organization_slug": "org-a",
-		"exp": time.Now().Add(time.Hour).Unix(), "jti": "jti-b", "aud": upstream.URL, "sub": "user-b",
-	})
+	userA1 := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
+	renewedClaims := eventUserClaims(upstream.URL, "asha@example.test")
+	renewedClaims["exp"] = time.Now().Add(2 * time.Hour).Unix()
+	renewedClaims["jti"] = "token-renewed"
+	userA2 := testUserJWT(t, renewedClaims)
+	userB := testUserJWT(t, eventUserClaims(upstream.URL, "ravi@example.test"))
 	baseline, err := mgr.Poll(callerContext(context.Background(), userA1, true), &events.PollEventsParams{Name: events.EventAlertStateChanged})
 	if err != nil {
 		t.Fatal(err)
@@ -1055,6 +1058,9 @@ func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
 		req.Header.Set(events.EventNameHeader, events.EventAlertStateChanged)
+		if token == userB {
+			req.Header.Set("X-Last9-User", "asha@example.test")
+		}
 		return http.DefaultClient.Do(req)
 	}
 
@@ -1127,7 +1133,7 @@ func TestPollCursorWorksOnStreamWithRandomKeys(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer cancel()
-	token := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-a"})
+	token := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
 	client := mcp.NewClient(&mcp.Implementation{Name: "poll-cursor", Version: "1"}, nil)
 	if err := mcp.AddSendingCustomMethod[*events.PollEventsParams, *events.PollEventsResult](client, "events/poll"); err != nil {
 		t.Fatal(err)

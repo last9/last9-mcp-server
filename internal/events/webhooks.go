@@ -346,6 +346,11 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 		existing, hasExisting = s.activeLocked(record.ID)
 	} else {
 		existing, hasExisting = s.findActiveByKeyLocked(key)
+		if hasExisting {
+			record.ID = existing.ID
+		} else {
+			record.ID = s.allocateSubscriptionIDLocked(key)
+		}
 	}
 	s.mu.Unlock()
 	if explicitID && !hasExisting {
@@ -374,7 +379,7 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 		current, stillActive = s.findActiveByKeyLocked(key)
 		if stillActive {
 			record.ID = current.ID
-		} else {
+		} else if _, occupied := s.activeLocked(record.ID); occupied {
 			record.ID = s.allocateSubscriptionIDLocked(key)
 		}
 	}
@@ -638,7 +643,10 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 
 	callbackURL := strings.TrimSpace(params.Delivery.URL)
 	subID := strings.TrimSpace(params.ID)
-	callerOwner := m.cursorOwner(ctx)
+	callerOwner, err := m.cursorOwner(ctx)
+	if err != nil {
+		return nil, err
+	}
 	explicitPosition := initialCursor != "" || rawSince != ""
 	preserveCursor := !explicitPosition
 	reusedCursor := false
@@ -761,11 +769,15 @@ func (m *Manager) startingCursor(ctx context.Context, descriptor EventDescriptor
 		}
 		return *polled.Cursor, nil
 	}
+	owner, err := m.cursorOwner(ctx)
+	if err != nil {
+		return "", err
+	}
 	now := m.now().UTC()
 	state := cursorState{
 		Version: cursorVersion,
 		Event:   params.Name,
-		Owner:   m.cursorOwner(ctx),
+		Owner:   owner,
 		SinceMs: now.UnixMilli(),
 		State:   map[string]string{},
 	}
@@ -1028,8 +1040,12 @@ func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsPara
 	}
 	var targetID string
 	if mem, isMem := m.store.(*MemorySubscriptionStore); isMem {
+		owner, err := m.cursorOwner(ctx)
+		if err != nil {
+			return nil, err
+		}
 		sub, found := mem.findActiveByKey(subscriptionKey{
-			callerOwner:   m.cursorOwner(ctx),
+			callerOwner:   owner,
 			callbackURL:   callbackURL,
 			eventName:     name,
 			canonicalArgs: canonicalArgs,
@@ -1071,14 +1087,22 @@ func (m *Manager) findMatchingSubscription(ctx context.Context, callbackURL, eve
 }
 
 func (m *Manager) subscriptionMatchesCaller(ctx context.Context, sub SubscriptionRecord) bool {
+	owner, err := m.cursorOwner(ctx)
+	if err != nil {
+		return false
+	}
 	if sub.CallerOwner != "" {
-		return sub.CallerOwner == m.cursorOwner(ctx)
+		return sub.CallerOwner == owner
 	}
 	subCtx, err := m.subscriptionContext(ctx, sub)
 	if err != nil {
 		return false
 	}
-	return m.cursorOwner(subCtx) == m.cursorOwner(ctx)
+	subOwner, err := m.cursorOwner(subCtx)
+	if err != nil {
+		return false
+	}
+	return subOwner == owner
 }
 
 var errMissingSubscriptionID = &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id"}

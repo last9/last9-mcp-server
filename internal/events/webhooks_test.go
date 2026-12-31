@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -405,8 +404,8 @@ func TestWebhookSubscribeRefreshAndUnsubscribeByKey(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	})
 
-	callerA := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
-	callerB := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-b"), "token-b")
+	callerA := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
+	callerB := verifiedCaller(t, callerClaims(map[string]any{"email": "b@example.test"}))
 	hookURL := receiver.URL + "/hook"
 
 	first, err := mgr.Subscribe(callerA, &SubscribeEventsParams{
@@ -550,7 +549,7 @@ func TestWebhookRefreshByKeyPreservesPendingEvents(t *testing.T) {
 	store.SetHTTPClientForTests(receiver.Client())
 	mgr.SetSubscriptionStoreForTests(store)
 
-	caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+	caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
 	hookURL := receiver.URL + "/hook"
 
 	// 1. Subscribe while one rule is normal.
@@ -709,7 +708,7 @@ func TestWebhookOverlappingKeyedSubscribePreservesPendingEvents(t *testing.T) {
 	store.SetHTTPClientForTests(receiver.Client())
 	mgr.SetSubscriptionStoreForTests(store)
 
-	caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+	caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
 	hookURL := receiver.URL + "/hook"
 
 	type subResult struct {
@@ -838,7 +837,7 @@ func TestWebhookRefreshExplicitCursorAndSinceOverrides(t *testing.T) {
 		}))
 		mgr.httpClient = upstream.Client()
 		mgr.cfg = testConfig(upstream.URL)
-		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
 		hookURL := receiver.URL + "/hook"
 
 		initial, err := mgr.Subscribe(caller, &SubscribeEventsParams{
@@ -928,7 +927,7 @@ func TestWebhookRefreshExplicitCursorAndSinceOverrides(t *testing.T) {
 		store.SetHTTPClientForTests(receiver.Client())
 		mgr.SetSubscriptionStoreForTests(store)
 
-		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
 		hookURL := receiver.URL + "/hook"
 
 		initial, err := mgr.Subscribe(caller, &SubscribeEventsParams{
@@ -1041,7 +1040,7 @@ func TestWebhookRefreshExplicitCursorAndSinceOverrides(t *testing.T) {
 		store.SetHTTPClientForTests(receiver.Client())
 		mgr.SetSubscriptionStoreForTests(store)
 
-		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
 		hookURL := receiver.URL + "/hook"
 
 		type subResult struct {
@@ -1144,7 +1143,7 @@ func TestWebhookRefreshEventChangeRebuildsCursorAndDelivers(t *testing.T) {
 	}))
 	mgr.httpClient = upstream.Client()
 	mgr.cfg = testConfig(upstream.URL)
-	caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+	caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
 	hookURL := receiver.URL + "/hook"
 
 	initial, err := mgr.Subscribe(caller, &SubscribeEventsParams{
@@ -1213,7 +1212,7 @@ func TestWebhookKeyLookupStaysSyncedAfterIDEdits(t *testing.T) {
 
 	t.Run("event_edit", func(t *testing.T) {
 		mgr, store, receiver := newWebhookTestManager(t, verificationEchoHandler(t, nil))
-		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
 		hookURL := receiver.URL + "/hook"
 
 		first, err := mgr.Subscribe(caller, &SubscribeEventsParams{
@@ -1290,7 +1289,7 @@ func TestWebhookKeyLookupStaysSyncedAfterIDEdits(t *testing.T) {
 
 	t.Run("url_edit", func(t *testing.T) {
 		mgr, store, receiver := newWebhookTestManager(t, verificationEchoHandler(t, nil))
-		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
 		urlA := receiver.URL + "/hook-a"
 		urlB := receiver.URL + "/hook-b"
 
@@ -1345,7 +1344,7 @@ func TestWebhookKeyLookupStaysSyncedAfterIDEdits(t *testing.T) {
 
 	t.Run("arguments_edit", func(t *testing.T) {
 		mgr, store, receiver := newWebhookTestManager(t, verificationEchoHandler(t, nil))
-		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
 		hookURL := receiver.URL + "/hook"
 		editedArgs := json.RawMessage(`{"severity":"critical"}`)
 
@@ -1400,6 +1399,79 @@ func TestWebhookKeyLookupStaysSyncedAfterIDEdits(t *testing.T) {
 			t.Fatalf("remaining after edited-args unsubscribe = %+v, want %q", active, second.ID)
 		}
 	})
+}
+
+func TestWebhookVerificationSendsSubscriptionIDHeader(t *testing.T) {
+	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	var (
+		mu              sync.Mutex
+		challengeSubIDs []string
+	)
+	mgr, _, receiver := newWebhookTestManager(t, nil)
+	receiver.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var msg map[string]any
+		if err := json.Unmarshal(body, &msg); err != nil {
+			t.Errorf("decode webhook body: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if msg["type"] == "verification" {
+			mu.Lock()
+			challengeSubIDs = append(challengeSubIDs, r.Header.Get("X-MCP-Subscription-Id"))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": msg["challenge"].(string)})
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
+
+	caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
+	hookURL := receiver.URL + "/hook"
+
+	created, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+		Name:     EventInvestigationCompleted,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyedRefresh, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+		Name:     EventInvestigationCompleted,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+		ID:       created.ID,
+		Name:     EventAlertStateChanged,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collisionCreated, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+		Name:     EventInvestigationCompleted,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if collisionCreated.ID == "" || collisionCreated.ID == created.ID {
+		t.Fatalf("collisionCreated ID = %q, want distinct non-empty ID from %q", collisionCreated.ID, created.ID)
+	}
+
+	mu.Lock()
+	gotIDs := append([]string(nil), challengeSubIDs...)
+	mu.Unlock()
+	wantIDs := []string{created.ID, keyedRefresh.ID, edited.ID, collisionCreated.ID}
+	for i, want := range wantIDs {
+		if i >= len(gotIDs) || gotIDs[i] == "" || gotIDs[i] != want {
+			t.Fatalf("challenge[%d] X-MCP-Subscription-Id = %v, want %q (all=%v)", i, gotIDs, want, gotIDs)
+		}
+	}
 }
 
 func TestAPISubscriptionRefreshByKeyPreservesCursor(t *testing.T) {
@@ -1462,15 +1534,19 @@ func TestAPISubscriptionRefreshByKeyPreservesCursor(t *testing.T) {
 
 	mgr := NewManager(server.Client(), testConfig(server.URL), nil)
 	mgr.SetSubscriptionStoreForTests(NewAPISubscriptionStore(server.Client(), testConfig(server.URL)))
-	caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+	caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
 	sealedVal, err := mgr.authorizationContext(caller, hookURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callerOwner, err := mgr.cursorOwner(caller)
 	if err != nil {
 		t.Fatal(err)
 	}
 	curVal, err := encodeCursor(cursorState{
 		Version: cursorVersion,
 		Event:   EventAlertStateChanged,
-		Owner:   mgr.cursorOwner(caller),
+		Owner:   callerOwner,
 		SinceMs: mgr.now().UTC().UnixMilli(),
 		State:   map[string]string{},
 	}, mgr.cursorKey)
