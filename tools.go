@@ -567,7 +567,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 	gate := newToolGate(cfg.ToolFilter)
 	gate.codeMode = cfg.CodeMode
 	gate.codeModeDirect = cfg.CodeModeDirectTools
-	gate.confirmer.key = []byte(cfg.RefreshToken)
+	gate.confirmer.key = cfg.SigningKeys.Confirmation.Bytes
 	gate.confirmer.disableElicitation = cfg.DisableElicitation
 	gate.confirmer.noElicitationRefuse = map[string]func(json.RawMessage) *mcp.CallToolResult{
 		"set_loop_lifecycle": loops.NoElicitationLiveRefusal(cfg),
