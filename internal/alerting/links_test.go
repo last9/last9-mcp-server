@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"last9-mcp/internal/utils"
@@ -78,7 +79,11 @@ func TestGetAlertOperationsSummary_NoLinkOnError(t *testing.T) {
 }
 
 func TestAlertRuleStateHandler_AlertingGroupsLink(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"timestamp":1718000000,"window":60,"alert_rules":[{"rule_id":"r1","state":"firing"}]}`))
 	}))

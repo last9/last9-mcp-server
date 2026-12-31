@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -106,5 +107,35 @@ func TestOwnerFromTokenMalformed(t *testing.T) {
 	owner, err := OwnerFromToken("not-a-jwt")
 	if owner != "" || err == nil || strings.Contains(err.Error(), "not-a-jwt") {
 		t.Fatalf("OwnerFromToken() = %q, %v", owner, err)
+	}
+}
+
+func TestOwnerFromContext(t *testing.T) {
+	token := ownerToken(t, ownerClaims(nil))
+	noEmail := ownerClaims(nil)
+	delete(noEmail, "email")
+	background := context.Background()
+
+	cases := map[string]struct {
+		ctx       context.Context
+		wantOwner string
+		wantError string
+	}{
+		"no token":           {ctx: background, wantOwner: ServerOwner},
+		"verified token":     {ctx: WithRequestToken(background, token), wantOwner: mustOwner(t, ownerClaims(nil))},
+		"unverified token":   {ctx: WithCallerIdentity(background, token), wantOwner: ServerOwner},
+		"verified, no email": {ctx: WithRequestToken(background, ownerToken(t, noEmail)), wantError: "token has no email claim"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			owner, err := OwnerFromContext(tc.ctx)
+			gotError := ""
+			if err != nil {
+				gotError = err.Error()
+			}
+			if owner != tc.wantOwner || gotError != tc.wantError {
+				t.Fatalf("OwnerFromContext() = %q, %q, want %q, %q", owner, gotError, tc.wantOwner, tc.wantError)
+			}
+		})
 	}
 }
