@@ -611,12 +611,65 @@ func TestReleaseTagStepResumesOnlyAtMergeCommit(t *testing.T) {
 			if err != nil {
 				t.Fatalf("tag step failed: %v\n%s", err, out)
 			}
-			if got := git(remote, "rev-parse", tag+"^{commit}"); got != merge {
-				t.Errorf("remote %s points to %s, want merge commit %s", tag, got, merge)
-			}
-		})
+				if got := git(remote, "rev-parse", tag+"^{commit}"); got != merge {
+					t.Errorf("remote %s points to %s, want merge commit %s", tag, got, merge)
+				}
+			})
+		}
+
+		badInputs := []struct {
+			name     string
+			tag      string
+			mergeSHA string
+		}{
+			{name: "prerelease tag", tag: "v9.9.9-rc.1"},
+			{name: "injected tag", tag: "v9.9.9;$(touch sentinel)"},
+			{name: "invalid merge sha", tag: tag, mergeSHA: "not-a-sha"},
+		}
+		for _, tc := range badInputs {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				git := func(wd string, args ...string) string {
+					t.Helper()
+					cmd := exec.Command("git", args...)
+					cmd.Dir = wd
+					cmd.Env = isolatedGitEnv()
+					out, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("git %v: %v\n%s", args, err, out)
+					}
+					return strings.TrimSpace(string(out))
+				}
+				src := filepath.Join(dir, "src")
+				remote := filepath.Join(dir, "remote.git")
+				work := filepath.Join(dir, "work")
+				git(dir, "init", "-q", "-b", "main", src)
+				git(src, "commit", "-q", "--allow-empty", "-m", "merge")
+				merge := git(src, "rev-parse", "HEAD")
+				git(dir, "clone", "-q", "--bare", src, remote)
+				git(dir, "clone", "-q", remote, work)
+				git(work, "checkout", "-q", merge)
+
+				sha := tc.mergeSHA
+				if sha == "" {
+					sha = merge
+				}
+				cmd := exec.Command("bash", "-e", "-c", script)
+				cmd.Dir = work
+				cmd.Env = append(isolatedGitEnv(), "TAG="+tc.tag, "MERGE_SHA="+sha)
+				out, err := cmd.CombinedOutput()
+				if err == nil {
+					t.Fatalf("tag step accepted %s\n%s", tc.name, out)
+				}
+				if _, statErr := os.Stat(filepath.Join(work, "sentinel")); statErr == nil {
+					t.Fatal("command injection created sentinel file")
+				}
+				if tags := git(remote, "tag"); tags != "" {
+					t.Errorf("remote tags = %q, want empty", tags)
+				}
+			})
+		}
 	}
-}
 
 // isolatedGitEnv keeps the developer's git config and hooks out of the test.
 func isolatedGitEnv() []string {
@@ -700,6 +753,10 @@ func TestWorkflowLeastPrivilegeDefaults(t *testing.T) {
 	if !ok || len(perms) != 0 {
 		t.Errorf(".github/workflows/release.yaml must declare top-level permissions: {}, got %#v", rel.Permissions)
 	}
+	testDoc := parseWorkflowFile(t, ".github/workflows/test.yaml")
+	if !reflect.DeepEqual(testDoc.Permissions, map[string]any{"contents": "read"}) {
+		t.Errorf(".github/workflows/test.yaml top-level permissions = %#v, want {contents: read}", testDoc.Permissions)
+	}
 
 	files, err := filepath.Glob(".github/workflows/*.y*ml")
 	if err != nil {
@@ -769,6 +826,10 @@ func TestReleaseWorkflowScriptsRejectInjection(t *testing.T) {
 	createManifestScript := stepRunScript(t, jobs["docker-manifest"], "Create and push multi-arch manifests")
 	verifyManifestScript := stepRunScript(t, jobs["docker-manifest"], "Verify manifest list")
 	resolveMetaScript := stepRunScript(t, jobs["build-docker"], "Resolve version + build metadata")
+	checkVersionScript := stepRunScript(t, jobs["tag-and-release"], "Check if version changed in package.json")
+	npmGetVersionScript := stepRunScript(t, jobs["publish-npm"], "Get version from package.json")
+	npmCheckScript := stepRunScript(t, jobs["publish-npm"], "Check if version already published")
+	homebrewScript := stepRunScript(t, jobs["dispatch-homebrew-tap"], "Trigger homebrew-tap update workflow")
 
 	const validSHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -872,6 +933,21 @@ func TestReleaseWorkflowScriptsRejectInjection(t *testing.T) {
 				}
 			})
 		}
+
+		for _, ver := range []string{"0.28.0-rc.1", "0.28.0;$(touch sentinel)"} {
+			t.Run("release NEW_VERSION="+ver, func(t *testing.T) {
+				dir := t.TempDir()
+				writePkg(t, dir, "0.28.0")
+				out, _, err := runBash(t, dir, resolveTagsScript, "",
+					"GITHUB_SHA="+validSHA, "VERSION_CHANGED=true", "NEW_VERSION="+ver)
+				if err == nil {
+					t.Fatalf("expected failure for NEW_VERSION %q, succeeded:\n%s", ver, out)
+				}
+				if _, statErr := os.Stat(filepath.Join(dir, "sentinel")); statErr == nil {
+					t.Fatal("command injection created sentinel file")
+				}
+			})
+		}
 	})
 
 	t.Run("manifest steps accept valid tags and reject injection", func(t *testing.T) {
@@ -905,20 +981,25 @@ func TestReleaseWorkflowScriptsRejectInjection(t *testing.T) {
 		}
 
 		badTags := []struct {
-			name string
-			tags string
+			name       string
+			tags       string
+			createOnly bool
 		}{
-			{"semicolon", "release-x;$(touch sentinel)"},
-			{"single quote", "release-x'$(touch sentinel)'"},
-			{"multiline", "release-alpha\n$(touch sentinel)"},
-			{"leading dash", "-bad"},
-			{"empty", ""},
+			{name: "semicolon", tags: "release-x;$(touch sentinel)"},
+			{name: "single quote", tags: "release-x'$(touch sentinel)'"},
+			{name: "multiline", tags: "release-alpha\n$(touch sentinel)"},
+			{name: "leading dash", tags: "-bad"},
+			{name: "valid first then bad second", tags: "release-alpha -bad", createOnly: true},
+			{name: "empty", tags: ""},
 		}
 		for _, tc := range badTags {
 			for stepName, script := range map[string]string{
 				"create": createManifestScript,
 				"verify": verifyManifestScript,
 			} {
+				if tc.createOnly && stepName != "create" {
+					continue
+				}
 				t.Run(stepName+"/"+tc.name, func(t *testing.T) {
 					badDir := t.TempDir()
 					badBin, badLog := setupDockerStub(t, badDir)
@@ -940,29 +1021,184 @@ func TestReleaseWorkflowScriptsRejectInjection(t *testing.T) {
 	})
 
 	t.Run("build-docker metadata validates version", func(t *testing.T) {
-		for _, ver := range []string{"0.28.0", "0.28.0-rc.1"} {
-			dir := t.TempDir()
-			writePkg(t, dir, ver)
-			out, ghOut, err := runBash(t, dir, resolveMetaScript, "",
-				"GITHUB_SHA="+validSHA, "VERSION_CHANGED=false")
-			if err != nil {
-				t.Fatalf("valid version %q failed: %v\n%s", ver, err, out)
-			}
-			if !strings.Contains(ghOut, "version="+ver+"\n") || !strings.Contains(ghOut, "sha_short=0123456\n") {
-				t.Errorf("unexpected metadata output for %q:\n%s", ver, ghOut)
-			}
+		dir := t.TempDir()
+		writePkg(t, dir, "0.28.0")
+		out, ghOut, err := runBash(t, dir, resolveMetaScript, "",
+			"GITHUB_SHA="+validSHA, "VERSION_CHANGED=false")
+		if err != nil {
+			t.Fatalf("valid branch version failed: %v\n%s", err, out)
 		}
-		for _, ver := range []string{"0.28.0;$(touch sentinel)", "0.28.0\nfoo=bar"} {
-			dir := t.TempDir()
-			writePkg(t, dir, ver)
-			out, _, err := runBash(t, dir, resolveMetaScript, "",
+		if !strings.Contains(ghOut, "version=0.28.0\n") || !strings.Contains(ghOut, "sha_short=0123456\n") {
+			t.Errorf("unexpected metadata output:\n%s", ghOut)
+		}
+
+		dirRel := t.TempDir()
+		writePkg(t, dirRel, "0.28.0")
+		out, ghOut, err = runBash(t, dirRel, resolveMetaScript, "",
+			"GITHUB_SHA="+validSHA, "VERSION_CHANGED=true", "NEW_VERSION=0.28.0")
+		if err != nil {
+			t.Fatalf("valid release version failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(ghOut, "version=0.28.0\n") {
+			t.Errorf("unexpected release metadata output:\n%s", ghOut)
+		}
+
+		for _, ver := range []string{"0.28.0-rc.1", "0.28.0;$(touch sentinel)", "0.28.0\nfoo=bar"} {
+			d := t.TempDir()
+			writePkg(t, d, ver)
+			out, _, err := runBash(t, d, resolveMetaScript, "",
 				"GITHUB_SHA="+validSHA, "VERSION_CHANGED=false")
 			if err == nil {
-				t.Fatalf("expected failure for version %q, succeeded:\n%s", ver, out)
+				t.Fatalf("expected failure for branch version %q, succeeded:\n%s", ver, out)
+			}
+			if _, statErr := os.Stat(filepath.Join(d, "sentinel")); statErr == nil {
+				t.Fatal("command injection created sentinel file")
+			}
+
+			dRel := t.TempDir()
+			writePkg(t, dRel, "0.28.0")
+			out, _, err = runBash(t, dRel, resolveMetaScript, "",
+				"GITHUB_SHA="+validSHA, "VERSION_CHANGED=true", "NEW_VERSION="+ver)
+			if err == nil {
+				t.Fatalf("expected failure for NEW_VERSION %q, succeeded:\n%s", ver, out)
+			}
+			if _, statErr := os.Stat(filepath.Join(dRel, "sentinel")); statErr == nil {
+				t.Fatal("command injection created sentinel file")
+			}
+		}
+	})
+
+	t.Run("tag-and-release version check validates sha and semver", func(t *testing.T) {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skipf("git not installed: %v", err)
+		}
+		dir := t.TempDir()
+		git := func(args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			cmd.Env = isolatedGitEnv()
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		git("init", "-q", "-b", "main")
+		writePkg(t, dir, "0.27.0")
+		git("add", "package.json")
+		git("commit", "-q", "-m", "prev")
+		prev := git("rev-parse", "HEAD")
+		writePkg(t, dir, "0.28.0")
+		git("add", "package.json")
+		git("commit", "-q", "-m", "next")
+
+		out, ghOut, err := runBash(t, dir, checkVersionScript, "", "PREV_COMMIT="+prev)
+		if err != nil {
+			t.Fatalf("valid version check failed: %v\n%s", err, out)
+		}
+		for _, want := range []string{"old_version=0.27.0\n", "new_version=0.28.0\n", "changed=true\n"} {
+			if !strings.Contains(ghOut, want) {
+				t.Errorf("version check output missing %q:\n%s", want, ghOut)
+			}
+		}
+
+		if out, _, err := runBash(t, dir, checkVersionScript, "", "PREV_COMMIT=not-a-sha"); err == nil {
+			t.Fatalf("expected failure for invalid PREV_COMMIT, succeeded:\n%s", out)
+		}
+		for _, badVer := range []string{"0.28.0-rc.1", "0.28.0;$(touch sentinel)"} {
+			writePkg(t, dir, badVer)
+			if out, _, err := runBash(t, dir, checkVersionScript, "", "PREV_COMMIT="+prev); err == nil {
+				t.Fatalf("expected failure for version %q, succeeded:\n%s", badVer, out)
 			}
 			if _, statErr := os.Stat(filepath.Join(dir, "sentinel")); statErr == nil {
 				t.Fatal("command injection created sentinel file")
 			}
+		}
+	})
+
+	t.Run("publish-npm validates version and checks exact match", func(t *testing.T) {
+		dir := t.TempDir()
+		writePkg(t, dir, "0.28.0")
+		out, ghOut, err := runBash(t, dir, npmGetVersionScript, "")
+		if err != nil {
+			t.Fatalf("valid npm get version failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(ghOut, "version=0.28.0\n") {
+			t.Errorf("unexpected npm version output:\n%s", ghOut)
+		}
+		for _, badVer := range []string{"0.28.0-rc.1", "0.28.0;$(touch sentinel)"} {
+			d := t.TempDir()
+			writePkg(t, d, badVer)
+			if out, _, err := runBash(t, d, npmGetVersionScript, ""); err == nil {
+				t.Fatalf("expected failure for npm version %q, succeeded:\n%s", badVer, out)
+			}
+			if _, statErr := os.Stat(filepath.Join(d, "sentinel")); statErr == nil {
+				t.Fatal("command injection created sentinel file")
+			}
+		}
+
+		binDir := filepath.Join(dir, "bin")
+		if err := os.MkdirAll(binDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		npmStub := "#!/usr/bin/env bash\nif [ -z \"${NPM_STUB_OUT:-}\" ]; then exit 1; fi\nprintf '%s\\n' \"$NPM_STUB_OUT\"\n"
+		if err := os.WriteFile(filepath.Join(binDir, "npm"), []byte(npmStub), 0700); err != nil {
+			t.Fatal(err)
+		}
+		cases := []struct {
+			stubOut string
+			want    string
+		}{
+			{"0.28.0", "exists=true\n"},
+			{"0.28.0-rc.1", "exists=false\n"},
+			{"", "exists=false\n"},
+		}
+		for _, tc := range cases {
+			out, ghOut, err := runBash(t, dir, npmCheckScript, binDir,
+				"VERSION=0.28.0", "NPM_STUB_OUT="+tc.stubOut)
+			if err != nil {
+				t.Fatalf("npm check failed for %q: %v\n%s", tc.stubOut, err, out)
+			}
+			if !strings.Contains(ghOut, tc.want) {
+				t.Errorf("npm check for %q = %q, want %q", tc.stubOut, ghOut, tc.want)
+			}
+		}
+	})
+
+	t.Run("dispatch-homebrew-tap builds safe JSON payload", func(t *testing.T) {
+		dir := t.TempDir()
+		binDir := filepath.Join(dir, "bin")
+		if err := os.MkdirAll(binDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		curlLog := filepath.Join(dir, "curl.log")
+		curlStub := "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > \"$CURL_LOG\"\n"
+		if err := os.WriteFile(filepath.Join(binDir, "curl"), []byte(curlStub), 0700); err != nil {
+			t.Fatal(err)
+		}
+		out, _, err := runBash(t, dir, homebrewScript, binDir,
+			"VERSION=0.28.0", "HOMEBREW_TAP_TOKEN=test-token", "CURL_LOG="+curlLog)
+		if err != nil {
+			t.Fatalf("homebrew dispatch failed: %v\n%s", err, out)
+		}
+		logged, err := os.ReadFile(curlLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(logged), "\n"), "\n")
+		wantAuth := false
+		wantPayload := false
+		for i := 0; i+1 < len(lines); i++ {
+			if lines[i] == "-H" && lines[i+1] == "Authorization: Bearer test-token" {
+				wantAuth = true
+			}
+			if lines[i] == "-d" && lines[i+1] == `{"event_type":"update-last9-mcp","client_payload":{"tag":"v0.28.0"}}` {
+				wantPayload = true
+			}
+		}
+		if !wantAuth || !wantPayload {
+			t.Errorf("unexpected curl args (wantAuth=%v wantPayload=%v):\n%s", wantAuth, wantPayload, logged)
 		}
 	})
 }

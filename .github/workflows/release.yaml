@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           sha_re='^[0-9a-f]{40}$'
-          semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+          semver_re='^[0-9]+\.[0-9]+\.[0-9]+$'
           if [[ ! "${PREV_COMMIT}" =~ $sha_re ]]; then
             echo "::error::Invalid previous commit SHA: ${PREV_COMMIT}"
             exit 1
@@ -142,7 +142,7 @@ jobs:
         # release only if it marks this merge commit.
         run: |
           set -euo pipefail
-          tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+          tag_re='^v[0-9]+\.[0-9]+\.[0-9]+$'
           sha_re='^[0-9a-f]{40}$'
           if [[ ! "${TAG}" =~ $tag_re ]]; then
             echo "::error::Invalid release tag: ${TAG}"
@@ -237,7 +237,7 @@ jobs:
         id: get_version
         run: |
           set -euo pipefail
-          semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+          semver_re='^[0-9]+\.[0-9]+\.[0-9]+$'
           VERSION="$(jq -r .version package.json)"
           if [[ ! "${VERSION}" =~ $semver_re ]]; then
             echo "::error::Invalid package.json version: ${VERSION}"
@@ -375,7 +375,7 @@ jobs:
           NEW_VERSION: ${{ needs.tag-and-release.outputs.new_version }}
         run: |
           set -euo pipefail
-          semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+          semver_re='^[0-9]+\.[0-9]+\.[0-9]+$'
           sha_re='^[0-9a-f]{40}$'
           if [[ ! "${GITHUB_SHA}" =~ $sha_re ]]; then
             echo "::error::Invalid GITHUB_SHA: ${GITHUB_SHA}"
@@ -456,7 +456,7 @@ jobs:
         run: |
           set -euo pipefail
           sha_re='^[0-9a-f]{40}$'
-          semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+          semver_re='^[0-9]+\.[0-9]+\.[0-9]+$'
           tag_re='^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'
           if [[ ! "${GITHUB_SHA}" =~ $sha_re ]]; then
             echo "::error::Invalid GITHUB_SHA: ${GITHUB_SHA}"
@@ -532,6 +532,8 @@ jobs:
               echo "::error::Invalid OCI tag: ${TAG}"
               exit 1
             fi
+          done
+          for TAG in "${TAGS[@]}"; do
             docker buildx imagetools create \
               -t "${REPO}:${TAG}" \
               "${REPO}:sha-${SHA_SHORT}-amd64" \
