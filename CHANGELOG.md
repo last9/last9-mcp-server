@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- Cut per-request overhead on the tool-call and stdio paths without changing tool schemas, error text or middleware order: tool argument middleware dispatches by tool name instead of running every tool's check, argument key sets and integer checks no longer rebuild per call, `get_service_logs` service-name retries skip JSON round-trips, and stdio reads parse each line once with a 64 KiB buffer (#1013).
+- Cut per-request overhead on the tool-call and stdio paths without changing tool schemas, error text or middleware order: tool argument middleware dispatches by tool name instead of running every tool's check, argument key sets and integer checks no longer rebuild per call, `get_service_logs` service-name retries skip JSON round-trips, and stdio reads decode each line once with the SDK's decoder (instead of four parses) through a 64 KiB buffer (#1013).
 
 ## [0.29.0] - 2026-12-31
 

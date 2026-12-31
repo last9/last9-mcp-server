@@ -105,27 +105,21 @@ func (f *messageFilter) readLine() (line []byte, tooLong bool, err error) {
 	}
 }
 
-type wireEnvelope struct {
-	VersionTag string          `json:"jsonrpc"`
-	ID         json.RawMessage `json:"id"`
-	Method     json.RawMessage `json:"method"`
-	Error      json.RawMessage `json:"error"`
-}
+// sdkMaxNestingDepth is the deepest JSON nesting the SDK decodes: see
+// checkMaxDepth in the go-sdk's internal/json package.
+const sdkMaxNestingDepth = 1000
 
 // rejectLine returns the error response for a line the SDK cannot decode, or nil.
+// The SDK's decoder decides acceptance; the rest only shapes the reply.
 func rejectLine(line []byte) *jsonrpc.Response {
 	switch line[0] {
 	case '{':
-		var env wireEnvelope
-		err := json.Unmarshal(line, &env)
-		if err != nil {
-			var synErr *json.SyntaxError
-			if errors.As(err, &synErr) || !json.Valid(line) {
-				return parseErrorResponse()
-			}
+		// DecodeMessage ignores data after the first value; the transport does not.
+		if !json.Valid(line) {
+			return parseErrorResponse()
 		}
-		if id, _, ok := checkMessage(line, &env, err); !ok {
-			return invalidRequestResponse(id)
+		if _, _, ok := checkMessage(line); !ok {
+			return invalidRequestResponse(requestID(line))
 		}
 		return nil
 	case '[':
@@ -137,7 +131,8 @@ func rejectLine(line []byte) *jsonrpc.Response {
 			}
 			return invalidRequestResponse(jsonrpc.ID{})
 		}
-		if isValidBatch(batch) {
+		// The SDK decodes the whole batch, so the array counts toward the limit.
+		if isValidBatch(batch) && !exceedsNestingDepth(line, sdkMaxNestingDepth) {
 			return nil
 		}
 		return invalidRequestResponse(jsonrpc.ID{})
@@ -160,68 +155,41 @@ func invalidRequestResponse(id jsonrpc.ID) *jsonrpc.Response {
 	}
 }
 
-// validateWireEnvelope checks one decoded object and returns the request ID to
-// echo when validation fails.
-func validateWireEnvelope(env *wireEnvelope) (jsonrpc.ID, bool) {
-	id, idErr := parseExactID(env.ID)
-	echoID := jsonrpc.ID{}
-	if len(env.Method) > 0 && idErr == nil {
-		echoID = id
+// checkMessage reports whether the SDK decodes obj, a JSON object, with an ID
+// it does not truncate; on success call reports a request expecting a reply
+// with ID id.
+func checkMessage(obj []byte) (id jsonrpc.ID, call, ok bool) {
+	message, err := jsonrpc.DecodeMessage(obj)
+	if err != nil {
+		return jsonrpc.ID{}, false, false
 	}
-	if env.VersionTag != "2.0" || idErr != nil {
-		return echoID, false
+	rawID, _ := idAndMethod(obj)
+	if _, err := parseExactID(rawID); err != nil {
+		return jsonrpc.ID{}, false, false
 	}
-	if len(env.Method) > 0 {
-		var method string
-		if json.Unmarshal(env.Method, &method) != nil {
-			return echoID, false
-		}
-		return id, true
+	if request, isRequest := message.(*jsonrpc.Request); isRequest {
+		return request.ID, request.IsCall(), true
 	}
-	if !id.IsValid() {
-		return jsonrpc.ID{}, false
-	}
-	return id, true
+	return message.(*jsonrpc.Response).ID, false, true
 }
 
-// checkMessage reports whether the SDK can decode obj, a valid JSON object
-// json.Unmarshal decoded into env with decodeErr. On failure id is the ID to
-// echo; on success call reports a request expecting a reply with ID id.
-func checkMessage(obj []byte, env *wireEnvelope, decodeErr error) (id jsonrpc.ID, call, ok bool) {
-	// encoding/json matches struct fields case-insensitively but the SDK does
-	// not, so env may hold fields the SDK never sees: ask the SDK instead.
-	if hasCaseVariantKey(obj) || len(env.Error) > 0 || decodeErr != nil {
-		return checkMessageCaseSensitively(obj)
+// requestID is the zero ID, which is omitted on the wire, unless obj, a valid
+// JSON object, is a request whose ID can be echoed.
+func requestID(obj []byte) jsonrpc.ID {
+	rawID, hasMethod := idAndMethod(obj)
+	if !hasMethod {
+		return jsonrpc.ID{}
 	}
-	id, ok = validateWireEnvelope(env)
-	return id, ok && len(env.Method) > 0 && id.IsValid(), ok
+	id, err := parseExactID(rawID)
+	if err != nil {
+		return jsonrpc.ID{}
+	}
+	return id
 }
 
-var wireEnvelopeKeys = [][]byte{[]byte("jsonrpc"), []byte("id"), []byte("method"), []byte("error")}
-
-// hasCaseVariantKey reports whether obj has a top-level key that matches a
-// wireEnvelope field only case-insensitively, like "JSONRPC" or "Method".
-func hasCaseVariantKey(obj []byte) bool {
-	found := false
-	eachMember(obj, func(key, _ []byte) {
-		name := key[1 : len(key)-1]
-		if bytes.IndexByte(name, '\\') >= 0 {
-			name = []byte(unquoteKey(key))
-		}
-		for _, field := range wireEnvelopeKeys {
-			if !bytes.Equal(name, field) && bytes.EqualFold(name, field) {
-				found = true
-			}
-		}
-	})
-	return found
-}
-
-// checkMessageCaseSensitively is checkMessage using the SDK's own decoder.
-// It parses obj twice more, so it is kept off the common path.
-func checkMessageCaseSensitively(obj []byte) (id jsonrpc.ID, call, ok bool) {
-	var rawID json.RawMessage
-	hasMethod := false
+// idAndMethod returns the raw "id" of obj, a valid JSON object, and whether it
+// has a "method", matching keys case-sensitively like the SDK.
+func idAndMethod(obj []byte) (rawID json.RawMessage, hasMethod bool) {
 	eachMember(obj, func(key, value []byte) {
 		switch unquoteKey(key) {
 		case "id":
@@ -230,19 +198,27 @@ func checkMessageCaseSensitively(obj []byte) (id jsonrpc.ID, call, ok bool) {
 			hasMethod = true
 		}
 	})
-	id, idErr := parseExactID(rawID)
-	if idErr != nil {
-		return jsonrpc.ID{}, false, false
-	}
-	message, err := jsonrpc.DecodeMessage(obj)
-	if err != nil {
-		if !hasMethod {
-			id = jsonrpc.ID{}
+	return rawID, hasMethod
+}
+
+// exceedsNestingDepth reports whether objects and arrays in data, valid JSON,
+// nest deeper than limit.
+func exceedsNestingDepth(data []byte, limit int) bool {
+	depth := 0
+	for i := 0; i < len(data); i++ {
+		switch data[i] {
+		case '"':
+			i = endOfString(data, i) - 1
+		case '{', '[':
+			depth++
+			if depth > limit {
+				return true
+			}
+		case '}', ']':
+			depth--
 		}
-		return id, false, false
 	}
-	request, isRequest := message.(*jsonrpc.Request)
-	return id, isRequest && request.IsCall(), true
+	return false
 }
 
 // unquoteKey returns the value of key, a JSON string literal.
@@ -328,8 +304,7 @@ func isValidBatch(batch []json.RawMessage) bool {
 		if len(trimmed) == 0 || trimmed[0] != '{' {
 			return false
 		}
-		var env wireEnvelope
-		id, call, ok := checkMessage(trimmed, &env, json.Unmarshal(trimmed, &env))
+		id, call, ok := checkMessage(trimmed)
 		if !ok {
 			return false
 		}
@@ -341,23 +316,6 @@ func isValidBatch(batch []json.RawMessage) bool {
 		}
 	}
 	return true
-}
-
-// requestID is the zero ID, which is omitted on the wire, unless line is a
-// request whose ID can be echoed.
-func requestID(line []byte) jsonrpc.ID {
-	var request struct {
-		Method json.RawMessage `json:"method"`
-		ID     json.RawMessage `json:"id"`
-	}
-	if err := json.Unmarshal(line, &request); err != nil || request.Method == nil {
-		return jsonrpc.ID{}
-	}
-	id, err := parseExactID(request.ID)
-	if err != nil {
-		return jsonrpc.ID{}
-	}
-	return id
 }
 
 // parseExactID converts a JSON "id" literal like [jsonrpc.MakeID], rejecting
