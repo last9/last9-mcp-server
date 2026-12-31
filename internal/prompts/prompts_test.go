@@ -1541,3 +1541,21 @@ func TestENG3564ToolDescriptionGuidance(t *testing.T) {
 		t.Error("did_you_mean description must direct log-field inventory lookups to get_log_attributes_for_pipeline")
 	}
 }
+
+// scope=attached rows carry only the attachment id (see formatNotificationChannelsResponse),
+// so the channel id for the delete step must come from scope=channels.
+func TestNotificationChannelDescriptionsMatchAttachedColumns(t *testing.T) {
+	for name, desc := range map[string]string{
+		"delete_notification_channel": prompts.DeleteNotificationChannelDescription,
+		"get_notification_channels":   prompts.GetNotificationChannelsDescription,
+	} {
+		for _, stale := range []string{"both attachment `id` and `channel_id`", "`channel_id` is the channel id"} {
+			if strings.Contains(desc, stale) {
+				t.Errorf("%s description claims scope=attached rows have a channel_id column: %q", name, stale)
+			}
+		}
+		if !strings.Contains(desc, "scope=channels") {
+			t.Errorf("%s description must say channel ids come from scope=channels", name)
+		}
+	}
+}
