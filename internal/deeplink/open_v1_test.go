@@ -153,6 +153,33 @@ func TestGetResourceLink_targetModeAndLegacyMode(t *testing.T) {
 	}
 }
 
+func TestBuildOpenV1Link_rejectsAbsoluteURLParamValues(t *testing.T) {
+	builder := NewBuilderWithHost("alpha.last9.io", "acme", "c1")
+	for _, tc := range []struct{ key, value string }{
+		{"operation", "https://example.invalid/mcp-qa"},
+		{"operation", "  HTTP://example.invalid"},
+		{"operation_name", "//example.invalid/path"},
+		{"operation_name", "ftp://example.invalid"},
+	} {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			params := map[string]string{"service": "checkout", "operation": "GET /orders"}
+			params[tc.key] = tc.value
+			link, err := builder.BuildOpenV1Link(OpenV1Request{
+				Target: "operation.detail",
+				Params: params,
+				FromMs: 1797244800_000,
+				ToMs:   1798454400_000,
+			})
+			if err == nil {
+				t.Fatalf("BuildOpenV1Link() = %q, want invalid_value error", link)
+			}
+			if got := ValidationReasonOf(err); got != "invalid_value" {
+				t.Fatalf("reason = %q, want invalid_value (err %v)", got, err)
+			}
+		})
+	}
+}
+
 func TestToMetaWithLinks_capsAtTen(t *testing.T) {
 	entries := make([]LinkEntry, 0, 15)
 	for i := range 15 {
