@@ -60,7 +60,7 @@ func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 // Each sample is an instant, so short firings need the smallest step the
 // 100-sample cap allows; alert_state_since evals fail without this advice.
 func TestGetAlertRuleStateDescriptionSteersDidItFireToSmallestStep(t *testing.T) {
-	if want := "For “did it fire” use step = floor((end_time - start_time) / 99) + 1"; !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
+	if want := "For “did it fire” use step = ceil((end_time - start_time) / 99)"; !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
 		t.Errorf("get_alert_rule_state description missing %q", want)
 	}
 }

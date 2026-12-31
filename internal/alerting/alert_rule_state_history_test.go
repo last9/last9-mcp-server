@@ -230,3 +230,38 @@ func TestAlertRuleStateHandler_SkipsHistoryBeyondItsMaxSpan(t *testing.T) {
 		})
 	}
 }
+
+func TestAlertRuleStateHandler_14DaySpanUsesMonitorSampling(t *testing.T) {
+	var historyCalls, monitorCalls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			historyCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		monitorCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"alert_rules":[{"rule_id":"r1","state":"firing"}]}`))
+	}))
+	defer srv.Close()
+
+	start := int64(1718000000)
+	end := start + 14*24*3600
+	handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+		StartTime: ts(start), EndTime: ts(end), Step: 86400,
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("unexpected failure: err=%v res=%+v", err, res)
+	}
+	if historyCalls.Load() != 0 {
+		t.Fatalf("historyCalls = %d, want 0 for 14-day span", historyCalls.Load())
+	}
+	if monitorCalls.Load() != 15 {
+		t.Fatalf("monitorCalls = %d, want 15", monitorCalls.Load())
+	}
+	series := decodeAlertRuleStateResult(t, res)["r1"]
+	if len(series) != 15 {
+		t.Fatalf("got %d datapoints, want 15: %+v", len(series), series)
+	}
+}

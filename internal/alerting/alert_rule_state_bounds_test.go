@@ -296,7 +296,7 @@ func TestAlertRuleStateHandler_RecommendsSmallestAcceptedStep(t *testing.T) {
 }
 
 func TestAlertRuleStateHandler_DocumentedStepIsNeverCoarsened(t *testing.T) {
-	m := regexp.MustCompile(`step = floor\(\(end_time - start_time\) / (\d+)\) \+ 1`).FindStringSubmatch(prompts.GetAlertRuleStateDescription)
+	m := regexp.MustCompile(`step = ceil\(\(end_time - start_time\) / (\d+)\)`).FindStringSubmatch(prompts.GetAlertRuleStateDescription)
 	if m == nil {
 		t.Fatal("description no longer documents the step formula")
 	}
@@ -307,8 +307,8 @@ func TestAlertRuleStateHandler_DocumentedStepIsNeverCoarsened(t *testing.T) {
 	}))
 	defer srv.Close()
 	handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
-	for _, span := range []int64{99, 100, 9900, 9950, 9999, 12000, 123457} {
-		step := span/divisor + 1
+	for _, span := range []int64{99, 100, 198, 9900, 9950, 9999, 12000, 123457} {
+		step := ceilDiv(span, divisor)
 		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
 			StartTime: ts(1718000000), EndTime: ts(1718000000 + span), Step: step,
 		})
@@ -317,6 +317,20 @@ func TestAlertRuleStateHandler_DocumentedStepIsNeverCoarsened(t *testing.T) {
 		}
 		if len(res.Content) != 1 {
 			t.Errorf("span %d: documented step %d was adjusted: %+v", span, step, res.Content[1])
+		}
+		if span == 99 && step != 1 {
+			t.Errorf("span 99: got step %d, want 1", step)
+		}
+		if step > 1 {
+			finerRes, _, finerErr := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+				StartTime: ts(1718000000), EndTime: ts(1718000000 + span), Step: step - 1,
+			})
+			if finerErr != nil || finerRes.IsError {
+				t.Fatalf("span %d finer step %d: err=%v res=%+v", span, step-1, finerErr, finerRes)
+			}
+			if len(finerRes.Content) != 2 || !strings.Contains(finerRes.Content[1].(*mcp.TextContent).Text, "step was increased") {
+				t.Errorf("span %d: step %d should have been coarsened, proving %d is minimal; got %+v", span, step-1, step, finerRes.Content)
+			}
 		}
 	}
 }

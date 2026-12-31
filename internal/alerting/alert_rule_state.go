@@ -127,7 +127,7 @@ const (
 	alertRuleStateConcurrency           = 5
 	alertRuleStateDefaultSamples        = 25
 	alertRuleStateFutureSkewAllowance   = 15 * time.Minute
-	alertRuleStateHistoryMaxSpanSeconds = 30 * 24 * 3600
+	alertRuleStateHistoryMaxSpanSeconds = 7 * 24 * 3600
 )
 
 // defaultAlertRuleStateStep aims for ~25 samples (end_time included) to keep the
