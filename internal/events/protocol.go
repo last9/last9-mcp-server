@@ -1,6 +1,7 @@
 package events
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -164,17 +165,43 @@ type SubscribeEventsResult struct {
 	CappedByTokenExpiry bool    `json:"cappedByTokenExpiry,omitempty"`
 }
 
+// UnsubscribeDeliveryConfig identifies the webhook endpoint in a keyed events/unsubscribe call.
+type UnsubscribeDeliveryConfig struct {
+	Mode string `json:"mode,omitempty"`
+	URL  string `json:"url"`
+}
+
 // UnsubscribeEventsParams are the parameters for events/unsubscribe.
 type UnsubscribeEventsParams struct {
 	mcp.ParamsBase
-	ID          string `json:"id"`
-	idNotString bool
+	ID              string                     `json:"id,omitempty"`
+	Name            string                     `json:"name,omitempty"`
+	Arguments       json.RawMessage            `json:"arguments,omitempty"`
+	Delivery        *UnsubscribeDeliveryConfig `json:"delivery,omitempty"`
+	idNotString     bool
+	nameNotString   bool
+	invalidDelivery bool
 }
 
 func (p *UnsubscribeEventsParams) UnmarshalJSON(data []byte) error {
-	var err error
-	p.ParamsBase, p.ID, p.idNotString, err = decodeSubscriptionIDParams(data)
-	return err
+	var wire unsubscribeWire
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	id, idNotString := decodeOptionalString(wire.ID)
+	name, nameNotString := decodeOptionalString(wire.Name)
+	delivery, invalidDelivery := decodeUnsubscribeDelivery(wire.Delivery)
+	*p = UnsubscribeEventsParams{
+		ParamsBase:      wire.ParamsBase,
+		ID:              id,
+		Name:            name,
+		Arguments:       wire.Arguments,
+		Delivery:        delivery,
+		idNotString:     idNotString,
+		nameNotString:   nameNotString,
+		invalidDelivery: invalidDelivery,
+	}
+	return nil
 }
 
 // subscriptionIDWire keeps id raw so a non-string id reaches the handler: the
@@ -184,6 +211,50 @@ type subscriptionIDWire struct {
 	ID json.RawMessage `json:"id"`
 }
 
+type unsubscribeWire struct {
+	mcp.ParamsBase
+	ID        json.RawMessage `json:"id"`
+	Name      json.RawMessage `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+	Delivery  json.RawMessage `json:"delivery"`
+}
+
+// decodeOptionalString decodes a JSON string or null without failing on other types.
+func decodeOptionalString(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return "", false
+	}
+	var value *string
+	if json.Unmarshal(trimmed, &value) != nil {
+		return "", true
+	}
+	if value == nil {
+		return "", false
+	}
+	return *value, false
+}
+
+func decodeUnsubscribeDelivery(raw json.RawMessage) (*UnsubscribeDeliveryConfig, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, false
+	}
+	var wire struct {
+		Mode json.RawMessage `json:"mode"`
+		URL  json.RawMessage `json:"url"`
+	}
+	if json.Unmarshal(trimmed, &wire) != nil {
+		return nil, true
+	}
+	mode, modeNotString := decodeOptionalString(wire.Mode)
+	url, urlNotString := decodeOptionalString(wire.URL)
+	if modeNotString || urlNotString {
+		return nil, true
+	}
+	return &UnsubscribeDeliveryConfig{Mode: mode, URL: url}, false
+}
+
 // decodeSubscriptionIDParams returns _meta, the id, and whether id was a JSON
 // value other than a string or null.
 func decodeSubscriptionIDParams(data []byte) (mcp.ParamsBase, string, bool, error) {
@@ -191,14 +262,8 @@ func decodeSubscriptionIDParams(data []byte) (mcp.ParamsBase, string, bool, erro
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return mcp.ParamsBase{}, "", false, err
 	}
-	var id *string
-	if len(wire.ID) > 0 && json.Unmarshal(wire.ID, &id) != nil {
-		return wire.ParamsBase, "", true, nil
-	}
-	if id == nil {
-		return wire.ParamsBase, "", false, nil
-	}
-	return wire.ParamsBase, *id, false, nil
+	id, idNotString := decodeOptionalString(wire.ID)
+	return wire.ParamsBase, id, idNotString, nil
 }
 
 // UnsubscribeEventsResult is the response payload for events/unsubscribe.

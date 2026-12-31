@@ -35,7 +35,7 @@ func TestAlertToolsReturnAlertingNotEnabledAsValidEmptyState(t *testing.T) {
 		{tool: "get_alert_groups", path: "/entities/list", sibling: map[string]siblingResponse{
 			"/alert-rules": {status: http.StatusInternalServerError, body: `{"error":"boom"}`},
 		}},
-		{tool: "get_alert_rule_state", path: "/alerts/monitor", args: map[string]any{
+		{tool: "get_alert_rule_state", path: "/alerts/monitor/history", args: map[string]any{
 			"start_time": "2026-11-13T10:00:00Z", "end_time": "2026-11-13T10:01:00Z", "step": 60,
 		}},
 		{tool: "get_entity_alert_rules", path: "/entities/group-1/alert-rules", args: map[string]any{"entity_id": "group-1"}},
