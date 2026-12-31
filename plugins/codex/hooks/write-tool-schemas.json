@@ -1009,20 +1009,20 @@
     "additionalProperties": false,
     "properties": {
       "destination": {
-        "description": "(Required) Webhook URL, app channel ID (Slack/Teams 19:...@thread.tacv2), PagerDuty/Opsgenie key, or emails",
+        "description": "(Required) Webhook URL, app channel ID, PagerDuty/Opsgenie key or emails",
         "type": "string",
         "writeOnly": true
       },
       "mention_handles": {
-        "description": "Comma-separated mentions: user|id|name, usergroup|S..|name, special|here|channel; msteams: user|aad|name, tag|id|name",
+        "description": "Comma-separated: user|id|name, usergroup|S..|name, special|here|channel; msteams: user|guid|name, tag|id|name",
         "type": "string"
       },
       "msteams_app_mode": {
-        "description": "msteams: app channel ID mode (default false)",
+        "description": "msteams app channel ID mode",
         "type": "boolean"
       },
       "msteams_team_id": {
-        "description": "msteams app mode: parent team ID",
+        "description": "msteams app mode team ID",
         "type": "string"
       },
       "name": {
@@ -1037,7 +1037,7 @@
         ]
       },
       "slack_app_mode": {
-        "description": "Slack app channel ID mode (default false)",
+        "description": "Slack app channel ID mode",
         "type": "boolean"
       },
       "type": {

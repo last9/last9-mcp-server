@@ -50,11 +50,11 @@ func isMSTeamsWebhookURL(destination string) bool {
 type CreateNotificationChannelArgs struct {
 	Name                 string            `json:"name" jsonschema:"(Required) Unique per type, no colon"`
 	Type                 string            `json:"type" jsonschema:"(Required) slack, msteams, pagerduty, opsgenie, email, or generic_webhook"`
-	Destination          string            `json:"destination" jsonschema:"(Required) Webhook URL, app channel ID (Slack/Teams 19:...@thread.tacv2), PagerDuty/Opsgenie key, or emails"`
-	SlackAppMode         bool              `json:"slack_app_mode,omitempty" jsonschema:"Slack app channel ID mode (default false)"`
-	MSTeamsAppMode       bool              `json:"msteams_app_mode,omitempty" jsonschema:"msteams: app channel ID mode (default false)"`
-	MSTeamsTeamID        string            `json:"msteams_team_id,omitempty" jsonschema:"msteams app mode: parent team ID"`
-	MentionHandles       string            `json:"mention_handles,omitempty" jsonschema:"Comma-separated mentions: user|id|name, usergroup|S..|name, special|here|channel; msteams: user|aad|name, tag|id|name"`
+	Destination          string            `json:"destination" jsonschema:"(Required) Webhook URL, app channel ID, PagerDuty/Opsgenie key or emails"`
+	SlackAppMode         bool              `json:"slack_app_mode,omitempty" jsonschema:"Slack app channel ID mode"`
+	MSTeamsAppMode       bool              `json:"msteams_app_mode,omitempty" jsonschema:"msteams app channel ID mode"`
+	MSTeamsTeamID        string            `json:"msteams_team_id,omitempty" jsonschema:"msteams app mode team ID"`
+	MentionHandles       string            `json:"mention_handles,omitempty" jsonschema:"Comma-separated: user|id|name, usergroup|S..|name, special|here|channel; msteams: user|guid|name, tag|id|name"`
 	WebhookHeaders       map[string]string `json:"webhook_headers,omitempty" jsonschema:"generic_webhook HTTP headers"`
 	WebhookCACertificate string            `json:"webhook_ca_certificate,omitempty" jsonschema:"generic_webhook PEM CA cert (<=64 KiB)"`
 	SendResolved         *bool             `json:"send_resolved,omitempty" jsonschema:"Notify on resolve (default true)"`
