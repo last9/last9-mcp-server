@@ -76,6 +76,28 @@ func TestAPISubscriptionStoreReportsMissingSubscription(t *testing.T) {
 	}
 }
 
+// The memory store reports any unknown id as not found; a malformed id the
+// backend rejects with 400 must read the same, not as an internal error.
+func TestAPISubscriptionStoreReportsMalformedIDAsMissing(t *testing.T) {
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid subscription_id"}`))
+	}))
+	defer server.Close()
+
+	store := NewAPISubscriptionStore(server.Client(), testConfig(server.URL))
+	err := store.Delete(context.Background(), "not-a-uuid")
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != CodeNotFound || rpcErr.Message != "subscription not found" {
+		t.Fatalf("error = %v, want CodeNotFound %q", err, "subscription not found")
+	}
+	if !slices.Equal(requests, []string{http.MethodDelete}) {
+		t.Fatalf("upstream requests = %v, want one DELETE", requests)
+	}
+}
+
 func TestAPISubscriptionStoreReportsUncertainWriteOutcome(t *testing.T) {
 	faults := map[string]http.HandlerFunc{
 		"gateway timeout": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGatewayTimeout) },
