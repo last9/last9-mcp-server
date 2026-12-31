@@ -1496,3 +1496,48 @@ func TestPreviewDashboardDescriptionExplainsLockState(t *testing.T) {
 		}
 	}
 }
+
+func TestENG3564ToolDescriptionGuidance(t *testing.T) {
+	for _, phrase := range []string{
+		"Attached channels MUST be detached first",
+		"NEVER call `delete_notification_channel` alone",
+		"detach_notification_channel",
+	} {
+		if !strings.Contains(prompts.DeleteNotificationChannelDescription, phrase) {
+			t.Errorf("delete_notification_channel description missing %q", phrase)
+		}
+	}
+	if !strings.Contains(prompts.GetServiceProfileDescription, "do not call did_you_mean first") {
+		t.Error("get_service_profile description must steer log field discovery away from did_you_mean first")
+	}
+	if !strings.Contains(prompts.DetachNotificationChannelDescription, "Also required before `delete_notification_channel`") {
+		t.Error("detach_notification_channel description missing prerequisite guidance for delete_notification_channel")
+	}
+	for _, phrase := range []string{
+		"required before deleting an attached channel",
+		"refuses attached channels until detached via attachment id",
+	} {
+		if !strings.Contains(prompts.GetNotificationChannelsDescription, phrase) {
+			t.Errorf("get_notification_channels description missing %q", phrase)
+		}
+	}
+	for name, desc := range map[string]string{
+		"patch_dashboard":  prompts.PatchDashboardDescription,
+		"update_dashboard": prompts.UpdateDashboardDescription,
+	} {
+		if !strings.Contains(desc, "create_dashboard") || !strings.Contains(desc, "set_dashboard_lock") {
+			t.Errorf("%s description missing unlock/copy lock guidance", name)
+		}
+	}
+	for _, phrase := range []string{
+		"STOP and refuse edits",
+		"never attempt an edit in the same parallel turn",
+	} {
+		if !strings.Contains(prompts.GetDashboardDescription, phrase) {
+			t.Errorf("get_dashboard description missing %q", phrase)
+		}
+	}
+	if !strings.Contains(prompts.DidYouMeanDescription, "get_log_attributes_for_pipeline") {
+		t.Error("did_you_mean description must direct log-field inventory lookups to get_log_attributes_for_pipeline")
+	}
+}

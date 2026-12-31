@@ -34,8 +34,16 @@ func withDashboardLockState(body []byte) []byte {
 	if err := json.Unmarshal(resp["dashboard"], &fields); err != nil {
 		return body
 	}
-	resp["locked"] = encodeJSON(fields.Readonly != nil && *fields.Readonly)
+	locked := fields.Readonly != nil && *fields.Readonly
+	resp["locked"] = encodeJSON(locked)
 	resp["created_by"] = encodeJSON(fields.CreatedBy)
+	if locked {
+		var author string
+		if fields.CreatedBy != nil {
+			author = *fields.CreatedBy
+		}
+		resp["lock_notice"] = encodeJSON("dashboard is locked " + lockAuthor(dashboardLock{CreatedBy: author}) + ": do NOT call patch_dashboard, update_dashboard, or delete_dashboard (or set_dashboard_lock unless asked to unlock). " + lockRecovery)
+	}
 	return encodeJSON(resp)
 }
 

@@ -120,15 +120,30 @@ func TestGetDashboardHandler_ServesLockStateAndAuthor(t *testing.T) {
 			}
 			text := result.Content[0].(*mcp.TextContent).Text
 			var got struct {
-				Locked    *bool           `json:"locked"`
-				CreatedBy string          `json:"created_by"`
-				Dashboard json.RawMessage `json:"dashboard"`
+				Locked     *bool           `json:"locked"`
+				CreatedBy  string          `json:"created_by"`
+				LockNotice string          `json:"lock_notice"`
+				Dashboard  json.RawMessage `json:"dashboard"`
 			}
 			if err := json.Unmarshal([]byte(text), &got); err != nil {
 				t.Fatalf("%v: %s", err, text)
 			}
 			if got.Locked == nil || *got.Locked != tt.wantLocked || got.CreatedBy != "user-7" {
 				t.Fatalf("locked/created_by wrong: %s", text)
+			}
+			if tt.wantLocked {
+				for _, want := range []string{
+					"dashboard is locked (created_by: user-7)",
+					"do NOT call patch_dashboard",
+					"set_dashboard_lock",
+					"create_dashboard",
+				} {
+					if !strings.Contains(got.LockNotice, want) {
+						t.Fatalf("lock_notice %q missing %q", got.LockNotice, want)
+					}
+				}
+			} else if got.LockNotice != "" || strings.Contains(text, `"lock_notice"`) {
+				t.Fatalf("unlocked dashboard unexpectedly returned lock_notice: %s", text)
 			}
 			if string(got.Dashboard) != tt.dashboard || !strings.Contains(text, `"q":"a<b"`) {
 				t.Fatalf("dashboard body not preserved: %s", text)

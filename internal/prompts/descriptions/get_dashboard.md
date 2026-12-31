@@ -1,3 +1,3 @@
-Read a custom dashboard by `id` or dashboard_id. Region defaults to datasource. Check locked (false if omitted) and created_by (null if unknown) before editing.
+Read a custom dashboard by `id` or dashboard_id. Region defaults to datasource. Always read first and inspect `locked` (false if omitted) and `created_by` (null if unknown) before editing — never attempt an edit in the same parallel turn. If `locked` is true, STOP and refuse edits: tell the user it is locked (with `created_by`), that the author or an org admin must unlock it, or offer to create an unlocked copy.
 
 To alert on a panel, see last9://reference/alerting.

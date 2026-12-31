@@ -131,7 +131,7 @@ func formatInvestigationBrief(p serviceProfileResponse) string {
 	// A typo'd service name derives the same empty profile as a real unmonitored
 	// service; only the name check separates them.
 	if logs == "absent" && traces == "absent" {
-		fmt.Fprintf(&b, "\n  → no telemetry under this exact name; confirm the spelling with did_you_mean before concluding the service is unmonitored")
+		fmt.Fprintf(&b, "\n  → no telemetry under this exact name; for log-field discovery call get_log_attributes_for_pipeline with this ServiceName first — otherwise confirm the spelling with did_you_mean before concluding the service is unmonitored")
 	}
 	if p.ErrorDetection != nil && p.ErrorDetection.RecommendedIngestFix != "" {
 		fmt.Fprintf(&b, "\n  ingest fix: %s", p.ErrorDetection.RecommendedIngestFix)
