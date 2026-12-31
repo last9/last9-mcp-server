@@ -17,6 +17,7 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -1194,6 +1195,7 @@ func TestLogTools_FailFastOnUnresolvableRehydrationUUID(t *testing.T) {
 
 			for toolName, call := range callers {
 				t.Run(toolName, func(t *testing.T) {
+					logindex.ResetCache()
 					beforeSettings := settingsCalls.Load()
 					err := call()
 					if err == nil || !strings.Contains(err.Error(), tc.wantErr) {

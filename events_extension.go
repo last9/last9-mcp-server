@@ -92,7 +92,7 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		if params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing params"}
 		}
-		return in.manager.Poll(ctx, params)
+		return in.manager.PollBounded(ctx, params)
 	}); err != nil {
 		return err
 	}
@@ -114,13 +114,12 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		return err
 	}
 
-	if !in.allowMutations {
-		return nil
-	}
-
 	if err := mcp.AddReceivingCustomMethod(in.server, "events/subscribe", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.SubscribeEventsParams,
 	) (*events.SubscribeEventsResult, error) {
+		if !in.allowMutations {
+			return nil, events.WebhookReadOnlyError()
+		}
 		if params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing params"}
 		}
@@ -134,17 +133,22 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		return err
 	}
 
-	if err := mcp.AddReceivingCustomMethod(in.server, "events/test", func(
-		ctx context.Context, _ *mcp.ServerSession, params *events.TestEventParams,
-	) (*events.TestEventResult, error) {
-		return in.manager.TestSubscription(ctx, params)
-	}); err != nil {
-		return err
+	if in.allowMutations {
+		if err := mcp.AddReceivingCustomMethod(in.server, "events/test", func(
+			ctx context.Context, _ *mcp.ServerSession, params *events.TestEventParams,
+		) (*events.TestEventResult, error) {
+			return in.manager.TestSubscription(ctx, params)
+		}); err != nil {
+			return err
+		}
 	}
 
 	return mcp.AddReceivingCustomMethod(in.server, "events/unsubscribe", func(
 		ctx context.Context, _ *mcp.ServerSession, params *events.UnsubscribeEventsParams,
 	) (*events.UnsubscribeEventsResult, error) {
+		if !in.allowMutations {
+			return nil, events.WebhookReadOnlyError()
+		}
 		return in.manager.Unsubscribe(ctx, params)
 	})
 }

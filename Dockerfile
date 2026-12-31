@@ -32,7 +32,11 @@ ARG TARGETOS=linux
 ARG TARGETARCH
 
 # Build the application for STDIO mode (default MCP pattern)
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -a -installsuffix cgo \
+# Modules stay in the `go mod download` layer above, which the release gha
+# cache restores; this build-cache mount only speeds up local rebuilds, since
+# cache mounts are not exported and release runners start empty.
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags "-s -w -X main.Version=${VERSION} -X main.CommitSHA=${COMMIT} -X main.BuildTime=${BUILD_TIME}" \
     -o last9-mcp-server .
 

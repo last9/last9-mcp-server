@@ -61,8 +61,8 @@ func TestAgentSkillsStructure(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if found != 12 {
-		t.Errorf("found %d skills, want 12", found)
+	if found != 21 {
+		t.Errorf("found %d skills, want 21", found)
 	}
 }
 
@@ -232,6 +232,9 @@ func TestAgentSkillToolsetsServeNamedTools(t *testing.T) {
 	servedByToolsets := make(map[string]map[string]bool)
 	for _, skill := range loadSkillToolsets(t) {
 		declared := strings.Join(skill.declared, ",")
+		if declared == "none" {
+			declared = "logs"
+		}
 		served, ok := servedByToolsets[declared]
 		if ok {
 			for _, name := range skill.tools {
@@ -333,4 +336,65 @@ func registeredToolNamesFromSource(t *testing.T) map[string]bool {
 		registered[match[1]] = true
 	}
 	return registered
+}
+
+func TestQuerySkillParameterTablesMatchServedSchemas(t *testing.T) {
+	var output bytes.Buffer
+	if err := dumpTools(&output, toolsets.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	var dump struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			InputSchema struct {
+				Properties map[string]any `json:"properties"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &dump); err != nil {
+		t.Fatal(err)
+	}
+	schemas := make(map[string]map[string]bool, len(dump.Tools))
+	for _, tool := range dump.Tools {
+		props := make(map[string]bool, len(tool.InputSchema.Properties))
+		for prop := range tool.InputSchema.Properties {
+			props[prop] = true
+		}
+		schemas[tool.Name] = props
+	}
+
+	rowPattern := regexp.MustCompile("(?m)^\\|\\s*`([a-z0-9_]+)`\\s*\\|[^|]+\\|([^|]+)\\|")
+	paramPattern := regexp.MustCompile("`([a-z0-9_]+)`")
+	for _, path := range []string{"skills/last9-logs/SKILL.md", "skills/last9-traces/SKILL.md"} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		section := strings.SplitN(string(raw), "## Tool parameters at a glance", 2)
+		if len(section) != 2 {
+			t.Fatalf("%s missing Tool parameters at a glance section", path)
+		}
+		table := strings.SplitN(section[1], "\n## ", 2)[0]
+		rows := rowPattern.FindAllStringSubmatch(table, -1)
+		if len(rows) == 0 {
+			t.Fatalf("%s Tool parameters at a glance table has no rows", path)
+		}
+		for _, row := range rows {
+			toolName := row[1]
+			props, ok := schemas[toolName]
+			if !ok {
+				t.Errorf("%s documents unknown tool %q", path, toolName)
+				continue
+			}
+			for _, match := range paramPattern.FindAllStringSubmatch(row[2], -1) {
+				param := match[1]
+				if !props[param] {
+					t.Errorf("%s documents unknown parameter %q for %s", path, param, toolName)
+				}
+			}
+		}
+		if path == "skills/last9-logs/SKILL.md" && strings.Contains(string(raw), "get_service_logs` (simple: `service`") {
+			t.Errorf("%s step 5 uses `service` instead of `service_name` for get_service_logs", path)
+		}
+	}
 }

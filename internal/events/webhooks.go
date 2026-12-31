@@ -158,6 +158,10 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 	return err
 }
 
+func WebhookReadOnlyError() *jsonrpc.Error {
+	return NewEventsError(CodeUnsupported, "webhook subscriptions are unavailable in read-only mode", webhookUnavailableErrorData())
+}
+
 // notFoundCause tells a backend without the subscriptions API, which 404s on
 // every route, from a subscription id it does not know.
 func (s *APISubscriptionStore) notFoundCause(ctx context.Context) error {
@@ -444,6 +448,9 @@ func (s *MemorySubscriptionStore) postSigned(ctx context.Context, record Subscri
 
 // Subscribe creates or refreshes a webhook subscription after validating mode, URL, and arguments.
 func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) (*SubscribeEventsResult, error) {
+	if m.cfg.ToolFilter.ReadOnly {
+		return nil, WebhookReadOnlyError()
+	}
 	if params == nil || strings.TrimSpace(params.Name) == "" {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing event name"}
 	}
@@ -482,7 +489,11 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		}
 		initialCursor = started
 	} else {
-		_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), m.cursorOwner(ctx))
+		owner, err := m.cursorOwner(ctx)
+		if err != nil {
+			return nil, err
+		}
+		_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), owner)
 		if err != nil {
 			return nil, err
 		}
@@ -555,11 +566,15 @@ func (m *Manager) startingCursor(ctx context.Context, descriptor EventDescriptor
 		}
 		return *polled.Cursor, nil
 	}
+	owner, err := m.cursorOwner(ctx)
+	if err != nil {
+		return "", err
+	}
 	now := m.now().UTC()
 	state := cursorState{
 		Version: cursorVersion,
 		Event:   params.Name,
-		Owner:   m.cursorOwner(ctx),
+		Owner:   owner,
 		SinceMs: now.UnixMilli(),
 		State:   map[string]string{},
 	}
@@ -782,6 +797,9 @@ func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEven
 
 // Unsubscribe removes an active webhook subscription.
 func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsParams) (*UnsubscribeEventsResult, error) {
+	if m.cfg.ToolFilter.ReadOnly {
+		return nil, WebhookReadOnlyError()
+	}
 	if params == nil {
 		return nil, errMissingSubscriptionID
 	}
@@ -913,7 +931,7 @@ func parseBoundedSince(raw string, now time.Time) (time.Time, error) {
 // Without a caller token, an empty one is sealed to prove this server subscribed.
 func (m *Manager) authorizationContext(ctx context.Context, callbackURL string) (string, error) {
 	token, _ := auth.RequestTokenFromContext(ctx)
-	block, err := aes.NewCipher(m.cursorKey)
+	block, err := aes.NewCipher(m.webhookKey)
 	if err != nil {
 		return "", err
 	}
@@ -937,7 +955,7 @@ func (m *Manager) subscriptionContext(ctx context.Context, sub SubscriptionRecor
 	if err != nil {
 		return nil, fmt.Errorf("invalid subscription authorization context")
 	}
-	block, err := aes.NewCipher(m.cursorKey)
+	block, err := aes.NewCipher(m.webhookKey)
 	if err != nil {
 		return nil, err
 	}
