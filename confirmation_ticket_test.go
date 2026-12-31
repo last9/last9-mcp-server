@@ -121,6 +121,7 @@ func TestTicketRefused(t *testing.T) {
 		{"changed payload", func(a *attempt) { a.raw = changeFirst(payload) + "." + signature }, "invalid signature"},
 		{"changed signature", func(a *attempt) { a.raw = payload + "." + changeFirst(signature) }, "invalid signature"},
 		{"another key", func(a *attempt) { a.key = []byte("another-key") }, "invalid signature"},
+		{"signed but not JSON", func(a *attempt) { a.raw = ticketSignerAt(ticketKey, ticketIssuedAt).signPayload([]byte("not json")) }, "unreadable payload"},
 		{"expired", func(a *attempt) { a.age = 15 * time.Minute }, "expired"},
 		{"another user", func(a *attempt) { a.ctx = callerWithToken(t, "ravi@example.test", "token-a") }, "different owner"},
 		{"another tool", func(a *attempt) { a.action.Tool = "delete_gadget" }, "different tool"},
@@ -152,7 +153,7 @@ func TestTicketNeedsOwner(t *testing.T) {
 	_, issueErr := signer.issue(noEmail, deleteWidgetAction(), nil)
 	_, verifyErr := signer.verify(noEmail, raw, deleteWidgetAction())
 
-	want := "cannot ask the user to confirm: token has no email claim"
+	want := "cannot ask the user: token has no email claim"
 	for name, err := range map[string]error{"issue": issueErr, "verify": verifyErr} {
 		if err == nil || err.Error() != want || strings.Contains(err.Error(), token) || errors.Is(err, errTicketRefused) {
 			t.Errorf("%s: err = %v, want %q", name, err, want)

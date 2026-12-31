@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -223,24 +224,15 @@ func TestConfirmDestructiveWriteRetryWithoutCapabilityStaysConfirmed(t *testing.
 	}
 }
 
-func TestConfirmDestructiveWriteSharesStateAcrossRegistrations(t *testing.T) {
+func TestConfirmationTicketCanBeReused(t *testing.T) {
 	called := 0
-	shared := testDestructiveConfirmer()
-	issuer := confirmDestructiveWrite(shared, "delete_widget", countingDelete(&called))
-	confirmer := confirmDestructiveWrite(shared, "delete_widget", countingDelete(&called))
-	args := widgetArgs{ID: "widget-7", Name: "primary"}
-	req := destructiveCallRequest(t, formCapabilities)
-	first, _, err := issuer(context.Background(), req, args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Params.RequestState = first.RequestState
-	req.Params.InputResponses = acceptConfirmation()
-	if _, _, err := confirmer(context.Background(), req, args); err != nil || called != 1 {
-		t.Fatalf("err = %v, calls = %d; want the other registration to accept the state", err, called)
-	}
-	if _, _, err := issuer(context.Background(), req, args); err != nil || called != 2 {
-		t.Fatalf("err = %v, calls = %d; want the issuer to accept the state again", err, called)
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called))
+	req := askToDeleteWidget(t, context.Background(), handler)
+
+	for want := 1; want <= 2; want++ {
+		if _, _, err := handler(context.Background(), req, widgetArgs{ID: "widget-7"}); err != nil || called != want {
+			t.Fatalf("err = %v, calls = %d; want %d", err, called, want)
+		}
 	}
 }
 
@@ -361,7 +353,7 @@ func TestConfirmationNeedsOwner(t *testing.T) {
 
 	_, _, err := handler(ctx, destructiveCallRequest(t, formCapabilities), widgetArgs{ID: "widget-7"})
 
-	want := "cannot ask the user to confirm: token has no email claim"
+	want := "cannot ask the user: token has no email claim"
 	if err == nil || err.Error() != want || called != 0 || resolved != 0 {
 		t.Fatalf("err = %v, calls = %d, resolver calls = %d; want %q and neither", err, called, resolved, want)
 	}
@@ -402,6 +394,63 @@ func TestRefusedTicketIsLogged(t *testing.T) {
 			t.Errorf("log %q leaks or cannot check the %s", logged, name)
 		}
 	}
+}
+
+func TestHTTPConfirmationBelongsToVerifiedCaller(t *testing.T) {
+	deletes := 0
+	srv := newRegisterTestServer(t)
+	mcp.AddTool(srv.Server, &mcp.Tool{Name: "delete_widget"}, confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&deletes)))
+	client := tasksHTTPClient{newVerifiedHandler(srv, false)}
+	asha := testUserJWT(t, taskUserClaims("asha@example.test", "token-a"))
+	ashaRefreshed := testUserJWT(t, taskUserClaims("asha@example.test", "token-b"))
+	ravi := testUserJWT(t, taskUserClaims("ravi@example.test", "token-r"))
+
+	ticket, _ := deleteWidgetOverHTTP(t, client, asha, nil)["requestState"].(string)
+	if ticket == "" || deletes != 0 {
+		t.Fatalf("ticket = %q, deletes = %d; want a ticket and no delete", ticket, deletes)
+	}
+	answer := map[string]any{"requestState": ticket, "inputResponses": acceptConfirmation()}
+
+	refused := deleteWidgetOverHTTP(t, client, ravi, answer)
+	encoded, err := json.Marshal(refused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refused["isError"] != true || !strings.Contains(string(encoded), "invalid destructive-write confirmation state") || deletes != 0 {
+		t.Fatalf("result = %s, deletes = %d; want another user's answer refused", encoded, deletes)
+	}
+
+	if accepted := deleteWidgetOverHTTP(t, client, ashaRefreshed, answer); accepted["isError"] == true || deletes != 1 {
+		t.Fatalf("result = %v, deletes = %d; want one delete", accepted, deletes)
+	}
+}
+
+func deleteWidgetOverHTTP(t *testing.T, client tasksHTTPClient, token string, answer map[string]any) map[string]any {
+	t.Helper()
+	const version = "2026-07-28"
+	params := map[string]any{
+		"name":      "delete_widget",
+		"arguments": widgetArgs{ID: "widget-7"},
+		"_meta": map[string]any{
+			mcp.MetaKeyProtocolVersion:    version,
+			mcp.MetaKeyClientCapabilities: formCapabilities,
+		},
+	}
+	maps.Copy(params, answer)
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := bearerHeader(token)
+	header.Set("Mcp-Protocol-Version", version)
+	header.Set("Mcp-Method", "tools/call")
+	header.Set("Mcp-Name", "delete_widget")
+	_, _, raw := client.postWithHeader(t, header, string(body))
+	result, ok := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("no result in %s", raw)
+	}
+	return result
 }
 
 func destructiveCallRequest(t *testing.T, capabilities *mcp.ClientCapabilities) *mcp.CallToolRequest {

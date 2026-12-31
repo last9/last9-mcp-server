@@ -95,7 +95,7 @@ func ticketErrorForCaller(ctx context.Context, tool string, err, refused error) 
 func ticketOwner(ctx context.Context) (string, error) {
 	owner, err := auth.OwnerFromContext(ctx)
 	if err != nil {
-		return "", fmt.Errorf("cannot ask the user to confirm: %w", err)
+		return "", fmt.Errorf("cannot ask the user: %w", err)
 	}
 	return owner, nil
 }

@@ -191,7 +191,7 @@ func TestServiceChoiceNeedsOwner(t *testing.T) {
 
 	result, _, err := handler(ctx, destructiveCallRequest(t, formCapabilities), logs.GetServiceLogsArgs{ServiceName: "checkout"})
 
-	want := "cannot ask the user to confirm: token has no email claim"
+	want := "cannot ask the user: token has no email claim"
 	if err == nil || err.Error() != want || result != nil {
 		t.Fatalf("result = %#v, err = %v; want %q", result, err, want)
 	}
