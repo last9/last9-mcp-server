@@ -18,7 +18,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -1088,9 +1087,9 @@ func (m *Manager) subscriptionMatchesCallerForUnsubscribe(ctx context.Context, s
 }
 
 type unsubscribeKey struct {
-	name        string
-	callbackURL string
-	arguments   map[string]any
+	name          string
+	callbackURL   string
+	canonicalArgs string
 }
 
 var (
@@ -1141,27 +1140,30 @@ func parseUnsubscribeKey(params *UnsubscribeEventsParams) (unsubscribeKey, error
 	if err := validateHTTPSCallbackURL(callbackURL); err != nil {
 		return unsubscribeKey{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
 	}
-	args, err := decodeEventArgumentsObject(params.Arguments)
+	canonicalArgs, err := canonicalEventArgumentsObject(params.Arguments)
 	if err != nil {
 		return unsubscribeKey{}, err
 	}
 	return unsubscribeKey{
-		name:        name,
-		callbackURL: callbackURL,
-		arguments:   args,
+		name:          name,
+		callbackURL:   callbackURL,
+		canonicalArgs: canonicalArgs,
 	}, nil
 }
 
-func decodeEventArgumentsObject(raw json.RawMessage) (map[string]any, error) {
+// canonicalEventArgumentsObject returns the canonical form subscribe keys on,
+// rejecting anything but an object, null or absent arguments.
+func canonicalEventArgumentsObject(raw json.RawMessage) (string, error) {
+	errNotObject := &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "arguments must be a JSON object"}
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return map[string]any{}, nil
+	if len(trimmed) > 0 && trimmed[0] != '{' && !bytes.Equal(trimmed, []byte("null")) {
+		return "", errNotObject
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal(trimmed, &parsed); err != nil || parsed == nil {
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "arguments must be a JSON object"}
+	canonical, err := canonicalizeArguments(trimmed)
+	if err != nil {
+		return "", errNotObject
 	}
-	return parsed, nil
+	return canonical, nil
 }
 
 func (m *Manager) deleteMatchingSubscriptions(ctx context.Context, key unsubscribeKey) error {
@@ -1171,14 +1173,10 @@ func (m *Manager) deleteMatchingSubscriptions(ctx context.Context, key unsubscri
 	}
 	var matchedIDs []string
 	for _, sub := range active {
-		if strings.TrimSpace(sub.EventName) != key.name || strings.TrimSpace(sub.CallbackURL) != key.callbackURL {
+		if !webhookSubscriptionKeyMatch(sub, key.callbackURL, key.name, key.canonicalArgs) {
 			continue
 		}
 		if !m.subscriptionMatchesCallerForUnsubscribe(ctx, sub) {
-			continue
-		}
-		subArgs, err := decodeEventArgumentsObject(sub.Arguments)
-		if err != nil || !reflect.DeepEqual(subArgs, key.arguments) {
 			continue
 		}
 		matchedIDs = append(matchedIDs, sub.ID)

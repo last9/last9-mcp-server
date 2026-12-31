@@ -2727,6 +2727,21 @@ func TestUnsubscribeByKeyViaMemoryStore(t *testing.T) {
 		}
 	})
 
+	t.Run("non_object_arguments_rejected", func(t *testing.T) {
+		for _, raw := range []string{`"checkout"`, `[]`, `42`, `{"a":1} {}`, `{"a":`} {
+			_, mgr := newStore()
+			_, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+				Name:      EventAlertStateChanged,
+				Arguments: json.RawMessage(raw),
+				Delivery:  &UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"},
+			})
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams || rpcErr.Message != "arguments must be a JSON object" {
+				t.Fatalf("arguments %s: err = %v, want -32602 arguments must be a JSON object", raw, err)
+			}
+		}
+	})
+
 	t.Run("empty_arguments_equivalence", func(t *testing.T) {
 		for _, tc := range []struct {
 			name      string
