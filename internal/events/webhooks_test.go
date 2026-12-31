@@ -1208,6 +1208,200 @@ func TestWebhookRefreshEventChangeRebuildsCursorAndDelivers(t *testing.T) {
 	}
 }
 
+func TestWebhookKeyLookupStaysSyncedAfterIDEdits(t *testing.T) {
+	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+
+	t.Run("event_edit", func(t *testing.T) {
+		mgr, store, receiver := newWebhookTestManager(t, verificationEchoHandler(t, nil))
+		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		hookURL := receiver.URL + "/hook"
+
+		first, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventInvestigationCompleted,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			ID:       first.ID,
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if edited.ID != first.ID {
+			t.Fatalf("edited ID = %q, want %q", edited.ID, first.ID)
+		}
+		second, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventInvestigationCompleted,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if second.ID == edited.ID {
+			t.Fatalf("new investigation subscription reused edited alert ID %q", edited.ID)
+		}
+
+		active, err := store.ListActive(caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(active) != 2 {
+			t.Fatalf("active count = %d, want 2", len(active))
+		}
+		byID := map[string]SubscriptionRecord{}
+		for _, rec := range active {
+			byID[rec.ID] = rec
+		}
+		if byID[edited.ID].EventName != EventAlertStateChanged {
+			t.Fatalf("edited sub event = %q, want %s", byID[edited.ID].EventName, EventAlertStateChanged)
+		}
+		if byID[second.ID].EventName != EventInvestigationCompleted {
+			t.Fatalf("second sub event = %q, want %s", byID[second.ID].EventName, EventInvestigationCompleted)
+		}
+
+		refreshedAlert, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refreshedAlert.ID != edited.ID {
+			t.Fatalf("keyed refresh of edited alert ID = %q, want %q", refreshedAlert.ID, edited.ID)
+		}
+		if _, err := mgr.Unsubscribe(caller, &UnsubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: &UnsubscribeDeliveryConfig{URL: hookURL},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		active, err = store.ListActive(caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(active) != 1 || active[0].ID != second.ID {
+			t.Fatalf("remaining after key unsubscribe = %+v, want only %q", active, second.ID)
+		}
+	})
+
+	t.Run("url_edit", func(t *testing.T) {
+		mgr, store, receiver := newWebhookTestManager(t, verificationEchoHandler(t, nil))
+		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		urlA := receiver.URL + "/hook-a"
+		urlB := receiver.URL + "/hook-b"
+
+		first, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: urlA, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			ID:       first.ID,
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: urlB, Secret: secret},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		second, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: urlA, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if second.ID == first.ID {
+			t.Fatalf("new urlA subscription reused edited urlB ID %q", first.ID)
+		}
+		refreshedB, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: urlB, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refreshedB.ID != first.ID {
+			t.Fatalf("keyed refresh of urlB = %q, want %q", refreshedB.ID, first.ID)
+		}
+		if _, err := mgr.Unsubscribe(caller, &UnsubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: &UnsubscribeDeliveryConfig{URL: urlB},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		active, err := store.ListActive(caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(active) != 1 || active[0].ID != second.ID || active[0].CallbackURL != urlA {
+			t.Fatalf("remaining after urlB unsubscribe = %+v, want %q (%s)", active, second.ID, urlA)
+		}
+	})
+
+	t.Run("arguments_edit", func(t *testing.T) {
+		mgr, store, receiver := newWebhookTestManager(t, verificationEchoHandler(t, nil))
+		caller := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "token-a"), "token-a")
+		hookURL := receiver.URL + "/hook"
+		editedArgs := json.RawMessage(`{"severity":"critical"}`)
+
+		first, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			ID:        first.ID,
+			Name:      EventAlertStateChanged,
+			Arguments: editedArgs,
+			Delivery:  DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		second, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if second.ID == first.ID {
+			t.Fatalf("new empty-args subscription reused edited-args ID %q", first.ID)
+		}
+		refreshedEdited, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+			Name:      EventAlertStateChanged,
+			Arguments: editedArgs,
+			Delivery:  DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refreshedEdited.ID != first.ID {
+			t.Fatalf("keyed refresh of edited args = %q, want %q", refreshedEdited.ID, first.ID)
+		}
+		if _, err := mgr.Unsubscribe(caller, &UnsubscribeEventsParams{
+			Name:      EventAlertStateChanged,
+			Arguments: editedArgs,
+			Delivery:  &UnsubscribeDeliveryConfig{URL: hookURL},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		active, err := store.ListActive(caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(active) != 1 || active[0].ID != second.ID {
+			t.Fatalf("remaining after edited-args unsubscribe = %+v, want %q", active, second.ID)
+		}
+	})
+}
+
 func TestAPISubscriptionRefreshByKeyPreservesCursor(t *testing.T) {
 	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 	const hookURL = "https://receiver.example/hook"

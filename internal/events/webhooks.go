@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -275,10 +276,55 @@ func (s *MemorySubscriptionStore) SetHTTPClientForTests(client *http.Client) {
 	s.httpClient = client
 }
 
+type subscriptionKey struct {
+	callerOwner   string
+	callbackURL   string
+	eventName     string
+	canonicalArgs string
+}
+
 func (s *MemorySubscriptionStore) activeRecord(id string) (SubscriptionRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.activeLocked(id)
+}
+
+func (s *MemorySubscriptionStore) findActiveByKey(key subscriptionKey) (SubscriptionRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.findActiveByKeyLocked(key)
+}
+
+func (s *MemorySubscriptionStore) findActiveByKeyLocked(key subscriptionKey) (SubscriptionRecord, bool) {
+	baseID := deriveSubscriptionID(key.callerOwner, key.callbackURL, key.eventName, key.canonicalArgs)
+	if item, ok := s.activeLocked(baseID); ok && item.CallerOwner == key.callerOwner && webhookSubscriptionKeyMatch(item, key.callbackURL, key.eventName, key.canonicalArgs) {
+		return item, true
+	}
+	ids := make([]string, 0, len(s.items))
+	for id := range s.items {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if item, ok := s.activeLocked(id); ok && item.CallerOwner == key.callerOwner && webhookSubscriptionKeyMatch(item, key.callbackURL, key.eventName, key.canonicalArgs) {
+			return item, true
+		}
+	}
+	return SubscriptionRecord{}, false
+}
+
+func (s *MemorySubscriptionStore) allocateSubscriptionIDLocked(key subscriptionKey) string {
+	baseID := deriveSubscriptionID(key.callerOwner, key.callbackURL, key.eventName, key.canonicalArgs)
+	if _, occupied := s.activeLocked(baseID); !occupied {
+		return baseID
+	}
+	for {
+		s.seq++
+		candidate := fmt.Sprintf("%s_%d", baseID, s.seq)
+		if _, occupied := s.activeLocked(candidate); !occupied {
+			return candidate
+		}
+	}
 }
 
 func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record SubscriptionRecord) (SubscriptionRecord, error) {
@@ -286,20 +332,24 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 	if err != nil {
 		return SubscriptionRecord{}, NewEventsError(CodeInvalidParams, err.Error())
 	}
+	key := subscriptionKey{
+		callerOwner:   record.CallerOwner,
+		callbackURL:   record.CallbackURL,
+		eventName:     record.EventName,
+		canonicalArgs: canonicalArgs,
+	}
+	explicitID := record.ID != ""
 	var existing SubscriptionRecord
 	var hasExisting bool
-	if record.ID == "" {
-		record.ID = deriveSubscriptionID(record.CallerOwner, record.CallbackURL, record.EventName, canonicalArgs)
-		s.mu.Lock()
+	s.mu.Lock()
+	if explicitID {
 		existing, hasExisting = s.activeLocked(record.ID)
-		s.mu.Unlock()
 	} else {
-		s.mu.Lock()
-		existing, hasExisting = s.activeLocked(record.ID)
-		s.mu.Unlock()
-		if !hasExisting {
-			return SubscriptionRecord{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
-		}
+		existing, hasExisting = s.findActiveByKeyLocked(key)
+	}
+	s.mu.Unlock()
+	if explicitID && !hasExisting {
+		return SubscriptionRecord{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 	}
 	if hasExisting && record.Secret == "" {
 		record.Secret = existing.Secret
@@ -316,7 +366,19 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 	record.RefreshBefore = record.ExpiresAt.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
 
 	s.mu.Lock()
-	if current, stillActive := s.activeLocked(record.ID); stillActive {
+	var current SubscriptionRecord
+	var stillActive bool
+	if explicitID {
+		current, stillActive = s.activeLocked(record.ID)
+	} else {
+		current, stillActive = s.findActiveByKeyLocked(key)
+		if stillActive {
+			record.ID = current.ID
+		} else {
+			record.ID = s.allocateSubscriptionIDLocked(key)
+		}
+	}
+	if stillActive {
 		sameEvent := current.EventName == record.EventName
 		if sameEvent && (record.preserveCursor || record.Cursor == "") {
 			if current.Cursor != "" || record.Cursor == "" {
@@ -596,11 +658,21 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		}
 	}
 	if mem, isMem := m.store.(*MemorySubscriptionStore); isMem && !explicitPosition {
-		lookupID := subID
-		if lookupID == "" {
-			lookupID = deriveSubscriptionID(callerOwner, callbackURL, params.Name, canonicalArgs)
+		var (
+			existingSub SubscriptionRecord
+			found       bool
+		)
+		if subID != "" {
+			existingSub, found = mem.activeRecord(subID)
+		} else {
+			existingSub, found = mem.findActiveByKey(subscriptionKey{
+				callerOwner:   callerOwner,
+				callbackURL:   callbackURL,
+				eventName:     params.Name,
+				canonicalArgs: canonicalArgs,
+			})
 		}
-		if existingSub, found := mem.activeRecord(lookupID); found && existingSub.EventName == params.Name && existingSub.Cursor != "" {
+		if found && existingSub.EventName == params.Name && existingSub.Cursor != "" {
 			initialCursor = existingSub.Cursor
 			reusedCursor = true
 		}
@@ -955,8 +1027,17 @@ func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsPara
 		return nil, NewEventsError(CodeInvalidParams, err.Error())
 	}
 	var targetID string
-	if _, isMem := m.store.(*MemorySubscriptionStore); isMem {
-		targetID = deriveSubscriptionID(m.cursorOwner(ctx), callbackURL, name, canonicalArgs)
+	if mem, isMem := m.store.(*MemorySubscriptionStore); isMem {
+		sub, found := mem.findActiveByKey(subscriptionKey{
+			callerOwner:   m.cursorOwner(ctx),
+			callbackURL:   callbackURL,
+			eventName:     name,
+			canonicalArgs: canonicalArgs,
+		})
+		if !found {
+			return nil, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+		}
+		targetID = sub.ID
 	} else {
 		sub, found, err := m.findMatchingSubscription(ctx, callbackURL, name, canonicalArgs)
 		if err != nil {
