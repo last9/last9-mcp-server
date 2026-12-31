@@ -19,6 +19,7 @@ import (
 	"last9-mcp/internal/loops"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/telemetry/logs"
+
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
