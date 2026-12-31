@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"reflect"
 	"regexp"
@@ -303,19 +304,66 @@ func TestRejectLineEdgeCases(t *testing.T) {
 	}
 }
 
-// assertSDKDecodes fails unless the SDK decodes every message in line, since
-// a forwarded line it cannot decode ends the stdio session.
+// assertSDKDecodes fails unless the SDK's stdio transport reads line, since a
+// forwarded line it cannot read ends the session.
 func assertSDKDecodes(t *testing.T, line string) {
 	t.Helper()
-	messages := []json.RawMessage{json.RawMessage(line)}
-	if line[0] == '[' {
-		if err := json.Unmarshal([]byte(line), &messages); err != nil {
-			t.Fatal(err)
-		}
+	if err := sdkReadLine(line); err != nil {
+		t.Fatalf("forwarded %.200s, but the SDK cannot read it: %v", line, err)
 	}
-	for _, message := range messages {
-		if _, err := jsonrpc.DecodeMessage(message); err != nil {
-			t.Fatalf("forwarded %s, but the SDK cannot decode it: %v", message, err)
+}
+
+// sdkReadLine returns the error the SDK's stdio transport reports for line.
+func sdkReadLine(line string) error {
+	transport := &mcp.IOTransport{Reader: io.NopCloser(strings.NewReader(line + "\n")), Writer: nopWriteCloser{io.Discard}}
+	conn, err := transport.Connect(context.Background())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Read(context.Background())
+	return err
+}
+
+// TestRejectLineMatchesSDKAcrossNestingLimit checks the filter against the SDK
+// at its JSON nesting limit, for requests and responses, singly and batched,
+// and that a rejected line leaves the next request usable.
+func TestRejectLineMatchesSDKAcrossNestingLimit(t *testing.T) {
+	nested := func(depth int) string { return strings.Repeat("[", depth) + strings.Repeat("]", depth) }
+	request := func(depth int) string {
+		return `{"jsonrpc":"2.0","id":7,"method":"ping","params":{"a":` + nested(depth-2) + `}}`
+	}
+	response := func(depth int) string { return `{"jsonrpc":"2.0","id":7,"result":` + nested(depth-1) + `}` }
+	const limit = 1000
+	ping := `{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n"
+	for _, depth := range []int{limit - 1, limit, limit + 1} {
+		lines := map[string]string{
+			"request":        request(depth),
+			"response":       response(depth),
+			"batch request":  "[" + request(depth-1) + "]",
+			"batch response": "[" + response(depth-1) + "]",
+		}
+		for kind, line := range lines {
+			t.Run(fmt.Sprintf("%s depth %d", kind, depth), func(t *testing.T) {
+				sdkErr := sdkReadLine(line)
+				if (sdkErr == nil) != (depth <= limit) {
+					t.Fatalf("SDK read error = %v at depth %d; the limit assumption is stale", sdkErr, depth)
+				}
+				src := strings.NewReader(line + "\n" + ping)
+				var out bytes.Buffer
+				f := &messageFilter{Closer: io.NopCloser(src), in: bufio.NewReaderSize(src, stdioReadBufferSize), out: &out}
+				got, err := io.ReadAll(f)
+				if err != nil {
+					t.Fatalf("ReadAll: %v", err)
+				}
+				want := line + "\n" + ping
+				if sdkErr != nil {
+					want = ping
+				}
+				if string(got) != want {
+					t.Fatalf("forwarded %.120q, want only SDK-readable lines (SDK error: %v)", got, sdkErr)
+				}
+			})
 		}
 	}
 }
