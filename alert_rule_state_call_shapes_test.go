@@ -23,6 +23,10 @@ func monitorUpstream(t *testing.T) (*httptest.Server, func() []string) {
 	var mu sync.Mutex
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		filters := r.URL.Query().Get("label_filters")
 		mu.Lock()
 		seen = append(seen, filters)
