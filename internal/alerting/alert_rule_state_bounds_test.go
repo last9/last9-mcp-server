@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"last9-mcp/internal/prompts"
 )
 
 // hangingUpstream never answers until the test ends, then releases its handlers
@@ -22,6 +26,10 @@ func hangingUpstream(t *testing.T) (srv *httptest.Server, arrived <-chan struct{
 	stop := make(chan struct{})
 	held := make(chan struct{}, alertRuleStateMaxPoints)
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		held <- struct{}{}
 		select {
 		case <-r.Context().Done():
@@ -65,8 +73,8 @@ func TestAlertRuleStateHandler_ReturnsGuidanceWhenSamplingTimesOut(t *testing.T)
 		t.Fatal("handler ignored its sampling deadline")
 	}
 
-	if n := transport.calls.Load(); n > alertRuleStateConcurrency {
-		t.Errorf("started %d HTTP requests with all sampling slots stalled, want at most %d", n, alertRuleStateConcurrency)
+	if n := transport.calls.Load(); n > alertRuleStateConcurrency+1 {
+		t.Errorf("started %d HTTP requests with all sampling slots stalled, want at most %d", n, alertRuleStateConcurrency+1)
 	}
 	if err != nil {
 		t.Fatalf("expected a tool result, got error: %v", err)
@@ -83,7 +91,13 @@ func TestAlertRuleStateHandler_ReturnsGuidanceWhenSamplingTimesOut(t *testing.T)
 }
 
 func TestAlertRuleStateHandler_StopsQueuedSamplesOnUpstreamFailure(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var monitorCalls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		monitorCalls.Add(1)
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer upstream.Close()
@@ -93,8 +107,8 @@ func TestAlertRuleStateHandler_StopsQueuedSamplesOnUpstreamFailure(t *testing.T)
 	if err == nil || !strings.Contains(err.Error(), "HTTP 400") {
 		t.Fatalf("expected the upstream HTTP 400, got %v", err)
 	}
-	if n := transport.calls.Load(); n > alertRuleStateConcurrency {
-		t.Errorf("started %d HTTP requests for a failing batch, want at most %d", n, alertRuleStateConcurrency)
+	if got := monitorCalls.Load(); got < 1 || got > alertRuleStateConcurrency {
+		t.Errorf("started %d monitor HTTP requests for a failing batch, want between 1 and %d", got, alertRuleStateConcurrency)
 	}
 }
 
@@ -115,6 +129,10 @@ func TestAlertRuleStateHandler_SamplesConcurrentlyUpToLimit(t *testing.T) {
 	inFlight, maxInFlight := 0, 0
 	full := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		mu.Lock()
 		inFlight++
 		maxInFlight = max(maxInFlight, inFlight)
@@ -169,6 +187,10 @@ func TestAlertRuleStateHandler_CapsWindowAtMonitorMaximum(t *testing.T) {
 		var mu sync.Mutex
 		windows := map[string]bool{}
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			mu.Lock()
 			windows[r.URL.Query().Get("window")] = true
 			mu.Unlock()
@@ -196,6 +218,10 @@ func TestAlertRuleStateHandler_DropsUnusedMetadataFromCompletedSamples(t *testin
 	var hits atomic.Int64
 	var retained atomic.Uint64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if hits.Add(1) == alertRuleStateMaxPoints {
 			runtime.GC()
 			var current runtime.MemStats
@@ -221,6 +247,10 @@ func TestAlertRuleStateHandler_DropsUnusedMetadataFromCompletedSamples(t *testin
 func TestAlertRuleStateHandler_RecommendsSmallestAcceptedStep(t *testing.T) {
 	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"alert_rules":[]}`))
@@ -237,11 +267,11 @@ func TestAlertRuleStateHandler_RecommendsSmallestAcceptedStep(t *testing.T) {
 		return result, hits.Load()
 	}
 	cases := []struct{ span, fineStep, want int64 }{
-		{12000, 120, 121},
+		{12000, 120, 122},
 		{6000, 60, 61},
 		{100, 1, 2},
-		{9999, 1, 100},
-		{123457, 1, 1235},
+		{9999, 1, 101},
+		{123457, 1, 1248},
 	}
 	for _, tc := range cases {
 		result, n := call(tc.span, tc.fineStep)
@@ -265,6 +295,46 @@ func TestAlertRuleStateHandler_RecommendsSmallestAcceptedStep(t *testing.T) {
 	}
 }
 
+func TestAlertRuleStateHandler_DocumentedStepIsNeverCoarsened(t *testing.T) {
+	m := regexp.MustCompile(`step = ceil\(\(end_time - start_time\) / (\d+)\)`).FindStringSubmatch(prompts.GetAlertRuleStateDescription)
+	if m == nil {
+		t.Fatal("description no longer documents the step formula")
+	}
+	divisor, _ := strconv.ParseInt(m[1], 10, 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"rules":{}}`))
+	}))
+	defer srv.Close()
+	handler := NewAlertRuleStateHandler(srv.Client(), newAlertRuleStateTestConfig(srv.URL))
+	for _, span := range []int64{99, 100, 198, 9900, 9950, 9999, 12000, 123457} {
+		step := ceilDiv(span, divisor)
+		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+			StartTime: ts(1718000000), EndTime: ts(1718000000 + span), Step: step,
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("span %d step %d: err=%v res=%+v", span, step, err, res)
+		}
+		if len(res.Content) != 1 {
+			t.Errorf("span %d: documented step %d was adjusted: %+v", span, step, res.Content[1])
+		}
+		if span == 99 && step != 1 {
+			t.Errorf("span 99: got step %d, want 1", step)
+		}
+		if step > 1 {
+			finerRes, _, finerErr := handler(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
+				StartTime: ts(1718000000), EndTime: ts(1718000000 + span), Step: step - 1,
+			})
+			if finerErr != nil || finerRes.IsError {
+				t.Fatalf("span %d finer step %d: err=%v res=%+v", span, step-1, finerErr, finerRes)
+			}
+			if len(finerRes.Content) != 2 || !strings.Contains(finerRes.Content[1].(*mcp.TextContent).Text, "step was increased") {
+				t.Errorf("span %d: step %d should have been coarsened, proving %d is minimal; got %+v", span, step-1, step, finerRes.Content)
+			}
+		}
+	}
+}
+
 func TestAlertRuleStateHandler_ReturnsPartialResultsOnTimeout(t *testing.T) {
 	restore := alertRuleStateTimeout
 	alertRuleStateTimeout = 150 * time.Millisecond
@@ -272,6 +342,10 @@ func TestAlertRuleStateHandler_ReturnsPartialResultsOnTimeout(t *testing.T) {
 
 	stop := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		switch r.URL.Query().Get("timestamp") {
 		case "1718000000", "1718000060":
 			w.Header().Set("Content-Type", "application/json")
