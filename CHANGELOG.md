@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Log index lookups by ID (`get_logs`, `get_service_logs`, `get_log_attributes`, `get_log_patterns`, `get_service_profile`, dashboard preview/validation) no longer wait up to 60 seconds for an index created or rehydrated after the list was cached: a cached list that lacks the requested index, or shows its rehydration as not yet `success`, is fetched again (#1019).
+
 ## [0.29.0] - 2026-12-31
 
 ### Added
