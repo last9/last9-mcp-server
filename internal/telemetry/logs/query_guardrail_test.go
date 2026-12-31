@@ -3,15 +3,18 @@ package logs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/telemetry/guardrail"
 	"last9-mcp/internal/telemetry/guardrail/guardrailtest"
@@ -453,5 +456,79 @@ func TestLogGuardrailEstimatesInRequestedRegion(t *testing.T) {
 				t.Errorf("estimate region = %q, want eu-west-1", got)
 			}
 		})
+	}
+}
+
+// Every supported spelling of one index must be estimated as the resolved
+// index the scan queries, so an index ID cannot bypass the scan budget.
+func TestLogGuardrailEstimatesResolvedIndex(t *testing.T) {
+	const uuid = "6f1c2d3e-4a5b-4c6d-8e7f-901234567890"
+	indexes := []string{"physical_index:payments", "physical:idx-123", "physical_index:" + uuid, "physical:" + uuid}
+	modes := []struct {
+		mode          string
+		wantEstimates int
+		wantScans     int
+		wantRejected  bool
+	}{
+		{guardrail.ModeOff, 0, 1, false},
+		{guardrail.ModeShadow, 1, 1, false},
+		{guardrail.ModeEnforce, 1, 0, true},
+	}
+	for _, tool := range []string{"get_logs", "get_service_logs"} {
+		for _, searchAPI := range []bool{false, true} {
+			for _, index := range indexes {
+				for _, tt := range modes {
+					t.Run(fmt.Sprintf("%s/search=%t/%s/%s", tool, searchAPI, index, tt.mode), func(t *testing.T) {
+						logindex.ResetCache()
+						var estimates, scans atomic.Int32
+						srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							_, _ = io.Copy(io.Discard, r.Body)
+							w.Header().Set("Content-Type", "application/json")
+							switch {
+							case r.URL.Path == "/logs_settings/physical_indexes":
+								_, _ = io.WriteString(w, `{"properties":[{"id":"idx-123","name":"payments"},{"id":"`+uuid+`","name":"payments"}]}`)
+							case strings.HasSuffix(r.URL.Path, "/estimate"):
+								estimates.Add(1)
+								if got := r.URL.Query().Get("index"); got != "physical_index:payments" {
+									t.Errorf("estimate index = %q, want physical_index:payments", got)
+								}
+								_, _ = io.WriteString(w, `{"data":{"bytes":5001,"scoped":true}}`)
+							case r.URL.Path == constants.EndpointLogsQueryRange:
+								scans.Add(1)
+								_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"streams","result":[]}}`)
+							case r.URL.Path == constants.EndpointLogSearch:
+								scans.Add(1)
+								_, _ = io.WriteString(w, `{"query_result":{"status":"success","data":{"resultType":"streams","result":[]}},"search_stats":{}}`)
+							default:
+								t.Errorf("unexpected request path %q", r.URL.Path)
+							}
+						}))
+						defer srv.Close()
+
+						cfg := guardrailConfig(srv.URL, tt.mode)
+						cfg.UseLogSearchAPI = searchAPI
+						var result *mcp.CallToolResult
+						var err error
+						if tool == "get_logs" {
+							result, _, err = NewGetLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+								LogjsonQuery:    []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
+								LookbackMinutes: 5, Index: index, ResponseMode: logResponseModeRaw,
+							})
+						} else {
+							result, _, err = NewGetServiceLogsHandler(srv.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+								ServiceName: "api", LookbackMinutes: 5, Index: index, ResponseMode: logResponseModeRaw,
+							})
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						if int(estimates.Load()) != tt.wantEstimates || int(scans.Load()) != tt.wantScans || result.IsError != tt.wantRejected {
+							t.Errorf("estimates=%d scans=%d rejected=%t; want %d, %d, %t",
+								estimates.Load(), scans.Load(), result.IsError, tt.wantEstimates, tt.wantScans, tt.wantRejected)
+						}
+					})
+				}
+			}
+		}
 	}
 }
