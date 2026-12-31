@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/prompts"
 	"last9-mcp/internal/utils"
 )
 
@@ -94,6 +95,16 @@ func TestValidateCreateNotificationChannel(t *testing.T) {
 				t.Fatalf("validation message leaks secret: %q", got)
 			}
 		})
+	}
+}
+
+// The webhook host allowlist is otherwise discoverable only by hitting the
+// validation error, so the description must name every host the check accepts.
+func TestCreateNotificationChannelDescriptionNamesMSTeamsModes(t *testing.T) {
+	for _, want := range append([]string{"msteams_app_mode"}, msTeamsWebhookHostSuffixes...) {
+		if !strings.Contains(prompts.CreateNotificationChannelDescription, want) {
+			t.Errorf("description does not mention %q", want)
+		}
 	}
 }
 
