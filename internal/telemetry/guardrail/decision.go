@@ -68,7 +68,8 @@ func decide(l models.QueryGuardrail, s scan) Decision {
 }
 
 func unscopedGuidance(l models.QueryGuardrail, s scan, bytes int64) string {
-	g := fmt.Sprintf("The query would scan about %s with no service or stream filter; above %s one is required.", formatBytes(bytes), formatBytes(l.ScopeThresholdBytes))
+	est, limit := formatBytesPair(bytes, l.ScopeThresholdBytes)
+	g := fmt.Sprintf("The query would scan about %s with no service or stream filter; above %s one is required.", est, limit)
 	if window := fittingWindow(s.Range, l.ScopeThresholdBytes, bytes); window > 0 {
 		g += fmt.Sprintf(" Narrow the window to the last %s, or add a service filter such as %s.", formatDuration(window), serviceFilterExample)
 	} else {
@@ -78,7 +79,8 @@ func unscopedGuidance(l models.QueryGuardrail, s scan, bytes int64) string {
 }
 
 func budgetGuidance(l models.QueryGuardrail, s scan, bytes int64) string {
-	g := fmt.Sprintf("The query would scan about %s, over the %s per-query budget.", formatBytes(bytes), formatBytes(l.QueryBudgetBytes))
+	est, limit := formatBytesPair(bytes, l.QueryBudgetBytes)
+	g := fmt.Sprintf("The query would scan about %s, over the %s per-query budget.", est, limit)
 	if !s.anyScope() {
 		g += " Add a service filter such as " + serviceFilterExample + "."
 	}
@@ -117,6 +119,16 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%dm", d/time.Minute)
 	}
 	return d.Round(time.Second).String()
+}
+
+// formatBytesPair formats an estimate and the limit it exceeds, adding exact
+// byte counts when rounding would print both as the same size.
+func formatBytesPair(estimate, limit int64) (string, string) {
+	e, l := formatBytes(estimate), formatBytes(limit)
+	if e == l {
+		return fmt.Sprintf("%s (%d B)", e, estimate), fmt.Sprintf("%s (%d B)", l, limit)
+	}
+	return e, l
 }
 
 func formatBytes(n int64) string {
