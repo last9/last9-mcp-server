@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -144,8 +145,14 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 	dec := json.NewDecoder(stdout)
 	var writeMu sync.Mutex
 	relay := parentRelay{executor: e}
+	// cancels holds each in-flight call's cancel so the worker can stop a call
+	// whose parallel sibling failed. The worker sends a call's "cancel" only
+	// after its "call", and this loop reads them in order.
+	var cancelsMu sync.Mutex
+	cancels := make(map[int64]context.CancelFunc)
 	if err := enc.Encode(workerMessage{Type: "run", Code: code, Names: e.registry.Names(), Signatures: e.registry.Signatures(), Limits: e.limits}); err != nil {
 		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		return nil, fmt.Errorf("send script to worker: %w", err)
 	}
 	for {
@@ -156,7 +163,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			if execCtx.Err() != nil {
 				return partial, errExecutionTimeout
 			}
-			return partial, unexpectedWorkerExit(waitErr, stderr.String())
+			return partial, unexpectedWorkerExit(waitErr, stderr.String(), e.limits.MaxMemoryBytes)
 		}
 		switch msg.Type {
 		case "call":
@@ -167,16 +174,31 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 				writeMu.Unlock()
 				continue
 			}
+			callCtx, cancelCall := context.WithCancel(execCtx)
+			cancelsMu.Lock()
+			cancels[msg.ID] = cancelCall
+			cancelsMu.Unlock()
 			go func(msg workerMessage) {
-				response := relay.call(execCtx, msg, true)
+				response := relay.call(callCtx, msg, true)
+				cancelsMu.Lock()
+				delete(cancels, msg.ID)
+				cancelsMu.Unlock()
+				cancelCall()
 				writeMu.Lock()
 				_ = enc.Encode(response)
 				writeMu.Unlock()
 			}(msg)
+		case "cancel":
+			cancelsMu.Lock()
+			cancelCall := cancels[msg.ID]
+			cancelsMu.Unlock()
+			if cancelCall != nil {
+				cancelCall()
+			}
 		case "done":
 			_ = stdin.Close()
 			if err := cmd.Wait(); err != nil {
-				return nil, unexpectedWorkerExit(err, stderr.String())
+				return nil, unexpectedWorkerExit(err, stderr.String(), e.limits.MaxMemoryBytes)
 			}
 			if msg.Error == errExecutionTimeout.Error() {
 				return msg.Run, errExecutionTimeout
@@ -187,6 +209,7 @@ func (e *Executor) Run(ctx context.Context, code string) (*RunResult, error) {
 			return msg.Run, nil
 		default:
 			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
 			return nil, fmt.Errorf("script worker sent unknown message %q", msg.Type)
 		}
 	}
@@ -223,12 +246,12 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 		if response.Result != nil {
 			evidence = response.Result
 		}
-		evidence, evidenceTruncated := boundEvidence(redactValue(evidence), DefaultMaxEvidenceBytes)
+		evidence, evidenceTruncated := redactAndBoundEvidence(evidence, DefaultMaxEvidenceBytes)
 		refURL, links := extractMetaLinks(response.Meta)
 		r.trace.add(CallRecord{
 			Sequence:          int(msg.ID),
 			Tool:              msg.Tool,
-			Arguments:         boundArguments(redactMap(args)),
+			Arguments:         redactAndBoundMap(args, DefaultMaxArgumentsBytes),
 			Executed:          response.Executed,
 			DurationMs:        time.Since(started).Milliseconds(),
 			IsError:           response.Error != "",
@@ -252,19 +275,31 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 		response.Error = fmt.Sprintf("tool %q is unavailable", msg.Tool)
 		return response
 	}
-	prepared, err := entry.prepare(msg.Args)
+	prepared, err := entry.prepareCall(msg.Args)
 	if err != nil {
 		response.Error = err.Error()
 		return response
 	}
-	res, err := entry.call(ctx, prepared)
+	res, err := entry.callPrepared(ctx, prepared)
 	response.Executed = true
 	if err != nil {
 		response.Error = err.Error()
 		return response
 	}
-	response.Args = prepared
+	response.Args = prepared.Args
 	value, raw := toolResultValue(res)
+	if res != nil && len(res.Meta) > 0 {
+		refURL, links := extractMetaLinks(res.Meta)
+		if refURL != "" || len(links) > 0 {
+			response.Meta = mcp.Meta{}
+			if refURL != "" {
+				response.Meta["reference_url"] = refURL
+			}
+			if len(links) > 0 {
+				response.Meta["links"] = links
+			}
+		}
+	}
 	preview = raw
 	resultBytes = int64(len(raw))
 	totalBytes := r.rawBytes.Add(resultBytes)
@@ -282,24 +317,34 @@ func (r *parentRelay) call(ctx context.Context, msg workerMessage, allowed bool)
 		return response
 	}
 	response.Result = value
-	if res != nil && len(res.Meta) > 0 {
-		refURL, links := extractMetaLinks(res.Meta)
-		if refURL != "" || len(links) > 0 {
-			meta := mcp.Meta{}
-			if refURL != "" {
-				meta["reference_url"] = refURL
-			}
-			if len(links) > 0 {
-				meta["links"] = links
-			}
-			response.Meta = meta
-		}
-	}
 	return response
 }
 
-func unexpectedWorkerExit(waitErr error, stderr string) error {
-	message := fmt.Sprintf("script worker exceeded its memory limit or exited unexpectedly: %v", waitErr)
+// goOutOfMemory matches the line the Go runtime prints when an allocation fails.
+var goOutOfMemory = regexp.MustCompile(`out of memory: cannot allocate (\d+)-byte block \((\d+) in use\)`)
+
+const keepLessInMemory = "keep less data in memory (narrow queries, drop fields you do not need)"
+
+// unexpectedWorkerExit says whether the script's heap neared its budget, since
+// a model told it used too much memory shrinks a script that may be fine. Half
+// counts: freed but still-mapped heap can fill the cap before in-use reaches it.
+func unexpectedWorkerExit(waitErr error, stderr string, budget int64) error {
+	message := fmt.Sprintf("script worker exited unexpectedly: %v", waitErr)
+	if m := goOutOfMemory.FindStringSubmatch(stderr); m != nil {
+		request, _ := strconv.ParseInt(m[1], 10, 64)
+		inUse, _ := strconv.ParseInt(m[2], 10, 64)
+		if inUse+request > budget {
+			message = fmt.Sprintf("script exceeded its %d MiB memory budget: its heap held %d bytes and asked for %d more; %s", budget>>20, inUse, request, keepLessInMemory)
+		} else if inUse+request > budget/2 {
+			message = fmt.Sprintf("script neared its %d MiB memory budget: its heap held %d bytes and asked for %d more; %s", budget>>20, inUse, request, keepLessInMemory)
+		} else {
+			message = fmt.Sprintf("script worker ran out of memory with its heap at %d bytes, inside its %d MiB memory budget; this is a server-side limit, not the script, so retry it unchanged", inUse, budget>>20)
+		}
+	} else if strings.Contains(stderr, "pthread_create failed") {
+		// The worker's threads start before its cap, so a later one fails only
+		// when the heap has filled the address space; its size goes unreported.
+		message = fmt.Sprintf("script worker ran out of address space starting a thread, most likely because the script filled its %d MiB memory budget; %s", budget>>20, keepLessInMemory)
+	}
 	if stderr = strings.TrimSpace(stderr); stderr != "" {
 		message += "; stderr: " + strconv.Quote(stderr)
 	}
@@ -360,7 +405,7 @@ func RunWorker(in io.Reader, out io.Writer) error {
 	var sendMu sync.Mutex
 	for _, name := range init.Names {
 		toolName := name
-		entries = append(entries, ToolEntry{Name: toolName, Signature: init.Signatures[toolName], Call: func(_ context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+		entries = append(entries, ToolEntry{Name: toolName, Signature: init.Signatures[toolName], Call: func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
 			id := nextID.Add(1)
 			ch := make(chan workerMessage, 1)
 			pendingMu.Lock()
@@ -372,7 +417,20 @@ func RunWorker(in io.Reader, out io.Writer) error {
 			if err != nil {
 				return nil, err
 			}
-			response := <-ch
+			var response workerMessage
+			select {
+			case response = <-ch:
+			case <-ctx.Done():
+				// Ask the parent to cancel the handler, then still wait for its
+				// response so the call's outcome and validated arguments come back.
+				sendMu.Lock()
+				err := enc.Encode(workerMessage{Type: "cancel", ID: id})
+				sendMu.Unlock()
+				if err != nil {
+					return nil, err
+				}
+				response = <-ch
+			}
 			if response.Args != nil {
 				clear(args)
 				for key, value := range response.Args {
@@ -383,7 +441,7 @@ func RunWorker(in io.Reader, out io.Writer) error {
 				if !response.Executed {
 					return nil, notExecutedError{err: errors.New(response.Error)}
 				}
-				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: response.Error}}}, nil
+				return &mcp.CallToolResult{Meta: response.Meta, IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: response.Error}}}, nil
 			}
 			text, ok := response.Result.(string)
 			if !ok {
@@ -401,6 +459,10 @@ func RunWorker(in io.Reader, out io.Writer) error {
 		return fmt.Errorf("initialize script runtime: %w", err)
 	}
 	runtime.GC()
+	// With one P the collector never wakes an idle P, so it starts no thread
+	// whose stack would need address space after the cap; scripts run on one
+	// goroutine anyway (#897).
+	runtime.GOMAXPROCS(1)
 	if err := applyWorkerLimits(init.Limits.MaxMemoryBytes); err != nil {
 		return err
 	}

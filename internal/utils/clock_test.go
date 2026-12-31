@@ -65,6 +65,7 @@ func TestNoRawTimeNowInQueryWindows(t *testing.T) {
 	// Wall-clock uses that are not query windows: timeouts, token expiry.
 	allowed := map[string]bool{
 		"clock.go":                      true,
+		"tasks_extension.go":            true, // saturation warning rate limiting
 		"tool_phase.go":                 true, // elapsed-time measurement
 		"validate_dashboard_execute.go": true, // elapsed-time measurement
 		"executor.go":                   true, // elapsed-time measurement
@@ -73,6 +74,7 @@ func TestNoRawTimeNowInQueryWindows(t *testing.T) {
 		"test_helpers.go":               true, // fixture token expiry
 		"user_token_verifier.go":        true, // token expiry
 		"user_token_middleware.go":      true, // token expiry
+		"logindex.go":                   true, // cache TTL
 	}
 	root := filepath.Join("..", "..")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {

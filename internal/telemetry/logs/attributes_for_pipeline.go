@@ -24,12 +24,12 @@ import (
 // GetLogAttributesForPipelineArgs represents the input arguments for the
 // get_log_attributes_for_pipeline tool.
 type GetLogAttributesForPipelineArgs struct {
-	Pipeline        []map[string]interface{} `json:"pipeline,omitempty" jsonschema:"(Required) Filter stages. Discover HTTP status fields before counting, e.g. [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"<service>\"]}]}}]"`
+	Pipeline        []map[string]interface{} `json:"pipeline,omitempty" jsonschema:"(Required) Filter stages (pipeline, not logjson_query). Discover HTTP status fields before counting, e.g. [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"<service>\"]}]}}]"`
 	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 15)"`
 	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
 	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 	Region          string                   `json:"region,omitempty" jsonschema:"Region override, default configured region"`
-	Index           string                   `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit default/unknown."`
+	Index           string                   `json:"index,omitempty" jsonschema:"physical_index:<name>, rehydration_index:<block>, physical:<id>, or rehydration:<id> (UUID=ID). Omit default/unknown."`
 }
 
 // logSeriesResponse represents the /logs/api/v2/series/json response. Each entry
@@ -755,10 +755,10 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 
 		out, err := discoverLogAttributes(ctx, client, samplingCfg, validatedPipeline, startTime, endTime, resolvedIndex.QueryParam, queryParams)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, withRequestedIndex(args.Index, err)
 		}
 
-		payload, err := json.MarshalIndent(out, "", "  ")
+		payload, err := json.Marshal(out)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal attributes: %w", err)
 		}

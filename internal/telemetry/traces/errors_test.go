@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -100,7 +101,9 @@ func TestGetTracesHandler_ConfigurationFailureNamesCodeAndRegion(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	result, _, err := NewGetTracesHandler(server.Client(), testChunkTracesConfig(server.URL))(
+	cfg := testChunkTracesConfig(server.URL)
+	cfg.Datasources = []models.DatasourceInfo{{Name: "eu-ds", Region: "eu-west-1", ClusterID: "cluster-eu"}}
+	result, _, err := NewGetTracesHandler(server.Client(), cfg)(
 		context.Background(), &mcp.CallToolRequest{}, GetTracesArgs{
 			TracejsonQuery: oneChunkTracesArgs().TracejsonQuery, LookbackMinutes: 1, Region: "eu-west-1",
 		},
