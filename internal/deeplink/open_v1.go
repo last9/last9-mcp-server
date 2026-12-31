@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -176,6 +177,20 @@ func isUnsafeControlRune(r rune) bool {
 	return unicode.IsControl(r) || r == '\\'
 }
 
+// absoluteURLPrefix matches values that start like an absolute or
+// scheme-relative URL. Param values name telemetry, never destinations.
+var absoluteURLPrefix = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//`)
+
+func validateOpenV1Value(key, raw string) error {
+	if strings.ContainsFunc(raw, isUnsafeControlRune) {
+		return newValidationError("invalid_value", key+" contains control character")
+	}
+	if absoluteURLPrefix.MatchString(strings.TrimSpace(raw)) {
+		return newValidationError("invalid_value", key+" must not be a URL")
+	}
+	return nil
+}
+
 func encodeOpenV1Params(query url.Values, params map[string]string, allowed map[string]struct{}) error {
 	for rawKey, rawVal := range params {
 		key := strings.TrimSpace(rawKey)
@@ -185,8 +200,8 @@ func encodeOpenV1Params(query url.Values, params map[string]string, allowed map[
 		if _, ok := allowed[key]; !ok {
 			return newValidationError("unknown_param", key)
 		}
-		if strings.ContainsFunc(rawVal, isUnsafeControlRune) {
-			return newValidationError("invalid_value", key+" contains control character")
+		if err := validateOpenV1Value(key, rawVal); err != nil {
+			return err
 		}
 		if val := strings.TrimSpace(rawVal); val != "" {
 			if key == "from" || key == "to" {
@@ -265,8 +280,8 @@ func encodeOpenV1Series(query url.Values, series []string, allowed map[string]st
 		return newValidationError("unknown_param", "series")
 	}
 	for _, item := range series {
-		if strings.ContainsFunc(item, isUnsafeControlRune) {
-			return newValidationError("invalid_value", "series contains control character")
+		if err := validateOpenV1Value("series", item); err != nil {
+			return err
 		}
 		if trimmed := strings.TrimSpace(item); trimmed != "" {
 			query.Add("series", trimmed)
