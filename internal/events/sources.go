@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -193,7 +194,10 @@ func (m *Manager) Poll(ctx context.Context, params *PollEventsParams) (*PollEven
 		return nil, NewEventsError(CodeInvalidParams, "cursor and since cannot be used together")
 	}
 	now := m.now().UTC()
-	owner := m.cursorOwner(ctx)
+	owner, err := m.cursorOwner(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var prev cursorState
 	isBootstrap := rawCursor == ""
 	truncated := false
@@ -1019,11 +1023,13 @@ func (m *Manager) decodeCursorForOwner(raw, expectedEvent string, now time.Time,
 	return state, false, nil
 }
 
-func (m *Manager) cursorOwner(ctx context.Context) string {
-	if token, ok := auth.RequestTokenFromContext(ctx); ok {
-		return cursorOwner(token, m.cursorKey)
+func (m *Manager) cursorOwner(ctx context.Context) (string, error) {
+	person, err := auth.OwnerFromContext(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "event call refused: caller has no owner", "error", err)
+		return "", NewEventsError(CodeUnauthorized, "user token rejected: "+err.Error())
 	}
-	return ""
+	return hashCursorOwner(person, m.cursorKey), nil
 }
 
 func appendOccurrence(events []EventOccurrence, state cursorState, occurrence EventOccurrence) []EventOccurrence {

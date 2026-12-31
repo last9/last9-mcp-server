@@ -20,7 +20,6 @@ import (
 const (
 	tasksExtension           = "io.modelcontextprotocol/tasks"
 	defaultAdaptiveThreshold = 2 * time.Second
-	serverTaskOwner          = "server"
 )
 
 var defaultHeavyTaskTools = map[string]struct{}{
@@ -181,7 +180,7 @@ func registerTaskMethods(server *mcp.Server, opts tasksOptions) error {
 		if params == nil || strings.TrimSpace(params.TaskID) == "" {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing taskId"}
 		}
-		owner, err := taskOwner(ctx)
+		owner, err := auth.OwnerFromContext(ctx)
 		if err != nil {
 			return nil, taskNotFoundRPCError()
 		}
@@ -200,7 +199,7 @@ func registerTaskMethods(server *mcp.Server, opts tasksOptions) error {
 		if len(params.InputResponses) == 0 {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing inputResponses"}
 		}
-		owner, err := taskOwner(ctx)
+		owner, err := auth.OwnerFromContext(ctx)
 		if err != nil {
 			return nil, taskNotFoundRPCError()
 		}
@@ -219,7 +218,7 @@ func registerTaskMethods(server *mcp.Server, opts tasksOptions) error {
 		if params == nil || strings.TrimSpace(params.TaskID) == "" {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing taskId"}
 		}
-		owner, err := taskOwner(ctx)
+		owner, err := auth.OwnerFromContext(ctx)
 		if err != nil {
 			return nil, taskNotFoundRPCError()
 		}
@@ -282,7 +281,7 @@ func (d taskDispatcher) handleToolCall(ctx context.Context, req mcp.Request) (mc
 	if !ok || call == nil || call.Params == nil || !requestSupportsTasks(call) || !d.opts.isEligibleTool(call.Params.Name) {
 		return d.next(ctx, "tools/call", req)
 	}
-	owner, err := taskOwner(ctx)
+	owner, err := auth.OwnerFromContext(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "tool call ran without a task: caller has no owner", "tool", call.Params.Name, "error", err)
 		return d.next(ctx, "tools/call", req)
@@ -517,12 +516,4 @@ func hasTasksExtension(extensions map[string]any) bool {
 	}
 	_, isObject := value.(map[string]any)
 	return isObject
-}
-
-func taskOwner(ctx context.Context) (string, error) {
-	token, ok := auth.RequestTokenFromContext(ctx)
-	if !ok {
-		return serverTaskOwner, nil
-	}
-	return auth.OwnerFromToken(token)
 }
