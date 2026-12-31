@@ -1,14 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/telemetry/logs"
 	"last9-mcp/internal/toolsets"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -53,10 +60,10 @@ func TestDeleteNotificationChannelConfirmationResolvesName(t *testing.T) {
 
 	resolver := deleteNotificationChannelTargetResolver(server.Client(), writeToolTestConfig(server.URL))
 	result, target, err := resolver(context.Background(), json.RawMessage(`{"channel_id":42}`))
-	if err != nil || result != nil || target != `named "primary on-call"` {
-		t.Fatalf("result = %#v, target = %q, err = %v", result, target, err)
+	if err != nil || result != nil || target.Description != `named "primary on-call"` {
+		t.Fatalf("result = %#v, target = %+v, err = %v", result, target, err)
 	}
-	confirmation := destructiveConfirmationResult("delete_notification_channel", json.RawMessage(`{"channel_id":42}`), "state", target)
+	confirmation := destructiveConfirmationResult("delete_notification_channel", json.RawMessage(`{"channel_id":42}`), "state", target.Description)
 	message := confirmation.InputRequests[destructiveConfirmationRequest].(*mcp.ElicitParams).Message
 	for _, want := range []string{`named "primary on-call"`, "channel_id 42"} {
 		if !strings.Contains(message, want) {
@@ -68,7 +75,7 @@ func TestDeleteNotificationChannelConfirmationResolvesName(t *testing.T) {
 func TestRegisteredDeleteReturnsInputRequired(t *testing.T) {
 	server := newRegisterTestServer(t)
 	gate := newToolGate(toolsets.Filter{})
-	gate.confirmer.key = []byte("secret")
+	gate.confirmer.tickets = newTicketSigner([]byte("secret"))
 	tool := &mcp.Tool{Name: "delete_widget", Annotations: writeTool("Delete Widget", true, true)}
 	if err := registerIfAllowed(server, gate, tool, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		t.Fatal("delete ran before confirmation")
@@ -144,11 +151,8 @@ func TestConfirmDestructiveWrite(t *testing.T) {
 	if called != 1 || accepted.Content[0].(*mcp.TextContent).Text != "deleted" {
 		t.Fatalf("accepted result = %#v, calls = %d", accepted, called)
 	}
-	if _, _, err := handler(context.Background(), req, struct{}{}); err == nil {
-		t.Fatal("consumed requestState accepted again")
-	}
-	if called != 1 {
-		t.Fatalf("calls = %d, want one write after replay", called)
+	if _, _, err := handler(context.Background(), req, struct{}{}); err != nil || called != 2 {
+		t.Fatalf("err = %v, calls = %d; want the ticket accepted again", err, called)
 	}
 }
 
@@ -223,32 +227,15 @@ func TestConfirmDestructiveWriteRetryWithoutCapabilityStaysConfirmed(t *testing.
 	}
 }
 
-func TestConfirmDestructiveWriteSharesStateAcrossRegistrations(t *testing.T) {
+func TestConfirmationTicketCanBeReused(t *testing.T) {
 	called := 0
-	store := newDestructiveConfirmationStore()
-	shared := newDestructiveConfirmer([]byte("secret"), store)
-	issuer := confirmDestructiveWrite(shared, "delete_widget", countingDelete(&called))
-	confirmer := confirmDestructiveWrite(shared, "delete_widget", countingDelete(&called))
-	args := widgetArgs{ID: "widget-7", Name: "primary"}
-	req := destructiveCallRequest(t, formCapabilities)
-	first, _, err := issuer(context.Background(), req, args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Params.RequestState = first.RequestState
-	req.Params.InputResponses = acceptConfirmation()
-	if _, _, err := confirmer(context.Background(), req, args); err != nil || called != 1 {
-		t.Fatalf("err = %v, calls = %d; want the other registration to accept the state once", err, called)
-	}
-	if _, _, err := issuer(context.Background(), req, args); err == nil || called != 1 {
-		t.Fatalf("err = %v, calls = %d; want replay through the issuer rejected", err, called)
-	}
-}
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called))
+	req := askToDeleteWidget(t, context.Background(), handler)
 
-func TestToolGatesShareConfirmationStore(t *testing.T) {
-	all, filtered := newToolGate(toolsets.Filter{}), newToolGate(toolsets.Filter{})
-	if all.confirmer == nil || all.confirmer.states != filtered.confirmer.states {
-		t.Fatal("toolset servers must share one destructive-confirmation store")
+	for want := 1; want <= 2; want++ {
+		if _, _, err := handler(context.Background(), req, widgetArgs{ID: "widget-7"}); err != nil || called != want {
+			t.Fatalf("err = %v, calls = %d; want %d", err, called, want)
+		}
 	}
 }
 
@@ -304,6 +291,221 @@ func TestConfirmDestructiveWriteShowsExactLargeChannelID(t *testing.T) {
 	}
 }
 
+func askToDeleteWidget(t *testing.T, ctx context.Context, handler mcp.ToolHandlerFor[widgetArgs, any]) *mcp.CallToolRequest {
+	t.Helper()
+	req := destructiveCallRequest(t, formCapabilities)
+	first, _, err := handler(ctx, req, widgetArgs{ID: "widget-7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Params.RequestState = first.RequestState
+	req.Params.InputResponses = acceptConfirmation()
+	return req
+}
+
+func contextWithoutEmail(t *testing.T) (context.Context, string) {
+	t.Helper()
+	claims := taskUserClaims("asha@example.test", "token-a")
+	delete(claims, "email")
+	token := testUserJWT(t, claims)
+	return auth.WithRequestToken(context.Background(), token), token
+}
+
+func TestConfirmationWorksOnAnotherServer(t *testing.T) {
+	called := 0
+	asking := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called))
+	answering := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called))
+	req := askToDeleteWidget(t, context.Background(), asking)
+
+	if _, _, err := answering(context.Background(), req, widgetArgs{ID: "widget-7"}); err != nil || called != 1 {
+		t.Fatalf("err = %v, calls = %d; want one delete on the other server", err, called)
+	}
+}
+
+func TestConfirmationSurvivesTokenRefresh(t *testing.T) {
+	called := 0
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called))
+	req := askToDeleteWidget(t, callerWithToken(t, "asha@example.test", "token-a"), handler)
+
+	refreshed := callerWithToken(t, "asha@example.test", "token-b")
+	if _, _, err := handler(refreshed, req, widgetArgs{ID: "widget-7"}); err != nil || called != 1 {
+		t.Fatalf("err = %v, calls = %d; want one delete after a token refresh", err, called)
+	}
+}
+
+func TestConfirmationRefusedForAnotherUser(t *testing.T) {
+	called := 0
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called))
+	req := askToDeleteWidget(t, callerWithToken(t, "asha@example.test", "token-a"), handler)
+
+	_, _, err := handler(callerWithToken(t, "ravi@example.test", "token-a"), req, widgetArgs{ID: "widget-7"})
+
+	if err == nil || err.Error() != "invalid destructive-write confirmation state" || called != 0 {
+		t.Fatalf("err = %v, calls = %d; want another user's answer refused", err, called)
+	}
+}
+
+func TestConfirmationNeedsOwner(t *testing.T) {
+	called, resolved := 0, 0
+	resolver := func(context.Context, json.RawMessage) (*mcp.CallToolResult, confirmationTarget, error) {
+		resolved++
+		return nil, confirmationTarget{}, nil
+	}
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called), resolver)
+	ctx, _ := contextWithoutEmail(t)
+
+	_, _, err := handler(ctx, destructiveCallRequest(t, formCapabilities), widgetArgs{ID: "widget-7"})
+
+	want := "cannot ask the user: token has no email claim"
+	if err == nil || err.Error() != want || called != 0 || resolved != 0 {
+		t.Fatalf("err = %v, calls = %d, resolver calls = %d; want %q and neither", err, called, resolved, want)
+	}
+}
+
+func TestDeleteWithoutPromptIgnoresMissingOwner(t *testing.T) {
+	called := 0
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called))
+	ctx, _ := contextWithoutEmail(t)
+
+	if _, _, err := handler(ctx, destructiveCallRequest(t, nil), widgetArgs{ID: "widget-7"}); err != nil || called != 1 {
+		t.Fatalf("err = %v, calls = %d; want the delete to run once", err, called)
+	}
+}
+
+func TestRefusedTicketIsLogged(t *testing.T) {
+	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(new(int)))
+	req := askToDeleteWidget(t, callerWithToken(t, "asha@example.test", "token-a"), handler)
+	ravi := callerWithToken(t, "ravi@example.test", "token-a")
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	if _, _, err := handler(ravi, req, widgetArgs{ID: "widget-7"}); err == nil {
+		t.Fatal("another user's answer accepted")
+	}
+
+	logged := output.String()
+	for _, want := range []string{`"msg":"confirmation ticket refused"`, `"tool":"delete_widget"`, "different owner"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("log %q missing %q", logged, want)
+		}
+	}
+	raw, _ := auth.RequestTokenFromContext(ravi)
+	for name, secret := range map[string]string{"ticket": req.Params.RequestState, "token": raw, "email": "@example.test", "arguments": "widget-7"} {
+		if secret == "" || strings.Contains(logged, secret) {
+			t.Errorf("log %q leaks or cannot check the %s", logged, name)
+		}
+	}
+}
+
+func TestMissingOwnerIsLogged(t *testing.T) {
+	confirmer := testDestructiveConfirmer()
+	deleteWidget := confirmDestructiveWrite(confirmer, "delete_widget", countingDelete(new(int)))
+	searchLogs := disambiguateService(newTestServiceDisambiguator(confirmer, countingSearch(new(int), `{"count":0}`), twoCheckoutServices))
+	answer := askToDeleteWidget(t, callerWithToken(t, "asha@example.test", "token-a"), deleteWidget)
+
+	for _, tc := range []struct {
+		name, tool, argument string
+		call                 func(context.Context) error
+	}{
+		{"ask before delete", "delete_widget", "widget-7", func(ctx context.Context) error {
+			_, _, err := deleteWidget(ctx, destructiveCallRequest(t, formCapabilities), widgetArgs{ID: "widget-7"})
+			return err
+		}},
+		{"answer to delete", "delete_widget", "widget-7", func(ctx context.Context) error {
+			_, _, err := deleteWidget(ctx, answer, widgetArgs{ID: "widget-7"})
+			return err
+		}},
+		{"ask which service", "get_service_logs", "checkout", func(ctx context.Context) error {
+			_, _, err := searchLogs(ctx, destructiveCallRequest(t, formCapabilities), logs.GetServiceLogsArgs{ServiceName: "checkout"})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := contextWithoutEmail(t)
+			var output bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			if err := tc.call(ctx); err == nil {
+				t.Fatal("caller without an owner accepted")
+			}
+
+			logged := output.String()
+			for _, want := range []string{`"msg":"confirmation refused: caller has no owner"`, `"tool":"` + tc.tool + `"`, "token has no email claim"} {
+				if strings.Count(logged, want) != 1 {
+					t.Errorf("log %q does not contain %q exactly once", logged, want)
+				}
+			}
+			raw, _ := auth.RequestTokenFromContext(ctx)
+			for name, secret := range map[string]string{"token": raw, "argument": tc.argument, "ticket": answer.Params.RequestState} {
+				if secret == "" || strings.Contains(logged, secret) {
+					t.Errorf("log %q leaks or cannot check the %s", logged, name)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPConfirmationBelongsToVerifiedCaller(t *testing.T) {
+	deletes := 0
+	srv := newRegisterTestServer(t)
+	mcp.AddTool(srv.Server, &mcp.Tool{Name: "delete_widget"}, confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&deletes)))
+	client := tasksHTTPClient{newVerifiedHandler(srv, false)}
+	asha := testUserJWT(t, taskUserClaims("asha@example.test", "token-a"))
+	ashaRefreshed := testUserJWT(t, taskUserClaims("asha@example.test", "token-b"))
+	ravi := testUserJWT(t, taskUserClaims("ravi@example.test", "token-r"))
+
+	ticket, _ := deleteWidgetOverHTTP(t, client, asha, nil)["requestState"].(string)
+	if ticket == "" || deletes != 0 {
+		t.Fatalf("ticket = %q, deletes = %d; want a ticket and no delete", ticket, deletes)
+	}
+	answer := map[string]any{"requestState": ticket, "inputResponses": acceptConfirmation()}
+
+	refused := deleteWidgetOverHTTP(t, client, ravi, answer)
+	encoded, err := json.Marshal(refused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refused["isError"] != true || !strings.Contains(string(encoded), "invalid destructive-write confirmation state") || deletes != 0 {
+		t.Fatalf("result = %s, deletes = %d; want another user's answer refused", encoded, deletes)
+	}
+
+	if accepted := deleteWidgetOverHTTP(t, client, ashaRefreshed, answer); accepted["isError"] == true || deletes != 1 {
+		t.Fatalf("result = %v, deletes = %d; want one delete", accepted, deletes)
+	}
+}
+
+func deleteWidgetOverHTTP(t *testing.T, client tasksHTTPClient, token string, answer map[string]any) map[string]any {
+	t.Helper()
+	const version = "2026-07-28"
+	params := map[string]any{
+		"name":      "delete_widget",
+		"arguments": widgetArgs{ID: "widget-7"},
+		"_meta": map[string]any{
+			mcp.MetaKeyProtocolVersion:    version,
+			mcp.MetaKeyClientCapabilities: formCapabilities,
+		},
+	}
+	maps.Copy(params, answer)
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := bearerHeader(token)
+	header.Set("Mcp-Protocol-Version", version)
+	header.Set("Mcp-Method", "tools/call")
+	header.Set("Mcp-Name", "delete_widget")
+	_, _, raw := client.postWithHeader(t, header, string(body))
+	result, ok := decodeSSEOrJSONRPC(t, raw)["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("no result in %s", raw)
+	}
+	return result
+}
+
 func destructiveCallRequest(t *testing.T, capabilities *mcp.ClientCapabilities) *mcp.CallToolRequest {
 	t.Helper()
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
@@ -323,7 +525,7 @@ func destructiveCallRequest(t *testing.T, capabilities *mcp.ClientCapabilities) 
 }
 
 func testDestructiveConfirmer() *destructiveConfirmer {
-	return newDestructiveConfirmer([]byte("secret"), newDestructiveConfirmationStore())
+	return newDestructiveConfirmer([]byte("secret"))
 }
 
 func TestRegisteredDeleteLoopConfirmsNamedLoopOnce(t *testing.T) {
@@ -337,8 +539,10 @@ func TestRegisteredDeleteLoopConfirmsNamedLoopOnce(t *testing.T) {
 	}))
 	t.Cleanup(api.Close)
 
+	cfg := writeToolTestConfig(api.URL)
+	cfg.SigningKeys.Confirmation.Bytes = ticketKey
 	server := newRegisterTestServer(t)
-	if _, err := registerTools(server, writeToolTestConfig(api.URL), api.Client()); err != nil {
+	if _, err := registerTools(server, cfg, api.Client()); err != nil {
 		t.Fatal(err)
 	}
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
@@ -365,6 +569,10 @@ func TestRegisteredDeleteLoopConfirmsNamedLoopOnce(t *testing.T) {
 	request, _ := first.InputRequests[destructiveConfirmationRequest].(*mcp.ElicitParams)
 	if request == nil || !strings.Contains(request.Message, "loop_id loop-1") {
 		t.Fatalf("first result = %#v; want a confirmation naming loop_id loop-1", first)
+	}
+
+	if _, ok := newTicketSigner(ticketKey).verifiedPayload(first.RequestState); !ok {
+		t.Fatal("ticket is not signed with the configured confirmation key")
 	}
 
 	accepted, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -450,6 +658,136 @@ func TestRegisteredLoopLifecyclePromptsOnlyBeforeGoingLive(t *testing.T) {
 	second := call(live, "", nil)
 	if accepted := call(live, second.RequestState, acceptConfirmation()); accepted.IsError || writes.Load() != 3 {
 		t.Fatalf("accepted result = %#v, writes = %d; want one write without a second confirmation", accepted, writes.Load())
+	}
+}
+
+type versionedLoopAPI struct {
+	mu      sync.Mutex
+	version int64
+	mode    string
+}
+
+func (l *versionedLoopAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodPatch {
+		var patch struct {
+			ActionMode      string `json:"actionMode"`
+			ExpectedVersion int64  `json:"expectedVersion"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || patch.ExpectedVersion != l.version {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"stale version"}`))
+			return
+		}
+		l.version++
+		l.mode = patch.ActionMode
+	}
+	_, _ = fmt.Fprintf(w, `{"id":"loop-1","version":%d,"action_mode":%q}`, l.version, l.mode)
+}
+
+func (l *versionedLoopAPI) state() (int64, string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.version, l.mode
+}
+
+func (l *versionedLoopAPI) edit() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.version++
+}
+
+func connectLoopSession(t *testing.T, api *httptest.Server) *mcp.ClientSession {
+	t.Helper()
+	server := newRegisterTestServer(t)
+	cfg := writeToolTestConfig(api.URL)
+	cfg.SigningKeys.Confirmation.Bytes = bytes.Repeat([]byte{7}, 32)
+	if _, err := registerTools(server, cfg, api.Client()); err != nil {
+		t.Fatal(err)
+	}
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Server.Connect(context.Background(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serverSession.Close() })
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, &mcp.ClientOptions{
+		Capabilities:   formCapabilities,
+		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+	})
+	session, err := client.Connect(context.Background(), clientTransport, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func setLoopMode(t *testing.T, session *mcp.ClientSession, mode, state string) *mcp.CallToolResult {
+	t.Helper()
+	params := &mcp.CallToolParams{Name: "set_loop_lifecycle", Arguments: map[string]any{"loop_id": "loop-1", "action_mode": mode}, RequestState: state}
+	if state != "" {
+		params.InputResponses = acceptConfirmation()
+	}
+	result, err := session.CallTool(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestOldGoLiveAnswerCannotMakeLoopLiveAgain(t *testing.T) {
+	loop := &versionedLoopAPI{version: 1, mode: "simulated"}
+	api := httptest.NewServer(loop)
+	t.Cleanup(api.Close)
+	podA, podB := connectLoopSession(t, api), connectLoopSession(t, api)
+
+	ticket := setLoopMode(t, podA, "live", "").RequestState
+	if result := setLoopMode(t, podB, "live", ticket); result.IsError {
+		t.Fatalf("first answer refused: %s", toolResultText(result))
+	}
+	if version, mode := loop.state(); version != 2 || mode != "live" {
+		t.Fatalf("loop = version %d, %s; want version 2, live", version, mode)
+	}
+	if result := setLoopMode(t, podA, "simulated", ""); result.IsError {
+		t.Fatalf("back to simulated refused: %s", toolResultText(result))
+	}
+
+	replayed := setLoopMode(t, podB, "live", ticket)
+
+	if version, mode := loop.state(); !replayed.IsError || version != 3 || mode != "simulated" {
+		t.Fatalf("loop = version %d, %s, result = %s; want the old answer refused", version, mode, toolResultText(replayed))
+	}
+	if asked := setLoopMode(t, podB, "live", ""); asked.RequestState == "" || len(asked.InputRequests) != 1 {
+		t.Fatalf("result = %#v; want the user asked again", asked)
+	}
+}
+
+func TestGoLiveAnswerRefusedAfterLoopEdit(t *testing.T) {
+	loop := &versionedLoopAPI{version: 1, mode: "simulated"}
+	api := httptest.NewServer(loop)
+	t.Cleanup(api.Close)
+	session := connectLoopSession(t, api)
+	ticket := setLoopMode(t, session, "live", "").RequestState
+	loop.edit()
+
+	result := setLoopMode(t, session, "live", ticket)
+
+	if _, mode := loop.state(); !result.IsError || mode != "simulated" {
+		t.Fatalf("mode = %s, result = %s; want an edited loop left simulated", mode, toolResultText(result))
+	}
+}
+
+func TestGoLiveForMissingLoopFailsWithoutAsking(t *testing.T) {
+	api := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(api.Close)
+
+	result := setLoopMode(t, connectLoopSession(t, api), "live", "")
+
+	if !result.IsError || len(result.InputRequests) != 0 || !strings.Contains(toolResultText(result), "not found") {
+		t.Fatalf("result = %#v; want not found without a question", result)
 	}
 }
 

@@ -92,7 +92,7 @@ func registerEventsMethods(in eventMethodRegistration) error {
 		if params == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing params"}
 		}
-		return in.manager.Poll(ctx, params)
+		return in.manager.PollBounded(ctx, params)
 	}); err != nil {
 		return err
 	}
@@ -171,6 +171,8 @@ func eventsHeaderMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 					case *events.StreamEventsParams:
 						target = p.Name
 					case *events.SubscribeEventsParams:
+						target = p.Name
+					case *events.UnsubscribeEventsParams:
 						target = p.Name
 					}
 				}

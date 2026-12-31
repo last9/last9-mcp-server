@@ -527,3 +527,39 @@ func TestHTTPSkillsListReturnsStandaloneSkillsForAlerts(t *testing.T) {
 		t.Fatalf("alerts skills = %v, want %v", got, want)
 	}
 }
+
+func TestSkillCatalogCacheIsolation(t *testing.T) {
+	first, err := loadSkillCatalogForTest(t, toolsets.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origURI := first[0].Resources[0].URI
+	origToolsets := first[0].Frontmatter.Metadata["last9-toolsets"]
+	first[0].Resources[0].URI = "mutated"
+	first[0].Frontmatter.Metadata["last9-toolsets"] = "mutated"
+
+	raw, err := readSkillResource(origURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origFirstByte := raw[0]
+	raw[0] = 'X'
+
+	second, err := loadSkillCatalogForTest(t, toolsets.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second[0].Resources[0].URI != origURI {
+		t.Fatalf("cached resource URI mutated: got %q, want %q", second[0].Resources[0].URI, origURI)
+	}
+	if second[0].Frontmatter.Metadata["last9-toolsets"] != origToolsets {
+		t.Fatalf("cached metadata mutated: got %v, want %v", second[0].Frontmatter.Metadata["last9-toolsets"], origToolsets)
+	}
+	rawAgain, err := readSkillResource(origURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawAgain[0] != origFirstByte {
+		t.Fatalf("cached resource bytes mutated: got %q, want %q", rawAgain[0], origFirstByte)
+	}
+}

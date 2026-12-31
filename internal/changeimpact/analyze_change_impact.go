@@ -76,6 +76,14 @@ func requestFromArgs(args AnalyzeChangeImpactArgs) (Request, error) {
 		if req.Env == "" {
 			req.Env = strings.TrimSpace(event.Metric["deployment_environment"])
 		}
+		req.ChangeSummary = strings.TrimSpace(event.Summary)
+		if req.ChangeSummary == "" {
+			req.ChangeSummary = change_events.ExtractSummary(event.Metric)
+		}
+		req.ChangeComment = strings.TrimSpace(event.ChangeComment)
+		if req.ChangeComment == "" {
+			req.ChangeComment = change_events.ExtractChangeComment(event.Metric)
+		}
 		return req, nil
 	}
 

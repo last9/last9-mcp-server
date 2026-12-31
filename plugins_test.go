@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +17,59 @@ import (
 
 	"last9-mcp/internal/toolsets"
 )
+
+func TestCursorPluginBundle(t *testing.T) {
+	manifestData, err := os.ReadFile(filepath.Join("plugins", "cursor", ".cursor-plugin", "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if got := manifest["name"]; got != "last9" {
+		t.Fatalf("name = %v, want last9", got)
+	}
+	if got := manifest["displayName"]; got != "Last9 Observability" {
+		t.Fatalf("displayName = %v, want Last9 Observability", got)
+	}
+	if got := manifest["logo"]; got != "assets/logo.png" {
+		t.Fatalf("logo = %v, want assets/logo.png", got)
+	}
+	logo, err := os.Open(filepath.Join("plugins", "cursor", "assets", "logo.png"))
+	if err != nil {
+		t.Fatalf("cursor logo missing: %v", err)
+	}
+	defer logo.Close()
+	if _, err := png.DecodeConfig(logo); err != nil {
+		t.Fatalf("cursor logo is not a valid PNG: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join("plugins", "cursor", ".mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf("plugins/cursor/.mcp.json must not exist, got err=%v", err)
+	}
+
+	mcpData, err := os.ReadFile(filepath.Join("plugins", "cursor", "mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mcpConfig struct {
+		MCPServers map[string]struct {
+			Type string `json:"type"`
+			URL  string `json:"url"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(mcpData, &mcpConfig); err != nil {
+		t.Fatal(err)
+	}
+	srv := mcpConfig.MCPServers["last9"]
+	if srv.Type != "http" {
+		t.Fatalf("mcpServers.last9.type = %q, want http", srv.Type)
+	}
+	const wantURL = "https://app.last9.io/api/mcp?ref=cursor-marketplace&toolsets=investigate"
+	if srv.URL != wantURL {
+		t.Fatalf("mcpServers.last9.url = %q, want %q", srv.URL, wantURL)
+	}
+}
 
 // TestOpenAIPluginBundle pins the portable Agent Plugins layout OpenAI accepts for
 // submission: root plugin.json and mcp.json with their schemas, skills/ discovered by path.

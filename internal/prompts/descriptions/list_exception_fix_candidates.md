@@ -1,0 +1,1 @@
+List existing and recurring production exception fix candidates with frozen-window cursor pagination, impact ranking, readiness, and exclusion reasons. Read-only; zero GitHub writes.
