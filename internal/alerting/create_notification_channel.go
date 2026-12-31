@@ -27,6 +27,7 @@ var (
 	slackUserIDPattern          = regexp.MustCompile(`^[UW][A-Z0-9]+$`)
 	slackUsergroupIDPattern     = regexp.MustCompile(`^S[A-Z0-9]+$`)
 	msTeamsThreadChannelPattern = regexp.MustCompile(`^19:[A-Za-z0-9._-]+@thread\.(tacv2|skype)$`)
+	msTeamsUserIDPattern        = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
 )
 
 // msTeamsWebhookHostSuffixes are the hosts the API accepts for msteams webhook destinations.
@@ -148,7 +149,7 @@ func validateCreateNotificationChannel(args CreateNotificationChannelArgs) strin
 	}
 	if !validMentionHandles(args.Type, args.MentionHandles) {
 		if args.Type == "msteams" {
-			return "mention_handles contains a malformed typed mention; use user|<id>|<name> or tag|<id>|<name>"
+			return "mention_handles contains a malformed typed mention; use user|<Entra user object GUID>|<name> or tag|<id>|<name>"
 		}
 		return "mention_handles contains a malformed typed mention; use user|<U or W id>|name, usergroup|<S id>|name, special|here or special|channel"
 	}
@@ -242,10 +243,17 @@ func validMentionHandles(channelType, handles string) bool {
 
 func validTypedMentionHandle(channelType string, parts []string) bool {
 	if channelType == "msteams" {
-		return len(parts) == 3 &&
-			(parts[0] == "user" || parts[0] == "tag") &&
-			strings.TrimSpace(parts[1]) != "" &&
-			strings.TrimSpace(parts[2]) != ""
+		if len(parts) != 3 || strings.TrimSpace(parts[2]) == "" {
+			return false
+		}
+		switch parts[0] {
+		case "user":
+			return msTeamsUserIDPattern.MatchString(parts[1])
+		case "tag":
+			return strings.TrimSpace(parts[1]) != ""
+		default:
+			return false
+		}
 	}
 	switch parts[0] {
 	case "user":
