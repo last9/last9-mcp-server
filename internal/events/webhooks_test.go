@@ -2698,6 +2698,35 @@ func TestUnsubscribeByKeyViaMemoryStore(t *testing.T) {
 		}
 	})
 
+	t.Run("large_integer_arguments_stay_distinct", func(t *testing.T) {
+		store, mgr := newStore()
+		// 2^53 and 2^53+1 are equal as float64, so only an exact comparison keeps them apart.
+		store.items["sub-2p53"] = SubscriptionRecord{
+			ID: "sub-2p53", EventName: EventAlertStateChanged,
+			Arguments:   json.RawMessage(`{"service_name":"checkout","change_factor":9007199254740992}`),
+			CallbackURL: "https://client.example.com/hook", ExpiresAt: now.Add(time.Hour),
+		}
+		store.items["sub-2p53-plus-1"] = SubscriptionRecord{
+			ID: "sub-2p53-plus-1", EventName: EventAlertStateChanged,
+			Arguments:   json.RawMessage(`{"service_name":"checkout","change_factor":9007199254740993}`),
+			CallbackURL: "https://client.example.com/hook", ExpiresAt: now.Add(time.Hour),
+		}
+
+		if _, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+			Name:      EventAlertStateChanged,
+			Arguments: json.RawMessage(`{"change_factor":9007199254740993,"service_name":"checkout"}`),
+			Delivery:  &UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"},
+		}); err != nil {
+			t.Fatalf("Unsubscribe failed: %v", err)
+		}
+		if _, ok := store.items["sub-2p53-plus-1"]; ok {
+			t.Fatal("matched subscription still present after unsubscribe")
+		}
+		if _, ok := store.items["sub-2p53"]; !ok {
+			t.Fatal("subscription with a different large integer argument was removed")
+		}
+	})
+
 	t.Run("empty_arguments_equivalence", func(t *testing.T) {
 		for _, tc := range []struct {
 			name      string
