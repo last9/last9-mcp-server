@@ -227,6 +227,25 @@ func TestParseDomainToolsetsIncludeServiceProfile(t *testing.T) {
 	}
 }
 
+// get_service_profile and did_you_mean route log-field discovery to
+// get_log_attributes_for_pipeline, so every pack serving them serves it too.
+func TestParseServesLogFieldDiscoveryRoute(t *testing.T) {
+	for _, spec := range ValidNames() {
+		set, err := Parse(spec)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", spec, err)
+		}
+		if set == nil {
+			continue
+		}
+		for _, router := range []string{"get_service_profile", "did_you_mean"} {
+			if set.Allows(router) && !set.Allows("get_log_attributes_for_pipeline") {
+				t.Errorf("%s toolset serves %s without get_log_attributes_for_pipeline", spec, router)
+			}
+		}
+	}
+}
+
 func TestParseInvestigate(t *testing.T) {
 	set, err := Parse("investigate")
 	if err != nil {

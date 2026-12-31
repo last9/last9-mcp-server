@@ -32,6 +32,7 @@ var named = map[string][]string{
 		"get_service_traces",
 		"get_trace_attributes",
 		"get_trace_attributes_for_pipeline",
+		"get_log_attributes_for_pipeline", // log-field route of get_service_profile and did_you_mean
 		"get_trace_attribute_values",
 		"get_trace_attribute_deviations",
 		"get_trace_waterfall",
@@ -40,6 +41,7 @@ var named = map[string][]string{
 	"metrics": {
 		"did_you_mean",
 		"get_service_profile",
+		"get_log_attributes_for_pipeline", // log-field route of get_service_profile and did_you_mean
 		"get_metric_status",
 		"describe_metric",
 		"prometheus_range_query",
