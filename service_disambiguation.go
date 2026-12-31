@@ -2,15 +2,10 @@ package main
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"last9-mcp/internal/utils"
@@ -32,21 +27,17 @@ type serviceDisambiguator[In, Out any] struct {
 	resolve   serviceCandidateResolver
 }
 
-type serviceChoiceState struct {
-	Tool       string          `json:"tool"`
-	Arguments  json.RawMessage `json:"arguments"`
-	Candidates []string        `json:"candidates"`
-	Nonce      string          `json:"nonce"`
-}
-
 func disambiguateService[In, Out any](d serviceDisambiguator[In, Out]) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		retry := req.Params.RequestState != "" || req.Params.InputResponses != nil
 		if retry {
-			state, ok := parseServiceChoiceState(req.Params.RequestState, d.confirmer.key)
 			arguments, err := json.Marshal(in)
-			if err != nil || !ok || state.Tool != d.toolName || !hmac.Equal(state.Arguments, arguments) || !d.confirmer.states.consume(req.Params.RequestState, utils.Now()) {
-				return nil, *new(Out), errInvalidServiceChoiceState
+			if err != nil {
+				return nil, *new(Out), err
+			}
+			ticket, err := d.confirmer.tickets.verify(ctx, req.Params.RequestState, ticketAction{Tool: d.toolName, Arguments: arguments})
+			if err != nil {
+				return nil, *new(Out), ticketErrorForCaller(ctx, d.toolName, err, errInvalidServiceChoiceState)
 			}
 			response, ok := req.Params.InputResponses[serviceChoiceRequest].(*mcp.ElicitResult)
 			if !ok {
@@ -56,7 +47,7 @@ func disambiguateService[In, Out any](d serviceDisambiguator[In, Out]) mcp.ToolH
 			if response.Action != "accept" || choice == serviceChoiceNone {
 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "No service was selected; no additional query was run."}}}, *new(Out), nil
 			}
-			if !containsString(state.Candidates, choice) {
+			if !containsString(ticket.Choices, choice) {
 				return nil, *new(Out), errInvalidServiceChoiceState
 			}
 			selected, err := replaceServiceName(in, choice)
@@ -90,11 +81,10 @@ func disambiguateService[In, Out any](d serviceDisambiguator[In, Out]) mcp.ToolH
 		if len(candidates) < 2 || len(candidates) > 3 {
 			return result, out, nil
 		}
-		state, err := newServiceChoiceState(serviceChoiceState{Tool: d.toolName, Arguments: arguments, Candidates: candidates}, d.confirmer.key)
+		state, err := d.confirmer.tickets.issue(ctx, ticketAction{Tool: d.toolName, Arguments: arguments}, ticketDetails{Choices: candidates})
 		if err != nil {
 			return nil, *new(Out), err
 		}
-		d.confirmer.states.issue(state, utils.Now())
 		return serviceChoiceResult(requested, candidates, state), *new(Out), nil
 	}
 }
@@ -132,44 +122,6 @@ func replaceServiceName[In any](in In, choice string) (In, error) {
 		return in, err
 	}
 	return selected, nil
-}
-
-func newServiceChoiceState(state serviceChoiceState, key []byte) (string, error) {
-	nonce := make([]byte, 16)
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	state.Nonce = base64.RawURLEncoding.EncodeToString(nonce)
-	payload, err := json.Marshal(state)
-	if err != nil {
-		return "", err
-	}
-	encoded := base64.RawURLEncoding.EncodeToString(payload)
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte(encoded))
-	return encoded + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
-}
-
-func parseServiceChoiceState(state string, key []byte) (serviceChoiceState, bool) {
-	encoded, signature, ok := strings.Cut(state, ".")
-	if !ok {
-		return serviceChoiceState{}, false
-	}
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte(encoded))
-	want := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(signature), []byte(want)) {
-		return serviceChoiceState{}, false
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return serviceChoiceState{}, false
-	}
-	var parsed serviceChoiceState
-	if json.Unmarshal(payload, &parsed) != nil {
-		return serviceChoiceState{}, false
-	}
-	return parsed, true
 }
 
 func serviceChoiceResult(requested string, candidates []string, state string) *mcp.CallToolResult {
