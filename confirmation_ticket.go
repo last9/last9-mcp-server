@@ -84,8 +84,12 @@ func (s ticketSigner) verify(ctx context.Context, raw string, action ticketActio
 	return ticket, nil
 }
 
-func logRefusedTicket(ctx context.Context, tool string, err error) {
+func ticketErrorForCaller(ctx context.Context, tool string, err, refused error) error {
+	if !errors.Is(err, errTicketRefused) {
+		return err
+	}
 	slog.WarnContext(ctx, "confirmation ticket refused", "tool", tool, "error", err)
+	return refused
 }
 
 func ticketOwner(ctx context.Context) (string, error) {

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/toolsets"
@@ -72,7 +71,7 @@ func TestDeleteNotificationChannelConfirmationResolvesName(t *testing.T) {
 func TestRegisteredDeleteReturnsInputRequired(t *testing.T) {
 	server := newRegisterTestServer(t)
 	gate := newToolGate(toolsets.Filter{})
-	gate.confirmer.key = []byte("secret")
+	gate.confirmer.tickets = newTicketSigner([]byte("secret"))
 	tool := &mcp.Tool{Name: "delete_widget", Annotations: writeTool("Delete Widget", true, true)}
 	if err := registerIfAllowed(server, gate, tool, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		t.Fatal("delete ran before confirmation")
@@ -226,8 +225,7 @@ func TestConfirmDestructiveWriteRetryWithoutCapabilityStaysConfirmed(t *testing.
 
 func TestConfirmDestructiveWriteSharesStateAcrossRegistrations(t *testing.T) {
 	called := 0
-	store := newDestructiveConfirmationStore()
-	shared := newDestructiveConfirmer([]byte("secret"), store)
+	shared := testDestructiveConfirmer()
 	issuer := confirmDestructiveWrite(shared, "delete_widget", countingDelete(&called))
 	confirmer := confirmDestructiveWrite(shared, "delete_widget", countingDelete(&called))
 	args := widgetArgs{ID: "widget-7", Name: "primary"}
@@ -243,13 +241,6 @@ func TestConfirmDestructiveWriteSharesStateAcrossRegistrations(t *testing.T) {
 	}
 	if _, _, err := issuer(context.Background(), req, args); err != nil || called != 2 {
 		t.Fatalf("err = %v, calls = %d; want the issuer to accept the state again", err, called)
-	}
-}
-
-func TestToolGatesShareConfirmationStore(t *testing.T) {
-	all, filtered := newToolGate(toolsets.Filter{}), newToolGate(toolsets.Filter{})
-	if all.confirmer == nil || all.confirmer.states != filtered.confirmer.states {
-		t.Fatal("toolset servers must share one destructive-confirmation store")
 	}
 }
 
@@ -432,7 +423,7 @@ func destructiveCallRequest(t *testing.T, capabilities *mcp.ClientCapabilities) 
 }
 
 func testDestructiveConfirmer() *destructiveConfirmer {
-	return newDestructiveConfirmer([]byte("secret"), newDestructiveConfirmationStore())
+	return newDestructiveConfirmer([]byte("secret"))
 }
 
 func TestRegisteredDeleteLoopConfirmsNamedLoopOnce(t *testing.T) {
@@ -493,41 +484,6 @@ func TestRegisteredDeleteLoopConfirmsNamedLoopOnce(t *testing.T) {
 	}
 	if accepted.IsError || len(deletes) != 1 || !strings.HasSuffix(deletes[0], "/loops/loops/loop-1") {
 		t.Fatalf("accepted result = %#v, deletes = %v; want one DELETE of loop-1 without a second confirmation", accepted, deletes)
-	}
-}
-
-func TestDestructiveConfirmationStoreExpiryEvictionAndReorder(t *testing.T) {
-	store := newDestructiveConfirmationStore()
-	base := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
-
-	store.issue("s1", base.Add(10*time.Second))
-	store.issue("s2", base.Add(20*time.Second))
-	store.issue("s0", base)
-	store.issue("s1", base.Add(30*time.Second))
-
-	if store.head.state != "s0" || store.tail.state != "s1" {
-		t.Fatalf("order head=%q tail=%q, want s0..s1", store.head.state, store.tail.state)
-	}
-	if store.consume("s0", base.Add(destructiveConfirmationTTL)) {
-		t.Fatal("consume accepted expired confirmation")
-	}
-	if !store.consume("s2", base.Add(21*time.Second)) {
-		t.Fatal("consume rejected valid confirmation s2")
-	}
-
-	fillBase := base.Add(time.Minute)
-	for i := range maxDestructiveConfirmations {
-		store.issue(string(rune(i))+":"+time.Duration(i).String(), fillBase.Add(time.Duration(i)*time.Nanosecond))
-	}
-	store.issue("overflow", fillBase.Add(time.Millisecond))
-	if len(store.issued) != maxDestructiveConfirmations {
-		t.Fatalf("len(issued) = %d, want %d", len(store.issued), maxDestructiveConfirmations)
-	}
-	if store.consume("s1", fillBase) {
-		t.Fatal("oldest entry s1 was not evicted at capacity")
-	}
-	if !store.consume("overflow", fillBase.Add(time.Millisecond)) {
-		t.Fatal("newly issued overflow entry missing")
 	}
 }
 

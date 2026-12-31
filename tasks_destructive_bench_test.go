@@ -74,21 +74,3 @@ func BenchmarkRunAdaptiveFastTool(b *testing.B) {
 		}
 	}
 }
-
-func BenchmarkDestructiveConfirmationIssue_Full(b *testing.B) {
-	store := newDestructiveConfirmationStore()
-	states := make([]string, maxDestructiveConfirmations+1)
-	for i := range states {
-		states[i] = fmt.Sprintf("nonce-%04d.mac-%04d", i, i)
-	}
-	base := time.Now()
-	for i := range maxDestructiveConfirmations {
-		store.issue(states[i], base.Add(time.Duration(i)))
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := range b.N {
-		idx := (maxDestructiveConfirmations + i) % len(states)
-		store.issue(states[idx], base.Add(time.Duration(maxDestructiveConfirmations+i)))
-	}
-}
