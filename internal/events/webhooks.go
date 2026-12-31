@@ -152,6 +152,11 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 	if isNotFound(err) {
 		return s.notFoundCause(ctx)
 	}
+	// The backend rejects a malformed id with 400; no subscription can have it.
+	var upstreamErr *utils.UpstreamHTTPError
+	if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusBadRequest {
+		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+	}
 	if cause, ok := unknownWriteOutcome(err); ok {
 		recovery := fmt.Sprintf("Retry events/unsubscribe with id %q; \"subscription not found\" then confirms it was removed.", id)
 		return uncertainWriteError("events/unsubscribe", cause, recovery)
