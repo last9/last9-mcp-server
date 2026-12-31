@@ -409,18 +409,23 @@ func (b *Builder) BuildOperationDetailLink(fromMs, toMs int64, op OperationIdent
 	return b.orgURL(route) + "?" + params.Encode()
 }
 
-// ToMetaWithLinks returns MCP Meta containing reference_url and up to MaxAttachedLinks entries.
+// ToMetaWithLinks returns MCP Meta containing reference_url and up to MaxAttachedLinks
+// entries, keeping the first entry for each URL and skipping blank ones.
 func ToMetaWithLinks(primaryURL string, links []LinkEntry) mcp.Meta {
 	meta := ToMeta(primaryURL)
-	if len(links) == 0 {
-		return meta
-	}
-	limit := min(len(links), MaxAttachedLinks)
-	attached := make([]map[string]string, 0, limit)
-	for _, entry := range links[:limit] {
+	attached := make([]map[string]string, 0, min(len(links), MaxAttachedLinks))
+	seen := make(map[string]struct{}, len(links))
+	for _, entry := range links {
+		if len(attached) == MaxAttachedLinks {
+			break
+		}
 		if strings.TrimSpace(entry.URL) == "" {
 			continue
 		}
+		if _, dup := seen[entry.URL]; dup {
+			continue
+		}
+		seen[entry.URL] = struct{}{}
 		item := map[string]string{
 			"label": entry.Label,
 			"url":   entry.URL,

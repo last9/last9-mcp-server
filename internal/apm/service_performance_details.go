@@ -850,7 +850,8 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 		catalogEnv := deeplink.APMCatalogEnvExact(literalEnv)
 		overviewURL := dlBuilder.BuildServiceOverviewLink(startTimeParam*1000, endTimeParam*1000, serviceName, catalogEnv)
 		responseTimeURL := dlBuilder.BuildServiceChartLink(startTimeParam*1000, endTimeParam*1000, serviceName, catalogEnv, "response_time", "response_time_p95")
-		links := make([]deeplink.LinkEntry, 0, deeplink.MaxAttachedLinks)
+		// ToMetaWithLinks drops blank and duplicate URLs, then caps the list.
+		links := make([]deeplink.LinkEntry, 0, 1+len(details.TopOperationItems.ByResponseTime)+len(details.TopOperationItems.ByErrorRate))
 		if responseTimeURL != "" {
 			links = append(links, deeplink.LinkEntry{
 				Label:  serviceName + " p95 response time",
@@ -871,13 +872,11 @@ func NewServicePerformanceDetailsHandler(client *http.Client, cfg models.Config)
 					NetPeerName:    item.NetPeerName,
 				})
 				item.URL = opURL
-				if len(links) < deeplink.MaxAttachedLinks && opURL != "" {
-					links = append(links, deeplink.LinkEntry{
-						Label:  item.Operation,
-						URL:    opURL,
-						Target: "operation.detail",
-					})
-				}
+				links = append(links, deeplink.LinkEntry{
+					Label:  item.Operation,
+					URL:    opURL,
+					Target: "operation.detail",
+				})
 			}
 		}
 		attachItemLinks(details.TopOperationItems.ByResponseTime)

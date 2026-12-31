@@ -287,7 +287,7 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		catalogEnv := deeplink.APMCatalogEnvExact(literalEnv)
 		dashboardURL := dlBuilder.BuildServiceOperationsLink(startTimeParam*1000, endTimeParam*1000, serviceName, catalogEnv)
-		opLinks := make([]deeplink.LinkEntry, 0, min(len(details.Operations), deeplink.MaxAttachedLinks))
+		opLinks := make([]deeplink.LinkEntry, 0, len(details.Operations))
 		for i := range details.Operations {
 			op := &details.Operations[i]
 			opURL := dlBuilder.BuildOperationDetailLink(startTimeParam*1000, endTimeParam*1000, deeplink.OperationIdentity{
@@ -300,13 +300,11 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				NetPeerName:    op.NetPeerName,
 			})
 			op.URL = opURL
-			if len(opLinks) < deeplink.MaxAttachedLinks && opURL != "" {
-				opLinks = append(opLinks, deeplink.LinkEntry{
-					Label:  op.Name,
-					URL:    opURL,
-					Target: "operation.detail",
-				})
-			}
+			opLinks = append(opLinks, deeplink.LinkEntry{
+				Label:  op.Name,
+				URL:    opURL,
+				Target: "operation.detail",
+			})
 		}
 
 		// Marshal after attaching per-item URLs so Code Mode and Supervisor both see them.
