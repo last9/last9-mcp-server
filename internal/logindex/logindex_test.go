@@ -817,7 +817,6 @@ func TestLogIndexCacheRefreshesNonSuccessRehydrationStatus(t *testing.T) {
 		t.Fatalf("upstream calls after transition = %d, want 2", gotCalls)
 	}
 
-	// Once status is success, subsequent calls are served from cache.
 	got2, err := Resolve(context.Background(), server.Client(), cfg, "rehydration_index:"+rehydUUID)
 	if err != nil || got2.QueryParam != "rehydration_index:oct_rehyd" {
 		t.Fatalf("third Resolve() = %+v, %v", got2, err)
