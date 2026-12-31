@@ -1329,6 +1329,28 @@ func TestSanitizeTraceExpandsInAndNin(t *testing.T) {
 		}
 	})
 
+	// A lone $in/$nin is rewritten in place. Go may or may not visit a key
+	// inserted mid-range; a presized map (as decoders may build) makes that
+	// visible, so repeat enough times for a revisit to surface.
+	t.Run("SanitizeTraceFilterConditions expands a lone $in or $nin deterministically", func(t *testing.T) {
+		for i := 0; i < 500; i++ {
+			for _, op := range []struct {
+				name   string
+				values []interface{}
+			}{
+				{"$in", []interface{}{"GET"}},
+				{"$nin", []interface{}{"GET"}},
+				{"$nin", []interface{}{"GET", "POST"}},
+			} {
+				condition := make(map[string]interface{}, 64)
+				condition[op.name] = []interface{}{"attributes['http.method']", op.values}
+				if _, err := SanitizeTraceFilterConditions([]map[string]interface{}{condition}, "filters"); err != nil {
+					t.Fatalf("iteration %d: unexpected error for %s %v: %v", i, op.name, op.values, err)
+				}
+			}
+		}
+	})
+
 	t.Run("SanitizeTraceFilterConditions rejects multi-value $in with filters-array guidance", func(t *testing.T) {
 		for _, condition := range []map[string]interface{}{
 			{"$in": []interface{}{"ServiceName", []interface{}{"api", "web"}}},
