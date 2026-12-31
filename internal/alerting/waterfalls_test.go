@@ -379,6 +379,9 @@ func TestAlertRuleState_HoistedFormattingMatchesProjectedTime(t *testing.T) {
 	)
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		drainBody(req)
+		if strings.HasSuffix(req.URL.Path, "/alerts/monitor/history") {
+			return stubJSONResponse(req, http.StatusNotFound, ""), nil
+		}
 		switch req.URL.Query().Get("timestamp") {
 		case "1718000000":
 			return stubJSONResponse(req, http.StatusOK, `{"alert_rules":[{"rule_id":"r1","state":"firing"},{"rule_id":"r2","state":"normal"}]}`), nil
@@ -430,6 +433,9 @@ func TestAlertRuleState_HoistedFormattingMatchesProjectedTime(t *testing.T) {
 	t.Run("empty results", func(t *testing.T) {
 		emptyClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			drainBody(req)
+			if strings.HasSuffix(req.URL.Path, "/alerts/monitor/history") {
+				return stubJSONResponse(req, http.StatusNotFound, ""), nil
+			}
 			return stubJSONResponse(req, http.StatusOK, `{"alert_rules":[]}`), nil
 		})}
 		res, _, err := NewAlertRuleStateHandler(emptyClient, newBenchConfig())(context.Background(), &mcp.CallToolRequest{}, AlertRuleStateRequest{
