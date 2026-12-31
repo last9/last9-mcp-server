@@ -59,6 +59,13 @@ func connectLogTableServer(t *testing.T, caps *mcp.ClientCapabilities) *mcp.Clie
 func connectAppsSession(t *testing.T, server *last9mcp.Last9MCPServer, caps *mcp.ClientCapabilities) *mcp.ClientSession {
 	t.Helper()
 	registerReferenceResources(server)
+	return connectSession(t, server, caps)
+}
+
+// connectSession serves server as built to a client declaring caps, over
+// in-memory transports.
+func connectSession(t *testing.T, server *last9mcp.Last9MCPServer, caps *mcp.ClientCapabilities) *mcp.ClientSession {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
@@ -123,6 +130,43 @@ func TestLogTableAdvertisedOnlyToAppsClients(t *testing.T) {
 				if tool.Name == "get_logs" && tool.Meta["anthropic/alwaysLoad"] != true {
 					t.Errorf("get_logs meta = %v, want anthropic/alwaysLoad kept", tool.Meta)
 				}
+			}
+		})
+	}
+}
+
+func TestLogTableServedOnlyWithLogTools(t *testing.T) {
+	for _, tc := range []struct {
+		toolset string
+		want    bool
+	}{
+		{toolset: "logs", want: true},
+		{toolset: "alerts"},
+	} {
+		t.Run(tc.toolset, func(t *testing.T) {
+			allowed, err := toolsets.Parse(tc.toolset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := testToolRegistrationConfig()
+			cfg.ToolFilter = toolsets.Filter{Tools: allowed}
+			server, err := buildServer(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			session := connectSession(t, server, appsCapabilities)
+
+			var listed bool
+			for resource, err := range session.Resources(ctx, nil) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				listed = listed || resource.URI == resourceURILogTable
+			}
+			_, readErr := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: resourceURILogTable})
+			if listed != tc.want || (readErr == nil) != tc.want {
+				t.Errorf("log table listed = %v, read error = %v; want served = %v", listed, readErr, tc.want)
 			}
 		})
 	}
