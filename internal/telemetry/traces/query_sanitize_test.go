@@ -1329,6 +1329,24 @@ func TestSanitizeTraceExpandsInAndNin(t *testing.T) {
 		}
 	})
 
+	t.Run("SanitizeTraceFilterConditions rejects multi-value $in with filters-array guidance", func(t *testing.T) {
+		for _, condition := range []map[string]interface{}{
+			{"$in": []interface{}{"ServiceName", []interface{}{"api", "web"}}},
+			{"$and": []interface{}{
+				map[string]interface{}{"$in": []interface{}{"ServiceName", []interface{}{"api", "web"}}},
+			}},
+		} {
+			_, err := SanitizeTraceFilterConditions([]map[string]interface{}{condition}, "filters")
+			if err == nil {
+				t.Fatalf("expected error for %#v", condition)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "$in") || !strings.Contains(msg, "exactly one value") || strings.Contains(msg, `"$or" logical operator`) {
+				t.Fatalf("expected $in single-value guidance for %#v, got %v", condition, err)
+			}
+		}
+	})
+
 	t.Run("rejects empty, over-50, non-array, and non-scalar $in values", func(t *testing.T) {
 		many := make([]interface{}, 51)
 		for i := range many {
