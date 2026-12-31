@@ -31,17 +31,24 @@ type GetResourceLinkArgs struct {
 	Params          map[string]string `json:"params,omitempty" jsonschema:"Params"`
 }
 
+// allowedResourceLinkParams are the params keys resource_type links read.
 var allowedResourceLinkParams = map[string]bool{
-	"group_id":           true,
-	"group_name":         true,
-	"severity":           true,
-	"tab":                true,
-	"grafana_path":       true,
-	"profile_type":       true,
-	"profile_tab":        true,
-	"namespace":          true,
+	"group_id":     true,
+	"group_name":   true,
+	"severity":     true,
+	"tab":          true,
+	"grafana_path": true,
+	"profile_type": true,
+	"profile_tab":  true,
+	"namespace":    true,
+	"cluster":      true,
+	"runtime":      true,
+}
+
+// targetResourceLinkParams are the params keys target links pass to /open/v1;
+// BuildOpenV1Link then rejects any key the target's catalog entry does not allow.
+var targetResourceLinkParams = map[string]bool{
 	"cluster":            true,
-	"runtime":            true,
 	"operation":          true,
 	"chart":              true,
 	"signal":             true,
@@ -88,9 +95,9 @@ func NewGetResourceLinkHandler(cfg models.Config) func(context.Context, *mcp.Cal
 	}
 }
 
-func validateResourceLinkParams(params map[string]string) error {
+func validateResourceLinkParams(params map[string]string, allowed map[string]bool) error {
 	for key := range params {
-		if !allowedResourceLinkParams[key] {
+		if !allowed[key] {
 			return fmt.Errorf("unsupported params key %q", key)
 		}
 	}
@@ -121,7 +128,7 @@ func buildResourceLinkURL(builder *Builder, args GetResourceLinkArgs) (string, s
 	if resourceType == "" {
 		return "", "", fmt.Errorf("resource_type or target is required")
 	}
-	if err := validateResourceLinkParams(args.Params); err != nil {
+	if err := validateResourceLinkParams(args.Params, allowedResourceLinkParams); err != nil {
 		return "", "", err
 	}
 
@@ -147,7 +154,7 @@ func buildResourceLinkURL(builder *Builder, args GetResourceLinkArgs) (string, s
 }
 
 func buildTargetResourceLinkURL(builder *Builder, target string, args GetResourceLinkArgs) (string, string, error) {
-	if err := validateResourceLinkParams(args.Params); err != nil {
+	if err := validateResourceLinkParams(args.Params, targetResourceLinkParams); err != nil {
 		return "", "", err
 	}
 	fromMs, toMs, err := parseOptionalResourceTimeWindow(args)
