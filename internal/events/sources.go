@@ -415,7 +415,20 @@ func (m *Manager) newBatchCut(events []EventOccurrence, terminal string, capped 
 // state, so the next poll delivers exactly what this batch observed.
 func (c batchCut) after(keep int) cursorState {
 	progress := c.states[keep-1]
-	deferred := &deferredBatch{Terminal: c.terminal, Capped: c.capped, Events: make([]deferredOccurrence, 0, len(c.events)-keep)}
+	progress.Deferred = nil
+	terminal := c.terminal
+	capped := c.capped
+	var tail []deferredOccurrence
+	for terminal.Deferred != nil {
+		tail = append(tail, terminal.Deferred.Events...)
+		capped = terminal.Deferred.Capped
+		terminal = terminal.Deferred.Terminal
+	}
+	deferred := &deferredBatch{
+		Terminal: terminal,
+		Capped:   capped,
+		Events:   make([]deferredOccurrence, 0, len(c.events)-keep+len(tail)),
+	}
 	prior := progress.State
 	for i := keep; i < len(c.events); i++ {
 		delta := map[string]string{}
@@ -429,6 +442,7 @@ func (c batchCut) after(keep int) cursorState {
 		occurrence.Cursor = nil
 		deferred.Events = append(deferred.Events, deferredOccurrence{Occurrence: occurrence, State: delta})
 	}
+	deferred.Events = append(deferred.Events, tail...)
 	progress.Deferred = deferred
 	return progress
 }
@@ -454,8 +468,9 @@ func (m *Manager) resumeDeferred(prev cursorState, limit int, skipBefore time.Ti
 	if err != nil {
 		return nil, "", false, err
 	}
+	hasMoreAfter := deferred.Capped || deferred.Terminal.Deferred != nil
 	if len(events) == 0 {
-		return []EventOccurrence{}, terminal, deferred.Capped, nil
+		return []EventOccurrence{}, terminal, hasMoreAfter, nil
 	}
 	if _, err := m.assignOccurrenceCursorsWithDeltas(events, prev, deltas); err != nil {
 		return nil, "", false, err
@@ -464,7 +479,7 @@ func (m *Manager) resumeDeferred(prev cursorState, limit int, skipBefore time.Ti
 	if err != nil {
 		return nil, "", false, err
 	}
-	// The last event has nothing after it, so its cursor stays as assigned.
+	// The last event has nothing after it unless the terminal cursor itself defers more.
 	for i := range len(events) - 1 {
 		cursor, err := m.encodeOccurrenceCursor(cut.after(i + 1))
 		if err != nil {
@@ -472,10 +487,14 @@ func (m *Manager) resumeDeferred(prev cursorState, limit int, skipBefore time.Ti
 		}
 		events[i].Cursor = &cursor
 	}
+	if deferred.Terminal.Deferred != nil {
+		last := terminal
+		events[len(events)-1].Cursor = &last
+	}
 	if limit > 0 && len(events) > limit {
 		return events[:limit], *events[limit-1].Cursor, true, nil
 	}
-	return events, terminal, deferred.Capped, nil
+	return events, terminal, hasMoreAfter, nil
 }
 
 // decodeIssuedCursor decodes a cursor this manager just issued, ignoring its age.

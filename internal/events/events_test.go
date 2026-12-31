@@ -4410,3 +4410,117 @@ func TestRunStreamReturnsTerminatedSendFailure(t *testing.T) {
 		t.Fatalf("RunStream err = %v, want the terminated send failure", err)
 	}
 }
+
+func TestCountLimitedPollThenStreamKeepsPendingEvents(t *testing.T) {
+	for _, limit := range []int{0, 20} {
+		t.Run(fmt.Sprintf("limit_%d", limit), func(t *testing.T) {
+			now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+			var gone atomic.Bool
+			rules := make([]map[string]any, 60)
+			state := map[string]string{}
+			for i := range rules {
+				id := fmt.Sprintf("rule-%03d", i)
+				state[id] = "normal"
+				rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": "firing", "alerts": []any{}}
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				current := rules
+				if gone.Load() {
+					current = []map[string]any{}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"timestamp":   now.Unix(),
+					"window":      900,
+					"alert_rules": current,
+				})
+			}))
+			defer srv.Close()
+
+			mgr := NewManager(srv.Client(), testConfig(srv.URL), nil)
+			mgr.SetClockForTests(func() time.Time { return now })
+			mgr.SetStreamTimingForTests(1, 1)
+			cursor, err := encodeCursor(cursorState{
+				Event:   EventAlertStateChanged,
+				SinceMs: now.Add(-time.Minute).UnixMilli(),
+				State:   state,
+			}, mgr.cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			first, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !first.Truncated || len(first.Events) == 0 || len(first.Events) >= 60 {
+				t.Fatalf("fixture first=%d truncated=%v", len(first.Events), first.Truncated)
+			}
+			gone.Store(true)
+
+			p := PollEventsParams{Name: EventAlertStateChanged, Cursor: first.Cursor}
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"maxEvents":%d}`, limit)), &p); err != nil {
+				t.Fatal(err)
+			}
+			second, err := mgr.PollBounded(context.Background(), &p)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Verify draining via PollBounded terminates cleanly with HasMore=false.
+			pollSeen := map[string]bool{}
+			for _, batch := range [][]EventOccurrence{first.Events, second.Events} {
+				for _, ev := range batch {
+					pollSeen[ev.EventID] = true
+				}
+			}
+			pollCursor := second.Cursor
+			lastHasMore := second.HasMore
+			for steps := 0; lastHasMore && steps < 20; steps++ {
+				next, err := mgr.PollBounded(context.Background(), &PollEventsParams{
+					Name:      EventAlertStateChanged,
+					Cursor:    pollCursor,
+					MaxEvents: p.MaxEvents,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, ev := range next.Events {
+					pollSeen[ev.EventID] = true
+				}
+				pollCursor = next.Cursor
+				lastHasMore = next.HasMore
+			}
+			if lastHasMore {
+				t.Fatalf("HasMore stayed true after draining (got %d unique events)", len(pollSeen))
+			}
+			if len(pollSeen) != 60 {
+				t.Fatalf("polled %d unique pending transitions; want 60", len(pollSeen))
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			recorder := &recordingSender{}
+			remaining := 60 - len(first.Events) - len(second.Events)
+			_, err = RunStream(ctx, mgr, &StreamEventsParams{Name: EventAlertStateChanged, Cursor: second.Cursor}, &cancelAfterEventsSender{sender: recorder, cancel: cancel, count: remaining})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]bool{}
+			for _, batch := range [][]EventOccurrence{first.Events, second.Events} {
+				for _, ev := range batch {
+					seen[ev.EventID] = true
+				}
+			}
+			recorder.mu.Lock()
+			for i, method := range recorder.events {
+				if method == NotifyEvent {
+					seen[recorder.params[i].(EventOccurrence).EventID] = true
+				}
+			}
+			recorder.mu.Unlock()
+			if len(seen) != 60 {
+				t.Fatalf("delivered %d unique pending transitions; want 60", len(seen))
+			}
+		})
+	}
+}
