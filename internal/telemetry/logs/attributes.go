@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -70,6 +71,12 @@ func fetchLogLabels(ctx context.Context, client *http.Client, cfg models.Config,
 	return result.Data, nil
 }
 
+type requestedIndexContext struct {
+	client *http.Client
+	cfg    models.Config
+	index  string
+}
+
 // withRequestedIndex names an explicitly requested index in a discovery
 // failure. A missing index can surface upstream as a 5xx or a parse error, which
 // otherwise reads as an outage and invites a retry against another index.
@@ -78,6 +85,19 @@ func withRequestedIndex(index string, err error) error {
 		return err
 	}
 	return fmt.Errorf("%w\n\nRequested index %q: if the name may be wrong, confirm it with the user; do not query another index without their authorization.", err, index)
+}
+
+func diagnoseRequestedIndexError(ctx context.Context, req requestedIndexContext, err error) error {
+	if strings.TrimSpace(req.index) == "" {
+		return err
+	}
+	var upstream *utils.UpstreamHTTPError
+	if errors.As(err, &upstream) && upstream.StatusCode >= http.StatusInternalServerError {
+		if verifyErr := logindex.VerifyNamed(ctx, req.client, req.cfg, req.index); verifyErr != nil {
+			return fmt.Errorf("%w. Confirm the index name with the user; do not query another index without their authorization.", verifyErr)
+		}
+	}
+	return withRequestedIndex(req.index, err)
 }
 
 // NewGetLogAttributesHandler creates a handler for fetching log attributes
@@ -134,7 +154,9 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 
 		data, err := fetchLogLabels(ctx, client, requestCfg, queryParams)
 		if err != nil {
-			return nil, nil, withRequestedIndex(args.Index, err)
+			return nil, nil, diagnoseRequestedIndexError(ctx, requestedIndexContext{
+				client: client, cfg: requestCfg, index: args.Index,
+			}, err)
 		}
 
 		summary := formatLogAttributes(data, startTime, endTime)

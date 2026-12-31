@@ -1245,9 +1245,12 @@ func TestLogAttributeToolsNameRequestedIndexInUpstreamErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			logindex.ResetCache()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if got := r.URL.Query().Get("index"); got != index {
-					t.Errorf("request %s index = %q, want %q", r.URL.Path, got, index)
+				if strings.HasPrefix(r.URL.Path, "/logs/api/") {
+					if got := r.URL.Query().Get("index"); got != index {
+						t.Errorf("request %s index = %q, want %q", r.URL.Path, got, index)
+					}
 				}
 				http.Error(w, `{"detail":"internal error"}`, http.StatusInternalServerError)
 			}))
@@ -1265,5 +1268,99 @@ func TestLogAttributeToolsNameRequestedIndexInUpstreamErrors(t *testing.T) {
 				t.Fatalf("error does not wrap the upstream 500: %v", err)
 			}
 		})
+	}
+}
+
+func TestLogAttributeToolsVerifyNamedIndexOnUpstream5xx(t *testing.T) {
+	pipeline := []map[string]interface{}{{
+		"type":  "filter",
+		"query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}},
+	}}
+
+	cases := []struct {
+		name           string
+		index          string
+		physResp       string
+		rehydResp      string
+		wantSystemErr  bool
+		wantContain    []string
+		wantNotContain []string
+	}{
+		{
+			name:           "missing physical index replaces 500 outage text",
+			index:          "physical_index:wrong-name",
+			physResp:       `{"properties":[{"id":"idx-1","name":"right-name"}]}`,
+			wantSystemErr:  false,
+			wantContain:    []string{`physical index "wrong-name" not found in region "us-east-1"`, "do not query another index without their authorization"},
+			wantNotContain: []string{"temporarily unavailable", "HTTP 500"},
+		},
+		{
+			name:          "existing physical index preserves 500 system error",
+			index:         "physical_index:right-name",
+			physResp:      `{"properties":[{"id":"idx-1","name":"right-name"}]}`,
+			wantSystemErr: true,
+			wantContain:   []string{"HTTP 500", `"physical_index:right-name"`},
+		},
+		{
+			name:           "expired rehydration block replaces 500 outage text",
+			index:          "rehydration_index:old-block",
+			rehydResp:      `{"properties":[{"id":"r-1","block_name":"old-block","status":"expired"}]}`,
+			wantSystemErr:  false,
+			wantContain:    []string{`rehydration index "old-block" is not queryable (status: expired)`, "do not query another index without their authorization"},
+			wantNotContain: []string{"temporarily unavailable", "HTTP 500"},
+		},
+	}
+
+	callers := map[string]func(*http.Client, models.Config, string) error{
+		"get_log_attributes": func(client *http.Client, cfg models.Config, index string) error {
+			_, _, err := NewGetLogAttributesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesArgs{
+				LookbackMinutes: 5, Index: index,
+			})
+			return err
+		},
+		"get_log_attributes_for_pipeline": func(client *http.Client, cfg models.Config, index string) error {
+			_, _, err := NewGetLogAttributesForPipelineHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesForPipelineArgs{
+				Pipeline: pipeline, LookbackMinutes: 5, Index: index,
+			})
+			return err
+		},
+	}
+
+	for _, tc := range cases {
+		for toolName, call := range callers {
+			t.Run(tc.name+"/"+toolName, func(t *testing.T) {
+				logindex.ResetCache()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/logs_settings/physical_indexes":
+						_, _ = w.Write([]byte(tc.physResp))
+					case "/logs_settings/rehydration":
+						_, _ = w.Write([]byte(tc.rehydResp))
+					default:
+						http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
+					}
+				}))
+				defer srv.Close()
+
+				err := call(srv.Client(), testLogsConfig(srv.URL), tc.index)
+				if err == nil {
+					t.Fatal("expected non-nil error")
+				}
+				if got := utils.IsSystemError(err); got != tc.wantSystemErr {
+					t.Fatalf("IsSystemError = %v, want %v (err=%v)", got, tc.wantSystemErr, err)
+				}
+				for _, want := range tc.wantContain {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q missing %q", err.Error(), want)
+					}
+				}
+				for _, forbid := range tc.wantNotContain {
+					if strings.Contains(err.Error(), forbid) {
+						t.Errorf("error %q must not contain %q", err.Error(), forbid)
+					}
+				}
+			})
+		}
 	}
 }

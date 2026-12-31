@@ -93,3 +93,33 @@ func TestGetLogsChunkBudgetExemptsSingleRequestPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestGetLogsRejectsEmptyWindowLocally(t *testing.T) {
+	rec := newRequestRecorder()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec.add(r.URL.Query())
+		_, _ = w.Write([]byte(streamsAPIResponse(nil)))
+	}))
+	defer server.Close()
+
+	handler := NewGetLogsHandler(server.Client(), testLogsConfig(server.URL))
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+		LogjsonQuery: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
+		StartTimeISO: "2026-01-01T00:00:00Z",
+		EndTimeISO:   "2026-01-01T00:00:00Z",
+	})
+	if err == nil {
+		t.Fatal("expected error for equal start_time_iso and end_time_iso")
+	}
+	if rec.count() != 0 {
+		t.Fatalf("empty window sent %d upstream requests, want 0", rec.count())
+	}
+	for _, want := range []string{"start_time_iso", "end_time_iso"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing %q", err.Error(), want)
+		}
+	}
+	if strings.Contains(err.Error(), "Pipeline stage schema") {
+		t.Errorf("empty window error must not include pipeline schema hint: %s", err.Error())
+	}
+}
