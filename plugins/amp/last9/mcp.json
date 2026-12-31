@@ -63,6 +63,7 @@
       "prometheus_range_query",
       "recommend_alert_config",
       "search_docs",
+      "search_replays",
       "search_rum_sessions",
       "update_alert",
       "update_dashboard",
