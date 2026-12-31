@@ -352,14 +352,18 @@ func expandTraceInOperators(value interface{}, path string, allowOr bool) error 
 			return nil
 		}
 		if len(typed) == 1 {
-			for op, raw := range typed {
-				expKey, expVal, err := buildTraceInCondition(op, raw, path+"."+op, allowOr)
-				if err != nil {
-					return err
-				}
-				delete(typed, op)
-				typed[expKey] = expVal
+			// Mutate outside any range over typed: Go may visit a key inserted
+			// mid-iteration and re-expand the generated $eq/$and as an $in.
+			op := "$in"
+			if hasNin {
+				op = "$nin"
 			}
+			expKey, expVal, err := buildTraceInCondition(op, typed[op], path+"."+op, allowOr)
+			if err != nil {
+				return err
+			}
+			delete(typed, op)
+			typed[expKey] = expVal
 			return nil
 		}
 		keys := make([]string, 0, len(typed))
