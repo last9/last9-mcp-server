@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -58,10 +60,10 @@ func TestDeleteNotificationChannelConfirmationResolvesName(t *testing.T) {
 
 	resolver := deleteNotificationChannelTargetResolver(server.Client(), writeToolTestConfig(server.URL))
 	result, target, err := resolver(context.Background(), json.RawMessage(`{"channel_id":42}`))
-	if err != nil || result != nil || target != `named "primary on-call"` {
-		t.Fatalf("result = %#v, target = %q, err = %v", result, target, err)
+	if err != nil || result != nil || target.Description != `named "primary on-call"` {
+		t.Fatalf("result = %#v, target = %+v, err = %v", result, target, err)
 	}
-	confirmation := destructiveConfirmationResult("delete_notification_channel", json.RawMessage(`{"channel_id":42}`), "state", target)
+	confirmation := destructiveConfirmationResult("delete_notification_channel", json.RawMessage(`{"channel_id":42}`), "state", target.Description)
 	message := confirmation.InputRequests[destructiveConfirmationRequest].(*mcp.ElicitParams).Message
 	for _, want := range []string{`named "primary on-call"`, "channel_id 42"} {
 		if !strings.Contains(message, want) {
@@ -345,9 +347,9 @@ func TestConfirmationRefusedForAnotherUser(t *testing.T) {
 
 func TestConfirmationNeedsOwner(t *testing.T) {
 	called, resolved := 0, 0
-	resolver := func(context.Context, json.RawMessage) (*mcp.CallToolResult, string, error) {
+	resolver := func(context.Context, json.RawMessage) (*mcp.CallToolResult, confirmationTarget, error) {
 		resolved++
-		return nil, "", nil
+		return nil, confirmationTarget{}, nil
 	}
 	handler := confirmDestructiveWrite(testDestructiveConfirmer(), "delete_widget", countingDelete(&called), resolver)
 	ctx, _ := contextWithoutEmail(t)
@@ -656,6 +658,136 @@ func TestRegisteredLoopLifecyclePromptsOnlyBeforeGoingLive(t *testing.T) {
 	second := call(live, "", nil)
 	if accepted := call(live, second.RequestState, acceptConfirmation()); accepted.IsError || writes.Load() != 3 {
 		t.Fatalf("accepted result = %#v, writes = %d; want one write without a second confirmation", accepted, writes.Load())
+	}
+}
+
+type versionedLoopAPI struct {
+	mu      sync.Mutex
+	version int64
+	mode    string
+}
+
+func (l *versionedLoopAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodPatch {
+		var patch struct {
+			ActionMode      string `json:"actionMode"`
+			ExpectedVersion int64  `json:"expectedVersion"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || patch.ExpectedVersion != l.version {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"stale version"}`))
+			return
+		}
+		l.version++
+		l.mode = patch.ActionMode
+	}
+	_, _ = fmt.Fprintf(w, `{"id":"loop-1","version":%d,"action_mode":%q}`, l.version, l.mode)
+}
+
+func (l *versionedLoopAPI) state() (int64, string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.version, l.mode
+}
+
+func (l *versionedLoopAPI) edit() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.version++
+}
+
+func connectLoopSession(t *testing.T, api *httptest.Server) *mcp.ClientSession {
+	t.Helper()
+	server := newRegisterTestServer(t)
+	cfg := writeToolTestConfig(api.URL)
+	cfg.SigningKeys.Confirmation.Bytes = bytes.Repeat([]byte{7}, 32)
+	if _, err := registerTools(server, cfg, api.Client()); err != nil {
+		t.Fatal(err)
+	}
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Server.Connect(context.Background(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serverSession.Close() })
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, &mcp.ClientOptions{
+		Capabilities:   formCapabilities,
+		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+	})
+	session, err := client.Connect(context.Background(), clientTransport, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func setLoopMode(t *testing.T, session *mcp.ClientSession, mode, state string) *mcp.CallToolResult {
+	t.Helper()
+	params := &mcp.CallToolParams{Name: "set_loop_lifecycle", Arguments: map[string]any{"loop_id": "loop-1", "action_mode": mode}, RequestState: state}
+	if state != "" {
+		params.InputResponses = acceptConfirmation()
+	}
+	result, err := session.CallTool(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestOldGoLiveAnswerCannotMakeLoopLiveAgain(t *testing.T) {
+	loop := &versionedLoopAPI{version: 1, mode: "simulated"}
+	api := httptest.NewServer(loop)
+	t.Cleanup(api.Close)
+	podA, podB := connectLoopSession(t, api), connectLoopSession(t, api)
+
+	ticket := setLoopMode(t, podA, "live", "").RequestState
+	if result := setLoopMode(t, podB, "live", ticket); result.IsError {
+		t.Fatalf("first answer refused: %s", toolResultText(result))
+	}
+	if version, mode := loop.state(); version != 2 || mode != "live" {
+		t.Fatalf("loop = version %d, %s; want version 2, live", version, mode)
+	}
+	if result := setLoopMode(t, podA, "simulated", ""); result.IsError {
+		t.Fatalf("back to simulated refused: %s", toolResultText(result))
+	}
+
+	replayed := setLoopMode(t, podB, "live", ticket)
+
+	if version, mode := loop.state(); !replayed.IsError || version != 3 || mode != "simulated" {
+		t.Fatalf("loop = version %d, %s, result = %s; want the old answer refused", version, mode, toolResultText(replayed))
+	}
+	if asked := setLoopMode(t, podB, "live", ""); asked.RequestState == "" || len(asked.InputRequests) != 1 {
+		t.Fatalf("result = %#v; want the user asked again", asked)
+	}
+}
+
+func TestGoLiveAnswerRefusedAfterLoopEdit(t *testing.T) {
+	loop := &versionedLoopAPI{version: 1, mode: "simulated"}
+	api := httptest.NewServer(loop)
+	t.Cleanup(api.Close)
+	session := connectLoopSession(t, api)
+	ticket := setLoopMode(t, session, "live", "").RequestState
+	loop.edit()
+
+	result := setLoopMode(t, session, "live", ticket)
+
+	if _, mode := loop.state(); !result.IsError || mode != "simulated" {
+		t.Fatalf("mode = %s, result = %s; want an edited loop left simulated", mode, toolResultText(result))
+	}
+}
+
+func TestGoLiveForMissingLoopFailsWithoutAsking(t *testing.T) {
+	api := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(api.Close)
+
+	result := setLoopMode(t, connectLoopSession(t, api), "live", "")
+
+	if !result.IsError || len(result.InputRequests) != 0 || !strings.Contains(toolResultText(result), "not found") {
+		t.Fatalf("result = %#v; want not found without a question", result)
 	}
 }
 

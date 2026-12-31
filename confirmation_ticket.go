@@ -25,11 +25,16 @@ type ticketAction struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
+type ticketDetails struct {
+	Choices []string `json:"choices,omitempty"`
+	Version *int64   `json:"version,omitempty"`
+}
+
 type confirmationTicket struct {
 	ticketAction
+	ticketDetails
 	Owner     string    `json:"owner"`
 	ExpiresAt time.Time `json:"expires_at"`
-	Choices   []string  `json:"choices,omitempty"`
 }
 
 type ticketSigner struct {
@@ -41,16 +46,16 @@ func newTicketSigner(key []byte) ticketSigner {
 	return ticketSigner{key: key, now: time.Now}
 }
 
-func (s ticketSigner) issue(ctx context.Context, action ticketAction, choices []string) (string, error) {
+func (s ticketSigner) issue(ctx context.Context, action ticketAction, details ticketDetails) (string, error) {
 	owner, err := ticketOwner(ctx, action.Tool)
 	if err != nil {
 		return "", err
 	}
 	payload, err := json.Marshal(confirmationTicket{
-		ticketAction: action,
-		Owner:        owner,
-		ExpiresAt:    s.now().Add(confirmationTicketTTL),
-		Choices:      choices,
+		ticketAction:  action,
+		ticketDetails: details,
+		Owner:         owner,
+		ExpiresAt:     s.now().Add(confirmationTicketTTL),
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode confirmation ticket: %w", err)

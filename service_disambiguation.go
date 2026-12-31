@@ -81,7 +81,7 @@ func disambiguateService[In, Out any](d serviceDisambiguator[In, Out]) mcp.ToolH
 		if len(candidates) < 2 || len(candidates) > 3 {
 			return result, out, nil
 		}
-		state, err := d.confirmer.tickets.issue(ctx, ticketAction{Tool: d.toolName, Arguments: arguments}, candidates)
+		state, err := d.confirmer.tickets.issue(ctx, ticketAction{Tool: d.toolName, Arguments: arguments}, ticketDetails{Choices: candidates})
 		if err != nil {
 			return nil, *new(Out), err
 		}

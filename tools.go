@@ -1337,7 +1337,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Annotations: writeTool("Set Loop Lifecycle", false, true),
 		Description: prompts.SetLoopLifecycleDescription,
 	}, "get_loop for loop_id; its status, enabled, action_mode and version show whether the change landed",
-		loops.NewSetLoopLifecycleHandler(client, cfg)))
+		loops.NewSetLoopLifecycleHandler(client, cfg), loopVersionResolver(client, cfg)))
 
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "list_loop_runbooks",

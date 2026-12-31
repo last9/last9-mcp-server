@@ -10,6 +10,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"last9-mcp/internal/alerting"
+	"last9-mcp/internal/last9api"
+	"last9-mcp/internal/loops"
 	"last9-mcp/internal/models"
 )
 
@@ -36,15 +38,38 @@ type promptedWrite interface {
 	ConfirmationMessage() string
 }
 
-type destructiveTargetResolver func(context.Context, json.RawMessage) (*mcp.CallToolResult, string, error)
+// versionedWrite is implemented by arguments of a write the API refuses once
+// the target has moved past the version the user was asked about.
+type versionedWrite interface {
+	ApplyToVersion(version int64)
+}
+
+type confirmationTarget struct {
+	Description string
+	Version     *int64
+}
+
+type destructiveTargetResolver func(context.Context, json.RawMessage) (*mcp.CallToolResult, confirmationTarget, error)
 
 func deleteNotificationChannelTargetResolver(client *http.Client, cfg models.Config) destructiveTargetResolver {
-	return func(ctx context.Context, arguments json.RawMessage) (*mcp.CallToolResult, string, error) {
+	return func(ctx context.Context, arguments json.RawMessage) (*mcp.CallToolResult, confirmationTarget, error) {
 		var args alerting.DeleteNotificationChannelArgs
 		if err := json.Unmarshal(arguments, &args); err != nil {
-			return nil, "", err
+			return nil, confirmationTarget{}, err
 		}
-		return alerting.ResolveDeleteNotificationChannelTarget(ctx, client, cfg, args.ChannelID)
+		result, description, err := alerting.ResolveDeleteNotificationChannelTarget(ctx, client, cfg, args.ChannelID)
+		return result, confirmationTarget{Description: description}, err
+	}
+}
+
+func loopVersionResolver(client *http.Client, cfg models.Config) destructiveTargetResolver {
+	return func(ctx context.Context, arguments json.RawMessage) (*mcp.CallToolResult, confirmationTarget, error) {
+		var args loops.SetLoopLifecycleArgs
+		if err := json.Unmarshal(arguments, &args); err != nil {
+			return nil, confirmationTarget{}, err
+		}
+		result, version, err := loops.ResolveLoopVersion(ctx, last9api.NewClient(client, cfg), args)
+		return result, confirmationTarget{Version: &version}, err
 	}
 }
 
@@ -75,11 +100,10 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 		}
 		action := ticketAction{Tool: toolName, Arguments: arguments}
 		if !retry {
-			state, err := confirmer.tickets.issue(ctx, action, nil)
-			if err != nil {
+			if _, err := ticketOwner(ctx, toolName); err != nil {
 				return nil, *new(Out), err
 			}
-			target := ""
+			var target confirmationTarget
 			if len(resolvers) != 0 {
 				result, resolved, err := resolvers[0](ctx, req.Params.Arguments)
 				if result != nil || err != nil {
@@ -87,12 +111,17 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 				}
 				target = resolved
 			}
+			state, err := confirmer.tickets.issue(ctx, action, ticketDetails{Version: target.Version})
+			if err != nil {
+				return nil, *new(Out), err
+			}
 			if isPrompted {
 				return confirmationResult(prompted.ConfirmationMessage(), "Confirm", state), *new(Out), nil
 			}
-			return destructiveConfirmationResult(toolName, arguments, state, target), *new(Out), nil
+			return destructiveConfirmationResult(toolName, arguments, state, target.Description), *new(Out), nil
 		}
-		if _, err := confirmer.tickets.verify(ctx, req.Params.RequestState, action); err != nil {
+		ticket, err := confirmer.tickets.verify(ctx, req.Params.RequestState, action)
+		if err != nil {
 			return nil, *new(Out), ticketErrorForCaller(ctx, toolName, err, errInvalidDestructiveWriteState)
 		}
 		response, ok := req.Params.InputResponses[destructiveConfirmationRequest].(*mcp.ElicitResult)
@@ -109,6 +138,9 @@ func confirmDestructiveWrite[In, Out any](confirmer *destructiveConfirmer, toolN
 		}
 		if confirmable, ok := any(&in).(promptConfirmable); ok {
 			confirmable.ConfirmedByPrompt()
+		}
+		if versioned, ok := any(&in).(versionedWrite); ok && ticket.Version != nil {
+			versioned.ApplyToVersion(*ticket.Version)
 		}
 		return next(ctx, req, in)
 	}

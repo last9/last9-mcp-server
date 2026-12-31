@@ -29,6 +29,9 @@ type SetLoopLifecycleArgs struct {
 // ConfirmedByPrompt records that the user accepted the server's go-live prompt.
 func (a *SetLoopLifecycleArgs) ConfirmedByPrompt() { a.ConfirmLive = true }
 
+// ApplyToVersion limits the change to the loop version the user was asked about.
+func (a *SetLoopLifecycleArgs) ApplyToVersion(version int64) { a.Version = &version }
+
 // ConfirmationMessage is the question to ask before a loop goes live. It is
 // empty for other changes, and for invalid calls, which keep their own error.
 func (a *SetLoopLifecycleArgs) ConfirmationMessage() string {
@@ -72,24 +75,34 @@ func NewSetLoopLifecycleHandler(client *http.Client, cfg models.Config) func(con
 			return utils.ToolErrorResult(refusal), nil, nil
 		}
 		api := last9api.NewClient(client, cfg)
-		if args.Version != nil {
-			in.ExpectedVersion = *args.Version
-		} else {
-			current, err := apiloops.GetLoop(ctx, api, id)
-			if err != nil {
-				return lifecycleErrorResult(id, err)
-			}
-			if current.Version == nil {
-				return utils.ToolErrorResult(fmt.Sprintf("get_loop for %q returned no version; pass version explicitly", id)), nil, nil
-			}
-			in.ExpectedVersion = *current.Version
+		unresolved, version, err := ResolveLoopVersion(ctx, api, args)
+		if unresolved != nil || err != nil {
+			return unresolved, nil, err
 		}
+		in.ExpectedVersion = version
 		updated, err := apiloops.UpdateLoopLifecycle(ctx, api, id, in)
 		if err != nil {
 			return lifecycleErrorResult(id, err)
 		}
 		return jsonResult(updated, loopsDetailLink(cfg, id)), nil, nil
 	}
+}
+
+// ResolveLoopVersion returns the version in args, or the loop's current one when omitted.
+func ResolveLoopVersion(ctx context.Context, api *last9api.Client, args SetLoopLifecycleArgs) (*mcp.CallToolResult, int64, error) {
+	if args.Version != nil {
+		return nil, *args.Version, nil
+	}
+	id := strings.TrimSpace(args.LoopID)
+	current, err := apiloops.GetLoop(ctx, api, id)
+	if err != nil {
+		result, _, err := lifecycleErrorResult(id, err)
+		return result, 0, err
+	}
+	if current.Version == nil {
+		return utils.ToolErrorResult(fmt.Sprintf("get_loop for %q returned no version; pass version explicitly", id)), 0, nil
+	}
+	return nil, *current.Version, nil
 }
 
 func lifecycleInput(id string, args SetLoopLifecycleArgs) (apiloops.UpdateLifecycleInput, string) {

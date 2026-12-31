@@ -34,7 +34,7 @@ func deleteWidgetAction() ticketAction {
 
 func issueTicket(t *testing.T, ctx context.Context, action ticketAction, choices []string) string {
 	t.Helper()
-	raw, err := ticketSignerAt(ticketKey, ticketIssuedAt).issue(ctx, action, choices)
+	raw, err := ticketSignerAt(ticketKey, ticketIssuedAt).issue(ctx, action, ticketDetails{Choices: choices})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestTicketNeedsOwner(t *testing.T) {
 	signer := ticketSignerAt(ticketKey, ticketIssuedAt)
 	raw := issueTicket(t, callerWithToken(t, "asha@example.test", "token-a"), deleteWidgetAction(), nil)
 
-	_, issueErr := signer.issue(noEmail, deleteWidgetAction(), nil)
+	_, issueErr := signer.issue(noEmail, deleteWidgetAction(), ticketDetails{})
 	_, verifyErr := signer.verify(noEmail, raw, deleteWidgetAction())
 
 	want := "cannot ask the user: token has no email claim"
