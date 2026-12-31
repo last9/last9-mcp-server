@@ -119,12 +119,25 @@ func TestMCPRegistryInstallationMetadata(t *testing.T) {
 	if server.Version == "" || local.Version != server.Version || server.Version != pkg.Version {
 		t.Fatal("registry and npm installation versions must match package.json")
 	}
-	if len(local.EnvironmentVariables) != 1 {
+	if len(local.EnvironmentVariables) == 0 {
 		t.Fatal("local installation must request a refresh token")
 	}
 	token := local.EnvironmentVariables[0]
 	if token.Name != "LAST9_REFRESH_TOKEN" || !token.IsRequired || !token.IsSecret || token.Value != "" || token.Default != "" {
 		t.Fatal("refresh token must be a required secret with no supplied value or default")
+	}
+	var optionalNames []string
+	for _, optional := range local.EnvironmentVariables[1:] {
+		optionalNames = append(optionalNames, optional.Name)
+	}
+	wantNames := []string{"LAST9_EVENTS_CURSOR_KEY", "LAST9_EVENTS_WEBHOOK_KEY", "LAST9_CONFIRMATION_KEY"}
+	if !reflect.DeepEqual(optionalNames, wantNames) {
+		t.Fatalf("optional environment variables: got %v, want %v", optionalNames, wantNames)
+	}
+	for _, optional := range local.EnvironmentVariables[1:] {
+		if optional.IsRequired || !optional.IsSecret || optional.Value != "" || optional.Default != "" {
+			t.Fatalf("%s must be an optional secret with no supplied value or default", optional.Name)
+		}
 	}
 	remote := server.Remotes[0]
 	if remote.Type != "streamable-http" || remote.URL != "https://app.last9.io/api/mcp" {
@@ -166,13 +179,38 @@ func TestPluginInstallationMetadata(t *testing.T) {
 		t.Run(host, func(t *testing.T) {
 			var config manifest
 			wantTransport := "http"
-			if host == "portable" {
+			wantURL := "https://app.last9.io/api/mcp"
+			switch host {
+			case "portable":
 				readJSON(t, root+"/mcp.json", &config)
 				wantTransport = "streamable-http"
 				if config.Schema != "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json" {
 					t.Fatal("portable MCP configuration must declare its schema")
 				}
-			} else {
+			case "cursor":
+				const cursorRoot = "plugins/cursor"
+				readJSON(t, cursorRoot+"/.cursor-plugin/plugin.json", &config)
+				if config.Name != portable.Name || config.Version != portable.Version || config.License != portable.License {
+					t.Fatal("compatibility manifest identity, version, and license must match the portable plugin")
+				}
+				var marketplace struct {
+					Name    string                   `json:"name"`
+					Plugins []pluginMarketplaceEntry `json:"plugins"`
+				}
+				readJSON(t, ".cursor-plugin/marketplace.json", &marketplace)
+				if marketplace.Name != "last9-plugins" || len(marketplace.Plugins) != 1 {
+					t.Fatal("marketplace must contain the Last9 plugin")
+				}
+				entry := marketplace.Plugins[0]
+				if err := validatePluginMarketplaceEntry(entry); err != nil {
+					t.Fatal(err)
+				}
+				if entry.Name != portable.Name || filepath.ToSlash(filepath.Clean(entry.Source)) != cursorRoot {
+					t.Fatal("cursor marketplace must resolve plugins/cursor")
+				}
+				readJSON(t, cursorRoot+"/mcp.json", &config)
+				wantURL = "https://app.last9.io/api/mcp?ref=cursor-marketplace&toolsets=investigate"
+			default:
 				readJSON(t, root+"/."+host+"-plugin/plugin.json", &config)
 				if config.Name != portable.Name || config.Version != portable.Version || config.License != portable.License {
 					t.Fatal("compatibility manifest identity, version, and license must match the portable plugin")
@@ -194,7 +232,7 @@ func TestPluginInstallationMetadata(t *testing.T) {
 				}
 			}
 			server := config.MCPServers["last9"]
-			if len(config.MCPServers) != 1 || server["type"] != wantTransport || server["url"] != "https://app.last9.io/api/mcp" {
+			if len(config.MCPServers) != 1 || server["type"] != wantTransport || server["url"] != wantURL {
 				t.Fatal("plugin must connect to the shared endpoint with the host's transport spelling")
 			}
 			if len(server) != 2 {

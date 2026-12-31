@@ -1,6 +1,7 @@
 package events
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +25,7 @@ import (
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/signingkeys"
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/utils"
 
@@ -36,11 +39,19 @@ func testConfig(baseURL string) models.Config {
 		OrgSlug:           "test-org",
 		ClusterID:         "cluster-1",
 		Region:            "us-east-1",
+		SigningKeys:       testKeys(),
 		TokenManager: &auth.TokenManager{
 			AccessToken: "test-token",
 			ExpiresAt:   time.Now().Add(time.Hour),
 		},
 	}
+}
+
+func testKeys() signingkeys.Keys {
+	key := func(b byte) signingkeys.Key {
+		return signingkeys.Key{Bytes: bytes.Repeat([]byte{b}, 32), Source: "configured"}
+	}
+	return signingkeys.Keys{Cursor: key(1), Webhook: key(2), Confirmation: key(3)}
 }
 
 func TestCatalogToolsetGatingAndList(t *testing.T) {
@@ -1050,7 +1061,7 @@ func overflowAlertManager(t *testing.T) (*Manager, string) {
 }
 
 func TestCursorRejectsTamperedState(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	cursor, err := encodeCursor(cursorState{
 		Event: EventAlertStateChanged, SinceMs: time.Now().UnixMilli(),
 		State: map[string]string{"rule": "normal"},
@@ -1079,9 +1090,8 @@ func TestCursorRejectsTamperedState(t *testing.T) {
 }
 
 func TestCursorKeyIsStableAcrossManagers(t *testing.T) {
-	cfg := models.Config{RefreshToken: "stable-refresh-token"}
-	first := NewManager(http.DefaultClient, cfg, nil)
-	second := NewManager(http.DefaultClient, cfg, nil)
+	first := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys(), RefreshToken: "first"}, nil)
+	second := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys(), RefreshToken: "second"}, nil)
 	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().UnixMilli()}, first.cursorKey)
 	if err != nil {
 		t.Fatal(err)
@@ -1089,6 +1099,59 @@ func TestCursorKeyIsStableAcrossManagers(t *testing.T) {
 	if _, _, err := decodeCursor(cursor, EventAlertStateChanged, time.Now(), second.cursorKey); err != nil {
 		t.Fatalf("second manager rejected cursor: %v", err)
 	}
+}
+
+func TestCursorRejectedWithDifferentKey(t *testing.T) {
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys(), RefreshToken: "token"}, nil)
+	previousRelease := sha256.Sum256([]byte("last9-mcp-events-cursor\x00token"))
+	for _, tc := range []struct {
+		name string
+		key  []byte
+	}{
+		{name: "another configured key", key: bytes.Repeat([]byte{9}, 32)},
+		{name: "key derived from the refresh token", key: previousRelease[:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().UnixMilli()}, tc.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := mgr.decodeCursor(cursor, EventAlertStateChanged, time.Now()); err == nil || !strings.Contains(err.Error(), "invalid event cursor") {
+				t.Fatalf("decodeCursor() error = %v, want invalid event cursor", err)
+			}
+		})
+	}
+}
+
+func TestWebhookSealUsesWebhookKey(t *testing.T) {
+	const callbackURL = "https://subscriber.example/hook"
+	sealer := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
+	sub := SubscriptionRecord{
+		CallbackURL:          callbackURL,
+		AuthorizationContext: sealedTestToken(t, sealer, "subscriber-token", callbackURL),
+	}
+	open := func(keys signingkeys.Keys) (context.Context, error) {
+		return NewManager(http.DefaultClient, models.Config{SigningKeys: keys}, nil).subscriptionContext(context.Background(), sub)
+	}
+
+	t.Run("same webhook key and different cursor key", func(t *testing.T) {
+		keys := testKeys()
+		keys.Cursor.Bytes = bytes.Repeat([]byte{9}, 32)
+		ctx, err := open(keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token, _ := auth.RequestTokenFromContext(ctx); token != "subscriber-token" {
+			t.Fatalf("request token = %q, want subscriber-token", token)
+		}
+	})
+	t.Run("different webhook key and same cursor key", func(t *testing.T) {
+		keys := testKeys()
+		keys.Webhook.Bytes = bytes.Repeat([]byte{9}, 32)
+		if _, err := open(keys); err == nil || !strings.Contains(err.Error(), "invalid subscription authorization context") {
+			t.Fatalf("subscriptionContext() error = %v, want invalid subscription authorization context", err)
+		}
+	})
 }
 
 type recordingSender struct {
@@ -1519,6 +1582,7 @@ type failingDeliveryStore struct {
 	listErr        error
 	failAt         int
 	deliveries     int
+	delivered      []EventOccurrence
 	deliverCursors []string
 	commits        int
 }
@@ -1591,18 +1655,16 @@ func TestWebhookDispatchUsesSubscriberAuthorization(t *testing.T) {
 }
 
 func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
-	refreshToken := "stable-refresh-token"
-	key := sha256.Sum256([]byte("last9-mcp-events-cursor\x00" + refreshToken))
-	seed := &Manager{cursorKey: key[:]}
+	seed := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	const callbackURL = "https://subscriber.example/hook"
 	authorizationContext := sealedTestToken(t, seed, "subscriber-token", callbackURL)
 	cursor, err := encodeCursor(cursorState{
 		Version: cursorVersion,
 		Event:   EventAlertStateChanged,
-		Owner:   cursorOwner("subscriber-token", key[:]),
+		Owner:   cursorOwner("subscriber-token", seed.cursorKey),
 		SinceMs: time.Now().Add(-time.Minute).UnixMilli(),
 		State:   map[string]string{},
-	}, key[:])
+	}, seed.cursorKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1616,6 +1678,9 @@ func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
 				"expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "authorization_context": authorizationContext,
 			}}})
 		case r.Method == http.MethodGet && r.URL.Path == "/alerts/monitor":
+			if token != "subscriber-token" {
+				t.Errorf("poll authorization = %q, want the subscriber's token", token)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": []map[string]any{
 				{"rule_id": "rule", "rule_name": "Rule", "state": "firing", "alerts": []any{}},
 			}})
@@ -1633,9 +1698,7 @@ func TestNewManagerDispatchesPersistedSubscriptions(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	cfg := testConfig(upstream.URL)
-	cfg.RefreshToken = refreshToken
-	mgr := NewManager(upstream.Client(), cfg, nil)
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
 	mgr.StartWebhookDispatcher()
 	defer mgr.Close()
 	select {
@@ -1659,8 +1722,9 @@ func (s *failingDeliveryStore) ListActive(context.Context) ([]SubscriptionRecord
 	}
 	return []SubscriptionRecord{s.record}, nil
 }
-func (s *failingDeliveryStore) Deliver(_ context.Context, _ SubscriptionRecord, _ EventOccurrence, cursor string) error {
+func (s *failingDeliveryStore) Deliver(_ context.Context, _ SubscriptionRecord, occurrence EventOccurrence, cursor string) error {
 	s.deliveries++
+	s.delivered = append(s.delivered, occurrence)
 	s.deliverCursors = append(s.deliverCursors, cursor)
 	if s.deliveries == s.failAt {
 		return errors.New("delivery failed")
@@ -1778,7 +1842,7 @@ func TestDispatchWebhooksDeliversPostOccurrenceCursors(t *testing.T) {
 }
 
 func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	store := &failingDeliveryStore{failAt: -1}
 	mgr.SetSubscriptionStoreForTests(store)
 	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().UnixMilli(), State: map[string]string{}}, mgr.cursorKey)
@@ -1802,7 +1866,7 @@ func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
 }
 
 func TestSubscribeToWebhookOnlyEventWithoutCursorOrSince(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
 	before := time.Now().UnixMilli()
 	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
@@ -1826,7 +1890,7 @@ func TestSubscribeToWebhookOnlyEventWithoutCursorOrSince(t *testing.T) {
 
 func TestSubscribeWebhookOnlyEventRebaselinesExpiredCursor(t *testing.T) {
 	now := time.Unix(1765965600, 0).UTC()
-	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	mgr.SetClockForTests(func() time.Time { return now })
 	mgr.SetSubscriptionStoreForTests(&failingDeliveryStore{failAt: -1})
 	owner := mgr.cursorOwner(context.Background())
@@ -1871,7 +1935,7 @@ func TestSubscribeWebhookOnlyEventRebaselinesExpiredCursor(t *testing.T) {
 }
 
 func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "cursor-order"}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	previous := cursorState{
 		Version: cursorVersion,
 		Event:   EventChangeEventRecorded,
@@ -1912,7 +1976,7 @@ func TestOccurrenceCursorsAdvanceInTimestampIDOrder(t *testing.T) {
 }
 
 func TestOccurrenceCursorsAreSelfContainedAndBounded(t *testing.T) {
-	cfg := models.Config{RefreshToken: "bounded-cursors"}
+	cfg := models.Config{SigningKeys: testKeys()}
 	mgr := NewManager(http.DefaultClient, cfg, nil)
 	state := cursorState{
 		Event: EventChangeEventRecorded, SinceMs: time.Now().UnixMilli(), State: map[string]string{}, BoundarySeen: []string{},
@@ -1941,7 +2005,7 @@ func TestOccurrenceCursorsAreSelfContainedAndBounded(t *testing.T) {
 }
 
 func TestLargeSameTimestampCursorRemainsResumable(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{RefreshToken: "large-boundary"}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	state := cursorState{
 		Event: EventChangeEventRecorded, SinceMs: time.Now().UnixMilli(), State: map[string]string{},
 		LastTimestamp: "2026-12-20T12:00:00Z",
@@ -1971,7 +2035,6 @@ func TestPollCursorSurvivesManagerReplacementAndReferenceEviction(t *testing.T) 
 
 	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	cfg := testConfig(upstream.URL)
-	cfg.RefreshToken = "stable-poll-cursor"
 	first := NewManager(upstream.Client(), cfg, nil)
 	first.SetClockForTests(func() time.Time { return start })
 	baseline, err := first.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged})
@@ -2008,7 +2071,6 @@ func TestPollCursorIsBoundToVerifiedCallerAcrossManagerReplacement(t *testing.T)
 	defer upstream.Close()
 
 	cfg := testConfig(upstream.URL)
-	cfg.RefreshToken = "stable-caller-bound-cursor"
 	callerA := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "user-a"), "user-a")
 	callerB := auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), "user-b"), "user-b")
 	first := NewManager(upstream.Client(), cfg, nil)
@@ -2060,7 +2122,6 @@ func TestPollCursorResumesAcrossTokenRenewalAndRejectsMismatchedPrincipal(t *tes
 	defer upstream.Close()
 
 	cfg := testConfig(upstream.URL)
-	cfg.RefreshToken = "stable-principal-bound-cursor"
 	withToken := func(token string) context.Context {
 		return auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), token), token)
 	}
@@ -2178,7 +2239,6 @@ func TestPollCursorResumesAcrossOAuthTokenRenewalWithoutSub(t *testing.T) {
 	defer upstream.Close()
 
 	cfg := testConfig(upstream.URL)
-	cfg.RefreshToken = "stable-oauth-principal-bound-cursor"
 	withToken := func(token string) context.Context {
 		return auth.WithCallerIdentity(auth.WithRequestToken(context.Background(), token), token)
 	}
@@ -2609,6 +2669,409 @@ func TestPollTruncatedResultCarriesBackfillMetaAndEnrichedEvents(t *testing.T) {
 		if url, _ := occ.Data["url"].(string); !strings.Contains(url, "/organizations/test-org/") {
 			t.Fatalf("%s url = %q, want deep link for test-org", occ.EventID, url)
 		}
+	}
+}
+
+func changeEventBatchManager(t *testing.T, count int, spacing time.Duration, extraAttribute string) (*Manager, string) {
+	t.Helper()
+	start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	series := make([]map[string]any, count)
+	for i := range series {
+		series[i] = map[string]any{
+			"metric": map[string]any{
+				"event_name": fmt.Sprintf("deploy-%03d", i), "event_state": "start", "service_name": "checkout", "env": "prod",
+				"note": extraAttribute,
+			},
+			"values": [][]any{{float64(start.Add(time.Duration(i) * spacing).Unix()), "1"}},
+		}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(series)
+	}))
+	t.Cleanup(upstream.Close)
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	mgr.SetClockForTests(func() time.Time { return start.Add(time.Hour) })
+	cursor, err := encodeCursor(cursorState{
+		Event: EventChangeEventRecorded, SinceMs: start.Add(-time.Second).UnixMilli(), State: map[string]string{},
+	}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mgr, cursor
+}
+
+// pollAllPages follows returned cursors until a result is not truncated and
+// returns every delivered occurrence in order.
+func pollAllPages(t *testing.T, mgr *Manager, name, cursor string, maxPolls int) []EventOccurrence {
+	t.Helper()
+	var delivered []EventOccurrence
+	largest := 0
+	for page := range maxPolls {
+		result, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: name, Cursor: &cursor})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		largest = max(largest, len(body))
+		if len(body) > 32*1024 {
+			t.Fatalf("page %d = %d bytes, want at most 32 KiB", page, len(body))
+		}
+		delivered = append(delivered, result.Events...)
+		if !result.Truncated {
+			t.Logf("%d events in %d polls, largest page %d bytes", len(delivered), page+1, largest)
+			return delivered
+		}
+		cursor = *result.Cursor
+	}
+	t.Fatalf("still truncated after %d polls", maxPolls)
+	return nil
+}
+
+// assertResumesAfterLastEvent checks that a size-capped page's cursor for a current-state source resumes after its last event and carries the rest of the batch.
+func assertResumesAfterLastEvent(t *testing.T, mgr *Manager, result *PollEventsResult) {
+	t.Helper()
+	last := result.Events[len(result.Events)-1]
+	state, err := mgr.decodeIssuedCursor(*result.Cursor, last.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.LastID != last.EventID || state.Deferred == nil || len(state.Deferred.Events) == 0 {
+		t.Fatalf("cursor last ID = %q, deferred = %v, want resume after %q with deferred events", state.LastID, state.Deferred != nil, last.EventID)
+	}
+}
+
+func TestPollResultStaysUnderResponseBound(t *testing.T) {
+	mgr, cursor := changeEventBatchManager(t, 60, 0, "")
+	result, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) > 32*1024 {
+		t.Fatalf("result = %d bytes, want at most 32 KiB", len(body))
+	}
+	// Nothing is lost on a size-capped page, so the client polls again instead of backfilling.
+	if !result.Truncated || result.Meta["truncationReason"] != "size_capped" {
+		t.Fatalf("truncated = %v, meta = %v, want size_capped", result.Truncated, result.Meta)
+	}
+	if _, ok := result.Meta["backfillTool"]; ok {
+		t.Fatalf("meta = %v, want no backfillTool", result.Meta)
+	}
+	if hint, _ := result.Meta["hint"].(string); !strings.Contains(hint, "poll again with the returned cursor") || strings.Contains(hint, "omitted") {
+		t.Fatalf("hint = %q, want a poll-again hint", hint)
+	}
+	if len(result.Events) < 1 || len(result.Events) >= 60 {
+		t.Fatalf("events = %d, want 1..59", len(result.Events))
+	}
+	if *result.Cursor != *result.Events[len(result.Events)-1].Cursor {
+		t.Fatal("result cursor is not the last returned event's cursor")
+	}
+}
+
+func TestPollPagesThroughByteCappedBatchesWithoutLossOrRepeat(t *testing.T) {
+	mgr, cursor := changeEventBatchManager(t, 60, 0, "")
+	delivered := pollAllPages(t, mgr, EventChangeEventRecorded, cursor, 20)
+
+	seen := map[string]bool{}
+	names := map[any]bool{}
+	for i, event := range delivered {
+		if seen[event.EventID] {
+			t.Fatalf("event %s delivered twice", event.EventID)
+		}
+		seen[event.EventID] = true
+		names[event.Data["event_name"]] = true
+		if i > 0 && compareOccurrencePosition(delivered[i-1].Timestamp, delivered[i-1].EventID, event.Timestamp, event.EventID) > 0 {
+			t.Fatalf("event %d is out of position order", i)
+		}
+	}
+	for i := range 60 {
+		if name := fmt.Sprintf("deploy-%03d", i); !names[name] {
+			t.Fatalf("%s never delivered", name)
+		}
+	}
+	if len(delivered) != 60 {
+		t.Fatalf("delivered = %d, want 60", len(delivered))
+	}
+}
+
+func TestPollPagesThroughByteCappedAlertBatchesWithoutLossOrRepeat(t *testing.T) {
+	rules := make([]map[string]any, 60)
+	state := make(map[string]string, len(rules))
+	for i := range rules {
+		id := fmt.Sprintf("rule-%03d", i)
+		state[id] = "normal"
+		rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": "firing", "alerts": []any{}}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": rules})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().Add(-time.Minute).UnixMilli(), State: state}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivered := pollAllPages(t, mgr, EventAlertStateChanged, cursor, 20)
+
+	seen := map[any]bool{}
+	for _, event := range delivered {
+		if seen[event.Data["rule_id"]] {
+			t.Fatalf("%v delivered twice", event.Data["rule_id"])
+		}
+		seen[event.Data["rule_id"]] = true
+	}
+	if len(seen) != len(rules) {
+		t.Fatalf("delivered rules = %d, want %d", len(seen), len(rules))
+	}
+}
+
+func TestPollBoundedDeliversObservedAlertsAfterUpstreamRecovers(t *testing.T) {
+	var recovered atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		state := "firing"
+		if recovered.Load() {
+			state = "normal"
+		}
+		rules := make([]map[string]any, 60)
+		for i := range rules {
+			id := fmt.Sprintf("rule-%03d", i)
+			rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": state, "last_fired_at": 1765965600, "alerts": []any{}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": rules})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	state := map[string]string{}
+	for i := range 60 {
+		state[fmt.Sprintf("rule-%03d", i)] = "normal"
+	}
+	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().Add(-time.Minute).UnixMilli(), State: state}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Truncated || len(first.Events) >= 60 {
+		t.Fatalf("events = %d, truncated = %v, want a size-cut first page", len(first.Events), first.Truncated)
+	}
+	assertResumesAfterLastEvent(t, mgr, first)
+	// The rules recover before the client polls again; the firing transitions the server already observed must still arrive.
+	recovered.Store(true)
+	delivered := append(first.Events, pollAllPages(t, mgr, EventAlertStateChanged, *first.Cursor, 20)...)
+
+	firing := map[any]bool{}
+	for _, event := range delivered {
+		if event.Data["state"] != "firing" {
+			continue
+		}
+		if firing[event.Data["rule_id"]] {
+			t.Fatalf("%v firing delivered twice", event.Data["rule_id"])
+		}
+		firing[event.Data["rule_id"]] = true
+	}
+	if len(firing) != 60 {
+		t.Fatalf("delivered %d of 60 observed firing transitions", len(firing))
+	}
+}
+
+func TestDeferredAlertsSurviveResumeFromAnyEventCursor(t *testing.T) {
+	// Stream and webhook delivery drain a deferred batch with Poll and hand out per-event cursors;
+	// a stream that disconnects, or a webhook that fails, after one event resumes from that event's cursor.
+	deliverOne := map[string]func(t *testing.T, mgr *Manager, cursor string) EventOccurrence{
+		"stream": func(t *testing.T, mgr *Manager, cursor string) EventOccurrence {
+			drained, err := mgr.Poll(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return drained.Events[0]
+		},
+		"webhook": func(t *testing.T, mgr *Manager, cursor string) EventOccurrence {
+			store := &failingDeliveryStore{failAt: 2, record: SubscriptionRecord{
+				ID: "sub", EventName: EventAlertStateChanged, Cursor: cursor, AuthorizationContext: sealedTestToken(t, mgr, "", ""),
+			}}
+			mgr.SetSubscriptionStoreForTests(store)
+			if err := mgr.DispatchWebhooksOnce(context.Background()); err == nil || store.deliveries != 2 {
+				t.Fatalf("deliveries = %d, err = %v, want the second delivery to fail", store.deliveries, err)
+			}
+			// The API keeps the cursor of each delivered event, so the subscription resumes after the first.
+			first := store.delivered[0]
+			first.Cursor = &store.deliverCursors[0]
+			return first
+		},
+	}
+	for mode, resume := range deliverOne {
+		for _, recover := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/recover=%v", mode, recover), func(t *testing.T) {
+				testDeferredAlertsSurviveResume(t, recover, resume)
+			})
+		}
+	}
+}
+
+func testDeferredAlertsSurviveResume(t *testing.T, recover bool, deliverOne func(t *testing.T, mgr *Manager, cursor string) EventOccurrence) {
+	var recovered atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		state := "firing"
+		if recovered.Load() {
+			state = "normal"
+		}
+		rules := make([]map[string]any, 60)
+		for i := range rules {
+			id := fmt.Sprintf("rule-%03d", i)
+			rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": state, "last_fired_at": 1765965600, "alerts": []any{}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1765965600, "window": 900, "alert_rules": rules})
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+	state := map[string]string{}
+	for i := range 60 {
+		state[fmt.Sprintf("rule-%03d", i)] = "normal"
+	}
+	cursor, err := encodeCursor(cursorState{Event: EventAlertStateChanged, SinceMs: time.Now().Add(-time.Minute).UnixMilli(), State: state}, mgr.cursorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventAlertStateChanged, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Truncated || len(first.Events) >= 60 {
+		t.Fatalf("events = %d, truncated = %v, want a size-cut first page", len(first.Events), first.Truncated)
+	}
+	recovered.Store(recover)
+	one := deliverOne(t, mgr, *first.Cursor)
+	delivered := append(append([]EventOccurrence{}, first.Events...), one)
+	delivered = append(delivered, pollAllPages(t, mgr, EventAlertStateChanged, *one.Cursor, 30)...)
+
+	firing := map[any]bool{}
+	for _, event := range delivered {
+		if event.Data["state"] != "firing" {
+			continue
+		}
+		if firing[event.Data["rule_id"]] {
+			t.Fatalf("%v firing delivered twice", event.Data["rule_id"])
+		}
+		firing[event.Data["rule_id"]] = true
+	}
+	if len(firing) != 60 {
+		t.Fatalf("delivered %d of 60 observed firing transitions", len(firing))
+	}
+}
+
+func TestPollReturnsSingleOversizedOccurrence(t *testing.T) {
+	mgr, cursor := changeEventBatchManager(t, 2, 0, strings.Repeat("x", 40*1024))
+	result, err := mgr.PollBounded(context.Background(), &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Events) != 1 || !result.Truncated {
+		t.Fatalf("events = %d, truncated = %v, want 1 event and truncated", len(result.Events), result.Truncated)
+	}
+}
+
+func TestPollBoundedKeepsBatchCappedReasonWhenAlsoSizeCut(t *testing.T) {
+	// A full 100-event batch never fits in 32 KB, so over events/poll the count cap always comes with a size cut.
+	mgr, cursor := changeEventBatchManager(t, maxPollOccurrences+20, time.Second, "")
+	params := &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor}
+	uncapped, err := mgr.Poll(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounded, err := mgr.PollBounded(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bounded.Events) >= maxPollOccurrences || !bounded.Truncated {
+		t.Fatalf("events = %d, truncated = %v, want a size-cut page", len(bounded.Events), bounded.Truncated)
+	}
+	if !reflect.DeepEqual(bounded.Meta, uncapped.Meta) || bounded.Meta["truncationReason"] != "batch_capped" {
+		t.Fatalf("meta = %v, want Poll's batch_capped meta %v", bounded.Meta, uncapped.Meta)
+	}
+	if *bounded.Cursor != *bounded.Events[len(bounded.Events)-1].Cursor {
+		t.Fatal("result cursor is not the last returned event's cursor")
+	}
+}
+
+func TestPollBoundedDrainsLongHistoryWithinResponseBound(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		count   int
+		spacing time.Duration
+	}{
+		{"100 distinct timestamps", 100, time.Second},
+		{"501 distinct timestamps", 501, time.Second},
+		{"501 identical timestamps", 501, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, cursor := changeEventBatchManager(t, tc.count, tc.spacing, "")
+			delivered := pollAllPages(t, mgr, EventChangeEventRecorded, cursor, 600)
+			seen := map[string]bool{}
+			for _, event := range delivered {
+				seen[event.EventID] = true
+			}
+			if len(delivered) != tc.count || len(seen) != tc.count {
+				t.Fatalf("delivered = %d, unique = %d, want %d", len(delivered), len(seen), tc.count)
+			}
+		})
+	}
+}
+
+func TestManagerReadOnlyWebhookMutationsReturnUnsupported(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "unexpected upstream call", http.StatusInternalServerError)
+	}))
+	defer upstream.Close()
+
+	cfg := testConfig(upstream.URL)
+	cfg.ToolFilter.ReadOnly = true
+	mgr := NewManager(upstream.Client(), cfg, nil)
+
+	_, subErr := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
+		Name:     EventAlertStateChanged,
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://example.com/webhook"},
+	})
+	_, unsubErr := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{ID: "sub-1"})
+
+	for name, err := range map[string]error{"Subscribe": subErr, "Unsubscribe": unsubErr} {
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeUnsupported {
+			t.Fatalf("%s error = %v, want code %d", name, err, CodeUnsupported)
+		}
+		var data struct {
+			Feature          string   `json:"feature"`
+			FallbackDelivery []string `json:"fallbackDelivery"`
+			Hint             string   `json:"hint"`
+		}
+		if err := json.Unmarshal(rpcErr.Data, &data); err != nil {
+			t.Fatalf("%s error data = %s, unmarshal failed: %v", name, rpcErr.Data, err)
+		}
+		if data.Feature != DeliveryModeWebhook {
+			t.Fatalf("%s feature = %q, want %q", name, data.Feature, DeliveryModeWebhook)
+		}
+		if !slices.Equal(data.FallbackDelivery, []string{DeliveryModePoll, DeliveryModePush}) {
+			t.Fatalf("%s fallbackDelivery = %v, want [poll push]", name, data.FallbackDelivery)
+		}
+		if data.Hint == "" {
+			t.Fatalf("%s hint is empty, want actionable guidance", name)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 upstream HTTP calls in read-only mode, got %d", hits.Load())
 	}
 }
 
@@ -3192,6 +3655,49 @@ func TestTerminalStreamError(t *testing.T) {
 				t.Fatalf("terminal detail has no message: %+v", detail)
 			}
 		})
+	}
+}
+
+func TestPollBoundedDoesNotMutateSharedPollResult(t *testing.T) {
+	mgr, cursor := changeEventBatchManager(t, 60, 0, "")
+	params := &PollEventsParams{Name: EventChangeEventRecorded, Cursor: &cursor}
+	marshal := func(result *PollEventsResult) string {
+		t.Helper()
+		body, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	shared, err := mgr.Poll(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := marshal(shared)
+
+	// Hand PollBounded the very result a concurrent Poll caller would hold.
+	done := make(chan struct{})
+	close(done)
+	key := pollFlightKey(pollFlightInput{name: params.Name, args: map[string]any{}, cursor: cursor})
+	mgr.inflight[key] = &inflightPoll{done: done, result: shared}
+	bounded, err := mgr.PollBounded(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(mgr.inflight, key)
+	if len(bounded.Events) >= len(shared.Events) || !bounded.Truncated {
+		t.Fatalf("bounded events = %d of %d, truncated = %v", len(bounded.Events), len(shared.Events), bounded.Truncated)
+	}
+	if marshal(shared) != full {
+		t.Fatal("PollBounded changed the shared Poll result")
+	}
+
+	again, err := mgr.Poll(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Truncated || len(again.Events) != 60 || marshal(again) != full {
+		t.Fatalf("Poll after PollBounded: events = %d, truncated = %v", len(again.Events), again.Truncated)
 	}
 }
 
