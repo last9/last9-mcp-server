@@ -341,6 +341,26 @@ func TestAmpIncludesServedToolsNamedBySkills(t *testing.T) {
 	}
 }
 
+// get_session_replay's description sends agents to search_replays for journeys,
+// so Amp must allow both or the pointer dead-ends.
+func TestAmpIncludesBothReplayTools(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("plugins", "amp", "last9", "mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]struct {
+		IncludeTools []string `json:"includeTools"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"get_session_replay", "search_replays"} {
+		if !slices.Contains(config["last9"].IncludeTools, name) {
+			t.Errorf("Amp includeTools is missing %q", name)
+		}
+	}
+}
+
 func TestCodexWriteGuard(t *testing.T) {
 	script := filepath.Join("plugins", "codex", "hooks", "validate_last9_write.py")
 	tests := []struct {
