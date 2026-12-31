@@ -1,0 +1,1 @@
+Return the immutable proposed patch, before/after regression test results, and approval hashes for a ready exception case.

@@ -1,0 +1,1 @@
+Read lifecycle state (draft_open, ci_status, merged_awaiting_rollout, observing, recovered, recurring, inconclusive) for an exception case.
