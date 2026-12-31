@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"last9-mcp/internal/models"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 //go:embed v1/fixtures.json
@@ -222,6 +224,46 @@ func TestToMetaWithLinks_dropsDuplicateAndBlankURLsBeforeCap(t *testing.T) {
 	for i, link := range links {
 		if link["url"] != linkURL(i) {
 			t.Fatalf("links[%d].url = %q, want %q", i, link["url"], linkURL(i))
+		}
+	}
+}
+
+// Each mode accepts only the params keys it reads, so a key meant for the
+// other mode is refused instead of silently dropped from the URL.
+func TestGetResourceLink_paramsKeysScopedToMode(t *testing.T) {
+	handler := NewGetResourceLinkHandler(models.Config{OrgSlug: "acme", ClusterID: "c1"})
+	for _, tc := range []struct {
+		name string
+		args GetResourceLinkArgs
+		key  string
+	}{
+		{"legacy service rejects v1 operation", GetResourceLinkArgs{ResourceType: "service", Service: "checkout", Params: map[string]string{"operation": "GET /orders"}}, "operation"},
+		{"legacy profile rejects v1 chart", GetResourceLinkArgs{ResourceType: "profile", Params: map[string]string{"chart": "response_time"}}, "chart"},
+		{"target rejects legacy tab", GetResourceLinkArgs{Target: "service.overview", Service: "checkout", Params: map[string]string{"tab": "operations"}}, "tab"},
+		{"target rejects legacy severity", GetResourceLinkArgs{Target: "service.overview", Service: "checkout", Params: map[string]string{"severity": "breach"}}, "severity"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, err := handler(context.Background(), nil, tc.args)
+			if err != nil {
+				t.Fatalf("unexpected transport error: %v", err)
+			}
+			if !res.IsError {
+				t.Fatalf("handler() meta = %v, want unsupported params key error", res.Meta)
+			}
+			want := fmt.Sprintf("unsupported params key %q", tc.key)
+			if got := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(got, want) {
+				t.Fatalf("error text = %q, want %q", got, want)
+			}
+		})
+	}
+	// cluster is read by both modes.
+	for _, args := range []GetResourceLinkArgs{
+		{ResourceType: "profile", Params: map[string]string{"cluster": "c1"}},
+		{Target: "service.overview", Service: "checkout", Params: map[string]string{"cluster": "c1"}},
+	} {
+		res, _, err := handler(context.Background(), nil, args)
+		if err != nil || res.IsError {
+			t.Fatalf("handler(%+v) = %+v, %v; want a link", args, res, err)
 		}
 	}
 }
