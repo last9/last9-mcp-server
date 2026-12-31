@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -185,10 +186,9 @@ func TestToMetaWithLinks_capsAtTen(t *testing.T) {
 	for i := range 15 {
 		entries = append(entries, LinkEntry{
 			Label:  "op",
-			URL:    "https://app.last9.io/v2/organizations/acme/open/v1?target=service.overview&service=checkout",
-			Target: "service.overview",
+			URL:    fmt.Sprintf("https://app.last9.io/v2/organizations/acme/open/v1?target=operation.detail&operation=op%d", i),
+			Target: "operation.detail",
 		})
-		_ = i
 	}
 	meta := ToMetaWithLinks("https://app.last9.io/primary", entries)
 	links, ok := meta["links"].([]map[string]string)
@@ -197,6 +197,32 @@ func TestToMetaWithLinks_capsAtTen(t *testing.T) {
 	}
 	if len(links) != MaxAttachedLinks {
 		t.Fatalf("got %d links, want %d", len(links), MaxAttachedLinks)
+	}
+}
+
+// An operation that ranks in both the response-time and error-rate lists must
+// be linked once, and duplicates or blanks must not use up the cap.
+func TestToMetaWithLinks_dropsDuplicateAndBlankURLsBeforeCap(t *testing.T) {
+	linkURL := func(i int) string {
+		return fmt.Sprintf("https://app.last9.io/v2/organizations/acme/open/v1?target=operation.detail&operation=op%d", i)
+	}
+	entries := []LinkEntry{
+		{Label: "op0", URL: linkURL(0)},
+		{Label: "op0 again", URL: linkURL(0)},
+		{Label: "blank", URL: "  "},
+	}
+	for i := 1; i <= MaxAttachedLinks; i++ {
+		entries = append(entries, LinkEntry{Label: fmt.Sprintf("op%d", i), URL: linkURL(i)})
+	}
+	meta := ToMetaWithLinks("https://app.last9.io/primary", entries)
+	links, _ := meta["links"].([]map[string]string)
+	if len(links) != MaxAttachedLinks {
+		t.Fatalf("got %d links, want %d", len(links), MaxAttachedLinks)
+	}
+	for i, link := range links {
+		if link["url"] != linkURL(i) {
+			t.Fatalf("links[%d].url = %q, want %q", i, link["url"], linkURL(i))
+		}
 	}
 }
 
