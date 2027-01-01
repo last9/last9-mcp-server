@@ -359,15 +359,8 @@ func TestGetDatabaseSlowQueriesHandler_NoResults(t *testing.T) {
 	}
 }
 
-// TestGetDatabaseSlowQueriesHandler_MinDurationMs_FiltersLogs is a regression
-// test for the logs path ignoring the user-supplied min_duration_ms filter.
-// The traces source applies MinDurationMs server-side ($gte on Duration), but
-// fetchSlowQueryLogs previously never threaded MinDurationMs into
-// extractSlowQueryLogs, so a sub-threshold log entry could fill a result slot
-// whenever traces returned fewer than `limit` entries. This test wires one
-// valid 500ms trace and one sub-threshold 50ms log (MinDurationMs=200) and
-// asserts the log entry is filtered out (from_logs=0, count=1). A reached
-// flag guards against a vacuous pass if the logs endpoint is never hit.
+// A sub-threshold log entry must not fill a result slot when traces return
+// fewer than `limit` entries; the reached flag guards against a vacuous pass.
 func TestGetDatabaseSlowQueriesHandler_MinDurationMs_FiltersLogs(t *testing.T) {
 	var mu sync.Mutex
 	logEndpointReached := false

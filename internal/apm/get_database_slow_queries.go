@@ -286,12 +286,8 @@ func fetchSlowQueryLogs(ctx context.Context, client *http.Client, cfg models.Con
 		return nil
 	}
 
-	// Apply MinDurationMs client-side, matching the trace-side $gte filter.
-	// The duration lives inside the JSON log body (under instrumentation-specific
-	// keys), so it cannot be pushed into the server-side pipeline. Note the
-	// trade-off: the API returns at most `limit` entries *before* this filter,
-	// so qualifying slow logs beyond that page may be missed. Acceptable since
-	// this path is best-effort (traces are the primary source).
+	// Duration lives inside the log body, so min_duration_ms is applied here.
+	// Best-effort: the API caps at `limit` before this filter, so slow logs past it are missed.
 	return filterSlowQueriesByMinDuration(extractSlowQueryLogs(rawResult), args.MinDurationMs)
 }
 
