@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"last9-mcp/internal/last9api"
+	"last9-mcp/internal/utils"
 )
 
 const (
@@ -20,6 +22,32 @@ const (
 // no longer matches the subscription, so events read for one callback never
 // reach another.
 var ErrCallbackReplaced = errors.New("deliver event occurrence: refused because the subscription's callback URL was replaced after its events were read; nothing was delivered")
+
+// TestDeliveryFailedError reports a webhook delivery failure returned by the
+// test endpoint as HTTP 502 with its JSON error body, distinct from a gateway 502.
+type TestDeliveryFailedError struct {
+	Reason string
+}
+
+func (e *TestDeliveryFailedError) Error() string { return e.Reason }
+
+func parseTestDeliveryFailure(body []byte) (string, bool) {
+	var payload struct {
+		Status int    `json:"status"`
+		Error  string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", false
+	}
+	if payload.Status != 0 && payload.Status != http.StatusBadGateway {
+		return "", false
+	}
+	msg := strings.TrimSpace(payload.Error)
+	if !strings.HasPrefix(strings.ToLower(msg), "webhook test delivery failed") {
+		return "", false
+	}
+	return utils.SanitizeUpstreamBody(msg), true
+}
 
 // CreateSubscriptionInput holds parameters for creating or refreshing a webhook subscription.
 type CreateSubscriptionInput struct {
@@ -83,6 +111,15 @@ func CreateSubscription(ctx context.Context, client *last9api.Client, in CreateS
 		&out,
 		last9api.WithRequiredBody(),
 		last9api.WithMaxResponseBytes(maxResponseBytes),
+		last9api.WithErrorHandler(func(status int, body []byte) error {
+			if status != http.StatusBadGateway {
+				return nil
+			}
+			if reason, ok := parseTestDeliveryFailure(body); ok {
+				return &TestDeliveryFailedError{Reason: reason}
+			}
+			return nil
+		}),
 	)
 	if err != nil {
 		return Subscription{}, err
@@ -98,6 +135,15 @@ func ListSubscriptions(ctx context.Context, client *last9api.Client) ([]Subscrip
 		&out,
 		last9api.WithRequiredBody(),
 		last9api.WithMaxResponseBytes(maxResponseBytes),
+		last9api.WithErrorHandler(func(status int, body []byte) error {
+			if status != http.StatusBadGateway {
+				return nil
+			}
+			if reason, ok := parseTestDeliveryFailure(body); ok {
+				return &TestDeliveryFailedError{Reason: reason}
+			}
+			return nil
+		}),
 	)
 	if err != nil {
 		return nil, err
@@ -116,6 +162,15 @@ func GetSubscription(ctx context.Context, client *last9api.Client, subscriptionI
 		&out,
 		last9api.WithRequiredBody(),
 		last9api.WithMaxResponseBytes(maxResponseBytes),
+		last9api.WithErrorHandler(func(status int, body []byte) error {
+			if status != http.StatusBadGateway {
+				return nil
+			}
+			if reason, ok := parseTestDeliveryFailure(body); ok {
+				return &TestDeliveryFailedError{Reason: reason}
+			}
+			return nil
+		}),
 	)
 	if err != nil {
 		return Subscription{}, err
@@ -167,6 +222,15 @@ func TestSubscription(ctx context.Context, client *last9api.Client, subscription
 		&out,
 		last9api.WithRequiredBody(),
 		last9api.WithMaxResponseBytes(maxResponseBytes),
+		last9api.WithErrorHandler(func(status int, body []byte) error {
+			if status != http.StatusBadGateway {
+				return nil
+			}
+			if reason, ok := parseTestDeliveryFailure(body); ok {
+				return &TestDeliveryFailedError{Reason: reason}
+			}
+			return nil
+		}),
 	)
 	if err != nil {
 		return DeliverEventResponse{}, err

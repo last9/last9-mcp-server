@@ -57,11 +57,12 @@ Last9 sends an HTTP `POST` to your `callback_url` with:
 
 ```json
 {
-  "type": "challenge",
-  "challenge": "<random-token>",
-  "subscriptionId": "<subscription-uuid>"
+  "type": "verification",
+  "challenge": "<random-token>"
 }
 ```
+
+The subscription ID is in the `X-MCP-Subscription-Id` header, not the body.
 
 Verify the request signature (below) and respond with HTTP `200 OK` and:
 
@@ -75,12 +76,12 @@ Verify the request signature (below) and respond with HTTP `200 OK` and:
 
 Every challenge and event delivery `POST` includes these headers:
 
-- `webhook-id`: unique delivery identifier
+- `webhook-id`: random message ID (`msg_<hex>`, or `msg_verification_<hex>` for the handshake), separate from `eventId`; a retry of a failed delivery resends the same ID
 - `webhook-timestamp`: Unix timestamp in seconds (string)
 - `webhook-signature`: `v1,<base64-encoded-hmac-sha256>`
-- `X-MCP-Subscription-Id`: subscription UUID
+- `X-MCP-Subscription-Id`: subscription ID
 
-The signing key is your subscription `secret` with surrounding whitespace trimmed. A secret starting with `whsec_` is base64-decoded after that prefix (padded or unpadded); any other secret is used as raw bytes. The signed message is:
+The subscription `secret` must be `whsec_` followed by the base64 (padded or unpadded) of 24 to 64 random bytes; `events/subscribe` rejects anything else with `-32602`. The signing key is those decoded bytes. The signed message is:
 
 ```
 <webhook-id>.<webhook-timestamp>.<raw-request-body>
@@ -101,12 +102,13 @@ func verifyWebhook(secret string, headers http.Header, rawBody []byte, now time.
 	if err != nil || math.Abs(float64(now.Unix()-unixSec)) > 300 {
 		return false
 	}
-	secret = strings.TrimSpace(secret)
-	key := []byte(secret)
-	if encoded, ok := strings.CutPrefix(secret, "whsec_"); ok {
-		if key, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(encoded, "=")); err != nil {
-			return false
-		}
+	encoded, ok := strings.CutPrefix(strings.TrimSpace(secret), "whsec_")
+	if !ok {
+		return false
+	}
+	key, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(encoded, "="))
+	if err != nil {
+		return false
 	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(id + "." + ts + "."))
