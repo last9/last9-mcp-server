@@ -907,6 +907,42 @@ func TestLogIndexCacheRefreshesWhenCachedListMissesIndex(t *testing.T) {
 			},
 			wantGot: "rehydration:" + newRehydUUID,
 		},
+		{
+			name:   "VerifyNamed physical",
+			path:   "/logs_settings/physical_indexes",
+			first:  physCached,
+			second: physCached + "," + physNew,
+			warm: func(ctx context.Context, c *http.Client, cfg models.Config) error {
+				return VerifyNamed(ctx, c, cfg, "physical_index:payments")
+			},
+			lookup: func(ctx context.Context, c *http.Client, cfg models.Config) (string, error) {
+				return "", VerifyNamed(ctx, c, cfg, "physical_index:orders")
+			},
+		},
+		{
+			name:   "VerifyNamed rehydration",
+			path:   "/logs_settings/rehydration",
+			first:  rehydCached,
+			second: rehydCached + "," + rehydNew,
+			warm: func(ctx context.Context, c *http.Client, cfg models.Config) error {
+				return VerifyNamed(ctx, c, cfg, "rehydration_index:sep_rehyd")
+			},
+			lookup: func(ctx context.Context, c *http.Client, cfg models.Config) (string, error) {
+				return "", VerifyNamed(ctx, c, cfg, "rehydration_index:oct_rehyd")
+			},
+		},
+		{
+			name:   "VerifyNamed rehydration pending in cache",
+			path:   "/logs_settings/rehydration",
+			first:  rehydCached + "," + strings.Replace(rehydNew, "success", "pending", 1),
+			second: rehydCached + "," + rehydNew,
+			warm: func(ctx context.Context, c *http.Client, cfg models.Config) error {
+				return VerifyNamed(ctx, c, cfg, "rehydration_index:sep_rehyd")
+			},
+			lookup: func(ctx context.Context, c *http.Client, cfg models.Config) (string, error) {
+				return "", VerifyNamed(ctx, c, cfg, "rehydration_index:oct_rehyd")
+			},
+		},
 	}
 
 	for _, tt := range tests {
