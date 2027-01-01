@@ -3,6 +3,7 @@ package alerting
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -19,26 +20,27 @@ import (
 )
 
 const (
-	explainAlertDefaultLookbackMin = 60
-	explainAlertChangeLookbackSec  = 2 * 60 * 60
-	explainAlertMaxCorrelated      = 10
-	explainAlertMaxChanges         = 15
-	explainAlertDefaultEnv         = "prod"
+	explainAlertDefaultLookbackMin   = 60
+	explainAlertChangeLookbackSec    = 2 * 60 * 60
+	explainAlertMaxCorrelated        = 10
+	explainAlertMaxSiblingInstances  = 5
+	explainAlertMaxChanges           = 15
+	explainAlertMaxChangeSamples     = 20
+	explainAlertMaxChangeBytes       = 12000
+	explainAlertDefaultEnv           = "prod"
 )
 
-// ExplainAlertArgs holds the input arguments for explain_alert.
 type ExplainAlertArgs struct {
 	RuleID          string  `json:"rule_id,omitempty" jsonschema:"Alert rule ID from get_alerts or get_alert_config"`
 	RuleName        string  `json:"rule_name,omitempty" jsonschema:"Alert rule name (used when rule_id is omitted)"`
 	EntityID        string  `json:"entity_id,omitempty" jsonschema:"Optional alert group / entity ID"`
 	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Optional affected service name for APM and trace deviations"`
-	Env             string  `json:"env,omitempty" jsonschema:"Optional deployment environment (used with service_name)"`
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Optional RFC3339 window start"`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"Optional RFC3339 window end"`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back (default 60)"`
+	Env             string  `json:"env,omitempty" jsonschema:"Optional deployment environment; omitting leaves APM/change events unfiltered and defaults trace deviations to prod"`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Optional RFC3339 start (overrides lookback_minutes; start-only ends 60m after start)"`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"Optional RFC3339 end (overrides lookback_minutes)"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back when timestamps are omitted (default 60)"`
 }
 
-// NewExplainAlertHandler returns the read-only composite triage handler for explain_alert.
 func NewExplainAlertHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ExplainAlertArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args ExplainAlertArgs) (*mcp.CallToolResult, any, error) {
 		if strings.TrimSpace(args.RuleID) == "" && strings.TrimSpace(args.RuleName) == "" {
@@ -99,48 +101,44 @@ func resolveExplainAlertWindow(args ExplainAlertArgs) (int64, int64, error) {
 
 func collectExplainAlertBundle(ctx context.Context, deps explainAlertDeps) map[string]any {
 	var (
-		mu          sync.Mutex
-		wg          sync.WaitGroup
-		ruleState   any
-		correlated  []AlertRuleData
-		changes     any
-		serviceDevs any
-		traceDevs   any
-		warnings    []string
+		mu               sync.Mutex
+		wg               sync.WaitGroup
+		correlated       []AlertRuleData
+		correlatedWindow map[string]string
+		changes          any
+		serviceDevs      any
+		traceDevs        any
+		warnings         []string
 	)
-	addWarning := func(msg string) {
+	addWarnings := func(msgs ...string) {
+		if len(msgs) == 0 {
+			return
+		}
 		mu.Lock()
-		warnings = append(warnings, msg)
+		warnings = append(warnings, msgs...)
 		mu.Unlock()
 	}
 
-	wg.Add(3)
+	// Resolve rule state first so change events anchor to the firing time and
+	// sibling exclusion knows the normalized rule_id even when called by name.
+	ruleState, stateWarnings := fetchExplainRuleState(ctx, deps)
+	addWarnings(stateWarnings...)
+	resolvedRuleID, firingSec := extractRuleFiringContext(ruleState, deps.args.RuleID, deps.endSec)
+
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		res, w := fetchExplainRuleState(ctx, deps)
-		if w != "" {
-			addWarning(w)
-		}
-		mu.Lock()
-		ruleState = res
-		mu.Unlock()
-	}()
-	go func() {
-		defer wg.Done()
-		res, w := fetchExplainCorrelatedAlerts(ctx, deps)
-		if w != "" {
-			addWarning(w)
-		}
+		res, win, w := fetchExplainCorrelatedAlerts(ctx, deps, resolvedRuleID)
+		addWarnings(w...)
 		mu.Lock()
 		correlated = res
+		correlatedWindow = win
 		mu.Unlock()
 	}()
 	go func() {
 		defer wg.Done()
-		res, w := fetchExplainChangeEvents(ctx, deps)
-		if w != "" {
-			addWarning(w)
-		}
+		res, w := fetchExplainChangeEvents(ctx, deps, firingSec)
+		addWarnings(w...)
 		mu.Lock()
 		changes = res
 		mu.Unlock()
@@ -151,9 +149,7 @@ func collectExplainAlertBundle(ctx context.Context, deps explainAlertDeps) map[s
 		go func() {
 			defer wg.Done()
 			res, w := fetchExplainServiceDeviations(ctx, deps)
-			if w != "" {
-				addWarning(w)
-			}
+			addWarnings(w...)
 			mu.Lock()
 			serviceDevs = res
 			mu.Unlock()
@@ -161,9 +157,7 @@ func collectExplainAlertBundle(ctx context.Context, deps explainAlertDeps) map[s
 		go func() {
 			defer wg.Done()
 			res, w := fetchExplainTraceDeviations(ctx, deps)
-			if w != "" {
-				addWarning(w)
-			}
+			addWarnings(w...)
 			mu.Lock()
 			traceDevs = res
 			mu.Unlock()
@@ -187,6 +181,9 @@ func collectExplainAlertBundle(ctx context.Context, deps explainAlertDeps) map[s
 			"get_service_profile",
 		},
 	}
+	if correlatedWindow != nil {
+		out["correlated_alerts_window"] = correlatedWindow
+	}
 	if serviceDevs != nil {
 		out["service_deviations"] = serviceDevs
 	}
@@ -199,7 +196,47 @@ func collectExplainAlertBundle(ctx context.Context, deps explainAlertDeps) map[s
 	return out
 }
 
-func fetchExplainRuleState(ctx context.Context, deps explainAlertDeps) (any, string) {
+func extractRuleFiringContext(ruleState any, fallbackRuleID string, fallbackEnd int64) (string, int64) {
+	ruleID := strings.TrimSpace(fallbackRuleID)
+	firingSec := fallbackEnd
+	m, ok := ruleState.(map[string]any)
+	if !ok {
+		return ruleID, firingSec
+	}
+	if rid, ok := m["rule_id"].(string); ok && strings.TrimSpace(rid) != "" && ruleID == "" {
+		ruleID = strings.TrimSpace(rid)
+	}
+	var earliestFiring int64
+	for key, val := range m {
+		entries, ok := val.([]any)
+		if !ok {
+			continue
+		}
+		if ruleID == "" && strings.TrimSpace(key) != "" {
+			ruleID = strings.TrimSpace(key)
+		}
+		for _, item := range entries {
+			sample, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			firingVal, _ := sample["is_firing"].(float64)
+			tsVal, _ := sample["timestamp"].(float64)
+			if firingVal > 0 && tsVal > 0 {
+				ts := int64(tsVal)
+				if earliestFiring == 0 || ts < earliestFiring {
+					earliestFiring = ts
+				}
+			}
+		}
+	}
+	if earliestFiring > 0 {
+		firingSec = earliestFiring
+	}
+	return ruleID, firingSec
+}
+
+func fetchExplainRuleState(ctx context.Context, deps explainAlertDeps) (any, []string) {
 	req := AlertRuleStateRequest{
 		RuleID:       strings.TrimSpace(deps.args.RuleID),
 		RuleName:     strings.TrimSpace(deps.args.RuleName),
@@ -211,42 +248,72 @@ func fetchExplainRuleState(ctx context.Context, deps explainAlertDeps) (any, str
 	return decodeToolJSONResult(res, err, "alert_rule_state")
 }
 
-func fetchExplainCorrelatedAlerts(ctx context.Context, deps explainAlertDeps) ([]AlertRuleData, string) {
-	windowSec := min(deps.endSec-deps.startSec, MaxAlertsMonitorWindowSeconds)
+func fetchExplainCorrelatedAlerts(ctx context.Context, deps explainAlertDeps, resolvedRuleID string) ([]AlertRuleData, map[string]string, []string) {
+	requestedSpan := deps.endSec - deps.startSec
+	windowSec := requestedSpan
+	var warnings []string
+	var sectionWindow map[string]string
+
 	if windowSec <= 0 {
 		windowSec = int64(DefaultAlertsWindow / time.Second)
 	}
-	lim := explainAlertMaxCorrelated + 1
+	if windowSec > MaxAlertsMonitorWindowSeconds {
+		windowSec = MaxAlertsMonitorWindowSeconds
+		clampedStart := time.Unix(deps.endSec-windowSec, 0).UTC().Format(time.RFC3339)
+		clampedEnd := time.Unix(deps.endSec, 0).UTC().Format(time.RFC3339)
+		sectionWindow = map[string]string{
+			"start_time_iso": clampedStart,
+			"end_time_iso":   clampedEnd,
+		}
+		warnings = append(warnings, fmt.Sprintf("correlated_alerts: requested window exceeded %ds; covered final %ds (%s to %s)", MaxAlertsMonitorWindowSeconds, windowSec, clampedStart, clampedEnd))
+	}
+
 	args := GetAlertsArgs{
 		State:     "firing",
 		Timestamp: float64(deps.endSec),
 		Window:    float64(windowSec),
-		Limit:     &lim,
 	}
-	_, structured, err := NewGetAlertsHandler(deps.client, deps.cfg)(ctx, deps.req, args)
+	res, structured, err := NewGetAlertsHandler(deps.client, deps.cfg)(ctx, deps.req, args)
 	if err != nil {
-		return nil, "correlated_alerts: " + err.Error()
+		warnings = append(warnings, "correlated_alerts: "+err.Error())
+		return nil, sectionWindow, warnings
+	}
+	if res != nil && res.IsError {
+		errText := extractCallToolErrorText(res)
+		if errText == "" {
+			errText = "upstream lookup failed"
+		}
+		warnings = append(warnings, "correlated_alerts: "+errText)
+		return nil, sectionWindow, warnings
 	}
 	alertsResp, ok := structured.(AlertsResponse)
 	if !ok {
-		return nil, ""
+		return nil, sectionWindow, warnings
 	}
+
+	targetName := strings.TrimSpace(deps.args.RuleName)
 	var siblings []AlertRuleData
 	for _, rule := range alertsResp.AlertRules {
-		if deps.args.RuleID != "" && rule.RuleID == deps.args.RuleID {
+		if resolvedRuleID != "" && rule.RuleID == resolvedRuleID {
 			continue
+		}
+		if resolvedRuleID == "" && targetName != "" && strings.EqualFold(strings.TrimSpace(rule.RuleName), targetName) {
+			continue
+		}
+		if len(rule.Alerts) > explainAlertMaxSiblingInstances {
+			rule.Alerts = rule.Alerts[:explainAlertMaxSiblingInstances]
 		}
 		siblings = append(siblings, rule)
 		if len(siblings) >= explainAlertMaxCorrelated {
 			break
 		}
 	}
-	return siblings, ""
+	return siblings, sectionWindow, warnings
 }
 
-func fetchExplainChangeEvents(ctx context.Context, deps explainAlertDeps) (any, string) {
-	changeStart := time.Unix(deps.startSec-explainAlertChangeLookbackSec, 0).UTC().Format(time.RFC3339)
-	changeEnd := time.Unix(deps.endSec, 0).UTC().Format(time.RFC3339)
+func fetchExplainChangeEvents(ctx context.Context, deps explainAlertDeps, firingSec int64) (any, []string) {
+	changeStart := time.Unix(firingSec-explainAlertChangeLookbackSec, 0).UTC().Format(time.RFC3339)
+	changeEnd := time.Unix(firingSec, 0).UTC().Format(time.RFC3339)
 	args := change_events.GetChangeEventsArgs{
 		StartTimeISO: changeStart,
 		EndTimeISO:   changeEnd,
@@ -255,21 +322,60 @@ func fetchExplainChangeEvents(ctx context.Context, deps explainAlertDeps) (any, 
 	}
 	queried, err := change_events.QueryChangeEvents(ctx, deps.client, deps.cfg, args)
 	if err != nil {
-		return nil, "change_events: " + err.Error()
+		return nil, []string{"change_events: " + err.Error()}
 	}
+
+	truncated := false
 	events := queried.ChangeEvents
 	if len(events) > explainAlertMaxChanges {
 		events = events[:explainAlertMaxChanges]
+		truncated = true
 	}
+
+	bounded := make([]change_events.TimeSeries, 0, len(events))
+	totalBytes := 2 // "[]"
+	for _, ev := range events {
+		if len(ev.Values) > explainAlertMaxChangeSamples {
+			ev.Values = ev.Values[len(ev.Values)-explainAlertMaxChangeSamples:]
+			truncated = true
+		}
+		encoded, mErr := json.Marshal(ev)
+		if mErr != nil {
+			continue
+		}
+		if len(bounded) > 0 && totalBytes+1+len(encoded) > explainAlertMaxChangeBytes {
+			truncated = true
+			break
+		}
+		if len(bounded) == 0 && len(encoded) > explainAlertMaxChangeBytes {
+			// Still keep a sample-trimmed single item if needed, but mark truncated.
+			ev.Values = nil
+			encoded, _ = json.Marshal(ev)
+			truncated = true
+		}
+		totalBytes += len(encoded) + 1
+		bounded = append(bounded, ev)
+	}
+
+	var warnings []string
+	if truncated {
+		warnings = append(warnings, "change_events: output truncated; call get_change_events with a narrower window or service_name/event_name filter")
+	}
+
 	return map[string]any{
+		"window": map[string]string{
+			"start_time_iso": changeStart,
+			"end_time_iso":   changeEnd,
+		},
 		"count":                 len(queried.ChangeEvents),
-		"returned":              len(events),
+		"returned":              len(bounded),
+		"truncated":             truncated,
 		"available_event_names": queried.AvailableEventNames,
-		"events":                events,
-	}, ""
+		"events":                bounded,
+	}, warnings
 }
 
-func fetchExplainServiceDeviations(ctx context.Context, deps explainAlertDeps) (any, string) {
+func fetchExplainServiceDeviations(ctx context.Context, deps explainAlertDeps) (any, []string) {
 	args := apm.DeviationArgs{
 		ServiceName:  strings.TrimSpace(deps.args.ServiceName),
 		Env:          strings.TrimSpace(deps.args.Env),
@@ -280,7 +386,7 @@ func fetchExplainServiceDeviations(ctx context.Context, deps explainAlertDeps) (
 	return decodeToolJSONResult(res, err, "service_deviations")
 }
 
-func fetchExplainTraceDeviations(ctx context.Context, deps explainAlertDeps) (any, string) {
+func fetchExplainTraceDeviations(ctx context.Context, deps explainAlertDeps) (any, []string) {
 	env := strings.TrimSpace(deps.args.Env)
 	if env == "" {
 		env = explainAlertDefaultEnv
@@ -301,23 +407,45 @@ func fetchExplainTraceDeviations(ctx context.Context, deps explainAlertDeps) (an
 	return decodeToolJSONResult(res, err, "trace_attribute_deviations")
 }
 
-func decodeToolJSONResult(res *mcp.CallToolResult, err error, label string) (any, string) {
+func extractCallToolErrorText(res *mcp.CallToolResult) string {
+	if res == nil {
+		return ""
+	}
+	var parts []string
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok && strings.TrimSpace(tc.Text) != "" {
+			parts = append(parts, strings.TrimSpace(tc.Text))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func decodeToolJSONResult(res *mcp.CallToolResult, err error, label string) (any, []string) {
 	if err != nil {
-		return nil, label + ": " + err.Error()
+		return nil, []string{label + ": " + err.Error()}
 	}
 	if res == nil || len(res.Content) == 0 {
-		return nil, ""
+		return nil, nil
+	}
+	var warnings []string
+	for _, extra := range res.Content[1:] {
+		if tc, ok := extra.(*mcp.TextContent); ok && strings.TrimSpace(tc.Text) != "" {
+			warnings = append(warnings, label+": "+strings.TrimSpace(tc.Text))
+		}
 	}
 	tc, ok := res.Content[0].(*mcp.TextContent)
 	if !ok {
-		return nil, ""
+		return nil, warnings
 	}
 	if res.IsError {
-		return nil, label + ": " + tc.Text
+		return nil, append(warnings, label+": "+tc.Text)
 	}
 	var parsed any
 	if uErr := json.Unmarshal([]byte(tc.Text), &parsed); uErr != nil {
-		return tc.Text, ""
+		if strings.TrimSpace(tc.Text) != "" {
+			warnings = append(warnings, label+": "+strings.TrimSpace(tc.Text))
+		}
+		return tc.Text, warnings
 	}
-	return parsed, ""
+	return parsed, warnings
 }

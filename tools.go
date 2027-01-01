@@ -1084,7 +1084,6 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetAlertEvidenceDescription,
 	}, alerting.NewGetAlertEvidenceHandler(client, cfg)))
 
-	// Register explain_alert tool (read-only composite alert triage)
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "explain_alert",
 		Annotations: readOnlyTool("Explain Alert"),

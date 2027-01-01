@@ -138,3 +138,270 @@ func TestExplainAlertHandler_PartialFailureReturnsWarnings(t *testing.T) {
 		t.Fatalf("expected warnings when change events endpoint failed")
 	}
 }
+
+
+func TestExplainAlertHandler_AnchorsChangeEventsToFiringTime(t *testing.T) {
+	firingTS := time.Date(2024, 6, 10, 6, 18, 20, 0, time.UTC).Unix()
+	preTS := time.Date(2024, 6, 10, 6, 16, 40, 0, time.UTC).Unix()
+	postTS := time.Date(2024, 6, 10, 6, 20, 0, 0, time.UTC).Unix()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/alerts/monitor/history"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"start_time": preTS,
+				"end_time":   postTS,
+				"step":       60,
+				"rules": map[string]any{
+					"rule-1": []any{
+						map[string]any{"timestamp": float64(firingTS), "is_firing": float64(1)},
+					},
+				},
+			})
+		case strings.Contains(r.URL.Path, "/alerts/monitor"):
+			tsParam := r.URL.Query().Get("timestamp")
+			state := "normal"
+			if tsParam != "" {
+				var tsInt int64
+				if err := json.Unmarshal([]byte(tsParam), &tsInt); err == nil && tsInt >= firingTS {
+					state = "firing"
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"alert_rules": []any{
+					map[string]any{"rule_id": "rule-1", "state": state},
+				},
+			})
+		default:
+			// Return both pre-firing and post-firing samples; handler must filter via window [firing-2h, firing].
+			_ = json.NewEncoder(w).Encode([]any{
+				map[string]any{
+					"metric": map[string]string{"event_name": "deploy"},
+					"values": []any{
+						[]any{float64(preTS), "1"},
+						[]any{float64(postTS), "1"},
+					},
+				},
+			})
+		}
+	}))
+	defer server.Close()
+
+	handler := NewExplainAlertHandler(server.Client(), testExplainAlertConfig(server.URL))
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ExplainAlertArgs{
+		RuleID:       "rule-1",
+		StartTimeISO: "2024-06-10T06:13:20Z",
+		EndTimeISO:   "2024-06-10T06:22:20Z",
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+
+	var out map[string]any
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	ce, _ := out["change_events"].(map[string]any)
+	win, _ := ce["window"].(map[string]any)
+	if win["end_time_iso"] != "2024-06-10T06:18:20Z" {
+		t.Fatalf("expected change_events window end anchored to firing time 2024-06-10T06:18:20Z, got %v", win["end_time_iso"])
+	}
+	events, _ := ce["events"].([]any)
+	if len(events) != 1 {
+		t.Fatalf("expected 1 pre-firing change event series, got %d", len(events))
+	}
+	vals, _ := events[0].(map[string]any)["values"].([]any)
+	if len(vals) != 1 {
+		t.Fatalf("expected only pre-firing sample (post-firing excluded), got %d samples: %v", len(vals), vals)
+	}
+}
+
+func TestExplainAlertHandler_ExcludesBusyTargetAndRuleNameOnly(t *testing.T) {
+	targetInstances := make([]any, 11)
+	for i := range targetInstances {
+		targetInstances[i] = map[string]any{"state": "firing"}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/alerts/monitor"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"alert_rules": []any{
+					map[string]any{"rule_id": "target-id", "rule_name": "Target", "state": "firing", "alerts": targetInstances},
+					map[string]any{"rule_id": "sibling-id", "rule_name": "Sibling", "state": "firing", "alerts": []any{map[string]any{"state": "firing"}}},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer server.Close()
+
+	handler := NewExplainAlertHandler(server.Client(), testExplainAlertConfig(server.URL))
+	for _, tc := range []struct {
+		name string
+		args ExplainAlertArgs
+	}{
+		{name: "by_id", args: ExplainAlertArgs{RuleID: "target-id", LookbackMinutes: 60}},
+		{name: "by_name_only", args: ExplainAlertArgs{RuleName: "target", LookbackMinutes: 60}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, tc.args)
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			var out map[string]any
+			if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			siblings, _ := out["correlated_alerts"].([]any)
+			if len(siblings) != 1 {
+				t.Fatalf("expected 1 sibling, got %d (%v)", len(siblings), siblings)
+			}
+			if siblings[0].(map[string]any)["rule_id"] != "sibling-id" {
+				t.Fatalf("expected sibling-id, got %v", siblings[0])
+			}
+		})
+	}
+}
+
+func TestExplainAlertHandler_CorrelatedAlertTimeoutSurfacesWarning(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/alerts/monitor") {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			_, _ = w.Write([]byte("timed out"))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"result": []any{}}})
+	}))
+	defer server.Close()
+
+	handler := NewExplainAlertHandler(server.Client(), testExplainAlertConfig(server.URL))
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ExplainAlertArgs{
+		RuleID:          "rule-1",
+		LookbackMinutes: 60,
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	warnings, _ := out["warnings"].([]any)
+	found := false
+	for _, w := range warnings {
+		if strings.Contains(w.(string), "correlated_alerts:") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected correlated_alerts warning, got %v", warnings)
+	}
+}
+
+func TestExplainAlertHandler_DecodeToolJSONResultPreservesExtraNotes(t *testing.T) {
+	partialRes := &mcp.CallToolResult{
+		Content: []mcp.Content{
+			&mcp.TextContent{Text: `{"rule-1":[{"timestamp":1718000000,"is_firing":1}]}`},
+			&mcp.TextContent{Text: "Partial history: 1 of 4 snapshots returned."},
+		},
+	}
+	parsed, warnings := decodeToolJSONResult(partialRes, nil, "alert_rule_state")
+	if parsed == nil || len(warnings) != 1 || !strings.Contains(warnings[0], "Partial history") {
+		t.Fatalf("expected parsed JSON + partial history warning, got parsed=%v warnings=%v", parsed, warnings)
+	}
+
+	emptyRes := &mcp.CallToolResult{
+		Content: []mcp.Content{
+			&mcp.TextContent{Text: "No evaluation history found for rule-1."},
+		},
+	}
+	_, emptyWarnings := decodeToolJSONResult(emptyRes, nil, "alert_rule_state")
+	if len(emptyWarnings) != 1 || !strings.Contains(emptyWarnings[0], "No evaluation history") {
+		t.Fatalf("expected empty diagnostic warning, got %v", emptyWarnings)
+	}
+}
+
+func TestExplainAlertHandler_BoundsChangeEventSamplesAndBytes(t *testing.T) {
+	now := time.Now().Unix()
+	values := make([]any, 2000)
+	for i := range values {
+		values[i] = []any{float64(now - int64(2000-i)), "1"}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/alerts/monitor"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"alert_rules": []any{}})
+		default:
+			_ = json.NewEncoder(w).Encode([]any{
+				map[string]any{
+					"metric": map[string]string{"event_name": "deploy"},
+					"values": values,
+				},
+			})
+		}
+	}))
+	defer server.Close()
+
+	handler := NewExplainAlertHandler(server.Client(), testExplainAlertConfig(server.URL))
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ExplainAlertArgs{
+		RuleID:          "rule-1",
+		LookbackMinutes: 60,
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	raw := res.Content[0].(*mcp.TextContent).Text
+	if len(raw) > 20000 {
+		t.Fatalf("expected bounded payload, got %d bytes", len(raw))
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	ce, _ := out["change_events"].(map[string]any)
+	if ce["truncated"] != true {
+		t.Fatalf("expected change_events.truncated=true, got %v", ce["truncated"])
+	}
+}
+
+func TestExplainAlertHandler_DisclosesCorrelatedAlertWindowClamp(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"alert_rules": []any{}})
+	}))
+	defer server.Close()
+
+	handler := NewExplainAlertHandler(server.Client(), testExplainAlertConfig(server.URL))
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ExplainAlertArgs{
+		RuleID:       "rule-1",
+		StartTimeISO: "2024-06-10T04:22:20Z",
+		EndTimeISO:   "2024-06-10T06:22:20Z",
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if out["correlated_alerts_window"] == nil {
+		t.Fatalf("expected correlated_alerts_window when 2h range is clamped")
+	}
+	warnings, _ := out["warnings"].([]any)
+	found := false
+	for _, w := range warnings {
+		if strings.Contains(w.(string), "correlated_alerts: requested window exceeded") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected clamp disclosure warning, got %v", warnings)
+	}
+}
