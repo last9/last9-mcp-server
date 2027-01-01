@@ -274,6 +274,33 @@ func TestGetLogAttributesForPipelineReportsSamplingFailureAsUnavailable(t *testi
 	}
 }
 
+func TestResolveHTTPStatusFieldReportsScannedWindowWhenNoStatusField(t *testing.T) {
+	var seriesCalls atomic.Int32
+	server := attributeScanServer(t, func(_, _ int64, series bool) string {
+		if series {
+			seriesCalls.Add(1)
+			return `{"status":"success","data":[{"service":"batch","request_id":"abc"}]}`
+		}
+		return streamsAPIResponse([]logValue{{Timestamp: "1767311000000000000", Message: "request handled"}})
+	})
+	t.Cleanup(server.Close)
+
+	_, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testAttrConfig(server.URL), GetServiceLogsArgs{
+		ServiceName: "batch",
+	}, unixTime(attributeScanStart), unixTime(attributeScanEnd), "")
+	if err == nil {
+		t.Fatal("expected no-status-field error")
+	}
+	for _, want := range []string{"from 2026-01-01T23:00:00Z to 2026-01-02T00:00:00Z", "Earlier logs in the requested window were not checked"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %q", want, err)
+		}
+	}
+	if got := seriesCalls.Load(); got != 1 {
+		t.Fatalf("series calls = %d, want 1", got)
+	}
+}
+
 func sparseServicePipelineArgs() GetLogAttributesForPipelineArgs {
 	return GetLogAttributesForPipelineArgs{
 		Pipeline: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{
