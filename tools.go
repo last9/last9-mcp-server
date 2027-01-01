@@ -1238,6 +1238,12 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.GetProfileSummaryDescription,
 	}, profiles.NewGetProfileSummaryHandler(client, cfg)))
 
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_profile_diff",
+		Annotations: readOnlyTool("Get Profile Diff"),
+		Description: prompts.GetProfileDiffDescription,
+	}, profiles.NewGetProfileDiffHandler(client, cfg)))
+
 	// Real User Monitoring tools
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "list_rum_applications",

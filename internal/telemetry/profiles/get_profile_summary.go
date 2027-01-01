@@ -20,7 +20,9 @@ type GetProfileSummaryArgs struct {
 	Cluster         string `json:"cluster,omitempty" jsonschema:"Filter by k8s.cluster.name"`
 	Namespace       string `json:"namespace,omitempty" jsonschema:"Filter by k8s.namespace.name"`
 	Runtime         string `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language"`
-	ProfileType     string `json:"profile_type,omitempty" jsonschema:"Profile type: cpu (default), alloc, or wall"`
+	TraceID         string `json:"trace_id,omitempty" jsonschema:"Filter samples linked to a trace ID (hex)"`
+	SpanID          string `json:"span_id,omitempty" jsonschema:"Filter samples linked to a span ID (hex)"`
+	ProfileType     string `json:"profile_type,omitempty" jsonschema:"Profile type: cpu (default), alloc, wall, lock, or heap"`
 	Region          string `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
 	TopN            int    `json:"top_n,omitempty" jsonschema:"How many top consumers to mention (default: 3, max: 10)"`
 	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
@@ -56,6 +58,8 @@ func NewGetProfileSummaryHandler(client *http.Client, cfg models.Config) func(co
 		if err != nil {
 			return nil, nil, err
 		}
+		filters.TraceID = strings.TrimSpace(args.TraceID)
+		filters.SpanID = strings.TrimSpace(args.SpanID)
 		rowLimit := DefaultFlamegraphRowLimit
 		rows, err := runQueryRange(ctx, client, cfg, flamegraphPipeline(filters, rowLimit), start, end, rowLimit, args.Region)
 		if err != nil {
@@ -102,6 +106,10 @@ func buildProfileSummaryText(service, profileType string, top []TopFunction, tot
 		label = "allocation"
 	case string(ProfileTypeWall):
 		label = "wall-time"
+	case string(ProfileTypeLock):
+		label = "lock contention"
+	case string(ProfileTypeHeap):
+		label = "live heap"
 	}
 
 	scope := "total self samples"

@@ -145,6 +145,7 @@ var promptDescriptionFiles = map[string]string{
 	"get_notification_channels.md":         prompts.GetNotificationChannelsDescription,
 	"get_profile_services.md":              prompts.GetProfileServicesDescription,
 	"get_profile_summary.md":               prompts.GetProfileSummaryDescription,
+	"get_profile_diff.md":                  prompts.GetProfileDiffDescription,
 	"get_service_dependency_graph.md":      prompts.GetServiceDependencyGraphDetails,
 	"get_service_environments.md":          prompts.GetServiceEnvironmentsDescription,
 	"get_service_logs_base.md":             prompts.GetServiceLogsDescription,

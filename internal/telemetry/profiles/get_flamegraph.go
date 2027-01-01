@@ -20,7 +20,9 @@ type GetFlamegraphArgs struct {
 	Cluster         string `json:"cluster,omitempty" jsonschema:"Filter by k8s.cluster.name"`
 	Namespace       string `json:"namespace,omitempty" jsonschema:"Filter by k8s.namespace.name"`
 	Runtime         string `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language"`
-	ProfileType     string `json:"profile_type,omitempty" jsonschema:"cpu (default), alloc or wall"`
+	TraceID         string `json:"trace_id,omitempty" jsonschema:"Filter samples linked to a trace ID (hex)"`
+	SpanID          string `json:"span_id,omitempty" jsonschema:"Filter samples linked to a span ID (hex)"`
+	ProfileType     string `json:"profile_type,omitempty" jsonschema:"Profile type: cpu (default), alloc, wall, lock, or heap"`
 	Region          string `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
 	Limit           int    `json:"limit,omitempty" jsonschema:"Stacks (default 1000, max 10000)"`
 	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
@@ -50,6 +52,8 @@ func NewGetFlamegraphHandler(client *http.Client, cfg models.Config) func(contex
 		if err != nil {
 			return nil, nil, err
 		}
+		filters.TraceID = strings.TrimSpace(args.TraceID)
+		filters.SpanID = strings.TrimSpace(args.SpanID)
 		rows, err := runQueryRange(ctx, client, cfg, flamegraphPipeline(filters, limit), start, end, limit, args.Region)
 		if err != nil {
 			return utils.ToolErrorResult(fmt.Sprintf("failed to fetch flamegraph: %v", err)), nil, nil

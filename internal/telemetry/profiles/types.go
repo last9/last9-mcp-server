@@ -7,6 +7,8 @@ const (
 	ProfileTypeCPU   ProfileType = "cpu"
 	ProfileTypeAlloc ProfileType = "alloc"
 	ProfileTypeWall  ProfileType = "wall"
+	ProfileTypeLock  ProfileType = "lock"
+	ProfileTypeHeap  ProfileType = "heap"
 
 	DefaultProfileType = ProfileTypeCPU
 
@@ -41,6 +43,8 @@ type ProfileFilters struct {
 	Cluster     string
 	Namespace   string
 	Runtime     string
+	TraceID     string
+	SpanID      string
 	ProfileType ProfileType
 }
 

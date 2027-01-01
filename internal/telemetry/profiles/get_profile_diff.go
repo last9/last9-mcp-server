@@ -1,0 +1,211 @@
+package profiles
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// GetProfileDiffArgs compares function self-share between a baseline window and a comparison window.
+type GetProfileDiffArgs struct {
+	Service                string `json:"service" jsonschema:"(Required) Service to compare"`
+	ProfileType            string `json:"profile_type,omitempty" jsonschema:"Profile type: cpu (default), alloc, wall, lock, or heap"`
+	Env                    string `json:"env,omitempty" jsonschema:"Filter by deployment.environment.name"`
+	Cluster                string `json:"cluster,omitempty" jsonschema:"Filter by k8s.cluster.name"`
+	Namespace              string `json:"namespace,omitempty" jsonschema:"Filter by k8s.namespace.name"`
+	Runtime                string `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language"`
+	Region                 string `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
+	BaselineStartTimeISO   string `json:"baseline_start_time_iso" jsonschema:"(Required) RFC3339 baseline window start"`
+	BaselineEndTimeISO     string `json:"baseline_end_time_iso" jsonschema:"(Required) RFC3339 baseline window end"`
+	ComparisonStartTimeISO string `json:"comparison_start_time_iso" jsonschema:"(Required) RFC3339 comparison window start"`
+	ComparisonEndTimeISO   string `json:"comparison_end_time_iso" jsonschema:"(Required) RFC3339 comparison window end"`
+	TopN                   int    `json:"top_n,omitempty" jsonschema:"Max shifted functions to return (default: 10, max: 50)"`
+}
+
+// DiffFunction represents one function's self-sample change between baseline and comparison.
+type DiffFunction struct {
+	Name           string  `json:"name"`
+	BaselineSelf   float64 `json:"baseline_self"`
+	ComparisonSelf float64 `json:"comparison_self"`
+	DeltaSelf      float64 `json:"delta_self"`
+	BaselinePct    float64 `json:"baseline_pct"`
+	ComparisonPct  float64 `json:"comparison_pct"`
+	DeltaPct       float64 `json:"delta_pct"`
+}
+
+// NewGetProfileDiffHandler compares two profile windows for a service and ranks the largest shifts.
+func NewGetProfileDiffHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetProfileDiffArgs) (*mcp.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetProfileDiffArgs) (*mcp.CallToolResult, any, error) {
+		if strings.TrimSpace(args.Service) == "" {
+			return nil, nil, fmt.Errorf("service is required")
+		}
+		baseStart, baseEnd, err := resolveDiffWindow("baseline", args.BaselineStartTimeISO, args.BaselineEndTimeISO)
+		if err != nil {
+			return nil, nil, err
+		}
+		compStart, compEnd, err := resolveDiffWindow("comparison", args.ComparisonStartTimeISO, args.ComparisonEndTimeISO)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		topN := args.TopN
+		if topN <= 0 {
+			topN = 10
+		}
+		if topN > 50 {
+			topN = 50
+		}
+
+		filters, err := filtersFromArgs(args.Service, args.Env, args.Cluster, args.Namespace, args.Runtime, args.ProfileType)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		rowLimit := DefaultFlamegraphRowLimit
+		pipeline := flamegraphPipeline(filters, rowLimit)
+
+		queryCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		var (
+			baseRows, compRows []map[string]any
+			baseErr, compErr   error
+			wg                 sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			baseRows, baseErr = runQueryRange(queryCtx, client, cfg, pipeline, baseStart, baseEnd, rowLimit, args.Region)
+			if baseErr != nil {
+				cancel()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			compRows, compErr = runQueryRange(queryCtx, client, cfg, pipeline, compStart, compEnd, rowLimit, args.Region)
+			if compErr != nil {
+				cancel()
+			}
+		}()
+		wg.Wait()
+
+		if baseErr != nil {
+			return utils.ToolErrorResult(fmt.Sprintf("failed to fetch baseline profile: %v", baseErr)), nil, nil
+		}
+		if compErr != nil {
+			return utils.ToolErrorResult(fmt.Sprintf("failed to fetch comparison profile: %v", compErr)), nil, nil
+		}
+
+		baseFns := FoldToTopFunctions(mapFlamegraphRows(baseRows))
+		compFns := FoldToTopFunctions(mapFlamegraphRows(compRows))
+		baseTotal := getProfileTotalSamples(baseFns)
+		compTotal := getProfileTotalSamples(compFns)
+
+		diffs := computeFunctionDiffs(baseFns, compFns, topN)
+		summary := buildDiffSummaryText(filters.Service, string(filters.ProfileType), diffs, baseTotal, compTotal)
+
+		result, err := jsonResult(map[string]any{
+			"service":          filters.Service,
+			"profile_type":     string(filters.ProfileType),
+			"baseline_start":   baseStart.UTC().Format(time.RFC3339),
+			"baseline_end":     baseEnd.UTC().Format(time.RFC3339),
+			"comparison_start": compStart.UTC().Format(time.RFC3339),
+			"comparison_end":   compEnd.UTC().Format(time.RFC3339),
+			"baseline_total":   baseTotal,
+			"comparison_total": compTotal,
+			"truncated":        len(baseRows) >= rowLimit || len(compRows) >= rowLimit,
+			"summary":          summary,
+			"functions":        diffs,
+		})
+		return withProfilesLink(result, cfg, profilesLinkInput{Start: compStart, End: compEnd, Filters: filters, RawProfileType: args.ProfileType, Tab: profileTabTopFunctions}), nil, err
+	}
+}
+
+func resolveDiffWindow(label, startISO, endISO string) (time.Time, time.Time, error) {
+	if strings.TrimSpace(startISO) == "" || strings.TrimSpace(endISO) == "" {
+		return time.Time{}, time.Time{}, fmt.Errorf("%s_start_time_iso and %s_end_time_iso are required", label, label)
+	}
+	return utils.GetTimeRange(map[string]any{
+		"start_time_iso": startISO,
+		"end_time_iso":   endISO,
+	}, DefaultLookbackMinutes)
+}
+
+func computeFunctionDiffs(baseFns, compFns []TopFunction, topN int) []DiffFunction {
+	byName := make(map[string]*DiffFunction, len(baseFns)+len(compFns))
+	for _, fn := range baseFns {
+		byName[fn.Name] = &DiffFunction{
+			Name:         fn.Name,
+			BaselineSelf: fn.SelfSamples,
+			BaselinePct:  fn.SelfPercent,
+		}
+	}
+	for _, fn := range compFns {
+		entry, ok := byName[fn.Name]
+		if !ok {
+			entry = &DiffFunction{Name: fn.Name}
+			byName[fn.Name] = entry
+		}
+		entry.ComparisonSelf = fn.SelfSamples
+		entry.ComparisonPct = fn.SelfPercent
+	}
+
+	out := make([]DiffFunction, 0, len(byName))
+	for _, entry := range byName {
+		entry.DeltaSelf = entry.ComparisonSelf - entry.BaselineSelf
+		entry.DeltaPct = entry.ComparisonPct - entry.BaselinePct
+		out = append(out, *entry)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		pi := math.Abs(out[i].DeltaPct)
+		pj := math.Abs(out[j].DeltaPct)
+		if pi != pj {
+			return pi > pj
+		}
+		si := math.Abs(out[i].DeltaSelf)
+		sj := math.Abs(out[j].DeltaSelf)
+		if si != sj {
+			return si > sj
+		}
+		return out[i].Name < out[j].Name
+	})
+
+	if topN > 0 && len(out) > topN {
+		out = out[:topN]
+	}
+	return out
+}
+
+func buildDiffSummaryText(service, profileType string, diffs []DiffFunction, baseTotal, compTotal float64) string {
+	if len(diffs) == 0 {
+		return fmt.Sprintf("No %s profile samples found for %q in either window.", profileType, service)
+	}
+	top := diffs[0]
+	direction := "increased"
+	if top.DeltaPct < 0 {
+		direction = "decreased"
+	}
+	return fmt.Sprintf(
+		"Largest %s shift for %s: %s %s by %.1f pp (%.1f%% -> %.1f%%; totals %.0f -> %.0f).",
+		profileType,
+		service,
+		top.Name,
+		direction,
+		math.Abs(top.DeltaPct),
+		top.BaselinePct,
+		top.ComparisonPct,
+		baseTotal,
+		compTotal,
+	)
+}
