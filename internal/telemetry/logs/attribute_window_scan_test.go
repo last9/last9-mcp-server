@@ -232,3 +232,54 @@ func attributeScanServer(t *testing.T, response func(start, end int64, series bo
 func unixTime(sec int64) time.Time {
 	return time.Unix(sec, 0)
 }
+
+func TestGetLogAttributesForPipelineKeepsFieldsForRowsWithEmptyBody(t *testing.T) {
+	server := attributeScanServer(t, func(_, _ int64, series bool) string {
+		if series {
+			return `{"status":"success","data":[{"service":"batch","severity":"INFO","body":""}]}`
+		}
+		return streamsAPIResponse([]logValue{{Timestamp: "1767227400000000000", Message: ""}})
+	})
+	t.Cleanup(server.Close)
+
+	result, _, err := NewGetLogAttributesForPipelineHandler(server.Client(), testAttrConfig(server.URL))(
+		context.Background(), &mcp.CallToolRequest{}, sparseServicePipelineArgs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(text, "No rows matched the pipeline") || !strings.Contains(text, "SeverityText") {
+		t.Fatalf("a sampled row with an empty Body must count as a match: %s", text)
+	}
+}
+
+func TestGetLogAttributesForPipelineReportsSamplingFailureAsUnavailable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == constants.EndpointLogsSeries {
+			_, _ = io.WriteString(w, `{"status":"success","data":[{"service":"batch","severity":"INFO","body":""}]}`)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+
+	result, _, err := NewGetLogAttributesForPipelineHandler(server.Client(), testAttrConfig(server.URL))(
+		context.Background(), &mcp.CallToolRequest{}, sparseServicePipelineArgs())
+	if err == nil {
+		t.Fatalf("sampling failure without other match evidence must not succeed: %s", result.Content[0].(*mcp.TextContent).Text)
+	}
+	if !strings.Contains(err.Error(), "503") {
+		t.Fatalf("error should carry the upstream status: %v", err)
+	}
+}
+
+func sparseServicePipelineArgs() GetLogAttributesForPipelineArgs {
+	return GetLogAttributesForPipelineArgs{
+		Pipeline: []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{
+			"$and": []interface{}{map[string]interface{}{"$eq": []interface{}{"ServiceName", "batch"}}},
+		}}},
+		StartTimeISO: "2026-01-01T00:00:00Z",
+		EndTimeISO:   "2026-01-01T01:00:00Z",
+	}
+}
