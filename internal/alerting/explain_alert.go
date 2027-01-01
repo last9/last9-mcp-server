@@ -99,14 +99,14 @@ func resolveExplainAlertWindow(args ExplainAlertArgs) (int64, int64, error) {
 
 func collectExplainAlertBundle(ctx context.Context, deps explainAlertDeps) map[string]any {
 	var (
-		mu              sync.Mutex
-		wg              sync.WaitGroup
-		ruleState       any
-		correlated      []AlertRuleData
-		changes         any
-		serviceDevs     any
-		traceDevs       any
-		warnings        []string
+		mu          sync.Mutex
+		wg          sync.WaitGroup
+		ruleState   any
+		correlated  []AlertRuleData
+		changes     any
+		serviceDevs any
+		traceDevs   any
+		warnings    []string
 	)
 	addWarning := func(msg string) {
 		mu.Lock()
