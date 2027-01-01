@@ -631,6 +631,9 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if _, err := ValidateEventArguments(descriptor, params.Arguments); err != nil {
 		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
 	}
+	if params.MaxAgeMs < 0 {
+		return nil, NewEventsError(CodeInvalidParams, "maxAgeMs must be non-negative")
+	}
 	canonicalArgs, err := canonicalizeArguments(params.Arguments)
 	if err != nil {
 		return nil, NewEventsError(CodeInvalidParams, err.Error())
@@ -699,11 +702,15 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 			}
 			initialCursor = started
 		} else {
-			_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), callerOwner)
+			now := m.now()
+			state, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, now, callerOwner)
 			if err != nil {
 				return nil, err
 			}
-			if expired {
+			// SEP-3415 lets a server honor a maxAgeMs floor past the cursor by
+			// resetting to now and reporting the gap, as for an expired cursor.
+			pastFloor := params.MaxAgeMs > 0 && cursorPosition(state).Before(maxAgeFloor(now, params.MaxAgeMs))
+			if expired || pastFloor {
 				truncated = true
 				started, err := m.startingCursor(ctx, descriptor, "", params)
 				if err != nil {
