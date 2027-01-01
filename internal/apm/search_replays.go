@@ -18,7 +18,7 @@ type SearchReplayStepArgs struct {
 	Method      string `json:"method,omitempty" jsonschema:"HTTP method"`
 	StatusClass string `json:"status_class,omitempty" jsonschema:"HTTP status class e.g. 5xx"`
 	ErrorClass  string `json:"error_class,omitempty" jsonschema:"Error class name; literal, optional trailing *"`
-	WithinMS    int64  `json:"within_ms,omitempty" jsonschema:"Max ms after previous step (not on step 1)"`
+	WithinMS    *int64 `json:"within_ms,omitempty" jsonschema:"Max ms after previous step (not on step 1)"`
 }
 
 type SearchReplaysArgs struct {
