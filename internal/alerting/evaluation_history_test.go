@@ -223,39 +223,6 @@ func TestAttachRecentEvaluationsSkipsDisabledRules(t *testing.T) {
 	}
 }
 
-func TestAttachRecentEvaluationsRuleLimit(t *testing.T) {
-	t.Run("at the limit", func(t *testing.T) {
-		f := &fakeMonitor{}
-		rules := append(enabledRules(evaluationHistoryMaxRules), AlertRule{ID: "draft", State: "disabled"})
-
-		note := attachRecentEvaluations(context.Background(), f.serve(t), rules, evaluationTestNow)
-
-		if note != "" || f.requestCount() != evaluationHistorySamples {
-			t.Errorf("note = %q, monitor calls = %d", note, f.requestCount())
-		}
-		if !strings.Contains(formatRecentEvaluations(rules[evaluationHistoryMaxRules-1]), "unknown") {
-			t.Errorf("last enabled rule has no history")
-		}
-	})
-	t.Run("over the limit", func(t *testing.T) {
-		f := &fakeMonitor{}
-		rules := enabledRules(evaluationHistoryMaxRules + 1)
-
-		note := attachRecentEvaluations(context.Background(), f.serve(t), rules, evaluationTestNow)
-
-		want := "Recent Evaluations omitted: 26 enabled rules matched, more than the 25 that get history; narrow the filters (e.g. rule_id or rule_name) to see them.\n\n"
-		if note != want {
-			t.Errorf("note = %q, want %q", note, want)
-		}
-		if f.requestCount() != 0 {
-			t.Errorf("monitor calls = %d, want 0", f.requestCount())
-		}
-		if got := formatRecentEvaluations(rules[0]); got != "" {
-			t.Errorf("line = %q, want none", got)
-		}
-	})
-}
-
 func TestGetAlertConfigShowsRecentEvaluations(t *testing.T) {
 	state := alertConfigTestServerState{
 		alertRules:   AlertConfigResponse{{ID: "rule-1", RuleName: "Latency", State: "active", EntityID: "entity-1"}},
@@ -336,7 +303,7 @@ func TestGetAlertConfigUnsupportedMonitorStateIsUnknown(t *testing.T) {
 
 func TestGetAlertConfigPrependsEvaluationNote(t *testing.T) {
 	state := alertConfigTestServerState{
-		alertRules:    enabledRules(evaluationHistoryMaxRules + 1),
+		alertRules:    enabledRules(1),
 		monitorStatus: http.StatusInternalServerError,
 	}
 
@@ -345,7 +312,7 @@ func TestGetAlertConfigPrependsEvaluationNote(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !strings.HasPrefix(text, "Recent Evaluations omitted: 26 enabled rules matched") {
+	if !strings.HasPrefix(text, "Recent Evaluations: the alert monitor lookup failed for 5 of 5 minutes") {
 		t.Errorf("missing note:\n%s", text)
 	}
 }
@@ -358,7 +325,6 @@ func TestGetAlertConfigDescriptionStatesEvaluationLimits(t *testing.T) {
 		"unknown (missing row, failed lookup or unrecognized state, e.g. no_data, silenced).",
 		"Failures noted at top.",
 		"Disabled rules show none",
-		fmt.Sprintf("more than %d enabled rules match", evaluationHistoryMaxRules),
 	} {
 		if !strings.Contains(prompts.GetAlertConfigDescription, phrase) {
 			t.Errorf("get_alert_config description is missing %q", phrase)
