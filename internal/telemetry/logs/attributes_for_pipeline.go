@@ -656,11 +656,16 @@ func fetchLogSeriesFieldNames(ctx context.Context, client *http.Client, cfg mode
 
 // discoverLogAttributes returns indexed plus body-derived attributes for a
 // pipeline, using the same merge rules as get_log_attributes_for_pipeline.
-func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.Config, pipeline []map[string]interface{}, startSec, endSec int64, index string, queryParams url.Values) ([]LogAttribute, error) {
+// admission gates the body sample, the one log scan discovery runs; nil runs it unchecked.
+func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.Config, pipeline []map[string]interface{}, startSec, endSec int64, index string, queryParams url.Values, admission *scanAdmission) ([]LogAttribute, error) {
 	sampleCtx, cancelSampling := context.WithCancel(ctx)
 	defer cancelSampling()
 	bodyCh := make(chan []LogAttribute, 1)
 	go func() {
+		if !admission.admitSample(sampleCtx, pipeline, startSec*1000, endSec*1000, index) {
+			bodyCh <- nil
+			return
+		}
 		bodyCh <- sampleBodyDerivedAttributes(sampleCtx, client, cfg, pipeline, startSec, endSec, index)
 	}()
 
@@ -753,7 +758,7 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 			queryParams.Set("index", resolvedIndex.QueryParam)
 		}
 
-		out, err := discoverLogAttributes(ctx, client, samplingCfg, validatedPipeline, startTime, endTime, resolvedIndex.QueryParam, queryParams)
+		out, err := discoverLogAttributes(ctx, client, samplingCfg, validatedPipeline, startTime, endTime, resolvedIndex.QueryParam, queryParams, nil)
 		if err != nil {
 			return nil, nil, withRequestedIndex(args.Index, err)
 		}

@@ -49,7 +49,7 @@ func DiscoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 		"type":  "filter",
 		"query": map[string]interface{}{"$and": []interface{}{map[string]interface{}{"$eq": []interface{}{"ServiceName", scope.Service}}}},
 	}}
-	return discoverLogAttributes(ctx, client, cfg, pipeline, startTime, endTime, "", queryParams)
+	return discoverLogAttributes(ctx, client, cfg, pipeline, startTime, endTime, "", queryParams, nil)
 }
 
 // logAttributeWindow resolves an attribute-discovery window in Unix seconds,

@@ -111,7 +111,7 @@ func NewGetLogsHandler(client *http.Client, cfg models.Config) func(context.Cont
 		result, err := handleLogJSONQuery(ctx, client, requestCfg, getLogsQuery{
 			req: req, args: args, index: resolvedIndex, startTime: startTime, endTime: endTime,
 			includeOutcomeSummary: !guardrailModeActive(requestCfg.QueryGuardrail.Mode), guardrailVerdict: verdict,
-			attributeCache: attributeCache,
+			attributeCache: attributeCache, discoveryAdmission: newScanAdmission(guard, req, "get_logs"),
 		})
 		if err != nil {
 			return nil, nil, err
@@ -175,12 +175,15 @@ type getLogsQuery struct {
 	includeOutcomeSummary bool
 	guardrailVerdict      guardrail.Verdict
 	attributeCache        *attributeDiscoveryCache
+	// discoveryAdmission admits attribute-discovery samples, which the verdict's plan cannot
+	// include: whether they run depends on the discovery cache.
+	discoveryAdmission *scanAdmission
 }
 
 func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, q getLogsQuery) (*mcp.CallToolResult, error) {
 	req, args, resolvedIndex, startTime, endTime := q.req, q.args, q.index, q.startTime, q.endTime
 	args.Index = resolvedIndex.QueryParam
-	check := unparsedAttributeCheck{client: client, cfg: cfg, stages: args.LogjsonQuery, startMs: startTime, endMs: endTime, index: resolvedIndex.QueryParam}
+	check := unparsedAttributeCheck{client: client, cfg: cfg, stages: args.LogjsonQuery, startMs: startTime, endMs: endTime, index: resolvedIndex.QueryParam, admission: q.discoveryAdmission}
 	if rejection := q.attributeCache.check(ctx, check); rejection != nil {
 		return rejection, nil
 	}
@@ -225,6 +228,7 @@ func handleLogJSONQuery(ctx context.Context, client *http.Client, cfg models.Con
 	}
 	endProcess := utils.StartToolPhase(ctx, "get_logs", "post_process")
 	q.guardrailVerdict.AddHints(&env)
+	q.discoveryAdmission.addHints(&env)
 	addGetLogsHints(cfg, args, result, &env)
 	defaultWindow := args.StartTimeISO == "" && args.EndTimeISO == "" && args.LookbackMinutes == 0
 	if defaultWindow {
