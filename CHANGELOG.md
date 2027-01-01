@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `create_notification_channel` now supports Microsoft Teams (`type: "msteams"`) in Incoming Webhook mode (HTTPS `destination` on a `*.logic.azure.com`, `*.api.powerplatform.com` or `*.webhook.office.com` host) and Teams App mode (`msteams_app_mode: true` with a `19:...@thread.tacv2` or `19:...@thread.skype` thread channel `destination` and optional `msteams_team_id`), plus `user|<Entra user object GUID>|<name>` and `tag|<id>|<name>` values in `mention_handles` (#1088).
 
+### Changed
+- Cut per-request overhead on the tool-call and stdio paths without changing tool schemas, error text or middleware order: tool argument middleware dispatches by tool name instead of running every tool's check, argument key sets and integer checks no longer rebuild per call, `get_service_logs` service-name retries skip JSON round-trips, and stdio reads decode each line once with the SDK's decoder (instead of four parses) through a 64 KiB buffer (#1013).
+
 ## [0.29.0] - 2026-12-31
 
 ### Added
