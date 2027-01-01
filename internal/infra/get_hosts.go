@@ -63,13 +63,13 @@ func NewGetHostsHandler(client *http.Client, cfg models.Config) func(context.Con
 		}
 
 		var (
-			wg        sync.WaitGroup
-			unameRes  []prom.InstantSeries
-			cpuRes    []prom.InstantSeries
-			memRes    []prom.InstantSeries
-			unameErr  error
-			cpuErr    error
-			memErr    error
+			wg       sync.WaitGroup
+			unameRes []prom.InstantSeries
+			cpuRes   []prom.InstantSeries
+			memRes   []prom.InstantSeries
+			unameErr error
+			cpuErr   error
+			memErr   error
 		)
 		wg.Add(3)
 		go func() {

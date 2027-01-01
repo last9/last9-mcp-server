@@ -14,7 +14,6 @@ import (
 
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/apm"
-	"last9-mcp/internal/infra"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/change_events"
 	"last9-mcp/internal/changeimpact"
@@ -25,6 +24,7 @@ import (
 	"last9-mcp/internal/docs"
 	"last9-mcp/internal/feedback"
 	"last9-mcp/internal/grafana"
+	"last9-mcp/internal/infra"
 	"last9-mcp/internal/knowledge"
 	"last9-mcp/internal/loops"
 	"last9-mcp/internal/models"
@@ -1172,6 +1172,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.AnalyzeChangeImpactDescription,
 	}, changeimpact.NewAnalyzeChangeImpactHandler(client, cfg)))
 
+	// Register database discovery tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_databases",
 		Annotations: readOnlyTool("Get Databases"),
