@@ -467,3 +467,25 @@ func newSuggestTestServer(
 		}
 	}))
 }
+
+func TestPrepareArgumentsAcceptsTextAlias(t *testing.T) {
+	got, err := PrepareArguments(json.RawMessage(`{"text":"checkout-api","type":"service"}`))
+	if err != nil {
+		t.Fatalf("PrepareArguments returned error: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(got, &fields); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	if fields["query"] != "checkout-api" {
+		t.Fatalf("query = %v, want checkout-api", fields["query"])
+	}
+	if _, ok := fields["text"]; ok {
+		t.Fatalf("text key was not removed: %v", fields)
+	}
+
+	_, err = PrepareArguments(json.RawMessage(`{"text":"checkout-api","query":"payment-api"}`))
+	if err == nil || !strings.Contains(err.Error(), "conflicting arguments") {
+		t.Fatalf("expected conflict error, got %v", err)
+	}
+}

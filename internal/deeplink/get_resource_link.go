@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"last9-mcp/internal/models"
@@ -15,7 +16,8 @@ import (
 
 // GetResourceLinkArgs holds input arguments for get_resource_link.
 type GetResourceLinkArgs struct {
-	ResourceType    string            `json:"resource_type" jsonschema:"(Required) Resource type"`
+	ResourceType    string            `json:"resource_type,omitempty" jsonschema:"Resource type"`
+	Target          string            `json:"target,omitempty" jsonschema:"v1 target"`
 	ID              string            `json:"id,omitempty" jsonschema:"Resource ID"`
 	TraceID         string            `json:"trace_id,omitempty" jsonschema:"32-hex trace ID"`
 	SpanID          string            `json:"span_id,omitempty" jsonschema:"16-hex span ID"`
@@ -24,12 +26,13 @@ type GetResourceLinkArgs struct {
 	Query           string            `json:"query,omitempty" jsonschema:"PromQL query"`
 	Index           string            `json:"index,omitempty" jsonschema:"Log index"`
 	PipelineJSON    string            `json:"pipeline_json,omitempty" jsonschema:"Pipeline JSON array"`
-	StartTimeISO    string            `json:"start_time_iso,omitempty" jsonschema:"Start RFC3339"`
-	EndTimeISO      string            `json:"end_time_iso,omitempty" jsonschema:"End RFC3339"`
-	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Minutes >= 1"`
-	Params          map[string]string `json:"params,omitempty" jsonschema:"Keys per resource_type, see description"`
+	StartTimeISO    string            `json:"start_time_iso,omitempty" jsonschema:"RFC3339"`
+	EndTimeISO      string            `json:"end_time_iso,omitempty" jsonschema:"RFC3339"`
+	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Min >= 1"`
+	Params          map[string]string `json:"params,omitempty" jsonschema:"Params"`
 }
 
+// allowedResourceLinkParams are the params keys resource_type links read.
 var allowedResourceLinkParams = map[string]bool{
 	"group_id":     true,
 	"group_name":   true,
@@ -41,6 +44,27 @@ var allowedResourceLinkParams = map[string]bool{
 	"namespace":    true,
 	"cluster":      true,
 	"runtime":      true,
+}
+
+// targetResourceLinkParams are the params keys target links pass to /open/v1;
+// BuildOpenV1Link then rejects any key the target's catalog entry does not allow.
+var targetResourceLinkParams = map[string]bool{
+	"cluster":            true,
+	"operation":          true,
+	"chart":              true,
+	"signal":             true,
+	"series":             true,
+	"operation_type":     true,
+	"operation_name":     true,
+	"operation_value":    true,
+	"net_peer_name":      true,
+	"db_system":          true,
+	"host":               true,
+	"source":             true,
+	"check_id":           true,
+	"agent":              true,
+	"exception_type":     true,
+	"exception_type_ref": true,
 }
 
 // ResourceLinkResult is returned by get_resource_link.
@@ -72,14 +96,29 @@ func NewGetResourceLinkHandler(cfg models.Config) func(context.Context, *mcp.Cal
 	}
 }
 
-func validateResourceLinkParams(params map[string]string) error {
+func validateResourceLinkParams(params map[string]string, allowed map[string]bool) error {
 	for key := range params {
-		if !allowedResourceLinkParams[key] {
-			return fmt.Errorf("unsupported params key %q", key)
+		if allowed[key] {
+			continue
 		}
+		if topLevelResourceLinkArgs[key] {
+			return fmt.Errorf("unsupported params key %q; pass %s as a top-level argument", key, key)
+		}
+		return fmt.Errorf("unsupported params key %q", key)
 	}
 	return nil
 }
+
+// topLevelResourceLinkArgs are the JSON names of GetResourceLinkArgs fields.
+var topLevelResourceLinkArgs = func() map[string]bool {
+	names := map[string]bool{}
+	fields := reflect.TypeFor[GetResourceLinkArgs]()
+	for i := range fields.NumField() {
+		name, _, _ := strings.Cut(fields.Field(i).Tag.Get("json"), ",")
+		names[name] = true
+	}
+	return names
+}()
 
 func paramValue(params map[string]string, key string) string {
 	if params == nil {
@@ -98,11 +137,14 @@ func firstNonEmpty(values ...string) string {
 }
 
 func buildResourceLinkURL(builder *Builder, args GetResourceLinkArgs) (string, string, error) {
+	if target := strings.TrimSpace(args.Target); target != "" {
+		return buildTargetResourceLinkURL(builder, target, args)
+	}
 	resourceType := strings.ToLower(strings.TrimSpace(args.ResourceType))
 	if resourceType == "" {
-		return "", "", fmt.Errorf("resource_type is required")
+		return "", "", fmt.Errorf("resource_type or target is required")
 	}
-	if err := validateResourceLinkParams(args.Params); err != nil {
+	if err := validateResourceLinkParams(args.Params, allowedResourceLinkParams); err != nil {
 		return "", "", err
 	}
 
@@ -125,6 +167,63 @@ func buildResourceLinkURL(builder *Builder, args GetResourceLinkArgs) (string, s
 		return "", "", fmt.Errorf("could not build link for resource_type %q", resourceType)
 	}
 	return resourceType, targetURL, nil
+}
+
+func buildTargetResourceLinkURL(builder *Builder, target string, args GetResourceLinkArgs) (string, string, error) {
+	if err := validateResourceLinkParams(args.Params, targetResourceLinkParams); err != nil {
+		return "", "", err
+	}
+	fromMs, toMs, err := parseOptionalResourceTimeWindow(args)
+	if err != nil {
+		return "", "", err
+	}
+	params := nonEmptyMap(map[string]string{
+		"service":            args.Service,
+		"env":                APMCatalogEnvExact(args.Env),
+		"operation":          paramValue(args.Params, "operation"),
+		"chart":              paramValue(args.Params, "chart"),
+		"signal":             paramValue(args.Params, "signal"),
+		"cluster":            paramValue(args.Params, "cluster"),
+		"operation_type":     paramValue(args.Params, "operation_type"),
+		"operation_name":     paramValue(args.Params, "operation_name"),
+		"operation_value":    paramValue(args.Params, "operation_value"),
+		"net_peer_name":      paramValue(args.Params, "net_peer_name"),
+		"db_system":          paramValue(args.Params, "db_system"),
+		"host":               paramValue(args.Params, "host"),
+		"source":             paramValue(args.Params, "source"),
+		"check_id":           paramValue(args.Params, "check_id"),
+		"agent":              paramValue(args.Params, "agent"),
+		"exception_type":     paramValue(args.Params, "exception_type"),
+		"exception_type_ref": paramValue(args.Params, "exception_type_ref"),
+	})
+	var series []string
+	if rawSeries := paramValue(args.Params, "series"); rawSeries != "" {
+		for _, item := range strings.Split(rawSeries, ",") {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				series = append(series, trimmed)
+			}
+		}
+	}
+	targetURL, err := builder.BuildOpenV1Link(OpenV1Request{
+		Target: target,
+		Params: params,
+		Series: series,
+		FromMs: fromMs,
+		ToMs:   toMs,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return target, targetURL, nil
+}
+
+func parseOptionalResourceTimeWindow(args GetResourceLinkArgs) (int64, int64, error) {
+	if strings.TrimSpace(args.StartTimeISO) == "" &&
+		strings.TrimSpace(args.EndTimeISO) == "" &&
+		args.LookbackMinutes == 0 {
+		return 0, 0, nil
+	}
+	return parseResourceTimeWindow(args)
 }
 
 type timeRangeMs struct {

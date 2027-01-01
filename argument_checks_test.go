@@ -769,3 +769,60 @@ func TestServiceSummaryRefusesDifferentServiceArguments(t *testing.T) {
 		t.Errorf("matching service arguments = %s, %v; want %s", got, err, want)
 	}
 }
+
+func TestLogDiscoveryRejectsLogJSONQueryWithHint(t *testing.T) {
+	session := newInMemoryClientSession(t)
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name:      "get_log_attributes_for_pipeline",
+		Arguments: json.RawMessage(`{"logjson_query":[{"type":"filter","query":{"$eq":["ServiceName","example"]}}]}`),
+	})
+	assertToolError(t, result, toolErrorExpectation{
+		contains: []string{`unexpected additional properties ["logjson_query"]`, "Use pipeline for the filter stages that scope attribute discovery."},
+	})
+}
+
+func TestPromqlRangeQueryAcceptsStepSecondsAlias(t *testing.T) {
+	got, err := preparePromqlRangeArguments(json.RawMessage(`{"query":"up","step_seconds":60}`))
+	if err != nil {
+		t.Fatalf("preparePromqlRangeArguments returned error: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(got, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["step"] != float64(60) {
+		t.Fatalf("step = %v, want 60", fields["step"])
+	}
+	if _, ok := fields["step_seconds"]; ok {
+		t.Fatalf("step_seconds was not removed: %v", fields)
+	}
+
+	gotSame, err := preparePromqlRangeArguments(json.RawMessage(`{"query":"up","step":60,"step_seconds":60}`))
+	if err != nil {
+		t.Fatalf("matching step and step_seconds failed: %v", err)
+	}
+	var sameFields map[string]any
+	if err := json.Unmarshal(gotSame, &sameFields); err != nil {
+		t.Fatal(err)
+	}
+	if sameFields["step"] != float64(60) {
+		t.Fatalf("step = %v, want 60", sameFields["step"])
+	}
+
+	_, err = preparePromqlRangeArguments(json.RawMessage(`{"query":"up","step":30,"step_seconds":60}`))
+	if err == nil || !strings.Contains(err.Error(), `conflicting arguments "step_seconds" and "step"`) {
+		t.Fatalf("expected conflict error, got %v", err)
+	}
+}
+
+func TestPromqlLabelsMetricHint(t *testing.T) {
+	session := newInMemoryClientSession(t)
+	result := callRegisteredTool(t, session, &mcp.CallToolParams{
+		Name:      "prometheus_labels",
+		Arguments: json.RawMessage(`{"metric":"secret_metric_name"}`),
+	})
+	assertToolError(t, result, toolErrorExpectation{
+		contains: []string{`unexpected additional properties ["metric"]`, "Use match_query with a PromQL selector instead"},
+		absent:   []string{"secret_metric_name"},
+	})
+}
