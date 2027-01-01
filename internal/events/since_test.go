@@ -171,7 +171,7 @@ func TestSinceRejectsAnyFutureTimestamp(t *testing.T) {
 			_, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
 				Name:     EventInvestigationCompleted,
 				Since:    since,
-				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 			})
 			assertSinceAccepted(t, err, !tc.wantErr)
 		})
