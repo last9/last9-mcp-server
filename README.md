@@ -256,6 +256,35 @@ The NPM route is easier on Windows — no path management.
 
 </details>
 
+### Deep-Link Targets (`/open/v1`)
+
+`get_resource_link` builds offline versioned `/v2/organizations/{org}/open/v1` URLs from a `target` and typed fields (with `service`, `env`, and RFC3339 `start_time_iso`/`end_time_iso` or `lookback_minutes` top-level, and surface parameters under `params`). Legacy `resource_type` links remain supported unchanged.
+
+| Target | Required | Optional |
+| --- | --- | --- |
+| `service.overview`, `service.operations` | `service` | `env`, `params.cluster`, time window |
+| `service.chart` | `service`, `params.chart` | `params.signal`, `params.series`, `env`, `params.cluster`, time window |
+| `operation.detail` | `service`, `params.operation` | `params.operation_type`, `params.operation_name`, `params.operation_value`, `params.net_peer_name`, `env`, `params.cluster`, time window |
+| `operation.chart` | `service`, `params.operation`, `params.chart` | `params.signal`, `params.series`, operation identity params, `env`, `params.cluster`, time window |
+| `exceptions.overview`, `exceptions.chart` | none (`params.chart` for chart) | `service`, `env`, `params.operation`, `params.operation_type`, `params.exception_type`, `params.exception_type_ref`, `params.signal`, `params.series`, `params.cluster`, time window |
+| `database.detail`, `database.chart` | `params.db_system`, `params.host`, `params.source` (`params.chart` for chart) | `params.signal`, `params.series`, `params.cluster`, time window |
+| `synthetic.detail`, `synthetic.chart` | `params.check_id` (`params.chart` for chart) | `params.signal`, `params.series`, `params.cluster`, time window |
+| `llm.overview`, `llm.chart` | none (`params.chart` for chart) | `env`, `params.signal`, `params.series`, `params.cluster`, time window |
+| `coding_agents.overview`, `coding_agents.chart` | none (`params.chart` for chart) | `params.agent`, `params.signal`, `params.series`, `params.cluster`, time window |
+
+Example:
+
+```json
+{
+  "target": "service.chart",
+  "service": "checkout",
+  "env": "prod",
+  "params": { "chart": "response_time", "signal": "response_time_p95", "cluster": "c1" },
+  "start_time_iso": "2026-12-14T10:40:00Z",
+  "end_time_iso": "2026-12-28T10:40:00Z"
+}
+```
+
 ### Environment Variables
 
 | Variable                     | Default              | Description |
