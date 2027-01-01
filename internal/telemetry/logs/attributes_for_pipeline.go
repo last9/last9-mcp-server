@@ -788,7 +788,9 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 			BaseQuery:      queryParams,
 		})
 		if err != nil {
-			return nil, nil, withRequestedIndex(args.Index, err)
+			return nil, nil, diagnoseRequestedIndexError(ctx, requestedIndexContext{
+				client: client, cfg: samplingCfg, index: args.Index,
+			}, err)
 		}
 
 		payload, err := json.MarshalIndent(discovery, "", "  ")

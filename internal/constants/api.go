@@ -65,6 +65,10 @@ const (
 	// upstream request it makes (chunks, probes, follow-ups).
 	ToolCallTimeout = DefaultHTTPTimeout
 
+	// HTTPWriteTimeout starts when request headers are read, so it must outlive
+	// ToolCallTimeout for the server to write the deadline error response.
+	HTTPWriteTimeout = ToolCallTimeout + 15*time.Second
+
 	// LogSearchTimeout bounds one server-side log search. Well under
 	// LogToolTimeoutBudget so a slow body search fails fast with narrowing advice
 	// instead of holding the agent for the full client timeout.
