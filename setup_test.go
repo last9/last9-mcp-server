@@ -1,0 +1,166 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestBuildSetupURL(t *testing.T) {
+	cases := []struct {
+		name         string
+		opts         setupOptions
+		wantPath     string
+		wantRef      string
+		wantToolsets string
+		wantReadOnly string
+	}{
+		{
+			name:         "default universal investigate",
+			opts:         setupOptions{toolsets: "investigate"},
+			wantPath:     "/api/mcp",
+			wantRef:      "cli-setup",
+			wantToolsets: "investigate",
+		},
+		{
+			name:         "org scoped read-only all toolsets",
+			opts:         setupOptions{orgSlug: "acme corp", toolsets: "all", readOnly: true},
+			wantPath:     "/api/v4/organizations/acme%20corp/mcp",
+			wantRef:      "cli-setup",
+			wantReadOnly: "true",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := buildSetupURL(tc.opts)
+			parsed, err := url.Parse(raw)
+			if err != nil {
+				t.Fatalf("url.Parse(%q): %v", raw, err)
+			}
+			if parsed.EscapedPath() != tc.wantPath {
+				t.Fatalf("path = %q, want %q", parsed.EscapedPath(), tc.wantPath)
+			}
+			q := parsed.Query()
+			if q.Get("ref") != tc.wantRef {
+				t.Fatalf("ref = %q, want %q", q.Get("ref"), tc.wantRef)
+			}
+			if q.Get("toolsets") != tc.wantToolsets {
+				t.Fatalf("toolsets = %q, want %q", q.Get("toolsets"), tc.wantToolsets)
+			}
+			if q.Get("readonly") != tc.wantReadOnly {
+				t.Fatalf("readonly = %q, want %q", q.Get("readonly"), tc.wantReadOnly)
+			}
+		})
+	}
+}
+
+func TestUpsertJSONMCPServerPreservesExistingEntries(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".cursor", "mcp.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existing := `{"mcpServers":{"other":{"url":"https://other.example/mcp"}},"extra":true}`
+	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := upsertJSONMCPServer(path, map[string]any{"type": "http", "url": "https://app.last9.io/api/mcp?ref=cli-setup"})
+	if err != nil {
+		t.Fatalf("upsertJSONMCPServer: %v", err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["extra"] != true {
+		t.Fatalf("expected extra=true preserved, got %#v", got["extra"])
+	}
+	servers := got["mcpServers"].(map[string]any)
+	if _, ok := servers["other"]; !ok {
+		t.Fatalf("expected existing server 'other' preserved")
+	}
+	last9 := servers["last9"].(map[string]any)
+	if last9["url"] != "https://app.last9.io/api/mcp?ref=cli-setup" {
+		t.Fatalf("unexpected last9 entry: %#v", last9)
+	}
+}
+
+func TestDetectClients(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".codeium", "windsurf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	env := setupEnv{
+		homeDir: home,
+		stat:    os.Stat,
+		lookPath: func(bin string) (string, error) {
+			if bin == "claude" || bin == "codex" {
+				return "/usr/local/bin/" + bin, nil
+			}
+			return "", errors.New("not found")
+		},
+	}
+
+	got := strings.Join(detectClients(env), ",")
+	want := "claude-code,cursor,codex,windsurf"
+	if got != want {
+		t.Fatalf("detectClients = %q, want %q", got, want)
+	}
+}
+
+func TestExecuteSetupDryRunAndUnknownClient(t *testing.T) {
+	home := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	var ran []string
+	env := setupEnv{
+		homeDir:  home,
+		stat:     os.Stat,
+		lookPath: func(string) (string, error) { return "", errors.New("not found") },
+		runCmd: func(name string, args ...string) error {
+			ran = append(ran, name)
+			return nil
+		},
+		stdout: &stdout,
+		stderr: &stderr,
+	}
+
+	opts := setupOptions{
+		clientsRaw: "cursor,claude-code",
+		toolsets:   "investigate",
+		readOnly:   true,
+		skills:     true,
+		dryRun:     true,
+	}
+	if err := executeSetup(opts, env); err != nil {
+		t.Fatalf("executeSetup dry-run: %v", err)
+	}
+	if len(ran) != 0 {
+		t.Fatalf("dry-run executed commands: %v", ran)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".cursor", "mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf("dry-run wrote cursor config")
+	}
+	if !strings.Contains(stdout.String(), "readonly=true") {
+		t.Fatalf("expected readonly=true in output, got:\n%s", stdout.String())
+	}
+
+	if err := executeSetup(setupOptions{clientsRaw: "unknown"}, env); err == nil {
+		t.Fatal("expected error for unknown client")
+	}
+}
