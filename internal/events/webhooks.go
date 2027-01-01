@@ -332,6 +332,25 @@ func (s *MemorySubscriptionStore) allocateSubscriptionIDLocked(key subscriptionK
 	}
 }
 
+// keyedTargetLocked returns the ID a no-ID subscribe for key commits under:
+// the key's active subscription, else verifiedID while still free, else a
+// fresh ID. Callers must hold s.mu.
+func (s *MemorySubscriptionStore) keyedTargetLocked(key subscriptionKey, verifiedID string) (string, SubscriptionRecord, bool) {
+	if current, ok := s.findActiveByKeyLocked(key); ok {
+		return current.ID, current, true
+	}
+	if verifiedID != "" {
+		if _, occupied := s.activeLocked(verifiedID); !occupied {
+			return verifiedID, SubscriptionRecord{}, false
+		}
+	}
+	return s.allocateSubscriptionIDLocked(key), SubscriptionRecord{}, false
+}
+
+// maxKeyedVerifyAttempts bounds re-verification while overlapping subscribes
+// for one key keep moving its ID between verification and commit.
+const maxKeyedVerifyAttempts = 3
+
 func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record SubscriptionRecord) (SubscriptionRecord, error) {
 	canonicalArgs, err := canonicalizeArguments(record.Arguments)
 	if err != nil {
@@ -344,50 +363,56 @@ func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record Su
 		canonicalArgs: canonicalArgs,
 	}
 	explicitID := record.ID != ""
+	suppliedSecret := record.Secret
 	var existing SubscriptionRecord
 	var hasExisting bool
 	s.mu.Lock()
 	if explicitID {
 		existing, hasExisting = s.activeLocked(record.ID)
 	} else {
-		existing, hasExisting = s.findActiveByKeyLocked(key)
-		if hasExisting {
-			record.ID = existing.ID
-		} else {
-			record.ID = s.allocateSubscriptionIDLocked(key)
-		}
+		record.ID, existing, hasExisting = s.keyedTargetLocked(key, "")
 	}
 	s.mu.Unlock()
 	if explicitID && !hasExisting {
 		return SubscriptionRecord{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
-	}
-	if hasExisting && record.Secret == "" {
-		record.Secret = existing.Secret
-	}
-	if _, err := validateStandardWebhookSecret(record.Secret); err != nil {
-		return SubscriptionRecord{}, NewEventsError(CodeInvalidParams, err.Error())
-	}
-	if err := s.verifyChallenge(ctx, record); err != nil {
-		return SubscriptionRecord{}, NewEventsError(CodeCallbackEndpointError, err.Error(), map[string]string{"reason": "challenge_failed"})
 	}
 	if record.ExpiresAt.IsZero() {
 		record.ExpiresAt = s.now().Add(time.Hour)
 	}
 	record.RefreshBefore = record.ExpiresAt.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
 
-	s.mu.Lock()
-	var current SubscriptionRecord
-	var stillActive bool
-	if explicitID {
-		current, stillActive = s.activeLocked(record.ID)
-	} else {
-		current, stillActive = s.findActiveByKeyLocked(key)
-		if stillActive {
-			record.ID = current.ID
-		} else if _, occupied := s.activeLocked(record.ID); occupied {
-			record.ID = s.allocateSubscriptionIDLocked(key)
+	// The receiver keys the secret by the X-MCP-Subscription-Id it verified, so
+	// commit only under that ID: if an overlapping subscribe moved the key's ID
+	// meanwhile, verify again under the new one.
+	for attempt := 1; ; attempt++ {
+		record.Secret = suppliedSecret
+		if hasExisting && record.Secret == "" {
+			record.Secret = existing.Secret
 		}
+		if _, err := validateStandardWebhookSecret(record.Secret); err != nil {
+			return SubscriptionRecord{}, NewEventsError(CodeInvalidParams, err.Error())
+		}
+		if err := s.verifyChallenge(ctx, record); err != nil {
+			return SubscriptionRecord{}, NewEventsError(CodeCallbackEndpointError, err.Error(), map[string]string{"reason": "challenge_failed"})
+		}
+
+		s.mu.Lock()
+		if explicitID {
+			existing, hasExisting = s.activeLocked(record.ID)
+			break
+		}
+		var target string
+		target, existing, hasExisting = s.keyedTargetLocked(key, record.ID)
+		if target == record.ID {
+			break
+		}
+		s.mu.Unlock()
+		if attempt == maxKeyedVerifyAttempts {
+			return SubscriptionRecord{}, fmt.Errorf("subscription %q changed during verification; retry events/subscribe", record.ID)
+		}
+		record.ID = target
 	}
+	current, stillActive := existing, hasExisting
 	if stillActive {
 		sameEvent := current.EventName == record.EventName
 		if sameEvent && (record.preserveCursor || record.Cursor == "") {
