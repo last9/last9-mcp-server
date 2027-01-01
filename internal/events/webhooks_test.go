@@ -838,6 +838,201 @@ func TestWebhookOverlappingKeyedSubscribePreservesPendingEvents(t *testing.T) {
 	}
 }
 
+// A receiver stores each secret under the X-MCP-Subscription-Id it verified,
+// so the store must commit a keyed subscribe under the ID it verified, even
+// when an overlapping subscribe for the same key committed first.
+func TestWebhookOverlappingKeyedSubscribesCommitVerifiedID(t *testing.T) {
+	const (
+		secret0 = "whsec_YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE="
+		secretA = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+		secretB = "whsec_ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA="
+	)
+	cases := []struct {
+		name    string
+		edit    func(hookURL string) (name string, args json.RawMessage, url string)
+		failA   bool
+		sameIDs bool
+	}{
+		{name: "event edited", sameIDs: true, edit: func(hookURL string) (string, json.RawMessage, string) {
+			return EventInvestigationCompleted, nil, hookURL
+		}},
+		{name: "url edited", sameIDs: true, edit: func(hookURL string) (string, json.RawMessage, string) {
+			return EventAlertStateChanged, nil, hookURL + "/moved"
+		}},
+		{name: "arguments edited", sameIDs: true, edit: func(hookURL string) (string, json.RawMessage, string) {
+			return EventAlertStateChanged, json.RawMessage(`{"rule_name":"other"}`), hookURL
+		}},
+		{name: "first verification fails", failA: true, edit: func(hookURL string) (string, json.RawMessage, string) {
+			return EventInvestigationCompleted, nil, hookURL
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mu          sync.Mutex
+				ruleState   = "normal"
+				secretByID  = map[string]string{}
+				hold        = map[string]chan struct{}{}
+				started     = map[string]chan struct{}{}
+				delivered   = map[string]int{}
+				badDelivery []string
+			)
+			for _, s := range []string{secretA, secretB} {
+				hold[s] = make(chan struct{})
+				started[s] = make(chan struct{})
+			}
+			startedA, startedB := started[secretA], started[secretB]
+			releaseA, releaseB := hold[secretA], hold[secretB]
+
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				state := ruleState
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"timestamp": 1765965600,
+					"window":    900,
+					"alert_rules": []map[string]any{
+						{"rule_id": "rule-a", "rule_name": "rule-a", "state": state, "alerts": []any{}},
+					},
+				})
+			}))
+			t.Cleanup(upstream.Close)
+
+			signedBy := func(r *http.Request, body []byte, secret string) bool {
+				want, err := SignStandardWebhook(secret, r.Header.Get("webhook-id"), r.Header.Get("webhook-timestamp"), body)
+				return err == nil && want == r.Header.Get("webhook-signature")
+			}
+			receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				var msg map[string]any
+				if err := json.Unmarshal(body, &msg); err != nil {
+					t.Errorf("decode webhook body: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				subID := r.Header.Get("X-MCP-Subscription-Id")
+				if msg["type"] == "verification" {
+					var secret string
+					for _, s := range []string{secret0, secretA, secretB} {
+						if signedBy(r, body, s) {
+							secret = s
+						}
+					}
+					mu.Lock()
+					release, held := hold[secret]
+					delete(hold, secret)
+					mu.Unlock()
+					if held {
+						close(started[secret])
+						<-release
+					}
+					challenge := msg["challenge"].(string)
+					if tc.failA && secret == secretA {
+						challenge = "wrong"
+					} else {
+						mu.Lock()
+						secretByID[subID] = secret
+						mu.Unlock()
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]string{"challenge": challenge})
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if !signedBy(r, body, secretByID[subID]) {
+					badDelivery = append(badDelivery, subID)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				delivered[subID]++
+				w.WriteHeader(http.StatusAccepted)
+			}))
+			t.Cleanup(receiver.Close)
+
+			mgr := NewManager(upstream.Client(), testConfig(upstream.URL), nil)
+			store := NewMemorySubscriptionStore()
+			store.SetHTTPClientForTests(receiver.Client())
+			mgr.SetSubscriptionStoreForTests(store)
+			caller := verifiedCaller(t, callerClaims(map[string]any{"email": "a@example.test"}))
+			hookURL := receiver.URL + "/hook"
+
+			// Occupy the key's derived ID with a subscription edited to another key,
+			// so new subscribes for the original key get suffixed IDs.
+			original, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+				Name:     EventAlertStateChanged,
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret0},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			editName, editArgs, editURL := tc.edit(hookURL)
+			if _, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+				ID:        original.ID,
+				Name:      editName,
+				Arguments: editArgs,
+				Delivery:  DeliveryConfig{Mode: DeliveryModeWebhook, URL: editURL, Secret: secret0},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			type subResult struct {
+				res *SubscribeEventsResult
+				err error
+			}
+			subscribe := func(secret string, done chan<- subResult) {
+				res, err := mgr.Subscribe(caller, &SubscribeEventsParams{
+					Name:     EventAlertStateChanged,
+					Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: hookURL, Secret: secret},
+				})
+				done <- subResult{res: res, err: err}
+			}
+			doneA, doneB := make(chan subResult, 1), make(chan subResult, 1)
+			go subscribe(secretA, doneA)
+			<-startedA
+			go subscribe(secretB, doneB)
+			<-startedB
+
+			close(releaseA)
+			outA := <-doneA
+			if tc.failA != (outA.err != nil) {
+				t.Fatalf("subscribe A err = %v, want failure %v", outA.err, tc.failA)
+			}
+			close(releaseB)
+			outB := <-doneB
+			if outB.err != nil {
+				t.Fatalf("subscribe B failed: %v", outB.err)
+			}
+			if tc.sameIDs && outB.res.ID != outA.res.ID {
+				t.Fatalf("subscribe B id = %q, want A's %q for the same key", outB.res.ID, outA.res.ID)
+			}
+
+			mu.Lock()
+			ruleState = "firing"
+			mu.Unlock()
+			if err := mgr.DispatchWebhooksOnce(caller); err != nil {
+				t.Fatalf("dispatch failed: %v", err)
+			}
+			testRes, err := mgr.TestSubscription(caller, &TestEventParams{ID: outB.res.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !testRes.Delivered {
+				t.Errorf("events/test to %q not delivered: %s", outB.res.ID, testRes.Error)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if len(badDelivery) > 0 {
+				t.Fatalf("deliveries signed with a secret the receiver never verified for their ID: %v", badDelivery)
+			}
+			if delivered[outB.res.ID] < 2 {
+				t.Fatalf("deliveries to %q = %d, want the alert event and the test event", outB.res.ID, delivered[outB.res.ID])
+			}
+		})
+	}
+}
+
 func TestWebhookRefreshExplicitCursorAndSinceOverrides(t *testing.T) {
 	const secret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 
