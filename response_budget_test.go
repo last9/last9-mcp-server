@@ -166,3 +166,37 @@ func TestResolvedMaxToolResponseBytes(t *testing.T) {
 		t.Fatalf("invalid env = %d, want %d", got, defaultMaxToolResponseBytes)
 	}
 }
+
+func TestResponseBudgetPreservesItemBytesWhenTruncating(t *testing.T) {
+	item := `{"timestamp":1767225600123456789,"body":"` + strings.Repeat("x", 80) + `"}`
+	items := strings.Repeat(item+",", 199) + item
+	cases := map[string]string{
+		"array":        "[" + items + "]",
+		"object field": `{"service":"checkout","logs":[` + items + `]}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			const budget = 2048
+			handler := withResponseBudget("get_logs", budget, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: raw}}}, nil, nil
+			})
+			res, _, err := handler(context.Background(), nil, struct{}{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			got := res.Content[0].(*mcp.TextContent).Text
+			if !strings.Contains(got, item) {
+				t.Fatalf("truncated response rewrote item bytes:\n%s", got)
+			}
+			var decoded struct {
+				Truncation TruncationMetadata `json:"_truncation"`
+			}
+			if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+				t.Fatalf("invalid JSON: %v", err)
+			}
+			if decoded.Truncation.ReturnedBytes != len(got) {
+				t.Fatalf("returned_bytes = %d, want %d", decoded.Truncation.ReturnedBytes, len(got))
+			}
+		})
+	}
+}
