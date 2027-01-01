@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -172,7 +173,7 @@ func mergeK8sWorkloads(phaseSeries, rstSeries []prom.InstantSeries, workloadFilt
 		if s.Metric["pod"] == "" {
 			continue
 		}
-		if parseInstantValue(s.Value) > 0 {
+		if v, ok := parseInstantValue(s.Value); ok && v > 0 {
 			w := ensure(s.Metric)
 			if p := s.Metric["phase"]; p != "" {
 				w.Phase = p
@@ -184,7 +185,9 @@ func mergeK8sWorkloads(phaseSeries, rstSeries []prom.InstantSeries, workloadFilt
 			continue
 		}
 		w := ensure(s.Metric)
-		w.Restarts += parseInstantValue(s.Value)
+		if v, ok := parseInstantValue(s.Value); ok {
+			w.Restarts += v
+		}
 	}
 
 	needle := strings.ToLower(strings.TrimSpace(workloadFilter))
@@ -227,17 +230,27 @@ func escapePromQL(s string) string {
 	return strings.ReplaceAll(s, `"`, `\"`)
 }
 
-func parseInstantValue(val []any) float64 {
+// parseInstantValue reports false for missing, malformed and non-finite
+// samples: Prometheus sends "NaN"/"+Inf" strings, which json.Marshal rejects.
+func parseInstantValue(val []any) (float64, bool) {
 	if len(val) < 2 {
-		return 0
+		return 0, false
 	}
+	var f float64
 	switch v := val[1].(type) {
 	case string:
-		f, _ := strconv.ParseFloat(v, 64)
-		return f
+		parsed, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return 0, false
+		}
+		f = parsed
 	case float64:
-		return v
+		f = v
 	default:
-		return 0
+		return 0, false
 	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
 }

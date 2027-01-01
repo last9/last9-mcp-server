@@ -196,15 +196,19 @@ func mergeHostSummaries(unameRes, cpuRes, memRes []prom.InstantSeries, hostFilte
 		if s.Metric["instance"] == "" {
 			continue
 		}
-		v := parseInstantValue(s.Value)
-		ensure(s.Metric).CPUPercent = &v
+		h := ensure(s.Metric)
+		if v, ok := parseInstantValue(s.Value); ok {
+			h.CPUPercent = &v
+		}
 	}
 	for _, s := range memRes {
 		if s.Metric["instance"] == "" {
 			continue
 		}
-		v := parseInstantValue(s.Value)
-		ensure(s.Metric).MemoryPercent = &v
+		h := ensure(s.Metric)
+		if v, ok := parseInstantValue(s.Value); ok {
+			h.MemoryPercent = &v
+		}
 	}
 
 	needle := strings.ToLower(strings.TrimSpace(hostFilter))
