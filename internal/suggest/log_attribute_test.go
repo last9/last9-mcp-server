@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -226,6 +227,41 @@ func TestDidYouMeanLogAttribute_UpstreamRejectionIsSanitized(t *testing.T) {
 			if !strings.Contains(msg, kept) {
 				t.Errorf("service %q: error lacks %q: %s", service, kept, msg)
 			}
+		}
+	}
+}
+
+func TestDidYouMeanLogAttribute_WithoutServiceBoundsWideWindow(t *testing.T) {
+	var mu sync.Mutex
+	var spans []int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+		end, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
+		mu.Lock()
+		spans = append(spans, end-start)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": []string{"txn_id"}})
+	}))
+	defer srv.Close()
+
+	text, err := runLogAttributeDidYouMean(t, srv, DidYouMeanArgs{
+		Query: "txn", Type: "log_attribute",
+		StartTimeISO: "2026-01-01T00:00:00Z", EndTimeISO: "2026-02-01T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(text, "txn_id") {
+		t.Errorf("suggestions miss txn_id:\n%s", text)
+	}
+	if len(spans) == 0 {
+		t.Fatal("no labels request sent")
+	}
+	maxSpan := int64(utils.MaxLogAttributeLookbackMinutes * 60)
+	for _, span := range spans {
+		if span > maxSpan {
+			t.Errorf("labels request spans %ds, want at most %ds", span, maxSpan)
 		}
 	}
 }
