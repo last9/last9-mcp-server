@@ -79,31 +79,38 @@ func NewGetProfileDiffHandler(client *http.Client, cfg models.Config) func(conte
 
 		var (
 			baseRows, compRows []map[string]any
-			baseErr, compErr   error
+			failOnce           sync.Once
+			failedWindow       string
+			failErr            error
 			wg                 sync.WaitGroup
 		)
+		// Record the first failure before cancelling: the sibling then fails
+		// with context canceled, which must not mask the actionable error.
+		fail := func(window string, err error) {
+			failOnce.Do(func() {
+				failedWindow, failErr = window, err
+				cancel()
+			})
+		}
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			baseRows, baseErr = runQueryRange(queryCtx, client, cfg, pipeline, baseStart, baseEnd, rowLimit, args.Region)
-			if baseErr != nil {
-				cancel()
+			var err error
+			if baseRows, err = runQueryRange(queryCtx, client, cfg, pipeline, baseStart, baseEnd, rowLimit, args.Region); err != nil {
+				fail("baseline", err)
 			}
 		}()
 		go func() {
 			defer wg.Done()
-			compRows, compErr = runQueryRange(queryCtx, client, cfg, pipeline, compStart, compEnd, rowLimit, args.Region)
-			if compErr != nil {
-				cancel()
+			var err error
+			if compRows, err = runQueryRange(queryCtx, client, cfg, pipeline, compStart, compEnd, rowLimit, args.Region); err != nil {
+				fail("comparison", err)
 			}
 		}()
 		wg.Wait()
 
-		if baseErr != nil {
-			return utils.ToolErrorResult(fmt.Sprintf("failed to fetch baseline profile: %v", baseErr)), nil, nil
-		}
-		if compErr != nil {
-			return utils.ToolErrorResult(fmt.Sprintf("failed to fetch comparison profile: %v", compErr)), nil, nil
+		if failErr != nil {
+			return utils.ToolErrorResult(fmt.Sprintf("failed to fetch %s profile: %v", failedWindow, failErr)), nil, nil
 		}
 
 		baseFns := FoldToTopFunctions(mapFlamegraphRows(baseRows))
