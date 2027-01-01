@@ -3,6 +3,7 @@ package profiles
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -79,6 +80,52 @@ func TestGetProfileDiffHandler(t *testing.T) {
 	}
 	if !strings.Contains(parsed.Summary, "leafB") || !strings.Contains(parsed.Summary, "increased") {
 		t.Fatalf("unexpected summary: %s", parsed.Summary)
+	}
+}
+
+// The window that fails first must be reported even when its failure cancels
+// the other, still-pending window.
+func TestGetProfileDiffHandler_ReportsOriginalFailure(t *testing.T) {
+	for _, failing := range []string{"baseline", "comparison"} {
+		t.Run(failing, func(t *testing.T) {
+			pendingStarted := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				window := "comparison"
+				if strings.Contains(r.URL.Query().Get("start"), "10:00:00") {
+					window = "baseline"
+				}
+				if window != failing {
+					// The server notices the client hanging up only once the body is read.
+					_, _ = io.Copy(io.Discard, r.Body)
+					close(pendingStarted)
+					<-r.Context().Done()
+					return
+				}
+				<-pendingStarted
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"bad range"}`))
+			}))
+			defer server.Close()
+
+			res, _, err := NewGetProfileDiffHandler(server.Client(), testCfg(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetProfileDiffArgs{
+				Service:                "api",
+				BaselineStartTimeISO:   "2026-06-30T10:00:00Z",
+				BaselineEndTimeISO:     "2026-06-30T10:30:00Z",
+				ComparisonStartTimeISO: "2026-06-30T11:00:00Z",
+				ComparisonEndTimeISO:   "2026-06-30T11:30:00Z",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res == nil || !res.IsError {
+				t.Fatalf("expected tool error result, got %+v", res)
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			want := "failed to fetch " + failing + " profile: profiles API invalid range/query (400)"
+			if !strings.Contains(text, want) {
+				t.Fatalf("error = %q, want it to contain %q", text, want)
+			}
+		})
 	}
 }
 
