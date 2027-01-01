@@ -240,7 +240,7 @@ type cursorState struct {
 type deferredBatch struct {
 	Events   []deferredOccurrence `json:"events"`
 	Terminal cursorState          `json:"terminal"`
-	// Capped records that the batch hit maxPollOccurrences, so its last page stays batch_capped.
+	// Capped records that the batch stopped at maxPollOccurrences with more waiting.
 	Capped bool `json:"capped,omitempty"`
 }
 
