@@ -2,7 +2,9 @@ package alerting
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -110,5 +112,111 @@ func TestDeleteNotificationChannelStillPresentIsError(t *testing.T) {
 	assertNoSecret(t, text, err)
 	if err != nil || !isErr || !strings.Contains(text, "delete was not applied") || strings.Contains(text, `"deleted":true`) {
 		t.Fatalf("text=%q isErr=%v err=%v", text, isErr, err)
+	}
+}
+
+func TestNotificationChannelDeleteAttachmentContract(t *testing.T) {
+	type row struct {
+		ID          int    `json:"id"`
+		Name        string `json:"name"`
+		Type        string `json:"type"`
+		ServiceFQID string `json:"service_fqid"`
+		Severity    string `json:"severity,omitempty"`
+		Destination string `json:"destination"`
+	}
+	runListAttached := func(s *channelServer) (string, bool, error) {
+		res, _, err := NewGetNotificationChannelsHandler(s.Client(), testAlertMutationConfig(s.URL))(
+			context.Background(), nil, GetNotificationChannelsArgs{Scope: "attached"},
+		)
+		if res == nil {
+			return "", false, err
+		}
+		return resultText(res), res.IsError, err
+	}
+	runDetach := func(s *channelServer, id int) (string, bool, error) {
+		res, _, err := NewDetachNotificationChannelHandler(s.Client(), testAlertMutationConfig(s.URL))(
+			context.Background(), nil, DetachNotificationChannelArgs{AttachmentID: id},
+		)
+		if res == nil {
+			return "", false, err
+		}
+		return resultText(res), res.IsError, err
+	}
+
+	t.Run("global-only row via newDeleteServer", func(t *testing.T) {
+		s := newDeleteServer(t, 200, false)
+		listText, listErr, err := runListAttached(s)
+		if err != nil || listErr || !strings.Contains(listText, "40\tmaster\tslack") {
+			t.Fatalf("list: text=%q isErr=%v err=%v", listText, listErr, err)
+		}
+		detachText, detachErr, err := runDetach(s, 40)
+		if err != nil || !detachErr || !strings.Contains(detachText, "not an attachment row") || s.count("DELETE") != 0 {
+			t.Fatalf("detach global row: text=%q isErr=%v err=%v calls=%+v", detachText, detachErr, err, s.calls)
+		}
+		delText, delErr, err := runDeleteChannel(s, 40)
+		if err != nil || delErr || !strings.Contains(delText, `"deleted":true`) || s.count("DELETE") != 1 {
+			t.Fatalf("delete global channel: text=%q isErr=%v err=%v calls=%+v", delText, delErr, err, s.calls)
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		rows      []row
+		detachIDs []int
+	}{
+		{
+			name: "mixed global and attachment for same channel",
+			rows: []row{
+				{ID: 40, Name: "master", Type: "slack", ServiceFQID: "", Destination: channelSecret},
+				{ID: 12, Name: "master", Type: "slack", ServiceFQID: "g1", Severity: "breach", Destination: channelSecret},
+			},
+			detachIDs: []int{12},
+		},
+		{
+			name: "multiple attachments for same channel",
+			rows: []row{
+				{ID: 40, Name: "master", Type: "slack", ServiceFQID: "", Destination: channelSecret},
+				{ID: 12, Name: "master", Type: "slack", ServiceFQID: "g1", Severity: "breach", Destination: channelSecret},
+				{ID: 13, Name: "master", Type: "slack", ServiceFQID: "g2", Severity: "warning", Destination: channelSecret},
+			},
+			detachIDs: []int{12, 13},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := append([]row(nil), tc.rows...)
+			s := newChannelServer(t, func(r *http.Request) (int, string) {
+				if r.Method == http.MethodDelete {
+					parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+					id, _ := strconv.Atoi(parts[1])
+					kept := rows[:0]
+					for _, item := range rows {
+						if item.ID != id {
+							kept = append(kept, item)
+						}
+					}
+					rows = kept
+					return 200, channelSecret
+				}
+				raw, _ := json.Marshal(rows)
+				return 200, string(raw)
+			})
+			if _, isErr, err := runListAttached(s); err != nil || isErr {
+				t.Fatalf("list: isErr=%v err=%v", isErr, err)
+			}
+			if text, isErr, err := runDetach(s, 40); err != nil || !isErr || !strings.Contains(text, "not an attachment row") {
+				t.Fatalf("detach global row: text=%q isErr=%v err=%v", text, isErr, err)
+			}
+			for _, id := range tc.detachIDs {
+				if text, isErr, err := runDetach(s, id); err != nil || isErr || !strings.Contains(text, `"detached":true`) {
+					t.Fatalf("detach %d: text=%q isErr=%v err=%v", id, text, isErr, err)
+				}
+			}
+			if text, isErr, err := runDeleteChannel(s, 40); err != nil || isErr || !strings.Contains(text, `"deleted":true`) {
+				t.Fatalf("delete channel: text=%q isErr=%v err=%v", text, isErr, err)
+			}
+			if s.count("DELETE") != len(tc.detachIDs)+1 {
+				t.Fatalf("DELETE count = %d, want %d", s.count("DELETE"), len(tc.detachIDs)+1)
+			}
+		})
 	}
 }

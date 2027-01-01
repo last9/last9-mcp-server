@@ -1,6 +1,6 @@
-**Attached channels MUST be detached first (2 steps):** `delete_notification_channel` ALWAYS fails while the channel has any `scope=attached` row. When the channel has a `scope=attached` row (match by name), NEVER call `delete_notification_channel` alone — emit TWO steps in order:
-1. `detach_notification_channel` with `attachment_id` = the attachment row's `id`
-2. `delete_notification_channel` with channel_id (required, an integer such as 42) from scope=channels — never pass the attachment `id` as `channel_id`.
-Unattached channels (no `scope=attached` rows) need only step 2. Confirm with the user first. Requires delete scope. Never echo secrets. See `_meta.reference_url`.
+**Attached channels MUST be detached first (2 steps):** `delete_notification_channel` fails while the channel has any matching `scope=attached` row with non-empty `service_fqid`. When a channel has `scope=attached` rows with non-empty `service_fqid` (match by name), NEVER call `delete_notification_channel` alone — emit TWO steps in order:
+1. `detach_notification_channel` with `attachment_id` = each matching attachment row's `id`
+2. `delete_notification_channel` with channel_id (required, an integer such as 42) from scope=channels — never pass an attachment `id` as `channel_id`.
+Global/unattached channels (empty `service_fqid` or no matching `scope=attached` rows) need only step 2; never pass a global row to `detach_notification_channel`. Confirm with the user first. Requires delete scope. Never echo secrets. See `_meta.reference_url`.
 
 To clean up, delete only channels whose created_via is last9-mcp (shown by get_notification_channels scope=channels). Delete others only when the user names that specific channel or explicitly says to include ones created elsewhere.

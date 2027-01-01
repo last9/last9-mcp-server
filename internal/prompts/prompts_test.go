@@ -1570,4 +1570,16 @@ func TestNotificationChannelDescriptionsMatchAttachedColumns(t *testing.T) {
 			t.Errorf("%s description must say channel ids come from scope=channels", name)
 		}
 	}
+	for name, desc := range map[string]string{
+		"delete_notification_channel": prompts.DeleteNotificationChannelDescription,
+		"detach_notification_channel": prompts.DetachNotificationChannelDescription,
+		"get_notification_channels":   prompts.GetNotificationChannelsDescription,
+	} {
+		if !strings.Contains(desc, "service_fqid") {
+			t.Errorf("%s description must define attachment eligibility by non-empty service_fqid", name)
+		}
+		if strings.Contains(desc, "ALWAYS fails while the channel has any `scope=attached` row") {
+			t.Errorf("%s description must not claim global scope=attached rows require detaching", name)
+		}
+	}
 }
