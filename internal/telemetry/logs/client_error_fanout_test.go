@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,7 +67,13 @@ func TestGetServiceLogsStopsLaunchingChunksAfterClientError(t *testing.T) {
 }
 
 func TestGetLogsRunsEveryChunkAfterTransientError(t *testing.T) {
+	withLogQueryRetryDelay(t, 0)
+	var mu sync.Mutex
+	starts := make(map[string]struct{})
 	srv, requests := clientErrorServer(t, func(start string) int {
+		mu.Lock()
+		starts[start] = struct{}{}
+		mu.Unlock()
 		if start == "0" {
 			return http.StatusBadGateway
 		}
@@ -78,8 +85,14 @@ func TestGetLogsRunsEveryChunkAfterTransientError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "chunk 24/24 failed") {
 		t.Fatalf("expected the oldest chunk's 502 to fail the call, got %v", err)
 	}
-	if n := requests.Load(); n != 24 {
-		t.Fatalf("%d upstream requests, want all 24 chunks after a 502", n)
+	mu.Lock()
+	distinctChunks := len(starts)
+	mu.Unlock()
+	if distinctChunks != 24 {
+		t.Fatalf("%d distinct chunks ran, want all 24", distinctChunks)
+	}
+	if n := requests.Load(); n != 25 {
+		t.Fatalf("%d upstream requests, want 25 (23 OK chunks + 2 attempts on 502 chunk)", n)
 	}
 }
 

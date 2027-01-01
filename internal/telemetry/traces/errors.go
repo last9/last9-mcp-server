@@ -74,7 +74,7 @@ func traceUpstreamStatusMessage(statusCode int) string {
 		return utils.UpstreamAuthAdvice(statusCode)
 	case http.StatusNotFound:
 		return "The trace capability may be unavailable or disabled."
-	case http.StatusRequestTimeout:
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
 		return "Request timed out. Try narrowing the time range, such as a smaller time window, or adding a service filter. Do not retry the same request unchanged."
 	case http.StatusTooManyRequests:
 		return "Rate limited; wait for a short delay before retrying, then use a narrower time range or more selective filters. Do not retry immediately unchanged."

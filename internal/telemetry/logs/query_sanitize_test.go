@@ -1744,6 +1744,9 @@ func TestQuotedJSONParseSourceKeys(t *testing.T) {
 	for _, tc := range []struct{ parser, key, alias, wantError string }{
 		{"json", "`@timestamp`", "parsed_timestamp", ""},
 		{"json", "`request-id`", "parsed_request_id", ""},
+		{"json", "`X-Request-Id`", "request_id", ""},
+		{"json", "X-Request-Id", "request_id", "`X-Request-Id`"},
+		{"json", "content/type", "content_type", "`content/type`"},
 		{"json", "@timestamp", "parsed_timestamp", "`@timestamp`"},
 		{"json", "`@timestamp", "parsed_timestamp", "invalid"},
 		{"json", "`@time``stamp`", "parsed_timestamp", "invalid"},
@@ -2187,4 +2190,144 @@ func TestSanitizeLogJSONQueryRejectsCollisionAfterQuoteUnwrap(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "groupby collision") {
 		t.Fatalf("expected groupby collision error, got %v", err)
 	}
+}
+
+func TestPrepareLogJSONQueryExpandsInAndNin(t *testing.T) {
+	t.Run("multi-value $in expands to $or of $eq with coercion and field normalization", func(t *testing.T) {
+		got, err := prepareLogJSONQuery([]map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$in": []interface{}{"service.name", []interface{}{"cart", 42}},
+			},
+		}}, "logjson_query")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		query := got[0]["query"].(map[string]interface{})
+		branches, ok := query["$or"].([]interface{})
+		if !ok || len(branches) != 2 {
+			t.Fatalf("expected 2-branch $or, got %#v", query)
+		}
+		first := branches[0].(map[string]interface{})["$eq"].([]interface{})
+		second := branches[1].(map[string]interface{})["$eq"].([]interface{})
+		if first[0] != "ServiceName" || first[1] != "cart" {
+			t.Fatalf("unexpected first branch: %#v", first)
+		}
+		if second[0] != "ServiceName" || second[1] != "42" {
+			t.Fatalf("unexpected second branch: %#v", second)
+		}
+	})
+
+	t.Run("single-value $in and $nin collapse to $eq and $neq", func(t *testing.T) {
+		got, err := prepareLogJSONQuery([]map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$and": []interface{}{
+					map[string]interface{}{"$in": []interface{}{"ServiceName", []interface{}{"api"}}},
+					map[string]interface{}{"$nin": []interface{}{"SeverityText", []interface{}{"DEBUG"}}},
+				},
+			},
+		}}, "logjson_query")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		andList := got[0]["query"].(map[string]interface{})["$and"].([]interface{})
+		eq := andList[0].(map[string]interface{})["$eq"].([]interface{})
+		neq := andList[1].(map[string]interface{})["$neq"].([]interface{})
+		if eq[0] != "ServiceName" || eq[1] != "api" {
+			t.Fatalf("unexpected single $in result: %#v", eq)
+		}
+		if neq[0] != "SeverityText" || neq[1] != "DEBUG" {
+			t.Fatalf("unexpected single $nin result: %#v", neq)
+		}
+	})
+
+	t.Run("multi-value $nin expands to $and of $neq", func(t *testing.T) {
+		got, err := prepareLogJSONQuery([]map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$nin": []interface{}{"SeverityText", []interface{}{"DEBUG", "TRACE"}},
+			},
+		}}, "logjson_query")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		branches := got[0]["query"].(map[string]interface{})["$and"].([]interface{})
+		if len(branches) != 2 {
+			t.Fatalf("expected 2-branch $and, got %#v", branches)
+		}
+		for i, wantVal := range []string{"DEBUG", "TRACE"} {
+			neq := branches[i].(map[string]interface{})["$neq"].([]interface{})
+			if neq[0] != "SeverityText" || neq[1] != wantVal {
+				t.Fatalf("branch %d = %#v, want [SeverityText %s]", i, neq, wantVal)
+			}
+		}
+	})
+
+	t.Run("sibling keys alongside $in are preserved in $and", func(t *testing.T) {
+		got, err := prepareLogJSONQuery([]map[string]interface{}{{
+			"type": "filter",
+			"query": map[string]interface{}{
+				"$in": []interface{}{"ServiceName", []interface{}{"api", "web"}},
+				"$eq": []interface{}{"SeverityText", "ERROR"},
+			},
+		}}, "logjson_query")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		andList, ok := got[0]["query"].(map[string]interface{})["$and"].([]interface{})
+		if !ok || len(andList) != 2 {
+			t.Fatalf("expected 2 entries in $and preserving sibling, got %#v", got[0]["query"])
+		}
+	})
+
+	t.Run("rejects invalid $in shapes and trace-only fields", func(t *testing.T) {
+		many := make([]interface{}, 51)
+		for i := range many {
+			many[i] = "v"
+		}
+		for _, tc := range []struct {
+			name        string
+			query       map[string]interface{}
+			errContains string
+		}{
+			{
+				name:        "empty array",
+				query:       map[string]interface{}{"$in": []interface{}{"ServiceName", []interface{}{}}},
+				errContains: "1 to 50 scalar values",
+			},
+			{
+				name:        "over 50 values",
+				query:       map[string]interface{}{"$in": []interface{}{"ServiceName", many}},
+				errContains: "1 to 50 scalar values",
+			},
+			{
+				name:        "non-array value",
+				query:       map[string]interface{}{"$in": []interface{}{"ServiceName", "api"}},
+				errContains: "1 to 50 scalar values",
+			},
+			{
+				name:        "nested map element",
+				query:       map[string]interface{}{"$in": []interface{}{"ServiceName", []interface{}{map[string]interface{}{"a": "b"}}}},
+				errContains: "scalar",
+			},
+			{
+				name:        "nil element",
+				query:       map[string]interface{}{"$nin": []interface{}{"ServiceName", []interface{}{nil}}},
+				errContains: "scalar",
+			},
+			{
+				name:        "trace-only field rejected",
+				query:       map[string]interface{}{"$in": []interface{}{"SpanName", []interface{}{"GET /"}}},
+				errContains: "trace-only",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := prepareLogJSONQuery([]map[string]interface{}{{"type": "filter", "query": tc.query}}, "logjson_query")
+				if err == nil || !strings.Contains(err.Error(), tc.errContains) {
+					t.Fatalf("expected error containing %q, got %v", tc.errContains, err)
+				}
+			})
+		}
+	})
 }
