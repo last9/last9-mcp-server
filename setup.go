@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -114,15 +115,16 @@ func executeSetup(opts setupOptions, env setupEnv) error {
 	serverURL := buildSetupURL(opts)
 	fmt.Fprintf(env.stdout, "Target MCP URL: %s\n", serverURL)
 
+	var errs []error
 	for _, client := range clients {
 		if err := configureSetupClient(client, serverURL, opts.dryRun, env); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("configure %s: %w", client, err))
 		}
 	}
 
 	if opts.skills {
 		if err := runCommandOrDryRun(env, opts.dryRun, "npx", "-y", "skills", "add", "last9/last9-mcp-server"); err != nil {
-			return fmt.Errorf("install agent skills: %w", err)
+			errs = append(errs, fmt.Errorf("install agent skills: %w", err))
 		}
 	} else {
 		fmt.Fprintln(env.stdout, "\nOptional: install Last9 Agent Skills with:")
@@ -130,7 +132,7 @@ func executeSetup(opts setupOptions, env setupEnv) error {
 	}
 
 	fmt.Fprintln(env.stdout, "\nNext: complete OAuth sign-in in your client (for Claude Code, run /mcp and select last9).")
-	return nil
+	return errors.Join(errs...)
 }
 
 func buildSetupURL(opts setupOptions) string {
