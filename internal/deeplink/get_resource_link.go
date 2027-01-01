@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"last9-mcp/internal/models"
@@ -97,12 +98,27 @@ func NewGetResourceLinkHandler(cfg models.Config) func(context.Context, *mcp.Cal
 
 func validateResourceLinkParams(params map[string]string, allowed map[string]bool) error {
 	for key := range params {
-		if !allowed[key] {
-			return fmt.Errorf("unsupported params key %q", key)
+		if allowed[key] {
+			continue
 		}
+		if topLevelResourceLinkArgs[key] {
+			return fmt.Errorf("unsupported params key %q; pass %s as a top-level argument", key, key)
+		}
+		return fmt.Errorf("unsupported params key %q", key)
 	}
 	return nil
 }
+
+// topLevelResourceLinkArgs are the JSON names of GetResourceLinkArgs fields.
+var topLevelResourceLinkArgs = func() map[string]bool {
+	names := map[string]bool{}
+	fields := reflect.TypeFor[GetResourceLinkArgs]()
+	for i := range fields.NumField() {
+		name, _, _ := strings.Cut(fields.Field(i).Tag.Get("json"), ",")
+		names[name] = true
+	}
+	return names
+}()
 
 func paramValue(params map[string]string, key string) string {
 	if params == nil {
