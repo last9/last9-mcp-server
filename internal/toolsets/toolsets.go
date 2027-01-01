@@ -184,6 +184,7 @@ var investigateExtras = []string{
 	"get_entity_kpis",
 	"get_alert_coverage",
 	"get_alert_evidence",
+	"explain_alert",
 }
 
 // ValidNames returns sorted valid toolset tokens for error messages.
