@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `create_notification_channel` now supports Microsoft Teams (`type: "msteams"`) in Incoming Webhook mode (HTTPS `destination` on a `*.logic.azure.com`, `*.api.powerplatform.com` or `*.webhook.office.com` host) and Teams App mode (`msteams_app_mode: true` with a `19:...@thread.tacv2` or `19:...@thread.skype` thread channel `destination` and optional `msteams_team_id`), plus `user|<Entra user object GUID>|<name>` and `tag|<id>|<name>` values in `mention_handles` (#1088).
+
 ## [0.29.0] - 2026-12-31
 
 ### Added
