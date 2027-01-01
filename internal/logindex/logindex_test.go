@@ -1100,6 +1100,132 @@ func TestLogIndexCacheBoundedEviction(t *testing.T) {
 	}
 }
 
+func TestVerifyNamed(t *testing.T) {
+	const someUUID = "11111111-2222-3333-4444-555555555555"
+
+	tests := []struct {
+		name           string
+		index          string
+		endpoint       string
+		statusCode     int
+		response       string
+		wantCalls      int32
+		wantErrContain string
+	}{
+		{
+			name:      "empty is a no-op",
+			index:     "  ",
+			wantCalls: 0,
+		},
+		{
+			name:      "UUID is already verified by Resolve",
+			index:     "physical_index:" + someUUID,
+			wantCalls: 0,
+		},
+		{
+			name:      "id prefix is already verified by Resolve",
+			index:     "physical:custom-id",
+			wantCalls: 0,
+		},
+		{
+			name:       "existing physical index passes",
+			index:      "physical_index:payments",
+			endpoint:   "/logs_settings/physical_indexes",
+			statusCode: http.StatusOK,
+			response:   `{"properties":[{"id":"idx-1","name":"payments"}]}`,
+			wantCalls:  1,
+		},
+		{
+			name:           "missing physical index returns stable error",
+			index:          "physical_index:haproxy_logs",
+			endpoint:       "/logs_settings/physical_indexes",
+			statusCode:     http.StatusOK,
+			response:       `{"properties":[{"id":"idx-1","name":"haproxy"}]}`,
+			wantCalls:      1,
+			wantErrContain: `physical index "haproxy_logs" not found in region "us-east-1"`,
+		},
+		{
+			name:           "region 404 points at region",
+			index:          "physical_index:haproxy",
+			endpoint:       "/logs_settings/physical_indexes",
+			statusCode:     http.StatusNotFound,
+			response:       `{"error":"not found"}`,
+			wantCalls:      1,
+			wantErrContain: "has no physical index settings",
+		},
+		{
+			name:       "settings 500 fails open",
+			index:      "physical_index:haproxy",
+			endpoint:   "/logs_settings/physical_indexes",
+			statusCode: http.StatusInternalServerError,
+			response:   `{"error":"boom"}`,
+			wantCalls:  1,
+		},
+		{
+			name:       "existing rehydration block passes",
+			index:      "rehydration_index:archive-ok",
+			endpoint:   "/logs_settings/rehydration",
+			statusCode: http.StatusOK,
+			response:   `{"properties":[{"id":"r-1","block_name":"archive-ok","status":"success"}]}`,
+			wantCalls:  1,
+		},
+		{
+			name:           "expired rehydration block returns status error",
+			index:          "rehydration_index:archive-old",
+			endpoint:       "/logs_settings/rehydration",
+			statusCode:     http.StatusOK,
+			response:       `{"properties":[{"id":"r-2","block_name":"archive-old","status":"expired"}]}`,
+			wantCalls:      1,
+			wantErrContain: `rehydration index "archive-old" is not queryable (status: expired)`,
+		},
+		{
+			name:           "missing rehydration block returns stable error",
+			index:          "rehydration_index:default",
+			endpoint:       "/logs_settings/rehydration",
+			statusCode:     http.StatusOK,
+			response:       `{"properties":[{"id":"r-1","block_name":"archive-ok","status":"success"}]}`,
+			wantCalls:      1,
+			wantErrContain: `rehydration index "default" not found in region "us-east-1"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ResetCache()
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.URL.Path != tt.endpoint {
+					t.Errorf("unexpected path %s, want %s", r.URL.Path, tt.endpoint)
+					http.Error(w, "unexpected path", http.StatusNotFound)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.statusCode)
+				_, _ = w.Write([]byte(tt.response))
+			}))
+			defer srv.Close()
+
+			err := VerifyNamed(context.Background(), srv.Client(), testLogIndexConfig(srv.URL), tt.index)
+			if calls.Load() != tt.wantCalls {
+				t.Fatalf("HTTP calls = %d, want %d", calls.Load(), tt.wantCalls)
+			}
+			if tt.wantErrContain == "" {
+				if err != nil {
+					t.Fatalf("VerifyNamed() error = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErrContain) {
+				t.Fatalf("VerifyNamed() error = %v, want substring %q", err, tt.wantErrContain)
+			}
+			if !IsStable(err) {
+				t.Fatalf("VerifyNamed() error must be stable, got %v", err)
+			}
+		})
+	}
+}
+
 func BenchmarkLogIndexResolveDashboardParam(b *testing.B) {
 	var upstreamCalls atomic.Int64
 	client := &http.Client{

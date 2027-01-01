@@ -275,6 +275,71 @@ func Validate(index string) error {
 	return err
 }
 
+// VerifyNamed confirms a name-based index exists in the caller's cached settings
+// and fails open on upstream settings errors so genuine outages keep their error.
+func VerifyNamed(ctx context.Context, client *http.Client, cfg models.Config, index string) error {
+	parsed, err := parse(index)
+	if err != nil || parsed.kind == "" || parsed.resolveByID {
+		return nil
+	}
+	switch parsed.kind {
+	case kindPhysical:
+		items, err := listPhysicalIndexes(ctx, client, cfg, func(items []apilogs.PhysicalIndex) bool {
+			for i := range items {
+				if strings.TrimSpace(items[i].Name) == parsed.name {
+					return true
+				}
+			}
+			return false
+		})
+		if err != nil {
+			if isNotFound(err) {
+				return settingsReadError(err, kindPhysical, parsed.name, cfg.Region)
+			}
+			return nil
+		}
+		for i := range items {
+			if strings.TrimSpace(items[i].Name) == parsed.name {
+				return nil
+			}
+		}
+		return stableError{fmt.Errorf("physical index %q not found in region %q", parsed.name, cfg.Region)}
+	case kindRehydration:
+		items, err := listRehydrationIndexes(ctx, client, cfg, func(items []apilogs.RehydrationIndex) bool {
+			for i := range items {
+				if strings.TrimSpace(items[i].BlockName) == parsed.name && isQueryableRehydration(items[i].Status) {
+					return true
+				}
+			}
+			return false
+		})
+		if err != nil {
+			if isNotFound(err) {
+				return settingsReadError(err, kindRehydration, parsed.name, cfg.Region)
+			}
+			return nil
+		}
+		var fallback *apilogs.RehydrationIndex
+		for i := range items {
+			if strings.TrimSpace(items[i].BlockName) != parsed.name {
+				continue
+			}
+			if isQueryableRehydration(items[i].Status) {
+				return nil
+			}
+			if fallback == nil {
+				fallback = &items[i]
+			}
+		}
+		if fallback != nil {
+			return stableError{fmt.Errorf("rehydration index %q is not queryable (status: %s)", parsed.name, fallback.Status)}
+		}
+		return stableError{fmt.Errorf("rehydration index %q not found in region %q", parsed.name, cfg.Region)}
+	default:
+		return nil
+	}
+}
+
 func Resolve(ctx context.Context, client *http.Client, cfg models.Config, index string) (Resolved, error) {
 	parsed, err := parse(index)
 	if err != nil {
