@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Clarified notification channel detach-before-delete ordering (`delete_notification_channel`, `detach_notification_channel`, `get_notification_channels`), surfaced top-level `lock_notice` (naming only tools the session serves) and read-before-edit guards on locked dashboards (`get_dashboard`, `patch_dashboard`, `update_dashboard`), and routed log-field discovery directly to `get_log_attributes_for_pipeline` (`get_service_profile` brief/description, `did_you_mean`, and `scoped-log-attribute-discovery` skill), which the `metrics` and `traces` toolsets now serve (#1095).
 
+### Changed
+- Cut per-request overhead on the tool-call and stdio paths without changing tool schemas, error text or middleware order: tool argument middleware dispatches by tool name instead of running every tool's check, argument key sets and integer checks no longer rebuild per call, `get_service_logs` service-name retries skip JSON round-trips, and stdio reads decode each line once with the SDK's decoder (instead of four parses) through a 64 KiB buffer (#1013).
+
 ## [0.29.0] - 2026-12-31
 
 ### Added
