@@ -54,11 +54,19 @@ func connectLogTableServer(t *testing.T, caps *mcp.ClientCapabilities) *mcp.Clie
 	return connectAppsSession(t, server, caps)
 }
 
-// connectAppsSession serves server with its reference resources to a client
+// connectAppsSession serves server with its reference resources and every app to a client
 // declaring caps, over in-memory transports.
 func connectAppsSession(t *testing.T, server *last9mcp.Last9MCPServer, caps *mcp.ClientCapabilities) *mcp.ClientSession {
 	t.Helper()
 	registerReferenceResources(server)
+	registerMCPApps(server, nil)
+	return connectSession(t, server, caps)
+}
+
+// connectSession serves server as built to a client declaring caps, over
+// in-memory transports.
+func connectSession(t *testing.T, server *last9mcp.Last9MCPServer, caps *mcp.ClientCapabilities) *mcp.ClientSession {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
@@ -123,6 +131,43 @@ func TestLogTableAdvertisedOnlyToAppsClients(t *testing.T) {
 				if tool.Name == "get_logs" && tool.Meta["anthropic/alwaysLoad"] != true {
 					t.Errorf("get_logs meta = %v, want anthropic/alwaysLoad kept", tool.Meta)
 				}
+			}
+		})
+	}
+}
+
+func TestLogTableServedOnlyWithLogTools(t *testing.T) {
+	for _, tc := range []struct {
+		toolset string
+		want    bool
+	}{
+		{toolset: "logs", want: true},
+		{toolset: "alerts"},
+	} {
+		t.Run(tc.toolset, func(t *testing.T) {
+			allowed, err := toolsets.Parse(tc.toolset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := testToolRegistrationConfig()
+			cfg.ToolFilter = toolsets.Filter{Tools: allowed}
+			server, err := buildServer(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			session := connectSession(t, server, appsCapabilities)
+
+			var listed bool
+			for resource, err := range session.Resources(ctx, nil) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				listed = listed || resource.URI == resourceURILogTable
+			}
+			_, readErr := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: resourceURILogTable})
+			if listed != tc.want || (readErr == nil) != tc.want {
+				t.Errorf("log table listed = %v, read error = %v; want served = %v", listed, readErr, tc.want)
 			}
 		})
 	}
@@ -314,6 +359,24 @@ const openLinks=messages.filter(message=>message.method==='ui/open-link').length
 send({mode:'rows',service:'api',reference_url:'javascript:alert(1)',rows:[]});
 if(!elements['#reference'].hidden||elements['#reference'].onclick!==null)throw new Error('unsafe open link remains actionable');
 if(messages.filter(message=>message.method==='ui/open-link').length!==openLinks)throw new Error('unsafe open-link request sent');
+`)
+}
+
+func TestLogTableValidatesHostActionInputs(t *testing.T) {
+	runLogTable(t, `
+const send=structuredContent=>listener({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-result',params:{structuredContent}}});
+send({mode:'rows',reference_url:'javascript:alert(1)',rows:[{severity:'ERROR injected',message:'boom'}]});
+if(!elements['#reference'].hidden)throw new Error('unsafe reference URL is visible');
+elements['#reference'].onclick();
+await new Promise(resolve=>setTimeout(resolve,0));
+if(messages.some(message=>message.method==='ui/open-link'))throw new Error('unsafe reference URL reached openLink');
+const severityBadge=find(elements['#view'],node=>node.className?.startsWith('sev '))[0];
+if(severityBadge.className!=='sev sev-ERROR_INJECTED')throw new Error('severity class: '+severityBadge.className);
+if(severityBadge.textContent!=='ERROR INJECTED')throw new Error('severity text: '+severityBadge.textContent);
+send({mode:'rows',reference_url:'https://app.last9.io/logs',rows:[]});
+elements['#reference'].onclick();
+await new Promise(resolve=>setTimeout(resolve,0));
+if(!messages.some(message=>message.method==='ui/open-link'&&message.params.url==='https://app.last9.io/logs'))throw new Error('safe reference URL did not reach openLink');
 `)
 }
 

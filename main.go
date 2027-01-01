@@ -294,6 +294,7 @@ func buildServerWithState(cfg models.Config, tracker *sessionsignals.Tracker, re
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the served surface: %w", err)
 	}
+	registerMCPApps(server, surface.direct)
 	registry := skillCatalogContext{served: surface.available, known: surface.known}
 	if err := registerSkills(server, cfg.ToolFilter, registry); err != nil {
 		return nil, fmt.Errorf("failed to register skills: %w", err)

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"last9-mcp/internal/prompts"
+	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/utils"
 	"last9-mcp/internal/workflows"
 
@@ -89,7 +90,6 @@ func registerReferenceResources(server *last9mcp.Last9MCPServer) {
 			MIMEType:    "text/markdown",
 		}, handler)
 	}
-	registerMCPApps(server)
 }
 
 type mcpApp struct {
@@ -122,8 +122,13 @@ func mcpAppForTool(name string) (mcpApp, bool) {
 	return mcpApp{}, false
 }
 
-func registerMCPApps(server *last9mcp.Last9MCPServer) {
+// registerMCPApps registers the views of apps with a tool in served, the
+// directly served tools (nil: all), so no listed app lacks a tool linked to it.
+func registerMCPApps(server *last9mcp.Last9MCPServer, served toolsets.Set) {
 	for _, app := range mcpApps {
+		if !slices.ContainsFunc(app.tools, served.Allows) {
+			continue
+		}
 		body := strings.Replace(app.html, "/*__MCP_APPS_BRIDGE__*/", mcpAppsBridge, 1)
 		server.Server.AddResource(&mcp.Resource{
 			URI: app.uri, Name: app.name, Title: app.title, Description: app.description,

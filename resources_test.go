@@ -136,6 +136,7 @@ func TestMetricChartAdvertisedOnlyToAppsClients(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newRegisterTestServer(t)
 			registerReferenceResources(server)
+			registerMCPApps(server, nil)
 			gate := newToolGate(toolsets.Filter{})
 			if err := registerIfAllowed(server, gate, &mcp.Tool{Name: "prometheus_range_query", Annotations: readOnlyTool("Prometheus Range Query")}, noopHandler); err != nil {
 				t.Fatal(err)
