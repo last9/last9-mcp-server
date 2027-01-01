@@ -183,6 +183,38 @@ func TestBuildOpenV1Link_rejectsAbsoluteURLParamValues(t *testing.T) {
 	}
 }
 
+func TestBuildOpenV1Link_rejectsURLSeriesAndLiveParam(t *testing.T) {
+	builder := NewBuilderWithHost("alpha.last9.io", "acme", "c1")
+	for _, tc := range []struct {
+		name   string
+		params map[string]string
+		series []string
+		reason string
+	}{
+		{"https series", nil, []string{"https://example.invalid/x"}, "invalid_value"},
+		{"scheme-relative series", nil, []string{"//example.invalid"}, "invalid_value"},
+		{"live param", map[string]string{"live": "true"}, nil, "unknown_param"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := map[string]string{"service": "checkout", "chart": "response_time"}
+			for k, v := range tc.params {
+				params[k] = v
+			}
+			link, err := builder.BuildOpenV1Link(OpenV1Request{
+				Target: "service.chart",
+				Params: params,
+				Series: tc.series,
+			})
+			if err == nil {
+				t.Fatalf("BuildOpenV1Link() = %q, want %s error", link, tc.reason)
+			}
+			if got := ValidationReasonOf(err); got != tc.reason {
+				t.Fatalf("reason = %q, want %s (err %v)", got, tc.reason, err)
+			}
+		})
+	}
+}
+
 func TestToMetaWithLinks_capsAtTen(t *testing.T) {
 	entries := make([]LinkEntry, 0, 15)
 	for i := range 15 {
