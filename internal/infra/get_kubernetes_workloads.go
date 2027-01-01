@@ -1,0 +1,243 @@
+package infra
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/last9api"
+	"last9-mcp/internal/last9api/prom"
+	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	defaultInfraLookbackMin = 15
+	maxInfraLookbackMin     = 1440
+	defaultInfraLimit       = 25
+	maxInfraLimit           = 100
+)
+
+type GetKubernetesWorkloadsArgs struct {
+	Cluster         string  `json:"cluster,omitempty" jsonschema:"Kubernetes cluster name filter (optional)"`
+	Namespace       string  `json:"namespace,omitempty" jsonschema:"Kubernetes namespace filter (optional)"`
+	Workload        string  `json:"workload,omitempty" jsonschema:"Pod or workload name substring filter (optional)"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back for restarts (default 15, max 1440)"`
+	Limit           int     `json:"limit,omitempty" jsonschema:"Maximum workloads to return (default 25, max 100)"`
+}
+
+type KubernetesWorkload struct {
+	Cluster   string  `json:"cluster,omitempty"`
+	Namespace string  `json:"namespace"`
+	Pod       string  `json:"pod"`
+	Phase     string  `json:"phase"`
+	Restarts  float64 `json:"restarts"`
+	URL       string  `json:"url"`
+}
+
+func NewGetKubernetesWorkloadsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetKubernetesWorkloadsArgs) (*mcp.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetKubernetesWorkloadsArgs) (*mcp.CallToolResult, any, error) {
+		lookbackMin := defaultInfraLookbackMin
+		if args.LookbackMinutes > 0 {
+			if args.LookbackMinutes < 1 || args.LookbackMinutes > maxInfraLookbackMin {
+				return utils.ToolErrorResult(fmt.Sprintf("lookback_minutes must be between 1 and %d", maxInfraLookbackMin)), nil, nil
+			}
+			lookbackMin = int(args.LookbackMinutes)
+		}
+		limit := clampInfraLimit(args.Limit)
+
+		now := time.Now().UTC()
+		endSec := now.Unix()
+		startSec := now.Add(-time.Duration(lookbackMin) * time.Minute).Unix()
+
+		api := last9api.NewClient(client, cfg)
+		ds := prom.Datasource{
+			ReadURL:  cfg.PrometheusReadURL,
+			Username: cfg.PrometheusUsername,
+			Password: cfg.PrometheusPassword,
+		}
+		matchers := buildK8sMatchers(args.Cluster, args.Namespace)
+
+		var (
+			wg          sync.WaitGroup
+			phaseSeries []prom.InstantSeries
+			rstSeries   []prom.InstantSeries
+			phaseErr    error
+			rstErr      error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			q := fmt.Sprintf(`kube_pod_status_phase{%s}`, strings.Join(append(matchers, `phase!=""`), ","))
+			phaseSeries, phaseErr = prom.QueryInstant(ctx, api, prom.QueryInstantInput{
+				Datasource: ds, Query: q, Timestamp: endSec,
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			sel := "kube_pod_container_status_restarts_total"
+			if len(matchers) > 0 {
+				sel += "{" + strings.Join(matchers, ",") + "}"
+			}
+			q := fmt.Sprintf(`sum by (cluster, namespace, pod) (increase(%s[%dm]))`, sel, lookbackMin)
+			rstSeries, rstErr = prom.QueryInstant(ctx, api, prom.QueryInstantInput{
+				Datasource: ds, Query: q, Timestamp: endSec,
+			})
+		}()
+		wg.Wait()
+
+		if phaseErr != nil && rstErr != nil {
+			return nil, nil, fmt.Errorf("failed to query kubernetes workloads: %w", phaseErr)
+		}
+
+		workloads := mergeK8sWorkloads(phaseSeries, rstSeries, args.Workload, deeplink.NewBuilderForConfig(cfg))
+		total := len(workloads)
+		if len(workloads) > limit {
+			workloads = workloads[:limit]
+		}
+
+		var warnings []string
+		if phaseErr != nil {
+			warnings = append(warnings, "pod phase query failed: "+phaseErr.Error())
+		}
+		if rstErr != nil {
+			warnings = append(warnings, "pod restarts query failed: "+rstErr.Error())
+		}
+
+		dl := deeplink.NewBuilderForConfig(cfg).BuildKubernetesLink(args.Cluster, args.Namespace)
+		out := map[string]any{
+			"count":    total,
+			"returned": len(workloads),
+			"window": map[string]string{
+				"start_time_iso": time.Unix(startSec, 0).UTC().Format(time.RFC3339),
+				"end_time_iso":   time.Unix(endSec, 0).UTC().Format(time.RFC3339),
+			},
+			"workloads": workloads,
+		}
+		if len(warnings) > 0 {
+			out["warnings"] = warnings
+		}
+
+		payload, err := json.Marshal(out)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &mcp.CallToolResult{
+			Meta:    deeplink.ToMeta(dl),
+			Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}},
+		}, nil, nil
+	}
+}
+
+func buildK8sMatchers(cluster, namespace string) []string {
+	var m []string
+	if c := strings.TrimSpace(cluster); c != "" {
+		m = append(m, fmt.Sprintf(`cluster="%s"`, escapePromQL(c)))
+	}
+	if ns := strings.TrimSpace(namespace); ns != "" {
+		m = append(m, fmt.Sprintf(`namespace="%s"`, escapePromQL(ns)))
+	}
+	return m
+}
+
+func mergeK8sWorkloads(phaseSeries, rstSeries []prom.InstantSeries, workloadFilter string, dl *deeplink.Builder) []KubernetesWorkload {
+	type key struct{ cluster, namespace, pod string }
+	byPod := map[key]*KubernetesWorkload{}
+	ensure := func(m map[string]string) *KubernetesWorkload {
+		k := key{cluster: m["cluster"], namespace: m["namespace"], pod: m["pod"]}
+		if w, ok := byPod[k]; ok {
+			return w
+		}
+		w := &KubernetesWorkload{
+			Cluster:   k.cluster,
+			Namespace: k.namespace,
+			Pod:       k.pod,
+			Phase:     "Unknown",
+			URL:       dl.BuildKubernetesLink(k.cluster, k.namespace),
+		}
+		byPod[k] = w
+		return w
+	}
+
+	for _, s := range phaseSeries {
+		if s.Metric["pod"] == "" {
+			continue
+		}
+		if parseInstantValue(s.Value) > 0 {
+			w := ensure(s.Metric)
+			if p := s.Metric["phase"]; p != "" {
+				w.Phase = p
+			}
+		}
+	}
+	for _, s := range rstSeries {
+		if s.Metric["pod"] == "" {
+			continue
+		}
+		w := ensure(s.Metric)
+		w.Restarts += parseInstantValue(s.Value)
+	}
+
+	needle := strings.ToLower(strings.TrimSpace(workloadFilter))
+	out := make([]KubernetesWorkload, 0, len(byPod))
+	for _, w := range byPod {
+		if needle != "" && !strings.Contains(strings.ToLower(w.Pod), needle) {
+			continue
+		}
+		out = append(out, *w)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		unhealthyI := out[i].Phase != "Running" && out[i].Phase != "Succeeded"
+		unhealthyJ := out[j].Phase != "Running" && out[j].Phase != "Succeeded"
+		if unhealthyI != unhealthyJ {
+			return unhealthyI
+		}
+		if out[i].Restarts != out[j].Restarts {
+			return out[i].Restarts > out[j].Restarts
+		}
+		if out[i].Namespace != out[j].Namespace {
+			return out[i].Namespace < out[j].Namespace
+		}
+		return out[i].Pod < out[j].Pod
+	})
+	return out
+}
+
+func clampInfraLimit(limit int) int {
+	if limit <= 0 {
+		return defaultInfraLimit
+	}
+	if limit > maxInfraLimit {
+		return maxInfraLimit
+	}
+	return limit
+}
+
+func escapePromQL(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	return strings.ReplaceAll(s, `"`, `\"`)
+}
+
+func parseInstantValue(val []any) float64 {
+	if len(val) < 2 {
+		return 0
+	}
+	switch v := val[1].(type) {
+	case string:
+		f, _ := strconv.ParseFloat(v, 64)
+		return f
+	case float64:
+		return v
+	default:
+		return 0
+	}
+}

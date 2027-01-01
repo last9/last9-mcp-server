@@ -1,0 +1,86 @@
+package infra
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/models"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func testInfraConfig(serverURL string) models.Config {
+	return models.Config{
+		APIBaseURL:        serverURL,
+		PrometheusReadURL: serverURL,
+		OrgSlug:           "acme",
+		TokenManager: &auth.TokenManager{
+			AccessToken: "test-token",
+			ExpiresAt:   time.Now().Add(time.Hour),
+		},
+	}
+}
+
+func TestGetKubernetesWorkloadsHandler_SortsUnhealthyAndFilters(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		queries []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		queries = append(queries, body.Query)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body.Query, "kube_pod_status_phase") {
+			_ = json.NewEncoder(w).Encode([]any{
+				map[string]any{"metric": map[string]string{"cluster": "c1", "namespace": "prod", "pod": "api-1", "phase": "Running"}, "value": []any{float64(1700000000), "1"}},
+				map[string]any{"metric": map[string]string{"cluster": "c1", "namespace": "prod", "pod": "worker-1", "phase": "Pending"}, "value": []any{float64(1700000000), "1"}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]any{
+			map[string]any{"metric": map[string]string{"cluster": "c1", "namespace": "prod", "pod": "api-1"}, "value": []any{float64(1700000000), "0"}},
+			map[string]any{"metric": map[string]string{"cluster": "c1", "namespace": "prod", "pod": "worker-1"}, "value": []any{float64(1700000000), "3"}},
+		})
+	}))
+	defer srv.Close()
+
+	handler := NewGetKubernetesWorkloadsHandler(srv.Client(), testInfraConfig(srv.URL))
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetKubernetesWorkloadsArgs{
+		Cluster:   "c1",
+		Namespace: "prod",
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+
+	var out struct {
+		Count     int                  `json:"count"`
+		Workloads []KubernetesWorkload `json:"workloads"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if out.Count != 2 || len(out.Workloads) != 2 {
+		t.Fatalf("expected 2 workloads, got %+v", out)
+	}
+	if out.Workloads[0].Pod != "worker-1" || out.Workloads[0].Phase != "Pending" {
+		t.Fatalf("expected Pending worker-1 first, got %+v", out.Workloads[0])
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(queries) != 2 {
+		t.Fatalf("expected 2 prom queries, got %d", len(queries))
+	}
+}

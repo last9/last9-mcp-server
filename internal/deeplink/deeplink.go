@@ -35,6 +35,8 @@ const (
 	RouteOverview             = "overview"
 	RouteRUMApplications      = "applications"
 	RouteRUM                  = "rum"
+	RouteKubernetes           = "kubernetes"
+	RouteHosts                = "hosts"
 )
 
 // grafanaProxyPrefix starts the Grafana page's url param.
@@ -507,6 +509,46 @@ func (b *Builder) BuildProfilesLink(fromMs, toMs int64, p ProfilesLinkParams) st
 		}
 	}
 	return b.orgURL(RouteProfiles) + "?" + params.Encode()
+}
+
+// BuildKubernetesLink creates a deep link to the Kubernetes workloads view.
+func (b *Builder) BuildKubernetesLink(cluster, namespace string) string {
+	params := url.Values{}
+	if b.clusterID != "" {
+		params.Set("cluster", b.clusterID)
+	}
+	if strings.TrimSpace(cluster) != "" {
+		params.Set("k8sCluster", strings.TrimSpace(cluster))
+	}
+	if strings.TrimSpace(namespace) != "" {
+		params.Set("namespace", strings.TrimSpace(namespace))
+	}
+	u := b.orgURL(RouteKubernetes)
+	if encoded := params.Encode(); encoded != "" {
+		return u + "?" + encoded
+	}
+	return u
+}
+
+// BuildHostLink creates a deep link to Hosts or Host Details.
+func (b *Builder) BuildHostLink(host string, fromMs, toMs int64) string {
+	route := RouteHosts
+	if strings.TrimSpace(host) != "" {
+		route += "/" + url.PathEscape(strings.TrimSpace(host))
+	}
+	params := url.Values{}
+	if b.clusterID != "" {
+		params.Set("cluster", b.clusterID)
+	}
+	if fromMs > 0 && toMs > 0 {
+		params.Set("from", fmt.Sprintf("%d", fromMs/1000))
+		params.Set("to", fmt.Sprintf("%d", toMs/1000))
+	}
+	u := b.orgURL(route)
+	if encoded := params.Encode(); encoded != "" {
+		return u + "?" + encoded
+	}
+	return u
 }
 
 // BuildGrafanaLink creates a deep link to the embedded Grafana page at the

@@ -1,0 +1,73 @@
+package infra
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestGetHostsHandler_MergesMetricsAndSortsByCPU(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		queries []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		queries = append(queries, body.Query)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(body.Query, "node_uname_info"):
+			_ = json.NewEncoder(w).Encode([]any{
+				map[string]any{"metric": map[string]string{"instance": "10.0.0.1:9100", "nodename": "ip-10-0-0-1", "cluster": "prod", "sysname": "Linux"}, "value": []any{float64(1700000000), "1"}},
+				map[string]any{"metric": map[string]string{"instance": "10.0.0.2:9100", "nodename": "ip-10-0-0-2", "cluster": "prod", "sysname": "Linux"}, "value": []any{float64(1700000000), "1"}},
+			})
+		case strings.Contains(body.Query, "node_cpu_seconds_total"):
+			_ = json.NewEncoder(w).Encode([]any{
+				map[string]any{"metric": map[string]string{"instance": "10.0.0.1:9100", "cluster": "prod"}, "value": []any{float64(1700000000), "18.5"}},
+				map[string]any{"metric": map[string]string{"instance": "10.0.0.2:9100", "cluster": "prod"}, "value": []any{float64(1700000000), "82.1"}},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode([]any{
+				map[string]any{"metric": map[string]string{"instance": "10.0.0.1:9100", "cluster": "prod"}, "value": []any{float64(1700000000), "42.0"}},
+				map[string]any{"metric": map[string]string{"instance": "10.0.0.2:9100", "cluster": "prod"}, "value": []any{float64(1700000000), "67.5"}},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	handler := NewGetHostsHandler(srv.Client(), testInfraConfig(srv.URL))
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetHostsArgs{Cluster: "prod"})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+
+	var out struct {
+		Count int           `json:"count"`
+		Hosts []HostSummary `json:"hosts"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if out.Count != 2 || len(out.Hosts) != 2 {
+		t.Fatalf("expected 2 hosts, got %+v", out)
+	}
+	if out.Hosts[0].Host != "ip-10-0-0-2" || out.Hosts[0].CPUPercent == nil || *out.Hosts[0].CPUPercent < 80 {
+		t.Fatalf("expected ip-10-0-0-2 sorted first by CPU, got %+v", out.Hosts[0])
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(queries) != 3 {
+		t.Fatalf("expected 3 prom queries, got %d", len(queries))
+	}
+}

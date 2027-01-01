@@ -14,6 +14,7 @@ import (
 
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/apm"
+	"last9-mcp/internal/infra"
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/change_events"
 	"last9-mcp/internal/changeimpact"
@@ -1171,12 +1172,23 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Description: prompts.AnalyzeChangeImpactDescription,
 	}, changeimpact.NewAnalyzeChangeImpactHandler(client, cfg)))
 
-	// Register database discovery tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
 		Name:        "get_databases",
 		Annotations: readOnlyTool("Get Databases"),
 		Description: prompts.GetDatabasesDescription,
 	}, apm.NewGetDatabasesHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_kubernetes_workloads",
+		Annotations: readOnlyTool("Get Kubernetes Workloads"),
+		Description: prompts.GetKubernetesWorkloadsDescription,
+	}, infra.NewGetKubernetesWorkloadsHandler(client, cfg)))
+
+	reg(registerIfAllowed(server, gate, &mcp.Tool{
+		Name:        "get_hosts",
+		Annotations: readOnlyTool("Get Hosts"),
+		Description: prompts.GetHostsDescription,
+	}, infra.NewGetHostsHandler(client, cfg)))
 
 	// Register database slow queries tool
 	reg(registerIfAllowed(server, gate, &mcp.Tool{
