@@ -97,6 +97,8 @@ type PollEventsParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Cursor    *string         `json:"cursor,omitempty"`
+	MaxEvents int             `json:"maxEvents,omitempty"`
+	MaxAgeMs  int64           `json:"maxAgeMs,omitempty"`
 	Since     string          `json:"since,omitempty"`
 }
 
@@ -111,8 +113,6 @@ type PollEventsResult struct {
 	NextPollMs     int64             `json:"nextPollMs,omitempty"`
 	Meta           map[string]any    `json:"_meta,omitempty"`
 	acceptedCursor *string
-	// batchCapped is set when the batch stopped at maxPollOccurrences with more events waiting.
-	batchCapped bool
 }
 
 // StreamEventsParams are the parameters for events/stream.
@@ -122,6 +122,7 @@ type StreamEventsParams struct {
 	Arguments      json.RawMessage `json:"arguments,omitempty"`
 	Cursor         *string         `json:"cursor,omitempty"`
 	HeartbeatMs    int64           `json:"heartbeatMs,omitempty"`
+	MaxAgeMs       int64           `json:"maxAgeMs,omitempty"`
 	SubscriptionID any             `json:"-"`
 }
 
