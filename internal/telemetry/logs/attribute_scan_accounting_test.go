@@ -19,9 +19,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// discoveryScanServer estimates the requested query at 100 bytes and the
-// broader attribute-discovery sample (the pipeline without the host filter) at
-// sampleBytes, recording the pipeline of every estimate and log query.
+// discoveryScanServer estimates the requested query at 100 bytes and the broader
+// discovery sample (no host filter) at sampleBytes, recording every estimate and log
+// query on either backend; hostIndexed controls whether series report the host field.
 type discoveryScanServer struct {
 	*httptest.Server
 	mu              sync.Mutex
@@ -31,7 +31,7 @@ type discoveryScanServer struct {
 	samples         []string
 }
 
-func newDiscoveryScanServer(t *testing.T, sampleBytes int) *discoveryScanServer {
+func newDiscoveryScanServer(t *testing.T, sampleBytes int, hostIndexed bool) *discoveryScanServer {
 	t.Helper()
 	s := &discoveryScanServer{}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,13 +54,21 @@ func newDiscoveryScanServer(t *testing.T, sampleBytes int) *discoveryScanServer 
 			}
 			fmt.Fprintf(w, `{"data":{"bytes":%d,"scoped":true}}`, cost)
 		case r.URL.Path == constants.EndpointLogsSeries:
-			_, _ = io.WriteString(w, `{"status":"success","data":[{"service":"checkout","host":"api-1"}]}`)
-		case r.URL.Path == constants.EndpointLogsQueryRange:
+			if hostIndexed {
+				_, _ = io.WriteString(w, `{"status":"success","data":[{"service":"checkout","host":"api-1"}]}`)
+			} else {
+				_, _ = io.WriteString(w, `{"status":"success","data":[{"service":"checkout"}]}`)
+			}
+		case r.URL.Path == constants.EndpointLogsQueryRange || r.URL.Path == constants.EndpointLogSearch:
 			s.queries = append(s.queries, pipeline)
 			if sample {
 				s.samples = append(s.samples, pipeline)
 			}
-			_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"host":"api-1"},"values":[["1796187600000000000","plain log line"]]}]}}`)
+			streams := `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"host":"api-1"},"values":[["1796187600000000000","plain log line"]]}]}}`
+			if r.URL.Path == constants.EndpointLogSearch {
+				streams = `{"query_result":` + streams + `,"search_stats":{}}`
+			}
+			_, _ = io.WriteString(w, streams)
 		default:
 			http.NotFound(w, r)
 		}
@@ -102,44 +110,56 @@ func TestAttributeDiscoverySampleIsAdmitted(t *testing.T) {
 		{mode: guardrail.ModeEnforce, sampleBytes: 100, wantSamples: 1},
 		{mode: guardrail.ModeEnforce, sampleBytes: 6000, wantSamples: 0, wantHint: "query_guardrail[scan_budget_exceeded] attribute discovery skipped its log sample"},
 	}
-	for _, tt := range tests {
-		t.Run(fmt.Sprintf("%s/sample_%d", tt.mode, tt.sampleBytes), func(t *testing.T) {
-			s := newDiscoveryScanServer(t, tt.sampleBytes)
-			result, _, err := NewGetLogsHandler(s.Client(), guardrailConfig(s.URL, tt.mode))(context.Background(), &mcp.CallToolRequest{}, hostFilterArgs())
-			if err != nil {
-				t.Fatalf("handler returned error: %v", err)
+	for _, searchAPI := range []bool{false, true} {
+		for _, hostIndexed := range []bool{true, false} {
+			for _, tt := range tests {
+				t.Run(fmt.Sprintf("search=%t/indexed=%t/%s/sample_%d", searchAPI, hostIndexed, tt.mode, tt.sampleBytes), func(t *testing.T) {
+					s := newDiscoveryScanServer(t, tt.sampleBytes, hostIndexed)
+					cfg := guardrailConfig(s.URL, tt.mode)
+					cfg.UseLogSearchAPI = searchAPI
+					result, _, err := NewGetLogsHandler(s.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, hostFilterArgs())
+					if err != nil {
+						t.Fatalf("handler returned error: %v", err)
+					}
+					// A missing attribute rejects the call after discovery, before the requested query.
+					if result.IsError == hostIndexed {
+						t.Fatalf("result IsError = %t with host indexed = %t: %+v", result.IsError, hostIndexed, result.Content)
+					}
+					wantRequested := 0
+					if hostIndexed {
+						wantRequested = 1
+					}
+					estimates, queries, sampleEstimates, samples := s.counts()
+					if samples != tt.wantSamples {
+						t.Fatalf("samples = %d, want %d", samples, tt.wantSamples)
+					}
+					if queries != samples+wantRequested {
+						t.Fatalf("queries = %d, want %d requested plus %d samples", queries, wantRequested, samples)
+					}
+					if tt.mode == guardrail.ModeOff {
+						if estimates != 0 {
+							t.Fatalf("off mode made %d estimate calls", estimates)
+						}
+						return
+					}
+					// The requested query is admitted before attribute validation runs.
+					if sampleEstimates != 1 || estimates != 2 {
+						t.Fatalf("estimates = %d (sample %d), want the requested query and the sample", estimates, sampleEstimates)
+					}
+					if samples == 1 && s.samples[0] != s.sampleEstimates[0] {
+						t.Fatalf("sample ran %s but estimated %s", s.samples[0], s.sampleEstimates[0])
+					}
+					if hostIndexed && tt.wantHint != "" && guardrailtest.EnvelopeHint(t, result, tt.wantHint) == "" {
+						t.Fatalf("no envelope hint starting %q", tt.wantHint)
+					}
+				})
 			}
-			if result.IsError {
-				t.Fatalf("result is an error: %+v", result.Content)
-			}
-			estimates, queries, sampleEstimates, samples := s.counts()
-			if samples != tt.wantSamples {
-				t.Fatalf("samples = %d, want %d", samples, tt.wantSamples)
-			}
-			if queries != samples+1 {
-				t.Fatalf("queries = %d, want the requested query plus %d samples", queries, samples)
-			}
-			if tt.mode == guardrail.ModeOff {
-				if estimates != 0 {
-					t.Fatalf("off mode made %d estimate calls", estimates)
-				}
-				return
-			}
-			if sampleEstimates != 1 || estimates != 2 {
-				t.Fatalf("estimates = %d (sample %d), want the requested query and the sample", estimates, sampleEstimates)
-			}
-			if samples == 1 && s.samples[0] != s.sampleEstimates[0] {
-				t.Fatalf("sample ran %s but estimated %s", s.samples[0], s.sampleEstimates[0])
-			}
-			if tt.wantHint != "" && guardrailtest.EnvelopeHint(t, result, tt.wantHint) == "" {
-				t.Fatalf("no envelope hint starting %q", tt.wantHint)
-			}
-		})
+		}
 	}
 }
 
 func TestAttributeDiscoveryCacheHitAdmitsNoSample(t *testing.T) {
-	s := newDiscoveryScanServer(t, 100)
+	s := newDiscoveryScanServer(t, 100, true)
 	handler := NewGetLogsHandler(s.Client(), guardrailConfig(s.URL, guardrail.ModeEnforce))
 	for range 2 {
 		if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, hostFilterArgs()); err != nil {
