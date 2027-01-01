@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `get_alert_rule_state` fetches the whole window in one request to the alert history API instead of one request per sample (up to 100), so wide windows no longer time out into partial results. Backends without that API (HTTP 404, 405 or 501) and windows over 7 days still use per-sample requests; any other history error is returned as is. An explicit `step` now also samples `end_time` itself, and is raised to keep that sample within the 100-sample limit. With `state`, the history API omits samples in the other state instead of reporting them as `0` (#1077).
+- Cut per-request overhead on the tool-call and stdio paths without changing tool schemas, error text or middleware order: tool argument middleware dispatches by tool name instead of running every tool's check, argument key sets and integer checks no longer rebuild per call, `get_service_logs` service-name retries skip JSON round-trips, and stdio reads decode each line once with the SDK's decoder (instead of four parses) through a 64 KiB buffer (#1013).
 
 ## [0.29.0] - 2026-12-31
 
