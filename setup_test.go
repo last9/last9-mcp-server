@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -105,6 +106,10 @@ func TestDetectClients(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".codeium", "windsurf"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// ~/.copilot belongs to the Copilot CLI, not VS Code.
+	if err := os.MkdirAll(filepath.Join(home, ".copilot"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	env := setupEnv{
 		homeDir: home,
@@ -162,5 +167,41 @@ func TestExecuteSetupDryRunAndUnknownClient(t *testing.T) {
 
 	if err := executeSetup(setupOptions{clientsRaw: "unknown"}, env); err == nil {
 		t.Fatal("expected error for unknown client")
+	}
+}
+
+func TestConfigureSetupClientCommands(t *testing.T) {
+	const serverURL = "https://app.last9.io/api/v4/organizations/acme/mcp?ref=cli-setup"
+	cases := []struct {
+		client string
+		want   []string
+	}{
+		{"claude-code", []string{"claude", "mcp", "add", "--scope", "user", "--transport", "http", "last9", serverURL}},
+		{"codex", []string{"codex", "mcp", "add", "last9", "--url", serverURL}},
+		{"gemini", []string{"gemini", "mcp", "add", "--scope", "user", "--transport", "http", "last9", serverURL}},
+		{"vscode", []string{"code", "--add-mcp", `{"name":"last9","type":"http","url":"` + serverURL + `"}`}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.client, func(t *testing.T) {
+			home := t.TempDir()
+			var ran []string
+			env := setupEnv{
+				homeDir: home,
+				runCmd: func(name string, args ...string) error {
+					ran = append([]string{name}, args...)
+					return nil
+				},
+				stdout: &bytes.Buffer{},
+			}
+			if err := configureSetupClient(tc.client, serverURL, false, env); err != nil {
+				t.Fatalf("configureSetupClient(%q): %v", tc.client, err)
+			}
+			if !slices.Equal(ran, tc.want) {
+				t.Fatalf("ran %q, want %q", ran, tc.want)
+			}
+			if entries, _ := os.ReadDir(home); len(entries) != 0 {
+				t.Fatalf("CLI-configured client wrote files under home: %v", entries)
+			}
+		})
 	}
 }
