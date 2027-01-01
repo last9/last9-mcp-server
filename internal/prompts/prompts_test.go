@@ -13,10 +13,18 @@ import (
 )
 
 func TestGetLogsDescriptionEvalGatedCopy(t *testing.T) {
-	const want = "d5db85f623fab8cdf904832dabbe646aadfbdcfbce6f1aa937ff8f4bfd6457da"
+	const want = "9e150335a5d06ce47cb06077b931b3d63102f446067920dc6c32d57f2291b634"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.GetLogsDescription)))
 	if got != want {
 		t.Fatalf("get_logs description changed without an lq-101 gate run: got sha256 %s, want %s", got, want)
+	}
+}
+
+func TestListLoopTemplatesDescriptionEvalGatedCopy(t *testing.T) {
+	const want = "06e8847f5817a69e82080bd36772f2f1d78f03c1adaded9f30ddf26420e2bf49"
+	got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompts.ListLoopTemplatesDescription)))
+	if got != want {
+		t.Fatalf("list_loop_templates description changed without a slad-003 gate run: got sha256 %s, want %s", got, want)
 	}
 }
 
@@ -24,6 +32,16 @@ func TestGetLogsDescriptionKeepsArgumentRoutingConcise(t *testing.T) {
 	const want = "Pass JSON stages in `logjson_query`, never `pipeline`.\n\n"
 	if !strings.HasPrefix(prompts.GetLogsDescription, want) {
 		t.Fatalf("get_logs description must lead with only the argument routing fact: %q", strings.SplitN(prompts.GetLogsDescription, "\n", 2)[0])
+	}
+}
+
+func TestLogAttributeDescriptionPreservesExplicitIndexScope(t *testing.T) {
+	description := prompts.GetLogAttributesForPipelineDescription
+	if strings.Contains(description, "retry without index") {
+		t.Fatal("get_log_attributes_for_pipeline must not silently drop an explicitly requested index")
+	}
+	if !strings.Contains(description, "Only query a different index when the user authorizes that scope") {
+		t.Fatal("get_log_attributes_for_pipeline must require user authorization before changing index scope")
 	}
 }
 
@@ -35,6 +53,30 @@ func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 	} {
 		if !strings.Contains(prompts.GetChangeEventsDescription, want) {
 			t.Errorf("get_change_events description missing %q", want)
+		}
+	}
+}
+
+// Each sample is an instant, so short firings need the smallest step the
+// 100-sample cap allows; alert_state_since evals fail without this advice.
+func TestGetAlertRuleStateDescriptionSteersDidItFireToSmallestStep(t *testing.T) {
+	if want := "For “did it fire” use step = ceil((end_time - start_time) / 99)"; !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
+		t.Errorf("get_alert_rule_state description missing %q", want)
+	}
+}
+
+// The handler defaults an omitted step, coarsens past 100 samples and returns
+// partial results on timeout; callers must learn each from the description.
+func TestGetAlertRuleStateDescriptionStatesStepDefaultAndPartialResults(t *testing.T) {
+	for _, want := range []string{
+		"set `step` (seconds) too",
+		"Default step: ~25 samples, more for long ranges",
+		"finer steps are coarsened",
+		"Samples can miss firings between steps",
+		"After 60s: partial samples with a Note, or an error if none",
+	} {
+		if !strings.Contains(prompts.GetAlertRuleStateDescription, want) {
+			t.Errorf("get_alert_rule_state description missing %q", want)
 		}
 	}
 }
@@ -52,11 +94,16 @@ var promptDescriptionFiles = map[string]string{
 	"create_alert.md":                      prompts.CreateAlertDescription,
 	"create_alert_from_chart.md":           prompts.CreateAlertFromChartDescription,
 	"create_alert_group.md":                prompts.CreateAlertGroupDescription,
+	"create_alert_health_loop.md":          prompts.CreateAlertHealthLoopDescription,
+	"create_alert_investigation_loop.md":   prompts.CreateAlertInvestigationLoopDescription,
 	"create_dashboard.md":                  prompts.CreateDashboardDescription,
+	"create_dashboard_report_loop.md":      prompts.CreateDashboardReportLoopDescription,
 	"create_kpi.md":                        prompts.CreateKPIDescription,
+	"create_loop.md":                       prompts.CreateLoopDescription,
 	"delete_alert.md":                      prompts.DeleteAlertDescription,
 	"delete_dashboard.md":                  prompts.DeleteDashboardDescription,
 	"delete_dashboard_snapshot.md":         prompts.DeleteDashboardSnapshotDescription,
+	"delete_loop.md":                       prompts.DeleteLoopDescription,
 	"describe_alert_chart.md":              prompts.DescribeAlertChartDescription,
 	"did_you_mean.md":                      prompts.DidYouMeanDescription,
 	"execute_code.md":                      prompts.ExecuteCodeDescription,
@@ -65,6 +112,7 @@ var promptDescriptionFiles = map[string]string{
 	"search_ai_knowledge.md":               prompts.SearchAIKnowledgeDescription,
 	"get_alert_config.md":                  prompts.GetAlertConfigDescription,
 	"get_alert_coverage.md":                prompts.GetAlertCoverageDescription,
+	"get_alert_evidence.md":                prompts.GetAlertEvidenceDescription,
 	"get_alert_groups.md":                  prompts.GetAlertGroupsDescription,
 	"get_alert_hygiene.md":                 prompts.GetAlertHygieneDescription,
 	"get_alert_operations_summary.md":      prompts.GetAlertOperationsSummaryDescription,
@@ -121,9 +169,16 @@ var promptDescriptionFiles = map[string]string{
 	"grafana_search_dashboards.md":         prompts.GrafanaSearchDashboardsDescription,
 	"list_dashboard_snapshots.md":          prompts.ListDashboardSnapshotsDescription,
 	"get_loop.md":                          prompts.GetLoopDescription,
+	"get_loop_run.md":                      prompts.GetLoopRunDescription,
 	"get_loops_status.md":                  prompts.GetLoopsStatusDescription,
 	"list_loop_templates.md":               prompts.ListLoopTemplatesDescription,
 	"list_loops.md":                        prompts.ListLoopsDescription,
+	"list_loop_runbooks.md":                prompts.ListLoopRunbooksDescription,
+	"preview_loop.md":                      prompts.PreviewLoopDescription,
+	"run_loop_runbook.md":                  prompts.RunLoopRunbookDescription,
+	"run_loop.md":                          prompts.RunLoopDescription,
+	"set_loop_lifecycle.md":                prompts.SetLoopLifecycleDescription,
+	"update_loop.md":                       prompts.UpdateLoopDescription,
 	"list_dashboards.md":                   prompts.ListDashboardsDescription,
 	"list_datasources.md":                  prompts.ListDatasourcesDescription,
 	"mute_alert_group.md":                  prompts.MuteAlertGroupDescription,
@@ -147,28 +202,48 @@ var promptDescriptionFiles = map[string]string{
 	"update_dashboard.md":                  prompts.UpdateDashboardDescription,
 	"validate_alert_expression.md":         prompts.ValidateAlertExpressionDescription,
 	"validate_dashboard.md":                prompts.ValidateDashboardDescription,
+	"list_rum_applications.md":             prompts.ListRUMApplicationsDescription,
+	"get_rum_summary.md":                   prompts.GetRUMSummaryDescription,
+	"get_rum_errors.md":                    prompts.GetRUMErrorsDescription,
+	"get_rum_setup.md":                     prompts.GetRUMSetupDescription,
+	"get_rum_vitals_breakdown.md":          prompts.GetRUMVitalsBreakdownDescription,
+	"search_rum_sessions.md":               prompts.SearchRUMSessionsDescription,
+	"get_rum_session.md":                   prompts.GetRUMSessionDescription,
+	"get_rum_network.md":                   prompts.GetRUMNetworkDescription,
+	"list_exception_fix_candidates.md":     prompts.ListExceptionFixCandidatesDescription,
+	"investigate_exception_case.md":        prompts.InvestigateExceptionCaseDescription,
+	"preview_exception_fix.md":             prompts.PreviewExceptionFixDescription,
+	"request_exception_fix_pr.md":          prompts.RequestExceptionFixPRDescription,
+	"get_exception_fix_status.md":          prompts.GetExceptionFixStatusDescription,
+	"cancel_exception_fix.md":              prompts.CancelExceptionFixDescription,
 }
 
 var simplePromptDescriptionFiles = map[string]bool{
-	"create_alert.md":              true,
-	"delete_alert.md":              true,
-	"patch_alert.md":               true,
-	"patch_dashboard.md":           true,
-	"recommend_alert_config.md":    true,
-	"update_alert.md":              true,
-	"add_drop_rule.md":             true,
-	"create_dashboard.md":          true,
-	"delete_dashboard.md":          true,
-	"delete_dashboard_snapshot.md": true,
-	"get_dashboard.md":             true,
-	"get_dashboard_snapshot.md":    true,
-	"get_drop_rules.md":            true,
-	"get_notification_channels.md": true,
-	"list_dashboard_snapshots.md":  true,
-	"list_dashboards.md":           true,
-	"list_datasources.md":          true,
-	"update_dashboard.md":          true,
-	"validate_dashboard.md":        true,
+	"create_alert.md":                 true,
+	"delete_alert.md":                 true,
+	"patch_alert.md":                  true,
+	"patch_dashboard.md":              true,
+	"recommend_alert_config.md":       true,
+	"update_alert.md":                 true,
+	"add_drop_rule.md":                true,
+	"create_dashboard.md":             true,
+	"delete_dashboard.md":             true,
+	"delete_dashboard_snapshot.md":    true,
+	"get_alert_evidence.md":           true,
+	"get_dashboard.md":                true,
+	"get_dashboard_snapshot.md":       true,
+	"get_drop_rules.md":               true,
+	"get_exception_fix_status.md":     true,
+	"get_notification_channels.md":    true,
+	"investigate_exception_case.md":   true,
+	"list_dashboard_snapshots.md":     true,
+	"list_dashboards.md":              true,
+	"list_datasources.md":             true,
+	"list_exception_fix_candidates.md": true,
+	"preview_exception_fix.md":        true,
+	"request_exception_fix_pr.md":     true,
+	"update_dashboard.md":             true,
+	"validate_dashboard.md":           true,
 }
 
 func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
@@ -198,6 +273,62 @@ func TestPromptDescriptionFilesLoadCleanMarkdown(t *testing.T) {
 func TestPatchAlertDescriptionPreservesEOF(t *testing.T) {
 	if strings.HasSuffix(prompts.PatchAlertDescription, "\n") {
 		t.Fatal("patch_alert description gained a trailing newline")
+	}
+}
+
+func TestRegionDescriptionFilesPreserveEOF(t *testing.T) {
+	tests := map[string]bool{
+		"get_log_patterns.md":               true,
+		"get_service_traces.md":             true,
+		"get_trace_attribute_deviations.md": true,
+		"get_trace_waterfall.md":            true,
+		"get_workspace_overview.md":         false,
+		"validate_dashboard.md":             true,
+	}
+	for name, wantNewline := range tests {
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile("descriptions/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.HasSuffix(string(raw), "\n"); got != wantNewline {
+				t.Fatalf("trailing newline = %t, want %t", got, wantNewline)
+			}
+		})
+	}
+}
+
+func TestGetLogPatternsDescriptionDoesNotCompeteWithGetLogs(t *testing.T) {
+	if strings.Contains(prompts.GetLogPatternsDescription, "call this first") {
+		t.Fatal("get_log_patterns description routes general log investigations away from get_logs")
+	}
+	if !strings.Contains(prompts.GetLogPatternsDescription, "Set `region` to match log discovery") {
+		t.Fatal("get_log_patterns description must preserve cross-region discovery guidance")
+	}
+}
+
+func TestServiceLogsRoutesOnlyUntargetedRequestsToPatternTools(t *testing.T) {
+	for _, want := range []string{"Only when there is nothing to search for", "`get_log_patterns` (overview)", "`get_emerging_log_patterns` (new or changed)"} {
+		if !strings.Contains(prompts.GetServiceLogsDescription, want) {
+			t.Errorf("get_service_logs description missing %q", want)
+		}
+	}
+}
+
+// The direct-call wording was eval-measured (atd-001); agents otherwise detour
+// through get_workspace_overview before index-wide attribute discovery.
+func TestLogAttributesRoutesIndexWideDiscoveryDirectly(t *testing.T) {
+	for _, want := range []string{
+		"Call directly to list available log attributes",
+		"skip `get_workspace_overview`",
+		"`get_log_attributes_for_pipeline` scoped to ServiceName",
+		"physical_index:<name> or rehydration_index:<name>",
+		"get_service_profile.log_index_envs",
+		"Never infer index environments from deployment.envs.",
+	} {
+		if !strings.Contains(prompts.GetLogAttributesDescription, want) {
+			t.Errorf("get_log_attributes description missing %q", want)
+		}
 	}
 }
 
@@ -327,12 +458,16 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 		{"`$quantile` is the general/default percentile operator", "must default to approximate percentile aggregation"},
 		{"\"function\":{\"$quantile\":[0.99,\"attributes['latency_ms']\"]},\"as\":\"p99\",\"window\":[\"24\",\"hours\"]", "must show a complete day-wise percentile window"},
 		{"\"type\":\"window_aggregate\",\"function\":{\"$quantile\":[0.99,\"attributes['latency_ms']\"]}", "must include the required stage type in the windowed percentile example"},
-		{"Day-wise: exactly ONE get_logs call over the full half-open start_time_iso/end_time_iso range with one window_aggregate; NEVER one call per day; honor requested timezone.", "must require one timezone-aware full-range day-wise call"},
+		{"Day-wise: ONE get_logs call over the full half-open range with one window_aggregate, NEVER one call per day; honor requested timezone.", "must require one timezone-aware full-range day-wise call"},
+		{"Bucketed JSON Body ALWAYS: filter→parse→filter→window_aggregate", "must limit the window_aggregate rule to bucketed percentiles"},
+		{"→parse→filter→aggregate.", "must keep aggregate as the path for unbucketed percentiles"},
 		{"Never template/merge/recombine aggregated percentile rows", "must forbid client-side percentile reconstruction"},
 		{"use the canonical anchored numeric `$regex` shown", "must require the deliberate canonical numeric allowlist"},
-		{"excludes non-matching values from percentile calculations; disclose that exclusion in the answer", "must disclose the numeric filter's effect"},
+		{"excludes non-matching values; disclose that", "must disclose the numeric filter's effect"},
 		{"Use a discovered normalized route", "must discover normalized route semantics before aggregation"},
-		{"Raw URI: aggregate exact values; never normalize/merge later", "must allow exact raw URI aggregation without unsafe normalization"},
+		{"ANY→`$or`: `{\"$or\":[{\"$containsWords\":[\"Body\",\"a\"]},{\"$containsWords\":[\"Body\",\"b\"]}]}`", "must show the any-word shape: models copied the $and example"},
+		{"response_time→`attributes['response_time']`", "must show how to reference a custom field"},
+		{"Function args are arrays: `{\"$max\":[\"attributes['ms']\"]}`", "must show the function argument shape"},
 		{"If `l9_result.partial=true`, preserve rows and disclose partial coverage", "must tie partial disclosure to result metadata"},
 		{"Units: report source; never convert", "must prevent inferred latency units"},
 		{"Only report returned P99 values; empty result→say unavailable and stop", "must prevent fallback counts from replacing an empty percentile result"},
@@ -357,6 +492,11 @@ func TestGetLogsDescriptionCriticalRules(t *testing.T) {
 	}
 	if !strings.Contains(desc, `[{"type":"filter","query":{"$and":[{"$eq":["SeverityText","ERROR"]}]}}]`) {
 		t.Error("GetLogsDescription must include its canonical JSON stage-array example")
+	}
+	// Models copy example filters literally: a ServiceName placeholder in the
+	// canonical example pulled bare-ID lookups out of Body (lq-005).
+	if strings.Contains(desc, `{"$eq":["ServiceName","svc"]}`) {
+		t.Error("GetLogsDescription canonical example must not carry a ServiceName placeholder")
 	}
 }
 
@@ -402,6 +542,7 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 		{"$regex", "must document pattern match operator"},
 		{"NOT SQL", "must clarify tracejson_query is not SQL"},
 		{"$neq", "must document existence idiom"},
+		{"**Existence:** scalar/attrs: `$neq` `\"\"`; events: `$notnull`. No `$exists`.", "must steer scalar and attribute existence to $neq and events to $notnull"},
 		{"aggregates", "must document aggregate key name"},
 		{"groupby", "must document groupby key name"},
 		{"resources['last9.tenant']", "must document tenant scoping"},
@@ -433,6 +574,18 @@ func TestGetTracesDescriptionCriticalRules(t *testing.T) {
 	}
 	if !strings.Contains(desc, `[{"type":"filter","query":{"$and":[{"$eq":["StatusCode","STATUS_CODE_ERROR"]}]}}]`) {
 		t.Error("GetTracesDescription must include its canonical JSON stage-array example")
+	}
+}
+
+// Services record either http.status_code or http.response.status_code, so a
+// hard-coded key silently returns zero rows for the other; agents must discover it.
+func TestGetTracesDescriptionDiscoversHTTPStatusField(t *testing.T) {
+	desc := prompts.GetTracesDescription
+	if !strings.Contains(desc, "HTTP status key varies: `get_trace_attributes_for_pipeline`") {
+		t.Error("GetTracesDescription must route HTTP status filters through scoped field discovery")
+	}
+	if strings.Contains(desc, "attributes['http.status_code']") {
+		t.Error("GetTracesDescription must not hard-code one HTTP status key")
 	}
 }
 
@@ -569,6 +722,8 @@ func TestGetServiceLogsDescriptionCriticalRules(t *testing.T) {
 		{"body_filters", "must explicitly label body_filters as last resort"},
 		{"last9://reference/service_logs", "must point at the service_logs resource"},
 		{"multiple HTTP statuses in one `$or`", "must direct multiple status alternatives to get_logs"},
+		{"Pass one `http_status_code` (`500`; one call per code)", "must stop agents passing several codes in one argument"},
+		{"Keep every filter given: \"method POST, status 500\" needs `http_status_code` and `attribute_filters`", "must stop agents dropping the method filter next to a status code"},
 	}
 	for _, c := range checks {
 		if !strings.Contains(desc, c.phrase) {
@@ -629,7 +784,17 @@ func TestDescriptionEvalRegressionGuidance(t *testing.T) {
 		{
 			name:        "get_logs percentile service scope",
 			description: prompts.GetLogsDescription,
-			phrases:     []string{"Before any percentile aggregation, filter `ServiceName` to an exact service named by the user"},
+			phrases:     []string{"filter (`ServiceName` if a service is named, env/tenant)→parse", "Filter `ServiceName`, parse, then use the canonical anchored numeric"},
+		},
+		{
+			name:        "get_exceptions first for a named service",
+			description: prompts.GetExceptionsInstructions,
+			phrases:     []string{"Call first, even for a named service/type."},
+		},
+		{
+			name:        "get_service_operations_summary latency ranking omits limit",
+			description: prompts.GetServiceOperationsSummaryDescription,
+			phrases:     []string{"Slowest by latency (p95/p99): ALWAYS omit `limit`", "descending locally, then take the requested count", "Busiest by throughput: pass `limit: N`"},
 		},
 	}
 
@@ -664,7 +829,6 @@ func TestLogPatternDescriptionsCriticalRules(t *testing.T) {
 	}{
 		{"empty", "must say an empty result is a valid answer"},
 		{"Do not invent", "must forbid manufacturing findings"},
-		{"instead of paging raw lines", "must be preferred over raw log paging during triage"},
 		{"sample_size", "must say counts are within a bounded sample"},
 		{"logs_truncated", "must say a truncated search's total is not complete"},
 		{"Failed search chunks return a tool error", "must say an incomplete search fails rather than reading as fewer patterns"},
@@ -1021,6 +1185,7 @@ func TestWriteToolDescriptionSteerability(t *testing.T) {
 		reason string
 	}{
 		{"net-new", "must name net-new write intent"},
+		{"If the user gives a panel count, `panels` has exactly that many.", "must not add panels beyond a requested count"},
 		{"Create once", "must say create once"},
 		{"update_dashboard", "must name the refine tool"},
 		{"do not call create_dashboard again", "must forbid same-turn re-create"},
@@ -1271,14 +1436,18 @@ func createRetrySentence(readCall string) string {
 // A create whose response was lost may still have landed; a blind retry duplicates it.
 func TestCreateToolDescriptionsExplainUnknownOutcome(t *testing.T) {
 	for name, c := range map[string]struct{ desc, readCall string }{
-		"add_drop_rule":               {prompts.AddDropRuleDescription, "get_drop_rules"},
-		"add_remapping_rule":          {prompts.AddRemappingRuleDescription, "get_remapping_rules"},
-		"create_alert":                {prompts.CreateAlertDescription, "get_alert_config (rule_name)"},
-		"create_alert_from_chart":     {prompts.CreateAlertFromChartDescription, "get_alert_config (rule_name)"},
-		"create_dashboard":            {prompts.CreateDashboardDescription, "list_dashboards"},
-		"create_kpi":                  {prompts.CreateKPIDescription, "get_entity_kpis"},
-		"create_alert_group":          {prompts.CreateAlertGroupDescription, "get_alert_groups (alert_group_name)"},
-		"create_notification_channel": {prompts.CreateNotificationChannelDescription, "get_notification_channels (scope=channels)"},
+		"add_drop_rule":                   {prompts.AddDropRuleDescription, "get_drop_rules"},
+		"add_remapping_rule":              {prompts.AddRemappingRuleDescription, "get_remapping_rules"},
+		"create_alert":                    {prompts.CreateAlertDescription, "get_alert_config (rule_name)"},
+		"create_alert_from_chart":         {prompts.CreateAlertFromChartDescription, "get_alert_config (rule_name)"},
+		"create_dashboard":                {prompts.CreateDashboardDescription, "list_dashboards"},
+		"create_kpi":                      {prompts.CreateKPIDescription, "get_entity_kpis"},
+		"create_alert_group":              {prompts.CreateAlertGroupDescription, "get_alert_groups (alert_group_name)"},
+		"create_notification_channel":     {prompts.CreateNotificationChannelDescription, "get_notification_channels (scope=channels)"},
+		"create_loop":                     {prompts.CreateLoopDescription, "list_loops (query)"},
+		"create_alert_investigation_loop": {prompts.CreateAlertInvestigationLoopDescription, "list_loops (query)"},
+		"create_dashboard_report_loop":    {prompts.CreateDashboardReportLoopDescription, "list_loops (query)"},
+		"create_alert_health_loop":        {prompts.CreateAlertHealthLoopDescription, "list_loops (query)"},
 	} {
 		if !strings.Contains(c.desc, createRetrySentence(c.readCall)) {
 			t.Errorf("%s description does not say how to check a create after a timeout: want %q", name, createRetrySentence(c.readCall))

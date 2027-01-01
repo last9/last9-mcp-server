@@ -312,7 +312,7 @@ func TestPrepareLogJSONQueryRejectsInvalidAggregateFunctions(t *testing.T) {
 	cases := []aggregateRuleCase{
 		{name: "p99", suffix: ".$p99", substr: "$quantile", fn: fn1("$p99", aggF)},
 		{name: "percentile", suffix: ".$percentile", substr: "$quantile", fn: fn1("$percentile", 99.0, aggF)},
-		{name: "count_distinct", suffix: ".$count_distinct", substr: "$uniq", fn: fn1("$count_distinct", aggF)},
+		{name: "count_distinct", suffix: ".$count_distinct", substr: "$uniq", fn: fn1("$count_distinct", aggF, "TraceId")},
 		{name: "foo", suffix: ".$foo", substr: "$apdex_score", fn: fn1("$foo")},
 
 		{name: "two keys", suffix: "", substr: "exactly one key", fn: map[string]interface{}{"$count": []interface{}{}, "$avg": []interface{}{aggF}}},

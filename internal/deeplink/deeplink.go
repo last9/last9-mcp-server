@@ -33,6 +33,8 @@ const (
 	RouteProfiles             = "profiles"
 	RouteGrafana              = "grafana"
 	RouteOverview             = "overview"
+	RouteRUMApplications      = "applications"
+	RouteRUM                  = "rum"
 )
 
 // grafanaProxyPrefix starts the Grafana page's url param.
@@ -377,6 +379,40 @@ func (b *Builder) BuildAlertGroupLink(groupName string) string {
 	return b.BuildAlertingGroupsLink() + "?" + url.Values{"alertGroupNames": {groupName}}.Encode()
 }
 
+// BuildRUMApplicationsLink creates a deep link to the RUM applications list;
+// zero bounds leave the page on its default window.
+func (b *Builder) BuildRUMApplicationsLink(fromMs, toMs int64) string {
+	if fromMs == 0 && toMs == 0 {
+		return b.orgURL(RouteRUMApplications)
+	}
+	params := url.Values{}
+	params.Set("from", fmt.Sprintf("%d", fromMs/1000))
+	params.Set("to", fmt.Sprintf("%d", toMs/1000))
+	return b.orgURL(RouteRUMApplications) + "?" + params.Encode()
+}
+
+// RUMLinkParams scopes a RUM application page; empty fields are left off the link.
+type RUMLinkParams struct {
+	App, Env, Platform string
+	// Tab is the page tab, such as performance or sessions.
+	Tab       string
+	SessionID string
+}
+
+// BuildRUMLink creates a deep link to one RUM application's page.
+func (b *Builder) BuildRUMLink(fromMs, toMs int64, p RUMLinkParams) string {
+	params := url.Values{}
+	params.Set("application", p.App)
+	params.Set("from", fmt.Sprintf("%d", fromMs/1000))
+	params.Set("to", fmt.Sprintf("%d", toMs/1000))
+	for key, value := range map[string]string{"environment": p.Env, "platform": p.Platform, "rumTab": p.Tab, "sessionId": p.SessionID} {
+		if value != "" {
+			params.Set(key, value)
+		}
+	}
+	return b.orgURL(RouteRUM) + "?" + params.Encode()
+}
+
 // BuildWorkspaceOverviewLink creates a deep link to the workspace overview page.
 func (b *Builder) BuildWorkspaceOverviewLink() string {
 	return b.orgURL(RouteOverview)
@@ -429,6 +465,14 @@ func (b *Builder) BuildLoopsLink() string {
 // BuildLoopLink creates a deep link to a single Loop by id.
 func (b *Builder) BuildLoopLink(loopID string) string {
 	return b.orgURL(RouteLoops + "/" + url.PathEscape(loopID))
+}
+
+// BuildLoopsConnectorsLink creates a deep link to Loops Connectors (or one connector slug).
+func (b *Builder) BuildLoopsConnectorsLink(slug string) string {
+	if strings.TrimSpace(slug) == "" {
+		return b.orgURL(RouteLoops + "/connectors")
+	}
+	return b.orgURL(RouteLoops + "/connectors/" + url.PathEscape(slug))
 }
 
 // ProfilesLinkParams are the Profiles page filters. Cluster is the k8s cluster

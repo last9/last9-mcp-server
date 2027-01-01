@@ -8,11 +8,10 @@ import (
 	"net/http"
 	"strconv"
 
-	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 )
 
 // firstNonEmpty returns the first non-empty string, enabling canonical-wins
@@ -32,18 +31,12 @@ type apiPromInstantResp []struct {
 }
 
 // Input structs for MCP SDK handlers
-type ServiceEnvironmentsArgs struct {
-	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
-	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Ignored with both bounds."`
-	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Service filter, default all services"`
-}
 
 type ServiceDependencyGraphArgs struct {
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60). Ignored with both bounds."`
-	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. For regex use get_service_summary."`
+	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. No other regex."`
 	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Service to inspect"`
 }
 
@@ -148,56 +141,62 @@ func resolveDatasourceCfg(cfg models.Config, datasourceName string) (models.Conf
 	return cfg, nil
 }
 
-func promToolError(resp *http.Response, op string) (*mcp.CallToolResult, any, error) {
-	err := utils.NewUpstreamHTTPError(resp, op)
-	return utils.ToolErrorResult(err.Error()), nil, nil
-}
-
 func promErr(resp *http.Response, op string) error {
 	return utils.NewUpstreamHTTPError(resp, op)
 }
 
-// tool handler to make the query
-// sum by (env)(last_over_time(domain_attributes_count))
-// iterate over the values of `env` label and return the unique values
-func NewServiceEnvironmentsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ServiceEnvironmentsArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, req *mcp.CallToolRequest, args ServiceEnvironmentsArgs) (*mcp.CallToolResult, any, error) {
-		startTimeParam, endTimeParam, err := resolveTimeRange(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
-		if err != nil {
-			return nil, nil, err
-		}
+const (
+	// Cap per-call fanout so all independent ops-summary/dep-graph queries run
+	// in one round-trip while bounding goroutines and upstream burst pressure.
+	promInstantQueryLimit = 12
+	maxPromDrainBytes     = 64 << 10
+)
 
-		var matchQuery string
-		if args.ServiceName != "" {
-			matchQuery = fmt.Sprintf("domain_attributes_count{span_kind='SPAN_KIND_SERVER',service_name=%q}", args.ServiceName)
-		} else {
-			matchQuery = "domain_attributes_count{span_kind='SPAN_KIND_SERVER'}"
-		}
-		httpResp, err := utils.MakePromLabelValuesAPIQuery(ctx, client, "env", matchQuery, startTimeParam, endTimeParam, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		if httpResp == nil {
-			return nil, nil, fmt.Errorf("received nil response from Prometheus")
-		}
-		defer httpResp.Body.Close()
-		if httpResp.StatusCode != http.StatusOK {
-			return promToolError(httpResp, "Prometheus label values")
-		}
-		// Read the response body
-		responseBodyBytes, err := io.ReadAll(httpResp.Body)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read response body: %w", err)
-		}
+type promInstantFetcher struct {
+	client  *http.Client
+	cfg     models.Config
+	op      string
+	endTime int64
+}
 
-		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildAPMServiceLink(startTimeParam*1000, endTimeParam*1000, "", "", "")
-		return &mcp.CallToolResult{
-			Meta: deeplink.ToMeta(dashboardURL),
-			Content: []mcp.Content{
-				&mcp.TextContent{
-					Text: string(responseBodyBytes),
-				},
-			},
-		}, nil, nil
+func (f promInstantFetcher) fetch(ctx context.Context, query string) (apiPromInstantResp, error) {
+	httpResp, err := utils.MakePromInstantAPIQuery(ctx, f.client, query, f.endTime, f.cfg)
+	if err != nil {
+		return nil, err
 	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(httpResp.Body, maxPromDrainBytes))
+		_ = httpResp.Body.Close()
+	}()
+	if httpResp.StatusCode != http.StatusOK {
+		return nil, promErr(httpResp, f.op)
+	}
+	var parsed apiPromInstantResp
+	if err := json.NewDecoder(httpResp.Body).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("failed to decode Prometheus response: %w", err)
+	}
+	return parsed, nil
+}
+
+func (f promInstantFetcher) fetchAll(ctx context.Context, queries []string) ([]apiPromInstantResp, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	results := make([]apiPromInstantResp, len(queries))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(promInstantQueryLimit)
+	for i, query := range queries {
+		g.Go(func() error {
+			resp, err := f.fetch(gctx, query)
+			if err != nil {
+				return err
+			}
+			results[i] = resp
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return results, nil
 }

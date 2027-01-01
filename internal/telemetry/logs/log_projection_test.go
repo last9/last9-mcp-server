@@ -280,3 +280,15 @@ func TestSummaryHintRespectsMaxSummaryChars(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageProjectionTreatsBodyAsDefault(t *testing.T) {
+	for _, field := range []string{"Body", " Body ", "body"} {
+		projection, err := compileLogProjection(field, nil)
+		if err != nil {
+			t.Fatalf("compileLogProjection(%q) error = %v", field, err)
+		}
+		if projection.messageField != "" {
+			t.Errorf("compileLogProjection(%q).messageField = %q, want default", field, projection.messageField)
+		}
+	}
+}

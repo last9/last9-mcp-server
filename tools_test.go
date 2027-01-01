@@ -57,6 +57,17 @@ func toolByName(t *testing.T, tools []*mcp.Tool, name string) *mcp.Tool {
 	return nil
 }
 
+func TestServiceQueryRegionSchemas(t *testing.T) {
+	tools, _ := servedSurface(t)
+	for _, name := range []string{"get_service_logs", "get_service_traces"} {
+		schema := schemaAsMap(t, toolByName(t, tools, name).InputSchema)
+		properties := schema["properties"].(map[string]any)
+		if _, ok := properties["region"]; !ok {
+			t.Errorf("%s served schema rejects the region argument", name)
+		}
+	}
+}
+
 func assertRegisteredDashboardSchema(t *testing.T, tool *mcp.Tool, required []string) {
 	t.Helper()
 

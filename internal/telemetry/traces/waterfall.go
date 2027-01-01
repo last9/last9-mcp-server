@@ -33,19 +33,25 @@ type GetTraceWaterfallArgs struct {
 	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Lookback ending now; default 4320 minutes"`
 	SelectedSpanID  string `json:"selected_span_id,omitempty" jsonschema:"16-hex span ID for attributes, events and links"`
 	MaxSpans        int    `json:"max_spans,omitempty" jsonschema:"Maximum spans; default 500, maximum 1000"`
+	Region          string `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
 }
 
 // NewGetTraceWaterfallHandler relays the trace service's sanitized waterfall
 // evidence verbatim; building and redaction happen server-side.
 func NewGetTraceWaterfallHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetTraceWaterfallArgs) (*mcp.CallToolResult, any, error) {
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		in, err := waterfallInput(args)
 		if err != nil {
 			return nil, nil, err
 		}
+		defaultWindow := args.StartTimeISO == "" && args.EndTimeISO == "" && args.LookbackMinutes == 0
 		body, err := apitraces.GetWaterfall(ctx, last9api.NewClient(client, cfg), in)
 		if err != nil {
-			return nil, nil, waterfallAPIError(err)
+			return nil, nil, waterfallAPIError(err, in, defaultWindow)
 		}
 		if err := checkWaterfallEvidence(body); err != nil {
 			return nil, nil, err
@@ -100,10 +106,23 @@ func waterfallInput(args GetTraceWaterfallArgs) (apitraces.GetWaterfallInput, er
 
 // A *url.Error carries the request URL, so transport failures keep the trace
 // tools' generic message.
-func waterfallAPIError(err error) error {
+func waterfallAPIError(err error, in apitraces.GetWaterfallInput, defaultWindow bool) error {
 	var tooLarge *last9api.ResponseTooLargeError
 	if errors.As(err, &tooLarge) {
 		return &waterfallRefusedError{Reason: refusalTooLarge}
+	}
+	var upstream *utils.UpstreamHTTPError
+	if errors.As(err, &upstream) && (upstream.StatusCode == http.StatusGatewayTimeout || upstream.StatusCode == http.StatusRequestTimeout) {
+		windowDesc := formatWaterfallWindow(in, defaultWindow)
+		return &traceUpstreamError{
+			statusCode: upstream.StatusCode,
+			cause:      err,
+			system:     true,
+			message: fmt.Sprintf(
+				"The trace waterfall query timed out over %s. Pass a narrow start_time_iso and end_time_iso around the trace timestamp (or a smaller lookback_minutes and environment), or call get_service_traces with trace_id and a narrow window. Do not retry unchanged.",
+				windowDesc,
+			),
+		}
 	}
 	var transport *url.Error
 	if errors.As(err, &transport) {
@@ -114,6 +133,25 @@ func waterfallAPIError(err error) error {
 		return newTraceInvalidResponseError(err)
 	}
 	return err
+}
+
+func formatWaterfallWindow(in apitraces.GetWaterfallInput, defaultWindow bool) string {
+	if defaultWindow {
+		return "the default 72h lookback"
+	}
+	span := in.End - in.Start
+	switch {
+	case span >= 86400 && span%86400 == 0:
+		return fmt.Sprintf("%dd", span/86400)
+	case span >= 3600 && span%3600 == 0:
+		return fmt.Sprintf("%dh", span/3600)
+	case span >= 60 && span%60 == 0:
+		return fmt.Sprintf("%dm", span/60)
+	case span > 0:
+		return fmt.Sprintf("%ds", span)
+	default:
+		return "the requested window"
+	}
 }
 
 // checkWaterfallEvidence fails closed unless the body is waterfall evidence that

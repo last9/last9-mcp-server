@@ -126,7 +126,7 @@ func TestAlertsToolsetMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"get_alerts", "add_drop_rule", "describe_alert_chart", "create_alert_from_chart", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "get_entity_kpis", "create_kpi", "get_alert_groups", "create_alert_group", "prometheus_range_query", "get_dashboard"} {
+	for _, tool := range []string{"get_alerts", "get_alert_evidence", "add_drop_rule", "describe_alert_chart", "create_alert_from_chart", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "get_entity_kpis", "create_kpi", "get_alert_groups", "create_alert_group", "prometheus_range_query", "get_dashboard"} {
 		if !set.Allows(tool) {
 			t.Errorf("alerts toolset must include %q", tool)
 		}
@@ -284,18 +284,41 @@ func TestParseDashboardsIncludesValidate(t *testing.T) {
 	}
 }
 
+func TestParseRUM(t *testing.T) {
+	set, err := Parse("rum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{
+		"list_rum_applications", "get_rum_summary", "get_rum_errors", "get_rum_setup",
+		"get_rum_vitals_breakdown", "search_rum_sessions", "get_rum_session", "get_rum_network",
+		"get_trace_waterfall",
+	} {
+		if !set.Allows(tool) {
+			t.Errorf("rum toolset missing %s", tool)
+		}
+	}
+	if set.Allows("get_logs") {
+		t.Error("rum toolset must not include get_logs")
+	}
+}
+
 func TestParseLoops(t *testing.T) {
 	set, err := Parse("loops")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"get_loops_status", "list_loop_templates", "list_loops", "get_loop"} {
+	for _, want := range []string{
+		"get_loops_status", "list_loop_templates", "list_loops", "list_loop_runbooks", "get_loop", "get_loop_run",
+		"create_loop", "create_alert_investigation_loop", "create_dashboard_report_loop", "create_alert_health_loop",
+		"set_loop_lifecycle", "preview_loop", "run_loop", "run_loop_runbook", "delete_loop",
+	} {
 		if !set.Allows(want) {
 			t.Errorf("loops missing %q", want)
 		}
 	}
 	if set.Allows("get_logs") || set.Allows("create_dashboard") {
-		t.Fatal("loops should stay read-only discovery")
+		t.Fatal("loops must not include unrelated tools")
 	}
 }
 

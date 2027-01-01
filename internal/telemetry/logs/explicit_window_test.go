@@ -199,6 +199,45 @@ func TestBodySearchWindowValidationScope(t *testing.T) {
 	}
 }
 
+func TestLogToolsRejectSubSecondWindowLocally(t *testing.T) {
+	for _, tc := range []struct{ name, start, end string }{
+		{"equal bounds", "2024-04-10T12:00:00Z", "2024-04-10T12:00:00Z"},
+		{"same second", "2024-04-10T12:00:00.100Z", "2024-04-10T12:00:00.900Z"},
+	} {
+		t.Run("get_logs/"+tc.name, func(t *testing.T) {
+			srv, requests := streamSearchServer(t, nil)
+			_, _, err := NewGetLogsHandler(srv.Client(), apiModeCfg(srv.URL))(
+				context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+					LogjsonQuery: []map[string]interface{}{{
+						"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "checkout"}},
+					}},
+					StartTimeISO: tc.start, EndTimeISO: tc.end,
+				},
+			)
+			assertSubSecondWindowRejected(t, err, *requests)
+		})
+		t.Run("get_service_logs/"+tc.name, func(t *testing.T) {
+			srv, requests := streamSearchServer(t, nil)
+			_, _, err := NewGetServiceLogsHandler(srv.Client(), apiModeCfg(srv.URL))(
+				context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+					ServiceName: "checkout", StartTimeISO: tc.start, EndTimeISO: tc.end,
+				},
+			)
+			assertSubSecondWindowRejected(t, err, *requests)
+		})
+	}
+}
+
+func assertSubSecondWindowRejected(t *testing.T, err error, requests int) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "start_time_iso must be before end_time_iso (at least 1 second apart)") {
+		t.Errorf("error = %v, want the 1-second window error", err)
+	}
+	if requests != 0 {
+		t.Errorf("upstream requests = %d, want 0", requests)
+	}
+}
+
 func assertExplicitWindowError(t *testing.T, err error) {
 	t.Helper()
 	for _, parameter := range []string{"lookback_minutes", "start_time_iso"} {

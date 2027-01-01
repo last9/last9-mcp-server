@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -126,6 +128,15 @@ func TestServiceEnvironmentsArgs_UsesServiceName(t *testing.T) {
 	}
 	if p, _ := jsonParam(rt, "service"); p {
 		t.Fatal("legacy param \"service\" must be removed")
+	}
+}
+
+// limit keeps the busiest operations, so a latency ranking that passes it
+// silently drops slow, low-traffic operations.
+func TestServiceOperationsSummaryArgs_LimitSchemaSteersLatencyAway(t *testing.T) {
+	field, _ := reflect.TypeOf(ServiceOperationsSummaryArgs{}).FieldByName("Limit")
+	if want := "omit for latency/p95"; !strings.Contains(field.Tag.Get("jsonschema"), want) {
+		t.Fatalf("limit schema must contain %q, got %q", want, field.Tag.Get("jsonschema"))
 	}
 }
 
@@ -403,10 +414,11 @@ func TestServicePerformanceDetailsPromFailureSoftOnSingleChunkWindow(t *testing.
 // failure on the single-chunk path still hard-aborts the whole call,
 // matching the pre-chunking behavior exactly.
 func TestServicePerformanceDetailsReadParseFailureHardAbortsSingleChunkWindow(t *testing.T) {
-	var n atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		if n.Add(1) == 1 {
+		// Only range queries fail: the pooled sub-queries arrive in any order,
+		// so every hard error the handler can pick must be a parse failure.
+		if strings.HasSuffix(r.URL.Path, constants.EndpointPromQueryInstant) {
 			_, _ = io.WriteString(w, `[]`)
 			return
 		}
@@ -678,5 +690,33 @@ func TestServiceOperationsSummary_EmptyBackendsYieldsNoOperations(t *testing.T) 
 	}
 	if resp.Env != "prod" {
 		t.Errorf("Env = %q, want prod", resp.Env)
+	}
+}
+
+// The general client query filters only on span kind, so it also returns
+// database spans; those must keep their database identity and link.
+func TestServiceOperationsSummary_GeneralClientKeepsDatabaseIdentity(t *testing.T) {
+	row := opsSumRows(opsSumRow(map[string]string{
+		"span_name": "SELECT", "span_kind": "SPAN_KIND_CLIENT",
+		"db_system": "postgresql", "net_peer_name": "db.example",
+	}, "10"))
+	got := callOpsSummaryHandler(t, map[string]string{
+		"db_throughput": row, "http_throughput": row,
+	}, "prod")
+	if len(got.Operations) != 2 {
+		t.Fatalf("expected the database and general client items, got %+v", got.Operations)
+	}
+	for _, op := range got.Operations {
+		if op.OperationType != "database" || op.DBSystem != "postgresql" {
+			t.Errorf("SELECT type = %q, db_system = %q, want database/postgresql", op.OperationType, op.DBSystem)
+		}
+		u, err := url.Parse(op.URL)
+		if err != nil {
+			t.Fatalf("parse url %q: %v", op.URL, err)
+		}
+		q := u.Query()
+		if q.Get("operation_type") != "database" || q.Get("operation_value") != "postgresql" {
+			t.Errorf("SELECT url %q must carry operation_type=database and operation_value=postgresql", op.URL)
+		}
 	}
 }
