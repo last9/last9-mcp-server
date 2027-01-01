@@ -70,6 +70,9 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to parse time range: %v", err)
 		}
+		// The estimate and every executed request share this pipeline, so the
+		// cost check prices exactly what runs.
+		wireQuery := escapeTraceRegexpBackslashes(args.TracejsonQuery).([]map[string]interface{})
 
 		select {
 		case getTracesSlots <- struct{}{}:
@@ -82,7 +85,7 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		}
 
 		verdict := guard.Check(ctx, req, guardrail.Query{
-			Tool: "get_traces", Signal: guardrail.Traces, Pipeline: args.TracejsonQuery,
+			Tool: "get_traces", Signal: guardrail.Traces, Pipeline: wireQuery,
 			StartMs: startTime, EndMs: endTime,
 		})
 		if verdict.Blocked {
@@ -92,7 +95,7 @@ func NewGetTracesHandler(client *http.Client, cfg models.Config) func(context.Co
 		result, err := handleTraceJSONQuery(ctx, client, traceJSONQueryInput{
 			req:              req,
 			cfg:              requestCfg,
-			query:            args.TracejsonQuery,
+			query:            wireQuery,
 			args:             args,
 			startTime:        startTime,
 			endTime:          endTime,
@@ -139,8 +142,8 @@ func conditionReferencesTraceID(value any) bool {
 }
 
 // traceJSONQueryInput is a validated get_traces call: request, region-resolved
-// config, args, resolved window and the guardrail verdict whose hints the
-// result carries.
+// config, the regexp-escaped pipeline sent upstream, args, resolved window and
+// the guardrail verdict whose hints the result carries.
 type traceJSONQueryInput struct {
 	req              *mcp.CallToolRequest
 	cfg              models.Config
@@ -181,7 +184,7 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 	projectTraceTimes(input.req, result)
 
 	linker := traceResultLinker{builder: deeplink.NewBuilderForConfig(input.cfg), startMs: startTime, endMs: endTime}
-	traceLinks, singleTraceID := linker.resultLinks(input.query, result)
+	traceLinks, singleTraceID := linker.resultLinks(args.TracejsonQuery, result)
 	if len(traceLinks) > 0 {
 		result["trace_links"] = traceLinks
 	}
@@ -191,7 +194,7 @@ func handleTraceJSONQuery(ctx context.Context, client *http.Client, input traceJ
 	if len(text) > utils.MaxResultTextBytes {
 		text = utils.FormatQueryResponse(result, &env)
 	}
-	dashboardURL := linker.builder.BuildTracesLink(startTime, endTime, input.query, singleTraceID, "")
+	dashboardURL := linker.builder.BuildTracesLink(startTime, endTime, args.TracejsonQuery, singleTraceID, "")
 
 	toolResult := utils.EnvelopeToolResult(text, env)
 	toolResult.Meta = deeplink.ToMeta(dashboardURL)
@@ -704,7 +707,7 @@ func executeTraceJSONQueryWithinLimit(ctx context.Context, client *http.Client, 
 
 // executeTraceJSONQuery performs a single API call for a given time window.
 func executeTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Config, tracejsonQuery interface{}, startMs, endMs int64, limit int) (map[string]interface{}, error) {
-	resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, escapeTraceRegexpBackslashes(tracejsonQuery), startMs, endMs, limit)
+	resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, tracejsonQuery, startMs, endMs, limit)
 	if err != nil {
 		var transportErr *utils.HTTPTransportError
 		if errors.As(err, &transportErr) {
