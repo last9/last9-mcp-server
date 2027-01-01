@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"last9-mcp/internal/alerting"
@@ -19,10 +19,8 @@ import (
 	"last9-mcp/internal/loops"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/telemetry/logs"
-	"last9-mcp/internal/utils"
 
 	"github.com/google/jsonschema-go/jsonschema"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // argumentChecks run before the SDK validates a tool's arguments against its schema,
@@ -87,20 +85,36 @@ func checkLogDiscoveryArguments(raw json.RawMessage) (json.RawMessage, error) {
 	})
 }
 
-func unknownStructFields[T any](fields map[string]json.RawMessage) []string {
-	unknown := make([]string, 0, len(fields))
+func structArgKeys[T any]() map[string]struct{} {
 	argsType := reflect.TypeFor[T]()
+	keys := make(map[string]struct{}, argsType.NumField())
+	for i := range argsType.NumField() {
+		jsonName, _, _ := strings.Cut(argsType.Field(i).Tag.Get("json"), ",")
+		keys[jsonName] = struct{}{}
+	}
+	return keys
+}
+
+var (
+	labelValueArgKeys     = sync.OnceValue(structArgKeys[apm.PromqlLabelValuesArgs])
+	promqlLabelsArgKeys   = sync.OnceValue(structArgKeys[apm.PromqlLabelsArgs])
+	getLogsArgKeys        = sync.OnceValue(func() map[string]struct{} { return schemaPropertyKeys(logs.GetLogsInputSchema()) })
+	getServiceLogsArgKeys = sync.OnceValue(func() map[string]struct{} { return schemaPropertyKeys(logs.GetServiceLogsInputSchema()) })
+)
+
+func schemaPropertyKeys(schema map[string]any) map[string]struct{} {
+	props := schema["properties"].(map[string]any)
+	keys := make(map[string]struct{}, len(props))
+	for name := range props {
+		keys[name] = struct{}{}
+	}
+	return keys
+}
+
+func unknownArgKeys(fields map[string]json.RawMessage, known map[string]struct{}) []string {
+	unknown := make([]string, 0, len(fields))
 	for name := range fields {
-		known := false
-		for i := range argsType.NumField() {
-			field := argsType.Field(i)
-			jsonName, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if jsonName == name {
-				known = true
-				break
-			}
-		}
-		if !known {
+		if _, ok := known[name]; !ok {
 			unknown = append(unknown, name)
 		}
 	}
@@ -113,18 +127,22 @@ func checkLabelValueArguments(raw json.RawMessage) (json.RawMessage, error) {
 	if json.Unmarshal(raw, &fields) != nil {
 		return raw, nil
 	}
-	unknown := unknownStructFields[apm.PromqlLabelValuesArgs](fields)
+	hasLabelName := fields["label_name"] != nil
+	hasMatches := fields["matches"] != nil
+	if !hasLabelName && !hasMatches {
+		return raw, nil
+	}
+	unknown := unknownArgKeys(fields, labelValueArgKeys())
 	const labelHint = "Use label for the label name."
 	const selectorHint = "Use match_query for a single PromQL selector string."
 	switch {
-	case fields["label_name"] != nil && fields["matches"] != nil:
+	case hasLabelName && hasMatches:
 		return nil, fmt.Errorf("unexpected additional properties %q. %s %s", unknown, labelHint, selectorHint)
-	case fields["label_name"] != nil:
+	case hasLabelName:
 		return nil, fmt.Errorf("unexpected additional properties %q. %s", unknown, labelHint)
-	case fields["matches"] != nil:
+	default:
 		return nil, fmt.Errorf("unexpected additional properties %q. %s", unknown, selectorHint)
 	}
-	return raw, nil
 }
 
 func checkPromqlLabelsArguments(raw json.RawMessage) (json.RawMessage, error) {
@@ -135,7 +153,7 @@ func checkPromqlLabelsArguments(raw json.RawMessage) (json.RawMessage, error) {
 	if fields["metric"] == nil {
 		return raw, nil
 	}
-	unknown := unknownStructFields[apm.PromqlLabelsArgs](fields)
+	unknown := unknownArgKeys(fields, promqlLabelsArgKeys())
 	return nil, fmt.Errorf(`unexpected additional properties %q. Use match_query with a PromQL selector instead, for example "{__name__=\"http_requests_total\"}" or "http_requests_total".`, unknown)
 }
 
@@ -195,8 +213,8 @@ func checkGetLogsArguments(raw json.RawMessage, served func(string) bool) (json.
 	if json.Unmarshal(raw, &fields) != nil {
 		return raw, nil
 	}
-	logsProperties := logs.GetLogsInputSchema()["properties"].(map[string]any)
-	serviceLogsProperties := logs.GetServiceLogsInputSchema()["properties"].(map[string]any)
+	logsProperties := getLogsArgKeys()
+	serviceLogsProperties := getServiceLogsArgKeys()
 	var unknown []string
 	serviceLogsShaped, allServiceLogs := false, true
 	for name := range fields {
@@ -392,20 +410,5 @@ func checkEntityNameArguments(tool string) argumentCheck {
 			return nil, errors.New("Unknown argument entity_name. Ask for the alert group ID, then pass it as entity_id to " + tool + ".")
 		}
 		return raw, nil
-	}
-}
-
-func argumentCheckMiddleware(tool string, check argumentCheck, served func(string) bool) mcp.Middleware {
-	return func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil && call.Params.Name == tool {
-				args, err := check(call.Params.Arguments, served)
-				if err != nil {
-					return utils.ToolErrorResult(err.Error()), nil
-				}
-				call.Params.Arguments = args
-			}
-			return next(ctx, method, req)
-		}
 	}
 }
