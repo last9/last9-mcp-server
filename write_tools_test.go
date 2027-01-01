@@ -263,10 +263,9 @@ func TestWriteToolsNeverRetryAndExplainUnknownOutcomes(t *testing.T) {
 	}
 }
 
-// shortWriteTimeoutClient is the production client with a short timeout on the write
-// request only, so a retrying transport would show well inside the call's deadline. The
-// fixture's reads keep the normal timeout: on a loaded CI runner a sub-second cap fails the
-// lookup, or even the write's connection, before the write reaches the server.
+// shortWriteTimeoutClient caps only the write request, so a retrying transport shows well
+// inside the call's deadline. Reads keep the normal timeout: on a loaded CI runner a short
+// cap fails the lookup, or the write's connection, before the write reaches the server.
 func shortWriteTimeoutClient(fixture writeToolFixture) *http.Client {
 	client := *auth.GetHTTPClient()
 	client.Transport = writeTimeoutTransport{base: client.Transport, fixture: fixture, timeout: 2 * time.Second}
