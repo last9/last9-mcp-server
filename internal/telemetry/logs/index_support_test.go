@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,9 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -57,6 +60,190 @@ func TestGetLogsHandler_ResolvesDeepLinkWhileFetching(t *testing.T) {
 	}
 	if referenceURL(t, result) == "" {
 		t.Fatal("resolved deep link missing from result metadata")
+	}
+}
+
+func TestLogToolsResolveRehydrationIndexIDToBlockName(t *testing.T) {
+	const (
+		rehydrationID = "8a9bb2d1-3f68-4a52-a174-cf3f5c58764d"
+		blockName     = "archive-prod"
+	)
+	pipeline := []map[string]interface{}{{
+		"type":  "filter",
+		"query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}},
+	}}
+
+	tests := []struct {
+		name string
+		call func(*http.Client, models.Config, string) error
+	}{
+		{
+			name: "get_logs",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetLogsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+					LogjsonQuery: pipeline, LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+		{
+			name: "get_service_logs",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetServiceLogsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+					ServiceName: "api", LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+		{
+			name: "get_log_attributes",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetLogAttributesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesArgs{
+					LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+		{
+			name: "get_log_attributes_for_pipeline",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetLogAttributesForPipelineHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesForPipelineArgs{
+					Pipeline: pipeline, LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+		{
+			name: "get_log_patterns",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetLogPatternsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
+					LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "api", LookbackMinutes: 5, Index: index},
+				})
+				return err
+			},
+		},
+		{
+			name: "get_emerging_log_patterns",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetEmergingLogPatternsHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetEmergingLogPatternsArgs{
+					LogPatternScopeArgs: LogPatternScopeArgs{ServiceName: "api", LookbackMinutes: 5, Index: index},
+				})
+				return err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		for _, input := range []string{rehydrationID, blockName} {
+			t.Run(tt.name+"/"+input, func(t *testing.T) {
+				var queryCount atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/logs_settings/rehydration":
+						_, _ = w.Write([]byte(`{"properties":[{"id":"` + rehydrationID + `","block_name":"` + blockName + `"}]}`))
+					case constants.EndpointLogsQueryRange:
+						queryCount.Add(1)
+						if got := r.URL.Query().Get("index"); got != "rehydration_index:"+blockName {
+							t.Errorf("query index = %q, want rehydration block name", got)
+						}
+						_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[{"stream":{"severity":"ERROR"},"values":[["1741500000000000000","matched row"]]}]}}`))
+					case "/logs/api/v1/labels":
+						queryCount.Add(1)
+						if got := r.URL.Query().Get("index"); got != "rehydration_index:"+blockName {
+							t.Errorf("query index = %q, want rehydration block name", got)
+						}
+						_, _ = w.Write([]byte(`{"status":"success","data":["service"]}`))
+					case "/logs/api/v2/series/json":
+						queryCount.Add(1)
+						if got := r.URL.Query().Get("index"); got != "rehydration_index:"+blockName {
+							t.Errorf("query index = %q, want rehydration block name", got)
+						}
+						_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"api"}]}`))
+					default:
+						t.Errorf("unexpected path %s", r.URL.Path)
+						http.Error(w, "unexpected path", http.StatusNotFound)
+					}
+				}))
+				t.Cleanup(server.Close)
+
+				if err := tt.call(server.Client(), testLogsConfig(server.URL), "rehydration_index:"+input); err != nil {
+					t.Fatalf("handler returned error: %v", err)
+				}
+				if queryCount.Load() == 0 {
+					t.Fatal("handler made no scoped log query")
+				}
+			})
+		}
+	}
+}
+
+func TestLogAttributeToolsResolveRehydrationIndexInRequestedRegion(t *testing.T) {
+	const (
+		configuredRegion = "us-east-1"
+		requestedRegion  = "eu-west-1"
+		rehydrationID    = "8a9bb2d1-3f68-4a52-a174-cf3f5c58764d"
+		blockName        = "archive-eu"
+	)
+	pipeline := []map[string]interface{}{{
+		"type":  "filter",
+		"query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}},
+	}}
+	tests := []struct {
+		name string
+		call func(*http.Client, models.Config, string) error
+	}{
+		{
+			name: "get_log_attributes",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetLogAttributesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesArgs{
+					LookbackMinutes: 5, Region: requestedRegion, Index: index,
+				})
+				return err
+			},
+		},
+		{
+			name: "get_log_attributes_for_pipeline",
+			call: func(client *http.Client, cfg models.Config, index string) error {
+				_, _, err := NewGetLogAttributesForPipelineHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesForPipelineArgs{
+					Pipeline: pipeline, LookbackMinutes: 5, Region: requestedRegion, Index: index,
+				})
+				return err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		for _, input := range []string{rehydrationID, blockName} {
+			t.Run(tt.name+"/"+input, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if got := r.URL.Query().Get("region"); got != requestedRegion {
+						t.Errorf("request region = %q, want %q", got, requestedRegion)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/logs_settings/rehydration":
+						_, _ = w.Write([]byte(`{"properties":[{"id":"` + rehydrationID + `","block_name":"` + blockName + `"}]}`))
+					case "/logs/api/v1/labels":
+						_, _ = w.Write([]byte(`{"status":"success","data":["service"]}`))
+					case "/logs/api/v2/series/json":
+						_, _ = w.Write([]byte(`{"status":"success","data":[{"service":"api"}]}`))
+					case constants.EndpointLogsQueryRange:
+						_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[]}}`))
+					default:
+						t.Errorf("unexpected path %s", r.URL.Path)
+						http.Error(w, "unexpected path", http.StatusNotFound)
+					}
+				}))
+				t.Cleanup(server.Close)
+
+				cfg := testLogsConfig(server.URL)
+				cfg.Region = configuredRegion
+				if err := tt.call(server.Client(), cfg, "rehydration_index:"+input); err != nil {
+					t.Fatalf("handler returned error: %v", err)
+				}
+			})
+		}
 	}
 }
 
@@ -223,6 +410,10 @@ func TestGetLogAttributesHandler_ForwardsIndex(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/logs_settings/rehydration" {
+					_, _ = w.Write([]byte(`{"properties":[{"id":"rehyd-1","block_name":"block-a"}]}`))
+					return
+				}
 				if r.URL.Path != tt.expectedPath {
 					t.Fatalf("unexpected path %s", r.URL.Path)
 				}
@@ -592,7 +783,9 @@ func TestLogTools_ResolveRehydrationUUID(t *testing.T) {
 			}))
 			defer server.Close()
 
-			result, _, err := NewGetLogsHandler(server.Client(), testLogsConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+			cfg := testLogsConfig(server.URL)
+			cfg.Datasources = []models.DatasourceInfo{{Name: "eu-ds", Region: "eu-west-1", ClusterID: "cluster-eu"}}
+			result, _, err := NewGetLogsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
 				LogjsonQuery:    []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
 				LookbackMinutes: 5,
 				Index:           inputIndex,
@@ -643,6 +836,7 @@ func TestLogTools_ResolveRehydrationUUID(t *testing.T) {
 
 			cfg := testLogsConfig(server.URL)
 			cfg.UseLogSearchAPI = true
+			cfg.Datasources = []models.DatasourceInfo{{Name: "eu-ds", Region: "eu-west-1", ClusterID: "cluster-eu"}}
 			result, _, err := NewGetLogsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
 				LogjsonQuery:    []map[string]interface{}{{"type": "filter", "query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}}}},
 				LookbackMinutes: 5,
@@ -814,14 +1008,15 @@ func TestLogTools_ResolveRehydrationUUID(t *testing.T) {
 
 			cfg := apiModeCfg(server.URL)
 			cfg.OrgSlug = "last9"
+			cfg.Datasources = []models.DatasourceInfo{{Name: "eu-ds", Region: "eu-west-1", ClusterID: "cluster-eu"}}
 			result, _, err := NewGetLogPatternsHandler(server.Client(), cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogPatternsArgs{
 				LogPatternScopeArgs: LogPatternScopeArgs{
 					ServiceName:  "api",
 					StartTimeISO: patternWindowStartISO,
 					EndTimeISO:   patternWindowEndISO,
 					Index:        inputIndex,
+					Region:       "eu-west-1",
 				},
-				Region: "eu-west-1",
 			})
 			if err != nil {
 				t.Fatalf("handler returned error: %v", err)
@@ -1000,6 +1195,7 @@ func TestLogTools_FailFastOnUnresolvableRehydrationUUID(t *testing.T) {
 
 			for toolName, call := range callers {
 				t.Run(toolName, func(t *testing.T) {
+					logindex.ResetCache()
 					beforeSettings := settingsCalls.Load()
 					err := call()
 					if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -1014,5 +1210,180 @@ func TestLogTools_FailFastOnUnresolvableRehydrationUUID(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestLogAttributeToolsNameRequestedIndexInUpstreamErrors(t *testing.T) {
+	const index = "physical_index:mcp-missing"
+	pipeline := []map[string]interface{}{{
+		"type":  "filter",
+		"query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}},
+	}}
+	tests := []struct {
+		name string
+		call func(*http.Client, models.Config) error
+	}{
+		{
+			name: "get_log_attributes",
+			call: func(client *http.Client, cfg models.Config) error {
+				_, _, err := NewGetLogAttributesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesArgs{
+					LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+		{
+			name: "get_log_attributes_for_pipeline",
+			call: func(client *http.Client, cfg models.Config) error {
+				_, _, err := NewGetLogAttributesForPipelineHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesForPipelineArgs{
+					Pipeline: pipeline, LookbackMinutes: 5, Index: index,
+				})
+				return err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logindex.ResetCache()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/logs/api/") {
+					if got := r.URL.Query().Get("index"); got != index {
+						t.Errorf("request %s index = %q, want %q", r.URL.Path, got, index)
+					}
+				}
+				http.Error(w, `{"detail":"internal error"}`, http.StatusInternalServerError)
+			}))
+			t.Cleanup(server.Close)
+
+			err := tt.call(server.Client(), testLogsConfig(server.URL))
+			if err == nil {
+				t.Fatal("handler returned nil error for an upstream 500")
+			}
+			if !strings.Contains(err.Error(), `"`+index+`"`) {
+				t.Fatalf("error does not name the requested index %q: %v", index, err)
+			}
+			var upstreamErr *utils.UpstreamHTTPError
+			if !errors.As(err, &upstreamErr) || upstreamErr.StatusCode != http.StatusInternalServerError {
+				t.Fatalf("error does not wrap the upstream 500: %v", err)
+			}
+		})
+	}
+}
+
+func TestLogAttributeToolsVerifyNamedIndexOnUpstreamFailure(t *testing.T) {
+	pipeline := []map[string]interface{}{{
+		"type":  "filter",
+		"query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}},
+	}}
+
+	cases := []struct {
+		name           string
+		index          string
+		physResp       string
+		rehydResp      string
+		queryStatus    int
+		queryBody      string
+		wantSystemErr  bool
+		wantContain    []string
+		wantNotContain []string
+	}{
+		{
+			name:           "missing physical index replaces 500 outage text",
+			index:          "physical_index:wrong-name",
+			physResp:       `{"properties":[{"id":"idx-1","name":"right-name"}]}`,
+			wantSystemErr:  false,
+			wantContain:    []string{`physical index "wrong-name" not found in region "us-east-1"`, "do not query another index without their authorization"},
+			wantNotContain: []string{"temporarily unavailable", "HTTP 500"},
+		},
+		{
+			name:          "existing physical index preserves 500 system error",
+			index:         "physical_index:right-name",
+			physResp:      `{"properties":[{"id":"idx-1","name":"right-name"}]}`,
+			wantSystemErr: true,
+			wantContain:   []string{"HTTP 500", `"physical_index:right-name"`},
+		},
+		{
+			name:           "expired rehydration block replaces 500 outage text",
+			index:          "rehydration_index:old-block",
+			rehydResp:      `{"properties":[{"id":"r-1","block_name":"old-block","status":"expired"}]}`,
+			wantSystemErr:  false,
+			wantContain:    []string{`rehydration index "old-block" is not queryable (status: expired)`, "do not query another index without their authorization"},
+			wantNotContain: []string{"temporarily unavailable", "HTTP 500"},
+		},
+		{
+			name:           "missing physical index replaces 400 parse error",
+			index:          "physical_index:wrong-name",
+			physResp:       `{"properties":[{"id":"idx-1","name":"right-name"}]}`,
+			queryStatus:    http.StatusBadRequest,
+			queryBody:      `{"detail":"parse error: invalid JSON pipeline"}`,
+			wantContain:    []string{`physical index "wrong-name" not found in region "us-east-1"`, "do not query another index without their authorization"},
+			wantNotContain: []string{"invalid JSON pipeline", "HTTP 400"},
+		},
+		{
+			name:        "existing physical index preserves 400 parse error",
+			index:       "physical_index:right-name",
+			physResp:    `{"properties":[{"id":"idx-1","name":"right-name"}]}`,
+			queryStatus: http.StatusBadRequest,
+			queryBody:   `{"detail":"parse error: invalid JSON pipeline"}`,
+			wantContain: []string{"HTTP 400", "invalid JSON pipeline", `"physical_index:right-name"`},
+		},
+	}
+
+	callers := map[string]func(*http.Client, models.Config, string) error{
+		"get_log_attributes": func(client *http.Client, cfg models.Config, index string) error {
+			_, _, err := NewGetLogAttributesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesArgs{
+				LookbackMinutes: 5, Index: index,
+			})
+			return err
+		},
+		"get_log_attributes_for_pipeline": func(client *http.Client, cfg models.Config, index string) error {
+			_, _, err := NewGetLogAttributesForPipelineHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogAttributesForPipelineArgs{
+				Pipeline: pipeline, LookbackMinutes: 5, Index: index,
+			})
+			return err
+		},
+	}
+
+	for _, tc := range cases {
+		for toolName, call := range callers {
+			t.Run(tc.name+"/"+toolName, func(t *testing.T) {
+				logindex.ResetCache()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/logs_settings/physical_indexes":
+						_, _ = w.Write([]byte(tc.physResp))
+					case "/logs_settings/rehydration":
+						_, _ = w.Write([]byte(tc.rehydResp))
+					default:
+						if tc.queryStatus != 0 {
+							http.Error(w, tc.queryBody, tc.queryStatus)
+							return
+						}
+						http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
+					}
+				}))
+				defer srv.Close()
+
+				err := call(srv.Client(), testLogsConfig(srv.URL), tc.index)
+				if err == nil {
+					t.Fatal("expected non-nil error")
+				}
+				if got := utils.IsSystemError(err); got != tc.wantSystemErr {
+					t.Fatalf("IsSystemError = %v, want %v (err=%v)", got, tc.wantSystemErr, err)
+				}
+				for _, want := range tc.wantContain {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q missing %q", err.Error(), want)
+					}
+				}
+				for _, forbid := range tc.wantNotContain {
+					if strings.Contains(err.Error(), forbid) {
+						t.Errorf("error %q must not contain %q", err.Error(), forbid)
+					}
+				}
+			})
+		}
 	}
 }

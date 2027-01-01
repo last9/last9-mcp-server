@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,46 @@ func TestDidYouMeanHandler_Suggestions(t *testing.T) {
 				if strings.Contains(text, unwanted) {
 					t.Errorf("response unexpectedly contained %q\ngot:\n%s", unwanted, text)
 				}
+			}
+		})
+	}
+}
+
+func TestServiceNameCandidatesReturnsOnlyAmbiguousMatches(t *testing.T) {
+	tests := []struct {
+		name        string
+		suggestions []suggestionItem
+		want        []string
+	}{
+		{
+			name: "two close matches",
+			suggestions: []suggestionItem{
+				{Name: "checkout-api", Type: "service", Score: .9},
+				{Name: "checkout-worker", Type: "service", Score: .8},
+			},
+			want: []string{"checkout-api", "checkout-worker"},
+		},
+		{
+			name: "four close matches",
+			suggestions: []suggestionItem{
+				{Name: "checkout-api", Type: "service", Score: .9},
+				{Name: "checkout-worker", Type: "service", Score: .8},
+				{Name: "checkout-cron", Type: "service", Score: .7},
+				{Name: "checkout-admin", Type: "service", Score: .6},
+			},
+			want: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newSuggestTestServer(t, tt.suggestions, http.StatusOK)
+			defer srv.Close()
+			cfg := models.Config{APIBaseURL: srv.URL, TokenManager: &auth.TokenManager{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour)}}
+
+			got, err := NewServiceNameResolver(srv.Client(), cfg)(context.Background(), "checkout")
+			if err != nil || !slices.Equal(got, tt.want) {
+				t.Fatalf("candidates=%v err=%v", got, err)
 			}
 		})
 	}
@@ -425,4 +466,26 @@ func newSuggestTestServer(
 			})
 		}
 	}))
+}
+
+func TestPrepareArgumentsAcceptsTextAlias(t *testing.T) {
+	got, err := PrepareArguments(json.RawMessage(`{"text":"checkout-api","type":"service"}`))
+	if err != nil {
+		t.Fatalf("PrepareArguments returned error: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(got, &fields); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	if fields["query"] != "checkout-api" {
+		t.Fatalf("query = %v, want checkout-api", fields["query"])
+	}
+	if _, ok := fields["text"]; ok {
+		t.Fatalf("text key was not removed: %v", fields)
+	}
+
+	_, err = PrepareArguments(json.RawMessage(`{"text":"checkout-api","query":"payment-api"}`))
+	if err == nil || !strings.Contains(err.Error(), "conflicting arguments") {
+		t.Fatalf("expected conflict error, got %v", err)
+	}
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	apitraces "last9-mcp/internal/last9api/traces"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -372,6 +373,46 @@ func TestTraceWaterfallHandlerRejectsSanitizerMetadataOutsideWaterfallSchema(t *
 		structured, ok := call.result.StructuredContent.(json.RawMessage)
 		if text := waterfallText(t, call.result); !ok || !bytes.Equal(structured, valid) || text != string(valid) {
 			t.Fatalf("service bytes changed between MCP outputs: text=%q structured=%q", text, structured)
+		}
+	})
+}
+
+func TestGetTraceWaterfallGatewayTimeoutGivesNarrowingGuidance(t *testing.T) {
+	t.Run("omitted window calls out default 72h", func(t *testing.T) {
+		call := callWaterfallHandler(t, http.StatusGatewayTimeout, []byte(`{"code":"query_timeout"}`), GetTraceWaterfallArgs{TraceID: testValidTraceID})
+		if call.err == nil {
+			t.Fatal("expected error for HTTP 504")
+		}
+		if !utils.IsSystemError(call.err) {
+			t.Fatalf("want system error for HTTP 504, got %T", call.err)
+		}
+		msg := call.err.Error()
+		for _, want := range []string{"504", "default 72h", "start_time_iso", "end_time_iso", "lookback_minutes", "environment", "get_service_traces", "Do not retry unchanged"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("504 error %q missing %q", msg, want)
+			}
+		}
+		if strings.Contains(msg, "temporarily unavailable") {
+			t.Errorf("504 error still advises temporarily unavailable: %s", msg)
+		}
+	})
+
+	t.Run("explicit lookback reports requested window", func(t *testing.T) {
+		call := callWaterfallHandler(t, http.StatusGatewayTimeout, []byte(`{"code":"query_timeout"}`), GetTraceWaterfallArgs{
+			TraceID:         testValidTraceID,
+			LookbackMinutes: 30,
+		})
+		if call.err == nil {
+			t.Fatal("expected error for HTTP 504")
+		}
+		msg := call.err.Error()
+		for _, want := range []string{"504", "30m", "start_time_iso", "get_service_traces", "Do not retry unchanged"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("504 error %q missing %q", msg, want)
+			}
+		}
+		if strings.Contains(msg, "default 72h") {
+			t.Errorf("explicit window 504 error mentioned default 72h: %s", msg)
 		}
 	})
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -160,6 +161,65 @@ func TestGetLogServicesFiltersByEnvAndIndex(t *testing.T) {
 	}
 }
 
+// Other log tools take `physical_index:<name>`, and agents pass that form here too.
+func TestGetLogServicesAcceptsPhysicalIndexPrefix(t *testing.T) {
+	for index, name := range map[string]string{
+		"default":                     "default",
+		"physical_index:default":      "default",
+		" physical_index: default ":   "default",
+		"physical_index:archive":      "archive",
+		"physical_index:Payments-Raw": "Payments-Raw",
+	} {
+		f, cfg, client := newLogServicesServer(t, seriesReply(logServiceSeries{"svc-a", "prod", name, 1700000000}))
+
+		out, res := callLogServices(t, client, cfg, GetLogServicesArgs{Index: index, LookbackMinutes: 5})
+
+		want := fmt.Sprintf(`physical_index_service_count{destination="logs",name=%q}[300s]`, name)
+		if res.IsError || out.Total != 1 {
+			t.Errorf("index %q: got %v, want one row", index, resultTexts(res))
+		}
+		if q := f.recorded(); len(q) != 1 || !strings.Contains(q[0].Query, want) {
+			t.Errorf("index %q: queries = %v, want one containing %s", index, q, want)
+		}
+	}
+}
+
+// The metric counts physical indexes only, so any other index form would silently match nothing.
+func TestGetLogServicesRejectsNonPhysicalIndexBeforeQuerying(t *testing.T) {
+	for _, index := range []string{"physical_index:", "physical_index:  ", "rehydration_index:archive"} {
+		f, cfg, client := newLogServicesServer(t, seriesReply())
+
+		_, _, err := NewGetLogServicesHandler(client, cfg)(context.Background(), &mcp.CallToolRequest{}, GetLogServicesArgs{Index: index, LookbackMinutes: 5})
+
+		if err == nil {
+			t.Errorf("index %q: want an error", index)
+		}
+		if q := f.recorded(); len(q) != 0 {
+			t.Errorf("index %q: sent %d queries, want none", index, len(q))
+		}
+	}
+}
+
+// env is matched exactly (PromQL `=`, not `=~`), so the logs link must use $eq, not a regex.
+func TestGetLogServicesEnvIsExactInQueryAndLink(t *testing.T) {
+	f, cfg, client := newLogServicesServer(t, seriesReply(logServiceSeries{"svc-a", "prod.*", "default", 1700000000}))
+
+	_, res := callLogServices(t, client, cfg, GetLogServicesArgs{Env: "prod.*", LookbackMinutes: 5})
+
+	if q := f.recorded(); !strings.Contains(q[0].Query, `env="prod.*"`) {
+		t.Errorf("query = %s, want exact env matcher", q[0].Query)
+	}
+	raw, _ := res.Meta["reference_url"].(string)
+	link, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse reference_url %q: %v", raw, err)
+	}
+	want := `[{"query":{"$and":[{"$eq":["resources['deployment.environment']","prod.*"]}]},"type":"filter"}]`
+	if got := link.Query().Get("pipeline"); got != want {
+		t.Errorf("link pipeline = %s\nwant            %s", got, want)
+	}
+}
+
 func TestGetLogServicesTotalCountsEveryNameWhenLimitCutsRows(t *testing.T) {
 	var series []logServiceSeries
 	for i := range 12 {
@@ -209,6 +269,19 @@ func TestGetLogServicesRetriesEmptyDefaultWindowOverFourDays(t *testing.T) {
 	}
 	if out.Total != 1 || !strings.Contains(out.Note, "4 days") {
 		t.Errorf("total = %d, note = %q, want 1 and a note naming the 4-day retry", out.Total, out.Note)
+	}
+}
+
+func TestGetLogServicesRetriesExplicitDefaultLookback(t *testing.T) {
+	f, cfg, client := newLogServicesServer(t, seriesReply(), seriesReply(logServiceSeries{"svc-sparse", "prod", "default", 1700000000}))
+
+	out, _ := callLogServices(t, client, cfg, GetLogServicesArgs{LookbackMinutes: 60})
+
+	if q := f.recorded(); len(q) != 2 || !strings.Contains(q[1].Query, "[345600s]") {
+		t.Fatalf("queries = %+v, want 60 minutes then 4 days", q)
+	}
+	if out.Total != 1 {
+		t.Errorf("total = %d, want 1 from the 4-day retry", out.Total)
 	}
 }
 

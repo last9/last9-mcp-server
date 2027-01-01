@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -180,6 +181,55 @@ func TestWorkerSyscallFilterHelper(t *testing.T) {
 	fmt.Println(syscallFilterHeld)
 }
 
+const workerLimitsHeld = "worker limits left room for runtime reservations"
+
+// heapArenaBytes is how much address space the Go runtime reserves at once when
+// the heap outgrows its arenas on 64-bit Linux.
+const heapArenaBytes = 64 << 20
+
+// maxWorkerRuntimeReserve bounds workerRuntimeReserve independently of its
+// value, so the cap stays a backstop however the reserve is tuned.
+const maxWorkerRuntimeReserve = 512 << 20
+
+// A script far under its budget once crashed because growing the heap reserves
+// a whole arena, which a cap of baseline plus budget could not fit (#895).
+func TestWorkerLimitsLeaveRoomForRuntimeReservations(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWorkerLimitsHelper$", "-test.v")
+	cmd.Env = append(os.Environ(), "LAST9_WORKER_LIMITS_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("limits helper failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), workerLimitsHeld) {
+		t.Fatalf("limits helper did not finish its checks:\n%s", out)
+	}
+}
+
+// TestWorkerLimitsHelper applies the worker limits in its own process, since
+// RLIMIT_AS can never be raised again once lowered.
+func TestWorkerLimitsHelper(t *testing.T) {
+	if os.Getenv("LAST9_WORKER_LIMITS_HELPER") == "" {
+		return
+	}
+	if err := applyWorkerLimits(DefaultMaxMemoryBytes); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(size int64) error {
+		region, err := unix.Mmap(-1, 0, int(size), unix.PROT_NONE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+		if err == nil {
+			err = unix.Munmap(region)
+		}
+		return err
+	}
+	if err := reserve(DefaultMaxMemoryBytes + heapArenaBytes); err != nil {
+		t.Fatalf("reserve the budget plus one heap arena: %v", err)
+	}
+	if err := reserve(DefaultMaxMemoryBytes + maxWorkerRuntimeReserve); !errors.Is(err, unix.ENOMEM) {
+		t.Fatalf("reserve far past the cap: %v, want ENOMEM", err)
+	}
+	fmt.Println(workerLimitsHeld)
+}
+
 const unfilteredWorkerRefused = "unfiltered worker refused to run script"
 
 func TestWorkerRefusesScriptWhenSyscallFilterFails(t *testing.T) {
@@ -251,43 +301,55 @@ func TestWorkerStartLeavesServerThreadsUnrestricted(t *testing.T) {
 // server's main thread restricted for good. Unlike the no_new_privs checks,
 // this holds even when the test process inherited no_new_privs.
 func TestWorkerIsNeverForkedFromServerMainThread(t *testing.T) {
-	mainThread := strconv.Itoa(os.Getpid())
 	for range 20 {
 		cmd := exec.Command("sleep", "60")
 		release, err := startWorkerProcess(cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
-		forker := forkingThread(cmd.Process.Pid)
+		parent := parentPID(t, cmd.Process.Pid)
+		forkedByMain := threadHasChild(t, os.Getpid(), cmd.Process.Pid)
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		release()
-		if forker == mainThread {
-			t.Fatal("worker was forked from the server's main thread")
+		if parent != os.Getpid() {
+			t.Fatalf("worker parent is %d, want the server %d", parent, os.Getpid())
 		}
-		if forker == "" {
-			t.Fatal("no server thread lists the worker as its child")
+		if forkedByMain {
+			t.Fatal("worker was forked from the server's main thread")
 		}
 	}
 }
 
-func forkingThread(childPID int) string {
-	tasks, err := os.ReadDir("/proc/self/task")
+func parentPID(t *testing.T, pid int) int {
+	t.Helper()
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err != nil {
-		return ""
+		t.Fatal(err)
 	}
-	for _, task := range tasks {
-		children, err := os.ReadFile(fmt.Sprintf("/proc/self/task/%s/children", task.Name()))
-		if err != nil {
-			continue
-		}
-		for _, child := range strings.Fields(string(children)) {
-			if child == strconv.Itoa(childPID) {
-				return task.Name()
+	for _, line := range strings.Split(string(status), "\n") {
+		if value, ok := strings.CutPrefix(line, "PPid:"); ok {
+			parent, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil {
+				t.Fatal(err)
 			}
+			return parent
 		}
 	}
-	return ""
+	t.Fatalf("process %d status lacks PPid", pid)
+	return 0
+}
+
+// threadHasChild reads one thread's children by tid. Listing /proc/self/task
+// to find the forking thread is unreliable: a thread exiting mid-listing can
+// hide live threads, such as the forking one.
+func threadHasChild(t *testing.T, tid, childPID int) bool {
+	t.Helper()
+	children, err := os.ReadFile(fmt.Sprintf("/proc/self/task/%d/children", tid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.Contains(strings.Fields(string(children)), strconv.Itoa(childPID))
 }
 
 func restrictedThread() string {

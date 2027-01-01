@@ -19,7 +19,7 @@ import (
 )
 
 type GetEntityKPIsArgs struct {
-	EntityID string `json:"entity_id" jsonschema:"(Required) Alert group/entity UUID, from get_alert_groups or get_alert_config"`
+	EntityID string `json:"entity_id" jsonschema:"(Required) Group UUID from get_alert_groups"`
 }
 
 type entityKPIResult struct {

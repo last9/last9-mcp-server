@@ -13,10 +13,10 @@ import (
 )
 
 type RecommendAlertConfigArgs struct {
-	Signal      string `json:"signal" jsonschema:"(Required) Metric or user-impact signal to alert on, including its unit and relevant dimensions"`
-	Objective   string `json:"objective" jsonschema:"(Required) Operational symptom or user impact this alert should detect"`
-	RuleType    string `json:"rule_type,omitempty" jsonschema:"Alert type: static or anomaly (default: static); anomaly means an adaptive_std_cmp(metric, sensitivity, window) rule"`
-	Environment string `json:"environment,omitempty" jsonschema:"Environment and traffic profile, for example production with weekday seasonality"`
+	Signal      string `json:"signal" jsonschema:"(Required) Signal with unit and dimensions"`
+	Objective   string `json:"objective" jsonschema:"(Required) Symptom or user impact"`
+	RuleType    string `json:"rule_type,omitempty" jsonschema:"static (default) or anomaly for adaptive_std_cmp"`
+	Environment string `json:"environment,omitempty" jsonschema:"Environment and traffic pattern"`
 	Severity    string `json:"severity,omitempty" jsonschema:"Desired severity: breach or threat (default: breach)"`
 }
 

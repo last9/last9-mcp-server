@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -75,9 +76,10 @@ type GetServiceLogsArgs struct {
 	HTTPStatusField   string                      `json:"http_status_field,omitempty" jsonschema:"Explicit logjson field for HTTP status (e.g. attributes['http.status_code']). Required when discovery finds zero or multiple status-like fields."`
 	AttributeFilters  []ServiceLogAttributeFilter `json:"attribute_filters,omitempty" jsonschema:"Equality filters on named log attributes. Each entry is field plus value. field uses logjson syntax such as attributes['user_id']. Unknown org fields are allowed; invalid syntax is rejected."`
 	Env               string                      `json:"env,omitempty" jsonschema:"Environment to filter by. Empty string if environment is unknown (e.g. production)"`
-	Index             string                      `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
+	Index             string                      `json:"index,omitempty" jsonschema:"physical_index:<name> or rehydration_index:<block_name> from user or get_service_profile. Omit if unknown."`
 	ResponseMode      string                      `json:"response_mode,omitempty" jsonschema:"summary (default) or raw"`
-	MessageField      string                      `json:"message_field,omitempty" jsonschema:"Attribute used as message text, e.g. attributes['message']; empty values fall back to Body"`
+	Region            string                      `json:"region,omitempty" jsonschema:"Region override; defaults to configured region."`
+	MessageField      string                      `json:"message_field,omitempty" jsonschema:"Message attribute with Body fallback"`
 	IncludeAttributes []string                    `json:"include_attributes,omitempty" jsonschema:"Attributes included in raw rows (maximum: 10; maximum projected values: 4096 bytes per row)"`
 }
 
@@ -90,6 +92,10 @@ type ServiceLogAttributeFilter struct {
 // NewGetServiceLogsHandler creates a new handler for the get_service_logs tool
 func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetServiceLogsArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetServiceLogsArgs) (*mcp.CallToolResult, any, error) {
+		cfg, err := cfg.ResolveRegion(args.Region)
+		if err != nil {
+			return nil, nil, err
+		}
 		// Validate required parameters
 		if args.ServiceName == "" {
 			return nil, nil, fmt.Errorf("service_name is required")
@@ -139,6 +145,9 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		startTime, endTime, err := utils.GetTimeRange(params, lookbackMinutes)
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid time range: %w", err)
+		}
+		if err := validateQueryWindow(startTime.UnixMilli(), endTime.UnixMilli()); err != nil {
+			return nil, nil, err
 		}
 
 		resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
@@ -190,12 +199,18 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			meta["last9/coverage"] = coverage
 		}
 		var rawResponse, response any
+		var rawMap map[string]any
+		var rawRows []logTimeRow
+		var rawRowsComplete bool
+		var rawJSON []byte
 		summarized := false
 		if args.ResponseMode != logResponseModeRaw {
 			rawResultOverBudget := false
 			if summaryModeNeedsRawSize("streams", len(logs.Logs)) {
-				rawResponse = projectServiceLogsResponse(req, logs)
-				rawJSON, err := json.MarshalIndent(rawResponse, "", "  ")
+				rawMap, rawRows, rawRowsComplete = buildServiceLogsProjection(req, logs)
+				rawResponse = rawMap
+				var err error
+				rawJSON, err = json.Marshal(rawResponse)
 				if err != nil {
 					return nil, nil, fmt.Errorf("failed to format response: %w", err)
 				}
@@ -203,22 +218,29 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 				rawSize, sizeErr := rawResultSize(rawFull, cfg.MCPServerInfo)
 				rawResultOverBudget = sizeErr != nil || rawSize > maxRawResultBytes
 			}
-			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, matchedTermCounts: matchedTermCounts, rawResultOverBudget: rawResultOverBudget}
+			scope := serviceLogsSummaryScope{bounds: bounds, limit: limit, unfiltered: serviceLogsIsUnfiltered(args), matchedTermCounts: matchedTermCounts, rawResultOverBudget: rawResultOverBudget}
 			if summary, ok := summarizeServiceLogs(logs, scope); ok {
 				response = summary
 				projectSummaryTimes(req, summary)
 				summarized = true
 			}
 		}
-		if !summarized {
-			if rawResponse == nil {
-				rawResponse = projectServiceLogsResponse(req, logs)
+		var responseJSON []byte
+		if !summarized && rawJSON != nil {
+			responseJSON = rawJSON
+		} else {
+			if !summarized {
+				if rawResponse == nil {
+					rawMap, rawRows, rawRowsComplete = buildServiceLogsProjection(req, logs)
+					rawResponse = rawMap
+				}
+				response = rawResponse
 			}
-			response = rawResponse
-		}
-		responseJSON, err := json.MarshalIndent(response, "", "  ")
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to format response: %w", err)
+			var err error
+			responseJSON, err = json.Marshal(response)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to format response: %w", err)
+			}
 		}
 
 		full := &mcp.CallToolResult{
@@ -233,60 +255,130 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 			bounded, err := boundResult(full, cfg.MCPServerInfo)
 			return bounded, nil, err
 		}
-		count := len(logs.Logs)
-		budget := rawResultBudget{count: count, responseMode: args.ResponseMode}
-		bounded, err := boundRawResult(full, budget, cfg.MCPServerInfo, func(n int) (*mcp.CallToolResult, error) {
-			limited := *logs
-			limited.Logs = logs.Logs[:n]
-			limited.Count = n
-			truncated := true
-			limited.LogsTruncated = &truncated
-			limited.RawLimit = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
-			limited.Hint = rawLimitHint(n, count, limit)
-			limited.coverageStatus = "partial"
-			encodedMap, err := json.Marshal(&limited)
-			if err != nil {
-				return nil, err
-			}
-			var projected map[string]any
-			if err := json.Unmarshal(encodedMap, &projected); err != nil {
-				return nil, err
-			}
-			rows, metadata := projectEntries(req, limited.Logs)
-			delete(projected, "logs")
-			projected["rows"] = rows
-			if metadata != nil {
-				projected["l9_time"] = metadata
-			}
-			encoded, err := json.MarshalIndent(projected, "", "  ")
-			if err != nil {
-				return nil, err
-			}
-			limitedMeta := mapsClone(meta)
-			if coverage := serviceLogsCoverage(&limited, logjsonQuery, bounds); coverage != nil {
-				limitedMeta["last9/coverage"] = coverage
-			}
-			return &mcp.CallToolResult{Meta: limitedMeta, Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}, nil
+		bounded, err := boundServiceLogsRawResult(full, serviceLogsBoundRequest{
+			req: req, logs: logs, rows: rawRows, rowsComplete: rawRowsComplete,
+			meta: meta, query: logjsonQuery, bounds: bounds, limit: limit, info: cfg.MCPServerInfo, args: args,
 		})
 		return bounded, nil, err
 	}
 }
 
-func projectServiceLogsResponse(req *mcp.CallToolRequest, logs *ServiceLogsResponse) any {
-	encoded, err := json.Marshal(logs)
-	if err != nil {
-		return logs
+type serviceLogsBoundRequest struct {
+	req          *mcp.CallToolRequest
+	logs         *ServiceLogsResponse
+	rows         []logTimeRow
+	rowsComplete bool
+	meta         mcp.Meta
+	query        []map[string]interface{}
+	bounds       serviceLogsScope
+	limit        int
+	info         *mcp.Implementation
+	args         GetServiceLogsArgs
+}
+
+func boundServiceLogsRawResult(full *mcp.CallToolResult, r serviceLogsBoundRequest) (*mcp.CallToolResult, error) {
+	count := len(r.logs.Logs)
+	upperBound := count
+	if r.rowsComplete && len(r.rows) == count {
+		sum := 0
+		for i, row := range r.rows {
+			sum += len(row.Message) + len(row.TimeUTC) + 2
+			if sum > maxRawResultBytes {
+				upperBound = max(i, 1)
+				break
+			}
+		}
 	}
-	var projected map[string]any
-	if json.Unmarshal(encoded, &projected) != nil {
-		return logs
+	zone, loc := utils.RequestLocation(r.req)
+	limitedMeta := r.meta
+	if count > 0 {
+		coverageProbe := *r.logs
+		coverageProbe.Count = 1
+		coverageProbe.coverageStatus = "partial"
+		if coverage := serviceLogsCoverage(&coverageProbe, r.query, r.bounds); coverage != nil {
+			limitedMeta = mapsClone(r.meta)
+			limitedMeta["last9/coverage"] = coverage
+		}
 	}
+	budget := rawResultBudget{count: count, responseMode: r.args.ResponseMode, upperBound: upperBound}
+	return boundRawResult(full, budget, r.info, func(n int) (*mcp.CallToolResult, error) {
+		limited := *r.logs
+		limited.Logs = r.logs.Logs[:n]
+		limited.Count = n
+		truncated := true
+		limited.LogsTruncated = &truncated
+		limited.RawLimit = map[string]any{"returned_entries": n, "fetched_entries": count, "max_bytes": maxRawResultBytes}
+		limited.Hint = withUnfilteredServiceLogsHint(rawLimitHint(n, count, r.limit), r.args)
+		limited.coverageStatus = "partial"
+		projected := serviceLogsMetadataMap(&limited)
+		var rows []logTimeRow
+		var metadata *logTimeMetadata
+		if r.rowsComplete && len(r.rows) >= n {
+			rows = r.rows[:n]
+			metadata = projectedTimeMetadataForLocation(zone, loc, rows)
+		} else {
+			rows, metadata = projectEntries(r.req, limited.Logs)
+		}
+		projected["rows"] = rows
+		if metadata != nil {
+			projected["l9_time"] = metadata
+		}
+		encoded, err := json.Marshal(projected)
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.CallToolResult{Meta: limitedMeta, Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}, nil
+	})
+}
+
+func serviceLogsMetadataMap(logs *ServiceLogsResponse) map[string]any {
+	out := make(map[string]any, 13)
+	out["service"] = logs.Service
+	out["start_time"] = logs.StartTime
+	out["end_time"] = logs.EndTime
+	out["count"] = logs.Count
+	if logs.HTTPStatusField != "" {
+		out["http_status_field"] = logs.HTTPStatusField
+	}
+	if logs.TotalMatchingLines != nil {
+		out["total_matching_lines"] = *logs.TotalMatchingLines
+	}
+	if logs.LogsTruncated != nil {
+		out["logs_truncated"] = *logs.LogsTruncated
+	}
+	if len(logs.SearchStats) > 0 {
+		out["search_stats"] = logs.SearchStats
+	}
+	if len(logs.RawLimit) > 0 {
+		out["l9_raw_limit"] = logs.RawLimit
+	}
+	if len(logs.OutcomeSummary) > 0 {
+		out["l9_outcome_summary"] = logs.OutcomeSummary
+	}
+	if logs.Hint != "" {
+		out["hint"] = logs.Hint
+	}
+	if logs.WindowSource != "" {
+		out["window_source"] = logs.WindowSource
+	}
+	if logs.WindowMinutes != 0 {
+		out["window_minutes"] = logs.WindowMinutes
+	}
+	return out
+}
+
+func buildServiceLogsProjection(req *mcp.CallToolRequest, logs *ServiceLogsResponse) (map[string]any, []logTimeRow, bool) {
+	projected := serviceLogsMetadataMap(logs)
 	rows, metadata := projectEntries(req, logs.Logs)
-	delete(projected, "logs")
 	projected["rows"] = rows
 	if metadata != nil {
 		projected["l9_time"] = metadata
 	}
+	return projected, rows, len(rows) == len(logs.Logs)
+}
+
+func projectServiceLogsResponse(req *mcp.CallToolRequest, logs *ServiceLogsResponse) any {
+	projected, _, _ := buildServiceLogsProjection(req, logs)
 	return projected
 }
 
@@ -298,21 +390,14 @@ type serviceLogsScope struct {
 type serviceLogsSummaryScope struct {
 	bounds              serviceLogsScope
 	limit               int
+	unfiltered          bool
 	matchedTermCounts   map[string]int
 	rawResultOverBudget bool
 }
 
 func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummaryScope) (map[string]any, bool) {
-	encoded, err := json.Marshal(logs)
-	if err != nil {
-		return nil, false
-	}
-	var retained map[string]any
-	if err := json.Unmarshal(encoded, &retained); err != nil {
-		return nil, false
-	}
+	retained := serviceLogsMetadataMap(logs)
 	// The top-level hint counts returned lines; summary.hint says what a summary covers.
-	delete(retained, "logs")
 	delete(retained, "hint")
 	if hint := messageFieldHint(logs.Logs); hint != "" {
 		retained["message_field_hint"] = hint
@@ -321,6 +406,7 @@ func summarizeServiceLogs(logs *ServiceLogsResponse, scope serviceLogsSummarySco
 		startMs:             scope.bounds.start.UnixMilli(),
 		endMs:               scope.bounds.end.UnixMilli(),
 		truncated:           logs.mayMissLines(scope.limit),
+		unfiltered:          scope.unfiltered,
 		matchedTermCounts:   scope.matchedTermCounts,
 		rawResultOverBudget: scope.rawResultOverBudget,
 	}
@@ -595,7 +681,7 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 			chunkCtx, cancel := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
 			defer cancel()
 			return fetchServiceLogsChunk(chunkCtx, client, cfg, service, logjsonQuery, chunk.StartMs, chunk.EndMs, limit, index, projection)
-		})
+		}, utils.StopOnClientError())
 
 	logs := make([]LogEntry, 0, limit)
 	verified := len(chunks) > 0 && startTime.Nanosecond() == 0 && endTime.Nanosecond() == 0
@@ -611,6 +697,9 @@ func fetchServiceLogs(ctx context.Context, client *http.Client, cfg models.Confi
 	for _, r := range results {
 		chunkNum := r.Index + 1
 
+		if errors.Is(r.Err, utils.ErrSiblingChunkFailed) {
+			continue
+		}
 		if r.Err != nil {
 			slog.Error("chunked service_logs query failed",
 				"tool", "get_service_logs",

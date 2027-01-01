@@ -20,7 +20,7 @@ import (
 const draftCreatedNote = "Created as a disabled draft; it will not fire. Promote it with patch_alert is_disabled=false only after the user confirms."
 
 type CreateAlertArgs struct {
-	EntityID string `json:"entity_id" jsonschema:"(Required) Alert group/entity UUID; discover it before creating the rule"`
+	EntityID string `json:"entity_id" jsonschema:"(Required) Existing alert group UUID"`
 	AlertRuleMutation
 }
 

@@ -21,11 +21,11 @@ type PatchAlertArgs struct {
 	EntityID   string           `json:"entity_id" jsonschema:"(Required) Alert group/entity UUID that owns the rule"`
 	ID         string           `json:"id" jsonschema:"(Required) Alert rule UUID"`
 	IsDisabled *bool            `json:"is_disabled,omitempty" jsonschema:"Set false to promote/enable or true to pause/disable"`
-	MuteUntil  *int64           `json:"mute_until,omitempty" jsonschema:"Unix epoch mute deadline; 0 unmutes when the entity itself is not snoozed"`
-	Properties *AlertProperties `json:"properties,omitempty" jsonschema:"Change responder description, runbook, annotations, or query mode without recreating the rule. Each field sent replaces the stored one (annotations as a whole map; {} clears them); omitted or blank fields keep their stored value"`
+	MuteUntil  *int64           `json:"mute_until,omitempty" jsonschema:"Unix seconds, 0 unmutes unless group snoozed"`
+	Properties *AlertProperties `json:"properties,omitempty" jsonschema:"Replace supplied fields. Blank or omitted fields stay unchanged. Annotations replace the whole map, {} clears it."`
 
 	RecurringMuteSchedule      *RecurringMuteSchedule `json:"recurring_mute_schedule,omitempty" jsonschema:"Replace the weekly recurring mute schedule (timezone plus up to 20 windows)"`
-	ClearRecurringMuteSchedule bool                   `json:"clear_recurring_mute_schedule,omitempty" jsonschema:"Set true to remove the rule's recurring mute schedule entirely (default false); cannot be combined with recurring_mute_schedule"`
+	ClearRecurringMuteSchedule bool                   `json:"clear_recurring_mute_schedule,omitempty" jsonschema:"Remove recurring mute (default false). Excludes recurring_mute_schedule."`
 }
 
 type alertPatchBody struct {

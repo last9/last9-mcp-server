@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"slices"
 
 	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -47,16 +49,33 @@ func discoveryOrderMiddleware(toolOrder []string) mcp.Middleware {
 			if !ok {
 				return result, nil
 			}
-			ordered := make([]*mcp.Tool, len(listed.Tools))
-			copy(ordered, listed.Tools)
-			for i := 1; i < len(ordered); i++ {
-				for j := i; j > 0 && positions[ordered[j].Name] < positions[ordered[j-1].Name]; j-- {
-					ordered[j], ordered[j-1] = ordered[j-1], ordered[j]
-				}
-			}
 			copyResult := *listed
-			copyResult.Tools = ordered
+			copyResult.Tools = toolsInRegistrationOrder(listed.Tools, positions)
 			return &copyResult, nil
 		}
 	}
+}
+
+func toolsInRegistrationOrder(tools []*mcp.Tool, positions map[string]int) []*mcp.Tool {
+	ordered := make([]*mcp.Tool, len(tools))
+	if len(tools) == len(positions) && placeTools(ordered, tools, positions) {
+		return ordered
+	}
+	// A partial page can have gaps in its registration positions.
+	copy(ordered, tools)
+	slices.SortStableFunc(ordered, func(a, b *mcp.Tool) int {
+		return cmp.Compare(positions[a.Name], positions[b.Name])
+	})
+	return ordered
+}
+
+func placeTools(dst, tools []*mcp.Tool, positions map[string]int) bool {
+	for _, tool := range tools {
+		i, known := positions[tool.Name]
+		if !known || i >= len(dst) || dst[i] != nil {
+			return false
+		}
+		dst[i] = tool
+	}
+	return true
 }

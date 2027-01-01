@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -120,6 +121,45 @@ func TestAPMServiceDeviationsHandlerFleetKeepsEnvironmentsSeparateAndStable(t *t
 	}
 }
 
+func TestStableRecoveryWarningFollowsBaselineMode(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		start, end  string
+		wantWarning bool
+	}{
+		{"previous period", "", "", true},
+		{"explicit adjacent", "2026-07-11T09:54:00Z", "2026-07-11T10:00:00Z", false},
+		{"explicit earlier", "2026-07-11T08:00:00Z", "2026-07-11T08:06:00Z", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := testDeviationHandlerDeps()
+			calls := 0
+			deps.execute = func(context.Context, deviationQueryRunner, deviationQueryPlan) deviationQueryExecution {
+				calls++
+				window := deviationQueryResult{Records: []deviationAggregate{
+					aggregate("api", "prod", "", 600, 6, 6, 6, 540, 600, 6, 100, 100, 100, 100, 6),
+				}}
+				return deviationQueryExecution{Current: window, Baseline: window}
+			}
+			args := sixMinuteDeviationArgs()
+			args.ServiceName = "api"
+			args.BaselineStartISO, args.BaselineEndISO = tc.start, tc.end
+			handler := newAPMServiceDeviationsHandler(http.DefaultClient, models.Config{}, deps)
+			response := callDeviationHandler(t, handler, args)
+			if calls != 1 || response.Outcome != "stable" || len(response.RecommendedFollowups) != 0 {
+				t.Fatalf("calls=%d outcome=%q followups=%v", calls, response.Outcome, response.RecommendedFollowups)
+			}
+			var want []string
+			if tc.wantWarning {
+				want = []string{"The baseline is the immediately preceding window. It may include the incident. Stability across these windows does not establish a return to pre-incident levels."}
+			}
+			if !slices.Equal(response.Warnings, want) {
+				t.Errorf("warnings = %q, want %q", response.Warnings, want)
+			}
+		})
+	}
+}
+
 func TestAPMServiceDeviationsHandlerSuppressesStableSignalJitter(t *testing.T) {
 	baseline := aggregate("api", "prod", "", 600, 6, 12, 6, 540, 600, 6, 95, 100, 105, 110, 6)
 	current := aggregate("api", "prod", "", 618, 6, 13, 6, 548, 618, 6, 98, 103, 108, 112, 6)
@@ -196,6 +236,9 @@ func TestAPMServiceDeviationsHandlerServiceRegressionCorrelatesOperations(t *tes
 	args.MaxOperations = 1
 	response := callDeviationHandler(t, handler, args)
 
+	if strings.Contains(strings.Join(response.Warnings, " "), "pre-incident") {
+		t.Errorf("unexpected stability warning for regression: %v", response.Warnings)
+	}
 	if response.Scope != "service" || calls != 2 {
 		t.Fatalf("scope/calls = %q/%d, want service/2", response.Scope, calls)
 	}
@@ -705,7 +748,9 @@ func TestAPMServiceDeviationsHandlerPartialAllFailureAndCancellation(t *testing.
 			}
 		}
 		response := callDeviationHandler(t, newAPMServiceDeviationsHandler(http.DefaultClient, models.Config{}, deps), DeviationArgs{})
-		if len(response.PartialErrors) != 1 || len(response.Warnings) == 0 {
+		warnings := strings.Join(response.Warnings, " ")
+		if response.Outcome != "stable" || len(response.PartialErrors) != 1 ||
+			!strings.Contains(warnings, "pre-incident") || !strings.Contains(warnings, "Some metric signals were unavailable") {
 			t.Fatalf("partial failure evidence missing: %+v", response)
 		}
 	})

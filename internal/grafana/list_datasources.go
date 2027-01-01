@@ -50,7 +50,7 @@ func NewListDatasourcesHandler(client *http.Client, cfg models.Config) func(cont
 				IsReadOnly: ds.IsReadOnly,
 			})
 		}
-		encoded, err := json.MarshalIndent(out, "", "  ")
+		encoded, err := json.Marshal(out)
 		if err != nil {
 			return nil, nil, err
 		}

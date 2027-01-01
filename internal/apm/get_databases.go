@@ -16,9 +16,9 @@ import (
 )
 
 type GetDatabasesArgs struct {
-	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Exact database system to include. Omit to include all database systems."`
-	Env             string  `json:"env,omitempty" jsonschema:"(Optional) Regular expression over deployment environment, e.g. prod|staging matches either. Default all environments. For one exact environment use get_database_queries or get_service_performance_details, which take a literal name."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back (default: 60, minimum: 1, maximum window: 7 days)"`
+	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Exact database system, default all"`
+	Env             string  `json:"env,omitempty" jsonschema:"Environment regex (default all). Use get_database_queries or get_service_performance_details for exact names."`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60, max 7 days)"`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339 format"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339 format"`
 }

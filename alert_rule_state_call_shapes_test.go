@@ -23,6 +23,10 @@ func monitorUpstream(t *testing.T) (*httptest.Server, func() []string) {
 	var mu sync.Mutex
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		filters := r.URL.Query().Get("label_filters")
 		mu.Lock()
 		seen = append(seen, filters)
@@ -82,6 +86,19 @@ func TestAlertRuleStateCallShapes(t *testing.T) {
 		{
 			name: "window and alert group",
 			args: `{"step":300,` + window + `,"alert_group_id":"g"}`,
+		},
+		{
+			name: "omitted step uses default",
+			args: `{` + window + `,"alert_group_id":"g"}`,
+		},
+		{
+			name: "duration string step",
+			args: `{"step":"5m",` + window + `}`,
+		},
+		{
+			name:      "explicit zero step",
+			args:      `{"step":0,` + window + `}`,
+			wantError: []string{"step must be greater than 0", "omit step"},
 		},
 	}
 	relays := map[string]func(t *testing.T, upstream *httptest.Server, args string) *mcp.CallToolResult{

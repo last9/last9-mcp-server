@@ -26,7 +26,7 @@ type GetResourceLinkArgs struct {
 	PipelineJSON    string            `json:"pipeline_json,omitempty" jsonschema:"Pipeline JSON array"`
 	StartTimeISO    string            `json:"start_time_iso,omitempty" jsonschema:"Start RFC3339"`
 	EndTimeISO      string            `json:"end_time_iso,omitempty" jsonschema:"End RFC3339"`
-	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Minutes >= 1, default 60"`
+	LookbackMinutes float64           `json:"lookback_minutes,omitempty" jsonschema:"Minutes >= 1"`
 	Params          map[string]string `json:"params,omitempty" jsonschema:"Keys per resource_type, see description"`
 }
 
@@ -61,7 +61,7 @@ func NewGetResourceLinkHandler(cfg models.Config) func(context.Context, *mcp.Cal
 			ResourceType: resourceType,
 			URL:          targetURL,
 		}
-		encoded, err := json.MarshalIndent(payload, "", "  ")
+		encoded, err := json.Marshal(payload)
 		if err != nil {
 			return nil, nil, fmt.Errorf("encode resource link: %w", err)
 		}

@@ -57,13 +57,19 @@ func (e *traceUpstreamError) Unwrap() error {
 	return e.cause
 }
 
+func isTraceClientRequestError(err error) bool {
+	var upstream *traceUpstreamError
+	return errors.As(err, &upstream) &&
+		(upstream.statusCode == http.StatusBadRequest || upstream.statusCode == http.StatusUnprocessableEntity)
+}
+
 func traceUpstreamStatusMessage(statusCode int) string {
 	switch statusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return "Check the connection credentials and trace-data access."
 	case http.StatusNotFound:
 		return "The trace capability may be unavailable or disabled."
-	case http.StatusRequestTimeout:
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
 		return "Request timed out. Try narrowing the time range, such as a smaller time window, or adding a service filter. Do not retry the same request unchanged."
 	case http.StatusTooManyRequests:
 		return "Rate limited; wait for a short delay before retrying, then use a narrower time range or more selective filters. Do not retry immediately unchanged."
