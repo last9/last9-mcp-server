@@ -29,6 +29,7 @@ var argumentChecks = map[string]argumentCheck{
 	"get_metric_status":                 checkMetricStatusArguments,
 	"get_service_environments":          withoutToolContext(checkServiceEnvironmentArguments),
 	"get_logs":                          checkGetLogsArguments,
+	"get_log_attributes_for_pipeline":   withoutToolContext(checkLogDiscoveryArguments),
 	"get_traces":                        withoutToolContext(checkGetTracesArguments),
 	"get_trace_attributes_for_pipeline": withoutToolContext(checkTraceDiscoveryArguments),
 	"get_service_traces":                withoutToolContext(checkServiceTraceArguments),
@@ -45,27 +46,21 @@ var argumentChecks = map[string]argumentCheck{
 	"get_entity_kpis":                   checkEntityNameArguments("get_entity_kpis"),
 	"get_entity_alert_rules":            checkEntityNameArguments("get_entity_alert_rules"),
 	"prometheus_label_values":           withoutToolContext(checkLabelValueArguments),
+	"prometheus_labels":                 withoutToolContext(checkPromqlLabelsArguments),
+	"prometheus_range_query":            withoutToolContext(preparePromqlRangeArguments),
 	"describe_alert_chart":              checkDescribeAlertChartArguments,
 	"create_notification_channel":       refuseWithoutValue(alerting.CreateNotificationChannelInputSchema()),
 	"update_loop":                       refuseWithoutValue(loops.UpdateLoopInputSchema()),
 	"preview_loop":                      refuseWithoutValue(loops.PreviewLoopInputSchema()),
 }
 
-func checkTraceDiscoveryArguments(raw json.RawMessage) (json.RawMessage, error) {
+func checkDiscoveryArguments(raw json.RawMessage, wrongKey string, allowed map[string]bool) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
 		return raw, nil
 	}
-	if _, exists := fields["tracejson_query"]; !exists {
+	if _, exists := fields[wrongKey]; !exists {
 		return raw, nil
-	}
-
-	allowed := map[string]bool{
-		"pipeline":         true,
-		"lookback_minutes": true,
-		"start_time_iso":   true,
-		"end_time_iso":     true,
-		"region":           true,
 	}
 	unknown := make([]string, 0, len(fields))
 	for field := range fields {
@@ -78,22 +73,33 @@ func checkTraceDiscoveryArguments(raw json.RawMessage) (json.RawMessage, error) 
 	return nil, fmt.Errorf("unexpected additional properties %s. Use pipeline for the filter stages that scope attribute discovery.", encoded)
 }
 
+func checkTraceDiscoveryArguments(raw json.RawMessage) (json.RawMessage, error) {
+	return checkDiscoveryArguments(raw, "tracejson_query", map[string]bool{
+		"pipeline": true, "lookback_minutes": true, "start_time_iso": true, "end_time_iso": true, "region": true,
+	})
+}
+
+func checkLogDiscoveryArguments(raw json.RawMessage) (json.RawMessage, error) {
+	return checkDiscoveryArguments(raw, "logjson_query", map[string]bool{
+		"pipeline": true, "lookback_minutes": true, "start_time_iso": true, "end_time_iso": true, "region": true, "index": true,
+	})
+}
+
+func structArgKeys[T any]() map[string]struct{} {
+	argsType := reflect.TypeFor[T]()
+	keys := make(map[string]struct{}, argsType.NumField())
+	for i := range argsType.NumField() {
+		jsonName, _, _ := strings.Cut(argsType.Field(i).Tag.Get("json"), ",")
+		keys[jsonName] = struct{}{}
+	}
+	return keys
+}
+
 var (
-	labelValueArgKeys = sync.OnceValue(func() map[string]struct{} {
-		argsType := reflect.TypeFor[apm.PromqlLabelValuesArgs]()
-		keys := make(map[string]struct{}, argsType.NumField())
-		for i := range argsType.NumField() {
-			jsonName, _, _ := strings.Cut(argsType.Field(i).Tag.Get("json"), ",")
-			keys[jsonName] = struct{}{}
-		}
-		return keys
-	})
-	getLogsArgKeys = sync.OnceValue(func() map[string]struct{} {
-		return schemaPropertyKeys(logs.GetLogsInputSchema())
-	})
-	getServiceLogsArgKeys = sync.OnceValue(func() map[string]struct{} {
-		return schemaPropertyKeys(logs.GetServiceLogsInputSchema())
-	})
+	labelValueArgKeys     = sync.OnceValue(structArgKeys[apm.PromqlLabelValuesArgs])
+	promqlLabelsArgKeys   = sync.OnceValue(structArgKeys[apm.PromqlLabelsArgs])
+	getLogsArgKeys        = sync.OnceValue(func() map[string]struct{} { return schemaPropertyKeys(logs.GetLogsInputSchema()) })
+	getServiceLogsArgKeys = sync.OnceValue(func() map[string]struct{} { return schemaPropertyKeys(logs.GetServiceLogsInputSchema()) })
 )
 
 func schemaPropertyKeys(schema map[string]any) map[string]struct{} {
@@ -103,6 +109,17 @@ func schemaPropertyKeys(schema map[string]any) map[string]struct{} {
 		keys[name] = struct{}{}
 	}
 	return keys
+}
+
+func unknownArgKeys(fields map[string]json.RawMessage, known map[string]struct{}) []string {
+	unknown := make([]string, 0, len(fields))
+	for name := range fields {
+		if _, ok := known[name]; !ok {
+			unknown = append(unknown, name)
+		}
+	}
+	slices.Sort(unknown)
+	return unknown
 }
 
 func checkLabelValueArguments(raw json.RawMessage) (json.RawMessage, error) {
@@ -115,14 +132,7 @@ func checkLabelValueArguments(raw json.RawMessage) (json.RawMessage, error) {
 	if !hasLabelName && !hasMatches {
 		return raw, nil
 	}
-	knownKeys := labelValueArgKeys()
-	unknown := make([]string, 0, len(fields))
-	for name := range fields {
-		if _, known := knownKeys[name]; !known {
-			unknown = append(unknown, name)
-		}
-	}
-	slices.Sort(unknown)
+	unknown := unknownArgKeys(fields, labelValueArgKeys())
 	const labelHint = "Use label for the label name."
 	const selectorHint = "Use match_query for a single PromQL selector string."
 	switch {
@@ -133,6 +143,38 @@ func checkLabelValueArguments(raw json.RawMessage) (json.RawMessage, error) {
 	default:
 		return nil, fmt.Errorf("unexpected additional properties %q. %s", unknown, selectorHint)
 	}
+}
+
+func checkPromqlLabelsArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	if fields["metric"] == nil {
+		return raw, nil
+	}
+	unknown := unknownArgKeys(fields, promqlLabelsArgKeys())
+	return nil, fmt.Errorf(`unexpected additional properties %q. Use match_query with a PromQL selector instead, for example "{__name__=\"http_requests_total\"}" or "http_requests_total".`, unknown)
+}
+
+func preparePromqlRangeArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	rawStepSeconds, ok := fields["step_seconds"]
+	if !ok {
+		return raw, nil
+	}
+	if rawStep, exists := fields["step"]; exists {
+		var a, b any
+		if json.Unmarshal(rawStepSeconds, &a) != nil || json.Unmarshal(rawStep, &b) != nil || !reflect.DeepEqual(a, b) {
+			return nil, errors.New(`conflicting arguments "step_seconds" and "step": pass only step (in seconds)`)
+		}
+	}
+	fields["step"] = rawStepSeconds
+	delete(fields, "step_seconds")
+	return json.Marshal(fields)
 }
 
 func checkDescribeAlertChartArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {

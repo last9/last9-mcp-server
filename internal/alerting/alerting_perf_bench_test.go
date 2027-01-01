@@ -375,15 +375,18 @@ func makeFormatRulesFixture(count int) (AlertConfigResponse, map[string]alertGro
 	return rules, entities, channels
 }
 
-func BenchmarkFormatAlertConfigResponse(b *testing.B) {
+func BenchmarkFormatAlertConfigRule(b *testing.B) {
 	for _, n := range []int{500, 2000} {
 		b.Run(fmt.Sprintf("R=%d", n), func(b *testing.B) {
 			rules, entities, channels := makeFormatRulesFixture(n)
+			details := alertConfigRuleDetails{entitiesByID: entities, channelsByID: channels}
 			b.ReportAllocs()
 			b.ResetTimer()
 			var total int
 			for b.Loop() {
-				total += len(formatAlertConfigResponse(rules, entities, channels, "", false))
+				for i, rule := range rules {
+					total += len(formatAlertConfigRule(i+1, rule, details))
+				}
 			}
 			if total == 0 {
 				b.Fatal("empty output")

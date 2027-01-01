@@ -146,6 +146,9 @@ func NewGetServiceLogsHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid time range: %w", err)
 		}
+		if err := validateQueryWindow(startTime.UnixMilli(), endTime.UnixMilli()); err != nil {
+			return nil, nil, err
+		}
 
 		resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
 		if err != nil {

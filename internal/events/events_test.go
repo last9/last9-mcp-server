@@ -1681,7 +1681,7 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 		}
 		var msg map[string]any
 		_ = json.Unmarshal(body, &msg)
-		if msg["type"] == "challenge" {
+		if msg["type"] == "verification" {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": msg["challenge"].(string)})
 			return
@@ -1732,7 +1732,7 @@ func TestWebhookSubscribeDeliverAndUnsubscribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sub.ID == "" || sub.DeliveryStatus != "healthy" {
+	if sub.ID == "" || sub.DeliveryStatus == nil || !sub.DeliveryStatus.Active || sub.DeliveryStatus.LastError != nil {
 		t.Fatalf("subscribe = %+v", sub)
 	}
 
@@ -1879,7 +1879,7 @@ func TestWebhookDispatchUsesSubscriberAuthorization(t *testing.T) {
 	subscriber, _ := auth.RequestTokenFromContext(ctx)
 	if _, err := mgr.Subscribe(ctx, &SubscribeEventsParams{
 		Name:     EventAlertStateChanged,
-		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "secret"},
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -2102,8 +2102,9 @@ func TestSubscribeDoesNotStartWebhookRecovery(t *testing.T) {
 		Name:   EventAlertStateChanged,
 		Cursor: &cursor,
 		Delivery: DeliveryConfig{
-			Mode: DeliveryModeWebhook,
-			URL:  "https://callback.example/hook",
+			Mode:   DeliveryModeWebhook,
+			URL:    "https://callback.example/hook",
+			Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -2132,7 +2133,7 @@ func TestSubscribeMaxAgeMsResetsCursorPastFloor(t *testing.T) {
 	subscribe := func(maxAgeMs int64) (*SubscribeEventsResult, error) {
 		return mgr.Subscribe(context.Background(), &SubscribeEventsParams{
 			Name: EventAlertStateChanged, Cursor: &cursor, MaxAgeMs: maxAgeMs,
-			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+			Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 		})
 	}
 
@@ -2196,7 +2197,7 @@ func TestMaxAgeMsComparesDeliveredPositionOfEventCursor(t *testing.T) {
 
 	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
 		Name: EventAlertStateChanged, Cursor: afterFirst, MaxAgeMs: maxAgeMs,
-		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2288,7 +2289,7 @@ func TestSubscribeToWebhookOnlyEventWithoutCursorOrSince(t *testing.T) {
 	before := time.Now().UnixMilli()
 	sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
 		Name:     EventInvestigationCompleted,
-		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 	})
 	if err != nil {
 		t.Fatalf("Subscribe: %v", err)
@@ -2339,7 +2340,7 @@ func TestSubscribeWebhookOnlyEventRebaselinesExpiredCursor(t *testing.T) {
 			sub, err := mgr.Subscribe(context.Background(), &SubscribeEventsParams{
 				Name:     EventInvestigationCompleted,
 				Cursor:   &supplied,
-				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook"},
+				Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 			})
 			if err != nil {
 				t.Fatalf("Subscribe: %v", err)
@@ -2527,7 +2528,7 @@ func pollCursor(ctx context.Context, t *testing.T, mgr *Manager) *string {
 func subscribeWebhook(ctx context.Context, mgr *Manager, name string, cursor *string) error {
 	_, err := mgr.Subscribe(ctx, &SubscribeEventsParams{
 		Name: name, Cursor: cursor,
-		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example.test/hook", Secret: "secret"},
+		Delivery: DeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://callback.example.test/hook", Secret: "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
 	})
 	return err
 }
