@@ -91,8 +91,9 @@ func diagnoseRequestedIndexError(ctx context.Context, req requestedIndexContext,
 	if strings.TrimSpace(req.index) == "" {
 		return err
 	}
+	// A missing named index surfaces upstream as a 5xx or as a 400 parse error.
 	var upstream *utils.UpstreamHTTPError
-	if errors.As(err, &upstream) && upstream.StatusCode >= http.StatusInternalServerError {
+	if errors.As(err, &upstream) && (upstream.StatusCode == http.StatusBadRequest || upstream.StatusCode >= http.StatusInternalServerError) {
 		if verifyErr := logindex.VerifyNamed(ctx, req.client, req.cfg, req.index); verifyErr != nil {
 			return fmt.Errorf("%w. Confirm the index name with the user; do not query another index without their authorization.", verifyErr)
 		}
