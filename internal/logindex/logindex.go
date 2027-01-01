@@ -39,12 +39,14 @@ type indexCacheKey struct {
 	hasCaller      bool
 }
 
-func (k indexCacheKey) singleflightKey() string {
-	return fmt.Sprintf("%d:%s|%d:%s|%d:%s|%s|%x|%x|%t",
+// singleflightKey keeps refreshes apart from plain fetches: a plain flight may
+// be answered from the very cache entry a refresh is meant to replace.
+func (k indexCacheKey) singleflightKey(refresh bool) string {
+	return fmt.Sprintf("%d:%s|%d:%s|%d:%s|%s|%x|%x|%t|%t",
 		len(k.apiBaseURL), k.apiBaseURL,
 		len(k.region), k.region,
 		len(k.orgSlug), k.orgSlug,
-		k.kind, k.tokenHash, k.callerIdentity, k.hasCaller)
+		k.kind, k.tokenHash, k.callerIdentity, k.hasCaller, refresh)
 }
 
 type cachedIndexes struct {
@@ -138,40 +140,49 @@ func (c *indexCache) set(key indexCacheKey, entry cachedIndexes) {
 	c.entries[key] = entry
 }
 
+// fetch serves cached lists only when usable accepts them. A list lacking the
+// wanted index, or holding it mid-rehydration, may be stale, so it is refetched:
+// an index created or rehydrated within the TTL resolves at once.
 func (c *indexCache) fetch(
 	ctx context.Context, cfg models.Config, k kind,
 	load func(context.Context) (cachedIndexes, error),
+	usable func(cachedIndexes) bool,
 ) (cachedIndexes, error) {
 	key, cacheable := makeIndexCacheKey(ctx, cfg, k)
 	if !cacheable {
 		return load(ctx)
 	}
-	entry, led, err := c.fetchShared(ctx, key, load)
+	refresh := false
+	if entry, ok := c.get(key); ok {
+		if usable(entry) {
+			return entry, nil
+		}
+		refresh = true
+	}
+	entry, led, err := c.fetchShared(ctx, key, refresh, load)
 	// A joined caller shares only success: after the leader's transient failure
 	// it fetches once more, so one blip fails one lookup, not all coalesced onto
 	// it. A 404 or the shared deadline would only repeat, so those are final.
 	if err != nil && !led && ctx.Err() == nil && !isNotFound(err) && !errors.Is(err, context.DeadlineExceeded) {
-		entry, _, err = c.fetchShared(ctx, key, load)
+		entry, _, err = c.fetchShared(ctx, key, refresh, load)
 	}
 	return entry, err
 }
 
-// fetchShared returns the cached lists or joins the in-flight fetch for key,
-// reporting whether this caller led that fetch.
+// fetchShared joins the in-flight fetch for key, reporting whether this caller
+// led it. Unless refresh is set, the leader first rechecks the cache, which an
+// earlier flight may have filled.
 func (c *indexCache) fetchShared(
-	ctx context.Context, key indexCacheKey,
+	ctx context.Context, key indexCacheKey, refresh bool,
 	load func(context.Context) (cachedIndexes, error),
 ) (cachedIndexes, bool, error) {
-	if entry, ok := c.get(key); ok {
-		return entry, false, nil
-	}
 	if err := ctx.Err(); err != nil {
 		return cachedIndexes{}, false, err
 	}
 	led := false
-	ch := c.group.DoChan(key.singleflightKey(), func() (any, error) {
+	ch := c.group.DoChan(key.singleflightKey(refresh), func() (any, error) {
 		led = true
-		if entry, ok := c.get(key); ok {
+		if entry, ok := c.get(key); ok && !refresh {
 			return entry, nil
 		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexFetchTimeout)
@@ -194,25 +205,35 @@ func (c *indexCache) fetchShared(
 	}
 }
 
-func listPhysicalIndexes(ctx context.Context, client *http.Client, cfg models.Config) ([]apilogs.PhysicalIndex, error) {
+// listPhysicalIndexes returns the physical index list, refetching a cached one
+// in which found reports the wanted index missing.
+func listPhysicalIndexes(
+	ctx context.Context, client *http.Client, cfg models.Config,
+	found func([]apilogs.PhysicalIndex) bool,
+) ([]apilogs.PhysicalIndex, error) {
 	entry, err := defaultIndexCache.fetch(ctx, cfg, kindPhysical, func(fetchCtx context.Context) (cachedIndexes, error) {
 		items, err := apilogs.ListPhysicalIndexes(fetchCtx, last9api.NewClient(client, cfg))
 		if err != nil {
 			return cachedIndexes{}, err
 		}
 		return cachedIndexes{physical: items}, nil
-	})
+	}, func(entry cachedIndexes) bool { return found(entry.physical) })
 	return entry.physical, err
 }
 
-func listRehydrationIndexes(ctx context.Context, client *http.Client, cfg models.Config) ([]apilogs.RehydrationIndex, error) {
+// listRehydrationIndexes returns the rehydration index list, refetching a cached
+// one in which ready reports the wanted index missing or not yet queryable.
+func listRehydrationIndexes(
+	ctx context.Context, client *http.Client, cfg models.Config,
+	ready func([]apilogs.RehydrationIndex) bool,
+) ([]apilogs.RehydrationIndex, error) {
 	entry, err := defaultIndexCache.fetch(ctx, cfg, kindRehydration, func(fetchCtx context.Context) (cachedIndexes, error) {
 		items, err := apilogs.ListRehydrationIndexes(fetchCtx, last9api.NewClient(client, cfg))
 		if err != nil {
 			return cachedIndexes{}, err
 		}
 		return cachedIndexes{rehydration: items}, nil
-	})
+	}, func(entry cachedIndexes) bool { return ready(entry.rehydration) })
 	return entry.rehydration, err
 }
 
@@ -252,6 +273,71 @@ func IsStable(err error) bool {
 func Validate(index string) error {
 	_, err := parse(index)
 	return err
+}
+
+// VerifyNamed confirms a name-based index exists in the caller's cached settings
+// and fails open on upstream settings errors so genuine outages keep their error.
+func VerifyNamed(ctx context.Context, client *http.Client, cfg models.Config, index string) error {
+	parsed, err := parse(index)
+	if err != nil || parsed.kind == "" || parsed.resolveByID {
+		return nil
+	}
+	switch parsed.kind {
+	case kindPhysical:
+		items, err := listPhysicalIndexes(ctx, client, cfg, func(items []apilogs.PhysicalIndex) bool {
+			for i := range items {
+				if strings.TrimSpace(items[i].Name) == parsed.name {
+					return true
+				}
+			}
+			return false
+		})
+		if err != nil {
+			if isNotFound(err) {
+				return settingsReadError(err, kindPhysical, parsed.name, cfg.Region)
+			}
+			return nil
+		}
+		for i := range items {
+			if strings.TrimSpace(items[i].Name) == parsed.name {
+				return nil
+			}
+		}
+		return stableError{fmt.Errorf("physical index %q not found in region %q", parsed.name, cfg.Region)}
+	case kindRehydration:
+		items, err := listRehydrationIndexes(ctx, client, cfg, func(items []apilogs.RehydrationIndex) bool {
+			for i := range items {
+				if strings.TrimSpace(items[i].BlockName) == parsed.name && isQueryableRehydration(items[i].Status) {
+					return true
+				}
+			}
+			return false
+		})
+		if err != nil {
+			if isNotFound(err) {
+				return settingsReadError(err, kindRehydration, parsed.name, cfg.Region)
+			}
+			return nil
+		}
+		var fallback *apilogs.RehydrationIndex
+		for i := range items {
+			if strings.TrimSpace(items[i].BlockName) != parsed.name {
+				continue
+			}
+			if isQueryableRehydration(items[i].Status) {
+				return nil
+			}
+			if fallback == nil {
+				fallback = &items[i]
+			}
+		}
+		if fallback != nil {
+			return stableError{fmt.Errorf("rehydration index %q is not queryable (status: %s)", parsed.name, fallback.Status)}
+		}
+		return stableError{fmt.Errorf("rehydration index %q not found in region %q", parsed.name, cfg.Region)}
+	default:
+		return nil
+	}
 }
 
 func Resolve(ctx context.Context, client *http.Client, cfg models.Config, index string) (Resolved, error) {
@@ -402,7 +488,10 @@ func isNotFound(err error) bool {
 }
 
 func resolveRehydration(ctx context.Context, client *http.Client, cfg models.Config, parsed parsedIndex) (Resolved, error) {
-	items, err := listRehydrationIndexes(ctx, client, cfg)
+	items, err := listRehydrationIndexes(ctx, client, cfg, func(items []apilogs.RehydrationIndex) bool {
+		matched := findRehydration(items, parsed)
+		return matched != nil && isQueryableRehydration(matched.Status)
+	})
 	if err != nil {
 		return Resolved{}, settingsReadError(err, kindRehydration, parsed.name, cfg.Region)
 	}
@@ -411,7 +500,7 @@ func resolveRehydration(ctx context.Context, client *http.Client, cfg models.Con
 	if matched == nil {
 		return Resolved{}, stableError{fmt.Errorf("rehydration index %q not found in region %q", parsed.name, cfg.Region)}
 	}
-	if matched.Status != "" && !strings.EqualFold(matched.Status, "success") {
+	if !isQueryableRehydration(matched.Status) {
 		if block := strings.TrimSpace(matched.BlockName); block != "" {
 			return Resolved{}, stableError{fmt.Errorf("rehydration index %q (%s) is not queryable (status: %s)", parsed.name, block, matched.Status)}
 		}
@@ -433,6 +522,10 @@ func resolveRehydration(ctx context.Context, client *http.Client, cfg models.Con
 	}, nil
 }
 
+func isQueryableRehydration(status string) bool {
+	return status == "" || strings.EqualFold(status, "success")
+}
+
 func findRehydration(items []apilogs.RehydrationIndex, parsed parsedIndex) *apilogs.RehydrationIndex {
 	for i := range items {
 		if strings.EqualFold(items[i].ID, parsed.name) {
@@ -447,7 +540,7 @@ func findRehydration(items []apilogs.RehydrationIndex, parsed parsedIndex) *apil
 		if items[i].BlockName != parsed.name {
 			continue
 		}
-		if items[i].Status == "" || strings.EqualFold(items[i].Status, "success") {
+		if isQueryableRehydration(items[i].Status) {
 			return &items[i]
 		}
 		if fallback == nil {
@@ -458,7 +551,9 @@ func findRehydration(items []apilogs.RehydrationIndex, parsed parsedIndex) *apil
 }
 
 func resolvePhysical(ctx context.Context, client *http.Client, cfg models.Config, parsed parsedIndex) (Resolved, error) {
-	items, err := listPhysicalIndexes(ctx, client, cfg)
+	items, err := listPhysicalIndexes(ctx, client, cfg, func(items []apilogs.PhysicalIndex) bool {
+		return findPhysical(items, parsed) != nil
+	})
 	if err != nil {
 		return Resolved{}, settingsReadError(err, kindPhysical, parsed.name, cfg.Region)
 	}
@@ -501,50 +596,65 @@ func findPhysical(items []apilogs.PhysicalIndex, parsed parsedIndex) *apilogs.Ph
 }
 
 func physicalIndexID(ctx context.Context, client *http.Client, cfg models.Config, name string) (string, error) {
-	items, err := listPhysicalIndexes(ctx, client, cfg)
+	items, err := listPhysicalIndexes(ctx, client, cfg, func(items []apilogs.PhysicalIndex) bool {
+		return findPhysicalByName(items, name) != nil
+	})
 	if err != nil {
 		return "", err
 	}
 
-	for _, physicalIndex := range items {
-		if physicalIndex.Name == name {
-			if physicalIndex.ID == "" {
-				return "", fmt.Errorf("physical index %q was returned without an id", name)
-			}
-			return physicalIndex.ID, nil
+	matched := findPhysicalByName(items, name)
+	if matched == nil {
+		return "", fmt.Errorf("physical index %q not found", name)
+	}
+	if matched.ID == "" {
+		return "", fmt.Errorf("physical index %q was returned without an id", name)
+	}
+	return matched.ID, nil
+}
+
+func findPhysicalByName(items []apilogs.PhysicalIndex, name string) *apilogs.PhysicalIndex {
+	for i := range items {
+		if items[i].Name == name {
+			return &items[i]
 		}
 	}
-
-	return "", fmt.Errorf("physical index %q not found", name)
+	return nil
 }
 
 func rehydrationIndexID(ctx context.Context, client *http.Client, cfg models.Config, blockName string) (string, error) {
-	items, err := listRehydrationIndexes(ctx, client, cfg)
+	items, err := listRehydrationIndexes(ctx, client, cfg, func(items []apilogs.RehydrationIndex) bool {
+		matched := findRehydrationByBlock(items, blockName)
+		return matched != nil && isQueryableRehydration(matched.Status)
+	})
 	if err != nil {
 		return "", err
 	}
 
+	matched := findRehydrationByBlock(items, blockName)
+	if matched == nil {
+		return "", fmt.Errorf("rehydration index %q not found", blockName)
+	}
+	if matched.ID == "" {
+		return "", fmt.Errorf("rehydration index %q was returned without an id", blockName)
+	}
+	return matched.ID, nil
+}
+
+// findRehydrationByBlock prefers a queryable index for blockName and falls back
+// to the first one listed.
+func findRehydrationByBlock(items []apilogs.RehydrationIndex, blockName string) *apilogs.RehydrationIndex {
 	var fallback *apilogs.RehydrationIndex
 	for i := range items {
 		if items[i].BlockName != blockName {
 			continue
 		}
-		if items[i].Status == "" || strings.EqualFold(items[i].Status, "success") {
-			if items[i].ID == "" {
-				return "", fmt.Errorf("rehydration index %q was returned without an id", blockName)
-			}
-			return items[i].ID, nil
+		if isQueryableRehydration(items[i].Status) {
+			return &items[i]
 		}
 		if fallback == nil {
 			fallback = &items[i]
 		}
 	}
-	if fallback != nil {
-		if fallback.ID == "" {
-			return "", fmt.Errorf("rehydration index %q was returned without an id", blockName)
-		}
-		return fallback.ID, nil
-	}
-
-	return "", fmt.Errorf("rehydration index %q not found", blockName)
+	return fallback
 }
