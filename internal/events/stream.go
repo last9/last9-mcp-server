@@ -57,15 +57,18 @@ func RunStream(
 	}
 	meta := map[string]any{SubscriptionIDMetaKey: subID}
 
+	// maxAgeMs bounds the replay from the supplied cursor, so only this first
+	// poll takes it: its cursors absorb what it skipped, and every later poll
+	// observes live transitions, whatever their upstream timestamp.
 	initialPoll, err := manager.Poll(ctx, &PollEventsParams{
 		Name:      params.Name,
 		Arguments: params.Arguments,
 		Cursor:    params.Cursor,
+		MaxAgeMs:  params.MaxAgeMs,
 	})
 	if err != nil {
 		return nil, err
 	}
-
 	// Heartbeats are sent from this loop, so a slower nextPollMs hint must not pace it.
 	pollInterval := streamPollInterval(manager.defaultPollMs, manager.defaultPollMs)
 	heartbeatInterval := streamHeartbeatInterval(params.HeartbeatMs, manager.defaultHeartbeatMs)
@@ -89,13 +92,13 @@ func RunStream(
 	}
 
 	lastSignal := manager.now()
-	inGap := initialPoll.Truncated && initialPoll.Meta["truncationReason"] != "batch_capped"
+	inGap := initialPoll.Truncated
 	completeResult := &StreamEventsResult{
 		ResultBase: mcp.ResultBase{Meta: mcp.Meta(meta)},
 		ResultType: "complete",
 	}
 
-	pollTimer := time.NewTimer(pollInterval)
+	pollTimer := time.NewTimer(nextStreamPoll(initialPoll, pollInterval))
 	defer pollTimer.Stop()
 
 	for {
@@ -135,7 +138,7 @@ func RunStream(
 				continue
 			}
 
-			gap := polled.Truncated && polled.Meta["truncationReason"] != "batch_capped"
+			gap := polled.Truncated
 			if gap && !inGap {
 				// Events in this batch are still unsent, so a reconnect must not start past them.
 				gapCursor := polled.acceptedCursor
@@ -175,9 +178,17 @@ func RunStream(
 				lastSignal = manager.now()
 			}
 
-			pollTimer.Reset(pollInterval)
+			pollTimer.Reset(nextStreamPoll(polled, pollInterval))
 		}
 	}
+}
+
+// nextStreamPoll drains a full batch (hasMore) at once instead of waiting a poll interval.
+func nextStreamPoll(polled *PollEventsResult, pollInterval time.Duration) time.Duration {
+	if polled.HasMore {
+		return 0
+	}
+	return pollInterval
 }
 
 func terminalStreamError(err error) (ErrorNotificationDetail, bool) {
