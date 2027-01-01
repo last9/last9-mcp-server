@@ -266,6 +266,82 @@ func TestExplainAlertHandler_ExcludesBusyTargetAndRuleNameOnly(t *testing.T) {
 	}
 }
 
+func TestExplainAlertHandler_RuleNameMatchingSeveralRulesExcludesAllByName(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/alerts/monitor/history"):
+			// rule_name is a regex filter, so history can return several rules.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rules": map[string]any{
+					"target-a": []any{map[string]any{"timestamp": float64(time.Now().Unix() - 60), "is_firing": float64(1)}},
+					"target-b": []any{map[string]any{"timestamp": float64(time.Now().Unix() - 60), "is_firing": float64(1)}},
+				},
+			})
+		case strings.Contains(r.URL.Path, "/alerts/monitor"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"alert_rules": []any{
+					map[string]any{"rule_id": "target-a", "rule_name": "Target", "state": "firing"},
+					map[string]any{"rule_id": "target-b", "rule_name": "Target", "state": "firing"},
+					map[string]any{"rule_id": "sibling-id", "rule_name": "Sibling", "state": "firing"},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer server.Close()
+
+	handler := NewExplainAlertHandler(server.Client(), testExplainAlertConfig(server.URL))
+	// Map iteration order picks the adopted key at random; repeat to expose it.
+	for range 20 {
+		res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ExplainAlertArgs{RuleName: "Target", LookbackMinutes: 60})
+		if err != nil {
+			t.Fatalf("handler error: %v", err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		siblings, _ := out["correlated_alerts"].([]any)
+		if len(siblings) != 1 || siblings[0].(map[string]any)["rule_id"] != "sibling-id" {
+			t.Fatalf("expected only sibling-id, got %v", siblings)
+		}
+	}
+}
+
+func TestExplainAlertHandler_EmptyRuleStateMatchSurfacesNote(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/alerts/monitor/history"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"rules": map[string]any{}})
+		case strings.Contains(r.URL.Path, "/alerts/monitor"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"alert_rules": []any{}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer server.Close()
+
+	handler := NewExplainAlertHandler(server.Client(), testExplainAlertConfig(server.URL))
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ExplainAlertArgs{RuleName: "Missing", LookbackMinutes: 60})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	warnings, _ := out["warnings"].([]any)
+	for _, w := range warnings {
+		if strings.Contains(w.(string), "alert_rule_state: Note: No alert rules matched") {
+			return
+		}
+	}
+	t.Fatalf("expected empty-match note from alert_rule_state in warnings, got %v", warnings)
+}
+
 func TestExplainAlertHandler_CorrelatedAlertTimeoutSurfacesWarning(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
