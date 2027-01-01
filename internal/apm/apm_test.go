@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -689,5 +690,33 @@ func TestServiceOperationsSummary_EmptyBackendsYieldsNoOperations(t *testing.T) 
 	}
 	if resp.Env != "prod" {
 		t.Errorf("Env = %q, want prod", resp.Env)
+	}
+}
+
+// The general client query filters only on span kind, so it also returns
+// database spans; those must keep their database identity and link.
+func TestServiceOperationsSummary_GeneralClientKeepsDatabaseIdentity(t *testing.T) {
+	row := opsSumRows(opsSumRow(map[string]string{
+		"span_name": "SELECT", "span_kind": "SPAN_KIND_CLIENT",
+		"db_system": "postgresql", "net_peer_name": "db.example",
+	}, "10"))
+	got := callOpsSummaryHandler(t, map[string]string{
+		"db_throughput": row, "http_throughput": row,
+	}, "prod")
+	if len(got.Operations) != 2 {
+		t.Fatalf("expected the database and general client items, got %+v", got.Operations)
+	}
+	for _, op := range got.Operations {
+		if op.OperationType != "database" || op.DBSystem != "postgresql" {
+			t.Errorf("SELECT type = %q, db_system = %q, want database/postgresql", op.OperationType, op.DBSystem)
+		}
+		u, err := url.Parse(op.URL)
+		if err != nil {
+			t.Fatalf("parse url %q: %v", op.URL, err)
+		}
+		q := u.Query()
+		if q.Get("operation_type") != "database" || q.Get("operation_value") != "postgresql" {
+			t.Errorf("SELECT url %q must carry operation_type=database and operation_value=postgresql", op.URL)
+		}
 	}
 }

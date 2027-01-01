@@ -545,6 +545,16 @@ func requestCodeMode(r *http.Request, startup bool) (bool, error) {
 	}
 }
 
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:         addr,
+		Handler:      handler,
+		ReadTimeout:  constants.DefaultHTTPTimeout,
+		WriteTimeout: constants.HTTPWriteTimeout,
+		IdleTimeout:  60 * time.Second,
+	}
+}
+
 // Start starts the HTTP server with streamable HTTP support
 func (h *HTTPServer) Start() error {
 	// url is host:port
@@ -553,13 +563,7 @@ func (h *HTTPServer) Start() error {
 	// Create HTTP server with timeouts
 	requestLifetime, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()
-	httpServer := &http.Server{
-		Addr:         url,
-		Handler:      cancelHTTPRequestsOn(requestLifetime, h.Handler()),
-		ReadTimeout:  constants.DefaultHTTPTimeout,
-		WriteTimeout: constants.DefaultHTTPTimeout,
-		IdleTimeout:  60 * time.Second,
-	}
+	httpServer := newHTTPServer(url, cancelHTTPRequestsOn(requestLifetime, h.Handler()))
 
 	log.Printf("🚀 MCP server listening on %s", url)
 
