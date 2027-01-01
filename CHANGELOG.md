@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_session_replay` list mode now accepts sessions whose duration exceeds the requested window when their last activity is inside it, instead of rejecting the entire page (#912).
 - `get_session_replay` accepts bounded opaque base64url continuation cursors (up to 4096 bytes) for deterministic total-order session discovery while continuing to reject malformed, whitespace/control-char, dot-spliced, and self-looping cursors (#912).
 
+### Changed
+- Cut per-request overhead on the tool-call and stdio paths without changing tool schemas, error text or middleware order: tool argument middleware dispatches by tool name instead of running every tool's check, argument key sets and integer checks no longer rebuild per call, `get_service_logs` service-name retries skip JSON round-trips, and stdio reads decode each line once with the SDK's decoder (instead of four parses) through a 64 KiB buffer (#1013).
+
 ## [0.29.0] - 2026-12-31
 
 ### Added
