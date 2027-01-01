@@ -16,7 +16,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// GetProfileDiffArgs compares function self-share between a baseline window and a comparison window.
 type GetProfileDiffArgs struct {
 	Service                string `json:"service" jsonschema:"(Required) Service name"`
 	ProfileType            string `json:"profile_type,omitempty" jsonschema:"cpu (default), alloc, wall, lock or heap"`
@@ -32,7 +31,6 @@ type GetProfileDiffArgs struct {
 	TopN                   int    `json:"top_n,omitempty" jsonschema:"Default 10, max 50"`
 }
 
-// DiffFunction represents one function's self-sample change between baseline and comparison.
 type DiffFunction struct {
 	Name           string  `json:"name"`
 	BaselineSelf   float64 `json:"baseline_self"`
@@ -43,7 +41,6 @@ type DiffFunction struct {
 	DeltaPct       float64 `json:"delta_pct"`
 }
 
-// NewGetProfileDiffHandler compares two profile windows for a service and ranks the largest shifts.
 func NewGetProfileDiffHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetProfileDiffArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args GetProfileDiffArgs) (*mcp.CallToolResult, any, error) {
 		if strings.TrimSpace(args.Service) == "" {
