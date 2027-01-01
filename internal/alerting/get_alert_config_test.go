@@ -285,3 +285,32 @@ func TestGetAlertConfigRejectsInvalidPagingBeforeRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestAlertConfigFilterKeyCanonicalizesEquivalentFilters(t *testing.T) {
+	base := GetAlertConfigArgs{
+		RuleID:                        "rule-1",
+		RuleName:                      "checkout",
+		Severity:                      "breach",
+		Tags:                          []string{"prod", "tier-1"},
+		NotificationChannelTypes:      []string{"slack", "pagerduty"},
+		NotificationChannelNames:      []string{"ops-alerts", "oncall"},
+		NotificationChannelSeverities: []string{"breach", "threat"},
+	}
+	equivalent := GetAlertConfigArgs{
+		AlertRuleID:                   " RULE-1 ",
+		RuleName:                      "  Checkout ",
+		Severity:                      " BREACH",
+		Tags:                          []string{" Tier-1 ", "prod", "PROD", ""},
+		NotificationChannelTypes:      []string{"PagerDuty", " slack "},
+		NotificationChannelNames:      []string{"Oncall", "ops-alerts", "oncall"},
+		NotificationChannelSeverities: []string{"THREAT", " breach "},
+	}
+	if got, want := alertConfigFilterKey(equivalent), alertConfigFilterKey(base); got != want {
+		t.Fatalf("equivalent filter keys differ: got %q, want %q", got, want)
+	}
+	different := base
+	different.Tags = []string{"prod", "tier-2"}
+	if alertConfigFilterKey(different) == alertConfigFilterKey(base) {
+		t.Fatal("different tags must produce distinct cursor filter keys")
+	}
+}

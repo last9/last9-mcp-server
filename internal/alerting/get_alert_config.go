@@ -36,16 +36,16 @@ type GetAlertConfigArgs struct {
 	SearchTerm                     string   `json:"search_term,omitempty" jsonschema:"Rule/group metadata substring, case-insensitive"`
 	RuleName                       string   `json:"rule_name,omitempty" jsonschema:"Rule substring, case-insensitive"`
 	Severity                       string   `json:"severity,omitempty" jsonschema:"Exact severity, case-insensitive"`
-	RuleType                       string   `json:"rule_type,omitempty" jsonschema:"Derived rule type filter (optional, allowed values: static, anomaly, or adaptive)"`
-	AlertGroupID                   string   `json:"alert_group_id,omitempty" jsonschema:"Exact alert group ID from get_alert_groups (optional; omit to include all groups)"`
+	RuleType                       string   `json:"rule_type,omitempty" jsonschema:"Derived rule type: static, anomaly, or adaptive"`
+	AlertGroupID                   string   `json:"alert_group_id,omitempty" jsonschema:"Exact alert group ID from get_alert_groups"`
 	AlertGroupName                 string   `json:"alert_group_name,omitempty" jsonschema:"Group name substring, case-insensitive"`
 	AlertGroupType                 string   `json:"alert_group_type,omitempty" jsonschema:"Group type substring, case-insensitive"`
 	DataSourceName                 string   `json:"data_source_name,omitempty" jsonschema:"Datasource substring, case-insensitive"`
 	Tags                           []string `json:"tags,omitempty" jsonschema:"All group tags must match"`
-	OnlyWithoutNotificationChannel bool     `json:"only_without_notification_channel,omitempty" jsonschema:"Include groups without per-entity bindings, OR with notification_channel_types. Ignore global channels."`
-	NotificationChannelTypes       []string `json:"notification_channel_types,omitempty" jsonschema:"Any per-entity channel type (case-insensitive), OR with only_without_notification_channel."`
-	NotificationChannelNames       []string `json:"notification_channel_names,omitempty" jsonschema:"Any exact channel name, case-insensitive. Match the same binding as other channel filters."`
-	NotificationChannelSeverities  []string `json:"notification_channel_severities,omitempty" jsonschema:"Any binding severity (breach or threat, case-insensitive). Match the same row as other channel filters."`
+	OnlyWithoutNotificationChannel bool     `json:"only_without_notification_channel,omitempty" jsonschema:"Groups without per-entity bindings, OR with notification_channel_types"`
+	NotificationChannelTypes       []string `json:"notification_channel_types,omitempty" jsonschema:"Per-entity channel types (case-insensitive), OR with only_without_notification_channel"`
+	NotificationChannelNames       []string `json:"notification_channel_names,omitempty" jsonschema:"Exact channel names (case-insensitive), same binding"`
+	NotificationChannelSeverities  []string `json:"notification_channel_severities,omitempty" jsonschema:"Binding severities (breach or threat), same row"`
 	Limit                          *int     `json:"limit,omitempty" jsonschema:"Rules per page (1–25, default 25). 32 KB cap."`
 	Cursor                         string   `json:"cursor,omitempty" jsonschema:"Cursor from the previous page, with the same filters. Omit initially."`
 }
@@ -253,13 +253,59 @@ func decodeAlertConfigCursor(cursor, filterKey string) (string, error) {
 	return lastID, nil
 }
 
-// alertConfigFilterKey folds case because every filter matches case-insensitively.
+// alertConfigFilterKey canonicalizes case, whitespace, and unordered slice
+// filters so equivalent filter spellings share one cursor key.
 func alertConfigFilterKey(args GetAlertConfigArgs) string {
 	args.Limit, args.Cursor = nil, ""
+	args.RuleID = normalizeFilterString(args.RuleID)
+	args.AlertRuleID = normalizeFilterString(args.AlertRuleID)
+	if args.RuleID == "" && args.AlertRuleID != "" {
+		args.RuleID = args.AlertRuleID
+	}
+	args.AlertRuleID = ""
+	args.SearchTerm = normalizeFilterString(args.SearchTerm)
+	args.RuleName = normalizeFilterString(args.RuleName)
+	args.Severity = normalizeFilterString(args.Severity)
+	args.RuleType = normalizeFilterString(args.RuleType)
+	args.AlertGroupID = normalizeFilterString(args.AlertGroupID)
+	args.AlertGroupName = normalizeFilterString(args.AlertGroupName)
+	args.AlertGroupType = normalizeFilterString(args.AlertGroupType)
+	args.DataSourceName = normalizeFilterString(args.DataSourceName)
+	args.Tags = canonicalizeFilterSlice(args.Tags)
+	args.NotificationChannelTypes = canonicalizeFilterSlice(args.NotificationChannelTypes)
+	args.NotificationChannelNames = canonicalizeFilterSlice(args.NotificationChannelNames)
+	args.NotificationChannelSeverities = canonicalizeFilterSlice(args.NotificationChannelSeverities)
 	filters, _ := json.Marshal(args)
 	h := fnv.New32a()
-	_, _ = h.Write([]byte(strings.ToLower(string(filters))))
+	_, _ = h.Write(filters)
 	return strconv.FormatUint(uint64(h.Sum32()), 36)
+}
+
+func normalizeFilterString(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func canonicalizeFilterSlice(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if norm := normalizeFilterString(item); norm != "" {
+			out = append(out, norm)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	dedup := out[:1]
+	for _, item := range out[1:] {
+		if item != dedup[len(dedup)-1] {
+			dedup = append(dedup, item)
+		}
+	}
+	return dedup
 }
 
 func PrepareAlertConfigArguments(raw json.RawMessage) (json.RawMessage, error) {

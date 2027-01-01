@@ -38,6 +38,7 @@ type ServiceOperationSummary struct {
 	Name            string             `json:"name"`
 	ServiceName     string             `json:"service_name"`
 	Env             string             `json:"env"`
+	OperationType   string             `json:"operation_type,omitempty"`
 	DBSystem        string             `json:"db_system,omitempty"`
 	MessagingSystem string             `json:"messaging_system,omitempty"`
 	NetPeerName     string             `json:"net_peer_name,omitempty"`
@@ -46,6 +47,7 @@ type ServiceOperationSummary struct {
 	ErrorRate       float64            `json:"error_rate" jsonschema:"Errors as a percentage of requests"`
 	ResponseTime    map[string]float64 `json:"response_time" jsonschema:"Latency values in milliseconds, keyed by percentile"`
 	ErrorPercent    float64            `json:"error_percent" jsonschema:"Errors as a percentage of requests"`
+	URL             string             `json:"url,omitempty"`
 }
 
 func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ServiceOperationsSummaryArgs) (*mcp.CallToolResult, any, error) {
@@ -74,15 +76,15 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 		timeRange := fmt.Sprintf("%dm", windowMin)
 		queries := []string{
 			fmt.Sprintf(
-				`sum by (span_name, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d`,
+				`sum by (span_name, rpc_system, span_kind)(sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d`,
 				escSvc, escEnv, timeRange, windowMin,
 			),
 			fmt.Sprintf(
-				`quantile_over_time(0.95, (sum by (quantile, span_name, span_kind) (trace_endpoint_duration{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}))[%s:1m])`,
+				`quantile_over_time(0.95, (sum by (quantile, span_name, rpc_system, span_kind) (trace_endpoint_duration{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}))[%s:1m])`,
 				escSvc, escEnv, timeRange,
 			),
 			fmt.Sprintf(
-				`100 * (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s", http_status_code=~'4.*|5.*'}[%s])) / %d) / (sum by (span_name, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d)`,
+				`100 * (sum by (span_name, rpc_system, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s", http_status_code=~'4.*|5.*'}[%s])) / %d) / (sum by (span_name, rpc_system, span_kind) (sum_over_time(trace_endpoint_count{service_name="%s", span_kind='SPAN_KIND_SERVER', env=~"%s"}[%s])) / %d)`,
 				escSvc, escEnv, timeRange, windowMin,
 				escSvc, escEnv, timeRange, windowMin,
 			),
@@ -180,47 +182,63 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 		totalCap := len(promResp) + len(dbThroughputRaw) + len(httpThroughputRaw) + len(messagingThroughputRaw)
 		operationsSummary := make([]ServiceOperationSummary, 0, totalCap)
 		operationsSummary = append(operationsSummary, buildCategoryOperations(opCategoryInput{
-			serviceName: serviceName,
-			envDisplay:  envDisplay,
-			throughput:  promResp,
-			respTimes:   respTimeRaw,
-			errorRates:  errorRateRaw,
-			keyFn:       func(m map[string]string) opJoinKey { return opJoinKey{spanName: m["span_name"]} },
+			serviceName:   serviceName,
+			envDisplay:    envDisplay,
+			operationType: "httpServer",
+			throughput:    promResp,
+			respTimes:     respTimeRaw,
+			errorRates:    errorRateRaw,
+			keyFn: func(m map[string]string) opJoinKey {
+				return opJoinKey{spanName: m["span_name"], rpcSystem: m["rpc_system"]}
+			},
+			applyLabels: func(op *ServiceOperationSummary, m map[string]string) {
+				op.RPCSystem = m["rpc_system"]
+				if opType := operationTypeFromMetric(m); opType != "" {
+					op.OperationType = opType
+				}
+			},
 		})...)
 		operationsSummary = append(operationsSummary, buildCategoryOperations(opCategoryInput{
-			serviceName: serviceName,
-			envDisplay:  envDisplay,
-			throughput:  dbThroughputRaw,
-			respTimes:   dbRespTimeRaw,
-			errorRates:  dbErrorRateRaw,
+			serviceName:   serviceName,
+			envDisplay:    envDisplay,
+			operationType: "database",
+			throughput:    dbThroughputRaw,
+			respTimes:     dbRespTimeRaw,
+			errorRates:    dbErrorRateRaw,
 			keyFn: func(m map[string]string) opJoinKey {
 				return opJoinKey{spanName: m["span_name"], dbSystem: m["db_system"], netPeerName: m["net_peer_name"]}
 			},
-			applyKey: func(op *ServiceOperationSummary, k opJoinKey) {
-				op.DBSystem = k.dbSystem
-				op.NetPeerName = k.netPeerName
+			applyLabels: func(op *ServiceOperationSummary, m map[string]string) {
+				op.DBSystem = m["db_system"]
+				op.NetPeerName = m["net_peer_name"]
 			},
 		})...)
 		operationsSummary = append(operationsSummary, buildCategoryOperations(opCategoryInput{
-			serviceName: serviceName,
-			envDisplay:  envDisplay,
-			throughput:  httpThroughputRaw,
-			respTimes:   httpRespTimeRaw,
-			errorRates:  httpErrorRateRaw,
+			serviceName:   serviceName,
+			envDisplay:    envDisplay,
+			operationType: "httpClient",
+			throughput:    httpThroughputRaw,
+			respTimes:     httpRespTimeRaw,
+			errorRates:    httpErrorRateRaw,
 			keyFn: func(m map[string]string) opJoinKey {
 				return opJoinKey{spanName: m["span_name"], netPeerName: m["net_peer_name"], rpcSystem: m["rpc_system"]}
 			},
-			applyKey: func(op *ServiceOperationSummary, k opJoinKey) {
-				op.NetPeerName = k.netPeerName
-				op.RPCSystem = k.rpcSystem
+			// This query filters only on span kind, so it also returns
+			// database and gRPC spans: classify each row by its labels.
+			applyLabels: func(op *ServiceOperationSummary, m map[string]string) {
+				op.DBSystem = m["db_system"]
+				op.NetPeerName = m["net_peer_name"]
+				op.RPCSystem = m["rpc_system"]
+				op.OperationType = cmp.Or(operationTypeFromMetric(m), op.OperationType)
 			},
 		})...)
 		operationsSummary = append(operationsSummary, buildCategoryOperations(opCategoryInput{
-			serviceName: serviceName,
-			envDisplay:  envDisplay,
-			throughput:  messagingThroughputRaw,
-			respTimes:   messagingRespTimeRaw,
-			errorRates:  messagingErrorRateRaw,
+			serviceName:   serviceName,
+			envDisplay:    envDisplay,
+			operationType: "messagingProducer",
+			throughput:    messagingThroughputRaw,
+			respTimes:     messagingRespTimeRaw,
+			errorRates:    messagingErrorRateRaw,
 			keyFn: func(m map[string]string) opJoinKey {
 				return opJoinKey{
 					spanName:        m["span_name"],
@@ -229,10 +247,10 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 					rpcSystem:       m["rpc_system"],
 				}
 			},
-			applyKey: func(op *ServiceOperationSummary, k opJoinKey) {
-				op.MessagingSystem = k.messagingSystem
-				op.NetPeerName = k.netPeerName
-				op.RPCSystem = k.rpcSystem
+			applyLabels: func(op *ServiceOperationSummary, m map[string]string) {
+				op.MessagingSystem = m["messaging_system"]
+				op.NetPeerName = m["net_peer_name"]
+				op.RPCSystem = m["rpc_system"]
 			},
 		})...)
 		// Prepare the final response structure
@@ -266,18 +284,19 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 				"try get_service_profile for the service before choosing log or trace tools",
 			)
 		}
-		// Return the response
+		dlBuilder := deeplink.NewBuilderForConfig(cfg)
+		catalogEnv := deeplink.APMCatalogEnvExact(literalEnv)
+		dashboardURL := dlBuilder.BuildServiceOperationsLink(startTimeParam*1000, endTimeParam*1000, serviceName, catalogEnv)
+		opLinks := attachOperationDetailLinks(dlBuilder, startTimeParam*1000, endTimeParam*1000, serviceName, catalogEnv, details.Operations)
+
+		// Marshal after attaching per-item URLs for the top linked operations so Code Mode and Supervisor both see them.
 		resultJSON, err := json.Marshal(details)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
 
-		// Build deep link URL
-		dlBuilder := deeplink.NewBuilderForConfig(cfg)
-		dashboardURL := dlBuilder.BuildAPMServiceLink(startTimeParam*1000, endTimeParam*1000, serviceName, deeplink.APMCatalogEnvExact(literalEnv), "operations")
-
 		return &mcp.CallToolResult{
-			Meta: deeplink.ToMeta(dashboardURL),
+			Meta: deeplink.ToMetaWithLinks(dashboardURL, opLinks),
 			Content: []mcp.Content{
 				&mcp.TextContent{
 					Text: string(resultJSON),
@@ -296,13 +315,67 @@ type opJoinKey struct {
 }
 
 type opCategoryInput struct {
-	serviceName string
-	envDisplay  string
-	throughput  apiPromInstantResp
-	respTimes   apiPromInstantResp
-	errorRates  apiPromInstantResp
-	keyFn       func(map[string]string) opJoinKey
-	applyKey    func(*ServiceOperationSummary, opJoinKey)
+	serviceName   string
+	envDisplay    string
+	operationType string
+	throughput    apiPromInstantResp
+	respTimes     apiPromInstantResp
+	errorRates    apiPromInstantResp
+	keyFn         func(map[string]string) opJoinKey
+	applyLabels   func(*ServiceOperationSummary, map[string]string)
+}
+
+func attachOperationDetailLinks(
+	dlBuilder *deeplink.Builder,
+	fromMs, toMs int64,
+	serviceName, catalogEnv string,
+	operations []ServiceOperationSummary,
+) []deeplink.LinkEntry {
+	opLinks := make([]deeplink.LinkEntry, 0, min(len(operations), deeplink.MaxAttachedLinks))
+	seenURLs := make(map[string]struct{}, deeplink.MaxAttachedLinks)
+	for i := range operations {
+		op := &operations[i]
+		opURL := dlBuilder.BuildOperationDetailLink(fromMs, toMs, deeplink.OperationIdentity{
+			Service:        serviceName,
+			Env:            catalogEnv,
+			Operation:      op.Name,
+			OperationType:  op.OperationType,
+			OperationName:  op.Name,
+			OperationValue: operationValueFor(op.DBSystem, op.MessagingSystem, op.RPCSystem),
+			NetPeerName:    op.NetPeerName,
+		})
+		if opURL == "" {
+			continue
+		}
+		if _, exists := seenURLs[opURL]; exists {
+			op.URL = opURL
+			continue
+		}
+		if len(opLinks) >= deeplink.MaxAttachedLinks {
+			break
+		}
+		seenURLs[opURL] = struct{}{}
+		op.URL = opURL
+		opLinks = append(opLinks, deeplink.LinkEntry{
+			Label:  op.Name,
+			URL:    opURL,
+			Target: "operation.detail",
+		})
+	}
+	return opLinks
+}
+
+func operationValueFor(dbSystem, messagingSystem, rpcSystem string) string {
+	switch {
+	case dbSystem != "":
+		return dbSystem
+	case messagingSystem != "":
+		return messagingSystem
+	case rpcSystem != "":
+		return rpcSystem
+	default:
+		return ""
+	}
 }
 
 func indexOpRespTimes(raw apiPromInstantResp, keyFn func(map[string]string) opJoinKey) map[opJoinKey]map[string]float64 {
@@ -364,13 +437,14 @@ func buildCategoryOperations(in opCategoryInput) []ServiceOperationSummary {
 			rt[q] = val
 		}
 		op := ServiceOperationSummary{
-			Name:         k.spanName,
-			ServiceName:  in.serviceName,
-			Env:          in.envDisplay,
-			ResponseTime: rt,
+			Name:          k.spanName,
+			ServiceName:   in.serviceName,
+			Env:           in.envDisplay,
+			OperationType: in.operationType,
+			ResponseTime:  rt,
 		}
-		if in.applyKey != nil {
-			in.applyKey(&op, k)
+		if in.applyLabels != nil {
+			in.applyLabels(&op, r.Metric)
 		}
 		if valStr, ok := r.Value[1].(string); ok {
 			if throughputVal, err := strconv.ParseFloat(valStr, 64); err == nil {
