@@ -47,7 +47,7 @@ func NewGetHostsHandler(client *http.Client, cfg models.Config) func(context.Con
 		}
 		limit := clampInfraLimit(args.Limit)
 
-		now := time.Now().UTC()
+		now := utils.Now().UTC()
 		endSec := now.Unix()
 		startSec := now.Add(-time.Duration(lookbackMin) * time.Minute).Unix()
 
