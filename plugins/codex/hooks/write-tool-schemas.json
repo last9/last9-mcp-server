@@ -1009,12 +1009,20 @@
     "additionalProperties": false,
     "properties": {
       "destination": {
-        "description": "(Required) Slack webhook URL or channel ID in app mode, PagerDuty routing key, Opsgenie API key, comma-separated emails or HTTPS webhook URL",
+        "description": "(Required) Webhook URL, app channel ID, PagerDuty/Opsgenie key or emails",
         "type": "string",
         "writeOnly": true
       },
       "mention_handles": {
-        "description": "Comma-separated handles to mention or notify, e.g. user|U123ABC|name, usergroup|S123ABC|name, special|here, special|channel. Default none",
+        "description": "Comma-separated: user|id|name, usergroup|S..|name, special|here|channel; msteams: user|guid|name, tag|id|name",
+        "type": "string"
+      },
+      "msteams_app_mode": {
+        "description": "msteams app channel ID mode",
+        "type": "boolean"
+      },
+      "msteams_team_id": {
+        "description": "Optional, msteams_app_mode only",
         "type": "string"
       },
       "name": {
@@ -1022,29 +1030,29 @@
         "type": "string"
       },
       "send_resolved": {
-        "description": "Also notify when the alert resolves. Default true",
+        "description": "Notify on resolve (default true)",
         "type": [
           "null",
           "boolean"
         ]
       },
       "slack_app_mode": {
-        "description": "Slack app channel ID instead of webhook (default false)",
+        "description": "Slack app channel ID mode",
         "type": "boolean"
       },
       "type": {
-        "description": "(Required) One of slack, pagerduty, opsgenie, email, generic_webhook",
+        "description": "(Required) slack, msteams, pagerduty, opsgenie, email, or generic_webhook",
         "type": "string"
       },
       "webhook_ca_certificate": {
-        "description": "generic_webhook only. Optional private CA certificate (PEM, max 64 KiB).",
+        "description": "generic_webhook PEM CA cert (<=64 KiB)",
         "type": "string"
       },
       "webhook_headers": {
         "additionalProperties": {
           "type": "string"
         },
-        "description": "generic_webhook only. Optional HTTP headers.",
+        "description": "generic_webhook HTTP headers",
         "properties": {},
         "type": "object",
         "writeOnly": true
