@@ -1,3 +1,3 @@
-Stop one severity route via attachment_id (required, an integer such as 42) from a `scope=attached` row with non-empty `service_fqid`. Never pass a channel ID or a global row. Also required before `delete_notification_channel` for each such row. Cross-check alert_group_id. Requires delete scope. Repeat refused. Never echo secrets. See `_meta.reference_url`.
+Stop one severity route via attachment_id (required, an integer such as 42); never pass a channel ID or global row (empty `service_fqid`). Also required before `delete_notification_channel` for each `scope=attached` row with non-empty `service_fqid`. Cross-check alert_group_id. Requires delete scope. Repeat refused. Never echo secrets. See `_meta.reference_url`.
 
 To clean up, remove only attachments whose created_via is last9-mcp (shown by get_notification_channels scope=attached). Remove others only when the user names that specific attachment or explicitly says to include ones created elsewhere.
