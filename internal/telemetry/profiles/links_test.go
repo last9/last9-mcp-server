@@ -125,3 +125,47 @@ func TestProfilesHandlers_NoLinkOnError(t *testing.T) {
 		t.Fatalf("error result must not carry a link: %v", res.Meta)
 	}
 }
+
+// The Profiles page cannot restore a trace or span scope, so a link from a
+// trace- or span-filtered result would open service-wide samples instead.
+func TestProfilesHandlers_NoLinkForTraceOrSpanScope(t *testing.T) {
+	srv := profilesLinkServer(t, http.StatusOK)
+	cfg := testCfg(srv.URL)
+	cfg.OrgSlug = "acme"
+	ctx := context.Background()
+	req := &mcp.CallToolRequest{}
+	const traceID, spanID = "00112233445566778899aabbccddeeff", "0123456789abcdef"
+
+	scopes := []struct{ name, traceID, spanID string }{
+		{"trace_and_span", traceID, spanID},
+		{"trace_only", traceID, ""},
+		{"span_only", "", spanID},
+	}
+	for _, scope := range scopes {
+		handlers := map[string]func() (*mcp.CallToolResult, any, error){
+			"flamegraph": func() (*mcp.CallToolResult, any, error) {
+				return NewGetFlamegraphHandler(srv.Client(), cfg)(ctx, req, GetFlamegraphArgs{Service: "api", TraceID: scope.traceID, SpanID: scope.spanID})
+			},
+			"top_functions": func() (*mcp.CallToolResult, any, error) {
+				return NewGetTopFunctionsHandler(srv.Client(), cfg)(ctx, req, GetTopFunctionsArgs{Service: "api", TraceID: scope.traceID, SpanID: scope.spanID})
+			},
+			"summary": func() (*mcp.CallToolResult, any, error) {
+				return NewGetProfileSummaryHandler(srv.Client(), cfg)(ctx, req, GetProfileSummaryArgs{Service: "api", TraceID: scope.traceID, SpanID: scope.spanID})
+			},
+		}
+		for name, run := range handlers {
+			t.Run(scope.name+"/"+name, func(t *testing.T) {
+				res, _, err := run()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if res == nil || res.IsError {
+					t.Fatalf("unexpected result: %+v", res)
+				}
+				if link, ok := res.Meta["reference_url"]; ok {
+					t.Fatalf("trace/span-scoped result must not link to the service-wide page: %v", link)
+				}
+			})
+		}
+	}
+}
