@@ -541,7 +541,8 @@ func registerToolWith[In, Out any](r toolRegistrar, tool *mcp.Tool, handler mcp.
 		nullableMaps(normalized, true)
 		tool.OutputSchema = normalized
 	}
-	if regErr := last9mcp.RegisterInstrumentedTool(r.server, tool, tagSystemErrors(tool.Name, withInstallRefSpan(handler))); regErr != nil {
+	budgeted := withResponseBudget(tool.Name, resolvedMaxToolResponseBytes(), tagSystemErrors(tool.Name, withInstallRefSpan(handler)))
+	if regErr := last9mcp.RegisterInstrumentedTool(r.server, tool, budgeted); regErr != nil {
 		return fmt.Errorf("register %q: %w", tool.Name, regErr)
 	}
 	prep, active, prepErr := buildToolArgPreprocessor[In](tool, r.served)

@@ -1,0 +1,168 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestResponseBudgetPassesThroughSmallResponses(t *testing.T) {
+	handler := withResponseBudget("get_logs", 1024, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: `{"status":"ok"}`}},
+		}, nil, nil
+	})
+	res, _, err := handler(context.Background(), nil, struct{}{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := res.Content[0].(*mcp.TextContent).Text; got != `{"status":"ok"}` {
+		t.Fatalf("got %q, want untouched payload", got)
+	}
+}
+
+func TestResponseBudgetTruncatesOversizedJSONArray(t *testing.T) {
+	items := make([]map[string]any, 1000)
+	for i := range items {
+		items[i] = map[string]any{"id": i, "message": strings.Repeat("a", 80)}
+	}
+	raw, err := json.Marshal(items)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	const budget = 4096
+	handler := withResponseBudget("get_logs", budget, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+		}, nil, nil
+	})
+	res, _, err := handler(context.Background(), nil, struct{}{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := res.Content[0].(*mcp.TextContent).Text
+	if len(got) > budget {
+		t.Fatalf("bounded response %d bytes exceeds budget %d", len(got), budget)
+	}
+	var decoded struct {
+		Items      []map[string]any   `json:"items"`
+		Truncation TruncationMetadata `json:"_truncation"`
+	}
+	if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+		t.Fatalf("bounded response is not valid JSON: %v", err)
+	}
+	if !decoded.Truncation.Truncated {
+		t.Fatalf("expected truncated=true")
+	}
+	if decoded.Truncation.ItemsTotal == nil || *decoded.Truncation.ItemsTotal != 1000 {
+		t.Fatalf("unexpected items_total: %v", decoded.Truncation.ItemsTotal)
+	}
+	if decoded.Truncation.ItemsReturned == nil || *decoded.Truncation.ItemsReturned == 0 || *decoded.Truncation.ItemsReturned >= 1000 {
+		t.Fatalf("unexpected items_returned: %v", decoded.Truncation.ItemsReturned)
+	}
+	if decoded.Truncation.ContinuationHint == "" {
+		t.Fatalf("expected non-empty continuation_hint")
+	}
+}
+
+func TestResponseBudgetTruncatesJSONObjectArrayField(t *testing.T) {
+	spans := make([]map[string]any, 400)
+	for i := range spans {
+		spans[i] = map[string]any{"span_id": i, "payload": strings.Repeat("x", 60)}
+	}
+	raw, err := json.Marshal(map[string]any{
+		"service": "checkout",
+		"spans":   spans,
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	const budget = 3072
+	handler := withResponseBudget("get_service_traces", budget, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+		}, nil, nil
+	})
+	res, _, err := handler(context.Background(), nil, struct{}{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := res.Content[0].(*mcp.TextContent).Text
+	if len(got) > budget {
+		t.Fatalf("bounded response %d bytes exceeds budget %d", len(got), budget)
+	}
+	var decoded struct {
+		Service    string             `json:"service"`
+		Spans      []map[string]any   `json:"spans"`
+		Truncation TruncationMetadata `json:"_truncation"`
+	}
+	if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if decoded.Service != "checkout" {
+		t.Fatalf("expected service field preserved, got %q", decoded.Service)
+	}
+	if !decoded.Truncation.Truncated || len(decoded.Spans) == 0 || len(decoded.Spans) >= 400 {
+		t.Fatalf("unexpected span truncation: len=%d meta=%+v", len(decoded.Spans), decoded.Truncation)
+	}
+}
+
+func TestResponseBudgetTruncatesPlainTextUTF8(t *testing.T) {
+	const budget = 512
+	payload := strings.Repeat("é", 400)
+	handler := withResponseBudget("get_logs", budget, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: payload}},
+		}, nil, nil
+	})
+	res, _, err := handler(context.Background(), nil, struct{}{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := res.Content[0].(*mcp.TextContent).Text
+	if len(got) > budget {
+		t.Fatalf("got %d bytes > budget %d", len(got), budget)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated text contains invalid UTF-8")
+	}
+	if !strings.Contains(got, "[TRUNCATED:") {
+		t.Fatalf("expected truncation notice in %q", got)
+	}
+}
+
+func TestResponseBudgetLeavesErrorResultsUntouched(t *testing.T) {
+	oversized := strings.Repeat("e", 5000)
+	handler := withResponseBudget("get_logs", 512, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{
+			IsError: true,
+			Content: []mcp.Content{&mcp.TextContent{Text: oversized}},
+		}, nil, nil
+	})
+	res, _, err := handler(context.Background(), nil, struct{}{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := res.Content[0].(*mcp.TextContent).Text; len(got) != len(oversized) {
+		t.Fatalf("error result was modified")
+	}
+}
+
+func TestResolvedMaxToolResponseBytes(t *testing.T) {
+	t.Setenv(maxToolResponseBytesEnv, "")
+	if got := resolvedMaxToolResponseBytes(); got != defaultMaxToolResponseBytes {
+		t.Fatalf("empty env = %d, want %d", got, defaultMaxToolResponseBytes)
+	}
+	t.Setenv(maxToolResponseBytesEnv, "65536")
+	if got := resolvedMaxToolResponseBytes(); got != 65536 {
+		t.Fatalf("valid env = %d, want 65536", got)
+	}
+	t.Setenv(maxToolResponseBytesEnv, "not-a-number")
+	if got := resolvedMaxToolResponseBytes(); got != defaultMaxToolResponseBytes {
+		t.Fatalf("invalid env = %d, want %d", got, defaultMaxToolResponseBytes)
+	}
+}
