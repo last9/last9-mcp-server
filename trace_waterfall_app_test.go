@@ -59,6 +59,7 @@ func connectWaterfallClient(t *testing.T, caps *mcp.ClientCapabilities, fixture 
 
 	server := newRegisterTestServer(t)
 	registerReferenceResources(server)
+	registerMCPApps(server, nil)
 	gate := newToolGate(toolsets.Filter{})
 	tool := &mcp.Tool{Name: "get_trace_waterfall", Annotations: readOnlyTool("Get Trace Waterfall"), InputSchema: traces.GetTraceWaterfallInputSchema()}
 	if err := registerIfAllowed(server, gate, tool, withTraceWaterfallApp(traces.NewGetTraceWaterfallHandler(upstream.Client(), typedOutputConfig(upstream.URL)))); err != nil {
