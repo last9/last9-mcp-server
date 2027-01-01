@@ -182,6 +182,13 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to discover HTTP status field: %w", err)
 	}
+	// Diagnostics describe the slice discovery inspected; candidate
+	// verification below still queries the full requested window.
+	scannedWindow := httpStatusDiscoveryWindow{
+		requestedStart: startTime,
+		startSec:       discovery.ScannedStart,
+		endSec:         discovery.ScannedEnd,
+	}
 
 	matches := make([]LogAttribute, 0)
 	for _, attr := range discovery.Attributes {
@@ -191,11 +198,7 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 	}
 
 	if len(matches) == 0 {
-		return "", nil, noHTTPStatusFieldError(httpStatusDiscoveryWindow{
-			requestedStart: startTime,
-			startSec:       startSec,
-			endSec:         endSec,
-		}, nil)
+		return "", nil, noHTTPStatusFieldError(scannedWindow, nil)
 	}
 	sort.SliceStable(matches, func(i, j int) bool {
 		return httpStatusAttributeRank(matches[i]) < httpStatusAttributeRank(matches[j])
@@ -221,11 +224,7 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 		if len(uncheckedRanks) > 0 {
 			return "", nil, httpStatusCandidateLimitError(uncheckedRanks)
 		}
-		return "", nil, noHTTPStatusFieldError(httpStatusDiscoveryWindow{
-			requestedStart: startTime,
-			startSec:       startSec,
-			endSec:         endSec,
-		}, rejected)
+		return "", nil, noHTTPStatusFieldError(scannedWindow, rejected)
 	}
 
 	bestRank := httpStatusAttributeRank(verified[0])

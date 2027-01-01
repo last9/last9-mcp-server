@@ -165,11 +165,15 @@ func TestHTTPStatusDiscoveryWindow(t *testing.T) {
 	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	earlier := end.Add(-12 * time.Hour)
 	for _, tc := range []struct {
-		name                string
-		duration, discovery time.Duration
+		name                 string
+		discovery            time.Duration
+		wantStart, wantEnd   time.Time
+		wantEarlierUnchecked bool
 	}{
-		{"clipped", 24 * time.Hour, 24 * time.Hour},
-		{"short", 15 * time.Minute, 15 * time.Minute},
+		// Discovery stops at the slice holding the candidate, so the rejection
+		// diagnostic reports that slice and warns about older logs.
+		{"clipped", 24 * time.Hour, earlier, earlier.Add(time.Hour), true},
+		{"short", 15 * time.Minute, end.Add(-15 * time.Minute), end, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := end.Add(-tc.discovery)
@@ -196,16 +200,16 @@ func TestHTTPStatusDiscoveryWindow(t *testing.T) {
 				io.WriteString(w, `{"status":"success","data":{"resultType":"streams","result":[]}}`)
 			}))
 			defer server.Close()
-			_, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "example"}, end.Add(-tc.duration), end, "")
+			_, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "example"}, start, end, "")
 			if err == nil || seriesCalls.Load() == 0 {
 				t.Fatalf("expected unsuccessful discovery after checking series, got %v", err)
 			}
-			for _, want := range []string{start.Format(time.RFC3339), end.Format(time.RFC3339), "http_status_field", "raw sample", "parse"} {
+			for _, want := range []string{"from " + tc.wantStart.Format(time.RFC3339) + " to " + tc.wantEnd.Format(time.RFC3339), "http_status_field", "raw sample", "parse"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("missing %q in %q", want, err)
 				}
 			}
-			if strings.Contains(err.Error(), "Earlier logs in the requested window were not checked") != (tc.duration > tc.discovery) {
+			if strings.Contains(err.Error(), "Earlier logs in the requested window were not checked") != tc.wantEarlierUnchecked {
 				t.Errorf("unexpected coverage message: %s", err)
 			}
 		})
