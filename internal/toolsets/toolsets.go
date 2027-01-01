@@ -147,6 +147,8 @@ var named = map[string][]string{
 		"get_rum_session",
 		"get_rum_network",
 		"get_trace_waterfall",
+		"get_session_replay",
+		"search_replays",
 	},
 	"grafana": {
 		"grafana_search_dashboards",
