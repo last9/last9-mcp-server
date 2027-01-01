@@ -71,3 +71,38 @@ func TestGetHostsHandler_MergesMetricsAndSortsByCPU(t *testing.T) {
 		t.Fatalf("expected 3 prom queries, got %d", len(queries))
 	}
 }
+
+// Prometheus returns "NaN" (e.g. MemTotal 0) and "+Inf" as sample strings;
+// json.Marshal rejects both, so one bad host must not fail the whole call.
+func TestGetHostsHandler_OmitsNonFiniteValues(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		value := "NaN"
+		if strings.Contains(body.Query, "node_cpu_seconds_total") {
+			value = "+Inf"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]any{
+			map[string]any{"metric": map[string]string{"instance": "10.0.0.1:9100", "nodename": "ip-10-0-0-1"}, "value": []any{float64(1700000000), value}},
+		})
+	}))
+	defer srv.Close()
+
+	handler := NewGetHostsHandler(srv.Client(), testInfraConfig(srv.URL))
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetHostsArgs{})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	var out struct {
+		Hosts []HostSummary `json:"hosts"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(out.Hosts) != 1 || out.Hosts[0].CPUPercent != nil || out.Hosts[0].MemoryPercent != nil {
+		t.Fatalf("expected one host with no cpu/memory values, got %+v", out.Hosts)
+	}
+}
