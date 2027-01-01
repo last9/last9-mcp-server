@@ -10,7 +10,7 @@ Use returned percentages and deltas; never calculate percentage changes from raw
 
 ## Alert inventory
 
-`get_alert_config` channel filters inspect per-entity bindings, not global channels. Types and missing-channel filters are OR-combined; names and severities constrain the same binding row. Recent evaluations contain five newest-first one-minute samples and may be omitted for more than 25 enabled matches. Use `get_entity_alert_rules` for PromQL and full properties, `get_alert_rule_state` for longer history, and `get_alert_groups` for zero-rule groups.
+`get_alert_config` channel filters inspect per-entity bindings, not global channels. Types and missing-channel filters are OR-combined; names and severities constrain the same binding row. Results are paged at 25 rules or 32 KB: filter first, then repeat the same filters with the returned cursor until no cursor is returned. Recent evaluations contain five newest-first one-minute samples. Use `get_entity_alert_rules` for PromQL and full properties, `get_alert_rule_state` for longer history, and `get_alert_groups` for zero-rule groups.
 
 ## Exception investigation
 
