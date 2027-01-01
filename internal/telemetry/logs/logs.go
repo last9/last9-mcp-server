@@ -127,6 +127,15 @@ func conditionHasFieldOperator(value any, field string, operators map[string]str
 	return false
 }
 
+// validateQueryWindow rejects windows whose bounds fall in the same second,
+// so callers are told to widen the window instead of reading "no logs found".
+func validateQueryWindow(startMs, endMs int64) error {
+	if endMs/1000 <= startMs/1000 {
+		return fmt.Errorf("start_time_iso must be before end_time_iso (at least 1 second apart); widen the time window before retrying")
+	}
+	return nil
+}
+
 type logJSONRequest struct {
 	req            *mcp.CallToolRequest
 	client         *http.Client
@@ -143,8 +152,8 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse time range: %v", err)
 	}
-	if endTime/1000 <= startTime/1000 {
-		return nil, fmt.Errorf("start_time_iso must be before end_time_iso (at least 1 second apart); widen the time window before retrying")
+	if err := validateQueryWindow(startTime, endTime); err != nil {
+		return nil, err
 	}
 	resolvedIndex, err := logindex.Resolve(ctx, client, cfg, args.Index)
 	if err != nil {

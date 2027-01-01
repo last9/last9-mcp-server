@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HTTP 504 gateway timeouts now advise narrowing the time window or adding a service filter instead of suggesting a plain retry later; `get_trace_waterfall` 504 errors also call out the default 72-hour window when bounds are omitted and suggest `get_service_traces` (#1096).
 - `get_log_attributes` and `get_log_attributes_for_pipeline` now verify named physical or rehydration indexes against cached workspace settings on upstream 5xx responses, reporting missing or non-queryable indexes directly instead of retrying as an outage (#1096).
 - `get_logs` and `get_traces` now expand `$in` and `$nin` operators (up to 50 scalar values) into equivalent `$or`/`$and` conditions with full field normalization and string coercion; `get_trace_attribute_deviations` `filters` expand `$nin` and single-value `$in`, and reject multi-value `$in` with guidance because a filters array cannot express OR (#1096).
-- `get_logs` now catches unquoted JSON parse source keys containing hyphens or slashes locally with backtick guidance, and rejects empty `start_time_iso == end_time_iso` windows locally before calling the backend (#1096).
+- `get_logs` now catches unquoted JSON parse source keys containing hyphens or slashes locally with backtick guidance, and `get_logs` and `get_service_logs` reject windows whose bounds fall in the same second locally before calling the backend (#1096).
 - `did_you_mean` now accepts `text` as an alias for `query`, `prometheus_range_query` accepts `step_seconds` as an alias for `step`, and `get_log_attributes_for_pipeline` and `prometheus_labels` return targeted parameter guidance when callers pass `logjson_query` or `metric` (#1096).
 
 ### Changed
