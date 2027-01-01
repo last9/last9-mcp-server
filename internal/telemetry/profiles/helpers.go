@@ -76,11 +76,11 @@ type profilesLinkInput struct {
 	Tab            string
 }
 
-// withProfilesLink attaches a Profiles page deep link over the resolved window.
-// The profile type is set only when the caller passed one. Error results carry
-// no link.
+// withProfilesLink sets the profile type only when the caller passed one.
+// Error and trace/span-scoped results carry no link: the page cannot restore
+// that scope and would show service-wide samples instead.
 func withProfilesLink(res *mcp.CallToolResult, cfg models.Config, in profilesLinkInput) *mcp.CallToolResult {
-	if res == nil || res.IsError {
+	if res == nil || res.IsError || in.Filters.TraceID != "" || in.Filters.SpanID != "" {
 		return res
 	}
 	params := deeplink.ProfilesLinkParams{
