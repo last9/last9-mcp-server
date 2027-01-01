@@ -124,24 +124,9 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			queryParams.Set("index", resolvedIndex.QueryParam)
 		}
 
-		var data []string
-		startTime, endTime := requestedEnd, requestedEnd
-		for i, sliceEnd := 0, requestedEnd; i < maxLogAttributeScanSlices && sliceEnd > requestedStart; i++ {
-			sliceStart := max(requestedStart, sliceEnd-int64(utils.MaxLogAttributeLookbackMinutes*60))
-			queryParams.Set("start", fmt.Sprintf("%d", sliceStart))
-			queryParams.Set("end", fmt.Sprintf("%d", sliceEnd))
-			data, err = fetchLogLabels(ctx, client, requestCfg, queryParams)
-			if err != nil {
-				return nil, nil, withRequestedIndex(args.Index, err)
-			}
-			startTime, endTime = sliceStart, sliceEnd
-			if len(data) > 0 {
-				break
-			}
-			sliceEnd = sliceStart
-		}
-		if len(data) == 0 {
-			endTime = requestedEnd
+		data, startTime, endTime, err := scanLogLabels(ctx, client, requestCfg, queryParams, requestedStart, requestedEnd)
+		if err != nil {
+			return nil, nil, withRequestedIndex(args.Index, err)
 		}
 
 		summary := formatLogAttributes(data, startTime, endTime)
