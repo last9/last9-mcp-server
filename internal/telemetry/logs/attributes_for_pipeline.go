@@ -526,28 +526,35 @@ func bodyAttribute(key string, count int, formats map[string]int) LogAttribute {
 
 // extractSampleBodyLines returns the Body of each sampled row in a query_range
 // streams response (data.result[].values[][1]) and counts all rows, empty Bodies
-// included. It reuses extractResultItems so both readers stay in sync.
+// included. Any malformed entry is an error: a zero count must prove no rows.
 func extractSampleBodyLines(result map[string]interface{}) (lines []string, rows int, err error) {
-	_, items, err := extractResultItems(result)
+	resultType, items, err := extractResultItems(result)
 	if err != nil {
 		return nil, 0, err
+	}
+	if resultType != "streams" {
+		return nil, 0, fmt.Errorf("log sample response has resultType %q, want streams", resultType)
 	}
 	for _, item := range items {
 		entry, ok := item.(map[string]interface{})
 		if !ok {
-			continue
+			return nil, 0, fmt.Errorf("log sample response has a non-object stream")
 		}
 		values, ok := entry["values"].([]interface{})
 		if !ok {
-			continue
+			return nil, 0, fmt.Errorf("log sample response has a stream without a values array")
 		}
 		for _, pair := range values {
 			tuple, ok := pair.([]interface{})
 			if !ok || len(tuple) < 2 {
-				continue
+				return nil, 0, fmt.Errorf("log sample response has a value that is not a [timestamp, line] pair")
+			}
+			line, ok := tuple[1].(string)
+			if !ok {
+				return nil, 0, fmt.Errorf("log sample response has a non-string log line")
 			}
 			rows++
-			if line, ok := tuple[1].(string); ok && line != "" {
+			if line != "" {
 				lines = append(lines, line)
 			}
 		}
