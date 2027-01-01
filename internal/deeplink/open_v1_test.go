@@ -288,6 +288,20 @@ func TestGetResourceLink_paramsKeysScopedToMode(t *testing.T) {
 			}
 		})
 	}
+	// A top-level argument passed in params gets a pointer to the right place.
+	for _, args := range []GetResourceLinkArgs{
+		{Target: "service.overview", Service: "checkout", Params: map[string]string{"env": "prod"}},
+		{ResourceType: "service", Service: "checkout", Params: map[string]string{"env": "prod"}},
+	} {
+		res, _, err := handler(context.Background(), nil, args)
+		if err != nil || !res.IsError {
+			t.Fatalf("handler(%+v) = %+v, %v; want unsupported params key error", args, res, err)
+		}
+		want := `unsupported params key "env"; pass env as a top-level argument`
+		if got := res.Content[0].(*mcp.TextContent).Text; got != want {
+			t.Fatalf("error text = %q, want %q", got, want)
+		}
+	}
 	// cluster is read by both modes.
 	for _, args := range []GetResourceLinkArgs{
 		{ResourceType: "profile", Params: map[string]string{"cluster": "c1"}},
