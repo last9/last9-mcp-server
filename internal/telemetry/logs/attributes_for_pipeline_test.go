@@ -23,11 +23,11 @@ func decodeLogAttributes(t *testing.T, res *mcp.CallToolResult) []LogAttribute {
 	if !ok {
 		t.Fatalf("expected TextContent, got %T", res.Content[0])
 	}
-	var attrs []LogAttribute
-	if err := json.Unmarshal([]byte(text.Text), &attrs); err != nil {
+	var discovery logAttributeDiscovery
+	if err := json.Unmarshal([]byte(text.Text), &discovery); err != nil {
 		t.Fatalf("failed to unmarshal result: %v\nraw: %s", err, text.Text)
 	}
-	return attrs
+	return discovery.Attributes
 }
 
 // TestLogFieldFilterField locks the raw-name -> filter_field convention. In
@@ -1086,7 +1086,11 @@ func TestGetLogAttributesForPipeline_EmptyData(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"success","data":[]}`))
+		if strings.Contains(r.URL.Path, "/logs/api/v2/series/json") {
+			_, _ = w.Write([]byte(`{"status":"success","data":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(streamsAPIResponse(nil)))
 	}))
 	defer server.Close()
 
