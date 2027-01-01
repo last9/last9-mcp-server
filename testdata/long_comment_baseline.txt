@@ -116,7 +116,6 @@ internal/telemetry/logs/attributes_for_pipeline.go	6	// plaintextBodyHint render
 internal/telemetry/logs/attributes_for_pipeline.go	4	// logfmtKVPattern extracts key=value pairs from a logfmt-style line, e.g.
 internal/telemetry/logs/attributes_for_pipeline.go	4	// isLogfmtLine reports whether line looks like real logfmt rather than prose
 internal/telemetry/logs/attributes_for_pipeline.go	8	// Well-known plaintext severity/level patterns, tried in priority order.
-internal/telemetry/logs/attributes_for_pipeline.go	5	// sampleBodyDerivedAttributes fetches up to bodySampleLimit raw rows for the
 internal/telemetry/logs/attributes_for_pipeline.go	6	// Cascade is result-level, not per-line: the first format that produces
 internal/telemetry/logs/attributes_for_pipeline.go	11	// Plaintext fallback: no recognized structure at all — the Body is
 internal/telemetry/logs/attributes_for_pipeline.go	13	// logFieldFilterField maps a raw log field name to the exact filter_field string
