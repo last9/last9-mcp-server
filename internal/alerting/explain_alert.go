@@ -20,14 +20,14 @@ import (
 )
 
 const (
-	explainAlertDefaultLookbackMin   = 60
-	explainAlertChangeLookbackSec    = 2 * 60 * 60
-	explainAlertMaxCorrelated        = 10
-	explainAlertMaxSiblingInstances  = 5
-	explainAlertMaxChanges           = 15
-	explainAlertMaxChangeSamples     = 20
-	explainAlertMaxChangeBytes       = 12000
-	explainAlertDefaultEnv           = "prod"
+	explainAlertDefaultLookbackMin  = 60
+	explainAlertChangeLookbackSec   = 2 * 60 * 60
+	explainAlertMaxCorrelated       = 10
+	explainAlertMaxSiblingInstances = 5
+	explainAlertMaxChanges          = 15
+	explainAlertMaxChangeSamples    = 20
+	explainAlertMaxChangeBytes      = 12000
+	explainAlertDefaultEnv          = "prod"
 )
 
 type ExplainAlertArgs struct {
@@ -123,12 +123,12 @@ func collectExplainAlertBundle(ctx context.Context, deps explainAlertDeps) map[s
 	// sibling exclusion knows the normalized rule_id even when called by name.
 	ruleState, stateWarnings := fetchExplainRuleState(ctx, deps)
 	addWarnings(stateWarnings...)
-	resolvedRuleID, firingSec := extractRuleFiringContext(ruleState, deps.args.RuleID, deps.endSec)
+	targetIDs, firingSec := extractRuleFiringContext(ruleState, deps.args.RuleID, deps.endSec)
 
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		res, win, w := fetchExplainCorrelatedAlerts(ctx, deps, resolvedRuleID)
+		res, win, w := fetchExplainCorrelatedAlerts(ctx, deps, targetIDs)
 		addWarnings(w...)
 		mu.Lock()
 		correlated = res
@@ -196,15 +196,17 @@ func collectExplainAlertBundle(ctx context.Context, deps explainAlertDeps) map[s
 	return out
 }
 
-func extractRuleFiringContext(ruleState any, fallbackRuleID string, fallbackEnd int64) (string, int64) {
-	ruleID := strings.TrimSpace(fallbackRuleID)
+// extractRuleFiringContext reads get_alert_rule_state output, keyed by rule ID.
+// rule_name is a regex filter, so every matched rule is a target, not a sibling.
+func extractRuleFiringContext(ruleState any, fallbackRuleID string, fallbackEnd int64) (map[string]bool, int64) {
+	targetIDs := map[string]bool{}
+	if id := strings.TrimSpace(fallbackRuleID); id != "" {
+		targetIDs[id] = true
+	}
 	firingSec := fallbackEnd
 	m, ok := ruleState.(map[string]any)
 	if !ok {
-		return ruleID, firingSec
-	}
-	if rid, ok := m["rule_id"].(string); ok && strings.TrimSpace(rid) != "" && ruleID == "" {
-		ruleID = strings.TrimSpace(rid)
+		return targetIDs, firingSec
 	}
 	var earliestFiring int64
 	for key, val := range m {
@@ -212,8 +214,8 @@ func extractRuleFiringContext(ruleState any, fallbackRuleID string, fallbackEnd 
 		if !ok {
 			continue
 		}
-		if ruleID == "" && strings.TrimSpace(key) != "" {
-			ruleID = strings.TrimSpace(key)
+		if id := strings.TrimSpace(key); id != "" {
+			targetIDs[id] = true
 		}
 		for _, item := range entries {
 			sample, ok := item.(map[string]any)
@@ -233,7 +235,7 @@ func extractRuleFiringContext(ruleState any, fallbackRuleID string, fallbackEnd 
 	if earliestFiring > 0 {
 		firingSec = earliestFiring
 	}
-	return ruleID, firingSec
+	return targetIDs, firingSec
 }
 
 func fetchExplainRuleState(ctx context.Context, deps explainAlertDeps) (any, []string) {
@@ -248,7 +250,7 @@ func fetchExplainRuleState(ctx context.Context, deps explainAlertDeps) (any, []s
 	return decodeToolJSONResult(res, err, "alert_rule_state")
 }
 
-func fetchExplainCorrelatedAlerts(ctx context.Context, deps explainAlertDeps, resolvedRuleID string) ([]AlertRuleData, map[string]string, []string) {
+func fetchExplainCorrelatedAlerts(ctx context.Context, deps explainAlertDeps, targetIDs map[string]bool) ([]AlertRuleData, map[string]string, []string) {
 	requestedSpan := deps.endSec - deps.startSec
 	windowSec := requestedSpan
 	var warnings []string
@@ -294,10 +296,10 @@ func fetchExplainCorrelatedAlerts(ctx context.Context, deps explainAlertDeps, re
 	targetName := strings.TrimSpace(deps.args.RuleName)
 	var siblings []AlertRuleData
 	for _, rule := range alertsResp.AlertRules {
-		if resolvedRuleID != "" && rule.RuleID == resolvedRuleID {
+		if targetIDs[rule.RuleID] {
 			continue
 		}
-		if resolvedRuleID == "" && targetName != "" && strings.EqualFold(strings.TrimSpace(rule.RuleName), targetName) {
+		if len(targetIDs) == 0 && targetName != "" && strings.EqualFold(strings.TrimSpace(rule.RuleName), targetName) {
 			continue
 		}
 		if len(rule.Alerts) > explainAlertMaxSiblingInstances {

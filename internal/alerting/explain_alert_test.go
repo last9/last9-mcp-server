@@ -139,7 +139,6 @@ func TestExplainAlertHandler_PartialFailureReturnsWarnings(t *testing.T) {
 	}
 }
 
-
 func TestExplainAlertHandler_AnchorsChangeEventsToFiringTime(t *testing.T) {
 	firingTS := time.Date(2024, 6, 10, 6, 18, 20, 0, time.UTC).Unix()
 	preTS := time.Date(2024, 6, 10, 6, 16, 40, 0, time.UTC).Unix()
