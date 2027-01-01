@@ -991,6 +991,38 @@ func TestDumpToolsEmergingLogPatternsCouplesBaselineTimes(t *testing.T) {
 	t.Fatal("get_emerging_log_patterns missing from dump")
 }
 
+// Optional pointer arguments must keep their released scalar type: widening
+// it to ["null","number"] is a breaking change for strict contract clients.
+func TestDumpToolsTraceDeviationsServeScalarLatencySelectors(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
+		t.Fatalf("dumpTools failed: %v", err)
+	}
+	var out struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			InputSchema struct {
+				Properties map[string]map[string]any `json:"properties"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	for _, tool := range out.Tools {
+		if tool.Name != "get_trace_attribute_deviations" {
+			continue
+		}
+		for _, name := range []string{"latency_threshold_ms", "latency_percentile"} {
+			if got := tool.InputSchema.Properties[name]["type"]; got != "number" {
+				t.Errorf("%s type = %v, want number", name, got)
+			}
+		}
+		return
+	}
+	t.Fatal("get_trace_attribute_deviations missing from dump")
+}
+
 func TestDumpToolsLogPatternToolsServeScopeSchemaHints(t *testing.T) {
 	var buf bytes.Buffer
 	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
