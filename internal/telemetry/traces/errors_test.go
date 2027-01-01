@@ -77,6 +77,7 @@ func TestTraceUpstreamStatusGuidance(t *testing.T) {
 		{status: http.StatusForbidden, want: "access"},
 		{status: http.StatusNotFound, want: "unavailable or disabled"},
 		{status: http.StatusRequestTimeout, want: "smaller time window"},
+		{status: http.StatusGatewayTimeout, want: "smaller time window"},
 		{status: http.StatusTooManyRequests, want: "short delay"},
 		{status: http.StatusInternalServerError, want: "temporarily unavailable"},
 	}
