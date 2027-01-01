@@ -1,11 +1,15 @@
 package utils
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 )
 
@@ -511,5 +515,48 @@ func TestEQExample_DoesNotHTMLEscape(t *testing.T) {
 	want := `{"$eq": ["attributes['http.url']", "<value>&x"]}`
 	if got != want {
 		t.Fatalf("EQExample = %s, want %s", got, want)
+	}
+}
+
+func TestMakeTracesJSONQueryAPIWithOptions_Order(t *testing.T) {
+	var capturedOrders []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedOrders = append(capturedOrders, r.URL.Query().Get("order"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"data":{"result":[]}}`))
+	}))
+	defer server.Close()
+
+	cfg := models.Config{
+		APIBaseURL: server.URL,
+		Region:     "ap-south-1",
+		TokenManager: &auth.TokenManager{
+			AccessToken: "test-token",
+			ExpiresAt:   time.Now().Add(time.Hour),
+		},
+	}
+
+	resp, err := MakeTracesJSONQueryAPI(context.Background(), server.Client(), cfg, []any{}, 1000, 2000, 10)
+	if err != nil {
+		t.Fatalf("MakeTracesJSONQueryAPI failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	resp, err = MakeTracesJSONQueryAPIWithOptions(context.Background(), TracesJSONQueryOptions{
+		Client:   server.Client(),
+		Config:   cfg,
+		Pipeline: []any{},
+		StartMs:  1000,
+		EndMs:    2000,
+		Limit:    10,
+		Order:    "Duration",
+	})
+	if err != nil {
+		t.Fatalf("MakeTracesJSONQueryAPIWithOptions failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if len(capturedOrders) != 2 || capturedOrders[0] != "Timestamp" || capturedOrders[1] != "Duration" {
+		t.Fatalf("expected orders [Timestamp Duration], got %v", capturedOrders)
 	}
 }

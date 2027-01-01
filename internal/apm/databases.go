@@ -88,7 +88,15 @@ func NewGetDatabaseSlowQueriesHandler(client *http.Client, cfg models.Config) fu
 		sqWg.Add(2)
 		go func() {
 			defer sqWg.Done()
-			resp, err := utils.MakeTracesJSONQueryAPI(ctx, client, cfg, pipeline, startMs, endMs, limit)
+			resp, err := utils.MakeTracesJSONQueryAPIWithOptions(ctx, utils.TracesJSONQueryOptions{
+				Client:   client,
+				Config:   cfg,
+				Pipeline: pipeline,
+				StartMs:  startMs,
+				EndMs:    endMs,
+				Limit:    limit,
+				Order:    "Duration",
+			})
 			if err != nil {
 				var transportErr *utils.HTTPTransportError
 				if errors.As(err, &transportErr) {

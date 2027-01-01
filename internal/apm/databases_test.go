@@ -237,6 +237,46 @@ func TestGetDatabaseQueries_RejectsRegexEnv(t *testing.T) {
 	}
 }
 
+func TestGetDatabaseSlowQueriesHandler_OrdersTracesByDuration(t *testing.T) {
+	var capturedOrder, capturedDirection, capturedLimit string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if strings.Contains(r.URL.Path, "/cat/api/traces/v2/query_range/json") {
+			q := r.URL.Query()
+			capturedOrder = q.Get("order")
+			capturedDirection = q.Get("direction")
+			capturedLimit = q.Get("limit")
+			json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"result": []any{}},
+			})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{"resultType": "streams", "result": []any{}},
+		})
+	}))
+	defer server.Close()
+
+	handler := NewGetDatabaseSlowQueriesHandler(server.Client(), testDBConfig(server.URL))
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetDatabaseSlowQueriesArgs{
+		DBSystem:        "postgresql",
+		LookbackMinutes: 60,
+		Limit:           15,
+	})
+	if err != nil {
+		t.Fatalf("handler returned error: %v", err)
+	}
+	if capturedOrder != "Duration" {
+		t.Fatalf("expected order=Duration, got %q", capturedOrder)
+	}
+	if capturedDirection != "backward" {
+		t.Fatalf("expected direction=backward, got %q", capturedDirection)
+	}
+	if capturedLimit != "15" {
+		t.Fatalf("expected limit=15, got %q", capturedLimit)
+	}
+}
+
 func TestGetDatabaseSlowQueriesHandler(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
