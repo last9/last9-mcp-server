@@ -326,3 +326,43 @@ func TestGetResourceLinkDescriptionNamesEveryArgument(t *testing.T) {
 		}
 	}
 }
+
+// Each mode's line must name the exact values and params keys that mode
+// accepts; shorthand such as "alert_monitor/rule/group" reads as invalid
+// resource_type values.
+func TestGetResourceLinkDescriptionNamesExactValuesPerMode(t *testing.T) {
+	lines := map[string]string{}
+	for line := range strings.SplitSeq(prompts.GetResourceLinkDescription, "\n") {
+		if mode, _, ok := strings.Cut(line, ":"); ok && strings.HasPrefix(mode, "`") {
+			lines[strings.Trim(mode, "`")] = line
+		}
+	}
+	mentions := func(line, word string) bool {
+		return regexp.MustCompile(`(^|[^\w.])` + regexp.QuoteMeta(word) + `\b`).MatchString(line)
+	}
+
+	resourceTypes := []string{
+		"trace", "logs", "exception", "exceptions", "metrics", "service", "database", "databases",
+		"alert_monitor", "alert_rule", "alert_group", "alert_groups", "notification_channels",
+		"drop_rules", "remapping_rules", "dashboard", "dashboards", "dashboard_snapshot", "loop",
+		"loops", "profile", "grafana", "overview",
+	}
+	handler := NewGetResourceLinkHandler(models.Config{OrgSlug: "acme", ClusterID: "c1"})
+	for _, resourceType := range resourceTypes {
+		res, _, _ := handler(context.Background(), nil, GetResourceLinkArgs{ResourceType: resourceType})
+		if res != nil && res.IsError && strings.Contains(res.Content[0].(*mcp.TextContent).Text, "unsupported resource_type") {
+			t.Errorf("resource_type %q listed here is not handled", resourceType)
+		}
+		if !mentions(lines["resource_type"], resourceType) {
+			t.Errorf("resource_type line does not name %q: %q", resourceType, lines["resource_type"])
+		}
+	}
+	if mentions(lines["resource_type"], "none") {
+		t.Errorf("resource_type line presents none as a value: %q", lines["resource_type"])
+	}
+	for key := range targetResourceLinkParams {
+		if !mentions(lines["target"], "params."+key) {
+			t.Errorf("target line does not name params.%s: %q", key, lines["target"])
+		}
+	}
+}
