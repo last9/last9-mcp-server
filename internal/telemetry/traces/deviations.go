@@ -17,6 +17,7 @@ import (
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -120,6 +121,20 @@ type AttributeDeviation struct {
 type AttributeDeviations struct {
 	Deviations []AttributeDeviation
 	Warnings   []string
+}
+
+// GetTraceAttributeDeviationsInputSchema serves the pointer latency selectors
+// as plain numbers: omission, not null, is how callers leave them unset.
+func GetTraceAttributeDeviationsInputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[GetTraceAttributeDeviationsArgs](nil)
+	if err != nil {
+		panic(fmt.Sprintf("get_trace_attribute_deviations input schema: %v", err))
+	}
+	for _, name := range []string{"latency_threshold_ms", "latency_percentile"} {
+		schema.Properties[name].Type = "number"
+		schema.Properties[name].Types = nil
+	}
+	return schema
 }
 
 func NewGetTraceAttributeDeviationsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetTraceAttributeDeviationsArgs) (*mcp.CallToolResult, any, error) {

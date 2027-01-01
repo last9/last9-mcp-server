@@ -1148,6 +1148,7 @@ func registerToolsWithAvailable(server *last9mcp.Last9MCPServer, cfg models.Conf
 		Name:        "get_trace_attribute_deviations",
 		Annotations: readOnlyTool("Get Trace Attribute Deviations"),
 		Description: prompts.GetTraceAttributeDeviationsDescription,
+		InputSchema: traces.GetTraceAttributeDeviationsInputSchema(),
 	}, traces.NewGetTraceAttributeDeviationsHandler(client, cfg)))
 
 	// Register exact-trace waterfall tool
