@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -58,6 +59,31 @@ func TestBuildSetupURL(t *testing.T) {
 				t.Fatalf("readonly = %q, want %q", q.Get("readonly"), tc.wantReadOnly)
 			}
 		})
+	}
+}
+
+func TestParseSetupOptionsRejectsUnservableFlags(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"unknown toolset", []string{"--toolsets", "investigate,logz"}, `unknown toolset "logz"`},
+		// The hosted proxy forwards only ref and toolsets, so a readonly query param would be dropped.
+		{"read-only", []string{"--read-only"}, "flag provided but not defined: -read-only"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseSetupOptions(tc.args, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("parseSetupOptions(%q) error = %v, want containing %q", tc.args, err, tc.wantErr)
+			}
+		})
+	}
+
+	opts, err := parseSetupOptions([]string{"--toolsets", "logs,traces"}, io.Discard)
+	if err != nil || opts.toolsets != "logs,traces" {
+		t.Fatalf("parseSetupOptions(valid toolsets) = %+v, %v", opts, err)
 	}
 }
 
