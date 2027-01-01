@@ -231,7 +231,7 @@ func TestGetDatabaseServerMetricsHandler_DatabasesLink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler error: %v", err)
 	}
-	if got := referenceURL(t, res).String(); got != "/v2/organizations/acme/databases" {
+	if got := referenceURL(t, res).String(); got != "https://app.last9.io/v2/organizations/acme/databases" {
 		t.Fatalf("reference_url = %q", got)
 	}
 }
@@ -246,7 +246,7 @@ func TestGetDatabaseServerMetricsHandler_NoLinkOnError(t *testing.T) {
 
 func TestGetServiceProfileHandler_ServiceLink(t *testing.T) {
 	useFakeNow(t, "2026-02-09T16:04:05Z")
-	server := staticServer(t, http.StatusOK, `{"service":"checkout"}`)
+	server := staticServer(t, http.StatusOK, `{"service":"checkout","telemetry":{"traces":"present"}}`)
 	handler := NewGetServiceProfileHandler(server.Client(), linkTestConfig(server.URL))
 
 	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetServiceProfileArgs{ServiceName: "checkout"})
@@ -275,5 +275,19 @@ func TestGetServiceProfileHandler_NoLinkOnUpstreamError(t *testing.T) {
 	}
 	if res != nil && res.Meta["reference_url"] != nil {
 		t.Fatalf("error result must not carry a link: %v", res.Meta)
+	}
+}
+
+func TestDescribeMetricHandler_MetricsLink(t *testing.T) {
+	server := staticServer(t, http.StatusOK, `{"metrics":[{"name":"trace_endpoint_count","unit":"req/s","recipes":[]}]}`)
+	handler := NewDescribeMetricHandler(server.Client(), linkTestConfig(server.URL))
+
+	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, DescribeMetricArgs{Metric: "trace_endpoint_count"})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	u := referenceURL(t, res)
+	if u.Scheme != "https" || u.Host != "app.last9.io" || u.Path != "/v2/organizations/acme/metrics" {
+		t.Fatalf("unexpected metrics link: %s", u.String())
 	}
 }

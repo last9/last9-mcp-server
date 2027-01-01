@@ -2,7 +2,10 @@ package utils
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"sync"
+	"sync/atomic"
 )
 
 // ChunkResult is the per-chunk outcome of RunChunksParallel. Index matches
@@ -15,26 +18,57 @@ type ChunkResult[T any] struct {
 	Err   error
 }
 
-// RunChunksParallel executes fn for every chunk with a fixed-size semaphore
-// limiting concurrency to maxConcurrency. Results are returned in input order
-// (each goroutine writes to its own index in the pre-sized slice, so no shared
-// mutation is needed). Per-chunk errors are captured in the ChunkResult rather
-// than short-circuiting; callers decide how to handle partial failure.
-//
-// Cancellation: no chunk starts once ctx is cancelled; queued chunks record
-// ctx.Err() instead. In-flight chunks observe the same ctx inside fn and are
-// expected to honour it.
+// ErrSiblingChunkFailed marks a chunk that was skipped or cut short because
+// another chunk failed with an error StopOnClientError stops on.
+var ErrSiblingChunkFailed = errors.New("chunk cancelled after a sibling chunk failed")
+
+type ChunkRunOption func(*chunkRunOptions)
+
+type chunkRunOptions struct {
+	stopOn func(error) bool
+}
+
+// StopOnClientError cancels every other chunk once one returns an upstream
+// 400/422: the same query is rejected for every window, so the rest only add load.
+func StopOnClientError() ChunkRunOption {
+	return func(o *chunkRunOptions) { o.stopOn = isClientRequestError }
+}
+
+func isClientRequestError(err error) bool {
+	var upstream *UpstreamHTTPError
+	return errors.As(err, &upstream) &&
+		(upstream.StatusCode == http.StatusBadRequest || upstream.StatusCode == http.StatusUnprocessableEntity)
+}
+
+// RunChunksParallel runs fn for every chunk, at most maxConcurrency at once, and returns results in
+// input order. Errors stay per chunk unless an option stops the run; no chunk starts once ctx
+// (or the stop) is cancelled, and in-flight chunks must honour the ctx passed to fn.
 func RunChunksParallel[T any](
 	ctx context.Context,
 	chunks []TimeChunk,
 	maxConcurrency int,
 	fn func(ctx context.Context, idx int, chunk TimeChunk) (T, error),
+	opts ...ChunkRunOption,
 ) []ChunkResult[T] {
 	if len(chunks) == 0 {
 		return nil
 	}
 	if maxConcurrency < 1 {
 		maxConcurrency = 1
+	}
+	var options chunkRunOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	var stopped atomic.Bool
+	skippedErr := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return ErrSiblingChunkFailed
 	}
 
 	results := make([]ChunkResult[T], len(chunks))
@@ -49,18 +83,30 @@ func RunChunksParallel[T any](
 			// Acquire a slot, but exit early if the caller has cancelled.
 			select {
 			case sem <- struct{}{}:
-			case <-ctx.Done():
-				results[i] = ChunkResult[T]{Index: i, Chunk: chunk, Err: ctx.Err()}
+			case <-runCtx.Done():
+				results[i] = ChunkResult[T]{Index: i, Chunk: chunk, Err: skippedErr()}
 				return
 			}
 			defer func() { <-sem }()
-			// select picks at random when a slot frees up after the cancel.
-			if err := ctx.Err(); err != nil {
-				results[i] = ChunkResult[T]{Index: i, Chunk: chunk, Err: err}
+			// Guard both runCtx and stopped so a queued chunk cannot slip past a racing sibling release.
+			if runCtx.Err() != nil || stopped.Load() {
+				results[i] = ChunkResult[T]{Index: i, Chunk: chunk, Err: skippedErr()}
 				return
 			}
 
-			value, err := fn(ctx, i, chunk)
+			value, err := fn(runCtx, i, chunk)
+			switch {
+			case err == nil:
+			case options.stopOn != nil && options.stopOn(err):
+				// Always cancel runCtx before releasing <-sem so losing racers cannot unblock queued chunks.
+				first := stopped.CompareAndSwap(false, true)
+				stop()
+				if !first && ctx.Err() == nil {
+					err = ErrSiblingChunkFailed
+				}
+			case stopped.Load() && ctx.Err() == nil:
+				err = ErrSiblingChunkFailed
+			}
 			results[i] = ChunkResult[T]{
 				Index: i,
 				Chunk: chunk,

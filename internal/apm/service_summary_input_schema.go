@@ -14,31 +14,35 @@ func GetServiceSummaryInputSchema() map[string]interface{} {
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]interface{}{
+			"service_name": map[string]interface{}{
+				"type":        "string",
+				"description": "Exact service. Omit for all.",
+			},
 			"start_time_iso": map[string]interface{}{
 				"type":        "string",
-				"description": "Start of the interval in RFC3339/ISO8601 (e.g. 2024-06-01T12:00:00Z). When both start and end are set they beat lookback.",
+				"description": "RFC3339 start. Both bounds override lookback.",
 			},
 			"end_time_iso": map[string]interface{}{
 				"type":        "string",
-				"description": "End of the interval in RFC3339/ISO8601 (e.g. 2024-06-01T13:00:00Z). When both start and end are set they beat lookback. A single bound fills the other with lookback_minutes.",
+				"description": "RFC3339 end. A single bound uses lookback for the other.",
 			},
 			"lookback_minutes": map[string]interface{}{
 				"type":        "number",
 				"minimum":     float64(1),
-				"description": "Number of minutes to look back from now (default: 60, minimum: 1). Use for relative windows like last 30 minutes.",
+				"description": "Relative minutes (min 1, default 60)",
 			},
 			"env": map[string]interface{}{
 				"type":        "string",
-				"description": "(Optional) PromQL regular expression (default .*). Unanchored prod also matches production; an exact single environment needs anchors (^prod$). For literal-name matching without anchors use get_service_performance_details or get_service_operations_summary. Invalid regex is rejected before querying.",
+				"description": "Environment regex (default .*). Anchor exact matches like ^prod$.",
 			},
 			"sort_by": map[string]interface{}{
 				"type":        "string",
 				"enum":        sortKeys,
-				"description": "Sort key. Allowed: request_count (default), throughput_rpm, http_4xx_count, http_5xx_count, grpc_error_count. throughput_rpm ranks identically to request_count (same order; only sort_key_unit differs). Unknown values including errors, error_rate, and 5xx are rejected.",
+				"description": "Default request_count. throughput_rpm ranks identically with a different unit. Use only listed keys.",
 			},
 			"limit": map[string]interface{}{
 				"type":        "integer",
-				"description": "Max ranked rows. Omit or 0 means 10. Other values below 1 are an error. Values above 100 clamp to 100.",
+				"description": "Max rows (default 10 for omitted or 0, negative invalid, clamps to 100)",
 			},
 		},
 	}

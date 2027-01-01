@@ -12,7 +12,6 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
-	logGlobal "go.opentelemetry.io/otel/log/global"
 	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -76,7 +75,7 @@ func InitProviders(ctx context.Context, version, tenant, clusterID string) (func
 		sdklog.WithResource(res),
 		sdklog.WithProcessor(sdklog.NewBatchProcessor(logExp)),
 	)
-	logGlobal.SetLoggerProvider(lp)
+	otel.SetLoggerProvider(lp)
 
 	// Tee to both OTLP and stderr: slog.SetDefault in Go 1.21+ also redirects
 	// the standard log package, so stderr output must be preserved explicitly.

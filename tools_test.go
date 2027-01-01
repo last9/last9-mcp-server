@@ -57,6 +57,17 @@ func toolByName(t *testing.T, tools []*mcp.Tool, name string) *mcp.Tool {
 	return nil
 }
 
+func TestServiceQueryRegionSchemas(t *testing.T) {
+	tools, _ := servedSurface(t)
+	for _, name := range []string{"get_service_logs", "get_service_traces"} {
+		schema := schemaAsMap(t, toolByName(t, tools, name).InputSchema)
+		properties := schema["properties"].(map[string]any)
+		if _, ok := properties["region"]; !ok {
+			t.Errorf("%s served schema rejects the region argument", name)
+		}
+	}
+}
+
 func assertRegisteredDashboardSchema(t *testing.T, tool *mcp.Tool, required []string) {
 	t.Helper()
 
@@ -166,6 +177,20 @@ func TestRegisterAllTools_ExposesDashboardObjectSchemas(t *testing.T) {
 	}
 }
 
+func TestRegisterAllToolsExposesOrientationOutputSchemas(t *testing.T) {
+	tools, _ := servedSurface(t)
+	for _, name := range []string{"list_datasources", "get_workspace_overview"} {
+		tool := toolByName(t, tools, name)
+		if tool.OutputSchema == nil {
+			t.Errorf("%s has no output schema", name)
+			continue
+		}
+		if got := schemaAsMap(t, tool.OutputSchema)["type"]; got != "object" {
+			t.Errorf("%s output schema type = %v, want object", name, got)
+		}
+	}
+}
+
 func TestGetDashboardSchemaAcceptsEitherIDSpelling(t *testing.T) {
 	tools, _ := servedSurface(t)
 	schema := schemaAsMap(t, toolByName(t, tools, "get_dashboard").InputSchema)
@@ -182,12 +207,10 @@ func TestGetDashboardSchemaAcceptsEitherIDSpelling(t *testing.T) {
 	if required, exists := schema["required"]; exists {
 		t.Errorf("neither ID spelling can be unconditionally required: %v", required)
 	}
-	want := []any{
-		map[string]any{"required": []any{"id"}},
-		map[string]any{"required": []any{"dashboard_id"}},
-	}
-	if got := schema["anyOf"]; !reflect.DeepEqual(got, want) {
-		t.Errorf("anyOf = %v, want %v", got, want)
+	for _, keyword := range forbiddenRootSchemaKeywords {
+		if _, exists := schema[keyword]; exists {
+			t.Errorf("get_dashboard InputSchema root must not use %s", keyword)
+		}
 	}
 }
 

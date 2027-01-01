@@ -38,4 +38,7 @@ func Register(server *last9mcp.Last9MCPServer) {
 	registerWorkflowPrompt(server, QueryGuide)
 	registerWorkflowPrompt(server, DashboardExamples)
 	registerWorkflowPrompt(server, AuthorAlert)
+	registerWorkflowPrompt(server, RUMSetup)
+	registerWorkflowPrompt(server, FrontendPerformanceInvestigation)
+	registerWorkflowPrompt(server, OTelInstrumentationAudit)
 }

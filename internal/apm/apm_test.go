@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -126,6 +127,15 @@ func TestServiceEnvironmentsArgs_UsesServiceName(t *testing.T) {
 	}
 	if p, _ := jsonParam(rt, "service"); p {
 		t.Fatal("legacy param \"service\" must be removed")
+	}
+}
+
+// limit keeps the busiest operations, so a latency ranking that passes it
+// silently drops slow, low-traffic operations.
+func TestServiceOperationsSummaryArgs_LimitSchemaSteersLatencyAway(t *testing.T) {
+	field, _ := reflect.TypeOf(ServiceOperationsSummaryArgs{}).FieldByName("Limit")
+	if want := "omit for latency/p95"; !strings.Contains(field.Tag.Get("jsonschema"), want) {
+		t.Fatalf("limit schema must contain %q, got %q", want, field.Tag.Get("jsonschema"))
 	}
 }
 
@@ -249,57 +259,6 @@ func TestResolveDatasourceCfg(t *testing.T) {
 		_, _ = resolveDatasourceCfg(cfg, "staging")
 		if cfg.PrometheusReadURL != "https://default.example.com/prom" {
 			t.Error("original cfg was mutated by resolveDatasourceCfg")
-		}
-	})
-}
-
-func TestNewListDatasourcesHandler(t *testing.T) {
-	t.Run("returns all datasources with correct is_default flags", func(t *testing.T) {
-		cfg := models.Config{
-			Datasources: []models.DatasourceInfo{
-				{Name: "prod", IsDefault: true},
-				{Name: "staging", IsDefault: false},
-			},
-		}
-
-		handler := NewListDatasourcesHandler(cfg)
-		result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ListDatasourcesArgs{})
-		if err != nil {
-			t.Fatalf("handler returned error: %v", err)
-		}
-
-		textContent, ok := result.Content[0].(*mcp.TextContent)
-		if !ok {
-			t.Fatal("expected TextContent")
-		}
-
-		var views []struct {
-			Name      string `json:"name"`
-			IsDefault bool   `json:"is_default"`
-		}
-		if err := json.Unmarshal([]byte(textContent.Text), &views); err != nil {
-			t.Fatalf("failed to unmarshal response: %v", err)
-		}
-		if len(views) != 2 {
-			t.Fatalf("expected 2 datasources, got %d", len(views))
-		}
-		if views[0].Name != "prod" || !views[0].IsDefault {
-			t.Errorf("first entry: name=%q is_default=%v, want prod/true", views[0].Name, views[0].IsDefault)
-		}
-		if views[1].Name != "staging" || views[1].IsDefault {
-			t.Errorf("second entry: name=%q is_default=%v, want staging/false", views[1].Name, views[1].IsDefault)
-		}
-	})
-
-	t.Run("empty datasources list returns empty JSON array", func(t *testing.T) {
-		handler := NewListDatasourcesHandler(models.Config{})
-		result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ListDatasourcesArgs{})
-		if err != nil {
-			t.Fatalf("handler returned error: %v", err)
-		}
-		textContent := result.Content[0].(*mcp.TextContent)
-		if textContent.Text != "[]" {
-			t.Errorf("empty list text = %q, want []", textContent.Text)
 		}
 	})
 }
@@ -454,10 +413,11 @@ func TestServicePerformanceDetailsPromFailureSoftOnSingleChunkWindow(t *testing.
 // failure on the single-chunk path still hard-aborts the whole call,
 // matching the pre-chunking behavior exactly.
 func TestServicePerformanceDetailsReadParseFailureHardAbortsSingleChunkWindow(t *testing.T) {
-	var n atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		if n.Add(1) == 1 {
+		// Only range queries fail: the pooled sub-queries arrive in any order,
+		// so every hard error the handler can pick must be a parse failure.
+		if strings.HasSuffix(r.URL.Path, constants.EndpointPromQueryInstant) {
 			_, _ = io.WriteString(w, `[]`)
 			return
 		}

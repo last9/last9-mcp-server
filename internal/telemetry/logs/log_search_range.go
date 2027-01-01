@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"time"
 
+	"last9-mcp/internal/last9api"
+	apilogs "last9-mcp/internal/last9api/logs"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 )
@@ -33,9 +35,16 @@ var errAggregateOverLogSearchWindow = fmt.Errorf(
 func searchLogsByWindow(
 	ctx context.Context, client *http.Client, cfg models.Config, req utils.LogSearchRequest,
 ) (map[string]any, error) {
+	post := func(ctx context.Context, req utils.LogSearchRequest) (*http.Response, error) {
+		in := apilogs.SearchInput{
+			Pipeline: req.Pipeline, StartMs: req.StartMs, EndMs: req.EndMs,
+			Limit: req.Limit, Index: req.Index, Direction: req.Direction,
+		}
+		return apilogs.Search(ctx, last9api.NewClient(client, cfg), req.Op, in)
+	}
 	pipeline, _ := req.Pipeline.([]map[string]interface{})
 	if req.EndMs-req.StartMs <= maxLogSearchWindowMs {
-		return utils.SearchLogs(ctx, client, cfg, req)
+		return utils.SearchLogs(ctx, cfg, req, post)
 	}
 	if utils.PipelineHasAggregateStage(pipeline) {
 		return nil, errAggregateOverLogSearchWindow
@@ -47,7 +56,7 @@ func searchLogsByWindow(
 			windowReq := req
 			windowReq.StartMs = window.StartMs
 			windowReq.EndMs = window.EndMs
-			return utils.SearchLogs(ctx, client, cfg, windowReq)
+			return utils.SearchLogs(ctx, cfg, windowReq, post)
 		})
 	// The caller has gone: windows that finished first are not a partial answer.
 	if ctx.Err() != nil {

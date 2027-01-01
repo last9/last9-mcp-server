@@ -37,7 +37,7 @@ func resolveProfileTimeRange(args timeArgs) (time.Time, time.Time, error) {
 }
 
 func jsonResult(v any) (*mcp.CallToolResult, error) {
-	b, err := json.MarshalIndent(v, "", "  ")
+	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal result: %w", err)
 	}
@@ -94,7 +94,7 @@ func withProfilesLink(res *mcp.CallToolResult, cfg models.Config, in profilesLin
 	if strings.TrimSpace(in.RawProfileType) != "" {
 		params.ProfileType = string(in.Filters.ProfileType)
 	}
-	link := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildProfilesLink(in.Start.UnixMilli(), in.End.UnixMilli(), params)
+	link := deeplink.NewBuilderForConfig(cfg).BuildProfilesLink(in.Start.UnixMilli(), in.End.UnixMilli(), params)
 	res.Meta = deeplink.ToMeta(link)
 	return res
 }

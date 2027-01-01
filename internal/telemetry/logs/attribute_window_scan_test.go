@@ -120,18 +120,29 @@ func TestGetLogAttributesForPipelineReportsEqualBounds(t *testing.T) {
 }
 
 func TestGetServiceLogsStatusDiscoveryScansEarlierSlices(t *testing.T) {
-	server := attributeScanServer(t, func(start, end int64, series bool) string {
-		if series && start == attributeScanStart && end == attributeScanStart+3600 {
-			return `{"status":"success","data":[{"service":"batch","status_code":"500"}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		start, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+		end, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
+		if r.URL.Path == constants.EndpointLogsSeries {
+			if start == attributeScanStart && end == attributeScanStart+3600 {
+				_, _ = io.WriteString(w, `{"status":"success","data":[{"service":"batch","status_code":"500"}]}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"status":"success","data":[{"service":"","severity":"","body":""}]}`)
+			return
 		}
-		if series {
-			return `{"status":"success","data":[{"service":"","severity":"","body":""}]}`
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), `"groupby"`) {
+			_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"outcome":"500","count":"1"}}]}}`)
+			return
 		}
 		if start == attributeScanStart && end == attributeScanStart+3600 {
-			return streamsAPIResponse([]logValue{{Timestamp: "1767227400000000000", Message: "failed"}})
+			_, _ = io.WriteString(w, streamsAPIResponse([]logValue{{Timestamp: "1767227400000000000", Message: "failed"}}))
+			return
 		}
-		return streamsAPIResponse(nil)
-	})
+		_, _ = io.WriteString(w, streamsAPIResponse(nil))
+	}))
 	t.Cleanup(server.Close)
 
 	field, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testAttrConfig(server.URL), GetServiceLogsArgs{
@@ -167,7 +178,8 @@ func TestGetLogAttributesScansEarlierSlices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text := result.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "status_code") || !strings.Contains(text, "2026-01-01 00:00:00 to 2026-01-01 01:00:00") {
+	wantWindow := time.Unix(attributeScanStart, 0).Format("2006-01-02 15:04:05") + " to " + time.Unix(attributeScanStart+3600, 0).Format("2006-01-02 15:04:05")
+	if text := result.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "status_code") || !strings.Contains(text, wantWindow) {
 		t.Fatalf("unexpected result: %s", text)
 	}
 	if got := calls.Load(); got != 24 {

@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/logindex"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -17,11 +19,11 @@ import (
 
 // GetLogAttributesArgs represents the input arguments for the get_log_attributes tool
 type GetLogAttributesArgs struct {
-	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 15, minimum: 1)"`
-	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
-	Region          string `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
-	Index           string `json:"index,omitempty" jsonschema:"Optional log index in the form physical_index:<name> or rehydration_index:<block_name>. Use a user-named index or a non-default physical index discovered by get_service_profile; omit for default or when unknown."`
+	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 15)"`
+	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
+	Region          string `json:"region,omitempty" jsonschema:"Region override, default configured region"`
+	Index           string `json:"index,omitempty" jsonschema:"physical_index:<name>, rehydration_index:<block>, physical:<id>, or rehydration:<id> (UUID=ID). Omit default/unknown."`
 }
 
 // fetchLogLabels calls GET /logs/api/v1/labels and returns the attribute names.
@@ -68,9 +70,23 @@ func fetchLogLabels(ctx context.Context, client *http.Client, cfg models.Config,
 	return result.Data, nil
 }
 
+// withRequestedIndex names an explicitly requested index in a discovery
+// failure. A missing index can surface upstream as a 5xx or a parse error, which
+// otherwise reads as an outage and invites a retry against another index.
+func withRequestedIndex(index string, err error) error {
+	if strings.TrimSpace(index) == "" {
+		return err
+	}
+	return fmt.Errorf("%w\n\nRequested index %q: if the name may be wrong, confirm it with the user; do not query another index without their authorization.", err, index)
+}
+
 // NewGetLogAttributesHandler creates a handler for fetching log attributes
 func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, GetLogAttributesArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args GetLogAttributesArgs) (*mcp.CallToolResult, any, error) {
+		if err := logindex.Validate(args.Index); err != nil {
+			return nil, nil, fmt.Errorf("invalid index: %w", err)
+		}
+
 		params := make(map[string]interface{})
 		if args.LookbackMinutes > 0 {
 			params["lookback_minutes"] = args.LookbackMinutes
@@ -90,21 +106,22 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 		requestedStart := startTimeParsed.Unix()
 		requestedEnd := endTimeParsed.Unix()
 
-		// Get region parameter or use default from config
 		region := cfg.Region
-		if args.Region != "" {
-			region = args.Region
+		if r := strings.TrimSpace(args.Region); r != "" {
+			region = r
 		}
 
-		normalizedIndex, err := utils.NormalizeLogIndex(args.Index)
+		requestCfg := cfg
+		requestCfg.Region = region
+		resolvedIndex, err := logindex.Resolve(ctx, client, requestCfg, args.Index)
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid index: %w", err)
+			return nil, nil, err
 		}
 
 		queryParams := url.Values{}
 		queryParams.Set("region", region)
-		if normalizedIndex != "" {
-			queryParams.Set("index", normalizedIndex)
+		if resolvedIndex.QueryParam != "" {
+			queryParams.Set("index", resolvedIndex.QueryParam)
 		}
 
 		var data []string
@@ -113,9 +130,9 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			sliceStart := max(requestedStart, sliceEnd-int64(utils.MaxLogAttributeLookbackMinutes*60))
 			queryParams.Set("start", fmt.Sprintf("%d", sliceStart))
 			queryParams.Set("end", fmt.Sprintf("%d", sliceEnd))
-			data, err = fetchLogLabels(ctx, client, cfg, queryParams)
+			data, err = fetchLogLabels(ctx, client, requestCfg, queryParams)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, withRequestedIndex(args.Index, err)
 			}
 			startTime, endTime = sliceStart, sliceEnd
 			if len(data) > 0 {
@@ -127,45 +144,14 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			endTime = requestedEnd
 		}
 
-		// Format the response for display
-		summary := fmt.Sprintf("Found %d attributes in the time window (%s to %s):\n\n",
-			len(data),
-			time.Unix(startTime, 0).Format("2006-01-02 15:04:05"),
-			time.Unix(endTime, 0).Format("2006-01-02 15:04:05"))
+		summary := formatLogAttributes(data, startTime, endTime)
 		if len(data) == 0 {
 			summary += fmt.Sprintf("No attributes matched in %s to %s. Discovery scans at most %d minutes per slice and %d slices.\n",
 				time.Unix(startTime, 0).UTC().Format(time.RFC3339), time.Unix(requestedEnd, 0).UTC().Format(time.RFC3339),
 				utils.MaxLogAttributeLookbackMinutes, maxLogAttributeScanSlices)
 		}
 
-		// Group attributes by category
-		logAttributes := []string{}
-		resourceAttributes := []string{}
-
-		for _, attr := range data {
-			if len(attr) > 9 && attr[:9] == "resource_" {
-				resourceAttributes = append(resourceAttributes, attr)
-			} else {
-				logAttributes = append(logAttributes, attr)
-			}
-		}
-
-		// Build formatted output
-		if len(logAttributes) > 0 {
-			summary += fmt.Sprintf("Log Attributes (%d):\n", len(logAttributes))
-			for _, attr := range logAttributes {
-				summary += fmt.Sprintf("  • %s\n", attr)
-			}
-		}
-
-		if len(resourceAttributes) > 0 {
-			summary += fmt.Sprintf("\nResource Attributes (%d):\n", len(resourceAttributes))
-			for _, attr := range resourceAttributes {
-				summary += fmt.Sprintf("  • %s\n", attr)
-			}
-		}
-
-		dashboardURL := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID).BuildLogsLink(startTime*1000, endTime*1000, nil, "")
+		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildLogsLink(startTime*1000, endTime*1000, nil, resolvedIndex.DashboardParam)
 		return &mcp.CallToolResult{
 			Meta: deeplink.ToMeta(dashboardURL),
 			Content: []mcp.Content{
@@ -175,4 +161,41 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			},
 		}, nil, nil
 	}
+}
+
+func formatLogAttributes(data []string, startTime, endTime int64) string {
+	var logAttributes, resourceAttributes []string
+	totalAttrBytes := 0
+	for _, attr := range data {
+		totalAttrBytes += len(attr) + len("  • \n")
+		if len(attr) > 9 && attr[:9] == "resource_" {
+			resourceAttributes = append(resourceAttributes, attr)
+		} else {
+			logAttributes = append(logAttributes, attr)
+		}
+	}
+
+	var b strings.Builder
+	b.Grow(160 + totalAttrBytes)
+	fmt.Fprintf(&b, "Found %d attributes in the time window (%s to %s):\n\n",
+		len(data),
+		time.Unix(startTime, 0).Format("2006-01-02 15:04:05"),
+		time.Unix(endTime, 0).Format("2006-01-02 15:04:05"))
+	if len(logAttributes) > 0 {
+		fmt.Fprintf(&b, "Log Attributes (%d):\n", len(logAttributes))
+		for _, attr := range logAttributes {
+			b.WriteString("  • ")
+			b.WriteString(attr)
+			b.WriteByte('\n')
+		}
+	}
+	if len(resourceAttributes) > 0 {
+		fmt.Fprintf(&b, "\nResource Attributes (%d):\n", len(resourceAttributes))
+		for _, attr := range resourceAttributes {
+			b.WriteString("  • ")
+			b.WriteString(attr)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }

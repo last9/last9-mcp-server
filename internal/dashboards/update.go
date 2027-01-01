@@ -2,23 +2,28 @@ package dashboards
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 
-	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
+	"last9-mcp/internal/last9api"
+	apidashboards "last9-mcp/internal/last9api/dashboards"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func NewUpdateDashboardHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, UpdateDashboardArgs) (*mcp.CallToolResult, any, error) {
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args UpdateDashboardArgs) (*mcp.CallToolResult, any, error) {
 		if err := validateID(args.ID); err != nil {
 			return nil, nil, err
 		}
+		var changeNote string
+		args.Dashboard, changeNote = bucketTimeCharts(args.Dashboard)
 		if err := validateDashboardRequest(args.Dashboard); err != nil {
 			return nil, nil, err
 		}
@@ -39,14 +44,13 @@ func NewUpdateDashboardHandler(client *http.Client, cfg models.Config) func(cont
 			return lockedResult(lock), nil, nil
 		}
 
-		path := fmt.Sprintf(constants.EndpointDashboardByID, url.PathEscape(args.ID))
-		u := cfg.APIBaseURL + path
-		body, status, err := doJSONRequest(ctx, client, cfg, http.MethodPut, u, payload)
-		if err != nil && isDashboardLockedRefusal(status, string(body)) {
+		api := last9api.NewClient(client, cfg)
+		body, err := apidashboards.UpdateDashboard(ctx, api, args.ID, payload)
+		if err != nil && upstreamLockedRefusal(err) {
 			return lockedResult(lock), nil, nil
 		}
-		if err != nil && status == http.StatusForbidden {
-			return forbiddenWriteResult(err, isBuiltInReadonlyRefusal(status, string(body))), nil, nil
+		if err != nil && isForbidden(err) {
+			return forbiddenWriteResult(err, upstreamBuiltInReadonlyRefusal(err)), nil, nil
 		}
 		if err != nil {
 			return nil, nil, mapDashboardAPIError(err)
@@ -55,6 +59,17 @@ func NewUpdateDashboardHandler(client *http.Client, cfg models.Config) func(cont
 			return nil, nil, err
 		}
 
-		return textResultWithDashboardLink(dlBuilder, body, args.ID), nil, nil
+		stored, err := apidashboards.GetDashboard(ctx, api, args.ID)
+		if err != nil {
+			return nil, nil, utils.MarkUnusableWriteResponse(fmt.Errorf("updated dashboard could not be read back: %w", mapDashboardFetchError(args.ID, err)))
+		}
+		if stored == nil || stored.Dashboard == nil {
+			return nil, nil, utils.MarkUnusableWriteResponse(errors.New("updated dashboard readback has no dashboard"))
+		}
+		storedBody, err := json.Marshal(stored)
+		if err != nil {
+			return nil, nil, utils.MarkUnusableWriteResponse(fmt.Errorf("updated dashboard could not be encoded: %w", err))
+		}
+		return textResultWithDashboardLink(dlBuilder, withChangeNote(withDashboardLockState(storedBody), changeNote), args.ID), nil, nil
 	}
 }

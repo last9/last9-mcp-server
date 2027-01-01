@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 
@@ -26,7 +25,7 @@ type DropRuleFilter struct {
 	Key         string `json:"key" jsonschema:"The field to filter on (e.g. attributes[\"level\"], resource.attributes[\"service.name\"])"`
 	Value       string `json:"value" jsonschema:"The value to match against (e.g. debug)"`
 	Operator    string `json:"operator" jsonschema:"The operator to use for comparison (default: equals, options: equals, not_equals)"`
-	Conjunction string `json:"conjunction" jsonschema:"How to combine with other filters (default: and, options: and)"`
+	Conjunction string `json:"conjunction" jsonschema:"Only and (default)"`
 }
 
 // AddDropRuleArgs represents the input arguments for adding drop rules
@@ -125,7 +124,7 @@ func readDropRuleAPIResponse(resp *http.Response, emptyBody string) ([]byte, err
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, utils.NewUpstreamHTTPError(resp, "drop rule API")
 	}
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := utils.ReadResponseBody(resp.Body, utils.DefaultMaxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -140,7 +139,7 @@ func readDropRuleAPIResponse(resp *http.Response, emptyBody string) ([]byte, err
 }
 
 func dropRuleToolResult(cfg models.Config, responseBody []byte) *mcp.CallToolResult {
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
 	dashboardURL := dlBuilder.BuildDropRulesLink()
 
 	return &mcp.CallToolResult{

@@ -6,18 +6,22 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"last9-mcp/internal/otelids"
+	"last9-mcp/internal/telemetry"
 	"last9-mcp/internal/utils"
 )
 
 var (
-	logAttributeFieldRefPattern = regexp.MustCompile(`^attributes\['[^'\[\]]+'\]$`)
-	logResourceFieldRefPattern  = regexp.MustCompile(`^resources\['[^'\[\]]+'\]$`)
-	logKubernetesAliasPattern   = regexp.MustCompile(`^k8s(?:\.[A-Za-z0-9_/-]+)+$`)
-	logSimpleFieldRefPattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	logAttributeFieldRefPattern    = regexp.MustCompile(`^attributes\['[^'\[\]]+'\]$`)
+	logResourceFieldRefPattern     = regexp.MustCompile(`^resources\['[^'\[\]]+'\]$`)
+	logRawAttributeFieldRefPattern = regexp.MustCompile(`^LogAttributes\['([^'\[\]]+)'\]$`)
+	logRawResourceFieldRefPattern  = regexp.MustCompile(`^ResourceAttributes\['([^'\[\]]+)'\]$`)
+	logKubernetesAliasPattern      = regexp.MustCompile(`^k8s(?:\.[A-Za-z0-9_/-]+)+$`)
+	logSimpleFieldRefPattern       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 var logFilterFieldOperators = map[string]int{
@@ -55,6 +59,7 @@ var logAggregateFieldArgIndexes = map[string][]int{
 	"$min":      {0},
 	"$quantile": {1},
 	"$sum":      {0},
+	"$uniq":     {0},
 }
 
 func sanitizeLogJSONQuery(stages []map[string]interface{}) ([]map[string]interface{}, error) {
@@ -101,6 +106,13 @@ func sanitizeLogJSONQueryPrefixed(stages []map[string]interface{}, pathPrefix st
 		if stageType, _ := sanitizedStage["type"].(string); stageType == "parse" {
 			if field, _ := sanitizedStage["field"].(string); strings.TrimSpace(field) == "" {
 				sanitizedStage["field"] = "Body"
+			}
+			if parser, _ := sanitizedStage["parser"].(string); parser == "regexp" {
+				labels, _ := sanitizedStage["labels"].(map[string]interface{})
+				pattern, _ := sanitizedStage["pattern"].(string)
+				if isRedundantRegexpLabels(labels, pattern) {
+					delete(sanitizedStage, "labels")
+				}
 			}
 		}
 
@@ -257,17 +269,19 @@ func normalizeLogOTelID(operator, fieldRef, value, path string) (string, error) 
 	switch fieldRef {
 	case "TraceId":
 		normalized, err = otelids.NormalizeTraceID(value)
-	case "SpanId", "ParentSpanId":
-		normalized, err = otelids.NormalizeSpanID(value)
 	default:
 		return value, nil
 	}
 	if err != nil {
+		message := err.Error()
 		var idErr *otelids.Error
 		if errors.As(err, &idErr) {
 			slog.Warn("tool input rejected", "tool", "logs", "category", idErr.Category)
+			if idErr.Category == otelids.CategorySpanIDAsTraceID {
+				message += `; logs keep span IDs in an attribute: {"$eq":["attributes['span_id']","<span id>"]}`
+			}
 		}
-		return "", newLogValidationError(LogValidationInvalidField, path, err.Error())
+		return "", newLogValidationError(LogValidationInvalidField, path, message)
 	}
 	return normalized, nil
 }
@@ -348,6 +362,9 @@ func sanitizeLogFunction(value interface{}, path string) (interface{}, error) {
 	if !ok {
 		return value, nil
 	}
+	if err := telemetry.ValidateAggregateAliases(functionMap); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 
 	sanitized := make(map[string]interface{}, len(functionMap))
 	for operator, rawArgs := range functionMap {
@@ -357,6 +374,7 @@ func sanitizeLogFunction(value interface{}, path string) (interface{}, error) {
 			continue
 		}
 
+		operator = telemetry.CanonicalAggregateOperator(operator, args)
 		sanitizedArgs := append([]interface{}(nil), args...)
 		for _, fieldArgIndex := range logAggregateFieldArgIndexes[operator] {
 			if fieldArgIndex >= len(sanitizedArgs) {
@@ -417,9 +435,16 @@ func sanitizeLogGroupBy(value interface{}, path string) (interface{}, error) {
 }
 
 func sanitizeLogFieldRef(fieldRef, path string) (string, error) {
-	trimmed := strings.TrimSpace(fieldRef)
+	trimmed := telemetry.UnwrapQuotedFieldRef(fieldRef)
 	if trimmed == "" {
 		return fieldRef, nil
+	}
+
+	if m := logRawAttributeFieldRefPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		return fmt.Sprintf("attributes['%s']", m[1]), nil
+	}
+	if m := logRawResourceFieldRefPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		return fmt.Sprintf("resources['%s']", m[1]), nil
 	}
 
 	switch {
@@ -444,7 +469,7 @@ func sanitizeLogFieldRef(fieldRef, path string) (string, error) {
 			LogValidationWrongDomainField,
 			path,
 			fmt.Sprintf(
-				"invalid log field reference %q at %s: %q is a trace-only field and is not valid in logs — use ServiceName, SeverityText, Body, attributes['…'], or resources['…']; call get_log_attributes if you need the exact field name",
+				"invalid log field reference %q at %s: %q is a trace-only field and is not valid in logs — use ServiceName, SeverityText, Body, attributes['…'] (span IDs: attributes['span_id']), or resources['…']; call get_log_attributes if you need the exact field name",
 				trimmed, path, trimmed,
 			),
 		)
@@ -466,8 +491,8 @@ func sanitizeLogFieldRef(fieldRef, path string) (string, error) {
 			LogValidationInvalidField,
 			path,
 			fmt.Sprintf(
-				"invalid log field reference %q at %s: never emit bare field names (dotted or single-token) — use attributes['%s'] or resources['%s']; only ServiceName, Body, SeverityText, Timestamp may be bare; call get_log_attributes if you need the exact field name",
-				trimmed, path, trimmed, trimmed,
+				"invalid log field reference %q at %s: never emit bare field names (dotted or single-token) — use attributes['%s'] or resources['%s']; only %s may be bare; call get_log_attributes if you need the exact field name",
+				trimmed, path, trimmed, trimmed, strings.Join(canonicalLogFields, ", "),
 			),
 		)
 	default:
@@ -483,14 +508,15 @@ func sanitizeLogFieldRef(fieldRef, path string) (string, error) {
 	}
 }
 
-func isCanonicalLogFieldRef(fieldRef string) bool {
-	switch fieldRef {
-	case "Body", "ServiceName", "SeverityText", "Timestamp",
-		"TraceId", "SpanId", "ParentSpanId":
-		return true
-	}
+// canonicalLogFields are the top-level log columns referenced bare; every
+// other field must be wrapped in attributes['…'] or resources['…'].
+var canonicalLogFields = []string{
+	"ServiceName", "Body", "SeverityText", "Timestamp", "TraceId",
+}
 
-	return logAttributeFieldRefPattern.MatchString(fieldRef) ||
+func isCanonicalLogFieldRef(fieldRef string) bool {
+	return slices.Contains(canonicalLogFields, fieldRef) ||
+		logAttributeFieldRefPattern.MatchString(fieldRef) ||
 		logResourceFieldRefPattern.MatchString(fieldRef)
 }
 
