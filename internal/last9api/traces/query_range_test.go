@@ -45,8 +45,8 @@ func TestQueryRangeRequestAndRows(t *testing.T) {
 
 func TestQueryRangeOrderOption(t *testing.T) {
 	var (
-		mu         sync.Mutex
-		gotOrders  []string
+		mu        sync.Mutex
+		gotOrders []string
 	)
 	c := waterfallTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()

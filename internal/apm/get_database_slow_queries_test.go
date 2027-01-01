@@ -578,4 +578,3 @@ func TestGetDatabaseSlowQueriesHandler_Integration(t *testing.T) {
 	text := utils.GetTextContent(t, result)
 	t.Logf("get_database_slow_queries response (%d bytes): %.500s", len(text), text)
 }
-

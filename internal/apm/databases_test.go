@@ -237,7 +237,6 @@ func TestGetDatabaseQueries_RejectsRegexEnv(t *testing.T) {
 	}
 }
 
-
 func TestGetDatabaseQueriesHandler_Integration(t *testing.T) {
 	cfg := utils.SetupTestConfigOrSkip(t)
 
