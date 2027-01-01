@@ -351,12 +351,9 @@ func hasIndexedSeverityFamily(indexedNames []string) bool {
 	return false
 }
 
-// sampleBodyDerivedAttributes fetches up to bodySampleLimit raw rows for the
-// pipeline and derives attributes from the top-level keys of rows whose Body is
-// a JSON object. It also reports how many rows the sample held (including rows
-// with an empty Body) and any sampling error, so callers can tell a confirmed
-// empty window from an unknown one. The call is bounded by PerChunkHTTPTimeout
-// so a slow raw-log scan cannot stall discovery.
+// sampleBodyDerivedAttributes derives attributes from JSON-object Bodies in up to
+// bodySampleLimit raw rows. It returns the row count (empty Bodies included) and
+// error so callers can tell an empty window from an unknown one.
 func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg models.Config, pipeline []map[string]interface{}, startSec, endSec int64, index string) ([]LogAttribute, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
 	defer cancel()
@@ -527,10 +524,9 @@ func bodyAttribute(key string, count int, formats map[string]int) LogAttribute {
 	return attr
 }
 
-// extractSampleBodyLines pulls the raw Body line of each sampled log entry from
-// a query_range streams response (data.result[].values[][1]) and counts every
-// sampled row, including those whose Body is empty. It reuses
-// extractResultItems so both readers of the query_range shape stay in sync.
+// extractSampleBodyLines returns the Body of each sampled row in a query_range
+// streams response (data.result[].values[][1]) and counts all rows, empty Bodies
+// included. It reuses extractResultItems so both readers stay in sync.
 func extractSampleBodyLines(result map[string]interface{}) (lines []string, rows int, err error) {
 	_, items, err := extractResultItems(result)
 	if err != nil {
