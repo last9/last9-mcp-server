@@ -1086,7 +1086,11 @@ func TestGetLogAttributesForPipeline_EmptyData(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"success","data":[]}`))
+		if strings.Contains(r.URL.Path, "/logs/api/v2/series/json") {
+			_, _ = w.Write([]byte(`{"status":"success","data":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(streamsAPIResponse(nil)))
 	}))
 	defer server.Close()
 

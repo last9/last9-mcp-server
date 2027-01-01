@@ -353,20 +353,21 @@ func hasIndexedSeverityFamily(indexedNames []string) bool {
 
 // sampleBodyDerivedAttributes fetches up to bodySampleLimit raw rows for the
 // pipeline and derives attributes from the top-level keys of rows whose Body is
-// a JSON object. Any failure degrades to nil — Body discovery is best-effort
-// and never blocks the indexed-attribute response (the call is also bounded by
-// PerChunkHTTPTimeout so a slow raw-log scan cannot stall discovery).
-func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg models.Config, pipeline []map[string]interface{}, startSec, endSec int64, index string) ([]LogAttribute, bool) {
+// a JSON object. It also reports how many rows the sample held (including rows
+// with an empty Body) and any sampling error, so callers can tell a confirmed
+// empty window from an unknown one. The call is bounded by PerChunkHTTPTimeout
+// so a slow raw-log scan cannot stall discovery.
+func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg models.Config, pipeline []map[string]interface{}, startSec, endSec int64, index string) ([]LogAttribute, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, constants.PerChunkHTTPTimeout)
 	defer cancel()
 
 	result, err := executeLogJSONQuery(ctx, client, cfg, pipeline, startSec*1000, endSec*1000, bodySampleLimit, index)
 	if err != nil {
-		return nil, false
+		return nil, 0, err
 	}
-	lines := extractSampleBodyLines(result)
-	if len(lines) == 0 {
-		return nil, false
+	lines, rows, err := extractSampleBodyLines(result)
+	if err != nil || len(lines) == 0 {
+		return nil, rows, err
 	}
 
 	freq := map[string]int{}       // JSON body-derived key frequency
@@ -423,12 +424,12 @@ func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg m
 	}
 
 	if len(freq) > 0 {
-		return rankedBodyAttributes(freq, "json", formats), true
+		return rankedBodyAttributes(freq, "json", formats), rows, nil
 	}
 	// logfmt fallback: no line was JSON, but at least one line matched
 	// logfmt key=value pairs.
 	if len(logfmtFreq) > 0 {
-		return rankedBodyAttributes(logfmtFreq, "logfmt", formats), true
+		return rankedBodyAttributes(logfmtFreq, "logfmt", formats), rows, nil
 	}
 
 	// plaintext-inline fallback: neither JSON nor logfmt, but a severity
@@ -453,7 +454,7 @@ func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg m
 			attr.SampleBodies = []string{sampleBody}
 			attr.SampleNotes = sampleNotes
 		}
-		return []LogAttribute{attr}, true
+		return []LogAttribute{attr}, rows, nil
 	}
 
 	// Plaintext fallback: no recognized structure at all — the Body is
@@ -475,10 +476,10 @@ func sampleBodyDerivedAttributes(ctx context.Context, client *http.Client, cfg m
 			SampleBodies: samples,
 			SampleNotes:  notes,
 			Hint:         plaintextBodyHint(),
-		}}, true
+		}}, rows, nil
 	}
 
-	return nil, true
+	return nil, rows, nil
 }
 
 func rankedBodyAttributes(freq map[string]int, parser string, formats map[string]int) []LogAttribute {
@@ -527,14 +528,14 @@ func bodyAttribute(key string, count int, formats map[string]int) LogAttribute {
 }
 
 // extractSampleBodyLines pulls the raw Body line of each sampled log entry from
-// a query_range streams response (data.result[].values[][1]). It reuses
+// a query_range streams response (data.result[].values[][1]) and counts every
+// sampled row, including those whose Body is empty. It reuses
 // extractResultItems so both readers of the query_range shape stay in sync.
-func extractSampleBodyLines(result map[string]interface{}) []string {
+func extractSampleBodyLines(result map[string]interface{}) (lines []string, rows int, err error) {
 	_, items, err := extractResultItems(result)
 	if err != nil {
-		return nil
+		return nil, 0, err
 	}
-	var lines []string
 	for _, item := range items {
 		entry, ok := item.(map[string]interface{})
 		if !ok {
@@ -549,12 +550,13 @@ func extractSampleBodyLines(result map[string]interface{}) []string {
 			if !ok || len(tuple) < 2 {
 				continue
 			}
+			rows++
 			if line, ok := tuple[1].(string); ok && line != "" {
 				lines = append(lines, line)
 			}
 		}
 	}
-	return lines
+	return lines, rows, nil
 }
 
 // logFieldFilterField maps a raw log field name to the exact filter_field string
@@ -661,12 +663,13 @@ func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 	defer cancelSampling()
 	type bodySample struct {
 		attributes []LogAttribute
-		matched    bool
+		rows       int
+		err        error
 	}
 	bodyCh := make(chan bodySample, 1)
 	go func() {
-		attributes, matched := sampleBodyDerivedAttributes(sampleCtx, client, cfg, pipeline, startSec, endSec, index)
-		bodyCh <- bodySample{attributes: attributes, matched: matched}
+		attributes, rows, err := sampleBodyDerivedAttributes(sampleCtx, client, cfg, pipeline, startSec, endSec, index)
+		bodyCh <- bodySample{attributes: attributes, rows: rows, err: err}
 	}()
 
 	names, err := fetchLogSeriesFieldNames(ctx, client, cfg, pipeline, queryParams)
@@ -676,8 +679,15 @@ func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 		return nil, false, err
 	}
 	body := <-bodyCh
-	if !body.matched && onlyDefaultLogFields(names) {
-		return nil, false, nil
+	// The series API reports default fields even when nothing matched, so only
+	// the sample can confirm an empty window; a failed sample leaves it unknown.
+	if onlyDefaultLogFields(names) {
+		if body.err != nil {
+			return nil, false, fmt.Errorf("log attribute discovery unavailable: the series API returned only default fields and row sampling failed, so it is unknown whether any rows matched: %w", body.err)
+		}
+		if body.rows == 0 {
+			return nil, false, nil
+		}
 	}
 
 	out := make([]LogAttribute, 0, len(names))
