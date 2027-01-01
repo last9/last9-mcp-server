@@ -1271,7 +1271,7 @@ func TestLogAttributeToolsNameRequestedIndexInUpstreamErrors(t *testing.T) {
 	}
 }
 
-func TestLogAttributeToolsVerifyNamedIndexOnUpstream5xx(t *testing.T) {
+func TestLogAttributeToolsVerifyNamedIndexOnUpstreamFailure(t *testing.T) {
 	pipeline := []map[string]interface{}{{
 		"type":  "filter",
 		"query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "api"}},
@@ -1282,6 +1282,8 @@ func TestLogAttributeToolsVerifyNamedIndexOnUpstream5xx(t *testing.T) {
 		index          string
 		physResp       string
 		rehydResp      string
+		queryStatus    int
+		queryBody      string
 		wantSystemErr  bool
 		wantContain    []string
 		wantNotContain []string
@@ -1308,6 +1310,23 @@ func TestLogAttributeToolsVerifyNamedIndexOnUpstream5xx(t *testing.T) {
 			wantSystemErr:  false,
 			wantContain:    []string{`rehydration index "old-block" is not queryable (status: expired)`, "do not query another index without their authorization"},
 			wantNotContain: []string{"temporarily unavailable", "HTTP 500"},
+		},
+		{
+			name:           "missing physical index replaces 400 parse error",
+			index:          "physical_index:wrong-name",
+			physResp:       `{"properties":[{"id":"idx-1","name":"right-name"}]}`,
+			queryStatus:    http.StatusBadRequest,
+			queryBody:      `{"detail":"parse error: invalid JSON pipeline"}`,
+			wantContain:    []string{`physical index "wrong-name" not found in region "us-east-1"`, "do not query another index without their authorization"},
+			wantNotContain: []string{"invalid JSON pipeline", "HTTP 400"},
+		},
+		{
+			name:        "existing physical index preserves 400 parse error",
+			index:       "physical_index:right-name",
+			physResp:    `{"properties":[{"id":"idx-1","name":"right-name"}]}`,
+			queryStatus: http.StatusBadRequest,
+			queryBody:   `{"detail":"parse error: invalid JSON pipeline"}`,
+			wantContain: []string{"HTTP 400", "invalid JSON pipeline", `"physical_index:right-name"`},
 		},
 	}
 
@@ -1338,6 +1357,10 @@ func TestLogAttributeToolsVerifyNamedIndexOnUpstream5xx(t *testing.T) {
 					case "/logs_settings/rehydration":
 						_, _ = w.Write([]byte(tc.rehydResp))
 					default:
+						if tc.queryStatus != 0 {
+							http.Error(w, tc.queryBody, tc.queryStatus)
+							return
+						}
 						http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
 					}
 				}))
