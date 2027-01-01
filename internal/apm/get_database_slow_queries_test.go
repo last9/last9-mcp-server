@@ -571,8 +571,8 @@ func TestGetDatabaseSlowQueriesHandler_Integration(t *testing.T) {
 		LookbackMinutes: 60,
 		Limit:           5,
 	})
-	if utils.CheckAPIError(t, err) {
-		return
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	text := utils.GetTextContent(t, result)
