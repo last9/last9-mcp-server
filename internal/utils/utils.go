@@ -300,80 +300,58 @@ func ConvertTimestamp(timestamp any) string {
 	}
 }
 
-// TracesJSONQueryOptions configures a raw trace JSON pipeline query.
-type TracesJSONQueryOptions struct {
-	Client   *http.Client
-	Config   models.Config
-	Pipeline any
-	StartMs  int64
-	EndMs    int64
-	Limit    int
-	Order    string
-}
-
-// MakeTracesJSONQueryAPI posts a raw trace JSON pipeline to the query_range API with the given time range.
+// MakeTracesJSONQueryAPI posts a raw trace JSON pipeline to the query_range API with the given time range
 func MakeTracesJSONQueryAPI(ctx context.Context, client *http.Client, cfg models.Config, pipeline any, startMs, endMs int64, limit int) (*http.Response, error) {
-	return MakeTracesJSONQueryAPIWithOptions(ctx, TracesJSONQueryOptions{
-		Client:   client,
-		Config:   cfg,
-		Pipeline: pipeline,
-		StartMs:  startMs,
-		EndMs:    endMs,
-		Limit:    limit,
-		Order:    "Timestamp",
-	})
-}
-
-// MakeTracesJSONQueryAPIWithOptions posts a raw trace JSON pipeline to the query_range API with explicit ordering.
-func MakeTracesJSONQueryAPIWithOptions(ctx context.Context, opts TracesJSONQueryOptions) (*http.Response, error) {
-	if opts.Client == nil {
+	// Basic validation
+	if client == nil {
 		return nil, errors.New("http client cannot be nil")
 	}
-	if strings.TrimSpace(opts.Config.APIBaseURL) == "" {
+	if strings.TrimSpace(cfg.APIBaseURL) == "" {
 		return nil, errors.New("API base URL cannot be empty")
 	}
-	if strings.TrimSpace(opts.Config.TokenManager.GetAccessToken(ctx)) == "" {
+	if strings.TrimSpace(cfg.TokenManager.GetAccessToken(ctx)) == "" {
 		return nil, errors.New("access token cannot be empty")
 	}
 
-	limit := opts.Limit
+	// Set default limit when omitted.
 	if limit <= 0 {
 		limit = 20
 	}
-	order := strings.TrimSpace(opts.Order)
-	if order == "" {
-		order = "Timestamp"
-	}
 
-	tracesURL := fmt.Sprintf("%s%s", opts.Config.APIBaseURL, constants.EndpointTracesQueryRange)
+	// Build URL
+	tracesURL := fmt.Sprintf("%s%s", cfg.APIBaseURL, constants.EndpointTracesQueryRange)
 	queryParams := url.Values{}
 	queryParams.Add("direction", "backward")
-	queryParams.Add("start", fmt.Sprintf("%d", opts.StartMs/1000))
-	queryParams.Add("end", fmt.Sprintf("%d", opts.EndMs/1000))
-	queryParams.Add("region", opts.Config.Region)
-	queryParams.Add("limit", fmt.Sprintf("%d", limit))
-	queryParams.Add("order", order)
+	queryParams.Add("start", fmt.Sprintf("%d", startMs/1000)) // seconds
+	queryParams.Add("end", fmt.Sprintf("%d", endMs/1000))     // seconds
+	queryParams.Add("region", cfg.Region)
+	queryParams.Add("limit", fmt.Sprintf("%d", limit)) // User-specified limit
+	queryParams.Add("order", "Timestamp")              // Default order
 	fullURL := fmt.Sprintf("%s?%s", tracesURL, queryParams.Encode())
 
+	// Build body
 	body := map[string]any{
-		"pipeline": opts.Pipeline,
+		"pipeline": pipeline,
 	}
 	bodyBytes, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal pipeline: %w", err)
 	}
 
+	// Create request
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewBuffer(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	bearerToken := constants.BearerPrefix + opts.Config.TokenManager.GetAccessToken(ctx)
+	// Headers
+	bearerToken := constants.BearerPrefix + cfg.TokenManager.GetAccessToken(ctx)
 	req.Header.Set(constants.HeaderAccept, constants.HeaderAcceptJSON)
 	req.Header.Set(constants.HeaderContentType, constants.HeaderContentTypeJSON)
 	req.Header.Set(constants.HeaderXLast9APIToken, bearerToken)
 
-	resp, err := opts.Client.Do(req)
+	// Execute
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &HTTPTransportError{Err: err}
 	}
