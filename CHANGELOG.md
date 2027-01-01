@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Guarded raw `get_logs` responses omit the optional outcome summary because its status field is discovered only after admission; this prevents a skipped auxiliary scan from rejecting the primary query or consuming session budget (#357).
 - Oversized log stream responses retain the longest prefix of individual lines that fits the response budget, preserving stream labels and reporting omitted lines in `trimmed_items` instead of discarding an entire stream (#357).
 
+### Changed
+- Cut per-request overhead on the tool-call and stdio paths without changing tool schemas, error text or middleware order: tool argument middleware dispatches by tool name instead of running every tool's check, argument key sets and integer checks no longer rebuild per call, `get_service_logs` service-name retries skip JSON round-trips, and stdio reads decode each line once with the SDK's decoder (instead of four parses) through a 64 KiB buffer (#1013).
+
 ## [0.29.0] - 2026-12-31
 
 ### Added
