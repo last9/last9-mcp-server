@@ -197,12 +197,10 @@ func (q querier) mergeMobileErrors(ctx context.Context, in mobileErrorQuery) err
 	if src != "" && src != "anr" && src != "mobile" {
 		return nil
 	}
-	mobileBase := filterStage(scope(in.args.App, in.args.Env,
-		eq(fieldErrorFP, ""), eq("StatusCode", "STATUS_CODE_ERROR"),
-		neq("SpanKind", "SPAN_KIND_CLIENT"), neq("SpanName", "View")))
+	mobileBase := filterStage(scope(in.args.App, in.args.Env, mobileErrorSpans()...))
 	gb := map[string]string{
 		"SpanName": "mobile_name", fieldErrorType: "etype",
-		"attributes['exception.type']": "exc_type", "attributes['exception.message']": "exc_msg",
+		fieldExceptionType: "exc_type", "attributes['exception.message']": "exc_msg",
 		fieldScreen: "screen", fieldServiceVersion: "svc_ver", fieldVersion: "app_ver",
 	}
 	gbSess := map[string]string{"SpanName": "mobile_name", fieldErrorType: "etype", fieldSession: "mobile_session"}
@@ -254,7 +252,7 @@ func (q querier) mergeMobileErrors(ctx context.Context, in mobileErrorQuery) err
 			continue
 		}
 		typ := firstNonEmpty(str(m, "exc_type"), str(m, "etype"), name)
-		fp := "mobile:" + typ + ":" + name
+		fp := mobileFingerprint(typ, name)
 		issue := in.byFP[fp]
 		if issue == nil {
 			issue = &errorIssue{
