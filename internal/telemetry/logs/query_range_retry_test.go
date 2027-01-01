@@ -62,6 +62,25 @@ func TestQueryRange_RetriesTransientStatusOnce(t *testing.T) {
 			assertSpanAttr(t, ended(), attrUpstreamStatus, attribute.IntValue(http.StatusOK))
 		})
 
+		t.Run("get_logs_aggregate/"+http.StatusText(status), func(t *testing.T) {
+			srv, calls, _ := sequencedQueryRangeServer(t, status, http.StatusOK)
+			ctx, ended := utils.RecordedSpanContext(t)
+			cfg := testLogsConfig(srv.URL)
+			cfg.UseLogSearchAPI = false
+			pipeline := []map[string]interface{}{{"type": "aggregate", "aggregates": []interface{}{
+				map[string]interface{}{"function": map[string]interface{}{"$count": []interface{}{}}, "as": "count"},
+			}}}
+
+			if _, err := fetchLogJSONQuery(ctx, srv.Client(), cfg, pipeline,
+				1_700_000_000_000, 1_700_000_600_000, GetLogsArgs{}); err != nil {
+				t.Fatalf("fetchLogJSONQuery aggregate after one %d: %v", status, err)
+			}
+			if got := calls.Load(); got != 2 {
+				t.Fatalf("requests = %d, want 2", got)
+			}
+			assertSpanAttr(t, ended(), attrUpstreamStatus, attribute.IntValue(http.StatusOK))
+		})
+
 		t.Run("get_service_logs/"+http.StatusText(status), func(t *testing.T) {
 			srv, calls, _ := sequencedQueryRangeServer(t, status, http.StatusOK)
 			ctx, ended := utils.RecordedSpanContext(t)
