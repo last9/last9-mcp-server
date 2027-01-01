@@ -171,7 +171,7 @@ func TestExecuteSetupDryRunAndUnknownClient(t *testing.T) {
 }
 
 func TestConfigureSetupClientCommands(t *testing.T) {
-	const serverURL = "https://app.last9.io/api/v4/organizations/acme/mcp?ref=cli-setup"
+	const serverURL = "https://app.last9.io/api/v4/organizations/acme/mcp?ref=cli-setup&toolsets=investigate"
 	cases := []struct {
 		client string
 		want   []string

@@ -16,7 +16,6 @@ import (
 const (
 	defaultUniversalMCPURL = "https://app.last9.io/api/mcp"
 	last9SetupRef          = "cli-setup"
-	geminiExtRepo          = "https://github.com/last9/last9-mcp-server"
 )
 
 var validSetupClients = []string{
@@ -177,9 +176,7 @@ func detectClients(env setupEnv) []string {
 	if dirExists(env.stat, filepath.Join(env.homeDir, ".cursor")) {
 		detected = append(detected, "cursor")
 	}
-	if dirExists(env.stat, filepath.Join(env.homeDir, ".copilot")) {
-		detected = append(detected, "vscode")
-	} else if _, err := env.lookPath("code"); err == nil {
+	if _, err := env.lookPath("code"); err == nil {
 		detected = append(detected, "vscode")
 	}
 	if _, err := env.lookPath("codex"); err == nil {
@@ -202,17 +199,26 @@ func dirExists(stat func(string) (os.FileInfo, error), path string) bool {
 func configureSetupClient(client, serverURL string, dryRun bool, env setupEnv) error {
 	switch client {
 	case "claude-code":
-		return runCommandOrDryRun(env, dryRun, "claude", "mcp", "add", "--transport", "http", "last9", serverURL)
+		return runCommandOrDryRun(env, dryRun, "claude", "mcp", "add", "--scope", "user", "--transport", "http", "last9", serverURL)
 	case "codex":
 		return runCommandOrDryRun(env, dryRun, "codex", "mcp", "add", "last9", "--url", serverURL)
 	case "gemini":
-		return runCommandOrDryRun(env, dryRun, "gemini", "extensions", "install", geminiExtRepo)
+		return runCommandOrDryRun(env, dryRun, "gemini", "mcp", "add", "--scope", "user", "--transport", "http", "last9", serverURL)
+	case "vscode":
+		// VS Code's user mcp.json lives under a per-OS profile dir; its CLI resolves that for us.
+		var server strings.Builder
+		enc := json.NewEncoder(&server)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(struct {
+			Name string `json:"name"`
+			Type string `json:"type"`
+			URL  string `json:"url"`
+		}{"last9", "http", serverURL}); err != nil {
+			return err
+		}
+		return runCommandOrDryRun(env, dryRun, "code", "--add-mcp", strings.TrimSpace(server.String()))
 	case "cursor":
 		path := filepath.Join(env.homeDir, ".cursor", "mcp.json")
-		entry := map[string]any{"type": "http", "url": serverURL}
-		return writeClientJSONConfig(path, entry, dryRun, env.stdout)
-	case "vscode":
-		path := filepath.Join(env.homeDir, ".copilot", "mcp-config.json")
 		entry := map[string]any{"type": "http", "url": serverURL}
 		return writeClientJSONConfig(path, entry, dryRun, env.stdout)
 	case "windsurf":
