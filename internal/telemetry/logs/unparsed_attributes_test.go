@@ -341,7 +341,7 @@ func TestDiscoverLogAttributesCancelsBodySamplingWhenSeriesFails(t *testing.T) {
 		return nil, r.Context().Err()
 	})}
 
-	_, err := discoverLogAttributes(context.Background(), client, testLogsConfig("http://example.com"), nil, 1700000000, 1700000600, "", url.Values{}, nil)
+	_, _, err := discoverLogAttributes(context.Background(), client, testLogsConfig("http://example.com"), nil, 1700000000, 1700000600, "", url.Values{}, nil)
 	if err == nil {
 		t.Fatal("expected the series failure to surface")
 	}

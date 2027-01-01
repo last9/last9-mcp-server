@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"last9-mcp/internal/models"
-	"last9-mcp/internal/utils"
 )
 
 var (
@@ -163,11 +162,6 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 
 	startSec := startTime.Unix()
 	endSec := endTime.Unix()
-	maxWindowSeconds := int64(utils.MaxLogAttributeLookbackMinutes * 60)
-	if endSec-startSec > maxWindowSeconds {
-		startSec = endSec - maxWindowSeconds
-	}
-
 	queryParams := url.Values{}
 	queryParams.Set("region", cfg.Region)
 	queryParams.Set("start", fmt.Sprintf("%d", startSec))
@@ -176,24 +170,33 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 		queryParams.Set("index", index)
 	}
 
-	attrs, err := discoverLogAttributes(ctx, client, cfg, validatedPipeline, startSec, endSec, index, queryParams, nil)
+	discovery, err := scanLogAttributes(ctx, logAttributeScanInput{
+		logScanRequest: logScanRequest{
+			Client: client, Config: cfg, BaseQuery: queryParams, RequestedStart: startSec, RequestedEnd: endSec,
+		},
+		Pipeline: validatedPipeline,
+		Index:    index,
+	})
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to discover HTTP status field: %w", err)
 	}
+	// Diagnostics describe the slice discovery inspected; candidate
+	// verification below still queries the full requested window.
+	scannedWindow := httpStatusDiscoveryWindow{
+		requestedStart: startTime,
+		startSec:       discovery.ScannedStart,
+		endSec:         discovery.ScannedEnd,
+	}
 
 	matches := make([]LogAttribute, 0)
-	for _, attr := range attrs {
+	for _, attr := range discovery.Attributes {
 		if isHTTPStatusLikeAttribute(attr) {
 			matches = append(matches, attr)
 		}
 	}
 
 	if len(matches) == 0 {
-		return "", nil, noHTTPStatusFieldError(httpStatusDiscoveryWindow{
-			requestedStart: startTime,
-			startSec:       startSec,
-			endSec:         endSec,
-		}, nil)
+		return "", nil, noHTTPStatusFieldError(scannedWindow, nil)
 	}
 	sort.SliceStable(matches, func(i, j int) bool {
 		return httpStatusAttributeRank(matches[i]) < httpStatusAttributeRank(matches[j])
@@ -219,11 +222,7 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 		if len(uncheckedRanks) > 0 {
 			return "", nil, httpStatusCandidateLimitError(uncheckedRanks)
 		}
-		return "", nil, noHTTPStatusFieldError(httpStatusDiscoveryWindow{
-			requestedStart: startTime,
-			startSec:       startSec,
-			endSec:         endSec,
-		}, rejected)
+		return "", nil, noHTTPStatusFieldError(scannedWindow, rejected)
 	}
 
 	bestRank := httpStatusAttributeRank(verified[0])
