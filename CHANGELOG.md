@@ -9,8 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.29.1] - 2026-12-31
 
+### Added
+- `create_notification_channel` now supports Microsoft Teams (`type: "msteams"`) in Incoming Webhook mode (HTTPS `destination` on a `*.logic.azure.com`, `*.api.powerplatform.com` or `*.webhook.office.com` host) and Teams App mode (`msteams_app_mode: true` with a `19:...@thread.tacv2` or `19:...@thread.skype` thread channel `destination` and optional `msteams_team_id`), plus `user|<Entra user object GUID>|<name>` and `tag|<id>|<name>` values in `mention_handles` (#1088).
+
 ### Fixed
 - MCP Events `events/unsubscribe` now accepts the SEP-3415 subscription key (`name`, optional `arguments`, and `delivery.url`) in addition to `id`, resolving matching active subscriptions and deleting them so spec-compliant clients without stored subscription IDs no longer fail with `-32602 missing subscription id`, and enforces matching `Mcp-Name` headers when `params.name` is provided across both HTTP and in-process transports. An `id` the API rejects as malformed now returns `-32023 subscription not found` instead of `-32603` (#1091).
+- `events/poll` now sets `hasMore: true` on a full batch instead of `truncated: true`, so clients drain a backlog at once rather than treating it as a gap and waiting `nextPollMs`; `events/stream` drains it the same way. `events/poll` accepts `maxEvents` to cap a batch below 100. `maxAgeMs` now bounds replay from a supplied cursor on `events/poll`, `events/stream` and `events/subscribe`: when `now - maxAgeMs` is past the cursor, older events are skipped and `truncated: true` is set (poll results also carry `_meta.truncationReason: "max_age"`; subscribe resets the cursor to now), and a stream applies it to its replay only, so later transitions are delivered whatever their upstream timestamp; a negative `maxEvents` or `maxAgeMs` is rejected with `-32602` (#1070).
 
 ### Changed
 - `get_alert_rule_state` fetches the whole window in one request to the alert history API instead of one request per sample (up to 100), so wide windows no longer time out into partial results. Backends without that API (HTTP 404, 405 or 501) and windows over 7 days still use per-sample requests; any other history error is returned as is. An explicit `step` now also samples `end_time` itself, and is raised to keep that sample within the 100-sample limit. With `state`, the history API omits samples in the other state instead of reporting them as `0` (#1077).
