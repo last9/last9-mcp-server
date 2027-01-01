@@ -1,0 +1,1 @@
+Request publication of an explicitly approved exception-fix proposal as a draft PR. Never self-approves; returns receipt or pending_reconciliation.

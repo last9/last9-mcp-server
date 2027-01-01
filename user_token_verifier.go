@@ -13,8 +13,6 @@ import (
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
-
-	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 )
 
 const (
@@ -26,6 +24,9 @@ const (
 	// maxVerifiedUserTokens caps the cache (~100 B per entry); past it,
 	// tokens are still verified, just not cached.
 	maxVerifiedUserTokens = 10_000
+	// userTokenSweepInterval rate-limits full-map expiry sweeps so bursts of
+	// unique tokens stay O(1) instead of rescanning up to limit entries per miss.
+	userTokenSweepInterval = time.Minute
 )
 
 // Unsigned claims cannot authenticate a token: verify it with the API before
@@ -36,8 +37,9 @@ type userTokenVerifier struct {
 	now   func() time.Time
 	limit int
 
-	mu      sync.Mutex
-	entries map[[sha256.Size]byte]*tokenVerification
+	mu        sync.Mutex
+	entries   map[[sha256.Size]byte]*tokenVerification
+	lastSweep time.Time
 }
 
 // tokenVerification is one cache entry; ready closes once result and expires
@@ -60,7 +62,9 @@ func newUserTokenVerifier(check func(ctx context.Context, token string) error) *
 // apiUserTokenCheck verifies a token with an org-scoped read of the
 // datasources the startup cache is built from, sent as that token.
 func apiUserTokenCheck(cfg models.Config) func(context.Context, string) error {
-	client := last9api.NewClient(last9mcp.WithHTTPTracing(&http.Client{Timeout: userTokenVerifyTimeout}), cfg)
+	httpClient := *auth.GetHTTPClient()
+	httpClient.Timeout = userTokenVerifyTimeout
+	client := last9api.NewClient(&httpClient, cfg)
 	return func(ctx context.Context, token string) error {
 		req := last9api.Request{Method: http.MethodGet, Path: constants.EndpointDatasources}
 		return client.Do(auth.WithRequestToken(ctx, token), "verify user token", req, nil)
@@ -115,7 +119,12 @@ func (v *userTokenVerifier) run(key [sha256.Size]byte, entry *tokenVerification,
 		if exp.Before(entry.expires) {
 			entry.expires = exp
 		}
-		v.sweep(now)
+		if v.lastSweep.IsZero() {
+			v.lastSweep = now
+		} else if !now.Before(v.lastSweep.Add(userTokenSweepInterval)) {
+			v.sweep(now)
+			v.lastSweep = now
+		}
 		if len(v.entries) > v.limit {
 			delete(v.entries, key)
 		}

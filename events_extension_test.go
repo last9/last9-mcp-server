@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/events"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/signingkeys"
 	"last9-mcp/internal/toolsets"
 	"last9-mcp/internal/utils"
 
@@ -32,6 +34,13 @@ import (
 // server answers (an error, or the first active frame). Loaded -race CI runners
 // can take well over 100ms to get there; a passing run never waits this long.
 const streamStartTimeout = 5 * time.Second
+
+func testEventKeys() signingkeys.Keys {
+	return signingkeys.Keys{
+		Cursor:  signingkeys.Key{Bytes: bytes.Repeat([]byte{1}, 32)},
+		Webhook: signingkeys.Key{Bytes: bytes.Repeat([]byte{2}, 32)},
+	}
+}
 
 func TestEventsCapabilitiesCoexistWithSkills(t *testing.T) {
 	server, err := buildServer(models.Config{})
@@ -227,6 +236,7 @@ func TestUserScopesGateWebhookMutationsOverHTTP(t *testing.T) {
 
 			cfg := testToolRegistrationConfig()
 			cfg.APIBaseURL = upstream.URL
+			cfg.SigningKeys = testEventKeys()
 			cfg.ToolFilter.ReadOnly = tt.readOnly
 			registry := newSessionRegistry()
 			build := toolsetServerBuilderWithSharedRegistry(cfg, registry)
@@ -543,6 +553,74 @@ func TestHTTPEventsListPollHeaderValidationAndStreamSSE(t *testing.T) {
 	}
 }
 
+func TestEventsPollRequestStaysUnderResponseBound(t *testing.T) {
+	start := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	series := make([]map[string]any, 60)
+	for i := range series {
+		series[i] = map[string]any{
+			"metric": map[string]any{
+				"event_name": fmt.Sprintf("deploy-%03d", i), "event_state": "start", "service_name": "checkout", "env": "prod",
+			},
+			"values": [][]any{{float64(start.Unix()), "1"}},
+		}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(series)
+	}))
+	defer upstream.Close()
+
+	mgr := events.NewManager(upstream.Client(), models.Config{
+		APIBaseURL:        upstream.URL,
+		PrometheusReadURL: upstream.URL + "/prom",
+		TokenManager:      &auth.TokenManager{AccessToken: "api-tok", ExpiresAt: time.Now().Add(time.Hour)},
+	}, nil)
+	now := start.Add(-time.Second)
+	mgr.SetClockForTests(func() time.Time { return now })
+	bootstrap, err := mgr.Poll(context.Background(), &events.PollEventsParams{Name: events.EventChangeEventRecorded})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = start.Add(time.Hour)
+
+	server := mcp.NewServer(&mcp.Implementation{Name: "events-test", Version: "1"}, nil)
+	if err := registerEventsMethods(eventMethodRegistration{server: server, manager: mgr, registry: newSessionRegistry()}); err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.PollEventsParams, *events.PollEventsResult](client, "events/poll"); err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	result, err := mcp.CallCustomMethod[*events.PollEventsParams, *events.PollEventsResult](
+		context.Background(), cs, "events/poll",
+		&events.PollEventsParams{Name: events.EventChangeEventRecorded, Cursor: bootstrap.Cursor},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) > 32*1024 {
+		t.Fatalf("events/poll result = %d bytes, want at most 32 KiB", len(body))
+	}
+	if !result.Truncated || len(result.Events) == 0 || len(result.Events) >= len(series) {
+		t.Fatalf("events = %d, truncated = %v, want a byte-capped batch", len(result.Events), result.Truncated)
+	}
+}
+
 func TestUserTokenMiddlewareEnforcesEventsMethods(t *testing.T) {
 	verifier := newUserTokenVerifier(func(_ context.Context, token string) error {
 		claims, err := auth.ExtractClaimsFromToken(token)
@@ -620,20 +698,35 @@ func TestHTTPEventsStreamEnforcesUserTokenInHTTPMode(t *testing.T) {
 	ts := httptest.NewServer(httpSrv.Handler())
 	defer ts.Close()
 
-	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"events/stream","params":{"name":"last9.alert.state_changed"}}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
-	req.Header.Set(events.EventNameHeader, "last9.alert.state_changed")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var body bytes.Buffer
-	_, _ = body.ReadFrom(resp.Body)
-	if !strings.Contains(body.String(), `"code":-32001`) {
-		t.Fatalf("expected -32001 user token error on HTTP events/stream, got %s", body.String())
+	// A Mcp-Method naming another method skips our events/stream inspection; that
+	// is safe only because the SDK then rejects the header/body mismatch itself.
+	for _, tc := range []struct {
+		name, mcpMethod, wantCode string
+	}{
+		{"no Mcp-Method", "", `"code":-32001`},
+		{"Mcp-Method events/stream", "events/stream", `"code":-32001`},
+		{"Mcp-Method contradicting the body", "tools/call", `"code":-32020`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"events/stream","params":{"name":"last9.alert.state_changed","_meta":{"io.modelcontextprotocol/protocolVersion":"`+eventsProtocolVersion+`"}}}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+			req.Header.Set(events.EventNameHeader, "last9.alert.state_changed")
+			if tc.mcpMethod != "" {
+				req.Header.Set("Mcp-Method", tc.mcpMethod)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var body bytes.Buffer
+			_, _ = body.ReadFrom(resp.Body)
+			if !strings.Contains(body.String(), tc.wantCode) {
+				t.Fatalf("status=%d body=%s, want %s", resp.StatusCode, body.String(), tc.wantCode)
+			}
+		})
 	}
 }
 
@@ -724,6 +817,13 @@ func TestUserTokenMiddlewareEnforcesEventsMethodsInShadowMode(t *testing.T) {
 	}
 }
 
+func eventUserClaims(audience, email string) map[string]any {
+	claims := taskUserClaims(email, "token-events")
+	claims["aud"] = audience
+	claims["sub"] = "shared-subject"
+	return claims
+}
+
 func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -735,7 +835,7 @@ func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 	cfg := models.Config{
 		HTTPMode:          true,
 		APIBaseURL:        upstream.URL,
-		RefreshToken:      "shadow-stream-cursor-key",
+		SigningKeys:       testEventKeys(),
 		UserTokenFallback: true,
 		TokenManager:      &auth.TokenManager{AccessToken: "api-token", ExpiresAt: time.Now().Add(time.Hour)},
 	}
@@ -775,7 +875,9 @@ func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 		return http.DefaultClient.Do(req)
 	}
 
-	forged := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "forged": true})
+	forgedClaims := eventUserClaims(upstream.URL, "asha@example.test")
+	forgedClaims["forged"] = true
+	forged := testUserJWT(t, forgedClaims)
 	for _, tc := range []struct{ name, token string }{
 		{name: "missing"},
 		{name: "forged", token: forged},
@@ -792,7 +894,7 @@ func TestHTTPEventsStreamEnforcesUserTokenInShadowMode(t *testing.T) {
 		}
 	}
 
-	valid := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-a"})
+	valid := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
 	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
 	defer cancel()
 	resp, err := call(ctx, valid)
@@ -822,7 +924,7 @@ func TestRawNarrowedEventsStreamBindsCursorToVerifiedCaller(t *testing.T) {
 	defer upstream.Close()
 
 	cfg := models.Config{
-		HTTPMode: true, APIBaseURL: upstream.URL, RefreshToken: "raw-stream-cursor-key",
+		HTTPMode: true, APIBaseURL: upstream.URL, SigningKeys: testEventKeys(),
 		TokenManager: &auth.TokenManager{AccessToken: "api-token", ExpiresAt: time.Now().Add(time.Hour)},
 	}
 	alerts, err := toolsets.Parse("alerts")
@@ -831,8 +933,8 @@ func TestRawNarrowedEventsStreamBindsCursorToVerifiedCaller(t *testing.T) {
 	}
 	mgr := events.NewManager(upstream.Client(), cfg, alerts)
 	mgr.SetStreamTimingForTests(20, 15)
-	userA := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-a"})
-	userB := testUserJWT(t, map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "aud": upstream.URL, "sub": "user-b"})
+	userA := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
+	userB := testUserJWT(t, eventUserClaims(upstream.URL, "ravi@example.test"))
 	baseline, err := mgr.Poll(callerContext(context.Background(), userA, true), &events.PollEventsParams{Name: events.EventAlertStateChanged})
 	if err != nil {
 		t.Fatal(err)
@@ -911,23 +1013,17 @@ func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
 	defer upstream.Close()
 
 	cfg := models.Config{
-		HTTPMode: true, APIBaseURL: upstream.URL, RefreshToken: "raw-stream-renewal-key",
+		HTTPMode: true, APIBaseURL: upstream.URL, SigningKeys: testEventKeys(),
 		TokenManager: &auth.TokenManager{AccessToken: "api-token", ExpiresAt: time.Now().Add(time.Hour)},
 	}
 	mgr := events.NewManager(upstream.Client(), cfg, nil)
 	mgr.SetStreamTimingForTests(20, 15)
-	userA1 := testUserJWT(t, map[string]any{
-		"iss": "https://issuer.example", "organization_slug": "org-a",
-		"exp": time.Now().Add(time.Hour).Unix(), "jti": "jti-1", "aud": upstream.URL, "sub": "user-a",
-	})
-	userA2 := testUserJWT(t, map[string]any{
-		"iss": "https://issuer.example", "organization_slug": "org-a",
-		"exp": time.Now().Add(2 * time.Hour).Unix(), "jti": "jti-2", "aud": upstream.URL, "sub": "user-a",
-	})
-	userB := testUserJWT(t, map[string]any{
-		"iss": "https://issuer.example", "organization_slug": "org-a",
-		"exp": time.Now().Add(time.Hour).Unix(), "jti": "jti-b", "aud": upstream.URL, "sub": "user-b",
-	})
+	userA1 := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
+	renewedClaims := eventUserClaims(upstream.URL, "asha@example.test")
+	renewedClaims["exp"] = time.Now().Add(2 * time.Hour).Unix()
+	renewedClaims["jti"] = "token-renewed"
+	userA2 := testUserJWT(t, renewedClaims)
+	userB := testUserJWT(t, eventUserClaims(upstream.URL, "ravi@example.test"))
 	baseline, err := mgr.Poll(callerContext(context.Background(), userA1, true), &events.PollEventsParams{Name: events.EventAlertStateChanged})
 	if err != nil {
 		t.Fatal(err)
@@ -962,6 +1058,9 @@ func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
 		req.Header.Set(events.EventNameHeader, events.EventAlertStateChanged)
+		if token == userB {
+			req.Header.Set("X-Last9-User", "asha@example.test")
+		}
 		return http.DefaultClient.Do(req)
 	}
 
@@ -993,6 +1092,105 @@ func TestRawEventsStreamResumesAcrossTokenRenewal(t *testing.T) {
 	}
 	if !foundActive {
 		t.Fatal("renewed token did not resume raw SSE stream")
+	}
+}
+
+func TestPollCursorWorksOnStreamWithRandomKeys(t *testing.T) {
+	for _, name := range []string{"LAST9_EVENTS_CURSOR_KEY", "LAST9_EVENTS_WEBHOOK_KEY", "LAST9_CONFIRMATION_KEY"} {
+		t.Setenv(name, "")
+	}
+	keys, err := signingkeys.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timestamp": 1765965600, "window": 900, "alert_rules": []any{},
+		})
+	}))
+	defer upstream.Close()
+
+	cfg := models.Config{
+		HTTPMode:     true,
+		APIBaseURL:   upstream.URL,
+		SigningKeys:  keys,
+		TokenManager: &auth.TokenManager{AccessToken: "api-token", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+	verifier := newUserTokenVerifier(func(context.Context, string) error { return nil })
+	srv, err := buildServer(cfg, userTokenMiddleware(cfg, verifier))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown(context.Background())
+	httpSrv := NewHTTPServer(srv, cfg, func(allowed toolsets.Set) (*last9mcp.Last9MCPServer, error) {
+		c := cfg
+		c.ToolFilter.Tools = allowed
+		return buildServer(c)
+	})
+	httpSrv.verifier = verifier
+	ts := httptest.NewServer(httpSrv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), streamStartTimeout)
+	defer cancel()
+	token := testUserJWT(t, eventUserClaims(upstream.URL, "asha@example.test"))
+	client := mcp.NewClient(&mcp.Implementation{Name: "poll-cursor", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.PollEventsParams, *events.PollEventsResult](client, "events/poll"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: ts.URL + "/mcp",
+		HTTPClient: &http.Client{Transport: headerTransport(map[string]string{
+			"Authorization":        "Bearer " + token,
+			events.EventNameHeader: events.EventAlertStateChanged,
+		})},
+	}, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	polled, err := mcp.CallCustomMethod[*events.PollEventsParams, *events.PollEventsResult](
+		ctx, session, "events/poll", &events.PollEventsParams{Name: events.EventAlertStateChanged},
+	)
+	if err != nil {
+		t.Fatalf("events/poll: %v", err)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "events/stream",
+		"params": map[string]any{"name": events.EventAlertStateChanged, "cursor": polled.Cursor},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamCtx, stopStream := context.WithCancel(ctx)
+	defer stopStream()
+	req, _ := http.NewRequestWithContext(streamCtx, http.MethodPost, ts.URL, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Mcp-Protocol-Version", eventsProtocolVersion)
+	req.Header.Set(events.EventNameHeader, events.EventAlertStateChanged)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var frames strings.Builder
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		frames.WriteString(scanner.Text() + "\n")
+		if strings.Contains(scanner.Text(), events.NotifyActive) {
+			break
+		}
+	}
+	stopStream()
+	ts.Close()
+	streamBody := frames.String()
+	if strings.Contains(streamBody, "invalid event cursor") || !strings.Contains(streamBody, "notifications/events/active") {
+		t.Fatalf("stream did not accept the poll cursor: %s", streamBody)
 	}
 }
 
@@ -1085,6 +1283,7 @@ func hasRunningWebhookDispatcher() bool {
 
 func TestStdioStartupDoesNotPollWebhooksUntilSubscribe(t *testing.T) {
 	cfg := testToolRegistrationConfig()
+	cfg.SigningKeys = testEventKeys()
 	reg := newStdioSessionRegistry(cfg)
 	defer reg.closeEventManagers()
 	if reg.recoveryManager == nil {
@@ -1432,4 +1631,296 @@ func TestNormalizedJSONRPCID(t *testing.T) {
 			}
 		})
 	}
+}
+
+// interruptedAlertSender accepts limit events, then fails like a dropped stream connection.
+type interruptedAlertSender struct {
+	events []events.EventOccurrence
+	limit  int
+}
+
+func (s *interruptedAlertSender) SendNotification(_ context.Context, method string, params any) error {
+	if method != events.NotifyEvent {
+		return nil
+	}
+	if len(s.events) == s.limit {
+		return errors.New("fixture disconnect")
+	}
+	s.events = append(s.events, params.(events.EventOccurrence))
+	return nil
+}
+
+// A stream started from a size-cut poll cursor and resumed from its first event cursor must still
+// deliver every alert the poll observed, even after upstream recovers.
+func TestAlertSnapshotSurvivesStreamReconnect(t *testing.T) {
+	for _, recoverUpstream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recover=%v", recoverUpstream), func(t *testing.T) {
+			var phase atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				state := "normal"
+				if phase.Load() == 1 {
+					state = "firing"
+				}
+				rules := make([]map[string]any, 60)
+				for i := range rules {
+					id := fmt.Sprintf("rule-%03d", i)
+					rules[i] = map[string]any{"rule_id": id, "rule_name": id, "state": state, "last_fired_at": 1797753600, "alerts": []any{}}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"timestamp": 1797753600, "window": 900, "alert_rules": rules})
+			}))
+			defer upstream.Close()
+			mgr := events.NewManager(upstream.Client(), models.Config{
+				APIBaseURL:   upstream.URL,
+				TokenManager: &auth.TokenManager{AccessToken: "fixture-token", ExpiresAt: time.Now().Add(time.Hour)},
+			}, nil)
+			mgr.SetClockForTests(func() time.Time { return time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC) })
+			server := mcp.NewServer(&mcp.Implementation{Name: "events-test", Version: "1"}, nil)
+			if err := registerEventsMethods(eventMethodRegistration{server: server, manager: mgr, registry: newSessionRegistry()}); err != nil {
+				t.Fatal(err)
+			}
+			client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+			if err := mcp.AddSendingCustomMethod[*events.PollEventsParams, *events.PollEventsResult](client, "events/poll"); err != nil {
+				t.Fatal(err)
+			}
+			st, ct := mcp.NewInMemoryTransports()
+			ss, err := server.Connect(context.Background(), st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ss.Close()
+			cs, err := client.Connect(context.Background(), ct, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cs.Close()
+			poll := func(cursor *string) *events.PollEventsResult {
+				t.Helper()
+				r, err := mcp.CallCustomMethod[*events.PollEventsParams, *events.PollEventsResult](context.Background(), cs, "events/poll", &events.PollEventsParams{Name: events.EventAlertStateChanged, Cursor: cursor})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			bootstrap := poll(nil)
+			phase.Store(1)
+			first := poll(bootstrap.Cursor)
+			delivered := append([]events.EventOccurrence(nil), first.Events...)
+			t.Logf("first poll delivered %d", len(first.Events))
+			if recoverUpstream {
+				phase.Store(2)
+			}
+			cursor := first.Cursor
+			if first.Truncated {
+				sender := &interruptedAlertSender{limit: 1}
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				_, err := events.RunStream(ctx, mgr, &events.StreamEventsParams{Name: events.EventAlertStateChanged, Cursor: cursor}, sender)
+				cancel()
+				if err == nil || len(sender.events) != 1 {
+					t.Fatalf("expected one event then disconnect: events=%d err=%v", len(sender.events), err)
+				}
+				delivered = append(delivered, sender.events...)
+				cursor = sender.events[0].Cursor
+			}
+			for page := 0; page < 20; page++ {
+				r := poll(cursor)
+				delivered = append(delivered, r.Events...)
+				cursor = r.Cursor
+				if !r.Truncated {
+					break
+				}
+				if page == 19 {
+					t.Fatal("did not drain")
+				}
+			}
+			seen := map[string]bool{}
+			for _, e := range delivered {
+				if e.Data["state"] != "firing" {
+					continue
+				}
+				if seen[e.EventID] {
+					t.Fatalf("duplicate %s", e.EventID)
+				}
+				seen[e.EventID] = true
+			}
+			if len(seen) != 60 {
+				t.Fatalf("delivered %d of 60 already-observed firing transitions", len(seen))
+			}
+		})
+	}
+}
+
+func TestKeyedUnsubscribeEndToEndWithMcpNameHeader(t *testing.T) {
+	var deletedID atomic.Value
+	deletedID.Store("")
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/mcp_event_subscriptions":
+			_, _ = w.Write([]byte(`{"subscriptions":[{"id":"sub-keyed-1","event_name":"last9.alert.state_changed","arguments":{"state":"firing"},"callback_url":"https://client.example.com/hook","status":"active"}]}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/mcp_event_subscriptions/sub-keyed-1":
+			deletedID.Store("sub-keyed-1")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected API call %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	cfg := testToolRegistrationConfig()
+	cfg.APIBaseURL = api.URL
+	cfg.SigningKeys = testEventKeys()
+
+	t.Run("matching_mcp_name_over_http", func(t *testing.T) {
+		registry := newSessionRegistry()
+		build := toolsetServerBuilderWithSharedRegistry(cfg, registry)
+		startup, err := build(cfg.ToolFilter.Tools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer startup.Shutdown(context.Background())
+		httpSrv := httptest.NewServer(servingHTTPServer(cfg, startup, build, registry).Handler())
+		defer httpSrv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client := mcp.NewClient(&mcp.Implementation{Name: "http-keyed-unsub", Version: "1"}, nil)
+		if err := mcp.AddSendingCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](client, "events/unsubscribe"); err != nil {
+			t.Fatal(err)
+		}
+		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:   httpSrv.URL + "/mcp",
+			HTTPClient: &http.Client{Transport: headerTransport(map[string]string{events.EventNameHeader: events.EventAlertStateChanged})},
+		}, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+
+		res, err := mcp.CallCustomMethod[*events.UnsubscribeEventsParams, *events.UnsubscribeEventsResult](
+			ctx, session, "events/unsubscribe", &events.UnsubscribeEventsParams{
+				Name:      events.EventAlertStateChanged,
+				Arguments: json.RawMessage(`{"state":"firing"}`),
+				Delivery:  &events.UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"},
+			},
+		)
+		if err != nil || res.ResultType != "complete" {
+			t.Fatalf("events/unsubscribe = %+v, %v; want complete", res, err)
+		}
+		if got := deletedID.Load().(string); got != "sub-keyed-1" {
+			t.Fatalf("deleted ID = %q, want sub-keyed-1", got)
+		}
+	})
+
+	t.Run("header_middleware_enforces_mcp_name_for_keyed_unsubscribe", func(t *testing.T) {
+		handler := eventsHeaderMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			return &events.UnsubscribeEventsResult{ResultType: "complete"}, nil
+		})
+		for _, tc := range []struct {
+			name     string
+			header   string
+			params   *events.UnsubscribeEventsParams
+			wantCode int64
+		}{
+			{
+				name:   "matching_name",
+				header: events.EventAlertStateChanged,
+				params: &events.UnsubscribeEventsParams{Name: events.EventAlertStateChanged},
+			},
+			{
+				name:     "mismatched_name",
+				header:   events.EventChangeEventRecorded,
+				params:   &events.UnsubscribeEventsParams{Name: events.EventAlertStateChanged},
+				wantCode: events.CodeHeaderMismatch,
+			},
+			{
+				name:   "id_only_allows_any_header",
+				header: events.EventAlertStateChanged,
+				params: &events.UnsubscribeEventsParams{ID: "sub-1"},
+			},
+		} {
+			hdr := http.Header{}
+			if tc.header != "" {
+				hdr.Set(events.EventNameHeader, tc.header)
+			}
+			_, err := handler(context.Background(), "events/unsubscribe", &mcp.ServerRequest[*events.UnsubscribeEventsParams]{
+				Params: tc.params,
+				Extra:  &mcp.RequestExtra{Header: hdr},
+			})
+			if tc.wantCode == 0 {
+				if err != nil {
+					t.Errorf("%s: err = %v, want nil", tc.name, err)
+				}
+				continue
+			}
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != tc.wantCode {
+				t.Errorf("%s: err = %v, want code %d", tc.name, err, tc.wantCode)
+			}
+		}
+	})
+
+	t.Run("non_string_name_or_delivery_does_not_echo_meta", func(t *testing.T) {
+		server, err := buildServer(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer server.Shutdown(context.Background())
+
+		type anyKeyUnsubscribeParams struct {
+			mcp.ParamsBase
+			Name     any `json:"name,omitempty"`
+			Delivery any `json:"delivery,omitempty"`
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "non-string-unsub", Version: "1"}, nil)
+		if err := mcp.AddSendingCustomMethod[*anyKeyUnsubscribeParams, *events.UnsubscribeEventsResult](client, "events/unsubscribe"); err != nil {
+			t.Fatal(err)
+		}
+		st, ct := mcp.NewInMemoryTransports()
+		ss, err := server.Server.Connect(context.Background(), st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ss.Close()
+		cs, err := client.Connect(context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: eventsProtocolVersion})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cs.Close()
+
+		for _, tc := range []struct {
+			name    string
+			params  *anyKeyUnsubscribeParams
+			wantMsg string
+		}{
+			{
+				name: "non_string_name",
+				params: &anyKeyUnsubscribeParams{
+					ParamsBase: mcp.ParamsBase{Meta: mcp.Meta{"note": "sentinel-meta"}},
+					Name:       123,
+					Delivery:   map[string]any{"url": "https://client.example.com/hook"},
+				},
+				wantMsg: "name must be a string",
+			},
+			{
+				name: "non_object_delivery",
+				params: &anyKeyUnsubscribeParams{
+					ParamsBase: mcp.ParamsBase{Meta: mcp.Meta{"note": "sentinel-meta"}},
+					Name:       events.EventAlertStateChanged,
+					Delivery:   "not-an-object",
+				},
+				wantMsg: "delivery must be an object with a string url",
+			},
+		} {
+			_, err = mcp.CallCustomMethod[*anyKeyUnsubscribeParams, *events.UnsubscribeEventsResult](
+				context.Background(), cs, "events/unsubscribe", tc.params,
+			)
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams || rpcErr.Message != tc.wantMsg {
+				t.Errorf("%s: err = %v, want invalid params %q", tc.name, err, tc.wantMsg)
+			}
+			if err != nil && strings.Contains(err.Error(), "sentinel-meta") {
+				t.Errorf("%s: error echoed _meta: %v", tc.name, err)
+			}
+		}
+	})
 }

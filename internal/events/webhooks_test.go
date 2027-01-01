@@ -76,6 +76,28 @@ func TestAPISubscriptionStoreReportsMissingSubscription(t *testing.T) {
 	}
 }
 
+// The memory store reports any unknown id as not found; a malformed id the
+// backend rejects with 400 must read the same, not as an internal error.
+func TestAPISubscriptionStoreReportsMalformedIDAsMissing(t *testing.T) {
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid subscription_id"}`))
+	}))
+	defer server.Close()
+
+	store := NewAPISubscriptionStore(server.Client(), testConfig(server.URL))
+	err := store.Delete(context.Background(), "not-a-uuid")
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != CodeNotFound || rpcErr.Message != "subscription not found" {
+		t.Fatalf("error = %v, want CodeNotFound %q", err, "subscription not found")
+	}
+	if !slices.Equal(requests, []string{http.MethodDelete}) {
+		t.Fatalf("upstream requests = %v, want one DELETE", requests)
+	}
+}
+
 func TestAPISubscriptionStoreReportsUncertainWriteOutcome(t *testing.T) {
 	faults := map[string]http.HandlerFunc{
 		"gateway timeout": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGatewayTimeout) },
@@ -213,7 +235,7 @@ func (s *countingListStore) CommitCursor(context.Context, SubscriptionRecord, st
 }
 
 func TestWebhookDispatcherKeepsBaseIntervalWhenOneDeliveryFails(t *testing.T) {
-	mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+	mgr := NewManager(http.DefaultClient, models.Config{SigningKeys: testKeys()}, nil)
 	store := &countingListStore{subs: []SubscriptionRecord{
 		{ID: "sub-1", EventName: "unknown_event", AuthorizationContext: sealedTestToken(t, mgr, "", "")},
 	}}
@@ -988,4 +1010,314 @@ func TestSubscribeHandshakeLatencyIsNotTokenExpiryCap(t *testing.T) {
 	if want := (time.Hour - handshake).Milliseconds(); res.EffectiveTTLMs != want {
 		t.Fatalf("EffectiveTTLMs = %d, want %d", res.EffectiveTTLMs, want)
 	}
+}
+
+func TestUnsubscribeByKeyViaMemoryStore(t *testing.T) {
+	now := time.Now().UTC()
+	newStore := func() (*MemorySubscriptionStore, *Manager) {
+		store := NewMemorySubscriptionStore()
+		mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+		mgr.SetSubscriptionStoreForTests(store)
+		return store, mgr
+	}
+
+	t.Run("matches_event_args_and_url_and_preserves_siblings", func(t *testing.T) {
+		store, mgr := newStore()
+		store.items["sub-match"] = SubscriptionRecord{
+			ID: "sub-match", EventName: EventAlertStateChanged,
+			Arguments:   json.RawMessage(`{"service_name":"checkout","env":"prod"}`),
+			CallbackURL: "https://client.example.com/hook", ExpiresAt: now.Add(time.Hour),
+		}
+		store.items["sub-other-args"] = SubscriptionRecord{
+			ID: "sub-other-args", EventName: EventAlertStateChanged,
+			Arguments:   json.RawMessage(`{"service_name":"billing","env":"prod"}`),
+			CallbackURL: "https://client.example.com/hook", ExpiresAt: now.Add(time.Hour),
+		}
+		store.items["sub-other-url"] = SubscriptionRecord{
+			ID: "sub-other-url", EventName: EventAlertStateChanged,
+			Arguments:   json.RawMessage(`{"service_name":"checkout","env":"prod"}`),
+			CallbackURL: "https://other.example.com/hook", ExpiresAt: now.Add(time.Hour),
+		}
+		store.items["sub-other-event"] = SubscriptionRecord{
+			ID: "sub-other-event", EventName: EventChangeEventRecorded,
+			Arguments:   json.RawMessage(`{"service_name":"checkout","env":"prod"}`),
+			CallbackURL: "https://client.example.com/hook", ExpiresAt: now.Add(time.Hour),
+		}
+
+		// Reordered keys and whitespace still match sub-match.
+		res, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+			Name:      EventAlertStateChanged,
+			Arguments: json.RawMessage(`{ "env" : "prod" , "service_name" : "checkout" }`),
+			Delivery:  &UnsubscribeDeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://client.example.com/hook"},
+		})
+		if err != nil || res.ResultType != "complete" {
+			t.Fatalf("Unsubscribe = %+v, %v; want complete", res, err)
+		}
+		if _, ok := store.items["sub-match"]; ok {
+			t.Fatal("matched subscription still present after unsubscribe")
+		}
+		for _, kept := range []string{"sub-other-args", "sub-other-url", "sub-other-event"} {
+			if _, ok := store.items[kept]; !ok {
+				t.Fatalf("sibling subscription %s was unexpectedly removed", kept)
+			}
+		}
+
+		_, err = mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+			Name:      EventAlertStateChanged,
+			Arguments: json.RawMessage(`{"env":"prod","service_name":"checkout"}`),
+			Delivery:  &UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"},
+		})
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeNotFound {
+			t.Fatalf("second keyed unsubscribe err = %v, want code %d", err, CodeNotFound)
+		}
+	})
+
+	t.Run("empty_arguments_equivalence", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			stored    json.RawMessage
+			requested json.RawMessage
+		}{
+			{"nil_stored_empty_object_requested", nil, json.RawMessage(`{}`)},
+			{"empty_object_stored_nil_requested", json.RawMessage(`{}`), nil},
+			{"empty_object_stored_null_requested", json.RawMessage(`{}`), json.RawMessage(`null`)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				store, mgr := newStore()
+				store.items["sub-empty"] = SubscriptionRecord{
+					ID: "sub-empty", EventName: EventAlertStateChanged, Arguments: tc.stored,
+					CallbackURL: "https://client.example.com/hook", ExpiresAt: now.Add(time.Hour),
+				}
+				if _, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+					Name:      EventAlertStateChanged,
+					Arguments: tc.requested,
+					Delivery:  &UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"},
+				}); err != nil {
+					t.Fatalf("Unsubscribe: %v", err)
+				}
+				if len(store.items) != 0 {
+					t.Fatalf("remaining items = %d, want 0", len(store.items))
+				}
+			})
+		}
+	})
+
+	t.Run("deletes_all_duplicate_matches", func(t *testing.T) {
+		store, mgr := newStore()
+		for _, id := range []string{"sub-dup-1", "sub-dup-2"} {
+			store.items[id] = SubscriptionRecord{
+				ID: id, EventName: EventAlertStateChanged,
+				CallbackURL: "https://client.example.com/hook", ExpiresAt: now.Add(time.Hour),
+			}
+		}
+		if _, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: &UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"},
+		}); err != nil {
+			t.Fatalf("Unsubscribe: %v", err)
+		}
+		if len(store.items) != 0 {
+			t.Fatalf("remaining items = %d, want 0", len(store.items))
+		}
+	})
+
+	t.Run("validation_errors_avoid_store_calls", func(t *testing.T) {
+		store := &countingListStore{}
+		mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+		mgr.SetSubscriptionStoreForTests(store)
+
+		cases := []struct {
+			name     string
+			params   *UnsubscribeEventsParams
+			wantCode int64
+		}{
+			{"nil_params", nil, jsonrpc.CodeInvalidParams},
+			{"empty_params", &UnsubscribeEventsParams{}, jsonrpc.CodeInvalidParams},
+			{"missing_name", &UnsubscribeEventsParams{Delivery: &UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"}}, jsonrpc.CodeInvalidParams},
+			{"missing_delivery_url", &UnsubscribeEventsParams{Name: EventAlertStateChanged, Delivery: &UnsubscribeDeliveryConfig{}}, jsonrpc.CodeInvalidParams},
+			{"http_url_rejected", &UnsubscribeEventsParams{Name: EventAlertStateChanged, Delivery: &UnsubscribeDeliveryConfig{URL: "http://sentinel.example.com/hook"}}, jsonrpc.CodeInvalidParams},
+			{"malformed_url_rejected", &UnsubscribeEventsParams{Name: EventAlertStateChanged, Delivery: &UnsubscribeDeliveryConfig{URL: "https://sentinel.example.com/%zz"}}, jsonrpc.CodeInvalidParams},
+			{"non_object_arguments", &UnsubscribeEventsParams{Name: EventAlertStateChanged, Arguments: json.RawMessage(`[1,2]`), Delivery: &UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"}}, jsonrpc.CodeInvalidParams},
+			{"non_webhook_mode", &UnsubscribeEventsParams{Name: EventAlertStateChanged, Delivery: &UnsubscribeDeliveryConfig{Mode: DeliveryModePoll, URL: "https://client.example.com/hook"}}, CodeUnsupported},
+		}
+		for _, tc := range cases {
+			_, err := mgr.Unsubscribe(context.Background(), tc.params)
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != tc.wantCode {
+				t.Errorf("%s: err = %v, want code %d", tc.name, err, tc.wantCode)
+				continue
+			}
+			if strings.Contains(rpcErr.Message, "sentinel") {
+				t.Errorf("%s: error leaked URL: %q", tc.name, rpcErr.Message)
+			}
+		}
+		if got := store.calls.Load(); got != 0 {
+			t.Fatalf("ListActive called %d times on invalid params, want 0", got)
+		}
+	})
+
+	t.Run("non_string_or_non_object_key_fields_do_not_fail_unmarshal", func(t *testing.T) {
+		store := &countingListStore{}
+		mgr := NewManager(http.DefaultClient, models.Config{}, nil)
+		mgr.SetSubscriptionStoreForTests(store)
+
+		for _, tc := range []struct {
+			name    string
+			raw     string
+			wantMsg string
+		}{
+			{"non_string_name", `{"name":123,"delivery":{"url":"https://client.example.com/hook"},"_meta":{"note":"sentinel-meta"}}`, "name must be a string"},
+			{"non_object_delivery", `{"name":"last9.alert.state_changed","delivery":"bad","_meta":{"note":"sentinel-meta"}}`, "delivery must be an object with a string url"},
+			{"non_string_delivery_url", `{"name":"last9.alert.state_changed","delivery":{"url":123},"_meta":{"note":"sentinel-meta"}}`, "delivery must be an object with a string url"},
+		} {
+			var params UnsubscribeEventsParams
+			if err := json.Unmarshal([]byte(tc.raw), &params); err != nil {
+				t.Fatalf("%s: Unmarshal failed (SDK would echo _meta): %v", tc.name, err)
+			}
+			if params.Meta["note"] != "sentinel-meta" {
+				t.Fatalf("%s: _meta = %v, want decoded", tc.name, params.Meta)
+			}
+			_, err := mgr.Unsubscribe(context.Background(), &params)
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams || rpcErr.Message != tc.wantMsg {
+				t.Errorf("%s: err = %v, want invalid params %q", tc.name, err, tc.wantMsg)
+			}
+		}
+		if got := store.calls.Load(); got != 0 {
+			t.Fatalf("ListActive called %d times on malformed key fields, want 0", got)
+		}
+	})
+
+	t.Run("read_only_rejects_keyed_unsubscribe_without_store_calls", func(t *testing.T) {
+		store := &countingListStore{}
+		cfg := models.Config{}
+		cfg.ToolFilter.ReadOnly = true
+		mgr := NewManager(http.DefaultClient, cfg, nil)
+		mgr.SetSubscriptionStoreForTests(store)
+
+		_, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: &UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"},
+		})
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeUnsupported {
+			t.Fatalf("read-only err = %v, want code %d", err, CodeUnsupported)
+		}
+		if got := store.calls.Load(); got != 0 {
+			t.Fatalf("ListActive called %d times in read-only mode, want 0", got)
+		}
+	})
+}
+
+func TestUnsubscribeByKeyViaAPISubscriptionStore(t *testing.T) {
+	t.Run("resolves_jsonb_formatted_args_and_deletes_match", func(t *testing.T) {
+		var mu sync.Mutex
+		var deleted []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/mcp_event_subscriptions":
+				_, _ = w.Write([]byte(`{"subscriptions":[` +
+					`{"id":"sub-other","event_name":"last9.alert.state_changed","arguments":{"env":"staging","service_name":"checkout"},"callback_url":"https://client.example.com/hook","status":"active"},` +
+					`{"id":"sub-target","event_name":"last9.alert.state_changed","arguments":{"env":"prod","service_name":"checkout"},"callback_url":"https://client.example.com/hook","status":"active"}` +
+					`]}`))
+			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/mcp_event_subscriptions/"):
+				mu.Lock()
+				deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/mcp_event_subscriptions/"))
+				mu.Unlock()
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+
+		mgr := NewManager(server.Client(), testConfig(server.URL), nil)
+		res, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+			Name:      EventAlertStateChanged,
+			Arguments: json.RawMessage(`{"service_name":"checkout","env":"prod"}`),
+			Delivery:  &UnsubscribeDeliveryConfig{Mode: DeliveryModeWebhook, URL: "https://client.example.com/hook"},
+		})
+		if err != nil || res.ResultType != "complete" {
+			t.Fatalf("Unsubscribe = %+v, %v; want complete", res, err)
+		}
+		if !slices.Equal(deleted, []string{"sub-target"}) {
+			t.Fatalf("deleted IDs = %v, want [sub-target]", deleted)
+		}
+	})
+
+	t.Run("backend_without_subscriptions_returns_unsupported", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server.Close()
+
+		mgr := NewManager(server.Client(), testConfig(server.URL), nil)
+		_, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: &UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"},
+		})
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeUnsupported {
+			t.Fatalf("err = %v, want code %d", err, CodeUnsupported)
+		}
+	})
+
+	t.Run("no_matching_subscription_returns_not_found_without_delete", func(t *testing.T) {
+		var deletes atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/mcp_event_subscriptions" {
+				_, _ = w.Write([]byte(`{"subscriptions":[{"id":"sub-1","event_name":"last9.alert.state_changed","arguments":{},"callback_url":"https://other.example.com/hook","status":"active"}]}`))
+				return
+			}
+			if r.Method == http.MethodDelete {
+				deletes.Add(1)
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server.Close()
+
+		mgr := NewManager(server.Client(), testConfig(server.URL), nil)
+		_, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: &UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"},
+		})
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeNotFound {
+			t.Fatalf("err = %v, want code %d", err, CodeNotFound)
+		}
+		if got := deletes.Load(); got != 0 {
+			t.Fatalf("DELETE calls = %d, want 0", got)
+		}
+	})
+
+	t.Run("concurrent_delete_race_returns_not_found", func(t *testing.T) {
+		var listCalls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/mcp_event_subscriptions":
+				if listCalls.Add(1) == 1 {
+					_, _ = w.Write([]byte(`{"subscriptions":[{"id":"sub-race","event_name":"last9.alert.state_changed","arguments":{},"callback_url":"https://client.example.com/hook","status":"active"}]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"subscriptions":[]}`))
+			case r.Method == http.MethodDelete && r.URL.Path == "/mcp_event_subscriptions/sub-race":
+				w.WriteHeader(http.StatusNotFound)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+
+		mgr := NewManager(server.Client(), testConfig(server.URL), nil)
+		_, err := mgr.Unsubscribe(context.Background(), &UnsubscribeEventsParams{
+			Name:     EventAlertStateChanged,
+			Delivery: &UnsubscribeDeliveryConfig{URL: "https://client.example.com/hook"},
+		})
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != CodeNotFound {
+			t.Fatalf("err = %v, want code %d", err, CodeNotFound)
+		}
+	})
 }
