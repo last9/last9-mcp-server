@@ -194,7 +194,7 @@ func upstreamStatusAdvice(statusCode int) string {
 		return "Check the connection credentials and data access."
 	case http.StatusNotFound:
 		return "The capability may be unavailable or disabled."
-	case http.StatusRequestTimeout:
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
 		return "Request timed out. " + timeoutNarrowingAdvice
 	case http.StatusTooManyRequests:
 		return "Rate limited; wait for a short delay before retrying, then use a narrower time range or more selective filters. Do not retry immediately unchanged."
