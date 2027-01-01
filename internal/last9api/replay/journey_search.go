@@ -36,7 +36,7 @@ type JourneyStep struct {
 	Method      string `json:"method,omitempty"`
 	StatusClass string `json:"status_class,omitempty"`
 	ErrorClass  string `json:"error_class,omitempty"`
-	WithinMS    int64  `json:"within_ms,omitempty"`
+	WithinMS    *int64 `json:"within_ms,omitempty"`
 }
 
 type JourneySearchInput struct {
@@ -134,11 +134,14 @@ func validateJourneyStep(index int, step JourneyStep, windowMS int64) error {
 	if err := validateJourneyStepFields(index, step); err != nil {
 		return err
 	}
-	if step.WithinMS != 0 && index == 0 {
-		return fmt.Errorf("step 0 cannot specify within_ms")
-	}
-	if step.WithinMS < 0 || step.WithinMS > windowMS {
-		return fmt.Errorf("step %d within_ms must be between 0 and the window duration", index)
+	// Omitted within_ms means no gap limit; an explicit 0 means the same timestamp.
+	if step.WithinMS != nil {
+		if index == 0 {
+			return fmt.Errorf("step 0 cannot specify within_ms")
+		}
+		if *step.WithinMS < 0 || *step.WithinMS > windowMS {
+			return fmt.Errorf("step %d within_ms must be between 0 and the window duration", index)
+		}
 	}
 	if !validJourneyMethod(step.Method) {
 		return fmt.Errorf("step %d has invalid method %q", index, step.Method)

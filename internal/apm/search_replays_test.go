@@ -37,9 +37,11 @@ func TestSearchReplaysValidationBeforeRequest(t *testing.T) {
 			a.Steps = []SearchReplayStepArgs{validStep, validStep, validStep, validStep, validStep, validStep}
 		}},
 		{"invalid step kind", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "scroll"}} }},
-		{"negative within_ms", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "error", WithinMS: -1}} }},
+		{"negative within_ms", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "error", WithinMS: new(int64(-1))}}
+		}},
 		{"within_ms over 30 days", func(a *SearchReplaysArgs) {
-			a.Steps = []SearchReplayStepArgs{{Kind: "error", WithinMS: 30*86400*1000 + 1}}
+			a.Steps = []SearchReplayStepArgs{{Kind: "error", WithinMS: new(int64(30*86400*1000 + 1))}}
 		}},
 		{"target over 128 bytes", func(a *SearchReplaysArgs) {
 			a.Steps = []SearchReplayStepArgs{{Kind: "click", Target: strings.Repeat("a", 129)}}
@@ -75,10 +77,14 @@ func TestSearchReplaysValidationBeforeRequest(t *testing.T) {
 		{"anchored top-level alternation", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "^/a|/b$"}} }},
 		{"quantified class unanchored", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "[0-9]+"}} }},
 		{"shorthand regex class", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: `\d+`}} }},
-		{"fully anchored regex", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "^/api/orders$"}} }},
-		{"within_ms on step 0", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", WithinMS: 10}} }},
+		{"fully anchored regex", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "^/api/orders$"}}
+		}},
+		{"within_ms on step 0", func(a *SearchReplaysArgs) {
+			a.Steps = []SearchReplayStepArgs{{Kind: "click", WithinMS: new(int64(10))}}
+		}},
 		{"within_ms over window", func(a *SearchReplaysArgs) {
-			a.Steps = []SearchReplayStepArgs{validStep, {Kind: "error", WithinMS: (a.To-a.From)*1000 + 1}}
+			a.Steps = []SearchReplayStepArgs{validStep, {Kind: "error", WithinMS: new((a.To-a.From)*1000 + 1)}}
 		}},
 		{"fragment in route", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "navigation", Route: "/a#b"}} }},
 		{"leading wildcard", func(a *SearchReplaysArgs) { a.Steps = []SearchReplayStepArgs{{Kind: "click", Target: "*btn"}} }},
@@ -125,7 +131,7 @@ func TestSearchReplaysWireShapeAndResponseShaping(t *testing.T) {
 		To:          100 + 30*86400,
 		Steps: []SearchReplayStepArgs{
 			{Kind: "click", Target: "pay-button"},
-			{Kind: "navigation", Route: "/api/checkout/*", WithinMS: 5000},
+			{Kind: "navigation", Route: "/api/checkout/*", WithinMS: new(int64(5000))},
 			{Kind: "request", Method: "POST", StatusClass: "5xx", Route: "/api/orders"},
 			{Kind: "error", ErrorClass: "TypeError"},
 		},
@@ -301,5 +307,67 @@ func TestSearchReplaysAllowsLiteralSpecialCharsAndMaxTargetBytes(t *testing.T) {
 	}
 	if _, _, err := NewSearchReplaysHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args); err != nil {
 		t.Fatalf("expected valid literal/anchored args to pass, got %v", err)
+	}
+}
+
+// Args are decoded from JSON so an explicit within_ms:0 is distinguishable
+// from an omitted one, as it is for MCP callers.
+func TestSearchReplaysPreservesExplicitZeroWithinMS(t *testing.T) {
+	cases := []struct {
+		name     string
+		second   string
+		wantStep string
+	}{
+		{"omitted", `{"kind":"error"}`, `{"kind":"error"}`},
+		{"zero", `{"kind":"error","within_ms":0}`, `{"kind":"error","within_ms":0}`},
+		{"positive", `{"kind":"error","within_ms":1000}`, `{"kind":"error","within_ms":1000}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var seenBody struct {
+				Steps []json.RawMessage `json:"steps"`
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&seenBody); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				_, _ = w.Write([]byte(`{"sessions":[],"next_cursor":"","truncated":false}`))
+			}))
+			defer srv.Close()
+
+			var args SearchReplaysArgs
+			raw := `{"application":"cart","environment":"test","from":100,"to":111,"steps":[{"kind":"click"},` + tc.second + `]}`
+			if err := json.Unmarshal([]byte(raw), &args); err != nil {
+				t.Fatalf("decode args: %v", err)
+			}
+			if _, _, err := NewSearchReplaysHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(seenBody.Steps) != 2 || string(seenBody.Steps[1]) != tc.wantStep {
+				t.Fatalf("second outgoing step = %s, want %s", seenBody.Steps, tc.wantStep)
+			}
+		})
+	}
+}
+
+func TestSearchReplaysRejectsExplicitZeroWithinMSOnFirstStep(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	var args SearchReplaysArgs
+	raw := `{"application":"cart","environment":"test","from":100,"to":111,"steps":[{"kind":"click","within_ms":0}]}`
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		t.Fatalf("decode args: %v", err)
+	}
+	result, _, err := NewSearchReplaysHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args)
+	if err == nil || result != nil || !strings.Contains(err.Error(), "step 0 cannot specify within_ms") {
+		t.Fatalf("expected step 0 within_ms error, got result=%v err=%v", result, err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected zero upstream requests, got %d", hits.Load())
 	}
 }
