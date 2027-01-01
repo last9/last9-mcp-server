@@ -267,7 +267,7 @@ The NPM route is easier on Windows — no path management.
 | `operation.detail` | `service`, `params.operation` | `params.operation_type`, `params.operation_name`, `params.operation_value`, `params.net_peer_name`, `env`, `params.cluster`, time window |
 | `operation.chart` | `service`, `params.operation`, `params.chart` | `params.signal`, `params.series`, operation identity params, `env`, `params.cluster`, time window |
 | `exceptions.overview`, `exceptions.chart` | none (`params.chart` for chart) | `service`, `env`, `params.operation`, `params.operation_type`, `params.exception_type`, `params.exception_type_ref`, `params.signal`, `params.series`, `params.cluster`, time window |
-| `database.detail`, `database.chart` | `params.db_system`, `params.host` (`params.chart` for chart) | `params.source`, `params.signal`, `params.series`, `params.cluster`, time window |
+| `database.detail`, `database.chart` | `params.db_system`, `params.host`, `params.source` (`params.chart` for chart) | `params.signal`, `params.series`, `params.cluster`, time window |
 | `synthetic.detail`, `synthetic.chart` | `params.check_id` (`params.chart` for chart) | `params.signal`, `params.series`, `params.cluster`, time window |
 | `llm.overview`, `llm.chart` | none (`params.chart` for chart) | `env`, `params.signal`, `params.series`, `params.cluster`, time window |
 | `coding_agents.overview`, `coding_agents.chart` | none (`params.chart` for chart) | `params.agent`, `params.signal`, `params.series`, `params.cluster`, time window |
