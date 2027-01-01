@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 const (
 	defaultMaxToolResponseBytes = 128 * 1024
 	maxToolResponseBytesEnv     = "LAST9_MCP_MAX_RESPONSE_BYTES"
+	truncationKey               = "_truncation"
 )
 
 // TruncationMetadata describes server-side response budget enforcement.
@@ -27,6 +29,12 @@ type TruncationMetadata struct {
 	ItemsReturned    *int   `json:"items_returned,omitempty"`
 	ItemsTotal       *int   `json:"items_total,omitempty"`
 	ContinuationHint string `json:"continuation_hint"`
+}
+
+type textBudget struct {
+	toolName      string
+	originalBytes int
+	maxBytes      int
 }
 
 func resolvedMaxToolResponseBytes() int {
@@ -81,7 +89,7 @@ func enforceContentBudget(content []mcp.Content, maxBytes int, toolName string) 
 		if remaining <= 0 {
 			continue
 		}
-		bounded := enforceTextBudget(tc.Text, remaining, toolName)
+		bounded := enforceTextBudget(tc.Text, textBudget{toolName: toolName, originalBytes: len(tc.Text), maxBytes: remaining})
 		copyTC := *tc
 		copyTC.Text = bounded
 		updated = append(updated, &copyTC)
@@ -90,104 +98,103 @@ func enforceContentBudget(content []mcp.Content, maxBytes int, toolName string) 
 	return updated
 }
 
-func enforceTextBudget(text string, maxBytes int, toolName string) string {
-	if len(text) <= maxBytes {
+func enforceTextBudget(text string, b textBudget) string {
+	if len(text) <= b.maxBytes {
 		return text
 	}
-	trimmed := strings.TrimSpace(text)
-	if strings.HasPrefix(trimmed, "[") {
-		if bounded, ok := truncateJSONArray(trimmed, len(text), maxBytes, toolName); ok {
+	trimmed := []byte(strings.TrimSpace(text))
+	if bytes.HasPrefix(trimmed, []byte("[")) {
+		if bounded, ok := truncateJSONArray(trimmed, b); ok {
 			return bounded
 		}
 	}
-	if strings.HasPrefix(trimmed, "{") {
-		if bounded, ok := truncateJSONObject(trimmed, len(text), maxBytes, toolName); ok {
+	if bytes.HasPrefix(trimmed, []byte("{")) {
+		if bounded, ok := truncateJSONObject(trimmed, b); ok {
 			return bounded
 		}
 	}
-	return truncatePlainText(text, maxBytes, toolName)
+	return truncatePlainText(text, b.maxBytes, b.toolName)
 }
 
-func buildContinuationHint(toolName string, returned, total *int) string {
+func (b textBudget) metadata(returned, total *int) TruncationMetadata {
+	hint := fmt.Sprintf("Response from %s exceeded byte budget. Narrow filters, time range, or limit to inspect remaining data.", b.toolName)
 	if returned != nil && total != nil {
-		return fmt.Sprintf("Showing %d of %d items from %s. Narrow filters, time range, or limit to inspect remaining data.", *returned, *total, toolName)
+		hint = fmt.Sprintf("Showing %d of %d items from %s. Narrow filters, time range, or limit to inspect remaining data.", *returned, *total, b.toolName)
 	}
-	return fmt.Sprintf("Response from %s exceeded byte budget. Narrow filters, time range, or limit to inspect remaining data.", toolName)
+	return TruncationMetadata{
+		Truncated:        true,
+		OriginalBytes:    b.originalBytes,
+		MaxBytes:         b.maxBytes,
+		ItemsReturned:    returned,
+		ItemsTotal:       total,
+		ContinuationHint: hint,
+	}
 }
 
-func truncateJSONArray(raw string, originalBytes, maxBytes int, toolName string) (string, bool) {
-	var items []any
-	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+// Items stay json.RawMessage so kept values reach the client byte-for-byte:
+// decoding into any would round int64 timestamps and IDs through float64.
+func truncateJSONArray(raw []byte, b textBudget) (string, bool) {
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
 		return "", false
 	}
-	total := len(items)
-	prefixCount := sort.Search(total+1, func(n int) bool {
-		if n == 0 {
-			return false
-		}
-		candidate, ok := marshalArrayWithMeta(items[:n], total, originalBytes, maxBytes, toolName)
-		return !ok || len(candidate) > maxBytes
-	}) - 1
-	if prefixCount < 0 {
-		prefixCount = 0
-	}
-	if bounded, ok := marshalArrayWithMeta(items[:prefixCount], total, originalBytes, maxBytes, toolName); ok && len(bounded) <= maxBytes {
-		return bounded, true
-	}
-	return "", false
+	return longestFittingPrefix(items, b, func(kept []json.RawMessage, meta TruncationMetadata) map[string]any {
+		return map[string]any{"items": kept, truncationKey: meta}
+	})
 }
 
-func marshalArrayWithMeta(items []any, total, originalBytes, maxBytes int, toolName string) (string, bool) {
-	returned := len(items)
-	payload := map[string]any{
-		"items": items,
-		"_truncation": TruncationMetadata{
-			Truncated:        true,
-			OriginalBytes:    originalBytes,
-			ReturnedBytes:    0,
-			MaxBytes:         maxBytes,
-			ItemsReturned:    &returned,
-			ItemsTotal:       &total,
-			ContinuationHint: buildContinuationHint(toolName, &returned, &total),
-		},
-	}
-	return finalizeBudgetJSON(payload, maxBytes)
-}
-
-func truncateJSONObject(raw string, originalBytes, maxBytes int, toolName string) (string, bool) {
-	var obj map[string]any
-	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+func truncateJSONObject(raw []byte, b textBudget) (string, bool) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
 		return "", false
 	}
-	arrayKey, arrayItems := largestArrayField(obj)
-	if arrayKey != "" {
-		total := len(arrayItems)
-		prefixCount := sort.Search(total+1, func(n int) bool {
-			if n == 0 {
-				return false
-			}
-			candidate, ok := marshalObjectWithArrayMeta(obj, arrayKey, arrayItems[:n], total, originalBytes, maxBytes, toolName)
-			return !ok || len(candidate) > maxBytes
-		}) - 1
-		if prefixCount < 0 {
-			prefixCount = 0
-		}
-		if bounded, ok := marshalObjectWithArrayMeta(obj, arrayKey, arrayItems[:prefixCount], total, originalBytes, maxBytes, toolName); ok && len(bounded) <= maxBytes {
+	if key, items := largestArrayField(obj); key != "" {
+		bounded, ok := longestFittingPrefix(items, b, func(kept []json.RawMessage, meta TruncationMetadata) map[string]any {
+			payload := objectPayload(obj, meta)
+			payload[key] = kept
+			return payload
+		})
+		if ok {
 			return bounded, true
 		}
 	}
-	return truncateObjectStrings(obj, originalBytes, maxBytes, toolName)
+	return truncateObjectStrings(obj, b)
 }
 
-func largestArrayField(obj map[string]any) (string, []any) {
-	bestKey := ""
-	var bestItems []any
+func longestFittingPrefix(items []json.RawMessage, b textBudget, build func([]json.RawMessage, TruncationMetadata) map[string]any) (string, bool) {
+	total := len(items)
+	render := func(n int) (string, bool) {
+		returned := n
+		return finalizeBudgetJSON(build(items[:n], b.metadata(&returned, &total)), b.maxBytes)
+	}
+	n := sort.Search(total+1, func(n int) bool {
+		_, ok := render(n)
+		return !ok
+	}) - 1
+	if n < 0 {
+		return "", false
+	}
+	return render(n)
+}
+
+func objectPayload(obj map[string]json.RawMessage, meta TruncationMetadata) map[string]any {
+	payload := make(map[string]any, len(obj)+1)
 	for k, v := range obj {
-		if k == "_truncation" {
+		payload[k] = v
+	}
+	payload[truncationKey] = meta
+	return payload
+}
+
+func largestArrayField(obj map[string]json.RawMessage) (string, []json.RawMessage) {
+	bestKey := ""
+	var bestItems []json.RawMessage
+	for k, v := range obj {
+		if k == truncationKey || !bytes.HasPrefix(bytes.TrimSpace(v), []byte("[")) {
 			continue
 		}
-		arr, ok := v.([]any)
-		if ok && len(arr) > len(bestItems) {
+		var arr []json.RawMessage
+		if json.Unmarshal(v, &arr) == nil && len(arr) > len(bestItems) {
 			bestKey = k
 			bestItems = arr
 		}
@@ -195,80 +202,65 @@ func largestArrayField(obj map[string]any) (string, []any) {
 	return bestKey, bestItems
 }
 
-func marshalObjectWithArrayMeta(obj map[string]any, arrayKey string, items []any, total, originalBytes, maxBytes int, toolName string) (string, bool) {
-	cloned := make(map[string]any, len(obj)+1)
-	for k, v := range obj {
-		cloned[k] = v
-	}
-	cloned[arrayKey] = items
-	returned := len(items)
-	cloned["_truncation"] = TruncationMetadata{
-		Truncated:        true,
-		OriginalBytes:    originalBytes,
-		ReturnedBytes:    0,
-		MaxBytes:         maxBytes,
-		ItemsReturned:    &returned,
-		ItemsTotal:       &total,
-		ContinuationHint: buildContinuationHint(toolName, &returned, &total),
-	}
-	return finalizeBudgetJSON(cloned, maxBytes)
-}
-
-func truncateObjectStrings(obj map[string]any, originalBytes, maxBytes int, toolName string) (string, bool) {
-	cloned := make(map[string]any, len(obj)+1)
-	for k, v := range obj {
-		cloned[k] = v
-	}
-	cloned["_truncation"] = TruncationMetadata{
-		Truncated:        true,
-		OriginalBytes:    originalBytes,
-		ReturnedBytes:    0,
-		MaxBytes:         maxBytes,
-		ContinuationHint: buildContinuationHint(toolName, nil, nil),
-	}
+func truncateObjectStrings(obj map[string]json.RawMessage, b textBudget) (string, bool) {
+	payload := objectPayload(obj, b.metadata(nil, nil))
+	strs := stringFields(obj)
 	for range 8 {
-		candidate, ok := finalizeBudgetJSON(cloned, maxBytes)
-		if ok && len(candidate) <= maxBytes {
+		for k, s := range strs {
+			payload[k] = s
+		}
+		candidate, ok := finalizeBudgetJSON(payload, b.maxBytes)
+		if ok {
 			return candidate, true
 		}
-		longestKey, longestVal := longestStringField(cloned)
-		if longestKey == "" || len(longestVal) <= 32 {
+		longestKey := longestStringField(strs)
+		if longestKey == "" || len(strs[longestKey]) <= 32 {
 			break
 		}
-		cloned[longestKey] = trimUTF8Bytes(longestVal, len(longestVal)/2)
+		strs[longestKey] = trimUTF8Bytes(strs[longestKey], len(strs[longestKey])/2)
 	}
 	return "", false
 }
 
-func longestStringField(obj map[string]any) (string, string) {
-	bestKey := ""
-	bestVal := ""
+func stringFields(obj map[string]json.RawMessage) map[string]string {
+	strs := make(map[string]string)
 	for k, v := range obj {
-		if k == "_truncation" {
-			continue
-		}
-		if s, ok := v.(string); ok && len(s) > len(bestVal) {
-			bestKey = k
-			bestVal = s
+		var s string
+		if k != truncationKey && json.Unmarshal(v, &s) == nil {
+			strs[k] = s
 		}
 	}
-	return bestKey, bestVal
+	return strs
 }
 
-func finalizeBudgetJSON(payload map[string]any, maxBytes int) (string, bool) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return "", false
-	}
-	if meta, ok := payload["_truncation"].(TruncationMetadata); ok {
-		meta.ReturnedBytes = len(raw)
-		payload["_truncation"] = meta
-		raw, err = json.Marshal(payload)
-		if err != nil {
-			return "", false
+func longestStringField(strs map[string]string) string {
+	bestKey := ""
+	for k, s := range strs {
+		if len(s) > len(strs[bestKey]) {
+			bestKey = k
 		}
 	}
-	return string(raw), len(raw) <= maxBytes
+	return bestKey
+}
+
+// returned_bytes counts its own digits, so re-encode until the length settles.
+func finalizeBudgetJSON(payload map[string]any, maxBytes int) (string, bool) {
+	meta, _ := payload[truncationKey].(TruncationMetadata)
+	for range 4 {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(payload); err != nil {
+			return "", false
+		}
+		raw := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+		if meta.ReturnedBytes == len(raw) {
+			return string(raw), len(raw) <= maxBytes
+		}
+		meta.ReturnedBytes = len(raw)
+		payload[truncationKey] = meta
+	}
+	return "", false
 }
 
 func truncatePlainText(text string, maxBytes int, toolName string) string {

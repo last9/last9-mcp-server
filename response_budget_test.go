@@ -167,6 +167,35 @@ func TestResolvedMaxToolResponseBytes(t *testing.T) {
 	}
 }
 
+func TestResponseBudgetTrimsLongestStringFieldInObject(t *testing.T) {
+	raw := `{"trace_id_num":1767225600123456789,"summary":"` + strings.Repeat("s", 5000) + `"}`
+	const budget = 1024
+	handler := withResponseBudget("get_trace", budget, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: raw}}}, nil, nil
+	})
+	res, _, err := handler(context.Background(), nil, struct{}{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := res.Content[0].(*mcp.TextContent).Text
+	if len(got) > budget {
+		t.Fatalf("got %d bytes > budget %d", len(got), budget)
+	}
+	if !strings.Contains(got, `"trace_id_num":1767225600123456789`) {
+		t.Fatalf("non-string field was rewritten: %s", got)
+	}
+	var decoded struct {
+		Summary    string             `json:"summary"`
+		Truncation TruncationMetadata `json:"_truncation"`
+	}
+	if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if decoded.Summary == "" || len(decoded.Summary) >= 5000 || !decoded.Truncation.Truncated {
+		t.Fatalf("unexpected string truncation: len=%d meta=%+v", len(decoded.Summary), decoded.Truncation)
+	}
+}
+
 func TestResponseBudgetPreservesItemBytesWhenTruncating(t *testing.T) {
 	item := `{"timestamp":1767225600123456789,"body":"` + strings.Repeat("x", 80) + `"}`
 	items := strings.Repeat(item+",", 199) + item
