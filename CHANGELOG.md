@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Log index lookups by ID (`get_logs`, `get_service_logs`, `get_log_attributes`, `get_log_patterns`, `get_service_profile`, dashboard preview/validation) no longer wait up to 60 seconds for an index created or rehydrated after the list was cached: a cached list that lacks the requested index, or shows its rehydration as not yet `success`, is fetched again (#1019).
 
+### Changed
+- Cut per-request overhead on the tool-call and stdio paths without changing tool schemas, error text or middleware order: tool argument middleware dispatches by tool name instead of running every tool's check, argument key sets and integer checks no longer rebuild per call, `get_service_logs` service-name retries skip JSON round-trips, and stdio reads decode each line once with the SDK's decoder (instead of four parses) through a 64 KiB buffer (#1013).
+
 ## [0.29.0] - 2026-12-31
 
 ### Added
