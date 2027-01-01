@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,8 +18,10 @@ import (
 	"last9-mcp/internal/last9api"
 )
 
+// Moving to a new contract version updates all three constants together.
 const (
-	subscriptionContractPath = "../../../contracts/mcp-event-subscriptions-v1.json"
+	subscriptionContractPath    = "../../../contracts/mcp-event-subscriptions-v1.json"
+	subscriptionContractVersion = "mcp-event-subscriptions/v1"
 	// The API vendors the same file and pins the same hash, so neither side can
 	// change the shape alone. Update both together.
 	subscriptionContractSHA256 = "593e657c1852f62d275de9ce0427316e27b4d68d986c874441d05c649c4dd227"
@@ -51,8 +54,8 @@ func loadSubscriptionContract(t *testing.T) subscriptionContract {
 	if err := json.Unmarshal(b, &c); err != nil {
 		t.Fatal(err)
 	}
-	if c.ContractVersion != "mcp-event-subscriptions/v1" {
-		t.Fatalf("contract_version = %q", c.ContractVersion)
+	if c.ContractVersion != subscriptionContractVersion {
+		t.Fatalf("contract_version = %q, want %q", c.ContractVersion, subscriptionContractVersion)
 	}
 	return c
 }
@@ -98,7 +101,7 @@ func TestSubscriptionContractIsPinned(t *testing.T) {
 	}
 	sum := sha256.Sum256(b)
 	if got := hex.EncodeToString(sum[:]); got != subscriptionContractSHA256 {
-		t.Fatalf("contracts/mcp-event-subscriptions-v1.json sha256 = %s; changing it is a breaking change for the API, which pins %s", got, subscriptionContractSHA256)
+		t.Fatalf("%s sha256 = %s; changing it is a breaking change for the API, which pins %s", filepath.Base(subscriptionContractPath), got, subscriptionContractSHA256)
 	}
 }
 

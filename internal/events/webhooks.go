@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,13 +57,18 @@ type SubscriptionRecord struct {
 	DeliveryStatus       string
 	LastDeliveredAt      string
 	LastError            string
+	FailedSince          string
 	FailureCount         int
 	NextRetryAt          time.Time
+	CallerOwner          string
 	AuthorizationContext string
 	// revision identifies one stored version of the subscription in
 	// MemorySubscriptionStore, so a delivery that began before a refresh
 	// does not record its outcome on the replacement.
 	revision uint64
+	// preserveCursor is true when the caller omitted cursor/since, so
+	// CreateOrRefresh keeps stored progress even across concurrent creates.
+	preserveCursor bool
 }
 
 // SubscriptionStore persists and delivers webhook subscriptions.
@@ -150,6 +156,11 @@ func (s *APISubscriptionStore) Delete(ctx context.Context, id string) error {
 	err := apievents.DeleteSubscription(ctx, s.client(), id)
 	if isNotFound(err) {
 		return s.notFoundCause(ctx)
+	}
+	// The backend rejects a malformed id with 400; no subscription can have it.
+	var upstreamErr *utils.UpstreamHTTPError
+	if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusBadRequest {
+		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 	}
 	if cause, ok := unknownWriteOutcome(err); ok {
 		recovery := fmt.Sprintf("Retry events/unsubscribe with id %q; \"subscription not found\" then confirms it was removed.", id)
@@ -248,6 +259,11 @@ type MemorySubscriptionStore struct {
 	revisions  uint64
 	httpClient *http.Client
 	now        func() time.Time
+
+	// Per subscription, the webhook-id sent for each event since the cursor last
+	// advanced: a failure resends the whole batch, and SEP-3415 retries keep their
+	// webhook-id. maxPollOccurrences bounds each map.
+	messageIDs map[string]map[string]string
 }
 
 // NewMemorySubscriptionStore builds an in-memory webhook store with SSRF-safe delivery.
@@ -256,6 +272,7 @@ func NewMemorySubscriptionStore() *MemorySubscriptionStore {
 		items:      map[string]SubscriptionRecord{},
 		httpClient: newLocalWebhookClient(),
 		now:        func() time.Time { return utils.Now().UTC() },
+		messageIDs: map[string]map[string]string{},
 	}
 }
 
@@ -264,36 +281,165 @@ func (s *MemorySubscriptionStore) SetHTTPClientForTests(client *http.Client) {
 	s.httpClient = client
 }
 
-func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record SubscriptionRecord) (SubscriptionRecord, error) {
-	if record.ID == "" {
-		s.mu.Lock()
+type subscriptionKey struct {
+	callerOwner   string
+	callbackURL   string
+	eventName     string
+	canonicalArgs string
+}
+
+func (s *MemorySubscriptionStore) activeRecord(id string) (SubscriptionRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeLocked(id)
+}
+
+func (s *MemorySubscriptionStore) findActiveByKey(key subscriptionKey) (SubscriptionRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.findActiveByKeyLocked(key)
+}
+
+func (s *MemorySubscriptionStore) findActiveByKeyLocked(key subscriptionKey) (SubscriptionRecord, bool) {
+	baseID := deriveSubscriptionID(key.callerOwner, key.callbackURL, key.eventName, key.canonicalArgs)
+	if item, ok := s.activeLocked(baseID); ok && item.CallerOwner == key.callerOwner && webhookSubscriptionKeyMatch(item, key.callbackURL, key.eventName, key.canonicalArgs) {
+		return item, true
+	}
+	ids := make([]string, 0, len(s.items))
+	for id := range s.items {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if item, ok := s.activeLocked(id); ok && item.CallerOwner == key.callerOwner && webhookSubscriptionKeyMatch(item, key.callbackURL, key.eventName, key.canonicalArgs) {
+			return item, true
+		}
+	}
+	return SubscriptionRecord{}, false
+}
+
+func (s *MemorySubscriptionStore) allocateSubscriptionIDLocked(key subscriptionKey) string {
+	baseID := deriveSubscriptionID(key.callerOwner, key.callbackURL, key.eventName, key.canonicalArgs)
+	if _, occupied := s.activeLocked(baseID); !occupied {
+		return baseID
+	}
+	for {
 		s.seq++
-		record.ID = fmt.Sprintf("sub-%d", s.seq)
-		s.mu.Unlock()
+		candidate := fmt.Sprintf("%s_%d", baseID, s.seq)
+		if _, occupied := s.activeLocked(candidate); !occupied {
+			return candidate
+		}
+	}
+}
+
+// keyedTargetLocked returns the ID a no-ID subscribe for key commits under:
+// the key's active subscription, else verifiedID while still free, else a
+// fresh ID. Callers must hold s.mu.
+func (s *MemorySubscriptionStore) keyedTargetLocked(key subscriptionKey, verifiedID string) (string, SubscriptionRecord, bool) {
+	if current, ok := s.findActiveByKeyLocked(key); ok {
+		return current.ID, current, true
+	}
+	if verifiedID != "" {
+		if _, occupied := s.activeLocked(verifiedID); !occupied {
+			return verifiedID, SubscriptionRecord{}, false
+		}
+	}
+	return s.allocateSubscriptionIDLocked(key), SubscriptionRecord{}, false
+}
+
+// maxKeyedVerifyAttempts bounds re-verification while overlapping subscribes
+// for one key keep moving its ID between verification and commit.
+const maxKeyedVerifyAttempts = 3
+
+func (s *MemorySubscriptionStore) CreateOrRefresh(ctx context.Context, record SubscriptionRecord) (SubscriptionRecord, error) {
+	canonicalArgs, err := canonicalizeArguments(record.Arguments)
+	if err != nil {
+		return SubscriptionRecord{}, NewEventsError(CodeInvalidParams, err.Error())
+	}
+	key := subscriptionKey{
+		callerOwner:   record.CallerOwner,
+		callbackURL:   record.CallbackURL,
+		eventName:     record.EventName,
+		canonicalArgs: canonicalArgs,
+	}
+	explicitID := record.ID != ""
+	suppliedSecret := record.Secret
+	var existing SubscriptionRecord
+	var hasExisting bool
+	s.mu.Lock()
+	if explicitID {
+		existing, hasExisting = s.activeLocked(record.ID)
 	} else {
-		s.mu.Lock()
-		existing, ok := s.items[record.ID]
-		s.mu.Unlock()
-		if !ok {
-			return SubscriptionRecord{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
-		}
-		if record.Secret == "" {
-			record.Secret = existing.Secret
-		}
+		record.ID, existing, hasExisting = s.keyedTargetLocked(key, "")
 	}
-	if record.Secret == "" {
-		return SubscriptionRecord{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "webhook secret is required"}
-	}
-	if err := s.verifyChallenge(ctx, record); err != nil {
-		return SubscriptionRecord{}, NewEventsError(CodeCallbackEndpointError, err.Error(), map[string]string{"reason": "challenge_failed"})
+	s.mu.Unlock()
+	if explicitID && !hasExisting {
+		return SubscriptionRecord{}, NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 	}
 	if record.ExpiresAt.IsZero() {
 		record.ExpiresAt = s.now().Add(time.Hour)
 	}
 	record.RefreshBefore = record.ExpiresAt.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
-	record.DeliveryStatus = "healthy"
 
-	s.mu.Lock()
+	// The receiver keys the secret by the X-MCP-Subscription-Id it verified, so
+	// commit only under that ID: if an overlapping subscribe moved the key's ID
+	// meanwhile, verify again under the new one.
+	for attempt := 1; ; attempt++ {
+		record.Secret = suppliedSecret
+		if hasExisting && record.Secret == "" {
+			record.Secret = existing.Secret
+		}
+		if _, err := validateStandardWebhookSecret(record.Secret); err != nil {
+			return SubscriptionRecord{}, NewEventsError(CodeInvalidParams, err.Error())
+		}
+		if err := s.verifyChallenge(ctx, record); err != nil {
+			return SubscriptionRecord{}, NewEventsError(CodeCallbackEndpointError, err.Error(), map[string]string{"reason": "challenge_failed"})
+		}
+
+		s.mu.Lock()
+		if explicitID {
+			existing, hasExisting = s.activeLocked(record.ID)
+			break
+		}
+		var target string
+		target, existing, hasExisting = s.keyedTargetLocked(key, record.ID)
+		if target == record.ID {
+			break
+		}
+		s.mu.Unlock()
+		if attempt == maxKeyedVerifyAttempts {
+			return SubscriptionRecord{}, fmt.Errorf("subscription %q changed during verification; retry events/subscribe", record.ID)
+		}
+		record.ID = target
+	}
+	current, stillActive := existing, hasExisting
+	if stillActive {
+		sameEvent := current.EventName == record.EventName
+		if sameEvent && (record.preserveCursor || record.Cursor == "") {
+			if current.Cursor != "" || record.Cursor == "" {
+				record.Cursor = current.Cursor
+			}
+		} else if !sameEvent || record.Cursor != current.Cursor {
+			delete(s.messageIDs, record.ID)
+		}
+		if record.CallbackURL == current.CallbackURL {
+			if current.DeliveryStatus == "" {
+				record.DeliveryStatus = "healthy"
+			} else {
+				record.DeliveryStatus = current.DeliveryStatus
+			}
+			record.LastDeliveredAt = current.LastDeliveredAt
+			record.LastError = current.LastError
+			record.FailedSince = current.FailedSince
+			record.FailureCount = current.FailureCount
+			record.NextRetryAt = current.NextRetryAt
+		} else {
+			record.DeliveryStatus = "healthy"
+		}
+	} else {
+		record.DeliveryStatus = "healthy"
+	}
+	record.preserveCursor = false
 	s.revisions++
 	record.revision = s.revisions
 	s.items[record.ID] = record
@@ -308,6 +454,7 @@ func (s *MemorySubscriptionStore) Delete(_ context.Context, id string) error {
 		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
 	}
 	delete(s.items, id)
+	delete(s.messageIDs, id)
 	return nil
 }
 
@@ -333,6 +480,7 @@ func (s *MemorySubscriptionStore) activeLocked(id string) (SubscriptionRecord, b
 	}
 	if item.ExpiresAt.Before(s.now()) {
 		delete(s.items, id)
+		delete(s.messageIDs, id)
 		return SubscriptionRecord{}, false
 	}
 	return item, true
@@ -344,7 +492,11 @@ func (s *MemorySubscriptionStore) Deliver(ctx context.Context, record Subscripti
 	if err != nil {
 		return err
 	}
-	_, err = s.postSigned(ctx, record, occurrence.EventID, body)
+	msgID, err := s.deliveryMessageID(record.ID, occurrence.EventID)
+	if err != nil {
+		return err
+	}
+	_, err = s.postSigned(ctx, record, msgID, body)
 	s.recordDelivery(record, err)
 	return err
 }
@@ -362,18 +514,42 @@ func (s *MemorySubscriptionStore) recordDelivery(sent SubscriptionRecord, delive
 		}
 		return "healthy"
 	}
+	nowStr := s.now().UTC().Format(time.RFC3339)
 	if deliveryErr != nil {
 		item.DeliveryStatus = "failing"
 		item.LastError = deliveryErr.Error()
 		item.FailureCount++
+		if item.FailedSince == "" {
+			item.FailedSince = nowStr
+		}
 	} else {
 		item.DeliveryStatus = "healthy"
 		item.LastError = ""
 		item.FailureCount = 0
-		item.LastDeliveredAt = s.now().UTC().Format(time.RFC3339)
+		item.FailedSince = ""
+		item.LastDeliveredAt = nowStr
 	}
 	s.items[sent.ID] = item
 	return item.DeliveryStatus
+}
+
+// deliveryMessageID returns the webhook-id already sent for this event since the
+// cursor last advanced, or records a fresh one.
+func (s *MemorySubscriptionStore) deliveryMessageID(subscriptionID, eventID string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if msgID, ok := s.messageIDs[subscriptionID][eventID]; ok {
+		return msgID, nil
+	}
+	msgID, err := randomWebhookMessageID("msg")
+	if err != nil {
+		return "", err
+	}
+	if s.messageIDs[subscriptionID] == nil {
+		s.messageIDs[subscriptionID] = map[string]string{}
+	}
+	s.messageIDs[subscriptionID][eventID] = msgID
+	return msgID, nil
 }
 
 func (s *MemorySubscriptionStore) CommitCursor(_ context.Context, record SubscriptionRecord, nextCursor string) error {
@@ -385,6 +561,8 @@ func (s *MemorySubscriptionStore) CommitCursor(_ context.Context, record Subscri
 	}
 	item.Cursor = nextCursor
 	s.items[record.ID] = item
+	// Events before the new cursor are never resent.
+	delete(s.messageIDs, record.ID)
 	return nil
 }
 
@@ -395,14 +573,17 @@ func (s *MemorySubscriptionStore) verifyChallenge(ctx context.Context, record Su
 	}
 	challenge := hex.EncodeToString(tokenBytes)
 	body, err := json.Marshal(map[string]string{
-		"type":           "challenge",
-		"challenge":      challenge,
-		"subscriptionId": record.ID,
+		"type":      "verification",
+		"challenge": challenge,
 	})
 	if err != nil {
 		return err
 	}
-	respBody, err := s.postSigned(ctx, record, "challenge-"+record.ID, body)
+	msgID, err := randomWebhookMessageID("msg_verification")
+	if err != nil {
+		return err
+	}
+	respBody, err := s.postSigned(ctx, record, msgID, body)
 	if err != nil {
 		return fmt.Errorf("webhook challenge failed: %w", err)
 	}
@@ -469,8 +650,18 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if err := validateHTTPSCallbackURL(params.Delivery.URL); err != nil {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
 	}
+	if _, err := validateStandardWebhookSecret(params.Delivery.Secret); err != nil {
+		return nil, NewEventsError(CodeInvalidParams, err.Error())
+	}
 	if _, err := ValidateEventArguments(descriptor, params.Arguments); err != nil {
 		return nil, NewEventsError(CodeInvalidParams, err.Error(), argumentValidationErrorData(descriptor))
+	}
+	if params.MaxAgeMs < 0 {
+		return nil, NewEventsError(CodeInvalidParams, "maxAgeMs must be non-negative")
+	}
+	canonicalArgs, err := canonicalizeArguments(params.Arguments)
+	if err != nil {
+		return nil, NewEventsError(CodeInvalidParams, err.Error())
 	}
 
 	initialCursor := ""
@@ -482,50 +673,103 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 	if initialCursor != "" && rawSince != "" {
 		return nil, NewEventsError(CodeInvalidParams, "cursor and since cannot be used together")
 	}
-	if initialCursor == "" {
-		started, err := m.startingCursor(ctx, descriptor, rawSince, params)
-		if err != nil {
-			return nil, err
+
+	callbackURL := strings.TrimSpace(params.Delivery.URL)
+	subID := strings.TrimSpace(params.ID)
+	callerOwner, err := m.cursorOwner(ctx)
+	if err != nil {
+		return nil, err
+	}
+	explicitPosition := initialCursor != "" || rawSince != ""
+	preserveCursor := !explicitPosition
+	reusedCursor := false
+	if subID == "" {
+		if _, isAPI := m.store.(*APISubscriptionStore); isAPI {
+			existingSub, found, err := m.findMatchingSubscription(ctx, callbackURL, params.Name, canonicalArgs)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				subID = existingSub.ID
+				if !explicitPosition && existingSub.Cursor != "" {
+					initialCursor = existingSub.Cursor
+					reusedCursor = true
+				}
+			}
 		}
-		initialCursor = started
-	} else {
-		_, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, m.now(), m.cursorOwner(ctx))
-		if err != nil {
-			return nil, err
+	}
+	if mem, isMem := m.store.(*MemorySubscriptionStore); isMem && !explicitPosition {
+		var (
+			existingSub SubscriptionRecord
+			found       bool
+		)
+		if subID != "" {
+			existingSub, found = mem.activeRecord(subID)
+		} else {
+			existingSub, found = mem.findActiveByKey(subscriptionKey{
+				callerOwner:   callerOwner,
+				callbackURL:   callbackURL,
+				eventName:     params.Name,
+				canonicalArgs: canonicalArgs,
+			})
 		}
-		if expired {
-			truncated = true
-			started, err := m.startingCursor(ctx, descriptor, "", params)
+		if found && existingSub.EventName == params.Name && existingSub.Cursor != "" {
+			initialCursor = existingSub.Cursor
+			reusedCursor = true
+		}
+	}
+
+	if !reusedCursor {
+		if initialCursor == "" {
+			started, err := m.startingCursor(ctx, descriptor, rawSince, params)
 			if err != nil {
 				return nil, err
 			}
 			initialCursor = started
+		} else {
+			now := m.now()
+			state, expired, err := m.decodeCursorForOwner(initialCursor, params.Name, now, callerOwner)
+			if err != nil {
+				return nil, err
+			}
+			// SEP-3415 lets a server honor a maxAgeMs floor past the cursor by
+			// resetting to now and reporting the gap, as for an expired cursor.
+			pastFloor := params.MaxAgeMs > 0 && cursorPosition(state).Before(maxAgeFloor(now, params.MaxAgeMs))
+			if expired || pastFloor {
+				truncated = true
+				started, err := m.startingCursor(ctx, descriptor, "", params)
+				if err != nil {
+					return nil, err
+				}
+				initialCursor = started
+			}
 		}
-	}
-	initialCursor, err := m.durableCursor(initialCursor, params.Name)
-	if err != nil {
-		return nil, err
+		initialCursor, err = m.durableCursor(initialCursor, params.Name)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	ttlMs := params.TTLMs
 	if ttlMs <= 0 {
 		ttlMs = defaultSubscriptionTTLMs
 	}
-	callbackURL := strings.TrimSpace(params.Delivery.URL)
 	sealed, err := m.authorizationContext(ctx, callbackURL)
 	if err != nil {
 		return nil, err
 	}
 	requestedExpiry := m.now().Add(time.Duration(ttlMs) * time.Millisecond)
 	saved, err := m.store.CreateOrRefresh(ctx, SubscriptionRecord{
-		ID:                   strings.TrimSpace(params.ID),
+		ID:                   subID,
 		EventName:            params.Name,
 		Arguments:            params.Arguments,
 		CallbackURL:          callbackURL,
 		Secret:               strings.TrimSpace(params.Delivery.Secret),
 		Cursor:               initialCursor,
 		ExpiresAt:            requestedExpiry,
+		CallerOwner:          callerOwner,
 		AuthorizationContext: sealed,
+		preserveCursor:       preserveCursor,
 	})
 	if err != nil {
 		return nil, err
@@ -545,7 +789,7 @@ func (m *Manager) Subscribe(ctx context.Context, params *SubscribeEventsParams) 
 		RefreshBefore:       saved.RefreshBefore,
 		Cursor:              &cursorCopy,
 		Truncated:           truncated,
-		DeliveryStatus:      saved.DeliveryStatus,
+		DeliveryStatus:      buildDeliveryStatus(saved),
 		EffectiveTTLMs:      effectiveTTLMs,
 		CappedByTokenExpiry: cappedByTokenExpiry,
 	}, nil
@@ -562,11 +806,15 @@ func (m *Manager) startingCursor(ctx context.Context, descriptor EventDescriptor
 		}
 		return *polled.Cursor, nil
 	}
+	owner, err := m.cursorOwner(ctx)
+	if err != nil {
+		return "", err
+	}
 	now := m.now().UTC()
 	state := cursorState{
 		Version: cursorVersion,
 		Event:   params.Name,
-		Owner:   m.cursorOwner(ctx),
+		Owner:   owner,
 		SinceMs: now.UnixMilli(),
 		State:   map[string]string{},
 	}
@@ -731,6 +979,16 @@ func (s *APISubscriptionStore) Test(ctx context.Context, id string) (TestEventRe
 	if isNotFound(err) {
 		return TestEventResult{}, s.notFoundCause(ctx)
 	}
+	var deliveryFailed *apievents.TestDeliveryFailedError
+	if errors.As(err, &deliveryFailed) {
+		return TestEventResult{
+			ResultType:     "complete",
+			Delivered:      false,
+			SubscriptionID: id,
+			DeliveryStatus: "failing",
+			Error:          deliveryFailed.Reason,
+		}, nil
+	}
 	if cause, ok := unknownWriteOutcome(err); ok {
 		recovery := fmt.Sprintf("Check events/subscriptions/list for subscription %q and the callback's received events before retrying; a retry sends a fresh synthetic event.", id)
 		return TestEventResult{}, uncertainWriteError("events/test", cause, recovery)
@@ -787,25 +1045,89 @@ func (s *MemorySubscriptionStore) Test(ctx context.Context, id string) (TestEven
 	return res, nil
 }
 
-// Unsubscribe removes an active webhook subscription.
+// Unsubscribe removes an active webhook subscription by id or by (name, arguments, delivery.url).
 func (m *Manager) Unsubscribe(ctx context.Context, params *UnsubscribeEventsParams) (*UnsubscribeEventsResult, error) {
 	if m.cfg.ToolFilter.ReadOnly {
 		return nil, WebhookReadOnlyError()
 	}
 	if params == nil {
-		return nil, errMissingSubscriptionID
+		return nil, errMissingUnsubscribeTarget
 	}
-	id, err := requiredSubscriptionID(params.ID, params.idNotString)
+	if params.idNotString || strings.TrimSpace(params.ID) != "" {
+		id, err := requiredSubscriptionID(params.ID, params.idNotString)
+		if err != nil {
+			return nil, err
+		}
+		if err := m.store.Delete(ctx, id); err != nil {
+			return nil, err
+		}
+		return &UnsubscribeEventsResult{ResultType: "complete"}, nil
+	}
+	key, err := parseUnsubscribeKey(params)
 	if err != nil {
 		return nil, err
 	}
-	if err := m.store.Delete(ctx, id); err != nil {
+	if err := m.deleteMatchingSubscriptions(ctx, key); err != nil {
 		return nil, err
 	}
 	return &UnsubscribeEventsResult{ResultType: "complete"}, nil
 }
 
-var errMissingSubscriptionID = &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id"}
+// findMatchingSubscription returns the caller's subscription with this key, or
+// false when the listing succeeded without a match. A failed listing is an error,
+// never an empty match: it does not prove the subscription is absent.
+func (m *Manager) findMatchingSubscription(ctx context.Context, callbackURL, eventName, canonicalArgs string) (SubscriptionRecord, bool, error) {
+	subs, err := m.store.ListActive(ctx)
+	if err != nil {
+		return SubscriptionRecord{}, false, err
+	}
+	for _, sub := range subs {
+		if webhookSubscriptionKeyMatch(sub, callbackURL, eventName, canonicalArgs) && m.subscriptionMatchesCaller(ctx, sub) {
+			return sub, true, nil
+		}
+	}
+	return SubscriptionRecord{}, false, nil
+}
+
+func (m *Manager) subscriptionMatchesCaller(ctx context.Context, sub SubscriptionRecord) bool {
+	if sub.CallerOwner == "" && sub.AuthorizationContext == "" {
+		return false
+	}
+	owner, err := m.cursorOwner(ctx)
+	if err != nil {
+		return false
+	}
+	if sub.CallerOwner != "" {
+		return sub.CallerOwner == owner
+	}
+	subCtx, err := m.subscriptionContext(ctx, sub)
+	if err != nil {
+		return false
+	}
+	subOwner, err := m.cursorOwner(subCtx)
+	if err != nil {
+		return false
+	}
+	return subOwner == owner
+}
+
+func (m *Manager) subscriptionMatchesCallerForUnsubscribe(ctx context.Context, sub SubscriptionRecord) bool {
+	if sub.CallerOwner == "" && sub.AuthorizationContext == "" {
+		return true
+	}
+	return m.subscriptionMatchesCaller(ctx, sub)
+}
+
+type unsubscribeKey struct {
+	name          string
+	callbackURL   string
+	canonicalArgs string
+}
+
+var (
+	errMissingSubscriptionID    = &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id"}
+	errMissingUnsubscribeTarget = &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing subscription id (or event name and delivery.url)"}
+)
 
 func requiredSubscriptionID(id string, idNotString bool) (string, error) {
 	if idNotString {
@@ -815,6 +1137,102 @@ func requiredSubscriptionID(id string, idNotString bool) (string, error) {
 		return "", errMissingSubscriptionID
 	}
 	return id, nil
+}
+
+func parseUnsubscribeKey(params *UnsubscribeEventsParams) (unsubscribeKey, error) {
+	if params.nameNotString {
+		return unsubscribeKey{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "name must be a string"}
+	}
+	if params.invalidDelivery {
+		return unsubscribeKey{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "delivery must be an object with a string url"}
+	}
+	name := strings.TrimSpace(params.Name)
+	var deliveryMode, callbackURL string
+	if params.Delivery != nil {
+		deliveryMode = strings.TrimSpace(params.Delivery.Mode)
+		callbackURL = strings.TrimSpace(params.Delivery.URL)
+	}
+	if name == "" && callbackURL == "" && deliveryMode == "" && len(bytes.TrimSpace(params.Arguments)) == 0 {
+		return unsubscribeKey{}, errMissingUnsubscribeTarget
+	}
+	if name == "" {
+		return unsubscribeKey{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing event name"}
+	}
+	if deliveryMode != "" && deliveryMode != DeliveryModeWebhook {
+		return unsubscribeKey{}, NewEventsError(CodeUnsupported, fmt.Sprintf("delivery mode %q is not supported", deliveryMode), map[string]any{
+			"feature":          "deliveryMode",
+			"value":            deliveryMode,
+			"fallbackDelivery": []string{DeliveryModePoll, DeliveryModePush},
+			"hint":             "Webhook delivery requires write access and backend support; use poll or push delivery instead.",
+		})
+	}
+	if callbackURL == "" {
+		return unsubscribeKey{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing delivery.url"}
+	}
+	if err := validateHTTPSCallbackURL(callbackURL); err != nil {
+		return unsubscribeKey{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
+	}
+	canonicalArgs, err := canonicalEventArgumentsObject(params.Arguments)
+	if err != nil {
+		return unsubscribeKey{}, err
+	}
+	return unsubscribeKey{
+		name:          name,
+		callbackURL:   callbackURL,
+		canonicalArgs: canonicalArgs,
+	}, nil
+}
+
+// canonicalEventArgumentsObject returns the canonical form subscribe keys on,
+// rejecting anything but an object, null or absent arguments.
+func canonicalEventArgumentsObject(raw json.RawMessage) (string, error) {
+	errNotObject := &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "arguments must be a JSON object"}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] != '{' && !bytes.Equal(trimmed, []byte("null")) {
+		return "", errNotObject
+	}
+	canonical, err := canonicalizeArguments(trimmed)
+	if err != nil {
+		return "", errNotObject
+	}
+	return canonical, nil
+}
+
+func (m *Manager) deleteMatchingSubscriptions(ctx context.Context, key unsubscribeKey) error {
+	active, err := m.store.ListActive(ctx)
+	if err != nil {
+		return err
+	}
+	var matchedIDs []string
+	for _, sub := range active {
+		if !webhookSubscriptionKeyMatch(sub, key.callbackURL, key.name, key.canonicalArgs) {
+			continue
+		}
+		if !m.subscriptionMatchesCallerForUnsubscribe(ctx, sub) {
+			continue
+		}
+		matchedIDs = append(matchedIDs, sub.ID)
+	}
+	if len(matchedIDs) == 0 {
+		return NewEventsError(CodeNotFound, "subscription not found", map[string]string{"kind": "subscription"})
+	}
+	var deleted int
+	var lastNotFound error
+	for _, id := range matchedIDs {
+		if err := m.store.Delete(ctx, id); err != nil {
+			var rpcErr *jsonrpc.Error
+			if errors.As(err, &rpcErr) && rpcErr.Code == CodeNotFound {
+				lastNotFound = err
+				continue
+			}
+			return err
+		}
+		deleted++
+	}
+	if deleted == 0 && lastNotFound != nil {
+		return lastNotFound
+	}
+	return nil
 }
 
 // DispatchWebhooksOnce polls active webhook subscriptions and delivers pending occurrences.
@@ -971,21 +1389,9 @@ func (m *Manager) subscriptionContext(ctx context.Context, sub SubscriptionRecor
 
 // SignStandardWebhook returns the Standard Webhooks v1 HMAC-SHA256 signature header.
 func SignStandardWebhook(secret, messageID, timestamp string, body []byte) (string, error) {
-	trimmed := strings.TrimSpace(secret)
-	if trimmed == "" {
-		return "", fmt.Errorf("webhook secret is required")
-	}
-	key := []byte(trimmed)
-	if strings.HasPrefix(trimmed, "whsec_") {
-		encoded := strings.TrimPrefix(trimmed, "whsec_")
-		decoded, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
-			decoded, err = base64.RawStdEncoding.DecodeString(encoded)
-			if err != nil {
-				return "", fmt.Errorf("invalid base64 standard webhook secret")
-			}
-		}
-		key = decoded
+	key, err := decodeStandardWebhookSecret(secret)
+	if err != nil {
+		return "", err
 	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(messageID))
@@ -994,6 +1400,157 @@ func SignStandardWebhook(secret, messageID, timestamp string, body []byte) (stri
 	mac.Write([]byte("."))
 	mac.Write(body)
 	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
+func decodeStandardWebhookSecret(secret string) ([]byte, error) {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		return nil, fmt.Errorf("webhook secret is required")
+	}
+	if !strings.HasPrefix(trimmed, "whsec_") {
+		return nil, fmt.Errorf("webhook secret must use the whsec_ prefix")
+	}
+	encoded := strings.TrimPrefix(trimmed, "whsec_")
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(encoded)
+		if err != nil {
+			return nil, fmt.Errorf("invalid base64 standard webhook secret")
+		}
+	}
+	if len(decoded) == 0 {
+		return nil, fmt.Errorf("webhook secret must not be empty")
+	}
+	return decoded, nil
+}
+
+func validateStandardWebhookSecret(secret string) ([]byte, error) {
+	decoded, err := decodeStandardWebhookSecret(secret)
+	if err != nil {
+		return nil, err
+	}
+	if len(decoded) < 24 || len(decoded) > 64 {
+		return nil, fmt.Errorf("webhook secret must decode to 24 to 64 bytes")
+	}
+	return decoded, nil
+}
+
+func canonicalizeArguments(raw json.RawMessage) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "{}", nil
+	}
+	// UseNumber keeps integers beyond 2^53 exact, so distinct arguments never share a key.
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
+	var parsed any
+	if err := decoder.Decode(&parsed); err != nil {
+		return "", fmt.Errorf("invalid arguments JSON: %w", err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("invalid arguments JSON: trailing data after value")
+	}
+	encoded, err := json.Marshal(parsed)
+	if err != nil {
+		return "", fmt.Errorf("invalid arguments JSON: %w", err)
+	}
+	return string(encoded), nil
+}
+
+func deriveSubscriptionID(callerOwner, callbackURL, eventName, canonicalArgs string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(callerOwner))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.TrimSpace(callbackURL)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.TrimSpace(eventName)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(canonicalArgs))
+	sum := h.Sum(nil)
+	return "sub_" + hex.EncodeToString(sum[:8])
+}
+
+func webhookSubscriptionKeyMatch(record SubscriptionRecord, callbackURL, eventName, canonicalArgs string) bool {
+	if strings.TrimSpace(record.CallbackURL) != strings.TrimSpace(callbackURL) {
+		return false
+	}
+	if strings.TrimSpace(record.EventName) != strings.TrimSpace(eventName) {
+		return false
+	}
+	recArgs, err := canonicalizeArguments(record.Arguments)
+	if err != nil {
+		return false
+	}
+	return recArgs == canonicalArgs
+}
+
+func randomWebhookMessageID(prefix string) (string, error) {
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return prefix + "_" + hex.EncodeToString(buf), nil
+}
+
+func classifyWebhookError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "timeout") || strings.Contains(msg, "deadline exceeded"):
+		return "timeout"
+	case strings.Contains(msg, "connection refused"):
+		return "connection_refused"
+	case strings.Contains(msg, "tls") || strings.Contains(msg, "x509"):
+		return "tls_error"
+	case strings.Contains(msg, "status 4"):
+		return "http_4xx"
+	default:
+		return "http_5xx"
+	}
+}
+
+func classifyWebhookErrorString(raw string) string {
+	msg := strings.ToLower(strings.TrimSpace(raw))
+	switch msg {
+	case "connection_refused", "timeout", "tls_error", "http_4xx", "http_5xx", "challenge_failed":
+		return msg
+	}
+	switch {
+	case strings.Contains(msg, "timeout") || strings.Contains(msg, "deadline exceeded"):
+		return "timeout"
+	case strings.Contains(msg, "connection refused"):
+		return "connection_refused"
+	case strings.Contains(msg, "tls") || strings.Contains(msg, "x509"):
+		return "tls_error"
+	case strings.Contains(msg, "status 4"):
+		return "http_4xx"
+	default:
+		return "http_5xx"
+	}
+}
+
+func buildDeliveryStatus(rec SubscriptionRecord) *DeliveryStatus {
+	status := &DeliveryStatus{
+		Active:      rec.DeliveryStatus != "paused" && rec.DeliveryStatus != "suspended",
+		FailedSince: rec.FailedSince,
+	}
+	if rec.LastDeliveredAt != "" {
+		ts := rec.LastDeliveredAt
+		status.LastDeliveryAt = &ts
+	}
+	if rec.LastError != "" {
+		lastErr := classifyWebhookErrorString(rec.LastError)
+		status.LastError = &lastErr
+	} else if rec.DeliveryStatus == "failing" {
+		lastErr := "http_5xx"
+		status.LastError = &lastErr
+	}
+	return status
 }
 
 func validateHTTPSCallbackURL(raw string) error {
