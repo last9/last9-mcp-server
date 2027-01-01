@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `explain_alert` (`alerts` toolset) returns one-call triage context for a firing alert from `rule_id` or `rule_name`: rule state and firing timeline, other alerts firing in the same window, change events in the 2h before firing, service and trace attribute deviations when `service_name` is given, non-fatal `warnings` for probes that failed, and `next_tools` drill-down pointers (#1102).
 - `create_notification_channel` now supports Microsoft Teams (`type: "msteams"`) in Incoming Webhook mode (HTTPS `destination` on a `*.logic.azure.com`, `*.api.powerplatform.com` or `*.webhook.office.com` host) and Teams App mode (`msteams_app_mode: true` with a `19:...@thread.tacv2` or `19:...@thread.skype` thread channel `destination` and optional `msteams_team_id`), plus `user|<Entra user object GUID>|<name>` and `tag|<id>|<name>` values in `mention_handles` (#1088).
 
 ### Fixed
