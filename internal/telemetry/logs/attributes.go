@@ -124,14 +124,8 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to parse time range: %w", err)
 		}
-		endTime := endTimeParsed.Unix()
-		// Cap the window magnitude. The labels endpoint returns the full label
-		// set regardless of window size, so a longer range only adds server cost.
-		startTime := startTimeParsed.Unix()
-		maxWindowSeconds := int64(utils.MaxLogAttributeLookbackMinutes * 60)
-		if endTime-startTime > maxWindowSeconds {
-			startTime = endTime - maxWindowSeconds
-		}
+		requestedStart := startTimeParsed.Unix()
+		requestedEnd := endTimeParsed.Unix()
 
 		region := cfg.Region
 		if r := strings.TrimSpace(args.Region); r != "" {
@@ -147,13 +141,13 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 
 		queryParams := url.Values{}
 		queryParams.Set("region", region)
-		queryParams.Set("start", fmt.Sprintf("%d", startTime))
-		queryParams.Set("end", fmt.Sprintf("%d", endTime))
 		if resolvedIndex.QueryParam != "" {
 			queryParams.Set("index", resolvedIndex.QueryParam)
 		}
 
-		data, err := fetchLogLabels(ctx, client, requestCfg, queryParams)
+		data, startTime, endTime, err := scanLogLabels(ctx, logScanRequest{
+			Client: client, Config: requestCfg, BaseQuery: queryParams, RequestedStart: requestedStart, RequestedEnd: requestedEnd,
+		})
 		if err != nil {
 			return nil, nil, diagnoseRequestedIndexError(ctx, requestedIndexContext{
 				client: client, cfg: requestCfg, index: args.Index,
@@ -161,6 +155,11 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 		}
 
 		summary := formatLogAttributes(data, startTime, endTime)
+		if len(data) == 0 {
+			summary += fmt.Sprintf("No attributes matched in %s to %s. Discovery scans at most %d minutes per slice and %d slices.\n",
+				time.Unix(startTime, 0).UTC().Format(time.RFC3339), time.Unix(requestedEnd, 0).UTC().Format(time.RFC3339),
+				utils.MaxLogAttributeLookbackMinutes, maxLogAttributeScanSlices)
+		}
 
 		dashboardURL := deeplink.NewBuilderForConfig(cfg).BuildLogsLink(startTime*1000, endTime*1000, nil, resolvedIndex.DashboardParam)
 		return &mcp.CallToolResult{
