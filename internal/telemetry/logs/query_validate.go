@@ -427,6 +427,10 @@ func validateParseStage(stage map[string]interface{}, stagePath string) error {
 					return newLogValidationError(LogValidationInvalidField, stagePath+".labels."+labelKey,
 						fmt.Sprintf("JSON parse source key %q at %s starts with @; enclose the source key in backticks as %q", labelKey, stagePath+".labels", "`"+labelKey+"`"))
 				}
+				if strings.ContainsAny(labelKey, "-/") && quotedJSONParseKey.MatchString("`"+labelKey+"`") {
+					return newLogValidationError(LogValidationInvalidField, stagePath+".labels."+labelKey,
+						fmt.Sprintf("JSON parse source key %q at %s contains special characters; enclose the source key in backticks as %q", labelKey, stagePath+".labels", "`"+labelKey+"`"))
+				}
 			}
 			if !safeBodyKeyPattern.MatchString(labelKey) {
 				return newLogValidationError(
