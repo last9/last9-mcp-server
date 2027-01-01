@@ -232,6 +232,7 @@ var simplePromptDescriptionFiles = map[string]bool{
 	"delete_dashboard_snapshot.md":    true,
 	"get_alert_evidence.md":           true,
 	"get_dashboard.md":                true,
+	"get_profile_diff.md":             true,
 	"get_dashboard_snapshot.md":       true,
 	"get_drop_rules.md":               true,
 	"get_exception_fix_status.md":     true,

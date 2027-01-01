@@ -20,9 +20,9 @@ type GetProfileSummaryArgs struct {
 	Cluster         string `json:"cluster,omitempty" jsonschema:"Filter by k8s.cluster.name"`
 	Namespace       string `json:"namespace,omitempty" jsonschema:"Filter by k8s.namespace.name"`
 	Runtime         string `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language"`
-	TraceID         string `json:"trace_id,omitempty" jsonschema:"Filter samples linked to a trace ID (hex)"`
-	SpanID          string `json:"span_id,omitempty" jsonschema:"Filter samples linked to a span ID (hex)"`
-	ProfileType     string `json:"profile_type,omitempty" jsonschema:"Profile type: cpu (default), alloc, wall, lock, or heap"`
+	TraceID         string `json:"trace_id,omitempty" jsonschema:"Trace ID filter"`
+	SpanID          string `json:"span_id,omitempty" jsonschema:"Span ID filter"`
+	ProfileType     string `json:"profile_type,omitempty" jsonschema:"cpu (default), alloc, wall, lock or heap"`
 	Region          string `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
 	TopN            int    `json:"top_n,omitempty" jsonschema:"How many top consumers to mention (default: 3, max: 10)"`
 	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`

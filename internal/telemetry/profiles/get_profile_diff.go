@@ -18,18 +18,18 @@ import (
 
 // GetProfileDiffArgs compares function self-share between a baseline window and a comparison window.
 type GetProfileDiffArgs struct {
-	Service                string `json:"service" jsonschema:"(Required) Service to compare"`
-	ProfileType            string `json:"profile_type,omitempty" jsonschema:"Profile type: cpu (default), alloc, wall, lock, or heap"`
-	Env                    string `json:"env,omitempty" jsonschema:"Filter by deployment.environment.name"`
-	Cluster                string `json:"cluster,omitempty" jsonschema:"Filter by k8s.cluster.name"`
-	Namespace              string `json:"namespace,omitempty" jsonschema:"Filter by k8s.namespace.name"`
-	Runtime                string `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language"`
+	Service                string `json:"service" jsonschema:"(Required) Service name"`
+	ProfileType            string `json:"profile_type,omitempty" jsonschema:"cpu (default), alloc, wall, lock or heap"`
+	Env                    string `json:"env,omitempty" jsonschema:"deployment.environment.name"`
+	Cluster                string `json:"cluster,omitempty" jsonschema:"k8s.cluster.name"`
+	Namespace              string `json:"namespace,omitempty" jsonschema:"k8s.namespace.name"`
+	Runtime                string `json:"runtime,omitempty" jsonschema:"telemetry.sdk.language"`
 	Region                 string `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
-	BaselineStartTimeISO   string `json:"baseline_start_time_iso" jsonschema:"(Required) RFC3339 baseline window start"`
-	BaselineEndTimeISO     string `json:"baseline_end_time_iso" jsonschema:"(Required) RFC3339 baseline window end"`
-	ComparisonStartTimeISO string `json:"comparison_start_time_iso" jsonschema:"(Required) RFC3339 comparison window start"`
-	ComparisonEndTimeISO   string `json:"comparison_end_time_iso" jsonschema:"(Required) RFC3339 comparison window end"`
-	TopN                   int    `json:"top_n,omitempty" jsonschema:"Max shifted functions to return (default: 10, max: 50)"`
+	BaselineStartTimeISO   string `json:"baseline_start_time_iso" jsonschema:"(Required) RFC3339"`
+	BaselineEndTimeISO     string `json:"baseline_end_time_iso" jsonschema:"(Required) RFC3339"`
+	ComparisonStartTimeISO string `json:"comparison_start_time_iso" jsonschema:"(Required) RFC3339"`
+	ComparisonEndTimeISO   string `json:"comparison_end_time_iso" jsonschema:"(Required) RFC3339"`
+	TopN                   int    `json:"top_n,omitempty" jsonschema:"Default 10, max 50"`
 }
 
 // DiffFunction represents one function's self-sample change between baseline and comparison.
