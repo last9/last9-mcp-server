@@ -149,7 +149,12 @@ func errorIssueFilter(fp string) []cond {
 			}
 		}
 		if len(splits) > 0 {
-			return append(mobileErrorSpans(), cond{"$or": splits})
+			native := make([]any, 0, len(mobileErrorSpans())+1)
+			for _, c := range mobileErrorSpans() {
+				native = append(native, c)
+			}
+			native = append(native, cond{"$or": splits})
+			return []cond{{"$or": []any{eq(fieldErrorFP, fp), cond{"$and": native}}}}
 		}
 	}
 	return []cond{eq(fieldErrorFP, fp)}

@@ -213,6 +213,21 @@ func TestServicePerformanceDetails_NonPositiveTopNUsesDefault(t *testing.T) {
 	}
 }
 
+func TestServicePerformanceDetails_SummaryOmitsTopOperationItems(t *testing.T) {
+	end := time.Now().UTC().Truncate(time.Minute)
+	srv := newPerfFixtureServer(t, end.Add(-30*time.Minute).Unix(), perfDetailsDefaultTopN)
+	defer srv.Close()
+
+	text := callPerfDetails(t, srv, ServicePerformanceDetailsArgs{
+		ServiceName:  "checkout",
+		StartTimeISO: end.Add(-time.Hour).Format(time.RFC3339),
+		EndTimeISO:   end.Format(time.RFC3339),
+	})
+	if strings.Contains(text, "top_operation_items") {
+		t.Errorf("summary mode must not carry top_operation_items: %s", text)
+	}
+}
+
 func TestServicePerformanceDetails_IncludeSeriesKeepsPreviousPayload(t *testing.T) {
 	end := time.Now().UTC().Truncate(time.Minute)
 	srv := newPerfFixtureServer(t, end.Add(-30*time.Minute).Unix(), 3)

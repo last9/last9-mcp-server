@@ -135,8 +135,11 @@ func TestSearchRUMSessionsCapsMobileFingerprintSplits(t *testing.T) {
 		if got := spanMatches(t, filter, span); got != split {
 			t.Errorf("fingerprint with %d colons: match of its mobile span = %t, want %t", colons, got, split)
 		}
-		if got := spanMatches(t, filter, web); got == split {
-			t.Errorf("fingerprint with %d colons: match of a web span carrying it = %t, want %t", colons, got, !split)
+		if !spanMatches(t, filter, web) {
+			t.Errorf("fingerprint with %d colons: web span carrying exact fingerprint was not matched", colons)
+		}
+		if spanMatches(t, filter, rumWebErrorSpan()) {
+			t.Errorf("fingerprint with %d colons: unrelated web span matched", colons)
 		}
 	}
 }

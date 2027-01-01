@@ -152,6 +152,7 @@ func TestNewUpstreamHTTPErrorTimeoutAndRateLimitGuideRetry(t *testing.T) {
 		want   []string
 	}{
 		{name: "timeout", status: http.StatusRequestTimeout, want: []string{"narrowing the time range", "service filter"}},
+		{name: "gateway timeout", status: http.StatusGatewayTimeout, want: []string{"narrowing the time range", "service filter"}},
 		{name: "rate limited", status: http.StatusTooManyRequests, want: []string{"wait", "narrower time range"}},
 	}
 	for _, tt := range tests {
