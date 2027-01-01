@@ -28,6 +28,8 @@ type Property struct {
 	WebhookHeaders       map[string]string `json:"webhook_headers,omitempty"`
 	WebhookCACertificate string            `json:"webhook_ca_certificate,omitempty"`
 	SlackAppMode         bool              `json:"slack_app_mode,omitempty"`
+	MSTeamsAppMode       bool              `json:"msteams_app_mode,omitempty"`
+	MSTeamsTeamID        string            `json:"msteams_team_id,omitempty"`
 }
 
 type CreateNotificationSettingInput struct {
