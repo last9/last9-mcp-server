@@ -199,6 +199,25 @@ func TestExecuteSetupDryRunAndUnknownClient(t *testing.T) {
 	}
 }
 
+func TestExecuteSetupConfiguresRemainingClientsAfterFailure(t *testing.T) {
+	home := t.TempDir()
+	env := setupEnv{
+		homeDir: home,
+		runCmd: func(name string, args ...string) error {
+			return errors.New("exit status 1")
+		},
+		stdout: &bytes.Buffer{},
+	}
+
+	err := executeSetup(setupOptions{clientsRaw: "claude-code,cursor"}, env)
+	if err == nil || !strings.Contains(err.Error(), "claude-code") {
+		t.Fatalf("executeSetup error = %v, want one naming claude-code", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(home, ".cursor", "mcp.json")); statErr != nil {
+		t.Fatalf("cursor not configured after claude-code failed: %v", statErr)
+	}
+}
+
 func TestConfigureSetupClientCommands(t *testing.T) {
 	const serverURL = "https://app.last9.io/api/v4/organizations/acme/mcp?ref=cli-setup&toolsets=investigate"
 	cases := []struct {
