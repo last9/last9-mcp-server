@@ -312,10 +312,10 @@ func TestTaskStoreSaturationIsRecordedForSynchronousFallbacks(t *testing.T) {
 	}
 
 	heavy := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_logs"}}
-	if _, err := dispatcher.runHeavy(context.Background(), heavy, serverTaskOwner); err != nil {
+	if _, err := dispatcher.runHeavy(context.Background(), heavy, auth.ServerOwner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dispatcher.runHeavy(context.Background(), heavy, serverTaskOwner); err != nil {
+	if _, err := dispatcher.runHeavy(context.Background(), heavy, auth.ServerOwner); err != nil {
 		t.Fatal(err)
 	}
 	slowNext := make(chan struct{})
@@ -327,7 +327,7 @@ func TestTaskStoreSaturationIsRecordedForSynchronousFallbacks(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = dispatcher.runAdaptive(context.Background(), adaptive, serverTaskOwner)
+		_, _ = dispatcher.runAdaptive(context.Background(), adaptive, auth.ServerOwner)
 	}()
 	time.Sleep(time.Millisecond)
 	close(slowNext)
@@ -820,8 +820,8 @@ func TestTasksShareServerOwnerWithoutVerifiedToken(t *testing.T) {
 	store.mu.Lock()
 	owner := store.tasks[taskID].OwnerKey
 	store.mu.Unlock()
-	if owner != serverTaskOwner {
-		t.Fatalf("stored owner = %q, want %q", owner, serverTaskOwner)
+	if owner != auth.ServerOwner {
+		t.Fatalf("stored owner = %q, want %q", owner, auth.ServerOwner)
 	}
 }
 
@@ -856,7 +856,7 @@ func TestToolRunsWithoutTaskWhenOwnerUnknown(t *testing.T) {
 	if stored != 0 {
 		t.Fatalf("stored tasks = %d, want 0", stored)
 	}
-	if err := store.Create(TaskRecord{ID: "shared", OwnerKey: serverTaskOwner, Status: taskStatusWorking, TTL: time.Minute}); err != nil {
+	if err := store.Create(TaskRecord{ID: "shared", OwnerKey: auth.ServerOwner, Status: taskStatusWorking, TTL: time.Minute}); err != nil {
 		t.Fatal(err)
 	}
 	for _, method := range []string{"tasks/get", "tasks/update", "tasks/cancel"} {
@@ -891,7 +891,7 @@ func TestResumedTaskUsesResumingToken(t *testing.T) {
 	tokenB := testUserJWT(t, taskUserClaims("asha@example.test", "token-b"))
 
 	ctxA := auth.WithRequestToken(context.Background(), tokenA)
-	ownerA, err := taskOwner(ctxA)
+	ownerA, err := auth.OwnerFromContext(ctxA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -906,7 +906,7 @@ func TestResumedTaskUsesResumingToken(t *testing.T) {
 	awaitStoredStatus(t, store, taskID, taskStatusInputRequired)
 
 	ctxB := auth.WithRequestToken(context.Background(), tokenB)
-	ownerB, err := taskOwner(ctxB)
+	ownerB, err := auth.OwnerFromContext(ctxB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1164,7 +1164,7 @@ func TestRunAdaptiveDefersTaskCreationAndPreservesCancellation(t *testing.T) {
 			return &mcp.CallToolResult{}, nil
 		},
 	}
-	if _, err := fast.runAdaptive(context.Background(), call, serverTaskOwner); err != nil {
+	if _, err := fast.runAdaptive(context.Background(), call, auth.ServerOwner); err != nil {
 		t.Fatal(err)
 	}
 	if got := store.createCalls.Load(); got != 0 {
@@ -1182,7 +1182,7 @@ func TestRunAdaptiveDefersTaskCreationAndPreservesCancellation(t *testing.T) {
 			return nil, ctx.Err()
 		},
 	}
-	if _, err := slow.runAdaptive(cancelledCtx, call, serverTaskOwner); !errors.Is(err, context.Canceled) {
+	if _, err := slow.runAdaptive(cancelledCtx, call, auth.ServerOwner); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled adaptive call err = %v, want context.Canceled", err)
 	}
 	select {
@@ -1278,7 +1278,7 @@ func TestRunAdaptiveTaskClockStartsAtCallStart(t *testing.T) {
 		},
 	}
 
-	res, err := d.runAdaptive(context.Background(), call, serverTaskOwner)
+	res, err := d.runAdaptive(context.Background(), call, auth.ServerOwner)
 	if err != nil {
 		t.Fatal(err)
 	}

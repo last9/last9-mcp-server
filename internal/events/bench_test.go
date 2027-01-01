@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 )
 
@@ -116,7 +117,7 @@ func BenchmarkFinalizePollBatch(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				copy(buf, template)
-				_, _, _, err := mgr.finalizePollBatch(buf, prev, terminal)
+				_, _, _, err := mgr.finalizePollBatch(buf, prev, terminal, maxPollOccurrences, time.Time{})
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -134,7 +135,7 @@ func BenchmarkFinalizePollBatch(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				copy(buf, template)
-				_, _, _, err := mgr.finalizePollBatch(buf, prev, terminal)
+				_, _, _, err := mgr.finalizePollBatch(buf, prev, terminal, maxPollOccurrences, time.Time{})
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -176,6 +177,7 @@ func BenchmarkPollAlertsEndToEnd(b *testing.B) {
 
 			prev := benchmarkCursorState(EventAlertStateChanged, maxStateEntries, maxSeenIDs)
 			prev.SinceMs = now.Add(-time.Minute).UnixMilli()
+			prev.Owner = hashCursorOwner(auth.ServerOwner, mgr.cursorKey)
 			cursor, err := mgr.encodeOccurrenceCursor(prev)
 			if err != nil {
 				b.Fatal(err)

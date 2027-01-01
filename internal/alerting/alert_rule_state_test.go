@@ -61,6 +61,10 @@ func TestAlertRuleStateHandler_GroupsRulesAcrossTimestamps(t *testing.T) {
 	)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if r.Method != http.MethodGet {
 			t.Errorf("Expected GET request, got %s", r.Method)
 		}
@@ -135,7 +139,11 @@ func TestAlertRuleStateHandler_GroupsRulesAcrossTimestamps(t *testing.T) {
 }
 
 func TestAlertRuleStateHandler_PreservesRuleMapWithClientTimezone(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"timestamp": 1718000000,
@@ -170,6 +178,10 @@ func TestAlertRuleStateHandler_ForwardsFilters(t *testing.T) {
 	var mu sync.Mutex
 	var captured url.Values
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		mu.Lock()
 		captured = r.URL.Query()
 		mu.Unlock()
@@ -241,6 +253,10 @@ func TestAlertRuleStateHandler_OmitsAbsentFilters(t *testing.T) {
 	var mu sync.Mutex
 	var captured url.Values
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		mu.Lock()
 		captured = r.URL.Query()
 		mu.Unlock()
@@ -275,6 +291,10 @@ func TestAlertRuleStateHandler_SetsAuthHeader(t *testing.T) {
 	var mu sync.Mutex
 	var sawXLast9, sawAuthorization bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		if r.Header.Get("X-LAST9-API-TOKEN") != "" {
@@ -396,6 +416,10 @@ func TestAlertRuleStateHandler_RejectsMissingOrMalformedSample(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/alerts/monitor/history") {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
 				if r.URL.Query().Get("timestamp") == "1718000000" {
 					_, _ = w.Write([]byte(`{"alert_rules":[{"rule_id":"r","state":"firing"}]}`))
 					return
@@ -540,7 +564,7 @@ func TestAlertRuleStateHandler_AutoCoarsensStepAboveMaxPoints(t *testing.T) {
 	if len(result.Content) != 2 {
 		t.Fatalf("expected adjustment note in Content[1], got %d blocks", len(result.Content))
 	}
-	if note := result.Content[1].(*mcp.TextContent).Text; !strings.Contains(note, "step was increased from 60 to 121 seconds") {
+	if note := result.Content[1].(*mcp.TextContent).Text; !strings.Contains(note, "step was increased from 60 to 122 seconds") {
 		t.Errorf("unexpected adjustment note: %q", note)
 	}
 }

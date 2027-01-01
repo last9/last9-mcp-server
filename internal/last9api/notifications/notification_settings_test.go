@@ -50,6 +50,17 @@ func TestCreateNotificationSetting(t *testing.T) {
 	if err != nil || got.ID != 9 {
 		t.Fatalf("got=%+v err=%v", got, err)
 	}
+
+	c = serve(t, http.MethodPost, "/notification_settings/",
+		`{"name":"teams","type":"msteams","destination":"19:abc@thread.tacv2","send_resolved":true,"property":{"msteams_app_mode":true,"msteams_team_id":"team-1"}}`,
+		`{"id":10,"name":"teams","type":"msteams","send_resolved":true}`)
+	got, err = CreateNotificationSetting(context.Background(), c, CreateNotificationSettingInput{
+		Name: "teams", Type: "msteams", Destination: "19:abc@thread.tacv2", SendResolved: &yes,
+		Property: &Property{MSTeamsAppMode: true, MSTeamsTeamID: "team-1"},
+	})
+	if err != nil || got.ID != 10 {
+		t.Fatalf("msteams got=%+v err=%v", got, err)
+	}
 }
 
 func TestAttachAndDetachNotificationSetting(t *testing.T) {
