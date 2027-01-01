@@ -274,6 +274,36 @@ func TestGetLogAttributesForPipelineReportsSamplingFailureAsUnavailable(t *testi
 	}
 }
 
+func TestGetLogAttributesForPipelineReportsMalformedSampleAsUnavailable(t *testing.T) {
+	for name, sample := range map[string]string{
+		"short tuple":      `{"status":"success","data":{"resultType":"streams","result":[{"values":[["1767227400000000000"]]}]}}`,
+		"non-string body":  `{"status":"success","data":{"resultType":"streams","result":[{"values":[["1767227400000000000",7]]}]}}`,
+		"non-array tuple":  `{"status":"success","data":{"resultType":"streams","result":[{"values":["row"]}]}}`,
+		"missing values":   `{"status":"success","data":{"resultType":"streams","result":[{"stream":{}}]}}`,
+		"non-object item":  `{"status":"success","data":{"resultType":"streams","result":["row"]}}`,
+		"non-streams type": `{"status":"success","data":{"resultType":"matrix","result":[]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := attributeScanServer(t, func(_, _ int64, series bool) string {
+				if series {
+					return `{"status":"success","data":[{"service":"batch","severity":"INFO","body":""}]}`
+				}
+				return sample
+			})
+			t.Cleanup(server.Close)
+
+			result, _, err := NewGetLogAttributesForPipelineHandler(server.Client(), testAttrConfig(server.URL))(
+				context.Background(), &mcp.CallToolRequest{}, sparseServicePipelineArgs())
+			if err == nil {
+				t.Fatalf("a malformed sample must not read as zero rows: %s", result.Content[0].(*mcp.TextContent).Text)
+			}
+			if !strings.Contains(err.Error(), "discovery unavailable") {
+				t.Fatalf("error should report discovery as unavailable: %v", err)
+			}
+		})
+	}
+}
+
 func TestResolveHTTPStatusFieldReportsScannedWindowWhenNoStatusField(t *testing.T) {
 	var seriesCalls atomic.Int32
 	server := attributeScanServer(t, func(_, _ int64, series bool) string {
