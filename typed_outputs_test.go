@@ -322,7 +322,7 @@ func testTypedServiceContracts(t *testing.T, populated bool) {
 		name: "get_service_summary", handler: withStructuredJSON[apm.ServiceSummaryArgs, apm.ServiceSummaryResult](apm.NewServiceSummaryHandler(server.Client(), cfg)), args: apm.ServiceSummaryArgs{StartTimeISO: "2023-11-14T22:08:20Z", EndTimeISO: "2023-11-14T22:13:20Z"},
 	})
 	assertRegisteredOutputContract(t, registeredOutputContract[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse]{
-		name: "get_service_operations_summary", handler: withStructuredJSON[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse](apm.NewServiceOperationsSummaryHandler(server.Client(), cfg)), args: apm.ServiceOperationsSummaryArgs{ServiceName: "checkout", LookbackMinutes: 5},
+		name: "get_service_operations_summary", handler: withStructuredJSON[apm.ServiceOperationsSummaryArgs, apm.ServiceOperationsSummaryResponse](apm.NewServiceOperationsSummaryHandler(server.Client(), cfg)), args: apm.ServiceOperationsSummaryArgs{ServiceName: "checkout", StartTimeISO: "2023-11-14T22:08:20Z", EndTimeISO: "2023-11-14T22:13:20Z"},
 	})
 }
 
