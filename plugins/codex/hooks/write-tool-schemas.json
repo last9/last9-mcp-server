@@ -189,14 +189,14 @@
         "description": "(Required) Complete alert-rule configuration",
         "properties": {
           "alert_condition": {
-            "description": "Static rules require firing logic, e.g. count_true(result) \u003e= 3",
+            "description": "Static rules require firing logic, e.g. count_true(result) >= 3",
             "type": [
               "null",
               "string"
             ]
           },
           "condition": {
-            "description": "Static rules require a condition like expr \u003e 100",
+            "description": "Static rules require a condition like expr > 100",
             "type": [
               "null",
               "string"
@@ -437,7 +437,7 @@
         ]
       },
       "threshold_operator": {
-        "description": "Comparison operator: \u003e \u003c \u003e= \u003c= == or !=; default \u003e",
+        "description": "Comparison operator: > < >= <= == or !=; default >",
         "type": "string"
       }
     },
@@ -662,7 +662,7 @@
                         ]
                       },
                       "index_type": {
-                        "description": "physical/rehydration.",
+                        "description": "Only with index_name: physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -702,6 +702,14 @@
                         ],
                         "type": "string"
                       },
+                      "stages": {
+                        "description": "JSON pipeline, instead of expr.",
+                        "items": {
+                          "properties": {},
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
                       "telemetry": {
                         "type": "string"
                       },
@@ -719,7 +727,6 @@
                       "type",
                       "query_type",
                       "telemetry",
-                      "expr",
                       "legend"
                     ],
                     "type": "object"
@@ -737,7 +744,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for logs visualization.",
+                      "description": "Only for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -1002,11 +1009,20 @@
     "additionalProperties": false,
     "properties": {
       "destination": {
-        "description": "(Required) Slack webhook URL or channel ID in app mode, PagerDuty routing key, Opsgenie API key, comma-separated emails or HTTPS webhook URL",
-        "type": "string"
+        "description": "(Required) Webhook URL, app channel ID, PagerDuty/Opsgenie key or emails",
+        "type": "string",
+        "writeOnly": true
       },
       "mention_handles": {
-        "description": "Comma-separated handles to mention or notify, e.g. user|U123ABC|name, usergroup|S123ABC|name, special|here, special|channel. Default none",
+        "description": "Comma-separated: user|id|name, usergroup|S..|name, special|here|channel; msteams: user|guid|name, tag|id|name",
+        "type": "string"
+      },
+      "msteams_app_mode": {
+        "description": "msteams app channel ID mode",
+        "type": "boolean"
+      },
+      "msteams_team_id": {
+        "description": "Optional, msteams_app_mode only",
         "type": "string"
       },
       "name": {
@@ -1014,31 +1030,32 @@
         "type": "string"
       },
       "send_resolved": {
-        "description": "Also notify when the alert resolves. Default true",
+        "description": "Notify on resolve (default true)",
         "type": [
           "null",
           "boolean"
         ]
       },
       "slack_app_mode": {
-        "description": "Slack app channel ID instead of webhook (default false)",
+        "description": "Slack app channel ID mode",
         "type": "boolean"
       },
       "type": {
-        "description": "(Required) One of slack, pagerduty, opsgenie, email, generic_webhook",
+        "description": "(Required) slack, msteams, pagerduty, opsgenie, email, or generic_webhook",
         "type": "string"
       },
       "webhook_ca_certificate": {
-        "description": "generic_webhook only. Optional private CA certificate (PEM, max 64 KiB).",
+        "description": "generic_webhook PEM CA cert (<=64 KiB)",
         "type": "string"
       },
       "webhook_headers": {
         "additionalProperties": {
           "type": "string"
         },
-        "description": "generic_webhook only. Optional HTTP headers.",
+        "description": "generic_webhook HTTP headers",
         "properties": {},
-        "type": "object"
+        "type": "object",
+        "writeOnly": true
       }
     },
     "required": [
@@ -1365,6 +1382,39 @@
     ],
     "type": "object"
   },
+  "preview_loop": {
+    "additionalProperties": false,
+    "properties": {
+      "event": {
+        "additionalProperties": true,
+        "description": "Optional trigger payload to preview with; omit to use the default sample event",
+        "properties": {},
+        "type": "object"
+      },
+      "graph": {
+        "additionalProperties": true,
+        "description": "Unsaved Loop graph (send either graph or template_slug, not both)",
+        "properties": {},
+        "type": "object",
+        "writeOnly": true
+      },
+      "inputs": {
+        "additionalProperties": true,
+        "description": "Inputs for template_slug (only valid with template_slug)",
+        "properties": {},
+        "type": "object"
+      },
+      "name": {
+        "description": "Optional display name for the preview",
+        "type": "string"
+      },
+      "template_slug": {
+        "description": "Starter template slug from list_loop_templates (send either template_slug or graph, not both)",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
   "reassign_alert": {
     "additionalProperties": false,
     "properties": {
@@ -1419,6 +1469,32 @@
     },
     "required": [
       "loop_id"
+    ],
+    "type": "object"
+  },
+  "run_loop_runbook": {
+    "additionalProperties": false,
+    "properties": {
+      "dry_run": {
+        "description": "true (default) simulates the run; false runs live only when the runbook allows live runs",
+        "type": [
+          "null",
+          "boolean"
+        ]
+      },
+      "inputs": {
+        "additionalProperties": true,
+        "description": "Optional input values declared by the runbook's schema",
+        "properties": {},
+        "type": "object"
+      },
+      "runbook": {
+        "description": "(Required) Runbook slug or loop id from list_loop_runbooks",
+        "type": "string"
+      }
+    },
+    "required": [
+      "runbook"
     ],
     "type": "object"
   },
@@ -1477,7 +1553,7 @@
         "type": "string"
       },
       "confirm_live": {
-        "description": "Must be true to set action_mode=live, and only after the user confirmed. Default false",
+        "description": "True only after the user confirmed; the server still asks the user itself. Default false",
         "type": "boolean"
       },
       "enabled": {
@@ -1516,14 +1592,14 @@
         "description": "(Required) Complete alert-rule configuration",
         "properties": {
           "alert_condition": {
-            "description": "Static rules require firing logic, e.g. count_true(result) \u003e= 3",
+            "description": "Static rules require firing logic, e.g. count_true(result) >= 3",
             "type": [
               "null",
               "string"
             ]
           },
           "condition": {
-            "description": "Static rules require a condition like expr \u003e 100",
+            "description": "Static rules require a condition like expr > 100",
             "type": [
               "null",
               "string"
@@ -1851,7 +1927,7 @@
                         ]
                       },
                       "index_type": {
-                        "description": "physical/rehydration.",
+                        "description": "Only with index_name: physical/rehydration.",
                         "type": [
                           "string",
                           "null"
@@ -1891,6 +1967,14 @@
                         ],
                         "type": "string"
                       },
+                      "stages": {
+                        "description": "JSON pipeline, instead of expr.",
+                        "items": {
+                          "properties": {},
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
                       "telemetry": {
                         "type": "string"
                       },
@@ -1908,7 +1992,6 @@
                       "type",
                       "query_type",
                       "telemetry",
-                      "expr",
                       "legend"
                     ],
                     "type": "object"
@@ -1926,7 +2009,7 @@
                       "type": "boolean"
                     },
                     "logs_config": {
-                      "description": "Required for logs visualization.",
+                      "description": "Only for logs visualization.",
                       "properties": {
                         "columns": {
                           "items": {
@@ -2141,7 +2224,8 @@
         "additionalProperties": true,
         "description": "Parameter overrides applied to the existing graph (e.g. channel, cron, timezone, dashboard_id, email, promql, node_id.param, config.key)",
         "properties": {},
-        "type": "object"
+        "type": "object",
+        "writeOnly": true
       },
       "throttle": {
         "additionalProperties": false,

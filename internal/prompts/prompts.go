@@ -40,6 +40,7 @@ var MetricsReference = agentskills.MustBody("last9-query-languages/references/me
 var InvestigationReference = agentskills.MustBody("investigate-latency-spike/references/investigation.md")
 var AlertingReference = agentskills.MustBody("author-alert/references/alerting.md")
 var ToolRecipesReference = agentskills.MustBody("on-call-runbook/references/tool_recipes.md")
+var EventsReference = agentskills.MustBody("on-call-runbook/references/events.md")
 
 //go:embed descriptions/get_service_summary.md
 var GetServiceSummaryDescription string
@@ -239,8 +240,17 @@ var ListLoopTemplatesDescription string
 //go:embed descriptions/list_loops.md
 var ListLoopsDescription string
 
+//go:embed descriptions/list_loop_runbooks.md
+var ListLoopRunbooksDescription string
+
+//go:embed descriptions/run_loop_runbook.md
+var RunLoopRunbookDescription string
+
 //go:embed descriptions/get_loop.md
 var GetLoopDescription string
+
+//go:embed descriptions/get_loop_run.md
+var GetLoopRunDescription string
 
 //go:embed descriptions/create_loop.md
 var CreateLoopDescription string
@@ -262,6 +272,9 @@ var UpdateLoopDescription string
 
 //go:embed descriptions/run_loop.md
 var RunLoopDescription string
+
+//go:embed descriptions/preview_loop.md
+var PreviewLoopDescription string
 
 //go:embed descriptions/delete_loop.md
 var DeleteLoopDescription string
@@ -374,6 +387,24 @@ var GetRUMSessionDescription string
 //go:embed descriptions/get_rum_network.md
 var GetRUMNetworkDescription string
 
+//go:embed descriptions/list_exception_fix_candidates.md
+var ListExceptionFixCandidatesDescription string
+
+//go:embed descriptions/investigate_exception_case.md
+var InvestigateExceptionCaseDescription string
+
+//go:embed descriptions/preview_exception_fix.md
+var PreviewExceptionFixDescription string
+
+//go:embed descriptions/request_exception_fix_pr.md
+var RequestExceptionFixPRDescription string
+
+//go:embed descriptions/get_exception_fix_status.md
+var GetExceptionFixStatusDescription string
+
+//go:embed descriptions/cancel_exception_fix.md
+var CancelExceptionFixDescription string
+
 var ScopedLogAttributeDiscoveryWorkflow = agentskills.MustBody("scoped-log-attribute-discovery/SKILL.md")
 var ExceptionRootCauseInvestigationWorkflow = agentskills.MustBody("exception-root-cause-investigation/SKILL.md")
 var InvestigateLatencySpikeWorkflow = agentskills.MustBody("investigate-latency-spike/SKILL.md")
@@ -383,6 +414,7 @@ var OnCallRunbookWorkflow = agentskills.MustBody("on-call-runbook/SKILL.md")
 var AuthorAlertWorkflow = agentskills.MustBody("author-alert/SKILL.md")
 var RUMSetupWorkflow = agentskills.MustBody("rum-setup/SKILL.md")
 var FrontendPerformanceInvestigationWorkflow = agentskills.MustBody("frontend-performance-investigation/SKILL.md")
+var OTelInstrumentationAuditWorkflow = agentskills.MustBody("otel-instrumentation-audit/SKILL.md")
 
 // WorkflowPartials holds the {{define}} blocks workflow templates share.
 var WorkflowPartials = agentskills.MustBody("scoped-log-attribute-discovery/references/partials.md")

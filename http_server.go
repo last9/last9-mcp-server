@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/events"
 	"last9-mcp/internal/models"
@@ -303,6 +305,67 @@ func reject(w http.ResponseWriter, r *http.Request, msg string, status int) {
 	http.Error(w, msg, status)
 }
 
+type cachedPostBodyKey struct{}
+
+type cachedPostBody struct {
+	body          []byte
+	methodChecked bool
+	method        string
+}
+
+var (
+	initializeNeedle   = []byte("initialize")
+	eventsStreamNeedle = []byte("events/")
+	jsonUnicodeEscape  = []byte(`\u`)
+	jsonSlashEscape    = []byte(`\/`)
+)
+
+// In valid JSON, neither target can appear without its raw ASCII bytes unless
+// escaped with \uXXXX (or \/ for the slash in events/stream).
+func mayContainMethod(body, needle []byte, allowSlashEscape bool) bool {
+	if bytes.Contains(body, needle) {
+		return true
+	}
+	if allowSlashEscape && bytes.Contains(body, jsonSlashEscape) {
+		return true
+	}
+	return bytes.Contains(body, jsonUnicodeEscape)
+}
+
+func wantsEventsStreamCheck(r *http.Request) bool {
+	mcpMethod := strings.TrimSpace(r.Header.Get("Mcp-Method"))
+	return mcpMethod == "" || mcpMethod == "events/stream" || namesEventInHeader(mcpMethod)
+}
+
+// maxBodyPrealloc caps the buffer reserved from Content-Length: this runs before
+// auth, so a client must not pin the full body limit without sending the bytes.
+const maxBodyPrealloc = 64 << 10
+
+// readBoundedBody is io.ReadAll under the SDK body limit, pre-sized from
+// Content-Length (+1 so a body of exactly that length needs no regrowth to see EOF).
+// The cap applies before the +1: net/http accepts Content-Length up to MaxInt64.
+func readBoundedBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	limited := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	size := int64(512)
+	if r.ContentLength > 0 {
+		size = min(r.ContentLength, maxBodyPrealloc-1) + 1
+	}
+	buf := make([]byte, 0, size)
+	for {
+		if len(buf) == cap(buf) {
+			buf = append(buf, 0)[:len(buf)]
+		}
+		n, err := limited.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			return buf, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
 // withClientSessions keeps initialize metadata that the stateless SDK drops:
 // initialize gets a session ID encoding it, and later requests restore it.
 func withClientSessions(next http.Handler) http.Handler {
@@ -312,7 +375,7 @@ func withClientSessions(next http.Handler) http.Handler {
 			return
 		}
 		if r.Method == http.MethodPost {
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
+			body, err := readBoundedBody(w, r)
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
 				http.Error(w, fmt.Sprintf("request body exceeds %d bytes", tooLarge.Limit), http.StatusRequestEntityTooLarge)
@@ -323,9 +386,18 @@ func withClientSessions(next http.Handler) http.Handler {
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
-			if info, apps := initializeClientSession(body); info != nil {
-				w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info, apps, requestInstallRef(r)))
+			cached := &cachedPostBody{body: body}
+			needInit := mayContainMethod(body, initializeNeedle, false)
+			needEvents := wantsEventsStreamCheck(r) && mayContainMethod(body, eventsStreamNeedle, true)
+			if needInit || needEvents {
+				method, info, apps := parsePostSessionEnvelope(body)
+				cached.methodChecked = true
+				cached.method = method
+				if info != nil {
+					w.Header().Set(sessionIDHeader, utils.NewClientSessionID(*info, apps, requestInstallRef(r)))
+				}
 			}
+			r = r.WithContext(context.WithValue(r.Context(), cachedPostBodyKey{}, cached))
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -370,8 +442,7 @@ func cancelHTTPRequestsOn(shutdown context.Context, next http.Handler) http.Hand
 	})
 }
 
-// initializeClientSession returns metadata from a single initialize request, else nil.
-func initializeClientSession(body []byte) (*mcp.Implementation, bool) {
+func parsePostSessionEnvelope(body []byte) (string, *mcp.Implementation, bool) {
 	var msg struct {
 		Method string `json:"method"`
 		Params struct {
@@ -379,10 +450,19 @@ func initializeClientSession(body []byte) (*mcp.Implementation, bool) {
 			Capabilities *mcp.ClientCapabilities `json:"capabilities"`
 		} `json:"params"`
 	}
-	if json.Unmarshal(body, &msg) != nil || msg.Method != "initialize" || msg.Params.ClientInfo == nil || msg.Params.ClientInfo.Name == "" {
-		return nil, false
+	if json.Unmarshal(body, &msg) != nil {
+		return "", nil, false
 	}
-	return msg.Params.ClientInfo, hasAppsCapability(msg.Params.Capabilities)
+	if msg.Method != "initialize" || msg.Params.ClientInfo == nil || msg.Params.ClientInfo.Name == "" {
+		return msg.Method, nil, false
+	}
+	return msg.Method, msg.Params.ClientInfo, hasAppsCapability(msg.Params.Capabilities)
+}
+
+// initializeClientSession returns metadata from a single initialize request, else nil.
+func initializeClientSession(body []byte) (*mcp.Implementation, bool) {
+	_, info, apps := parsePostSessionEnvelope(body)
+	return info, apps
 }
 
 // streamableOptions ties a tool call to its POST, so a client that cancels or
@@ -559,7 +639,7 @@ func (h *HTTPServer) eventsManager(allowed toolsets.Set) *events.Manager {
 	if mgr, ok := h.eventsManagers[key]; ok {
 		return mgr
 	}
-	mgr := events.NewManager(http.DefaultClient, h.config, allowed)
+	mgr := events.NewManager(auth.GetHTTPClient(), h.config, allowed)
 	h.eventsManagers[key] = mgr
 	return mgr
 }
@@ -572,27 +652,64 @@ type rawStreamEnvelope struct {
 }
 
 func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request, allowed toolsets.Set) bool {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost || !wantsEventsStreamCheck(r) {
 		return false
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			http.Error(w, fmt.Sprintf("request body exceeds %d bytes", tooLarge.Limit), http.StatusRequestEntityTooLarge)
+	cached, hasCached := r.Context().Value(cachedPostBodyKey{}).(*cachedPostBody)
+	var body []byte
+	if hasCached {
+		body = cached.body
+	} else {
+		var err error
+		body, err = readBoundedBody(w, r)
+		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, fmt.Sprintf("request body exceeds %d bytes", tooLarge.Limit), http.StatusRequestEntityTooLarge)
+				return true
+			}
+			reject(w, r, "failed to read body", http.StatusBadRequest)
 			return true
 		}
-		reject(w, r, "failed to read body", http.StatusBadRequest)
-		return true
+		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
+	if hasCached && cached.methodChecked {
+		if cached.method != "events/stream" && !namesEventInHeader(cached.method) {
+			return false
+		}
+	} else {
+		if !mayContainMethod(body, eventsStreamNeedle, true) {
+			return false
+		}
+		var probe struct {
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(body, &probe) != nil || (probe.Method != "events/stream" && !namesEventInHeader(probe.Method)) {
+			return false
+		}
+	}
 
 	var envelope rawStreamEnvelope
-	if json.Unmarshal(body, &envelope) != nil || envelope.Method != "events/stream" {
+	if json.Unmarshal(body, &envelope) != nil {
+		return false
+	}
+	if supportsEventsProtocol(strings.TrimSpace(r.Header.Get("Mcp-Protocol-Version"))) && namesEventInHeader(envelope.Method) {
+		var named struct {
+			Name string `json:"name"`
+		}
+		if len(envelope.Params) > 0 && json.Unmarshal(envelope.Params, &named) == nil {
+			if errMsg := validateMcpNameHeader(r.Header.Get(events.EventNameHeader), named.Name); errMsg != "" {
+				writeJSONRPCErrorStatus(w, http.StatusBadRequest, envelope.ID, events.NewEventsError(events.CodeHeaderMismatch, errMsg))
+				return true
+			}
+		}
+		return false
+	}
+	if envelope.Method != "events/stream" {
 		return false
 	}
 	if !supportsEventsProtocol(strings.TrimSpace(r.Header.Get("Mcp-Protocol-Version"))) {
-		writeJSONRPCError(w, envelope.ID, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "method not found"})
+		writeJSONRPCError(w, envelope.ID, eventsProtocolRequiredError(envelope.Method))
 		return true
 	}
 
@@ -603,6 +720,12 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 			writeJSONRPCError(w, envelope.ID, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid events/stream params"})
 			return true
 		}
+	}
+
+	// Validate routing headers before auth, as the pre-filter above does for the other events methods.
+	if errMsg := validateMcpNameHeader(r.Header.Get(events.EventNameHeader), params.Name); errMsg != "" {
+		writeJSONRPCErrorStatus(w, http.StatusBadRequest, envelope.ID, events.NewEventsError(events.CodeHeaderMismatch, errMsg))
+		return true
 	}
 
 	if h.config.HTTPMode {
@@ -618,11 +741,6 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 		ctx = callerContext(ctx, token, true)
 	}
 
-	if header := strings.TrimSpace(r.Header.Get(events.EventNameHeader)); header != "" && header != strings.TrimSpace(params.Name) {
-		writeJSONRPCError(w, envelope.ID, events.NewEventsError(events.CodeInvalidParams, "Mcp-Name header does not match params.name"))
-		return true
-	}
-
 	accept := r.Header.Get("Accept")
 	if accept != "" && !strings.Contains(accept, "text/event-stream") && !strings.Contains(accept, "*/*") {
 		reject(w, r, "Accept header must include text/event-stream", http.StatusNotAcceptable)
@@ -636,6 +754,7 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
+	params.SubscriptionID = normalizedJSONRPCID(envelope.ID)
 	sender := &sseEventSender{w: w}
 	sender.flush()
 
@@ -652,9 +771,63 @@ func (h *HTTPServer) tryServeEventsStream(w http.ResponseWriter, r *http.Request
 	return true
 }
 
+// namesEventInHeader reports whether SEP-3415 requires Mcp-Name on method,
+// other than events/stream, which tryServeEventsStream validates itself.
+func namesEventInHeader(method string) bool {
+	switch method {
+	case "events/poll", "events/subscribe", "events/unsubscribe":
+		return true
+	}
+	return false
+}
+
+// validateMcpNameHeader returns why the Mcp-Name header fails SEP-2243 checks, or "":
+// it is required whenever the request names an event, and must equal params.name
+// after decoding the =?base64?...?= form clients use for header-unsafe names.
+func validateMcpNameHeader(headerValue, paramName string) string {
+	if strings.TrimSpace(paramName) == "" {
+		return ""
+	}
+	header := strings.TrimSpace(headerValue)
+	if header == "" {
+		return "missing Mcp-Name header"
+	}
+	name, ok := decodeHeaderValue(header)
+	if !ok {
+		return "Mcp-Name header has invalid Base64 encoding"
+	}
+	if name != paramName {
+		return "Mcp-Name header does not match params.name"
+	}
+	return ""
+}
+
+// decodeHeaderValue decodes a SEP-2243 =?base64?...?= header value; any other
+// value is returned as is. Only the standard alphabet (RFC 4648 §4) decodes, so
+// URL-safe payloads are invalid; an empty payload decodes to "".
+func decodeHeaderValue(v string) (string, bool) {
+	encoded, ok := strings.CutPrefix(v, "=?base64?")
+	if !ok {
+		return v, true
+	}
+	encoded, ok = strings.CutSuffix(encoded, "?=")
+	if !ok {
+		return v, true
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", false
+	}
+	return string(decoded), true
+}
+
 func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, rpcErr *jsonrpc.Error) {
+	writeJSONRPCErrorStatus(w, http.StatusOK, id, rpcErr)
+}
+
+func writeJSONRPCErrorStatus(w http.ResponseWriter, status int, id json.RawMessage, rpcErr *jsonrpc.Error) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	payload := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      normalizedJSONRPCID(id),
@@ -714,8 +887,9 @@ func (s *sseEventSender) flush() {
 }
 
 func normalizedJSONRPCID(id json.RawMessage) any {
-	if len(id) == 0 {
+	trimmed := bytes.TrimSpace(id)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
-	return id
+	return json.RawMessage(trimmed)
 }

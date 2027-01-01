@@ -68,10 +68,10 @@ func TestSchemaValidationSurfacesAsToolError(t *testing.T) {
 		{name: "pattern redundant body alias", tool: "get_log_patterns", arguments: map[string]any{"service_name": "example", "body": "timeout", "body_filters": []string{"timeout"}}, wantText: `Unknown argument "body". body_filters is already set; remove body.`},
 		{name: "all pattern corrections", tool: "get_log_patterns", arguments: map[string]any{"service": "example", "body": "timeout", "other": 1}, wantText: `Use body_filters with an array of message substrings, for example ["timeout"]. Unknown argument "other". Unknown argument "service". Use service_name`},
 		{
-			name:      "service summary single-service route",
+			name:      "service summary conflicting service names",
 			tool:      "get_service_summary",
-			arguments: map[string]any{"service_name": "example-service", "lookback_minutes": 5},
-			wantText:  "call get_service_performance_details with service_name",
+			arguments: map[string]any{"service_name": "example-service", "service": "other-service"},
+			wantText:  "Pass only service_name",
 		},
 		{
 			name:      "alert group query names supported filters",
@@ -120,6 +120,18 @@ func TestSchemaValidationSurfacesAsToolError(t *testing.T) {
 			tool:      "did_you_mean",
 			arguments: map[string]any{"service_name": "example"},
 			wantText:  `To look up a service name, pass it as query with type "service". To find a log attribute within a service, pass the attribute as query with type "log_attribute" and the service name as service.`,
+		},
+		{
+			name:      "trace discovery pipeline correction",
+			tool:      "get_trace_attributes_for_pipeline",
+			arguments: map[string]any{"tracejson_query": []any{}},
+			wantText:  "Use pipeline for the filter stages that scope attribute discovery.",
+		},
+		{
+			name:      "trace discovery reports every unknown parameter",
+			tool:      "get_trace_attributes_for_pipeline",
+			arguments: map[string]any{"tracejson_query": []any{}, "unknown": true},
+			wantText:  `["tracejson_query","unknown"]`,
 		},
 		{
 			name:      "unknown parameter name",

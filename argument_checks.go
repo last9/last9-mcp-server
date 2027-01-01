@@ -1,47 +1,108 @@
 package main
 
 import (
-	"context"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"last9-mcp/internal/alerting"
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/dashboards"
+	"last9-mcp/internal/loops"
 	"last9-mcp/internal/suggest"
 	"last9-mcp/internal/telemetry/logs"
-	"last9-mcp/internal/utils"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 // argumentChecks run before the SDK validates a tool's arguments against its schema,
 // which stops at the first violation; each check names every problem it finds.
 var argumentChecks = map[string]argumentCheck{
-	"get_metric_status":        checkMetricStatusArguments,
-	"get_service_environments": withoutToolContext(checkServiceEnvironmentArguments),
-	"get_logs":                 checkGetLogsArguments,
-	"get_traces":               withoutToolContext(checkGetTracesArguments),
-	"get_service_traces":       withoutToolContext(checkServiceTraceArguments),
-	"get_alerts":               checkAlertsRangeArguments,
-	"get_alert_rule_state":     withoutToolContext(alerting.PrepareAlertRuleStateArguments),
-	"get_alert_config":         withoutToolContext(alerting.PrepareAlertConfigArguments),
-	"did_you_mean":             withoutToolContext(suggest.PrepareArguments),
-	"get_dashboard":            withoutToolContext(dashboards.PrepareGetDashboardArguments),
-	"get_alert_groups":         withoutToolContext(checkAlertGroupArguments),
-	"create_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
-	"update_dashboard":         withoutToolContext(dashboards.PrepareDashboardArguments),
-	"get_service_summary":      withoutToolContext(checkServiceSummaryArguments),
-	"get_entity_kpis":          checkEntityNameArguments("get_entity_kpis"),
-	"get_entity_alert_rules":   checkEntityNameArguments("get_entity_alert_rules"),
-	"prometheus_label_values":  withoutToolContext(checkLabelValueArguments),
-	"describe_alert_chart":     checkDescribeAlertChartArguments,
+	"get_metric_status":                 checkMetricStatusArguments,
+	"get_service_environments":          withoutToolContext(checkServiceEnvironmentArguments),
+	"get_logs":                          checkGetLogsArguments,
+	"get_traces":                        withoutToolContext(checkGetTracesArguments),
+	"get_trace_attributes_for_pipeline": withoutToolContext(checkTraceDiscoveryArguments),
+	"get_service_traces":                withoutToolContext(checkServiceTraceArguments),
+	"get_alerts":                        checkAlertsRangeArguments,
+	"get_alert_rule_state":              withoutToolContext(alerting.PrepareAlertRuleStateArguments),
+	"get_alert_config":                  withoutToolContext(alerting.PrepareAlertConfigArguments),
+	"did_you_mean":                      withoutToolContext(suggest.PrepareArguments),
+	"get_dashboard":                     withoutToolContext(dashboards.PrepareGetDashboardArguments),
+	"get_alert_groups":                  withoutToolContext(checkAlertGroupArguments),
+	"create_dashboard":                  withoutToolContext(dashboards.PrepareDashboardArguments),
+	"update_dashboard":                  withoutToolContext(dashboards.PrepareDashboardArguments),
+	"patch_dashboard":                   withoutToolContext(dashboards.PreparePatchDashboardArguments),
+	"get_service_summary":               withoutToolContext(prepareServiceSummaryArguments),
+	"get_entity_kpis":                   checkEntityNameArguments("get_entity_kpis"),
+	"get_entity_alert_rules":            checkEntityNameArguments("get_entity_alert_rules"),
+	"prometheus_label_values":           withoutToolContext(checkLabelValueArguments),
+	"describe_alert_chart":              checkDescribeAlertChartArguments,
+	"create_notification_channel":       refuseWithoutValue(alerting.CreateNotificationChannelInputSchema()),
+	"update_loop":                       refuseWithoutValue(loops.UpdateLoopInputSchema()),
+	"preview_loop":                      refuseWithoutValue(loops.PreviewLoopInputSchema()),
+}
+
+func checkTraceDiscoveryArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
+	}
+	if _, exists := fields["tracejson_query"]; !exists {
+		return raw, nil
+	}
+
+	allowed := map[string]bool{
+		"pipeline":         true,
+		"lookback_minutes": true,
+		"start_time_iso":   true,
+		"end_time_iso":     true,
+		"region":           true,
+	}
+	unknown := make([]string, 0, len(fields))
+	for field := range fields {
+		if !allowed[field] {
+			unknown = append(unknown, field)
+		}
+	}
+	sort.Strings(unknown)
+	encoded, _ := json.Marshal(unknown)
+	return nil, fmt.Errorf("unexpected additional properties %s. Use pipeline for the filter stages that scope attribute discovery.", encoded)
+}
+
+var (
+	labelValueArgKeys = sync.OnceValue(func() map[string]struct{} {
+		argsType := reflect.TypeFor[apm.PromqlLabelValuesArgs]()
+		keys := make(map[string]struct{}, argsType.NumField())
+		for i := range argsType.NumField() {
+			jsonName, _, _ := strings.Cut(argsType.Field(i).Tag.Get("json"), ",")
+			keys[jsonName] = struct{}{}
+		}
+		return keys
+	})
+	getLogsArgKeys = sync.OnceValue(func() map[string]struct{} {
+		return schemaPropertyKeys(logs.GetLogsInputSchema())
+	})
+	getServiceLogsArgKeys = sync.OnceValue(func() map[string]struct{} {
+		return schemaPropertyKeys(logs.GetServiceLogsInputSchema())
+	})
+)
+
+func schemaPropertyKeys(schema map[string]any) map[string]struct{} {
+	props := schema["properties"].(map[string]any)
+	keys := make(map[string]struct{}, len(props))
+	for name := range props {
+		keys[name] = struct{}{}
+	}
+	return keys
 }
 
 func checkLabelValueArguments(raw json.RawMessage) (json.RawMessage, error) {
@@ -49,19 +110,15 @@ func checkLabelValueArguments(raw json.RawMessage) (json.RawMessage, error) {
 	if json.Unmarshal(raw, &fields) != nil {
 		return raw, nil
 	}
+	hasLabelName := fields["label_name"] != nil
+	hasMatches := fields["matches"] != nil
+	if !hasLabelName && !hasMatches {
+		return raw, nil
+	}
+	knownKeys := labelValueArgKeys()
 	unknown := make([]string, 0, len(fields))
-	argsType := reflect.TypeFor[apm.PromqlLabelValuesArgs]()
 	for name := range fields {
-		known := false
-		for i := range argsType.NumField() {
-			field := argsType.Field(i)
-			jsonName, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if jsonName == name {
-				known = true
-				break
-			}
-		}
-		if !known {
+		if _, known := knownKeys[name]; !known {
 			unknown = append(unknown, name)
 		}
 	}
@@ -69,14 +126,13 @@ func checkLabelValueArguments(raw json.RawMessage) (json.RawMessage, error) {
 	const labelHint = "Use label for the label name."
 	const selectorHint = "Use match_query for a single PromQL selector string."
 	switch {
-	case fields["label_name"] != nil && fields["matches"] != nil:
+	case hasLabelName && hasMatches:
 		return nil, fmt.Errorf("unexpected additional properties %q. %s %s", unknown, labelHint, selectorHint)
-	case fields["label_name"] != nil:
+	case hasLabelName:
 		return nil, fmt.Errorf("unexpected additional properties %q. %s", unknown, labelHint)
-	case fields["matches"] != nil:
+	default:
 		return nil, fmt.Errorf("unexpected additional properties %q. %s", unknown, selectorHint)
 	}
-	return raw, nil
 }
 
 func checkDescribeAlertChartArguments(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
@@ -115,8 +171,8 @@ func checkGetLogsArguments(raw json.RawMessage, served func(string) bool) (json.
 	if json.Unmarshal(raw, &fields) != nil {
 		return raw, nil
 	}
-	logsProperties := logs.GetLogsInputSchema()["properties"].(map[string]any)
-	serviceLogsProperties := logs.GetServiceLogsInputSchema()["properties"].(map[string]any)
+	logsProperties := getLogsArgKeys()
+	serviceLogsProperties := getServiceLogsArgKeys()
 	var unknown []string
 	serviceLogsShaped, allServiceLogs := false, true
 	for name := range fields {
@@ -143,12 +199,41 @@ func checkGetLogsArguments(raw json.RawMessage, served func(string) bool) (json.
 		"This rejection checked argument names only, not the service, so no discovery call is needed first.", unknown, retry)
 }
 
-func checkServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) {
+// prepareServiceSummaryArguments renames every spelling of the service filter to service_name.
+func prepareServiceSummaryArguments(raw json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil && fields["service_name"] != nil {
-		return nil, errors.New(`unexpected additional properties ["service_name"]. get_service_summary ranks services across the fleet. For one service's performance, call get_service_performance_details with service_name.`)
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw, nil
 	}
-	return raw, nil
+	var spellings []string
+	for name := range fields {
+		if isServiceArgument(name) {
+			spellings = append(spellings, name)
+		}
+	}
+	if len(spellings) == 0 {
+		return raw, nil
+	}
+	slices.Sort(spellings)
+	service := fields[spellings[0]]
+	named := make([]string, len(spellings))
+	conflict := false
+	for i, name := range spellings {
+		named[i] = fmt.Sprintf("%s %s", name, fields[name])
+		conflict = conflict || !bytes.Equal(fields[name], service)
+		delete(fields, name)
+	}
+	if conflict {
+		return nil, fmt.Errorf("The service arguments name different services (%s). Pass only service_name, set to the one you meant.", strings.Join(named, ", "))
+	}
+	fields["service_name"] = service
+	return json.Marshal(fields)
+}
+
+// isServiceArgument matches the spellings models use for a service filter: service, service_name, serviceName, Service-Name, ...
+func isServiceArgument(name string) bool {
+	folded := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(name))
+	return folded == "service" || folded == "servicename"
 }
 
 func alertsRangeGuidance(maxWindowSeconds int64, historyToolServed bool) string {
@@ -252,6 +337,27 @@ func withoutToolContext(check func(json.RawMessage) (json.RawMessage, error)) ar
 	}
 }
 
+var refusedValue = regexp.MustCompile(`(?s)type: .* has type`)
+
+// refuseWithoutValue validates arguments against their schema before the SDK does. The SDK's
+// type error quotes the refused value, which can be the secret in a tool that takes one.
+func refuseWithoutValue(schema *jsonschema.Schema) argumentCheck {
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		panic(fmt.Sprintf("resolve input schema: %v", err))
+	}
+	return withoutToolContext(func(raw json.RawMessage) (json.RawMessage, error) {
+		var args any
+		if json.Unmarshal(raw, &args) != nil {
+			return raw, nil
+		}
+		if err := resolved.Validate(args); err != nil {
+			return nil, errors.New(`validating "arguments": ` + refusedValue.ReplaceAllString(err.Error(), "type: value has type"))
+		}
+		return raw, nil
+	})
+}
+
 func checkEntityNameArguments(tool string) argumentCheck {
 	return func(raw json.RawMessage, served func(string) bool) (json.RawMessage, error) {
 		var fields map[string]json.RawMessage
@@ -262,20 +368,5 @@ func checkEntityNameArguments(tool string) argumentCheck {
 			return nil, errors.New("Unknown argument entity_name. Ask for the alert group ID, then pass it as entity_id to " + tool + ".")
 		}
 		return raw, nil
-	}
-}
-
-func argumentCheckMiddleware(tool string, check argumentCheck, served func(string) bool) mcp.Middleware {
-	return func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil && call.Params.Name == tool {
-				args, err := check(call.Params.Arguments, served)
-				if err != nil {
-					return utils.ToolErrorResult(err.Error()), nil
-				}
-				call.Params.Arguments = args
-			}
-			return next(ctx, method, req)
-		}
 	}
 }

@@ -3,6 +3,7 @@ package mcpevents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 )
 
 func testAPIConfig(baseURL string) models.Config {
@@ -97,6 +99,22 @@ func TestSubscriptionLifecycleClient(t *testing.T) {
 	}
 }
 
+func TestDeliverEventReportsReplacedCallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"conflict"}`))
+	}))
+	defer srv.Close()
+
+	client := last9api.NewClient(srv.Client(), testAPIConfig(srv.URL))
+	_, err := DeliverEvent(context.Background(), client, DeliverEventInput{
+		SubscriptionID: "sub-1", CallbackURL: "https://old.example/hook", EventID: "event", Payload: json.RawMessage(`{}`),
+	})
+	if !errors.Is(err, ErrCallbackReplaced) {
+		t.Fatalf("DeliverEvent error = %v, want ErrCallbackReplaced", err)
+	}
+}
+
 func TestDeleteSubscriptionEscapesIDPathSegment(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete || r.URL.EscapedPath() != "/mcp_event_subscriptions/sub%2F..%2Fetc" {
@@ -111,5 +129,51 @@ func TestDeleteSubscriptionEscapesIDPathSegment(t *testing.T) {
 	client := last9api.NewClient(srv.Client(), testAPIConfig(srv.URL))
 	if err := DeleteSubscription(context.Background(), client, "sub/../etc"); err != nil {
 		t.Fatalf("DeleteSubscription = %v", err)
+	}
+}
+
+func TestTestSubscriptionDistinguishesDeliveryFailureFromGateway502(t *testing.T) {
+	t.Run("structured webhook delivery failure", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"status":502,"error":"webhook test delivery failed: callback https://client.example/hook?token=abc returned 503"}`))
+		}))
+		defer srv.Close()
+
+		client := last9api.NewClient(srv.Client(), testAPIConfig(srv.URL))
+		_, err := TestSubscription(context.Background(), client, "sub-1")
+		var deliveryFailed *TestDeliveryFailedError
+		if !errors.As(err, &deliveryFailed) {
+			t.Fatalf("err = %v, want TestDeliveryFailedError", err)
+		}
+		want := "webhook test delivery failed: callback [redacted-url] returned 503"
+		if deliveryFailed.Reason != want {
+			t.Fatalf("Reason = %q, want %q", deliveryFailed.Reason, want)
+		}
+	})
+
+	for name, body := range map[string]string{
+		"empty":          "",
+		"html":           "<html>502 Bad Gateway</html>",
+		"unrelated json": `{"error":"Bad Gateway"}`,
+	} {
+		t.Run("gateway 502 "+name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+
+			client := last9api.NewClient(srv.Client(), testAPIConfig(srv.URL))
+			_, err := TestSubscription(context.Background(), client, "sub-1")
+			var deliveryFailed *TestDeliveryFailedError
+			if errors.As(err, &deliveryFailed) {
+				t.Fatalf("err unexpectedly matched TestDeliveryFailedError: %v", deliveryFailed)
+			}
+			var unknown *utils.WriteOutcomeUnknownError
+			if !errors.As(err, &unknown) {
+				t.Fatalf("err = %v, want WriteOutcomeUnknownError", err)
+			}
+		})
 	}
 }

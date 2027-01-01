@@ -14,6 +14,7 @@ import (
 
 	"last9-mcp/internal/apm"
 	"last9-mcp/internal/auth"
+	"last9-mcp/internal/constants"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/telemetry/logs"
@@ -83,6 +84,21 @@ func TestToolCallEndsAtDeadlineWhenUpstreamStalls(t *testing.T) {
 	}
 	if requests.Load() == 0 {
 		t.Fatal("upstream was never called; the test did not exercise a stalled request")
+	}
+}
+
+func TestNonLogToolsRetainDefaultCallTimeout(t *testing.T) {
+	gate := newToolGate(toolsets.Filter{})
+	if got := gate.callTimeoutFor("get_traces"); got != constants.DefaultHTTPTimeout {
+		t.Fatalf("non-log tool timeout = %s, want %s", got, constants.DefaultHTTPTimeout)
+	}
+	if got := gate.callTimeoutFor("get_logs"); got != constants.LogToolTimeoutBudget {
+		t.Fatalf("log tool timeout = %s, want %s", got, constants.LogToolTimeoutBudget)
+	}
+
+	gate.callTimeout = 300 * time.Millisecond
+	if got := gate.callTimeoutFor("get_logs"); got != gate.callTimeout {
+		t.Fatalf("log tool timeout with a tighter configured deadline = %s, want %s", got, gate.callTimeout)
 	}
 }
 

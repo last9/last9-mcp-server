@@ -43,7 +43,7 @@ func NewGetDashboardHandler(client *http.Client, cfg models.Config) func(context
 			return nil, nil, fmt.Errorf("failed to parse dashboard response: %w", err)
 		}
 		sum := summarizeDashboard(resp.Dashboard)
-		out, err := json.MarshalIndent(sum, "", "  ")
+		out, err := json.Marshal(sum)
 		if err != nil {
 			return nil, nil, err
 		}

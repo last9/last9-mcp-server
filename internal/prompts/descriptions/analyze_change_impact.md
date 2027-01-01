@@ -18,7 +18,7 @@ Determine whether a known change coincides with a service regression.
 - `get_change_events`
 
 ## Output shape
-Verdict, scoped before/after windows, regressions, signal evidence, limitations and drill-downs.
+Verdict, change summary/comment, scoped before/after windows, regressions, signal evidence, limitations and drill-downs.
 
 ## Known traps
 Read `last9://reference/tool_recipes` before interpreting mixed or partial evidence.

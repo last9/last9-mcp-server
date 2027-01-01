@@ -2,11 +2,13 @@ package loops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	apiloops "last9-mcp/internal/last9api/loops"
 	"last9-mcp/internal/models"
@@ -20,8 +22,49 @@ type SetLoopLifecycleArgs struct {
 	Status      string `json:"status,omitempty" jsonschema:"draft or published; omit to keep the current status"`
 	Enabled     *bool  `json:"enabled,omitempty" jsonschema:"true lets triggers start runs; false stops them; omit to keep"`
 	ActionMode  string `json:"action_mode,omitempty" jsonschema:"simulated (actions are recorded, not sent) or live (actions are sent); omit to keep"`
-	ConfirmLive bool   `json:"confirm_live,omitempty" jsonschema:"Must be true to set action_mode=live, and only after the user confirmed. Default false"`
+	ConfirmLive bool   `json:"confirm_live,omitempty" jsonschema:"True only after the user confirmed; the server still asks the user itself. Default false"`
 	Version     *int64 `json:"version,omitempty" jsonschema:"Loop version you last read; omit to use the current version from get_loop"`
+}
+
+// ConfirmedByPrompt records that the user accepted the server's go-live prompt.
+func (a *SetLoopLifecycleArgs) ConfirmedByPrompt() { a.ConfirmLive = true }
+
+// ApplyToVersion limits the change to the loop version the user was asked about.
+func (a *SetLoopLifecycleArgs) ApplyToVersion(version int64) { a.Version = &version }
+
+// ConfirmationMessage is the question to ask before a loop goes live. It is
+// empty for other changes, and for invalid calls, which keep their own error.
+func (a *SetLoopLifecycleArgs) ConfirmationMessage() string {
+	confirmed := *a
+	confirmed.ConfirmLive = true
+	id := strings.TrimSpace(a.LoopID)
+	in, refusal := lifecycleInput(id, confirmed)
+	if refusal != "" || in.ActionMode == nil || *in.ActionMode != "live" {
+		return ""
+	}
+	return fmt.Sprintf("Make loop %s live? It will send real messages, tickets and API calls every time it runs.", id)
+}
+
+// NoElicitationLiveRefusal refuses action_mode=live when the server cannot ask
+// the user directly, pointing them to the Last9 UI instead of trusting confirm_live.
+func NoElicitationLiveRefusal(cfg models.Config) func(json.RawMessage) *mcp.CallToolResult {
+	return func(arguments json.RawMessage) *mcp.CallToolResult {
+		var args SetLoopLifecycleArgs
+		_ = json.Unmarshal(arguments, &args)
+		id := strings.TrimSpace(args.LoopID)
+		link := loopsDetailLink(cfg, id)
+		msg := fmt.Sprintf("Not changed: switching loop %q to action_mode=live requires direct user confirmation, which is not available in this session.", id)
+		if link != "" {
+			msg += " Ask the user to switch it to live in the Last9 UI: " + link + " (you can still publish or enable it in simulated mode here)."
+		} else {
+			msg += " Ask the user to switch it to live in the Last9 UI (you can still publish or enable it in simulated mode here)."
+		}
+		result := utils.ToolErrorResult(msg)
+		if link != "" {
+			result.Meta = deeplink.ToMeta(link)
+		}
+		return result
+	}
 }
 
 func NewSetLoopLifecycleHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, SetLoopLifecycleArgs) (*mcp.CallToolResult, any, error) {
@@ -32,24 +75,34 @@ func NewSetLoopLifecycleHandler(client *http.Client, cfg models.Config) func(con
 			return utils.ToolErrorResult(refusal), nil, nil
 		}
 		api := last9api.NewClient(client, cfg)
-		if args.Version != nil {
-			in.ExpectedVersion = *args.Version
-		} else {
-			current, err := apiloops.GetLoop(ctx, api, id)
-			if err != nil {
-				return lifecycleErrorResult(id, err)
-			}
-			if current.Version == nil {
-				return utils.ToolErrorResult(fmt.Sprintf("get_loop for %q returned no version; pass version explicitly", id)), nil, nil
-			}
-			in.ExpectedVersion = *current.Version
+		unresolved, version, err := ResolveLoopVersion(ctx, api, args)
+		if unresolved != nil || err != nil {
+			return unresolved, nil, err
 		}
+		in.ExpectedVersion = version
 		updated, err := apiloops.UpdateLoopLifecycle(ctx, api, id, in)
 		if err != nil {
 			return lifecycleErrorResult(id, err)
 		}
 		return jsonResult(updated, loopsDetailLink(cfg, id)), nil, nil
 	}
+}
+
+// ResolveLoopVersion returns the version in args, or the loop's current one when omitted.
+func ResolveLoopVersion(ctx context.Context, api *last9api.Client, args SetLoopLifecycleArgs) (*mcp.CallToolResult, int64, error) {
+	if args.Version != nil {
+		return nil, *args.Version, nil
+	}
+	id := strings.TrimSpace(args.LoopID)
+	current, err := apiloops.GetLoop(ctx, api, id)
+	if err != nil {
+		result, _, err := lifecycleErrorResult(id, err)
+		return result, 0, err
+	}
+	if current.Version == nil {
+		return utils.ToolErrorResult(fmt.Sprintf("get_loop for %q returned no version; pass version explicitly", id)), 0, nil
+	}
+	return nil, *current.Version, nil
 }
 
 func lifecycleInput(id string, args SetLoopLifecycleArgs) (apiloops.UpdateLifecycleInput, string) {
@@ -104,6 +157,9 @@ func lifecycleErrorResult(id string, err error) (*mcp.CallToolResult, any, error
 		return nil, nil, err
 	case upstream.StatusCode == http.StatusNotFound:
 		return loopNotFoundResult(id), nil, nil
+	case upstream.StatusCode == http.StatusForbidden:
+		rejection, _ := apiloops.RejectionOf(err)
+		return roleRefusedResult("change", "changed", rejection.Message), nil, nil
 	case upstream.StatusCode == http.StatusConflict:
 		return utils.ToolErrorResult(fmt.Sprintf("Not changed: loop %q was modified since the version you sent. "+
 			"Run get_loop to see its current state, then retry set_loop_lifecycle without version (or with the new one).", id)), nil, nil

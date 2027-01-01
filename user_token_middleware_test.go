@@ -272,6 +272,7 @@ func TestUserTokenMiddlewareLoopsWritesRequireCallerToken(t *testing.T) {
 	}{
 		{"create_loop forwards caller token", "create_loop", valid, valid, ""},
 		{"set_loop_lifecycle forwards caller token", "set_loop_lifecycle", valid, valid, ""},
+		{"preview_loop forwards caller token", "preview_loop", valid, valid, ""},
 		{"run_loop forwards caller token", "run_loop", valid, valid, ""},
 		{"delete_loop forwards caller token", "delete_loop", valid, valid, ""},
 		{"create_alert_investigation_loop forwards caller token", "create_alert_investigation_loop", valid, valid, ""},
