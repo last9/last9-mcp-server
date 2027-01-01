@@ -735,8 +735,8 @@ func TestGetServiceLogsDescriptionCriticalRules(t *testing.T) {
 func TestGetServiceOperationsSummaryDescriptionKeepsRoutingSteps(t *testing.T) {
 	desc := prompts.GetServiceOperationsSummaryDescription
 	for _, phrase := range []string{
-		"never pass `limit` or `sort_by`",
-		"`response_time[\"p95\"]` descending",
+		"ALWAYS omit `limit` and `sort_by`",
+		"`response_time[\"p95\"]`",
 		"`get_service_profile` first",
 		"follow signal_shape and telemetry",
 		"last9://reference/investigation",
@@ -752,6 +752,10 @@ func TestGetServiceOperationsSummaryDescriptionKeepsRoutingSteps(t *testing.T) {
 	// response_time is keyed p95/p90/p50/avg/max; a quantile key sends agents to a missing field.
 	if strings.Contains(desc, `"0.95"`) {
 		t.Errorf("get_service_operations_summary description names response_time key \"0.95\"; the handler emits \"p95\"")
+	}
+	// The worked call example lives in last9://reference/investigation, not in the per-request catalog.
+	if strings.Contains(desc, `{"service_name"`) {
+		t.Errorf("get_service_operations_summary description inlines the call example; keep it in last9://reference/investigation")
 	}
 }
 
