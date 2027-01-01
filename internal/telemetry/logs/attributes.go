@@ -145,7 +145,9 @@ func NewGetLogAttributesHandler(client *http.Client, cfg models.Config) func(con
 			queryParams.Set("index", resolvedIndex.QueryParam)
 		}
 
-		data, startTime, endTime, err := scanLogLabels(ctx, client, requestCfg, queryParams, requestedStart, requestedEnd)
+		data, startTime, endTime, err := scanLogLabels(ctx, logScanRequest{
+			Client: client, Config: requestCfg, BaseQuery: queryParams, RequestedStart: requestedStart, RequestedEnd: requestedEnd,
+		})
 		if err != nil {
 			return nil, nil, diagnoseRequestedIndexError(ctx, requestedIndexContext{
 				client: client, cfg: requestCfg, index: args.Index,

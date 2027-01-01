@@ -786,13 +786,11 @@ func NewGetLogAttributesForPipelineHandler(client *http.Client, cfg models.Confi
 		}
 
 		discovery, err := scanLogAttributes(ctx, logAttributeScanInput{
-			Client:         client,
-			Config:         samplingCfg,
-			Pipeline:       validatedPipeline,
-			RequestedStart: startTime,
-			RequestedEnd:   endTime,
-			Index:          resolvedIndex.QueryParam,
-			BaseQuery:      queryParams,
+			logScanRequest: logScanRequest{
+				Client: client, Config: samplingCfg, BaseQuery: queryParams, RequestedStart: startTime, RequestedEnd: endTime,
+			},
+			Pipeline: validatedPipeline,
+			Index:    resolvedIndex.QueryParam,
 		})
 		if err != nil {
 			return nil, nil, diagnoseRequestedIndexError(ctx, requestedIndexContext{

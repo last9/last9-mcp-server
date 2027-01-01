@@ -171,13 +171,11 @@ func resolveHTTPStatusField(ctx context.Context, client *http.Client, cfg models
 	}
 
 	discovery, err := scanLogAttributes(ctx, logAttributeScanInput{
-		Client:         client,
-		Config:         cfg,
-		Pipeline:       validatedPipeline,
-		RequestedStart: startSec,
-		RequestedEnd:   endSec,
-		Index:          index,
-		BaseQuery:      queryParams,
+		logScanRequest: logScanRequest{
+			Client: client, Config: cfg, BaseQuery: queryParams, RequestedStart: startSec, RequestedEnd: endSec,
+		},
+		Pipeline: validatedPipeline,
+		Index:    index,
 	})
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to discover HTTP status field: %w", err)

@@ -32,7 +32,9 @@ func DiscoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 	queryParams.Set("region", cfg.Region)
 
 	if scope.Service == "" {
-		names, _, _, err := scanLogLabels(ctx, client, cfg, queryParams, startTime, endTime)
+		names, _, _, err := scanLogLabels(ctx, logScanRequest{
+			Client: client, Config: cfg, BaseQuery: queryParams, RequestedStart: startTime, RequestedEnd: endTime,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -49,12 +51,10 @@ func DiscoverLogAttributes(ctx context.Context, client *http.Client, cfg models.
 		"query": map[string]interface{}{"$and": []interface{}{map[string]interface{}{"$eq": []interface{}{"ServiceName", scope.Service}}}},
 	}}
 	discovery, err := scanLogAttributes(ctx, logAttributeScanInput{
-		Client:         client,
-		Config:         cfg,
-		Pipeline:       pipeline,
-		RequestedStart: startTime,
-		RequestedEnd:   endTime,
-		BaseQuery:      queryParams,
+		logScanRequest: logScanRequest{
+			Client: client, Config: cfg, BaseQuery: queryParams, RequestedStart: startTime, RequestedEnd: endTime,
+		},
+		Pipeline: pipeline,
 	})
 	return discovery.Attributes, err
 }
@@ -93,14 +93,20 @@ type logAttributeDiscovery struct {
 	Note string `json:"note,omitempty"`
 }
 
-type logAttributeScanInput struct {
+// logScanRequest is what every newest-first slice scan needs: the client, the
+// requested bounds and the query each slice's start and end are set on.
+type logScanRequest struct {
 	Client         *http.Client
 	Config         models.Config
-	Pipeline       []map[string]interface{}
+	BaseQuery      url.Values
 	RequestedStart int64
 	RequestedEnd   int64
-	Index          string
-	BaseQuery      url.Values
+}
+
+type logAttributeScanInput struct {
+	logScanRequest
+	Pipeline []map[string]interface{}
+	Index    string
 }
 
 func newLogAttributeDiscovery(attributes []LogAttribute, start, end int64, note string) logAttributeDiscovery {
@@ -135,14 +141,14 @@ func scanLogAttributes(ctx context.Context, in logAttributeScanInput) (logAttrib
 
 // scanLogLabels lists labels slice by slice like scanLogAttributes, returning
 // the first non-empty slice; when none match, it spans every scanned slice.
-func scanLogLabels(ctx context.Context, client *http.Client, cfg models.Config, baseQuery url.Values, requestedStart, requestedEnd int64) ([]string, int64, int64, error) {
-	lastStart := requestedEnd
-	for i, sliceEnd := 0, requestedEnd; i < maxLogAttributeScanSlices && sliceEnd > requestedStart; i++ {
-		sliceStart := max(requestedStart, sliceEnd-int64(utils.MaxLogAttributeLookbackMinutes*60))
-		query := cloneURLValues(baseQuery)
+func scanLogLabels(ctx context.Context, in logScanRequest) ([]string, int64, int64, error) {
+	lastStart := in.RequestedEnd
+	for i, sliceEnd := 0, in.RequestedEnd; i < maxLogAttributeScanSlices && sliceEnd > in.RequestedStart; i++ {
+		sliceStart := max(in.RequestedStart, sliceEnd-int64(utils.MaxLogAttributeLookbackMinutes*60))
+		query := cloneURLValues(in.BaseQuery)
 		query.Set("start", fmt.Sprintf("%d", sliceStart))
 		query.Set("end", fmt.Sprintf("%d", sliceEnd))
-		names, err := fetchLogLabels(ctx, client, cfg, query)
+		names, err := fetchLogLabels(ctx, in.Client, in.Config, query)
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -152,7 +158,7 @@ func scanLogLabels(ctx context.Context, client *http.Client, cfg models.Config, 
 		lastStart = sliceStart
 		sliceEnd = sliceStart
 	}
-	return nil, lastStart, requestedEnd, nil
+	return nil, lastStart, in.RequestedEnd, nil
 }
 
 func cloneURLValues(in url.Values) url.Values {
