@@ -20,7 +20,6 @@ func TestBuildSetupURL(t *testing.T) {
 		wantPath     string
 		wantRef      string
 		wantToolsets string
-		wantReadOnly string
 	}{
 		{
 			name:         "default universal investigate",
@@ -30,11 +29,10 @@ func TestBuildSetupURL(t *testing.T) {
 			wantToolsets: "investigate",
 		},
 		{
-			name:         "org scoped read-only all toolsets",
-			opts:         setupOptions{orgSlug: "acme corp", toolsets: "all", readOnly: true},
-			wantPath:     "/api/v4/organizations/acme%20corp/mcp",
-			wantRef:      "cli-setup",
-			wantReadOnly: "true",
+			name:     "org scoped all toolsets",
+			opts:     setupOptions{orgSlug: "acme corp", toolsets: "all"},
+			wantPath: "/api/v4/organizations/acme%20corp/mcp",
+			wantRef:  "cli-setup",
 		},
 	}
 
@@ -55,8 +53,10 @@ func TestBuildSetupURL(t *testing.T) {
 			if q.Get("toolsets") != tc.wantToolsets {
 				t.Fatalf("toolsets = %q, want %q", q.Get("toolsets"), tc.wantToolsets)
 			}
-			if q.Get("readonly") != tc.wantReadOnly {
-				t.Fatalf("readonly = %q, want %q", q.Get("readonly"), tc.wantReadOnly)
+			for key := range q {
+				if key != "ref" && key != "toolsets" {
+					t.Fatalf("query param %q is not forwarded by the hosted proxy", key)
+				}
 			}
 		})
 	}
@@ -84,6 +84,10 @@ func TestParseSetupOptionsRejectsUnservableFlags(t *testing.T) {
 	opts, err := parseSetupOptions([]string{"--toolsets", "logs,traces"}, io.Discard)
 	if err != nil || opts.toolsets != "logs,traces" {
 		t.Fatalf("parseSetupOptions(valid toolsets) = %+v, %v", opts, err)
+	}
+	opts, err = parseSetupOptions([]string{"--toolsets", "logs,all"}, io.Discard)
+	if err != nil || opts.toolsets != "" {
+		t.Fatalf("parseSetupOptions(all) = %+v, %v; want empty toolsets for the full catalog", opts, err)
 	}
 }
 
@@ -174,7 +178,6 @@ func TestExecuteSetupDryRunAndUnknownClient(t *testing.T) {
 	opts := setupOptions{
 		clientsRaw: "cursor,claude-code",
 		toolsets:   "investigate",
-		readOnly:   true,
 		skills:     true,
 		dryRun:     true,
 	}
@@ -187,8 +190,8 @@ func TestExecuteSetupDryRunAndUnknownClient(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".cursor", "mcp.json")); !os.IsNotExist(err) {
 		t.Fatalf("dry-run wrote cursor config")
 	}
-	if !strings.Contains(stdout.String(), "readonly=true") {
-		t.Fatalf("expected readonly=true in output, got:\n%s", stdout.String())
+	if !strings.Contains(stdout.String(), "toolsets=investigate") {
+		t.Fatalf("expected toolsets=investigate in output, got:\n%s", stdout.String())
 	}
 
 	if err := executeSetup(setupOptions{clientsRaw: "unknown"}, env); err == nil {

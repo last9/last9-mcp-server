@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"last9-mcp/internal/toolsets"
 )
 
 const (
@@ -31,7 +33,6 @@ type setupOptions struct {
 	clientsRaw string
 	orgSlug    string
 	toolsets   string
-	readOnly   bool
 	skills     bool
 	dryRun     bool
 }
@@ -85,11 +86,17 @@ func parseSetupOptions(args []string, stderr io.Writer) (setupOptions, error) {
 	fs.StringVar(&opts.clientsRaw, "clients", "", "Comma-separated clients: claude-code,cursor,vscode,codex,windsurf,gemini,all")
 	fs.StringVar(&opts.orgSlug, "org", "", "Optional Last9 organization slug (omit for universal OAuth URL)")
 	fs.StringVar(&opts.toolsets, "toolsets", "investigate", "Toolset preset to configure (or 'all' for full catalog)")
-	fs.BoolVar(&opts.readOnly, "read-only", false, "Configure read-only access (?readonly=true)")
 	fs.BoolVar(&opts.skills, "skills", false, "Also install Last9 Agent Skills via npx")
 	fs.BoolVar(&opts.dryRun, "dry-run", false, "Print planned changes without writing files or running commands")
 	if err := fs.Parse(args); err != nil {
 		return opts, err
+	}
+	set, err := toolsets.Parse(opts.toolsets)
+	if err != nil {
+		return opts, err
+	}
+	if set == nil {
+		opts.toolsets = ""
 	}
 	return opts, nil
 }
@@ -136,9 +143,6 @@ func buildSetupURL(opts setupOptions) string {
 	query.Set("ref", last9SetupRef)
 	if ts := strings.TrimSpace(opts.toolsets); ts != "" && !strings.EqualFold(ts, "all") {
 		query.Set("toolsets", ts)
-	}
-	if opts.readOnly {
-		query.Set("readonly", "true")
 	}
 	parsed.RawQuery = query.Encode()
 	return parsed.String()
