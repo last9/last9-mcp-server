@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"last9-mcp/internal/deeplink"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -237,5 +239,80 @@ func TestServiceOperationsSummary_EqualSpanNamesAcrossProtocols(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestServiceOperationsSummary_CapsPerItemURLsToAttachedLinks(t *testing.T) {
+	const totalOps = 210
+	rows := make([]string, 0, totalOps)
+	for i := range totalOps {
+		rows = append(rows, opsSumRow(map[string]string{
+			"span_name": "GET /api/v1/resource/" + strconv.Itoa(i),
+			"span_kind": "SPAN_KIND_SERVER",
+		}, strconv.Itoa(totalOps-i)))
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Query string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		if strings.Contains(body.Query, "trace_endpoint_count") && !strings.Contains(body.Query, "duration") {
+			io.WriteString(w, "["+strings.Join(rows, ",")+"]")
+			return
+		}
+		io.WriteString(w, "[]")
+	}))
+	defer server.Close()
+
+	handler := NewServiceOperationsSummaryHandler(server.Client(), apmTestConfig(server.URL))
+	now := time.Now().UTC()
+	result, _, err := handler(context.Background(), nil, ServiceOperationsSummaryArgs{
+		ServiceName:  "checkout",
+		Env:          "prod",
+		StartTimeISO: now.Add(-time.Hour).Format(time.RFC3339),
+		EndTimeISO:   now.Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatalf("handler returned error: %v", err)
+	}
+	rawText := result.Content[0].(*mcp.TextContent).Text
+	var got ServiceOperationsSummaryResponse
+	if err := json.Unmarshal([]byte(rawText), &got); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(got.Operations) != totalOps {
+		t.Fatalf("got %d operations, want %d", len(got.Operations), totalOps)
+	}
+	var itemURLs []string
+	for _, op := range got.Operations {
+		if op.URL != "" {
+			itemURLs = append(itemURLs, op.URL)
+		}
+	}
+	if len(itemURLs) != deeplink.MaxAttachedLinks {
+		t.Fatalf("got %d per-item URLs, want %d", len(itemURLs), deeplink.MaxAttachedLinks)
+	}
+	metaLinks, ok := result.Meta["links"].([]map[string]string)
+	if !ok || len(metaLinks) != deeplink.MaxAttachedLinks {
+		t.Fatalf("got Meta[links]=%T len=%d, want %d", result.Meta["links"], len(metaLinks), deeplink.MaxAttachedLinks)
+	}
+	for i, link := range metaLinks {
+		if link["url"] != itemURLs[i] {
+			t.Errorf("Meta[links][%d] = %q, want %q", i, link["url"], itemURLs[i])
+		}
+	}
+	withoutURLs := got
+	withoutURLs.Operations = slices.Clone(got.Operations)
+	for i := range withoutURLs.Operations {
+		withoutURLs.Operations[i].URL = ""
+	}
+	baselineBytes, err := json.Marshal(withoutURLs)
+	if err != nil {
+		t.Fatalf("marshal baseline: %v", err)
+	}
+	overhead := len(rawText) - len(baselineBytes)
+	if overhead > 6000 {
+		t.Fatalf("URL payload overhead = %d bytes (total=%d, baseline=%d), want <= 6000", overhead, len(rawText), len(baselineBytes))
 	}
 }

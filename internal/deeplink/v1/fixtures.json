@@ -299,6 +299,7 @@
       "params": {
         "db_system": ["dynamodb"],
         "host": ["orders-prod"],
+        "source": ["cloudwatch"],
         "chart": ["read_throttles"],
         "signal": ["read_throttles"],
         "from": ["1797244800"],
@@ -312,6 +313,30 @@
       "target": "database.detail",
       "params": {
         "db_system": ["dynamodb"]
+      },
+      "expect_valid": false,
+      "expect_reason": "missing_required_param"
+    },
+    {
+      "name": "reject_database_detail_missing_source",
+      "version": "v1",
+      "target": "database.detail",
+      "params": {
+        "db_system": ["redis"],
+        "host": ["cache-1"]
+      },
+      "expect_valid": false,
+      "expect_reason": "missing_required_param"
+    },
+    {
+      "name": "reject_database_chart_missing_source",
+      "version": "v1",
+      "target": "database.chart",
+      "params": {
+        "db_system": ["dynamodb"],
+        "host": ["orders-prod"],
+        "chart": ["read_throttles"],
+        "signal": ["read_throttles"]
       },
       "expect_valid": false,
       "expect_reason": "missing_required_param"

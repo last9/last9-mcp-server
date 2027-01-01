@@ -287,27 +287,9 @@ func NewServiceOperationsSummaryHandler(client *http.Client, cfg models.Config) 
 		dlBuilder := deeplink.NewBuilderForConfig(cfg)
 		catalogEnv := deeplink.APMCatalogEnvExact(literalEnv)
 		dashboardURL := dlBuilder.BuildServiceOperationsLink(startTimeParam*1000, endTimeParam*1000, serviceName, catalogEnv)
-		opLinks := make([]deeplink.LinkEntry, 0, len(details.Operations))
-		for i := range details.Operations {
-			op := &details.Operations[i]
-			opURL := dlBuilder.BuildOperationDetailLink(startTimeParam*1000, endTimeParam*1000, deeplink.OperationIdentity{
-				Service:        serviceName,
-				Env:            catalogEnv,
-				Operation:      op.Name,
-				OperationType:  op.OperationType,
-				OperationName:  op.Name,
-				OperationValue: operationValueFor(op.DBSystem, op.MessagingSystem, op.RPCSystem),
-				NetPeerName:    op.NetPeerName,
-			})
-			op.URL = opURL
-			opLinks = append(opLinks, deeplink.LinkEntry{
-				Label:  op.Name,
-				URL:    opURL,
-				Target: "operation.detail",
-			})
-		}
+		opLinks := attachOperationDetailLinks(dlBuilder, startTimeParam*1000, endTimeParam*1000, serviceName, catalogEnv, details.Operations)
 
-		// Marshal after attaching per-item URLs so Code Mode and Supervisor both see them.
+		// Marshal after attaching per-item URLs for the top linked operations so Code Mode and Supervisor both see them.
 		resultJSON, err := json.Marshal(details)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
@@ -341,6 +323,46 @@ type opCategoryInput struct {
 	errorRates    apiPromInstantResp
 	keyFn         func(map[string]string) opJoinKey
 	applyLabels   func(*ServiceOperationSummary, map[string]string)
+}
+
+func attachOperationDetailLinks(
+	dlBuilder *deeplink.Builder,
+	fromMs, toMs int64,
+	serviceName, catalogEnv string,
+	operations []ServiceOperationSummary,
+) []deeplink.LinkEntry {
+	opLinks := make([]deeplink.LinkEntry, 0, min(len(operations), deeplink.MaxAttachedLinks))
+	seenURLs := make(map[string]struct{}, deeplink.MaxAttachedLinks)
+	for i := range operations {
+		op := &operations[i]
+		opURL := dlBuilder.BuildOperationDetailLink(fromMs, toMs, deeplink.OperationIdentity{
+			Service:        serviceName,
+			Env:            catalogEnv,
+			Operation:      op.Name,
+			OperationType:  op.OperationType,
+			OperationName:  op.Name,
+			OperationValue: operationValueFor(op.DBSystem, op.MessagingSystem, op.RPCSystem),
+			NetPeerName:    op.NetPeerName,
+		})
+		if opURL == "" {
+			continue
+		}
+		if _, exists := seenURLs[opURL]; exists {
+			op.URL = opURL
+			continue
+		}
+		if len(opLinks) >= deeplink.MaxAttachedLinks {
+			break
+		}
+		seenURLs[opURL] = struct{}{}
+		op.URL = opURL
+		opLinks = append(opLinks, deeplink.LinkEntry{
+			Label:  op.Name,
+			URL:    opURL,
+			Target: "operation.detail",
+		})
+	}
+	return opLinks
 }
 
 func operationValueFor(dbSystem, messagingSystem, rpcSystem string) string {

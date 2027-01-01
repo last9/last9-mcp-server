@@ -180,15 +180,15 @@
       ]
     },
     "database.detail": {
-      "required": ["db_system", "host"],
-      "optional": ["source", "cluster", "from", "to"],
+      "required": ["db_system", "host", "source"],
+      "optional": ["cluster", "from", "to"],
       "synthetic_examples": [
         "/v2/organizations/acme/open/v1?target=database.detail&db_system=dynamodb&host=orders-prod&source=cloudwatch&cluster=c1&from=1797244800&to=1798454400"
       ]
     },
     "database.chart": {
-      "required": ["db_system", "host", "chart"],
-      "optional": ["source", "signal", "series", "cluster", "from", "to"],
+      "required": ["db_system", "host", "source", "chart"],
+      "optional": ["signal", "series", "cluster", "from", "to"],
       "parent": "database.detail",
       "charts": {
         "read_throttles": {
@@ -235,12 +235,7 @@
       "parent": "llm.overview",
       "charts": {
         "templates": {
-          "signals": [
-            "llm-error-rate",
-            "llm-p95-latency",
-            "llm-daily-spend",
-            "llm-token-surge"
-          ]
+          "signals": ["llm-error-rate", "llm-p95-latency", "llm-daily-spend", "llm-token-surge"]
         }
       },
       "synthetic_examples": [
