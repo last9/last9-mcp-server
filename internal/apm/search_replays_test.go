@@ -303,3 +303,65 @@ func TestSearchReplaysAllowsLiteralSpecialCharsAndMaxTargetBytes(t *testing.T) {
 		t.Fatalf("expected valid literal/anchored args to pass, got %v", err)
 	}
 }
+
+// Args are decoded from JSON so an explicit within_ms:0 is distinguishable
+// from an omitted one, as it is for MCP callers.
+func TestSearchReplaysPreservesExplicitZeroWithinMS(t *testing.T) {
+	cases := []struct {
+		name     string
+		second   string
+		wantStep string
+	}{
+		{"omitted", `{"kind":"error"}`, `{"kind":"error"}`},
+		{"zero", `{"kind":"error","within_ms":0}`, `{"kind":"error","within_ms":0}`},
+		{"positive", `{"kind":"error","within_ms":1000}`, `{"kind":"error","within_ms":1000}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var seenBody struct {
+				Steps []json.RawMessage `json:"steps"`
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&seenBody); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				_, _ = w.Write([]byte(`{"sessions":[],"next_cursor":"","truncated":false}`))
+			}))
+			defer srv.Close()
+
+			var args SearchReplaysArgs
+			raw := `{"application":"cart","environment":"test","from":100,"to":111,"steps":[{"kind":"click"},` + tc.second + `]}`
+			if err := json.Unmarshal([]byte(raw), &args); err != nil {
+				t.Fatalf("decode args: %v", err)
+			}
+			if _, _, err := NewSearchReplaysHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(seenBody.Steps) != 2 || string(seenBody.Steps[1]) != tc.wantStep {
+				t.Fatalf("second outgoing step = %s, want %s", seenBody.Steps, tc.wantStep)
+			}
+		})
+	}
+}
+
+func TestSearchReplaysRejectsExplicitZeroWithinMSOnFirstStep(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	var args SearchReplaysArgs
+	raw := `{"application":"cart","environment":"test","from":100,"to":111,"steps":[{"kind":"click","within_ms":0}]}`
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		t.Fatalf("decode args: %v", err)
+	}
+	result, _, err := NewSearchReplaysHandler(srv.Client(), testDBConfig(srv.URL))(context.Background(), nil, args)
+	if err == nil || result != nil || !strings.Contains(err.Error(), "step 0 cannot specify within_ms") {
+		t.Fatalf("expected step 0 within_ms error, got result=%v err=%v", result, err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected zero upstream requests, got %d", hits.Load())
+	}
+}
