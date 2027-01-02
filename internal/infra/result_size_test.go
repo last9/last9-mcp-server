@@ -115,3 +115,15 @@ func TestGetHostsHandler_CapsRenderedSize(t *testing.T) {
 	}
 	assertCappedResult(t, res.Content[0].(*mcp.TextContent).Text, func(o cappedResult) int { return len(o.Hosts) }, hosts)
 }
+
+// A result that already fits is rendered unchanged: no size fields appear.
+func TestMarshalInfraResult_LeavesSmallResultsUntouched(t *testing.T) {
+	out := map[string]any{"count": 2}
+	payload, err := marshalInfraResult(out, infraRows[string]{key: "hosts", rows: []string{"a", "b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(payload), `{"count":2,"hosts":["a","b"],"returned":2}`; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}

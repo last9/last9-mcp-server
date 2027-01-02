@@ -2,7 +2,6 @@ package infra
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -115,19 +114,20 @@ func NewGetKubernetesWorkloadsHandler(client *http.Client, cfg models.Config) fu
 
 		dl := deeplink.NewBuilderForConfig(cfg).BuildKubernetesLink(args.Cluster, args.Namespace)
 		out := map[string]any{
-			"count":    total,
-			"returned": len(workloads),
+			"count": total,
 			"window": map[string]string{
 				"start_time_iso": time.Unix(startSec, 0).UTC().Format(time.RFC3339),
 				"end_time_iso":   time.Unix(endSec, 0).UTC().Format(time.RFC3339),
 			},
-			"workloads": workloads,
 		}
 		if len(warnings) > 0 {
 			out["warnings"] = warnings
 		}
 
-		payload, err := json.Marshal(out)
+		payload, err := marshalInfraResult(out, infraRows[KubernetesWorkload]{
+			key: "workloads", rows: workloads,
+			narrow: "Filter by cluster, namespace or workload, or lower limit.",
+		})
 		if err != nil {
 			return nil, nil, err
 		}

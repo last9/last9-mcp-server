@@ -2,7 +2,6 @@ package infra
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -128,19 +127,19 @@ func NewGetHostsHandler(client *http.Client, cfg models.Config) func(context.Con
 		}
 
 		out := map[string]any{
-			"count":    total,
-			"returned": len(hosts),
+			"count": total,
 			"window": map[string]string{
 				"start_time_iso": time.Unix(startSec, 0).UTC().Format(time.RFC3339),
 				"end_time_iso":   time.Unix(endSec, 0).UTC().Format(time.RFC3339),
 			},
-			"hosts": hosts,
 		}
 		if len(warnings) > 0 {
 			out["warnings"] = warnings
 		}
 
-		payload, err := json.Marshal(out)
+		payload, err := marshalInfraResult(out, infraRows[HostSummary]{
+			key: "hosts", rows: hosts, narrow: "Filter by cluster or host, or lower limit.",
+		})
 		if err != nil {
 			return nil, nil, err
 		}
