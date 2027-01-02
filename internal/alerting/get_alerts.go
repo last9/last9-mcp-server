@@ -69,12 +69,12 @@ func GetAlertsOutputSchema() *jsonschema.Schema {
 		panic(fmt.Sprintf("get_alerts output schema: %v", err))
 	}
 	rule := schema.Properties["alert_rules"].Items
-	// Claim payloads evolve independently; keep them opaque so each tools/list
-	// does not inline the same backend metadata at every claim location.
+	// The rule-level claim keeps its published typed schema. The scoped claim
+	// locations stay opaque so each tools/list does not inline the same backend
+	// metadata again at every claim location.
 	claimObject := func() *jsonschema.Schema {
 		return &jsonschema.Schema{Types: []string{"object", "null"}}
 	}
-	rule.Properties["claim"] = claimObject()
 	rule.Properties["alerts"].Items.Properties["claim"] = claimObject()
 	rule.Properties["claim_summary"] = claimObject()
 	return schema

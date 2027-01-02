@@ -1,1 +1,1 @@
-Hand off a claim; `acknowledge_alert` first if unowned. Copy IDs from `get_alerts`; severity+label_hash scopes an instance. Owner/admin chooses owner_email (preferred) or owner_user_id. Last9 emails them. Returns claim plus _meta.reference_url.
+Hand off an `acknowledge_alert` claim, with the same IDs and scope. Owner/admin only; Last9 emails the new owner. Returns claim plus _meta.reference_url.
