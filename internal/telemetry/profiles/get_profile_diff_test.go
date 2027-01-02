@@ -3,6 +3,7 @@ package profiles
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -198,6 +199,83 @@ func TestGetProfileDiffHandler_EmptyWindow(t *testing.T) {
 			}
 			if len(parsed.Functions) == 0 {
 				t.Fatal("expected functions for populated windows")
+			}
+		})
+	}
+}
+
+// A window that hits the row limit omits stacks, so its shares and the
+// ranking may be wrong; the summary must say which window is partial.
+func TestGetProfileDiffHandler_TruncatedWindow(t *testing.T) {
+	distinctStacks := func(n int) []map[string]any {
+		rows := make([]map[string]any, n)
+		for i := range rows {
+			rows[i] = map[string]any{"StackHash": fmt.Sprint(i), "Frames": fmt.Sprintf("fn%d", i) + FrameDelimiter + "main", "samples": float64(1)}
+		}
+		return rows
+	}
+	full, underLimit := distinctStacks(DefaultFlamegraphRowLimit), distinctStacks(DefaultFlamegraphRowLimit-1)
+	cases := []struct {
+		name          string
+		baseline      []map[string]any
+		comparison    []map[string]any
+		wantTruncated []string
+		wantSummary   string
+	}{
+		{name: "both at limit", baseline: full, comparison: full, wantTruncated: []string{"baseline", "comparison"}, wantSummary: "baseline and comparison windows"},
+		{name: "baseline at limit", baseline: full, comparison: underLimit, wantTruncated: []string{"baseline"}, wantSummary: "baseline window"},
+		{name: "comparison at limit", baseline: underLimit, comparison: full, wantTruncated: []string{"comparison"}, wantSummary: "comparison window"},
+		{name: "under limit", baseline: underLimit, comparison: underLimit},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				rows := tc.comparison
+				if strings.Contains(r.URL.Query().Get("start"), "10:00:00") {
+					rows = tc.baseline
+				}
+				_, _ = w.Write(dataframeBody(rows...))
+			}))
+			defer server.Close()
+
+			res, _, err := NewGetProfileDiffHandler(server.Client(), testCfg(server.URL))(context.Background(), &mcp.CallToolRequest{}, GetProfileDiffArgs{
+				Service:                "api",
+				BaselineStartTimeISO:   "2026-06-30T10:00:00Z",
+				BaselineEndTimeISO:     "2026-06-30T10:30:00Z",
+				ComparisonStartTimeISO: "2026-06-30T11:00:00Z",
+				ComparisonEndTimeISO:   "2026-06-30T11:30:00Z",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res == nil || res.IsError {
+				t.Fatalf("unexpected error result: %+v", res)
+			}
+			var parsed struct {
+				Truncated        bool     `json:"truncated"`
+				TruncatedWindows []string `json:"truncated_windows"`
+				Summary          string   `json:"summary"`
+			}
+			if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &parsed); err != nil {
+				t.Fatalf("unmarshal response: %v", err)
+			}
+			if strings.Join(parsed.TruncatedWindows, ",") != strings.Join(tc.wantTruncated, ",") {
+				t.Fatalf("truncated_windows = %v, want %v", parsed.TruncatedWindows, tc.wantTruncated)
+			}
+			if parsed.Truncated != (len(tc.wantTruncated) > 0) {
+				t.Fatalf("truncated = %v, want %v", parsed.Truncated, len(tc.wantTruncated) > 0)
+			}
+			if len(tc.wantTruncated) == 0 {
+				if strings.Contains(parsed.Summary, "Partial data") {
+					t.Fatalf("untruncated summary warns of partial data: %q", parsed.Summary)
+				}
+				return
+			}
+			for _, want := range []string{"Partial data", tc.wantSummary, "returned stacks", "Narrow"} {
+				if !strings.Contains(parsed.Summary, want) {
+					t.Fatalf("summary = %q, want it to contain %q", parsed.Summary, want)
+				}
 			}
 		})
 	}
