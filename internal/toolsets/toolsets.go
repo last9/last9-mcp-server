@@ -36,6 +36,10 @@ var named = map[string][]string{
 		"get_trace_attribute_deviations",
 		"get_trace_waterfall",
 		"get_exceptions",
+		"create_dynamic_probe",
+		"list_dynamic_probes",
+		"get_dynamic_probe",
+		"delete_dynamic_probe",
 	},
 	"metrics": {
 		"did_you_mean",
@@ -185,6 +189,15 @@ var investigateExtras = []string{
 	"get_alert_evidence",
 }
 
+// investigateExcluded lists opt-in tools that need extra configuration. The investigate
+// composite leaves them out, and they do not decide whether their domain is included.
+var investigateExcluded = map[string]struct{}{
+	"create_dynamic_probe": {},
+	"list_dynamic_probes":  {},
+	"get_dynamic_probe":    {},
+	"delete_dynamic_probe": {},
+}
+
 // ValidNames returns sorted valid toolset tokens for error messages.
 func ValidNames() []string {
 	names := make([]string, 0, len(named)+2)
@@ -217,6 +230,9 @@ func (s Set) Includes(name string) bool {
 	}
 	if tools, ok := named[name]; ok {
 		for _, tool := range tools {
+			if _, optional := investigateExcluded[tool]; optional {
+				continue
+			}
 			if !s.Allows(tool) {
 				return false
 			}
@@ -285,6 +301,9 @@ func Parse(spec string) (Set, error) {
 		case "investigate":
 			for _, domain := range []string{"logs", "traces", "metrics", "profiles"} {
 				for _, tool := range named[domain] {
+					if _, excluded := investigateExcluded[tool]; excluded {
+						continue
+					}
 					out[tool] = struct{}{}
 				}
 			}

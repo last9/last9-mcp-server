@@ -11,6 +11,9 @@ func TestParse(t *testing.T) {
 		want := map[string]bool{}
 		for _, domain := range []string{"logs", "traces", "metrics", "profiles"} {
 			for _, tool := range named[domain] {
+				if _, excluded := investigateExcluded[tool]; excluded {
+					continue
+				}
 				want[tool] = true
 			}
 		}
@@ -240,10 +243,27 @@ func TestParseInvestigate(t *testing.T) {
 			t.Errorf("investigate missing %q", want)
 		}
 	}
-	for _, deny := range []string{"get_alerts", "get_alert_groups", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "list_dashboards", "create_dashboard", "add_drop_rule", "list_dashboard_snapshots", "validate_dashboard", "grafana_get_dashboard"} {
+	for _, deny := range []string{"get_alerts", "get_alert_groups", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "list_dashboards", "create_dashboard", "add_drop_rule", "list_dashboard_snapshots", "validate_dashboard", "grafana_get_dashboard", "create_dynamic_probe", "list_dynamic_probes", "get_dynamic_probe", "delete_dynamic_probe"} {
 		if set.Allows(deny) {
 			t.Errorf("investigate should exclude %q", deny)
 		}
+	}
+}
+
+// Skills tagged with a domain are served when Includes reports it, so leaving the
+// opt-in probe tools out of investigate must not unselect its domains.
+func TestInvestigateIncludesItsDomains(t *testing.T) {
+	set, err := Parse("investigate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, domain := range []string{"logs", "traces", "metrics", "profiles"} {
+		if !set.Includes(domain) {
+			t.Errorf("investigate must include %q", domain)
+		}
+	}
+	if set.Includes("alerts") {
+		t.Error("investigate must not include alerts")
 	}
 }
 
