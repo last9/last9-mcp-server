@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,8 +49,8 @@ func TestServedQueryToolSchemas(t *testing.T) {
 		"get_service_traces": {valid: map[string]any{"trace_id": "0123456789abcdef0123456789abcdef"}, invalid: []map[string]any{
 			{"service_name": "api", "unexpected": true}, {"trace_id": 1},
 		}},
-		"prometheus_range_query": {valid: map[string]any{"query": "up", "lookback_minutes": 5.5}, invalid: []map[string]any{
-			{"query": "up", "step": "1m"}, {}, {"query": 1},
+		"prometheus_range_query": {valid: map[string]any{"query": "up", "lookback_minutes": 5.5, "step": 120}, invalid: []map[string]any{
+			{"query": "up", "step": 1.5}, {"query": "up", "unexpected": true}, {}, {"query": 1},
 		}, requiredFields: []string{"query"}},
 		"prometheus_instant_query": {valid: map[string]any{"query": "up", "lookback_minutes": 5.5}, invalid: []map[string]any{
 			{"promql": "up"}, {}, {"query": 1},
@@ -56,6 +58,9 @@ func TestServedQueryToolSchemas(t *testing.T) {
 		"get_metric_status": {valid: map[string]any{"metric": "up", "window_minutes": 60}, invalid: []map[string]any{
 			{"metric": "up", "unexpected": true}, {}, {"metric": 1},
 		}, requiredFields: []string{"metric", "window_minutes"}},
+		"update_loop": {valid: map[string]any{"loop_id": "loop-1", "params": map[string]any{"cron": "0 9 * * 1", "url": "https://hooks.example.test/x", "notify.URL": "https://hooks.example.test/y", "config.headers": "X-Relay: k"}}, invalid: []map[string]any{
+			{"loop_id": "loop-1", "unexpected": true},
+		}, requiredFields: []string{"loop_id"}},
 	}
 	for _, tool := range out.Tools {
 		test, ok := tests[tool.Name]
@@ -96,6 +101,119 @@ func TestServedQueryToolSchemas(t *testing.T) {
 	}
 }
 
+func TestAttributeToolSchemasDocumentRehydrationIDForm(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			InputSchema struct {
+				Properties map[string]struct {
+					Description string `json:"description"`
+				} `json:"properties"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	wantTools := map[string]bool{
+		"get_log_attributes":              false,
+		"get_log_attributes_for_pipeline": false,
+	}
+	for _, tool := range out.Tools {
+		if _, ok := wantTools[tool.Name]; !ok {
+			continue
+		}
+		wantTools[tool.Name] = true
+		for source, text := range map[string]string{
+			"description":              tool.Description,
+			"index schema description": tool.InputSchema.Properties["index"].Description,
+		} {
+			for _, want := range []string{"physical:<id>", "rehydration:<id>"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s %s missing %q: %q", tool.Name, source, want, text)
+				}
+			}
+		}
+	}
+	for name, found := range wantTools {
+		if !found {
+			t.Errorf("served tools missing %s", name)
+		}
+	}
+}
+
+func TestGetDatabasesDescriptionFollowUpContract(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			InputSchema struct {
+				Properties map[string]any `json:"properties"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	tools := map[string]struct {
+		description string
+		properties  map[string]any
+	}{}
+	for _, tool := range out.Tools {
+		tools[tool.Name] = struct {
+			description string
+			properties  map[string]any
+		}{tool.Description, tool.InputSchema.Properties}
+	}
+
+	for tool, fields := range map[string]map[string]bool{
+		"get_database_slow_queries": {
+			"id": false, "database_id": false, "db_system": true, "env": true, "host": true,
+			"lookback_minutes": true, "start_time_iso": true, "end_time_iso": true,
+		},
+		"get_database_server_metrics": {
+			"id": false, "database_id": false, "db_system": true, "env": false, "host": false,
+			"lookback_minutes": true, "start_time_iso": true, "end_time_iso": true,
+		},
+	} {
+		properties := tools[tool].properties
+		for field, want := range fields {
+			_, got := properties[field]
+			if got != want {
+				t.Errorf("%s schema field %q present = %t, want %t", tool, field, got, want)
+			}
+		}
+	}
+
+	description := tools["get_databases"].description
+	for _, want := range []string{
+		"The `id` can repeat across environments",
+		"Follow-up tools do not accept `id` or `database_id`",
+		"Omit the discovery row's `host`",
+		"`get_database_server_metrics` scopes instances only by `db_system`",
+		"`lookback_minutes`, `start_time_iso`, or `end_time_iso`",
+		"When `resolved_labels` is present",
+	} {
+		if !strings.Contains(description, want) {
+			t.Errorf("get_databases description missing %q", want)
+		}
+	}
+	if strings.HasSuffix(description, "\n") {
+		t.Error("get_databases description gained a trailing newline")
+	}
+}
+
 func TestDumpTools(t *testing.T) {
 	var buf bytes.Buffer
 	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
@@ -116,8 +234,8 @@ func TestDumpTools(t *testing.T) {
 	// All registered tools must be covered — the whole point of dump-tools.
 	// A loose floor would let a regression silently drop tools. Tighten this
 	// when the committed snapshot + CI equality gate supersedes it.
-	if len(out.Tools) < 43 {
-		t.Fatalf("expected at least 43 tools, got %d", len(out.Tools))
+	if len(out.Tools) < 45 {
+		t.Fatalf("expected at least 45 tools, got %d", len(out.Tools))
 	}
 	if !sort.SliceIsSorted(out.Tools, func(i, j int) bool { return out.Tools[i].Name < out.Tools[j].Name }) {
 		t.Fatal("tools are not sorted by name (output must be deterministic for snapshot diffing)")
@@ -160,8 +278,12 @@ func TestDumpTools(t *testing.T) {
 		if err := json.Unmarshal(schemaBytes, &schema); err != nil {
 			t.Fatalf("unmarshal %s inputSchema: %v", tool.Name, err)
 		}
-		if lookback := schema.Properties["lookback_minutes"].Description; (tool.Name == "prometheus_labels" || tool.Name == "prometheus_label_values") && !strings.Contains(lookback, "5760 (4 days)") {
-			t.Fatalf("%s lookback_minutes must document the 4-day retry: %q", tool.Name, lookback)
+		// These tools share resolveLabelWindow: explicit 60 retries like an omitted value.
+		switch tool.Name {
+		case "prometheus_labels", "prometheus_label_values", "get_log_services":
+			if lookback := schema.Properties["lookback_minutes"].Description; !strings.Contains(lookback, "At 60") || !strings.Contains(lookback, "5760 (4 days)") {
+				t.Fatalf("%s lookback_minutes must document the 4-day retry at 60: %q", tool.Name, lookback)
+			}
 		}
 		for name, property := range schema.Properties {
 			if strings.TrimSpace(property.Description) == "" {
@@ -183,8 +305,8 @@ func TestDumpTools(t *testing.T) {
 	if strings.Contains(summary.Description, "ErrorRate") {
 		t.Fatal("get_service_summary description still mentions ErrorRate")
 	}
-	if strings.Contains(summary.Description, "last9://reference/") {
-		t.Fatal("get_service_summary must not be a whale with a last9://reference/ pointer")
+	if !strings.Contains(summary.Description, "last9://reference/tool_recipes") {
+		t.Fatal("get_service_summary must point at deferred interpretation recipes")
 	}
 	if !strings.Contains(summary.Description, "http_5xx_count") {
 		t.Fatal("get_service_summary description missing http_5xx_count language map")
@@ -331,6 +453,19 @@ func TestDumpTools(t *testing.T) {
 	if !strings.Contains(excDesc, "not verified samples") {
 		t.Fatal("get_exceptions must prevent exact-trace inference")
 	}
+	for _, phrase := range []string{
+		"hashing `exception_type:service_name:span_name`, identical to the fingerprint Discover Exceptions shows",
+		"stays stable across deploys",
+		"plus `-<env>` only when `env` is not given",
+		"summed from trace-derived exception counters",
+		"first and last query step inside the window",
+		"Base steps round up to whole minutes",
+		"tail bucket is evaluated at the window end",
+	} {
+		if !strings.Contains(excDesc, phrase) {
+			t.Fatalf("get_exceptions must document its row identity and time semantics: missing %q", phrase)
+		}
+	}
 
 	if !strings.Contains(logsDesc, "get_service_logs") {
 		t.Fatal("get_logs whale must name get_service_logs as the structured HTTP-status alternative")
@@ -419,6 +554,63 @@ func TestDumpTools(t *testing.T) {
 	}
 }
 
+func TestDeleteDashboardSnapshotDescriptionExplainsDiscoveryInput(t *testing.T) {
+	description := servedDescriptions(t, "")["delete_dashboard_snapshot"]
+	if !strings.Contains(description, "dashboard_id") {
+		t.Fatal("delete_dashboard_snapshot description must say list_dashboard_snapshots requires dashboard_id")
+	}
+}
+
+func TestDumpToolsCodeModeDirectTools(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpToolsWithCodeMode(
+		&buf,
+		toolsets.Filter{},
+		codeModeOptions{enabled: true, directTools: toolsets.Set{"list_datasources": {}}},
+	); err != nil {
+		t.Fatalf("dumpToolsWithCodeMode failed: %v", err)
+	}
+
+	var out struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	served := make(map[string]bool, len(out.Tools))
+	for _, tool := range out.Tools {
+		served[tool.Name] = true
+	}
+	for _, want := range []string{"execute_code", "list_datasources", "search_tools"} {
+		if !served[want] {
+			t.Errorf("code-mode dump missing %q", want)
+		}
+	}
+}
+
+func TestDumpToolsCodeModeOmitsDirectNoteWhenConfiguredToolIsFiltered(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpToolsWithCodeMode(
+		&buf,
+		toolsets.Filter{Tools: toolsets.Set{"get_logs": {}}},
+		codeModeOptions{enabled: true, directTools: toolsets.Set{"list_datasources": {}}},
+	); err != nil {
+		t.Fatalf("dumpToolsWithCodeMode failed: %v", err)
+	}
+
+	var out struct {
+		Instructions string `json:"instructions"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	if strings.Contains(out.Instructions, "Configured direct tools") {
+		t.Error("instructions claim a configured direct tool remains after toolset filtering")
+	}
+}
+
 func TestDumpToolsHonorsToolsetsFilter(t *testing.T) {
 	var buf bytes.Buffer
 	if err := dumpTools(&buf, toolsets.Filter{Tools: toolsets.Set{"get_exceptions": {}}}); err != nil {
@@ -434,6 +626,148 @@ func TestDumpToolsHonorsToolsetsFilter(t *testing.T) {
 	}
 	if len(out.Tools) != 1 || out.Tools[0].Name != "get_exceptions" {
 		t.Fatalf("filtered dump = %+v, want exactly [get_exceptions]", out.Tools)
+	}
+}
+
+func TestDumpToolsTracesToolsetIncludesExceptions(t *testing.T) {
+	allowed, err := toolsets.Parse("traces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range dumpServedTools(t, toolsets.Filter{Tools: allowed}) {
+		if tool.Name == "get_exceptions" {
+			return
+		}
+	}
+	t.Fatal("traces toolset does not serve get_exceptions")
+}
+
+func TestDumpToolsRUMToolset(t *testing.T) {
+	want := map[string]string{
+		"list_rum_applications":    prompts.ListRUMApplicationsDescription,
+		"get_rum_summary":          prompts.GetRUMSummaryDescription,
+		"get_rum_errors":           prompts.GetRUMErrorsDescription,
+		"get_rum_setup":            prompts.GetRUMSetupDescription,
+		"get_rum_vitals_breakdown": prompts.GetRUMVitalsBreakdownDescription,
+		"search_rum_sessions":      prompts.SearchRUMSessionsDescription,
+		"get_rum_session":          prompts.GetRUMSessionDescription,
+		"get_rum_network":          prompts.GetRUMNetworkDescription,
+	}
+	for _, spec := range []string{"rum", "logs"} {
+		t.Run(spec, func(t *testing.T) {
+			allowed, err := toolsets.Parse(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tools := dumpServedTools(t, toolsets.Filter{Tools: allowed})
+			found := make(map[string]bool, len(want))
+			for _, tool := range tools {
+				description, isRUMTool := want[tool.Name]
+				if !isRUMTool {
+					continue
+				}
+				if spec == "logs" {
+					t.Errorf("logs dump includes %s", tool.Name)
+					continue
+				}
+				found[tool.Name] = true
+				if tool.Description != description {
+					t.Errorf("%s description differs from its embedded description", tool.Name)
+				}
+				if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+					t.Errorf("%s must be read-only", tool.Name)
+				}
+			}
+			if spec == "rum" && len(found) != len(want) {
+				t.Errorf("rum dump found %d/%d RUM tools", len(found), len(want))
+			}
+		})
+	}
+}
+
+func TestDumpToolsLoopsToolset(t *testing.T) {
+	wantRead := map[string]string{
+		"get_loop":            prompts.GetLoopDescription,
+		"get_loop_run":        prompts.GetLoopRunDescription,
+		"get_loops_status":    prompts.GetLoopsStatusDescription,
+		"list_loop_templates": prompts.ListLoopTemplatesDescription,
+		"list_loops":          prompts.ListLoopsDescription,
+		"list_loop_runbooks":  prompts.ListLoopRunbooksDescription,
+	}
+	wantWrite := map[string]string{
+		"create_loop":                     prompts.CreateLoopDescription,
+		"create_alert_investigation_loop": prompts.CreateAlertInvestigationLoopDescription,
+		"create_dashboard_report_loop":    prompts.CreateDashboardReportLoopDescription,
+		"create_alert_health_loop":        prompts.CreateAlertHealthLoopDescription,
+		"update_loop":                     prompts.UpdateLoopDescription,
+		"set_loop_lifecycle":              prompts.SetLoopLifecycleDescription,
+		"preview_loop":                    prompts.PreviewLoopDescription,
+		"run_loop":                        prompts.RunLoopDescription,
+		"run_loop_runbook":                prompts.RunLoopRunbookDescription,
+		"delete_loop":                     prompts.DeleteLoopDescription,
+	}
+	for _, spec := range []string{"loops", "logs"} {
+		t.Run(spec, func(t *testing.T) {
+			allowed, err := toolsets.Parse(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if err := dumpTools(&buf, toolsets.Filter{Tools: allowed}); err != nil {
+				t.Fatalf("dumpTools failed: %v", err)
+			}
+			var out struct {
+				Tools []struct {
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					Annotations struct {
+						ReadOnlyHint bool `json:"readOnlyHint"`
+					} `json:"annotations"`
+				} `json:"tools"`
+			}
+			if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+			foundRead := make(map[string]bool, len(wantRead))
+			foundWrite := make(map[string]bool, len(wantWrite))
+			for _, tool := range out.Tools {
+				if description, ok := wantRead[tool.Name]; ok {
+					if spec == "logs" {
+						t.Errorf("logs dump includes %s", tool.Name)
+						continue
+					}
+					foundRead[tool.Name] = true
+					if tool.Description != description {
+						t.Errorf("%s description differs from its embedded description", tool.Name)
+					}
+					if !tool.Annotations.ReadOnlyHint {
+						t.Errorf("%s must be served read-only", tool.Name)
+					}
+					continue
+				}
+				if description, ok := wantWrite[tool.Name]; ok {
+					if spec == "logs" {
+						t.Errorf("logs dump includes %s", tool.Name)
+						continue
+					}
+					foundWrite[tool.Name] = true
+					if tool.Description != description {
+						t.Errorf("%s description differs from its embedded description", tool.Name)
+					}
+					if tool.Annotations.ReadOnlyHint {
+						t.Errorf("%s must be served as a write tool", tool.Name)
+					}
+				}
+			}
+			if spec == "loops" {
+				if len(foundRead) != len(wantRead) {
+					t.Errorf("loops dump read tools %v, want all %v", foundRead, wantRead)
+				}
+				if len(foundWrite) != len(wantWrite) {
+					t.Errorf("loops dump write tools %v, want all %v", foundWrite, wantWrite)
+				}
+			}
+		})
 	}
 }
 
@@ -521,6 +855,63 @@ func TestDumpToolsLogsIncludesServiceProfile(t *testing.T) {
 	}
 }
 
+func TestDumpToolsServesReadOnlyAlertCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		spec string
+		want bool
+	}{
+		{"alerts", true},
+		{"investigate", true},
+		{"logs", false},
+		{"dashboards", false},
+	} {
+		t.Run(tc.spec, func(t *testing.T) {
+			allowed, err := toolsets.Parse(tc.spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if err := dumpTools(&buf, toolsets.Filter{Tools: allowed}); err != nil {
+				t.Fatalf("dumpTools failed: %v", err)
+			}
+			var out struct {
+				Tools []struct {
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					Annotations struct {
+						ReadOnlyHint bool `json:"readOnlyHint"`
+					} `json:"annotations"`
+				} `json:"tools"`
+			}
+			if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+				t.Fatalf("output is not valid JSON: %v", err)
+			}
+			for _, tool := range out.Tools {
+				if tool.Name != "get_alert_coverage" {
+					continue
+				}
+				if !tc.want {
+					t.Fatalf("%s dump should exclude get_alert_coverage", tc.spec)
+				}
+				if !tool.Annotations.ReadOnlyHint {
+					t.Error("get_alert_coverage must be served read-only")
+				}
+				served := map[string]bool{}
+				for _, other := range out.Tools {
+					served[other.Name] = true
+				}
+				if want := prompts.TrimRoutes(prompts.GetAlertCoverageDescription, func(n string) bool { return served[n] }); tool.Description != want {
+					t.Error("served get_alert_coverage description != embed trimmed to the served tools")
+				}
+				return
+			}
+			if tc.want {
+				t.Fatalf("%s dump missing get_alert_coverage", tc.spec)
+			}
+		})
+	}
+}
+
 func TestDumpToolsLogPatternToolsServedInLogsAndInvestigate(t *testing.T) {
 	patternTools := []string{"get_log_patterns", "get_emerging_log_patterns"}
 	for spec, want := range map[string]bool{"logs": true, "investigate": true, "": true, "metrics": false, "alerts": false} {
@@ -536,6 +927,25 @@ func TestDumpToolsLogPatternToolsServedInLogsAndInvestigate(t *testing.T) {
 			if got := strings.Contains(buf.String(), `"name": "`+tool+`"`); got != want {
 				t.Errorf("toolset %q serves %s = %v, want %v", spec, tool, got, want)
 			}
+		}
+	}
+}
+
+func TestDumpToolsRelatedLogsIsScopedToLogs(t *testing.T) {
+	for spec, want := range map[string]bool{"logs": true, "": true, "metrics": false} {
+		allowed, err := toolsets.Parse(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := dumpTools(&buf, toolsets.Filter{Tools: allowed}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(buf.String(), `"name": "get_related_logs"`); got != want {
+			t.Errorf("toolset %q serves get_related_logs = %v, want %v", spec, got, want)
+		}
+		if want && !strings.Contains(buf.String(), "get_related_logs") {
+			t.Error("instructions omit get_related_logs")
 		}
 	}
 }
@@ -661,6 +1071,65 @@ func TestDumpToolsLogPatternToolsServeTheirExplicitSchemas(t *testing.T) {
 	}
 }
 
+// Clients hide writeOnly arguments when they show a call for approval.
+func TestDumpToolsMarksSecretArguments(t *testing.T) {
+	var buf bytes.Buffer
+	if err := dumpTools(&buf, toolsets.Filter{}); err != nil {
+		t.Fatalf("dumpTools failed: %v", err)
+	}
+	var out struct {
+		Tools []struct {
+			Name        string            `json:"name"`
+			InputSchema jsonschema.Schema `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	marked := map[string][]string{}
+	for _, tool := range out.Tools {
+		for name, property := range tool.InputSchema.Properties {
+			if property.WriteOnly {
+				marked[tool.Name] = append(marked[tool.Name], name)
+			}
+		}
+		slices.Sort(marked[tool.Name])
+	}
+	// All of update_loop params: scoped keys (notify.url, config.headers) and key
+	// spellings that differ in case or separators reach the same graph fields.
+	want := map[string][]string{
+		"create_notification_channel": {"destination", "webhook_headers"},
+		"update_loop":                 {"params"},
+		"preview_loop":                {"graph"},
+	}
+	if !reflect.DeepEqual(marked, want) {
+		t.Errorf("writeOnly arguments = %v, want %v", marked, want)
+	}
+}
+
+// Unavailable alert API tools must not be served in any toolset or mode.
+func TestDumpToolsUnavailableAlertAPIsAreNotServed(t *testing.T) {
+	for _, spec := range []string{"all", "alerts", "investigate"} {
+		allowed, err := toolsets.Parse(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, readOnly := range []bool{false, true} {
+			t.Run(spec+"/read-only="+strconv.FormatBool(readOnly), func(t *testing.T) {
+				var buf bytes.Buffer
+				if err := dumpTools(&buf, toolsets.Filter{Tools: allowed, ReadOnly: readOnly}); err != nil {
+					t.Fatalf("dumpTools failed: %v", err)
+				}
+				for _, name := range []string{"get_alert_hygiene", "get_alert_operations_summary"} {
+					if strings.Contains(buf.String(), name) {
+						t.Errorf("dump includes unavailable tool %q", name)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestDumpToolsDataToolsetsIncludeNameDiscovery(t *testing.T) {
 	for _, spec := range []string{"traces", "metrics"} {
 		allowed, err := toolsets.Parse(spec)
@@ -694,18 +1163,28 @@ func TestDumpToolsInvestigate(t *testing.T) {
 	for _, tool := range out.Tools {
 		byName[tool.Name] = true
 	}
-	for _, want := range []string{"get_logs", "get_traces", "prometheus_instant_query", "get_metric_status", "did_you_mean", "get_service_profile", "list_datasources", "get_entity_kpis"} {
+	for _, want := range []string{"get_logs", "get_traces", "prometheus_instant_query", "get_metric_status", "did_you_mean", "search_docs", "get_resource_link", "get_service_profile", "list_datasources", "get_entity_kpis"} {
 		if !byName[want] {
 			t.Errorf("investigate dump missing %q", want)
 		}
 	}
-	for _, deny := range []string{"get_alerts", "get_alert_groups", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "list_dashboards", "create_dashboard", "add_drop_rule", "list_dashboard_snapshots", "validate_dashboard", "create_kpi"} {
+	for _, deny := range []string{"get_alerts", "get_alert_groups", "get_alert_hygiene", "get_alert_operations_summary", "validate_alert_expression", "mute_alert_group", "acknowledge_alert", "reassign_alert", "create_notification_channel", "attach_notification_channel", "detach_notification_channel", "delete_notification_channel", "list_dashboards", "create_dashboard", "add_drop_rule", "list_dashboard_snapshots", "validate_dashboard", "create_kpi", "create_alert_group"} {
 		if byName[deny] {
 			t.Errorf("investigate dump should exclude %q", deny)
 		}
 	}
-	if len(out.Tools) >= 43 {
-		t.Fatalf("investigate should expose fewer than full surface; got %d", len(out.Tools))
+	var all bytes.Buffer
+	if err := dumpTools(&all, toolsets.Filter{}); err != nil {
+		t.Fatalf("dumpTools(all) failed: %v", err)
+	}
+	var full struct {
+		Tools []json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(all.Bytes(), &full); err != nil {
+		t.Fatalf("full output is not valid JSON: %v", err)
+	}
+	if len(out.Tools) >= len(full.Tools) {
+		t.Fatalf("investigate should expose fewer than full surface; got %d of %d", len(out.Tools), len(full.Tools))
 	}
 }
 
@@ -754,6 +1233,58 @@ func TestDumpToolsAnalyzeChangeImpactToolsets(t *testing.T) {
 		if served && !servesChangeEvents {
 			t.Errorf("%s toolset serves analyze_change_impact without get_change_events", spec)
 		}
+	}
+}
+
+func TestDumpToolsRegistersAIKnowledgeSearch(t *testing.T) {
+	for _, tt := range []struct {
+		toolset string
+		want    bool
+	}{
+		{toolset: "logs", want: true},
+		{toolset: "investigate", want: false},
+	} {
+		t.Run(tt.toolset, func(t *testing.T) {
+			allowed, err := toolsets.Parse(tt.toolset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if err := dumpTools(&buf, toolsets.Filter{Tools: allowed}); err != nil {
+				t.Fatalf("dumpTools(%s) failed: %v", tt.toolset, err)
+			}
+			var out struct {
+				Tools []struct {
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					Annotations struct {
+						ReadOnlyHint bool `json:"readOnlyHint"`
+					} `json:"annotations"`
+				} `json:"tools"`
+				Instructions string `json:"instructions"`
+			}
+			if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+
+			served := false
+			for _, tool := range out.Tools {
+				if tool.Name != "search_ai_knowledge" {
+					continue
+				}
+				served = true
+				if tool.Description != prompts.SearchAIKnowledgeDescription || !tool.Annotations.ReadOnlyHint {
+					t.Errorf("served tool must use its embedded description and remain read-only")
+				}
+			}
+			if served != tt.want {
+				t.Errorf("served = %t, want %t", served, tt.want)
+			}
+			guidance := "Search organization-provided AI knowledge with `search_ai_knowledge`"
+			if got := strings.Contains(out.Instructions, guidance); got != tt.want {
+				t.Errorf("instructions contain AI knowledge guidance = %t, want %t", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -810,18 +1341,28 @@ func TestDumpToolsServesCoreToolsUnderEveryToolset(t *testing.T) {
 				Tools []struct {
 					Name        string `json:"name"`
 					Description string `json:"description"`
+					InputSchema struct {
+						Properties map[string]struct {
+							Description string `json:"description"`
+						} `json:"properties"`
+					} `json:"inputSchema"`
 				} `json:"tools"`
 			}
 			if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
 				t.Fatalf("output is not valid JSON: %v", err)
 			}
 			descriptions := map[string]string{}
+			var currentTimeTimezoneSchema string
 			for _, tool := range out.Tools {
 				descriptions[tool.Name] = tool.Description
+				if tool.Name == "get_current_time" {
+					currentTimeTimezoneSchema = tool.InputSchema.Properties["timezone"].Description
+				}
 			}
 			wants := map[string][]string{
-				"get_current_time":       {"`range`", "`timezone`", "since <point>", "IST = Asia/Kolkata", "epoch_seconds"},
+				"get_current_time":       {"`range`", "`timezone`", "since <point>", "IST = Asia/Kolkata", "epoch_seconds", "Omitting it uses `_meta.last9/client-timezone`; UTC is the fallback"},
 				"get_workspace_overview": {"Recommended first call when a request names no service or tool", "names a service, signal or tool: call its tool directly", "`telemetry`", "`errors`", "`null`, which means unknown"},
+				"search_docs":            {"Searches Last9 product docs", "cite only URLs returned by this tool"},
 			}
 			for tool, phrases := range wants {
 				for _, want := range phrases {
@@ -829,6 +1370,9 @@ func TestDumpToolsServesCoreToolsUnderEveryToolset(t *testing.T) {
 						t.Errorf("%s description missing %q", tool, want)
 					}
 				}
+			}
+			if want := "Omitting it uses _meta.last9/client-timezone; UTC is the fallback"; !strings.Contains(currentTimeTimezoneSchema, want) {
+				t.Errorf("get_current_time timezone schema missing %q", want)
 			}
 		})
 	}
@@ -859,7 +1403,7 @@ func TestDumpToolsDashboardWriteSteer(t *testing.T) {
 		t.Errorf("served update_dashboard description != embed\ngot:  %q\nwant: %q", got, want)
 	}
 	for _, name := range []string{"create_dashboard", "update_dashboard"} {
-		if !strings.Contains(byName[name], "plain `aggregate` stage does not satisfy the API's timeslice requirement") {
+		if !strings.Contains(byName[name], "not a plain `aggregate`") {
 			t.Errorf("%s description must distinguish window_aggregate from aggregate", name)
 		}
 	}

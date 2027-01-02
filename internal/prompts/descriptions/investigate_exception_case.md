@@ -1,0 +1,1 @@
+Fetch bounded redacted evidence, source mapping provenance, and allowed next actions for one exception case ID.

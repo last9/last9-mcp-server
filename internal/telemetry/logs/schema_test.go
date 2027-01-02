@@ -250,6 +250,16 @@ func TestGetLogsInputSchema_Structure(t *testing.T) {
 	}
 }
 
+func TestGetLogsWindowAggregateSchemaListsDayUnits(t *testing.T) {
+	window := logWindowAggregateStageSchema()["properties"].(map[string]interface{})["window"].(map[string]interface{})
+	description := window["description"].(string)
+	for _, unit := range []string{"seconds", "minutes", "hours", "days"} {
+		if !strings.Contains(description, unit) {
+			t.Errorf("window description %q does not list unit %q", description, unit)
+		}
+	}
+}
+
 func TestGetLogsInputSchema_RejectsUnknownTopLevelKeys(t *testing.T) {
 	raw, err := json.Marshal(GetLogsInputSchema())
 	if err != nil {
@@ -450,5 +460,37 @@ func TestGetLogsInputSchema_RejectsUnknownTopLevelKeys(t *testing.T) {
 				t.Errorf("%s should pass schema so validate tips are reachable: %v", tt.name, err)
 			}
 		})
+	}
+}
+
+func TestGetLogsInputSchema_DocumentsIndexIDForms(t *testing.T) {
+	properties := GetLogsInputSchema()["properties"].(map[string]interface{})
+	description := properties["index"].(map[string]interface{})["description"].(string)
+	for _, want := range []string{"physical:<id>", "rehydration:<id>", "(UUID=ID)"} {
+		if !strings.Contains(description, want) {
+			t.Errorf("index description missing %q: %q", want, description)
+		}
+	}
+}
+
+func TestLogAttributeSchemas_DocumentIndexIDForms(t *testing.T) {
+	descriptions := map[string]string{}
+	attributes, err := jsonschema.For[GetLogAttributesArgs](nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptions["get_log_attributes"] = attributes.Properties["index"].Description
+	forPipeline, err := jsonschema.For[GetLogAttributesForPipelineArgs](nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptions["get_log_attributes_for_pipeline"] = forPipeline.Properties["index"].Description
+
+	for tool, description := range descriptions {
+		for _, want := range []string{"physical:<id>", "rehydration:<id>", "(UUID=ID)"} {
+			if !strings.Contains(description, want) {
+				t.Errorf("%s index description missing %q: %q", tool, want, description)
+			}
+		}
 	}
 }

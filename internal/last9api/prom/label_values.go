@@ -3,6 +3,7 @@ package prom
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
 	"last9-mcp/internal/last9api"
@@ -36,8 +37,13 @@ type GetLabelValuesInput struct {
 // GetLabelValues calls POST /prom_label_values.
 func GetLabelValues(ctx context.Context, c *last9api.Client, in GetLabelValuesInput) ([]string, error) {
 	var values []string
-	err := c.Do(ctx, opLabelValues, last9api.Request{Method: http.MethodPost, Path: pathLabelValues, Body: in}, &values)
-	return values, err
+	if err := c.Do(ctx, opLabelValues, last9api.Request{Method: http.MethodPost, Path: pathLabelValues, Body: in}, &values, last9api.WithRequiredBody()); err != nil {
+		return nil, err
+	}
+	if values == nil {
+		return nil, fmt.Errorf("%s: response must be an array", opLabelValues)
+	}
+	return values, nil
 }
 
 // GetLabelValuesRaw calls POST /prom_label_values.

@@ -38,7 +38,7 @@ func TestListDashboardsHandler_ReturnsJSON(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected reference_url in meta, got %v", result.Meta)
 	}
-	if refURL != "/v2/organizations/test-org/dashboards" {
+	if refURL != "https://app.last9.io/v2/organizations/test-org/dashboards" {
 		t.Fatalf("reference_url %q", refURL)
 	}
 }
@@ -143,9 +143,37 @@ func TestListDashboardsDefaultPageStaysUnderResponseBound(t *testing.T) {
 		t.Fatalf("got %d dashboards, total %d, next_cursor %q", len(page.Dashboards), page.Total, page.NextCursor)
 	}
 	for key := range page.Dashboards[0] {
-		if key != "id" && key != "name" && key != "updated_at" {
-			t.Errorf("listed field %q, want only id, name and updated_at", key)
+		if key != "id" && key != "name" && key != "updated_at" && key != "created_by" && key != "locked" && key != "url" {
+			t.Errorf("listed field %q, want only summary, url and lock metadata", key)
 		}
+	}
+	if u, _ := page.Dashboards[0]["url"].(string); !strings.HasPrefix(u, "https://app.last9.io/v2/organizations/") {
+		t.Errorf("listed url = %q, want absolute dashboard link", u)
+	}
+}
+
+func TestListDashboardsHandler_ServesLockedPerRow(t *testing.T) {
+	rows := []map[string]any{
+		{"id": "a", "name": "A", "readonly": true, "created_by": "user-7"},
+		{"id": "b", "name": "B", "readonly": false},
+		{"id": "c", "name": "C"},
+	}
+	page, _ := listPage(t, dashboardListServer(t, rows), ListDashboardsArgs{})
+	if len(page.Dashboards) != 3 || page.Dashboards[0]["locked"] != true || page.Dashboards[1]["locked"] != false || page.Dashboards[0]["created_by"] != "user-7" {
+		t.Fatalf("rows %#v", page.Dashboards)
+	}
+	if _, ok := page.Dashboards[2]["locked"]; ok {
+		t.Fatalf("row without readonly gained locked: %#v", page.Dashboards[2])
+	}
+}
+
+func TestListDashboardsHandler_PreservesLiteralHTMLCharacters(t *testing.T) {
+	text, err := callListDashboards(t, dashboardListServer(t, []map[string]any{{"id": "a", "name": "a<b>&c"}}), ListDashboardsArgs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, `a<b>&c`) {
+		t.Fatalf("HTML characters were not preserved literally: %s", text)
 	}
 }
 

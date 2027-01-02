@@ -1,0 +1,18 @@
+{
+  "version": "last9.execute_code/v1",
+  "output": "done",
+  "calls": [
+    {
+      "sequence": 1,
+      "tool": "get_logs",
+      "arguments": {
+        "service": "checkout"
+      },
+      "executed": true,
+      "duration_ms": 12,
+      "evidence": {
+        "count": 3
+      }
+    }
+  ]
+}

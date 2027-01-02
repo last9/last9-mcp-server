@@ -16,10 +16,12 @@ var named = map[string][]string{
 		"get_service_profile",
 		"get_logs",
 		"get_service_logs",
+		"get_related_logs",
 		"get_log_patterns",
 		"get_emerging_log_patterns",
 		"get_log_attributes",
 		"get_log_attributes_for_pipeline",
+		"get_log_services",
 		"get_exceptions",
 		"prometheus_instant_query",
 	},
@@ -33,11 +35,13 @@ var named = map[string][]string{
 		"get_trace_attribute_values",
 		"get_trace_attribute_deviations",
 		"get_trace_waterfall",
+		"get_exceptions",
 	},
 	"metrics": {
 		"did_you_mean",
 		"get_service_profile",
 		"get_metric_status",
+		"describe_metric",
 		"prometheus_range_query",
 		"prometheus_instant_query",
 		"prometheus_label_values",
@@ -72,6 +76,8 @@ var named = map[string][]string{
 		"delete_notification_channel",
 		"recommend_alert_config",
 		"get_alert_groups",
+		"create_alert_group",
+		"get_alert_coverage",
 		"get_entity_alert_rules",
 		"get_entity_kpis",
 		"create_kpi",
@@ -80,11 +86,14 @@ var named = map[string][]string{
 		"describe_alert_chart",
 		"create_alert_from_chart",
 		"get_alert_rule_state",
+		"get_alert_evidence",
 		"get_change_events",
 		"analyze_change_impact",
 		"get_notification_channels",
 		"get_drop_rules",
 		"add_drop_rule",
+		"get_remapping_rules",
+		"add_remapping_rule",
 	},
 	"dashboards": {
 		"list_dashboards",
@@ -95,15 +104,45 @@ var named = map[string][]string{
 		"update_dashboard",
 		"patch_dashboard",
 		"delete_dashboard",
+		"set_dashboard_lock",
 		"list_dashboard_snapshots",
 		"get_dashboard_snapshot",
 		"delete_dashboard_snapshot",
+	},
+	"loops": {
+		"get_loops_status",
+		"list_loop_templates",
+		"list_loops",
+		"list_loop_runbooks",
+		"get_loop",
+		"get_loop_run",
+		"create_loop",
+		"create_alert_investigation_loop",
+		"create_dashboard_report_loop",
+		"create_alert_health_loop",
+		"update_loop",
+		"set_loop_lifecycle",
+		"preview_loop",
+		"run_loop",
+		"run_loop_runbook",
+		"delete_loop",
 	},
 	"profiles": {
 		"get_profile_services",
 		"get_flamegraph",
 		"get_top_functions",
 		"get_profile_summary",
+	},
+	"rum": {
+		"list_rum_applications",
+		"get_rum_summary",
+		"get_rum_errors",
+		"get_rum_setup",
+		"get_rum_vitals_breakdown",
+		"search_rum_sessions",
+		"get_rum_session",
+		"get_rum_network",
+		"get_trace_waterfall",
 	},
 	"grafana": {
 		"grafana_search_dashboards",
@@ -119,14 +158,31 @@ var named = map[string][]string{
 var core = []string{
 	"get_current_time",
 	"get_workspace_overview",
+	"search_docs",
+	"get_resource_link",
+}
+
+// feedback tools join every named toolset so any agent can report a problem. The
+// investigate composite leaves them out: its surface and instructions are eval-budgeted.
+var feedback = []string{
+	"send_feedback",
+}
+
+// AI knowledge search joins named toolsets but not the eval-budgeted investigate composite.
+var knowledge = []string{
+	"search_ai_knowledge",
 }
 
 // discovery tools included in the investigate composite (R9a).
+// get_alert_coverage joins them so an investigation can ask what is not alerted on
+// without pulling in the rest of the alerts toolset.
 var investigateExtras = []string{
 	"did_you_mean",
 	"get_service_profile",
 	"list_datasources",
 	"get_entity_kpis",
+	"get_alert_coverage",
+	"get_alert_evidence",
 }
 
 // ValidNames returns sorted valid toolset tokens for error messages.
@@ -150,6 +206,33 @@ func (s Set) Allows(toolName string) bool {
 	}
 	_, ok := s[toolName]
 	return ok
+}
+
+func (s Set) Includes(name string) bool {
+	if s == nil {
+		return true
+	}
+	if name == "all" {
+		return false
+	}
+	if tools, ok := named[name]; ok {
+		for _, tool := range tools {
+			if !s.Allows(tool) {
+				return false
+			}
+		}
+		return true
+	}
+	required, err := Parse(name)
+	if err != nil || required == nil {
+		return false
+	}
+	for tool := range required {
+		if !s.Allows(tool) {
+			return false
+		}
+	}
+	return true
 }
 
 // Parse expands a comma-separated toolset spec into allowed tool names.
@@ -214,6 +297,12 @@ func Parse(spec string) (Set, error) {
 				return nil, fmt.Errorf("unknown toolset %q; valid names: %s", t, strings.Join(ValidNames(), ", "))
 			}
 			for _, tool := range tools {
+				out[tool] = struct{}{}
+			}
+			for _, tool := range feedback {
+				out[tool] = struct{}{}
+			}
+			for _, tool := range knowledge {
 				out[tool] = struct{}{}
 			}
 		}

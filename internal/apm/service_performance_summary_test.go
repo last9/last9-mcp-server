@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand"
 	"reflect"
+	"sort"
 	"testing"
 )
 
@@ -263,5 +264,288 @@ func TestSummarizePerformanceDetails_KeepsEveryResponseTimeQuantile(t *testing.T
 	}
 	if last := s.ResponseTimes[len(s.ResponseTimes)-1].Metric["quantile"]; last != "p50" {
 		t.Fatalf("lowest-mean quantile = %q, want p50", last)
+	}
+}
+
+func naiveVariance(values []float64, m float64) float64 {
+	var sum float64
+	for _, v := range values {
+		sum += (v - m) * (v - m)
+	}
+	return sum / float64(len(values))
+}
+
+func naiveBestSplit(values []float64, inflation float64, minSegment int) (int, float64) {
+	bestIdx, bestScore := -1, 0.0
+	for k := minSegment; k <= len(values)-minSegment; k++ {
+		left, right := values[:k], values[k:]
+		ml, mr := mean(left), mean(right)
+		if relativeShift(ml, mr) < perfSummaryMinRelativeShift {
+			continue
+		}
+		se := math.Sqrt(inflation * (naiveVariance(left, ml)/float64(len(left)) + naiveVariance(right, mr)/float64(len(right))))
+		score := math.Inf(1)
+		if se > 0 {
+			score = math.Abs(mr-ml) / se
+		}
+		if score > bestScore {
+			bestIdx, bestScore = k, score
+		}
+	}
+	return bestIdx, bestScore
+}
+
+func naiveSegmentSplits(values []float64, inflation float64) []perfSplit {
+	minSegment := max(perfSummaryMinSegment, len(values)/perfSummaryMinSegmentDivisor)
+	var found []perfSplit
+	var segment func(lo, hi int)
+	segment = func(lo, hi int) {
+		idx, score := naiveBestSplit(values[lo:hi], inflation, minSegment)
+		if idx < 0 || score < perfSummaryMinShiftScore {
+			return
+		}
+		found = append(found, perfSplit{lo + idx, score})
+		segment(lo, lo+idx)
+		segment(lo+idx, hi)
+	}
+	segment(0, len(values))
+	return found
+}
+
+func naiveDetectChangePoints(values []float64) []int {
+	inflation := varianceInflation(values, splitIndexes(naiveSegmentSplits(values, 1)))
+	return dropNegligibleShifts(values, splitIndexes(strongestSplits(naiveSegmentSplits(values, inflation))))
+}
+
+func naiveSummarizeSeriesList(series []TimeSeries, noData func(float64) bool, maxSeries int) ([]PerfSeriesSummary, int) {
+	out := make([]PerfSeriesSummary, 0, len(series))
+	for _, ts := range series {
+		out = append(out, summarizeSeries(ts, noData))
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].rankMean() > out[j].rankMean() })
+	if len(out) <= maxSeries {
+		return out, 0
+	}
+	return out[:maxSeries], len(out) - maxSeries
+}
+
+func TestSplitFinder_MatchesNaiveAndHandlesNumericalEdges(t *testing.T) {
+	repeat := func(v float64, n int) []float64 {
+		out := make([]float64, n)
+		for i := range out {
+			out[i] = v
+		}
+		return out
+	}
+
+	cases := []struct {
+		name   string
+		values []float64
+	}{
+		{"empty", nil},
+		{"below_min_segment", []float64{1, 2, 3, 4, 5}},
+		{"exact_min_two_segments", []float64{1, 1, 1, 5, 5, 5}},
+		{"flat_zeros", repeat(0, 60)},
+		{"flat_ones", repeat(1, 60)},
+		{"flat_point_one", repeat(0.1, 60)},
+		{"flat_high_offset", repeat(1e9, 60)},
+		{"flat_negative_high_offset", repeat(-1e9, 60)},
+		{"step_tie_all_inf", append(append(repeat(10, 10), repeat(50, 10)...), repeat(50, 10)...)},
+		{"step_high_offset_to_small_exact_inf", append(repeat(1e9, 30), repeat(10, 30)...)},
+		{"step_negative_to_positive", append(repeat(-100, 30), repeat(100, 30)...)},
+		{"step_negative_high_offset", append(repeat(-1e9, 30), repeat(-1e8, 30)...)},
+		{"high_offset_tiny_noise_no_shift", func() []float64 {
+			out := make([]float64, 120)
+			for i := range out {
+				out[i] = 1e9 + 0.01*float64(i%7)
+			}
+			return out
+		}()},
+		{"high_offset_tiny_noise_with_shift", func() []float64 {
+			out := make([]float64, 120)
+			for i := range out {
+				base := 1e9
+				if i >= 60 {
+					base = 1.2e9
+				}
+				out[i] = base + 0.01*float64(i%7)
+			}
+			return out
+		}()},
+		{"high_offset_small_jump_with_tiny_noise", func() []float64 {
+			out := make([]float64, 120)
+			for i := range out {
+				base := 1e9
+				if i >= 60 {
+					base = 1.1e9
+				}
+				out[i] = base + 1e-4*float64(i%5)
+			}
+			return out
+		}()},
+		{"outlier_at_zero_with_high_offset_shift", func() []float64 {
+			out := make([]float64, 120)
+			for i := range out {
+				base := 1e9
+				if i >= 60 {
+					base = 1.2e9
+				}
+				out[i] = base + 0.01*float64(i%7)
+			}
+			out[0] = 0
+			return out
+		}()},
+		{"monotonic_steps_200", func() []float64 {
+			out := make([]float64, 200)
+			for i := range out {
+				out[i] = math.Pow(4, float64(i/20)) * (1 + 0.02*float64(i%5))
+			}
+			return out
+		}()},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			minSeg := max(perfSummaryMinSegment, len(tc.values)/perfSummaryMinSegmentDivisor)
+			slots := len(tc.values) - 2*minSeg + 1
+			var gotIdx int
+			var gotScore float64
+			if slots > 0 {
+				finder := splitFinder{
+					inflation:  1,
+					minSegment: minSeg,
+					leftMean:   make([]float64, slots),
+					leftM2:     make([]float64, slots),
+				}
+				gotIdx, gotScore = finder.best(tc.values)
+			} else {
+				gotIdx, gotScore = -1, 0
+			}
+			wantIdx, wantScore := naiveBestSplit(tc.values, 1, minSeg)
+			if gotIdx != wantIdx {
+				t.Fatalf("best split idx = %d (score %v), want %d (score %v)", gotIdx, gotScore, wantIdx, wantScore)
+			}
+			if math.IsInf(wantScore, 1) || math.IsInf(gotScore, 1) {
+				if !math.IsInf(wantScore, 1) || !math.IsInf(gotScore, 1) {
+					t.Fatalf("score = %v, want %v", gotScore, wantScore)
+				}
+			} else if diff := math.Abs(gotScore - wantScore); diff > 1e-9*math.Max(1, math.Abs(wantScore)) {
+				t.Fatalf("score = %v, want %v (diff %v)", gotScore, wantScore, diff)
+			}
+
+			gotCPs := detectChangePoints(tc.values)
+			wantCPs := naiveDetectChangePoints(tc.values)
+			if !reflect.DeepEqual(gotCPs, wantCPs) {
+				t.Fatalf("detectChangePoints = %v, want %v", gotCPs, wantCPs)
+			}
+		})
+	}
+}
+
+func TestDetectChangePoints_MatchesNaiveAcrossRandomSeries(t *testing.T) {
+	rng := rand.New(rand.NewSource(42))
+	lengths := []int{6, 7, 10, 29, 30, 31, 60, 120, 200}
+	for trial := 0; trial < 200; trial++ {
+		n := lengths[trial%len(lengths)]
+		values := make([]float64, n)
+		level := (rng.Float64() - 0.5) * 200
+		scale := 1 + rng.Float64()*20
+		if trial%5 == 0 {
+			level = 1e9 + rng.Float64()*100
+		}
+		for i := range values {
+			if i > 0 && rng.Float64() < 0.04 {
+				level *= 0.2 + rng.Float64()*5
+			}
+			values[i] = level + rng.NormFloat64()*scale
+		}
+		got := detectChangePoints(values)
+		want := naiveDetectChangePoints(values)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("trial %d (n=%d): got %v, want %v", trial, n, got, want)
+		}
+	}
+}
+
+// Long windows (2000+ points per series) are where the linear split search
+// pays off, and live data rarely reaches them; pin them offline instead.
+func TestDetectChangePoints_LongSeriesWithKnownSteps(t *testing.T) {
+	const n = 2200
+	cases := []struct {
+		name  string
+		steps []int
+		vals  []float64
+	}{
+		{"flat", nil, ar1Noise(7, n, 36, 3, 0.8)},
+		{"one step", []int{1300}, append(ar1Noise(8, 1300, 36, 3, 0.8), ar1Noise(9, n-1300, 72, 3, 0.8)...)},
+		{"two steps", []int{700, 1500}, append(append(ar1Noise(10, 700, 36, 3, 0.8), ar1Noise(11, 800, 90, 3, 0.8)...), ar1Noise(12, n-1500, 36, 3, 0.8)...)},
+		{"high offset step", []int{1100}, append(ar1Noise(13, 1100, 1e9, 3, 0.8), ar1Noise(14, n-1100, 1.2e9, 3, 0.8)...)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := detectChangePoints(c.vals)
+			if want := naiveDetectChangePoints(c.vals); !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %v, naive reference %v", got, want)
+			}
+			if len(got) != len(c.steps) {
+				t.Fatalf("got change points %v, want ones near %v", got, c.steps)
+			}
+			for i, step := range c.steps {
+				if got[i] < step-5 || got[i] > step+5 {
+					t.Errorf("change point %d at %d, want within 5 of %d", i, got[i], step)
+				}
+			}
+		})
+	}
+}
+
+func TestSummarizeSeriesList_MatchesNaivePreselectionAndTieBreaks(t *testing.T) {
+	noData := func(v float64) bool { return v == perfAvailabilityNoData }
+	series := []TimeSeries{
+		{Metric: map[string]string{"id": "empty"}},
+		{Metric: map[string]string{"id": "only_missing"}, Values: pointsFrom(-999, math.NaN(), math.Inf(1), math.Inf(-1))},
+		// Distinct raw means that share roundSig(mean) == 1 must keep input order.
+		{Metric: map[string]string{"id": "tie_a"}, Values: pointsFrom(1.0001, 1.0001, 1.0001, 1.0001, 1.0001, 1.0001)},
+		{Metric: map[string]string{"id": "tie_b"}, Values: pointsFrom(1.0002, 1.0002, 1.0002, 1.0002, 1.0002, 1.0002)},
+		{Metric: map[string]string{"id": "tie_c"}, Values: pointsFrom(1.0000, 1.0000, 1.0000, 1.0000, 1.0000, 1.0000)},
+		{Metric: map[string]string{"id": "neg"}, Values: pointsFrom(-50, -50, -50, -10, -10, -10)},
+		{Metric: map[string]string{"id": "high_offset"}, Values: pointsFrom(1e9, 1e9+0.01, 1e9, 1e9+0.01, 1e9, 1e9+0.01)},
+		{Metric: map[string]string{"id": "mixed_nan"}, Values: pointsFrom(math.NaN(), 2, -999, 20, math.Inf(1), 20, 20, 20, 20)},
+		{Metric: map[string]string{"id": "zero"}, Values: pointsFrom(0, 0, 0, 0, 0, 0)},
+	}
+
+	for _, maxSeries := range []int{0, 1, 3, 4, len(series), len(series) + 2} {
+		got, gotOmitted := summarizeSeriesList(series, noData, maxSeries)
+		want, wantOmitted := naiveSummarizeSeriesList(series, noData, maxSeries)
+		if gotOmitted != wantOmitted || !reflect.DeepEqual(got, want) {
+			t.Fatalf("maxSeries=%d: got (%d omitted) %+v, want (%d omitted) %+v", maxSeries, gotOmitted, got, wantOmitted, want)
+		}
+	}
+}
+
+func TestSplitFinder_UltraTinyNoiseOnHighOffset(t *testing.T) {
+	values := make([]float64, 120)
+	for i := range values {
+		base := 1e9
+		if i >= 60 {
+			base = 1.2e9
+		}
+		values[i] = base + 1e-5*float64(i%7)
+	}
+	minSeg := max(perfSummaryMinSegment, len(values)/perfSummaryMinSegmentDivisor)
+	finder := splitFinder{
+		inflation:  1,
+		minSegment: minSeg,
+		leftMean:   make([]float64, len(values)-2*minSeg+1),
+		leftM2:     make([]float64, len(values)-2*minSeg+1),
+	}
+	idx, score := finder.best(values)
+	// Exact IEEE-754 decimal score is 5.451310282008368e+13; naive loses ~1e-6 precision.
+	const wantScore = 5.451310282008368e+13
+	if idx != 60 {
+		t.Fatalf("idx = %d, want 60", idx)
+	}
+	if diff := math.Abs(score - wantScore); diff > 1e-12*wantScore {
+		t.Fatalf("score = %.15e, want %.15e (relerr %.2e)", score, wantScore, diff/wantScore)
 	}
 }

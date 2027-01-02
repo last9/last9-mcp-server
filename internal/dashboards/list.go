@@ -1,6 +1,7 @@
 package dashboards
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -28,25 +29,30 @@ const (
 )
 
 type ListDashboardsArgs struct {
-	Name   string `json:"name,omitempty" jsonschema:"Case-insensitive substring of the dashboard name; only matching dashboards are listed and counted"`
-	Limit  *int   `json:"limit,omitempty" jsonschema:"Dashboards per page, 1-200 (default 100); a page also ends early to stay under 32 KB"`
-	Cursor string `json:"cursor,omitempty" jsonschema:"next_cursor from the previous page; pass the same name with it. Omit for the first page"`
+	Name   string `json:"name,omitempty" jsonschema:"Name substring, case-insensitive"`
+	Limit  *int   `json:"limit,omitempty" jsonschema:"Page size (1–200, default 100). 32 KB cap."`
+	Cursor string `json:"cursor,omitempty" jsonschema:"Previous next_cursor with same name. Omit initially."`
 }
 
 type dashboardSummary struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	UpdatedAt string `json:"updated_at"`
+	CreatedBy string `json:"created_by,omitempty"`
+	Locked    *bool  `json:"locked,omitempty"`
+	URL       string `json:"url,omitempty"`
 }
 
-type listDashboardsPage struct {
-	Dashboards []dashboardSummary `json:"dashboards"`
-	Total      int                `json:"total"`
-	NextCursor string             `json:"next_cursor,omitempty"`
+type dashboardSummaryWire struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	UpdatedAt string `json:"updated_at"`
+	CreatedBy string `json:"created_by"`
+	Readonly  *bool  `json:"readonly"`
 }
 
 func NewListDashboardsHandler(client *http.Client, cfg models.Config) func(context.Context, *mcp.CallToolRequest, ListDashboardsArgs) (*mcp.CallToolResult, any, error) {
-	dlBuilder := deeplink.NewBuilder(cfg.OrgSlug, cfg.ClusterID)
+	dlBuilder := deeplink.NewBuilderForConfig(cfg)
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args ListDashboardsArgs) (*mcp.CallToolResult, any, error) {
 		limit, err := listDashboardsLimit(args.Limit)
 		if err != nil {
@@ -63,20 +69,14 @@ func NewListDashboardsHandler(client *http.Client, cfg models.Config) func(conte
 		if err != nil {
 			return nil, nil, err
 		}
-		var all []dashboardSummary
+		var all []dashboardSummaryWire
 		if err := json.Unmarshal(body, &all); err != nil {
 			return nil, nil, fmt.Errorf("decode dashboard list: %w", err)
 		}
-
-		page, err := json.Marshal(paginateDashboards(filterDashboards(all, name), offset, limit, name))
-		if err != nil {
-			return nil, nil, err
-		}
+		page := encodePaginatedDashboards(filterDashboards(all, name), offset, limit, name, dlBuilder)
 		return &mcp.CallToolResult{
-			Meta: deeplink.ToMeta(dlBuilder.BuildDashboardsIndexLink()),
-			Content: []mcp.Content{
-				&mcp.TextContent{Text: string(page)},
-			},
+			Content: []mcp.Content{&mcp.TextContent{Text: string(page)}},
+			Meta:    deeplink.ToMeta(dlBuilder.BuildDashboardsIndexLink()),
 		}, nil, nil
 	}
 }
@@ -91,38 +91,67 @@ func listDashboardsLimit(limit *int) (int, error) {
 	return *limit, nil
 }
 
-func filterDashboards(all []dashboardSummary, name string) []dashboardSummary {
+func filterDashboards(all []dashboardSummaryWire, name string) []dashboardSummaryWire {
 	if name == "" {
 		return all
 	}
 	needle := strings.ToLower(name)
-	var matched []dashboardSummary
-	for _, d := range all {
-		if strings.Contains(strings.ToLower(d.Name), needle) {
-			matched = append(matched, d)
+	var matched []dashboardSummaryWire
+	for i := range all {
+		if strings.Contains(strings.ToLower(all[i].Name), needle) {
+			matched = append(matched, all[i])
 		}
 	}
 	return matched
 }
 
-// paginateDashboards always takes at least one dashboard so paging advances.
-func paginateDashboards(matched []dashboardSummary, offset, limit int, name string) listDashboardsPage {
-	page := listDashboardsPage{Dashboards: []dashboardSummary{}, Total: len(matched)}
+// encodePaginatedDashboards always takes at least one dashboard so paging advances.
+func encodePaginatedDashboards(matched []dashboardSummaryWire, offset, limit int, name string, dlBuilder *deeplink.Builder) []byte {
+	var pageBuf bytes.Buffer
+	pageBuf.Grow(min(listDashboardsResponseBound, max(0, min(len(matched)-offset, limit))*256+64))
+	pageBuf.WriteString(`{"dashboards":[`)
+	var itemBuf bytes.Buffer
+	enc := json.NewEncoder(&itemBuf)
+	enc.SetEscapeHTML(false)
+
 	size := listEnvelopeReserve
 	end := min(offset, len(matched))
-	for end < len(matched) && len(page.Dashboards) < limit {
-		item, _ := json.Marshal(matched[end])
-		size += len(item) + 1
-		if size >= listDashboardsResponseBound && len(page.Dashboards) > 0 {
+	count := 0
+	for end < len(matched) && count < limit {
+		w := matched[end]
+		item := dashboardSummary{
+			ID:        w.ID,
+			Name:      w.Name,
+			UpdatedAt: w.UpdatedAt,
+			CreatedBy: w.CreatedBy,
+			Locked:    w.Readonly,
+		}
+		if w.ID != "" {
+			item.URL = dlBuilder.BuildDashboardLink(w.ID)
+		}
+		itemBuf.Reset()
+		_ = enc.Encode(item)
+		encoded := bytes.TrimSuffix(itemBuf.Bytes(), []byte("\n"))
+		size += len(encoded) + 1
+		if size >= listDashboardsResponseBound && count > 0 {
 			break
 		}
-		page.Dashboards = append(page.Dashboards, matched[end])
+		if count > 0 {
+			pageBuf.WriteByte(',')
+		}
+		pageBuf.Write(encoded)
+		count++
 		end++
 	}
+	pageBuf.WriteString(`],"total":`)
+	pageBuf.WriteString(strconv.Itoa(len(matched)))
 	if end < len(matched) {
-		page.NextCursor = encodeListCursor(end, name)
+		pageBuf.WriteString(`,"next_cursor":"`)
+		pageBuf.WriteString(encodeListCursor(end, name))
+		pageBuf.WriteByte('"')
 	}
-	return page
+	pageBuf.WriteByte('}')
+	return pageBuf.Bytes()
 }
 
 var (
