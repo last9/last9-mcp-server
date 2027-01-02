@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/sync/errgroup"
+
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/prom"
@@ -17,6 +19,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// Cap outbound PromQL fan-out when db_system is omitted (71 queries across the 8 exporters, 91 when every variant also matches).
+const maxDBMetricConcurrency = 12
 
 type GetDatabaseServerMetricsArgs struct {
 	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Database type from get_databases"`
@@ -53,6 +58,22 @@ func oracleKeyMetric(name, query string) dbKeyMetric {
 
 func oracleRateKeyMetric(name, counter string) dbKeyMetric {
 	return oracleKeyMetric(name, fmt.Sprintf("sum by (oracledb_instance_name) (rate(%s[5m]))", counter))
+}
+
+// SQL Server keys read the sqlserverreceiver series per host_name, as the Last9 SQL Server database view does.
+// The receiver already reports its *_per_second and *_per_s series as rates, so none is wrapped in rate().
+func mssqlKeyMetric(name, aggregation, metric string) dbKeyMetric {
+	return dbKeyMetric{Name: name, Query: fmt.Sprintf("%s by (host_name) (%s)", aggregation, metric), ByLabel: "host_name"}
+}
+
+// mongodbreceiver identifies an instance by its server.address and server.port
+// resource attributes; join them so the key reads address:port.
+func mongoOTelKeyMetric(name, query string) dbKeyMetric {
+	return dbKeyMetric{
+		Name:    name,
+		Query:   fmt.Sprintf("label_join(%s, 'mongodb_instance', ':', 'server_address', 'server_port')", query),
+		ByLabel: "mongodb_instance",
+	}
 }
 
 var dbExporterConfigs = map[string]dbExporterConfig{
@@ -108,7 +129,7 @@ var dbExporterConfigs = map[string]dbExporterConfig{
 	},
 	"redis": {
 		DisplayName:    "Redis",
-		MetricPrefixes: []string{"redis_"},
+		MetricPrefixes: []string{"redis_connected_clients", "redis_memory_used_bytes", "redis_commands_processed_total", "redis_up"},
 		KeyMetrics: []dbKeyMetric{
 			{Name: "connected_clients", Query: "sum(redis_connected_clients)"},
 			{Name: "used_memory_bytes", Query: "sum(redis_memory_used_bytes)"},
@@ -120,10 +141,22 @@ var dbExporterConfigs = map[string]dbExporterConfig{
 			{Name: "replication_lag_seconds", Query: "max(redis_replication_delay)"},
 			{Name: "blocked_clients", Query: "sum(redis_blocked_clients)"},
 		},
+		Variants: []dbMetricVariant{{
+			Name:           "redis_enterprise",
+			MetricPrefixes: []string{"bdb_"},
+			KeyMetrics: []dbKeyMetric{
+				{Name: "connections", Query: "sum by (bdb_name) (bdb_conns)", ByLabel: "bdb_name"},
+				{Name: "used_memory_bytes", Query: "sum by (bdb_name) (bdb_used_memory)", ByLabel: "bdb_name"},
+				{Name: "ops_per_sec", Query: "sum by (bdb_name) (bdb_total_req)", ByLabel: "bdb_name"},
+				{Name: "avg_latency_sec", Query: "avg by (bdb_name) (bdb_avg_latency)", ByLabel: "bdb_name"},
+				{Name: "total_keys", Query: "sum by (bdb_name) (bdb_no_of_keys)", ByLabel: "bdb_name"},
+				{Name: "evicted_objects_per_sec", Query: "sum by (bdb_name) (bdb_evicted_objects)", ByLabel: "bdb_name"},
+			},
+		}},
 	},
 	"mongodb": {
 		DisplayName:    "MongoDB",
-		MetricPrefixes: []string{"mongodb_", "mongo_"},
+		MetricPrefixes: []string{"mongodb_ss_", "mongodb_mongod_", "mongo_"},
 		KeyMetrics: []dbKeyMetric{
 			{Name: "current_connections", Query: "sum(mongodb_ss_connections{conn_type='current'})"},
 			{Name: "available_connections", Query: "sum(mongodb_ss_connections{conn_type='available'})"},
@@ -135,17 +168,32 @@ var dbExporterConfigs = map[string]dbExporterConfig{
 			{Name: "tickets_available_read", Query: "mongodb_ss_wt_concurrentTransactions_available{type='read'}"},
 			{Name: "tickets_available_write", Query: "mongodb_ss_wt_concurrentTransactions_available{type='write'}"},
 		},
+		Variants: []dbMetricVariant{{
+			Name:           "otel_receiver",
+			MetricPrefixes: []string{"mongodb_connection_count", "mongodb_document_operation_count", "mongodb_memory_usage_bytes"},
+			// The receiver repeats server-wide connection, memory and document-operation
+			// series once per database, so take max across databases before summing.
+			KeyMetrics: []dbKeyMetric{
+				mongoOTelKeyMetric("current_connections", "max by (server_address, server_port) (mongodb_connection_count{type='current'})"),
+				mongoOTelKeyMetric("resident_memory_bytes", "max by (server_address, server_port) (mongodb_memory_usage_bytes{type='resident'})"),
+				mongoOTelKeyMetric("document_ops_per_sec", "sum by (server_address, server_port) (max by (server_address, server_port, operation) (rate(mongodb_document_operation_count[5m])))"),
+				mongoOTelKeyMetric("cache_ops_per_sec", "sum by (server_address, server_port) (rate(mongodb_cache_operations_total[5m]))"),
+				mongoOTelKeyMetric("global_lock_time_ms_per_sec", "sum by (server_address, server_port) (rate(mongodb_global_lock_time_milliseconds_total[5m]))"),
+				mongoOTelKeyMetric("open_cursors", "sum by (server_address, server_port) (mongodb_cursor_count)"),
+				mongoOTelKeyMetric("data_size_bytes", "sum by (server_address, server_port) (mongodb_data_size_bytes)"),
+			},
+		}},
 	},
 	"mssql": {
 		DisplayName:    "SQL Server",
-		MetricPrefixes: []string{"mssql_", "sqlserver_"},
+		MetricPrefixes: []string{"sqlserver_"},
 		KeyMetrics: []dbKeyMetric{
-			{Name: "user_connections", Query: "mssql_user_connections"},
-			{Name: "batch_requests_per_sec", Query: "rate(mssql_batch_requests_total[5m])"},
-			{Name: "buffer_cache_hit_ratio_pct", Query: "mssql_buffer_cache_hit_ratio"},
-			{Name: "page_life_expectancy_sec", Query: "mssql_page_life_expectancy"},
-			{Name: "deadlocks_per_sec", Query: "rate(mssql_deadlocks_total[5m])"},
-			{Name: "lock_wait_time_ms", Query: "mssql_lock_wait_time_ms"},
+			mssqlKeyMetric("user_connections", "sum", "sqlserver_user_connection_count"),
+			mssqlKeyMetric("batch_requests_per_sec", "sum", "sqlserver_batch_request_rate_per_second"),
+			mssqlKeyMetric("buffer_cache_hit_ratio_pct", "avg", "sqlserver_page_buffer_cache_hit_ratio_percent"),
+			mssqlKeyMetric("page_life_expectancy_sec", "min", "sqlserver_page_life_expectancy_seconds"),
+			mssqlKeyMetric("deadlocks_per_sec", "sum", "sqlserver_deadlock_rate_per_s"),
+			mssqlKeyMetric("lock_waits_per_sec", "sum", "sqlserver_lock_wait_rate_per_second"),
 		},
 	},
 	"aerospike": {
@@ -231,20 +279,19 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 		type probeResult struct {
 			dbSys       string
 			exporterCfg dbExporterConfig
-			variant     dbMetricVariant
+			variants    []dbMetricVariant
 			probeError  error
 			prefixes    []string
 		}
 		probeResults := make([]probeResult, 0, len(configsToCheck))
 		var probeMu sync.Mutex
-		var probeWg sync.WaitGroup
+		var probeGroup errgroup.Group
+		probeGroup.SetLimit(maxDBMetricConcurrency)
 
 		for dbSys, exporterCfg := range configsToCheck {
-			probeWg.Add(1)
-			go func(dbSys string, exporterCfg dbExporterConfig) {
-				defer probeWg.Done()
+			probeGroup.Go(func() error {
 				variants := metricVariants(exporterCfg)
-				var selected dbMetricVariant
+				var matched []dbMetricVariant
 				var probeErrors []error
 				var prefixes []string
 				for _, variant := range variants {
@@ -255,27 +302,35 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 						continue
 					}
 					if available {
-						selected = variant
-						break
+						matched = append(matched, variant)
 					}
 				}
 				probeMu.Lock()
 				probeResults = append(probeResults, probeResult{
-					dbSys: dbSys, exporterCfg: exporterCfg, variant: selected,
+					dbSys: dbSys, exporterCfg: exporterCfg, variants: matched,
 					probeError: errors.Join(probeErrors...), prefixes: prefixes,
 				})
 				probeMu.Unlock()
-			}(dbSys, exporterCfg)
+				return nil
+			})
 		}
-		probeWg.Wait()
+		_ = probeGroup.Wait()
 
-		// For available exporters, query all key metrics in parallel
+		// For available exporters, query key metrics with bounded concurrency.
+		type pendingDB struct {
+			pr      probeResult
+			variant dbMetricVariant
+			metrics map[string]any
+			missing []string
+			mu      sync.Mutex
+		}
 		var results []dbResult
-		var resultsMu sync.Mutex
-		var metricsWg sync.WaitGroup
+		var pending []*pendingDB
+		var metricGroup errgroup.Group
+		metricGroup.SetLimit(maxDBMetricConcurrency)
 
 		for _, pr := range probeResults {
-			if pr.variant.Name == "" {
+			if len(pr.variants) == 0 {
 				if args.DBSystem != "" || pr.probeError != nil {
 					result := dbResult{
 						DBSystem:       pr.dbSys,
@@ -291,47 +346,54 @@ func NewGetDatabaseServerMetricsHandler(client *http.Client, cfg models.Config) 
 				continue
 			}
 
-			metricsWg.Add(1)
-			go func(pr probeResult) {
-				defer metricsWg.Done()
-				metrics := make(map[string]any, len(pr.variant.KeyMetrics))
-				var missing []string
-				var metricMu sync.Mutex
-				var mWg sync.WaitGroup
-
-				for _, km := range pr.variant.KeyMetrics {
-					mWg.Add(1)
-					go func(km dbKeyMetric) {
-						defer mWg.Done()
-						val := keyMetricValue(km, queryPromInstantSeries(ctx, client, cfg, km.Query, endTime))
-						metricMu.Lock()
-						metrics[km.Name] = val
-						if val == nil {
-							missing = append(missing, km.Name)
+			for _, variant := range pr.variants {
+				pdb := &pendingDB{
+					pr:      pr,
+					variant: variant,
+					metrics: make(map[string]any, len(variant.KeyMetrics)),
+				}
+				pending = append(pending, pdb)
+				for _, km := range variant.KeyMetrics {
+					metricGroup.Go(func() error {
+						var val any
+						if ctx.Err() == nil {
+							val = keyMetricValue(km, queryPromInstantSeries(ctx, client, cfg, km.Query, endTime))
 						}
-						metricMu.Unlock()
-					}(km)
+						pdb.mu.Lock()
+						pdb.metrics[km.Name] = val
+						if val == nil {
+							pdb.missing = append(pdb.missing, km.Name)
+						}
+						pdb.mu.Unlock()
+						return nil
+					})
 				}
-				mWg.Wait()
-				sort.Strings(missing)
-
-				result := dbResult{
-					DBSystem:       pr.dbSys,
-					DisplayName:    pr.exporterCfg.DisplayName,
-					Available:      true,
-					Metrics:        metrics,
-					MissingMetrics: missing,
-					Variant:        pr.variant.Name,
-				}
-				if pr.probeError != nil {
-					result.ProbeError = "metric prefix probe failed: " + pr.probeError.Error()
-				}
-				resultsMu.Lock()
-				results = append(results, result)
-				resultsMu.Unlock()
-			}(pr)
+			}
 		}
-		metricsWg.Wait()
+		_ = metricGroup.Wait()
+
+		for _, pdb := range pending {
+			sort.Strings(pdb.missing)
+			result := dbResult{
+				DBSystem:       pdb.pr.dbSys,
+				DisplayName:    pdb.pr.exporterCfg.DisplayName,
+				Available:      true,
+				Metrics:        pdb.metrics,
+				MissingMetrics: pdb.missing,
+				Variant:        pdb.variant.Name,
+			}
+			if pdb.pr.probeError != nil {
+				result.ProbeError = "metric prefix probe failed: " + pdb.pr.probeError.Error()
+			}
+			results = append(results, result)
+		}
+		// Probes and key-metric queries finish in goroutine order; sort so repeated calls list databases identically.
+		sort.Slice(results, func(i, j int) bool {
+			if results[i].DBSystem != results[j].DBSystem {
+				return results[i].DBSystem < results[j].DBSystem
+			}
+			return results[i].Variant < results[j].Variant
+		})
 
 		dbLinkMeta := deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildDatabasesLink())
 		if len(results) == 0 {
@@ -397,12 +459,19 @@ func probeMetricPrefix(ctx context.Context, client *http.Client, cfg models.Conf
 			Username: cfg.PrometheusUsername,
 			Password: cfg.PrometheusPassword,
 		},
-		Label: "__name__", Matches: []string{matchFilter}, Timestamp: endTime, Window: endTime - startTime,
+		Label: "__name__", Matches: []string{matchFilter}, Timestamp: endTime, Window: endTime - startTime, Limit: 1,
 	})
 	if err != nil {
 		return false, err
 	}
-	return len(values) > 0, nil
+	for _, value := range values {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(value, prefix) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // queryPromInstantSeries runs a PromQL instant query and returns its series, or nil on any failure.
@@ -444,7 +513,11 @@ func keyMetricValue(km dbKeyMetric, series apiPromInstantResp) any {
 	byLabel := make(map[string]float64, len(series))
 	for _, s := range series {
 		if v := parsePromValue(s.Value); isFinite(v) {
-			byLabel[s.Metric[km.ByLabel]] = v
+			key := s.Metric[km.ByLabel]
+			if km.ByLabel == "mongodb_instance" {
+				key = strings.TrimSuffix(key, ":")
+			}
+			byLabel[key] = v
 		}
 	}
 	if len(byLabel) == 0 {

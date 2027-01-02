@@ -148,6 +148,7 @@ func preparePreviewDashboard(ctx context.Context, api *last9api.Client, args Pre
 			return nil, nil, errors.New("get dashboard returned no dashboard object")
 		}
 		dashboard = current.Dashboard
+		dropDashboardVariableDefaults(dashboard)
 		if err := checkPreviewDashboardSize(dashboard); err != nil {
 			return nil, nil, err
 		}
@@ -174,7 +175,7 @@ func preparePreviewDashboard(ctx context.Context, api *last9api.Client, args Pre
 		return nil, nil, err
 	}
 	if args.ID == "" {
-		if err := validatePreviewSchema(dashboard, dashboardObjectSchema("")); err != nil {
+		if err := validatePreviewDashboard(dashboard); err != nil {
 			// Keep invalid input intact so the report diagnoses what create would reject.
 			return dashboard, nil, nil
 		}

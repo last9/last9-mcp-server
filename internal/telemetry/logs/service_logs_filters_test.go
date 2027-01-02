@@ -165,11 +165,15 @@ func TestHTTPStatusDiscoveryWindow(t *testing.T) {
 	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	earlier := end.Add(-12 * time.Hour)
 	for _, tc := range []struct {
-		name                string
-		duration, discovery time.Duration
+		name                 string
+		discovery            time.Duration
+		wantStart, wantEnd   time.Time
+		wantEarlierUnchecked bool
 	}{
-		{"clipped", 24 * time.Hour, time.Hour},
-		{"short", 15 * time.Minute, 15 * time.Minute},
+		// Discovery stops at the slice holding the candidate, so the rejection
+		// diagnostic reports that slice and warns about older logs.
+		{"clipped", 24 * time.Hour, earlier, earlier.Add(time.Hour), true},
+		{"short", 15 * time.Minute, end.Add(-15 * time.Minute), end, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := end.Add(-tc.discovery)
@@ -179,8 +183,10 @@ func TestHTTPStatusDiscoveryWindow(t *testing.T) {
 				q := r.URL.Query()
 				from, err := strconv.ParseInt(q.Get("start"), 10, 64)
 				to, endErr := strconv.ParseInt(q.Get("end"), 10, 64)
-				if err != nil || endErr != nil || from != start.Unix() || to != end.Unix() {
-					t.Errorf("discovery bounds = %s to %s, want %s to %s", q.Get("start"), q.Get("end"), start, end)
+				rawBody, _ := io.ReadAll(r.Body)
+				isAggregateVerify := r.URL.Path == constants.EndpointLogsQueryRange && strings.Contains(string(rawBody), `"groupby"`)
+				if err != nil || endErr != nil || from < start.Unix() || to > end.Unix() || from >= to || (!isAggregateVerify && to-from > int64(time.Hour.Seconds())) {
+					t.Errorf("discovery bounds = %s to %s, want slice within %s to %s", q.Get("start"), q.Get("end"), start, end)
 				}
 				if strings.Contains(r.URL.Path, constants.EndpointLogsSeries) {
 					seriesCalls.Add(1)
@@ -194,16 +200,16 @@ func TestHTTPStatusDiscoveryWindow(t *testing.T) {
 				io.WriteString(w, `{"status":"success","data":{"resultType":"streams","result":[]}}`)
 			}))
 			defer server.Close()
-			_, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "example"}, end.Add(-tc.duration), end, "")
+			_, _, err := resolveHTTPStatusField(context.Background(), server.Client(), testLogsConfig(server.URL), GetServiceLogsArgs{ServiceName: "example"}, start, end, "")
 			if err == nil || seriesCalls.Load() == 0 {
 				t.Fatalf("expected unsuccessful discovery after checking series, got %v", err)
 			}
-			for _, want := range []string{start.Format(time.RFC3339), end.Format(time.RFC3339), "http_status_field", "raw sample", "parse"} {
+			for _, want := range []string{"from " + tc.wantStart.Format(time.RFC3339) + " to " + tc.wantEnd.Format(time.RFC3339), "http_status_field", "raw sample", "parse"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("missing %q in %q", want, err)
 				}
 			}
-			if strings.Contains(err.Error(), "Earlier logs in the requested window were not checked") != (tc.duration > tc.discovery) {
+			if strings.Contains(err.Error(), "Earlier logs in the requested window were not checked") != tc.wantEarlierUnchecked {
 				t.Errorf("unexpected coverage message: %s", err)
 			}
 		})
@@ -528,29 +534,88 @@ func TestServiceLogsKeepsResourceBodyStatusAmbiguity(t *testing.T) {
 }
 
 func TestGetServiceLogs_InvalidAttributeSyntaxMakesZeroUpstream(t *testing.T) {
-	var n atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		n.Add(1)
-		w.WriteHeader(http.StatusBadRequest)
-	}))
-	t.Cleanup(server.Close)
-
-	handler := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))
-	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
-		ServiceName:     "checkout",
-		LookbackMinutes: 5,
-		AttributeFilters: []ServiceLogAttributeFilter{
-			{Field: `attributes["user_id"]`, Value: "abc"},
+	const uuid = "11111111-2222-3333-4444-555555555555"
+	tests := []struct {
+		name             string
+		index            string
+		settingsPath     string
+		settingsResponse string
+	}{
+		{
+			name:             "physical ID prefix",
+			index:            "physical:physical-1",
+			settingsPath:     "/logs_settings/physical_indexes",
+			settingsResponse: `{"properties":[{"id":"physical-1","name":"archive-prod"}]}`,
 		},
-	})
-	if err == nil {
-		t.Fatal("expected local syntax error")
+		{
+			name:             "rehydration ID prefix",
+			index:            "rehydration:rehyd-1",
+			settingsPath:     "/logs_settings/rehydration",
+			settingsResponse: `{"properties":[{"id":"rehyd-1","block_name":"archive-prod","status":"success"}]}`,
+		},
+		{
+			name:             "UUID-shaped physical qualified form",
+			index:            "physical_index:" + uuid,
+			settingsPath:     "/logs_settings/physical_indexes",
+			settingsResponse: `{"properties":[{"id":"` + uuid + `","name":"archive-prod"}]}`,
+		},
+		{
+			name:             "UUID-shaped rehydration qualified form",
+			index:            "rehydration_index:" + uuid,
+			settingsPath:     "/logs_settings/rehydration",
+			settingsResponse: `{"properties":[{"id":"` + uuid + `","block_name":"archive-prod","status":"success"}]}`,
+		},
 	}
-	if !strings.Contains(err.Error(), "single quotes") {
-		t.Fatalf("error %v should mention single quotes", err)
-	}
-	if got := n.Load(); got != 0 {
-		t.Fatalf("invalid syntax made %d upstream requests, want 0", got)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests, settingsRequests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == tt.settingsPath {
+					settingsRequests.Add(1)
+					_, _ = io.WriteString(w, tt.settingsResponse)
+					return
+				}
+				_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"streams","result":[]}}`)
+			}))
+			t.Cleanup(server.Close)
+
+			handler := NewGetServiceLogsHandler(server.Client(), testLogsConfig(server.URL))
+			_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+				ServiceName:     "checkout",
+				LookbackMinutes: 5,
+				Index:           tt.index,
+				AttributeFilters: []ServiceLogAttributeFilter{
+					{Field: `attributes["user_id"]`, Value: "abc"},
+				},
+			})
+			if err == nil {
+				t.Fatal("expected local syntax error")
+			}
+			if !strings.Contains(err.Error(), "single quotes") {
+				t.Fatalf("error %v should mention single quotes", err)
+			}
+			if got := requests.Load(); got != 0 {
+				t.Fatalf("invalid syntax made %d upstream requests, want 0", got)
+			}
+
+			_, _, err = handler(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
+				ServiceName:     "checkout",
+				LookbackMinutes: 5,
+				Index:           tt.index,
+				AttributeFilters: []ServiceLogAttributeFilter{
+					{Field: `attributes['user_id']`, Value: "abc"},
+				},
+			})
+			if err != nil {
+				t.Fatalf("valid control returned error: %v", err)
+			}
+			if got := settingsRequests.Load(); got != 1 {
+				t.Fatalf("valid control made %d settings requests, want 1", got)
+			}
+		})
 	}
 }
 

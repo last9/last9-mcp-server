@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "last9": {
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "authorizationUrl": "https://app.last9.io/api/mcp/oauth/authorize",
+            "client": {
+              "mode": "dcr"
+            },
+            "registrationUrl": "https://app.last9.io/api/mcp/oauth/register",
+            "tokenUrl": "https://app.last9.io/api/mcp/oauth/token",
+            "type": "oauth"
+          }
+        }
+      },
+      "type": "streamable-http",
+      "url": "https://app.last9.io/api/mcp?ref=openai&toolsets=investigate"
+    }
+  }
+}

@@ -1,7 +1,7 @@
-Required name, type and destination (Slack webhook or channel ID, PagerDuty routing key, Opsgenie key, email or webhook URL).
+Create once and keep `id`; attach via attach_notification_channel (group from get_alert_groups); edit in UI. Reuse channels from get_notification_channels scope=channels.
 
-Create once and keep the returned id. To route alerts use attach_notification_channel with a group from get_alert_groups. Edit in the UI. Reuse existing name/type or destination matches via get_notification_channels scope=channels.
+msteams: webhook on *.logic.azure.com, *.api.powerplatform.com or *.webhook.office.com; or msteams_app_mode + 19:...@thread.tacv2/.skype ID.
 
-Use work addresses on any domain. The API rejects personal-provider addresses. Personal-login organizations accept only the admin address. Requires editor/admin write scope. Never repeat secrets, URLs, headers or certificates. Returns id, name, type, send_resolved and `_meta.reference_url`.
+Email: work domains only (API rejects personal-provider addresses; personal-login orgs: admin only). Needs editor/admin scope. Never echo secrets, URLs, headers or certs.
 
 On a timeout or connection error the create may or may not have been applied; check by name with get_notification_channels (scope=channels) before retrying.

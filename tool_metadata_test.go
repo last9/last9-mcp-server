@@ -20,8 +20,8 @@ const defaultDescriptionBudget = 2500
 
 const (
 	defaultServedSizeBudget     = 5600
-	catalogSubtotalSizeBudget   = 171400
-	serializedCatalogSizeBudget = 206325
+	catalogSubtotalSizeBudget   = 184800
+	serializedCatalogSizeBudget = 222900
 )
 
 // descriptionBudgetOverrides lists the tools allowed past the default, each
@@ -29,8 +29,9 @@ const (
 // the PR that grows the description, and say why. These and servedSizeBudgets
 // are the only description size budgets; add none elsewhere.
 var descriptionBudgetOverrides = map[string]int{
-	"get_logs":   3844,
-	"get_traces": 3156,
+	"get_logs":         3926,
+	"get_service_logs": 2742,
+	"get_traces":       3156,
 }
 
 // servedSizeBudgets allow exceptional definitions above the catalog default.
@@ -47,7 +48,7 @@ var toolNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 var toolNameVerbs = []string{
 	"get", "list", "create", "update", "patch", "delete", "add", "validate", "search",
-	"describe", "recommend", "acknowledge", "reassign", "mute", "attach", "detach", "analyze", "send", "preview", "set",
+	"describe", "recommend", "acknowledge", "reassign", "mute", "attach", "detach", "analyze", "send", "preview", "set", "run",
 }
 
 // toolNamespaces prefix a verb-first name with the product it reads.
@@ -395,7 +396,7 @@ func TestToolMetadataViolationsCatchBadFixtures(t *testing.T) {
 		{name: "legacy name", tool: &mcp.Tool{Name: "prometheus_labels", Description: "ok", InputSchema: okSchema}},
 		{name: "namespaced verb", tool: &mcp.Tool{Name: "grafana_list_fixtures", Description: "ok", InputSchema: okSchema}},
 		{name: "over default budget", tool: &mcp.Tool{Name: "get_fixture", Description: strings.Repeat("x", defaultDescriptionBudget+1), InputSchema: okSchema}, want: "budget 2500"},
-		{name: "over override budget", tool: &mcp.Tool{Name: "get_logs", Description: strings.Repeat("x", descriptionBudgetOverrides["get_logs"]+1), InputSchema: okSchema}, want: "budget 3844"},
+		{name: "over override budget", tool: &mcp.Tool{Name: "get_logs", Description: strings.Repeat("x", descriptionBudgetOverrides["get_logs"]+1), InputSchema: okSchema}, want: fmt.Sprintf("budget %d", descriptionBudgetOverrides["get_logs"])},
 		{name: "over served-size budget", tool: &mcp.Tool{Name: "get_logs", Description: "ok", InputSchema: map[string]any{"type": "object", "description": strings.Repeat("x", servedSizeBudgets["get_logs"])}}, want: "served-size budget 8214"},
 		{name: "unregistered resource", tool: &mcp.Tool{Name: "get_fixture", Description: "See last9://reference/nope.", InputSchema: okSchema}, want: "unregistered resource last9://reference/nope"},
 		{name: "non-object root", tool: &mcp.Tool{Name: "get_fixture", Description: "ok", InputSchema: map[string]any{"type": "string"}}, want: `root must have type "object"`},

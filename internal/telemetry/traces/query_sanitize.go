@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"last9-mcp/internal/otelids"
@@ -71,6 +72,9 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 				// ClickHouse). Rewrite both to the working idiom before
 				// validation ever sees them. Recurses through $and/$or/$not.
 				rewriteBrokenExistenceOperators(query)
+				if err := expandTraceInOperators(query, path+".query", true); err != nil {
+					return err
+				}
 				rewriteLegacyDotNotationFields(query)
 				if err := validateTraceFilterCondition(query, path+".query"); err != nil {
 					return err
@@ -157,6 +161,9 @@ func SanitizeTraceFilterConditions(conditions []map[string]interface{}, pathPref
 			return nil, err
 		}
 		rewriteBrokenExistenceOperators(condition)
+		if err := expandTraceInOperators(condition, path, false); err != nil {
+			return nil, err
+		}
 		flat, err := splitFiltersElement(condition, path)
 		if err != nil {
 			return nil, err
@@ -315,6 +322,148 @@ func rewriteBrokenExistenceOperators(value interface{}) {
 				rewriteBrokenExistenceOperators(item)
 			}
 		}
+	}
+}
+
+const maxTraceInFilterValues = 50
+
+// expandTraceInOperators rewrites $in/$nin into $eq/$neq conditions in place.
+// allowOr is false for a flat filters array, which cannot hold the $or that a
+// multi-value $in expands to.
+func expandTraceInOperators(value interface{}, path string, allowOr bool) error {
+	switch typed := value.(type) {
+	case []interface{}:
+		for i, item := range typed {
+			if err := expandTraceInOperators(item, fmt.Sprintf("%s[%d]", path, i), allowOr); err != nil {
+				return err
+			}
+		}
+	case map[string]interface{}:
+		_, hasIn := typed["$in"]
+		_, hasNin := typed["$nin"]
+		if !hasIn && !hasNin {
+			for key, item := range typed {
+				if _, isLogical := traceFilterLogicalOperators[key]; isLogical {
+					if err := expandTraceInOperators(item, path+"."+key, allowOr); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		if len(typed) == 1 {
+			// Mutate outside any range over typed: Go may visit a key inserted
+			// mid-iteration and re-expand the generated $eq/$and as an $in.
+			op := "$in"
+			if hasNin {
+				op = "$nin"
+			}
+			expKey, expVal, err := buildTraceInCondition(op, typed[op], path+"."+op, allowOr)
+			if err != nil {
+				return err
+			}
+			delete(typed, op)
+			typed[expKey] = expVal
+			return nil
+		}
+		keys := make([]string, 0, len(typed))
+		for k := range typed {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		entries := make([]interface{}, 0, len(keys))
+		for _, key := range keys {
+			if key == "$in" || key == "$nin" {
+				expKey, expVal, err := buildTraceInCondition(key, typed[key], path+"."+key, allowOr)
+				if err != nil {
+					return err
+				}
+				entries = append(entries, map[string]interface{}{expKey: expVal})
+				continue
+			}
+			child := map[string]interface{}{key: typed[key]}
+			if _, isLogical := traceFilterLogicalOperators[key]; isLogical {
+				if err := expandTraceInOperators(child[key], path+"."+key, allowOr); err != nil {
+					return err
+				}
+			}
+			entries = append(entries, child)
+		}
+		for k := range typed {
+			delete(typed, k)
+		}
+		typed["$and"] = entries
+	}
+	return nil
+}
+
+func buildTraceInCondition(operator string, raw interface{}, path string, allowOr bool) (string, interface{}, error) {
+	inShapeErr := func(detailPath string) error {
+		return fmt.Errorf("invalid %s filter at %s: expected [field, [value1, value2, ...]] with 1 to %d scalar values, or write explicit $or/$and with $eq/$neq", operator, detailPath, maxTraceInFilterValues)
+	}
+	args, ok := raw.([]interface{})
+	if !ok || len(args) != 2 {
+		return "", nil, inShapeErr(path)
+	}
+	field, ok := args[0].(string)
+	if !ok || strings.TrimSpace(field) == "" {
+		return "", nil, inShapeErr(path)
+	}
+	values, ok := args[1].([]interface{})
+	if !ok || len(values) == 0 || len(values) > maxTraceInFilterValues {
+		return "", nil, inShapeErr(path)
+	}
+	if operator == "$in" && len(values) > 1 && !allowOr {
+		return "", nil, fmt.Errorf("invalid $in filter at %s: a filters array ANDs its elements, so $in here takes exactly one value; call once per value or use get_traces with tracejson_query for OR matching", path)
+	}
+
+	eqOp, combiner := "$eq", "$or"
+	if operator == "$nin" {
+		eqOp, combiner = "$neq", "$and"
+	}
+	branches := make([]interface{}, 0, len(values))
+	for i, v := range values {
+		elemPath := fmt.Sprintf("%s[1][%d]", path, i)
+		s, ok := coerceTraceScalarToString(v)
+		if !ok {
+			return "", nil, inShapeErr(elemPath)
+		}
+		pair := []interface{}{field, s}
+		if len(values) == 1 {
+			return eqOp, pair, nil
+		}
+		branches = append(branches, map[string]interface{}{eqOp: pair})
+	}
+	return combiner, branches, nil
+}
+
+func coerceTraceScalarToString(value interface{}) (string, bool) {
+	switch typed := value.(type) {
+	case string:
+		return typed, true
+	case float64:
+		if typed == float64(int64(typed)) {
+			return strconv.FormatInt(int64(typed), 10), true
+		}
+		return strconv.FormatFloat(typed, 'g', -1, 64), true
+	case float32:
+		f := float64(typed)
+		if f == float64(int64(f)) {
+			return strconv.FormatInt(int64(f), 10), true
+		}
+		return strconv.FormatFloat(f, 'g', -1, 32), true
+	case int:
+		return strconv.Itoa(typed), true
+	case int64:
+		return strconv.FormatInt(typed, 10), true
+	case int32:
+		return strconv.FormatInt(int64(typed), 10), true
+	case json.Number:
+		return typed.String(), true
+	case bool:
+		return strconv.FormatBool(typed), true
+	default:
+		return "", false
 	}
 }
 

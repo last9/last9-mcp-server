@@ -291,6 +291,9 @@ func executeGetAlertGroups(
 	t.Helper()
 
 	server, cfg := newAlertGroupsTestServer(t, state)
+	// Close waits for in-flight handlers, so a request the handler abandoned
+	// cannot still be writing state when the caller reads it.
+	defer server.Close()
 	handler := NewGetAlertGroupsHandler(server.Client(), cfg)
 	result, _, err := handler(context.Background(), &mcp.CallToolRequest{}, args)
 	if err != nil {

@@ -23,7 +23,7 @@ func NewListFoldersHandler(client *http.Client, cfg models.Config) func(context.
 		if err := json.Unmarshal(body, &folders); err != nil {
 			return nil, nil, fmt.Errorf("failed to parse folders response: %w", err)
 		}
-		out, err := json.MarshalIndent(folders, "", "  ")
+		out, err := json.Marshal(folders)
 		if err != nil {
 			return nil, nil, err
 		}

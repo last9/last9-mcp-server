@@ -246,7 +246,7 @@ func TestGetDatabaseServerMetricsHandler_NoLinkOnError(t *testing.T) {
 
 func TestGetServiceProfileHandler_ServiceLink(t *testing.T) {
 	useFakeNow(t, "2026-02-09T16:04:05Z")
-	server := staticServer(t, http.StatusOK, `{"service":"checkout"}`)
+	server := staticServer(t, http.StatusOK, `{"service":"checkout","telemetry":{"traces":"present"}}`)
 	handler := NewGetServiceProfileHandler(server.Client(), linkTestConfig(server.URL))
 
 	res, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetServiceProfileArgs{ServiceName: "checkout"})
