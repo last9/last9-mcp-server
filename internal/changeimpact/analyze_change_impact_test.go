@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -243,6 +244,37 @@ func TestResultBoundsReportDroppedCounts(t *testing.T) {
 		t.Fatalf("verdict = %q, regressions = %d, want all 12 alerts", report.Verdict, len(report.Regressions))
 	}
 	assertRegressionsMatchReason(t, report)
+}
+
+// The trace service caps rankings at five and warns only when the requested
+// limit let more qualify, so the report must ask for more than five to learn
+// that values were left out.
+func TestTraceDeviationsDiscloseRankingsBeyondFive(t *testing.T) {
+	for _, tc := range []struct {
+		eligible    int
+		wantLimited bool
+	}{
+		{eligible: 5, wantLimited: false},
+		{eligible: 7, wantLimited: true},
+	} {
+		t.Run(fmt.Sprintf("%d eligible", tc.eligible), func(t *testing.T) {
+			change := recentChange()
+			var deviations []traces.AttributeDeviation
+			for i := 1; i <= tc.eligible; i++ {
+				deviations = append(deviations, traces.AttributeDeviation{Attribute: "k8s.pod", Value: fmt.Sprintf("pod-%d", i), Rank: i, PercentagePointDelta: float64(i)})
+			}
+			f := &fakeLast9{change: change, baseline: flatWindow(), after: flatWindow(), traceDeviations: deviations}
+			report, err := runTool(t, f, serviceArgs(change))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := report.Deviations.TraceAttributes
+			limited := slices.Contains(tr.Warnings, "ranked_result_limit_reduced_to_five")
+			if len(tr.Items) != 5 || limited != tc.wantLimited {
+				t.Fatalf("trace deviations = %d items, warnings %v; want 5 items, limited = %v", len(tr.Items), tr.Warnings, tc.wantLimited)
+			}
+		})
+	}
 }
 
 func TestFailingUpstreamDegradesOnlyItsSection(t *testing.T) {

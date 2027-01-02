@@ -139,6 +139,9 @@ func (w changeWindows) traceDeviationArgs(req Request) traces.GetTraceAttributeD
 		EndTimeISO:       rfc3339(current.End),
 		BaselineStartISO: rfc3339(baseline.Start),
 		BaselineEndISO:   rfc3339(baseline.End),
+		// The service returns at most five either way, but warns that rankings
+		// were left out only when the requested limit is above five.
+		Limit: sectionTopN,
 	}
 }
 

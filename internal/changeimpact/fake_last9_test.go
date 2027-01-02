@@ -84,6 +84,7 @@ func (f *fakeLast9) serve(t *testing.T) *httptest.Server {
 		case "alerts":
 			_ = json.NewEncoder(w).Encode(alerting.AlertsResponse{AlertRules: f.alerts})
 		case "trace_deviations":
+			deviations, warnings := f.rankedTraceDeviations(t, body)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"contract_version": "investigation-evidence/v1",
 				"analysis_version": "trace-attribute-deviations/v1",
@@ -92,19 +93,42 @@ func (f *fakeLast9) serve(t *testing.T) *httptest.Server {
 					"requested_window": evidenceWindow, "effective_window": evidenceWindow,
 				},
 				"evidence": map[string]any{
-					"partial": false, "truncated": false, "warnings": []string{"candidate_limit_reached"},
+					"partial": false, "truncated": false, "warnings": warnings,
 					"provenance": map[string]any{"source": "trace-analytics", "observed_at": "2026-07-15T08:16:00Z"},
 				},
 				"interpretation": map[string]any{
 					"evidence_quality": "medium", "claim_type": "correlation", "summary": "", "limitations": []string{},
 				},
-				"data": map[string]any{"deviations": producerDeviations(f.traceDeviations)},
+				"data": map[string]any{"deviations": producerDeviations(deviations)},
 			})
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
+}
+
+// rankedTraceDeviations follows the trace service's v1 limit rules: it returns
+// at most five values, and warns only when more than five qualify under the
+// requested limit.
+func (f *fakeLast9) rankedTraceDeviations(t *testing.T, body []byte) ([]traces.AttributeDeviation, []string) {
+	var req struct {
+		Limits struct {
+			MaximumRankedResults int `json:"maximum_ranked_results"`
+		} `json:"limits"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Errorf("decode trace deviations body: %v", err)
+	}
+	deviations, warnings := f.traceDeviations, []string{"candidate_limit_reached"}
+	if len(deviations) > req.Limits.MaximumRankedResults {
+		deviations = deviations[:req.Limits.MaximumRankedResults]
+	}
+	if len(deviations) > 5 {
+		deviations = deviations[:5]
+		warnings = append(warnings, "ranked_result_limit_reduced_to_five")
+	}
+	return deviations, warnings
 }
 
 // producerDeviations fills in the fields the trace service always emits but
