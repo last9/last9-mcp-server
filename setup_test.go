@@ -71,6 +71,9 @@ func TestParseSetupOptionsRejectsUnservableFlags(t *testing.T) {
 		{"unknown toolset", []string{"--toolsets", "investigate,logz"}, `unknown toolset "logz"`},
 		// The hosted proxy forwards only ref and toolsets, so a readonly query param would be dropped.
 		{"read-only", []string{"--read-only"}, "flag provided but not defined: -read-only"},
+		// flag.Parse stops at the first positional, so the trailing --dry-run would be ignored.
+		{"positional before flags", []string{"cursor", "--dry-run"}, `unexpected argument "cursor"`},
+		{"positional after flags", []string{"--dry-run", "cursor"}, `unexpected argument "cursor"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
