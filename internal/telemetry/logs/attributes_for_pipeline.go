@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/logindex"
@@ -662,7 +663,7 @@ func fetchLogSeriesFieldNames(ctx context.Context, client *http.Client, cfg mode
 // discoverLogAttributes returns indexed plus body-derived attributes for a
 // pipeline, using the same merge rules as get_log_attributes_for_pipeline.
 func discoverLogAttributes(ctx context.Context, client *http.Client, cfg models.Config, pipeline []map[string]interface{}, startSec, endSec int64, index string, queryParams url.Values) ([]LogAttribute, bool, error) {
-	sampleCtx, cancelSampling := context.WithCancel(ctx)
+	sampleCtx, cancelSampling := auth.WithIntentionalCancel(ctx)
 	defer cancelSampling()
 	type bodySample struct {
 		attributes []LogAttribute

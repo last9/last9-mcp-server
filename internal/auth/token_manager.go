@@ -15,8 +15,6 @@ import (
 	"time"
 
 	"last9-mcp/internal/constants"
-
-	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 )
 
 const (
@@ -393,7 +391,7 @@ func newHTTPTransport() *http.Transport {
 
 func GetHTTPClient() *http.Client {
 	httpClientOnce.Do(func() {
-		httpClient = last9mcp.WithHTTPTracing(&http.Client{
+		httpClient = WrapHTTPClientTracing(&http.Client{
 			Timeout:   constants.DefaultHTTPTimeout,
 			Transport: newHTTPTransport(),
 		})

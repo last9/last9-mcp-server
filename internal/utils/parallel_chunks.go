@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+
+	"last9-mcp/internal/auth"
 )
 
 // ChunkResult is the per-chunk outcome of RunChunksParallel. Index matches
@@ -61,7 +63,7 @@ func RunChunksParallel[T any](
 		opt(&options)
 	}
 
-	runCtx, stop := context.WithCancel(ctx)
+	runCtx, stop := auth.WithIntentionalCancel(ctx)
 	defer stop()
 	var stopped atomic.Bool
 	skippedErr := func() error {

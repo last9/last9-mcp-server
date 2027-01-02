@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
@@ -522,7 +523,7 @@ func fetchTraceJSONQuery(ctx context.Context, client *http.Client, cfg models.Co
 	// Chunks are merged newest-first as they arrive, with at most
 	// MaxParallelChunks fetched or held at once. Each chunk asks only for the
 	// budget still unfilled when it starts, and none starts once it is filled.
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := auth.WithIntentionalCancel(ctx)
 	defer cancel()
 	clientErr := make(chan utils.ChunkResult[map[string]interface{}], 1)
 	inFlight := make([]chan utils.ChunkResult[map[string]interface{}], 0, adaptiveCfg.MaxParallelChunks)

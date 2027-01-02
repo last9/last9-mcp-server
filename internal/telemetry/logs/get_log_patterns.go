@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -68,7 +69,7 @@ func NewGetLogPatternsHandler(client *http.Client, cfg models.Config) func(conte
 			return nil, nil, err
 		}
 
-		linkCtx, cancelLink := context.WithCancel(ctx)
+		linkCtx, cancelLink := auth.WithIntentionalCancel(ctx)
 		defer cancelLink()
 		endLink := utils.StartToolPhase(linkCtx, "get_log_patterns", "deep_link")
 		metaCh := make(chan mcp.Meta, 1)

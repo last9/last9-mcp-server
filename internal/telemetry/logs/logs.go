@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
@@ -173,7 +174,7 @@ func handleLogJSONQuery(ctx context.Context, input logJSONRequest) (*mcp.CallToo
 	var resolvedIndexCh chan string
 	if hasExplicitIndex && dashboardIndex == "" {
 		var linkCtx context.Context
-		linkCtx, cancelLink = context.WithCancel(ctx)
+		linkCtx, cancelLink = auth.WithIntentionalCancel(ctx)
 		defer cancelLink()
 		resolvedIndexCh = make(chan string, 1)
 		go func() {
