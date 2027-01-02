@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"last9-mcp/internal/utils"
 )
 
 const defaultDeviationLookback = 60 * time.Minute
@@ -14,6 +16,10 @@ func resolveDeviationWindows(args DeviationArgs, now time.Time, queryStep time.D
 	}
 	if args.LookbackMinutes < 0 {
 		return DeviationWindows{}, fmt.Errorf("lookback_minutes must be positive")
+	}
+	// Checked before the Duration conversion, which overflows past ~292 years.
+	if args.LookbackMinutes > float64(utils.MaxLookbackMinutes) {
+		return DeviationWindows{}, utils.LookbackOutOfRangeError(args.LookbackMinutes)
 	}
 
 	hasCurrentStart := args.StartTimeISO != ""

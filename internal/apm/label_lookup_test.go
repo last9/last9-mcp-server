@@ -15,6 +15,7 @@ import (
 
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -90,11 +91,12 @@ func TestResolveLabelWindowPreservesDurationAndValidatesBounds(t *testing.T) {
 		{name: "fractional lookback", lookbackMinutes: 1.5, wantWindowSeconds: 90},
 		{name: "whole lookback", lookbackMinutes: 2, wantWindowSeconds: 120},
 		{
-			name:              "maximum representable lookback",
-			lookbackMinutes:   float64(math.MaxInt64 / int64(time.Minute)),
-			wantWindowSeconds: (math.MaxInt64 / int64(time.Minute)) * 60,
+			name:              "maximum lookback",
+			lookbackMinutes:   float64(utils.MaxLookbackMinutes),
+			wantWindowSeconds: int64(utils.MaxLookbackMinutes) * 60,
 		},
-		{name: "overflowing lookback", lookbackMinutes: 1e300, wantErr: "lookback_minutes is too large"},
+		{name: "lookback above maximum", lookbackMinutes: float64(utils.MaxLookbackMinutes) + 0.5, wantErr: "between 1 and 527040 (366 days)"},
+		{name: "overflowing lookback", lookbackMinutes: 1e300, wantErr: "lookback_minutes 1e+300 is out of range"},
 		{name: "positive infinity", lookbackMinutes: math.Inf(1), wantErr: "lookback_minutes must be finite"},
 		{name: "not a number", lookbackMinutes: math.NaN(), wantErr: "lookback_minutes must be finite"},
 		{
@@ -137,7 +139,7 @@ func TestResolveLabelWindowPreservesDurationAndValidatesBounds(t *testing.T) {
 	}
 }
 
-func TestLabelLookupConsumersRejectUnrepresentableLookbackBeforeQuerying(t *testing.T) {
+func TestLabelLookupConsumersRejectOutOfRangeLookbackBeforeQuerying(t *testing.T) {
 	tests := []struct {
 		name string
 		call func(*http.Client, models.Config) error
@@ -175,8 +177,8 @@ func TestLabelLookupConsumersRejectUnrepresentableLookbackBeforeQuerying(t *test
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, client, got := labelLookupServer(t, `[]`)
 			err := tt.call(client, cfg)
-			if err == nil || !strings.Contains(err.Error(), "lookback_minutes is too large") {
-				t.Fatalf("err = %v, want an unrepresentable-lookback error", err)
+			if err == nil || !strings.Contains(err.Error(), "between 1 and 527040 (366 days)") {
+				t.Fatalf("err = %v, want an out-of-range lookback error", err)
 			}
 			if len(*got) != 0 {
 				t.Fatalf("queries = %d, want 0", len(*got))

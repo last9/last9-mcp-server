@@ -8,7 +8,7 @@ func GetServiceLogsInputSchema() map[string]interface{} {
 			"service_name":      map[string]interface{}{"type": "string", "description": "(Required) Name of the service to retrieve logs for."},
 			"start_time_iso":    map[string]interface{}{"type": []string{"string", "null"}, "description": "RFC3339 start or use lookback_minutes"},
 			"end_time_iso":      map[string]interface{}{"type": []string{"string", "null"}, "description": "RFC3339 end, default now"},
-			"lookback_minutes":  map[string]interface{}{"type": []string{"integer", "null"}, "description": "Minutes without start_time_iso (min 1, default 60)"},
+			"lookback_minutes":  map[string]interface{}{"type": []string{"integer", "null"}, "description": "Minutes without start_time_iso (min 1, max 527040, default 60)"},
 			"limit":             map[string]interface{}{"type": []string{"integer", "null"}, "description": "Maximum log entries to return (default: 100; 20 in raw mode)."},
 			"severity_filters":  map[string]interface{}{"type": []string{"array", "null"}, "items": map[string]interface{}{"type": "string"}, "description": "Severity patterns to match with OR logic."},
 			"body_filters":      map[string]interface{}{"type": []string{"array", "null"}, "items": map[string]interface{}{"type": "string"}, "description": "Message content patterns to match with OR logic."},

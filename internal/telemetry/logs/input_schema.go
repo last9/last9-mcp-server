@@ -25,7 +25,7 @@ func GetLogsInputSchema() map[string]interface{} {
 			},
 			"lookback_minutes": map[string]interface{}{
 				"type":        []string{"integer", "null"},
-				"description": "Relative minutes (min 1, default 5)",
+				"description": "Relative minutes (min 1, max 527040, default 5)",
 			},
 			"limit": map[string]interface{}{
 				"type":        []string{"integer", "null"},

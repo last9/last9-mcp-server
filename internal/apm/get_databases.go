@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/last9api"
 	"last9-mcp/internal/last9api/databases"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -18,7 +20,7 @@ import (
 type GetDatabasesArgs struct {
 	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Exact database system, default all"`
 	Env             string  `json:"env,omitempty" jsonschema:"Environment regex (default all). Use get_database_queries or get_service_performance_details for exact names."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60, max 7 days)"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, max 10080, default 60)"`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339 format"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339 format"`
 }
@@ -76,6 +78,10 @@ func NewGetDatabasesHandler(client *http.Client, cfg models.Config) func(context
 }
 
 func discoverInputFor(args GetDatabasesArgs) (databases.DiscoverDatabasesInput, error) {
+	maxMinutes := int(databases.MaxWindow / time.Minute)
+	if args.LookbackMinutes > float64(maxMinutes) {
+		return databases.DiscoverDatabasesInput{}, utils.LookbackAboveMaxError(args.LookbackMinutes, maxMinutes, "7 days")
+	}
 	startTime, endTime, err := resolveTimeRange(args.StartTimeISO, args.EndTimeISO, args.LookbackMinutes)
 	if err != nil {
 		return databases.DiscoverDatabasesInput{}, err

@@ -26,7 +26,7 @@ type GetRUMErrorsArgs struct {
 	Env             string  `json:"env,omitempty" jsonschema:"Exact deployment environment, e.g. production. Default all environments."`
 	Source          string  `json:"source,omitempty" jsonschema:"Keep one error source, e.g. network, console, global, manual, anr, mobile. Default all."`
 	Limit           int     `json:"limit,omitempty" jsonschema:"Error issues to return, most frequent first (default: 20, maximum: 100)"`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back from now (default: 60, minimum: 1, maximum: 10080). Ignored when start_time_iso is set."`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back from now (default: 60, minimum: 1, maximum: 10080). Still checked with start_time_iso."`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start of the window, RFC3339 (e.g. 2026-02-09T15:04:05Z)"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End of the window, RFC3339; defaults to now"`
 }

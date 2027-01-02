@@ -75,7 +75,7 @@ type ServiceSummaryArgs struct {
 	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Exact service. Omit for all."`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start. Both bounds override lookback."`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end. A single bound uses lookback for the other."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Relative minutes (min 1, default 60)"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Relative minutes (min 1, max 527040, default 60)"`
 	Env             string  `json:"env,omitempty" jsonschema:"Environment PromQL regex (default: .*). Exact one-env match needs anchors (e.g. ^prod$). Invalid regex is rejected before querying."`
 	SortBy          string  `json:"sort_by,omitempty" jsonschema:"Sort key. Allowed: request_count (default), throughput_rpm, http_4xx_count, http_5xx_count, grpc_error_count. throughput_rpm ranks identically to request_count. Unknown values including errors, error_rate, and 5xx are rejected."`
 	Limit           int     `json:"limit,omitempty" jsonschema:"Max rows (default 10 for omitted or 0, negative invalid, clamps to 100)"`

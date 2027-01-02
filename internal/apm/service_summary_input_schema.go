@@ -29,7 +29,7 @@ func GetServiceSummaryInputSchema() map[string]interface{} {
 			"lookback_minutes": map[string]interface{}{
 				"type":        "number",
 				"minimum":     float64(1),
-				"description": "Relative minutes (min 1, default 60)",
+				"description": "Relative minutes (min 1, max 527040, default 60)",
 			},
 			"env": map[string]interface{}{
 				"type":        "string",

@@ -20,7 +20,7 @@ type GetProfileServicesArgs struct {
 	Runtime         string `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language (go, java, python, …)"`
 	ProfileType     string `json:"profile_type,omitempty" jsonschema:"cpu (default), alloc, wall, lock or heap"`
 	Region          string `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
-	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
+	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, max 527040, default 60)"`
 	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
 	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 }

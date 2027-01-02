@@ -63,7 +63,7 @@ type apiPromRangeResp []struct {
 type GetChangeEventsArgs struct {
 	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
 	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
-	LookbackMinutes *int   `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
+	LookbackMinutes *int   `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, max 527040, default 60)"`
 	ServiceName     string `json:"service_name,omitempty" jsonschema:"Service name filter (optional)"`
 	Env             string `json:"env,omitempty" jsonschema:"Environment filter (optional)"`
 	EventName       string `json:"event_name,omitempty" jsonschema:"Exact match from available_event_names"`

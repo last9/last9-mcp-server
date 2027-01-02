@@ -35,7 +35,7 @@ func GetAPMServiceDeviationsInputSchema() map[string]interface{} {
 			"lookback_minutes": map[string]interface{}{
 				"type":        "number",
 				"minimum":     float64(1),
-				"description": "Minutes (default 60, minimum 1). Mutually exclusive with ISO bounds. Under 2 risks no completed buckets. Prefer at least 5 to classify.",
+				"description": "Minutes (default 60, minimum 1, maximum 527040). Mutually exclusive with ISO bounds. Under 2 risks no completed buckets. Prefer at least 5 to classify.",
 			},
 			"baseline_start_time_iso": map[string]interface{}{
 				"type":        "string",

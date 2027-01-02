@@ -28,7 +28,7 @@ type GetRUMNetworkArgs struct {
 	SortBy          string  `json:"sort_by,omitempty" jsonschema:"Order of endpoints: errors (default), p95, or count"`
 	Host            string  `json:"host,omitempty" jsonschema:"Keep requests to this exact host, e.g. api.example.com"`
 	Limit           int     `json:"limit,omitempty" jsonschema:"Endpoints to return (default: 20, maximum: 100)"`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back from now (default: 60, minimum: 1, maximum: 10080). Ignored when start_time_iso is set."`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back from now (default: 60, minimum: 1, maximum: 10080). Still checked with start_time_iso."`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start of the window, RFC3339 (e.g. 2026-02-09T15:04:05Z)"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End of the window, RFC3339; defaults to now"`
 }

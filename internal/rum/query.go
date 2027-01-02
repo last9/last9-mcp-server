@@ -47,6 +47,9 @@ const (
 	queryRowLimit    = 5000
 	maxResponseBytes = 16 << 20
 	maxWindow        = 7 * 24 * time.Hour
+	// maxLookbackMinutes is maxWindow as lookback_minutes, checked before the shared
+	// 366-day bound so an oversized value is told RUM's own usable maximum.
+	maxLookbackMinutes = int(maxWindow / time.Minute)
 )
 
 type window struct {
@@ -77,6 +80,9 @@ func resolveWindow(in windowArgs) (window, error) {
 	}
 	if in.endISO != "" {
 		params["end_time_iso"] = in.endISO
+	}
+	if in.lookbackMinutes > float64(maxLookbackMinutes) {
+		return window{}, utils.LookbackAboveMaxError(in.lookbackMinutes, maxLookbackMinutes, "7 days")
 	}
 	if in.lookbackMinutes != 0 {
 		params["lookback_minutes"] = in.lookbackMinutes

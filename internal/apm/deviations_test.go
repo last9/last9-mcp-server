@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -70,6 +71,26 @@ func TestAPMServiceDeviationsHandlerRejectsLookbackWithExplicitWindowBeforeQuery
 	})
 	if err == nil || !strings.Contains(err.Error(), "explicit current timestamps cannot be combined with lookback_minutes") {
 		t.Fatalf("error = %v, want lookback/explicit-window conflict", err)
+	}
+	if queryCalls != 0 {
+		t.Fatalf("query executions = %d, want 0", queryCalls)
+	}
+}
+
+func TestAPMServiceDeviationsHandlerRejectsOutOfRangeLookbackBeforeQuery(t *testing.T) {
+	deps := testDeviationHandlerDeps()
+	queryCalls := 0
+	deps.execute = func(context.Context, deviationQueryRunner, deviationQueryPlan) deviationQueryExecution {
+		queryCalls++
+		return deviationQueryExecution{}
+	}
+	handler := newAPMServiceDeviationsHandler(http.DefaultClient, models.Config{}, deps)
+	for _, lookback := range []float64{527040.9, 527041} {
+		_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, DeviationArgs{LookbackMinutes: lookback})
+		want := fmt.Sprintf("lookback_minutes %v is out of range", lookback)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("lookback=%v: error = %v, want %q", lookback, err, want)
+		}
 	}
 	if queryCalls != 0 {
 		t.Fatalf("query executions = %d, want 0", queryCalls)

@@ -22,7 +22,7 @@ type GetDatabaseQueriesArgs struct {
 	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Exact caller, default all"`
 	Host            string  `json:"host,omitempty" jsonschema:"Database host filter (net_peer_name)"`
 	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. No alternation or wildcards. Discover with get_service_environments."`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back (default: 60)"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back (default: 60, maximum: 527040)"`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339 format"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339 format"`
 	SortBy          string  `json:"sort_by,omitempty" jsonschema:"Sort by: throughput (default), latency, or errors"`

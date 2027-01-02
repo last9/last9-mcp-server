@@ -67,7 +67,7 @@ type ExceptionsResult struct {
 // GetExceptionsArgs defines the input structure for getting exceptions
 type GetExceptionsArgs struct {
 	Limit           float64 `json:"limit,omitempty" jsonschema:"Maximum rows (default 20)"`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, max 527040, default 60)"`
 	StartTimeISO    *string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 	ServiceName     string  `json:"service_name,omitempty" jsonschema:"Filter exceptions by service name (e.g. api-service)"`
@@ -94,12 +94,11 @@ func QueryExceptions(ctx context.Context, client *http.Client, cfg models.Config
 		limit = 20
 	}
 
-	lookbackMinutes := 60
-	if args.LookbackMinutes != 0 {
-		lookbackMinutes = int(args.LookbackMinutes)
-	}
-
+	// GetTimeRange bounds the raw float itself, so errors name values such as 1e30.
 	arguments := make(map[string]interface{})
+	if args.LookbackMinutes != 0 {
+		arguments["lookback_minutes"] = args.LookbackMinutes
+	}
 	if args.StartTimeISO != nil {
 		arguments["start_time_iso"] = *args.StartTimeISO
 	}
@@ -107,7 +106,7 @@ func QueryExceptions(ctx context.Context, client *http.Client, cfg models.Config
 		arguments["end_time_iso"] = args.EndTimeISO
 	}
 
-	startTime, endTime, err := utils.GetTimeRange(arguments, lookbackMinutes)
+	startTime, endTime, err := utils.GetTimeRange(arguments, 60)
 	if err != nil {
 		return ExceptionsQueryResult{}, err
 	}

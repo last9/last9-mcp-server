@@ -23,7 +23,7 @@ type LogPatternScopeArgs struct {
 	Env             string   `json:"env,omitempty" jsonschema:"Environment if known"`
 	StartTimeISO    string   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start or use lookback_minutes"`
 	EndTimeISO      string   `json:"end_time_iso,omitempty" jsonschema:"Window end, RFC3339. Defaults to now."`
-	LookbackMinutes int      `json:"lookback_minutes,omitempty" jsonschema:"Minutes without start_time_iso (min 1, default 60)"`
+	LookbackMinutes int      `json:"lookback_minutes,omitempty" jsonschema:"Minutes without start_time_iso (min 1, max 527040, default 60)"`
 	SeverityFilters []string `json:"severity_filters,omitempty" jsonschema:"Case-insensitive OR, default all. Filter only when get_service_profile reports severity_set \"all\". Otherwise parse Body."`
 	BodyFilters     []string `json:"body_filters,omitempty" jsonschema:"Case-insensitive message substrings (OR)"`
 	Index           string   `json:"index,omitempty" jsonschema:"From get_service_profile: physical_index:<name>, rehydration_index:<block>, physical:<id> or rehydration:<id> (UUID=ID). Omit for default."`

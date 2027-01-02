@@ -21,7 +21,7 @@ type GetTraceAttributeValuesArgs struct {
 	TagName         string                   `json:"tag_name" jsonschema:"(Required) Field from get_trace_attributes"`
 	Region          string                   `json:"region,omitempty" jsonschema:"Region override, default configured region"`
 	Pipeline        []map[string]interface{} `json:"pipeline,omitempty" jsonschema:"Optional pipeline of prior filter stages to scope values to a slice, e.g. [{\"type\":\"filter\",\"query\":{\"$and\":[{\"$eq\":[\"ServiceName\",\"<service>\"]}]}}]. Omit for global values."`
-	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 15)"`
+	LookbackMinutes int                      `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, max 527040, default 15)"`
 	StartTimeISO    string                   `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
 	EndTimeISO      string                   `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 }

@@ -28,7 +28,7 @@ type TraceAttribute struct {
 
 // GetTraceAttributesArgs represents the input arguments for the get_trace_attributes tool.
 type GetTraceAttributesArgs struct {
-	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 15)"`
+	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, max 527040, default 15)"`
 	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
 	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 	Region          string `json:"region,omitempty" jsonschema:"Region override, default configured region"`

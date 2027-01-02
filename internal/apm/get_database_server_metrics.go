@@ -25,7 +25,7 @@ const maxDBMetricConcurrency = 12
 
 type GetDatabaseServerMetricsArgs struct {
 	DBSystem        string  `json:"db_system,omitempty" jsonschema:"Database type from get_databases"`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back (default: 60)"`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back (default: 60, maximum: 527040)"`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339 format"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339 format"`
 }

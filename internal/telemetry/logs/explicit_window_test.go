@@ -164,6 +164,21 @@ func TestGetLogsBodySearchRejectsNegativeLookback(t *testing.T) {
 	}
 }
 
+func TestGetLogsRejectsNegativeLookbackWithoutBodySearch(t *testing.T) {
+	handler := NewGetLogsHandler(http.DefaultClient, models.Config{})
+	query := []map[string]interface{}{{
+		"type":  "filter",
+		"query": map[string]interface{}{"$eq": []interface{}{"ServiceName", "checkout"}},
+	}}
+
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetLogsArgs{
+		LogjsonQuery: query, LookbackMinutes: -5,
+	})
+	if err == nil || !strings.Contains(err.Error(), "lookback_minutes must be at least 1") {
+		t.Fatalf("error = %v, want minimum lookback error", err)
+	}
+}
+
 func TestGetServiceLogsBodyFiltersRequireExplicitWindow(t *testing.T) {
 	handler := NewGetServiceLogsHandler(http.DefaultClient, models.Config{})
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, GetServiceLogsArgs{
