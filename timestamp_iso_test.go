@@ -183,6 +183,15 @@ func TestAttachTimestampISOReencodesWhitespaceAndEscapes(t *testing.T) {
 	}
 }
 
+func TestAttachTimestampISOKeepsSurroundingWhitespace(t *testing.T) {
+	// json.Encoder output (e.g. prometheus_* text) ends with a newline.
+	raw := " \n[{\"value\":[1700000000,\"1\"]}]\n"
+	want := " \n[{\"value\":[1700000000,\"1\"],\"timestamp_iso\":\"2023-11-14T22:13:20Z\"}]\n"
+	if got := attachTimestampISO(raw); got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
 func TestAttachTimestampISOLeavesTrailingDataUnchanged(t *testing.T) {
 	raw := `{"timestamp":1755273600} {"timestamp":1755273600}`
 	if got := attachTimestampISO(raw); got != raw {
