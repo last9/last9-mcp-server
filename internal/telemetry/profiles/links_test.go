@@ -2,9 +2,12 @@ package profiles
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,6 +169,84 @@ func TestProfilesHandlers_NoLinkForTraceOrSpanScope(t *testing.T) {
 					t.Fatalf("trace/span-scoped result must not link to the service-wide page: %v", link)
 				}
 			})
+		}
+	}
+}
+
+// A blank, malformed or wrong-kind trace/span ID must fail before any query:
+// trimming it to "" would silently widen the result to the whole service.
+func TestProfilesHandlers_RejectInvalidTraceOrSpanID(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := testCfg(srv.URL)
+	ctx := context.Background()
+	req := &mcp.CallToolRequest{}
+	const traceID, spanID = "00112233445566778899aabbccddeeff", "0123456789abcdef"
+
+	cases := []struct{ name, traceID, spanID, wantArg string }{
+		{"blank_trace", "   ", "", "trace_id"},
+		{"blank_span", "", "\t", "span_id"},
+		{"injection_trace", "' OR 1=1", "", "trace_id"},
+		{"oversized_trace", strings.Repeat("a", 4096), "", "trace_id"},
+		{"span_as_trace", spanID, "", "trace_id"},
+		{"zero_trace", strings.Repeat("0", 32), "", "trace_id"},
+		{"trace_as_span", traceID, traceID, "span_id"},
+		{"backslash_span", "", `0123456789abcde\`, "span_id"},
+	}
+	for _, tc := range cases {
+		handlers := map[string]func() (*mcp.CallToolResult, any, error){
+			"flamegraph": func() (*mcp.CallToolResult, any, error) {
+				return NewGetFlamegraphHandler(srv.Client(), cfg)(ctx, req, GetFlamegraphArgs{Service: "api", TraceID: tc.traceID, SpanID: tc.spanID})
+			},
+			"top_functions": func() (*mcp.CallToolResult, any, error) {
+				return NewGetTopFunctionsHandler(srv.Client(), cfg)(ctx, req, GetTopFunctionsArgs{Service: "api", TraceID: tc.traceID, SpanID: tc.spanID})
+			},
+			"summary": func() (*mcp.CallToolResult, any, error) {
+				return NewGetProfileSummaryHandler(srv.Client(), cfg)(ctx, req, GetProfileSummaryArgs{Service: "api", TraceID: tc.traceID, SpanID: tc.spanID})
+			},
+		}
+		for name, run := range handlers {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				calls.Store(0)
+				res, _, err := run()
+				if err == nil {
+					t.Fatalf("expected an error naming %s, got result %+v", tc.wantArg, res)
+				}
+				if !strings.Contains(err.Error(), tc.wantArg) {
+					t.Fatalf("error %q does not name %s", err, tc.wantArg)
+				}
+				if n := calls.Load(); n != 0 {
+					t.Fatalf("made %d upstream calls for an invalid ID, want 0", n)
+				}
+			})
+		}
+	}
+}
+
+// Stored IDs are lowercase hex; an uppercase ID copied from a trace view must still match.
+func TestProfilesHandlers_NormalizeTraceAndSpanID(t *testing.T) {
+	var body atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body.Store(string(raw))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(dataframeBody(map[string]any{"StackHash": "1", "Frames": "main", "samples": float64(1)}))
+	}))
+	t.Cleanup(srv.Close)
+
+	_, _, err := NewGetFlamegraphHandler(srv.Client(), testCfg(srv.URL))(context.Background(), &mcp.CallToolRequest{},
+		GetFlamegraphArgs{Service: "api", TraceID: " 00112233445566778899AABBCCDDEEFF ", SpanID: "0123456789ABCDEF"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := body.Load().(string)
+	for _, want := range []string{`00112233445566778899aabbccddeeff`, `0123456789abcdef`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("request body %s missing normalized ID %s", got, want)
 		}
 	}
 }
