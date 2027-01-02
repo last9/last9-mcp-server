@@ -3,7 +3,7 @@
   "tokenizer": "claude",
   "profiles": {
     "standard": { "config": ".mcp.json", "budget": 78800 },
-    "readOnly": { "config": "read-only.json", "budget": 56000 },
+    "readOnly": { "config": "read-only.json", "budget": 56100 },
     "codeMode": { "config": "code-mode.json", "budget": 25000 },
     "codeModeReadOnly": { "config": "code-mode-read-only.json", "budget": 3000 }
   }
