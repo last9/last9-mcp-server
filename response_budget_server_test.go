@@ -112,12 +112,14 @@ func TestResponseBudgetPagesPastOversizedDashboard(t *testing.T) {
 // cut would point past the rules it dropped. Every rule must be listed once.
 func TestResponseBudgetKeepsAlertConfigPagingComplete(t *testing.T) {
 	for name, tc := range map[string]struct {
-		budget       string
-		firstRuleLen int
+		budget         string
+		firstRuleLen   int
+		firstRuleProps int
 	}{
-		"default budget":               {budget: "", firstRuleLen: 0},
-		"small budget":                 {budget: "2000", firstRuleLen: 0},
-		"small budget, oversized rule": {budget: "2000", firstRuleLen: 3000},
+		"default budget":                      {budget: "", firstRuleLen: 0},
+		"small budget":                        {budget: "2000", firstRuleLen: 0},
+		"small budget, oversized rule":        {budget: "2000", firstRuleLen: 3000},
+		"small budget, many short properties": {budget: "2000", firstRuleProps: 80},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(maxToolResponseBytesEnv, tc.budget)
@@ -131,6 +133,9 @@ func TestResponseBudgetKeepsAlertConfigPagingComplete(t *testing.T) {
 				}
 			}
 			rules[0].RuleName = strings.Repeat("n", max(tc.firstRuleLen, 1))
+			for i := range tc.firstRuleProps {
+				rules[0].Properties[fmt.Sprintf("custom_property_%02d", i)] = "short value"
+			}
 			session := connectBudgetSession(t, "get_alert_config", func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case constants.EndpointAlertRules:

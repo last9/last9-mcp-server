@@ -197,6 +197,12 @@ func TestGetAlertConfigShortensOversizedRuleFreeText(t *testing.T) {
 			r.Condition = huge[:alertConfigResponseBound/2]
 			r.Properties["description"] = huge[:alertConfigResponseBound/2]
 		},
+		// Short values leave no free text to shorten; the property count is what overflows.
+		"many short properties": func(r *AlertRule) {
+			for i := range alertConfigResponseBound / 8 {
+				r.Properties[fmt.Sprintf("p%05d", i)] = "v"
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rules := pagingRules(3, 120)
@@ -216,8 +222,8 @@ func TestGetAlertConfigShortensOversizedRuleFreeText(t *testing.T) {
 					t.Errorf("oversized rule lost %q", want)
 				}
 			}
-			if !regexp.MustCompile(`\[truncated \d+ bytes\]`).MatchString(text) {
-				t.Errorf("shortened text is not marked [truncated N bytes]")
+			if !regexp.MustCompile(`\[truncated \d+ (bytes|properties)\]`).MatchString(text) {
+				t.Errorf("shortened text is not marked [truncated N bytes] or [truncated N properties]")
 			}
 			next := alertConfigText(t, state, GetAlertConfigArgs{Cursor: nextCursor(text)})
 			if got := listedIDs(next); !slices.Equal(got, ruleIDs(rules[1:])) {
