@@ -283,8 +283,9 @@ func logTableModule(t *testing.T) string {
 }
 
 // logTableDOM is a minimal DOM for running the log table module under node.
-// press() models a keyboard user: only a native button takes focus, and Enter
-// or Space clicks it, bubbling to its ancestors' handlers.
+// focus() and press() model a keyboard user: only a native button takes focus,
+// and Enter or Space clicks the focused one, bubbling to its ancestors'
+// handlers. A button a redraw detached has lost focus, so pressing fails.
 const logTableDOM = `
 let listener;
 const messages=[];
@@ -295,12 +296,14 @@ const parent={postMessage(message){
 }};
 class Node{constructor(tag){this.tag=tag;this.children=[];this.attributes={};this.style={setProperty(name,value){properties[name]=value}};this.dataset={}}
   append(...children){for(const child of children){const node=typeof child==='string'?{text:child}:child;node.parent=this;this.children.push(node)}}
-  replaceChildren(...children){this.children=[];this.append(...children)}
+  replaceChildren(...children){for(const child of this.children)child.parent=null;this.children=[];this.append(...children)}
+  focus(){if(this.tag!=='button'||this.hidden||this.disabled)throw new Error('not keyboard-focusable: '+this.tag);document.activeElement=this}
   setAttribute(name,value){this.attributes[name]=value}
   getBoundingClientRect(){return {height:300}}}
 const text=node=>node.text??((node.textContent??'')+(node.children||[]).map(text).join(''));
 const find=(node,predicate,found=[])=>{if(predicate(node))found.push(node);for(const child of node.children||[])if(child.children)find(child,predicate,found);return found};
-const press=(node,key)=>{if(node?.tag!=='button'||node.hidden||node.disabled)throw new Error('not keyboard-focusable: '+node?.tag);if(key!=='Enter'&&key!==' ')throw new Error('key does not activate a button: '+key);for(let target=node;target;target=target.parent)target.onclick?.({target:node})};
+const attached=node=>{for(;node;node=node.parent)if(Object.values(elements).includes(node))return true;return false};
+const press=key=>{const node=document.activeElement;if(!attached(node))throw new Error('focus lost: the focused control was removed');if(key!=='Enter'&&key!==' ')throw new Error('key does not activate a button: '+key);for(let target=node;target;target=target.parent)target.onclick?.({target:node})};
 const properties={},elements={},root=new Node('html');
 for(const id of ['title','window','badge','reference','pills','search','view'])elements['#'+id]=new Node(id);
 globalThis.requestAnimationFrame=callback=>callback();
@@ -428,9 +431,10 @@ for(const [content,want] of [[{mode:'aggregate',result_type:'matrix',columns:[],
 `)
 }
 
-// Expanding a row or pattern and sorting a column must work from the keyboard:
-// every clickable element is a native button or contains exactly one, and that
-// button reports its state through aria-expanded or the header's aria-sort.
+// Expanding a row or pattern, filtering by severity and sorting a column must
+// work from the keyboard: every clickable element is a native button or contains
+// exactly one, that button reports its state through aria-expanded, aria-pressed
+// or the header's aria-sort, and it keeps focus across the redraw it triggers.
 func TestLogTableControlsWorkFromKeyboard(t *testing.T) {
 	runLogTable(t, `
 const view=elements['#view'];
@@ -444,20 +448,33 @@ for(const content of [
   render({structuredContent:content});
   assertKeyboardReachable();
   if(toggles().length!==2||toggles().some(button=>button.ariaExpanded!=='false'))throw new Error(content.mode+' toggles: '+toggles().map(button=>button.ariaExpanded));
-  press(toggles()[0],'Enter');
+  toggles()[0].focus();
+  press('Enter');
   if(details().length!==1||toggles()[0].ariaExpanded!=='true'||toggles()[1].ariaExpanded!=='false')throw new Error(content.mode+' Enter did not expand');
-  press(toggles()[0],' ');
+  if(document.activeElement!==toggles()[0])throw new Error(content.mode+' focus left the toggle');
+  press(' ');
   if(details().length||toggles()[0].ariaExpanded!=='false')throw new Error(content.mode+' Space did not collapse');
+  press('Enter');
+  if(details().length!==1)throw new Error(content.mode+' Enter did not expand again');
+  const pill=elements['#pills'].children[0];
+  pill.focus();
+  press('Enter');
+  if(elements['#pills'].children[0].ariaPressed!=='true')throw new Error(content.mode+' pill Enter did not filter');
+  press(' ');
+  if(elements['#pills'].children[0].ariaPressed!=='false')throw new Error(content.mode+' pill Space did not clear');
 }
 render({structuredContent:{mode:'aggregate',result_type:'dataframe',columns:['count','level'],rows:[{level:'info',count:2},{level:'error',count:10}]}});
 assertKeyboardReachable();
 const heads=()=>find(view,node=>node.tag==='th');
 const column=()=>find(view,node=>node.tag==='tr'&&!find(node,child=>child.tag==='th').length).map(row=>row.children[0].textContent).join();
 if(heads().map(head=>head.ariaSort).join()!=='none,none')throw new Error('initial aria-sort: '+heads().map(head=>head.ariaSort));
-press(find(heads()[0],node=>node.tag==='button')[0],'Enter');
+find(heads()[0],node=>node.tag==='button')[0].focus();
+press('Enter');
 if(heads().map(head=>head.ariaSort).join()!=='ascending,none'||column()!=='2,10')throw new Error('ascending: '+heads().map(head=>head.ariaSort)+' '+column());
-press(find(heads()[0],node=>node.tag==='button')[0],' ');
+press(' ');
 if(heads()[0].ariaSort!=='descending'||column()!=='10,2')throw new Error('descending: '+heads()[0].ariaSort+' '+column());
+press('Enter');
+if(heads()[0].ariaSort!=='ascending'||column()!=='2,10')throw new Error('ascending again: '+heads()[0].ariaSort+' '+column());
 `)
 }
 
