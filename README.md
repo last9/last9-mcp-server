@@ -92,13 +92,13 @@ Or directly in `settings.json`:
 
 ### Gemini CLI
 
-Install the [Last9 Gemini CLI extension](https://geminicli.com/extensions/) (hosted remote MCP + bundled observability skills):
+Install the Last9 extension from the [Gemini CLI extension gallery](https://geminicli.com/extensions/). It connects to the hosted MCP server with the `investigate` toolset and bundles the Last9 Agent Skills:
 
 ```bash
 gemini extensions install https://github.com/last9/last9-mcp-server
 ```
 
-Start `gemini` and complete OAuth when prompted.
+Start `gemini` and complete OAuth in your browser when prompted. If the browser does not open, run `/mcp auth last9`.
 
 ---
 
