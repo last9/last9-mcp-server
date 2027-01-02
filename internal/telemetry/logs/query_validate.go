@@ -294,7 +294,7 @@ func validateAggregateNumericDataflow(stages []map[string]interface{}, pathPrefi
 		case "filter":
 			telemetry.CollectCanonicalNumericRegexFields(stage["query"], numericSafeFields)
 			continue
-		case "parse", "transform":
+		case "parse":
 			telemetry.InvalidateProducedFields(stage, numericSafeFields)
 			continue
 		}
