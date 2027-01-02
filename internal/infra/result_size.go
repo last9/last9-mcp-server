@@ -17,10 +17,9 @@ type infraRows[T any] struct {
 	narrow string // how to narrow the call when rows are omitted
 }
 
-// marshalInfraResult renders out with the rows and "returned" set to the rows
-// kept. Past maxInfraResultBytes it keeps the longest prefix of whole rows that
-// fits (at least one, so the top row is always reported) and adds
-// omitted_for_size and a hint naming what was dropped.
+// marshalInfraResult renders out with rows capped under maxInfraResultBytes,
+// keeping at least one whole row and adding omitted_for_size plus a hint
+// naming what was dropped.
 func marshalInfraResult[T any](out map[string]any, r infraRows[T]) ([]byte, error) {
 	out[r.key], out["returned"] = r.rows, len(r.rows)
 	payload, err := json.Marshal(out)
