@@ -138,11 +138,15 @@ func executeSetup(opts setupOptions, env setupEnv) error {
 		if err := installSkills(env, opts.dryRun); err != nil {
 			errs = append(errs, err)
 		}
-	} else {
+	}
+	if opts.dryRun {
+		return errors.Join(errs...)
+	}
+
+	if !opts.skills {
 		fmt.Fprintln(env.stdout, "\nOptional: install Last9 Agent Skills with:")
 		fmt.Fprintln(env.stdout, "  npx skills add last9/last9-mcp-server")
 	}
-
 	fmt.Fprintln(env.stdout, "\nNext: complete OAuth sign-in in your client (for Claude Code, run /mcp and select last9).")
 	return errors.Join(errs...)
 }
