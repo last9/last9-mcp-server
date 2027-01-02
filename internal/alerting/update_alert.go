@@ -34,6 +34,11 @@ func NewUpdateAlertHandler(client *http.Client, cfg models.Config) func(context.
 		}
 		ctx, cancel := newAlertWriteContext(ctx)
 		defer cancel()
+		unlock, err := lockAlertRule(ctx, args.EntityID, args.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer unlock()
 		api := last9api.NewClient(client, cfg)
 		lookupCtx, cancelLookup := newAlertWriteLookupContext(ctx)
 		stored, refusal, err := requireRuleInGroup(lookupCtx, api, args.EntityID, args.ID)
