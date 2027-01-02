@@ -1,0 +1,1 @@
+Rank functions by percentage-point shift in self-sample share from a baseline to a comparison window, e.g. around a deploy. `no_data_windows` lists empty windows. Reads up to 1,000 stacks a window; narrow any in `truncated_windows`.
