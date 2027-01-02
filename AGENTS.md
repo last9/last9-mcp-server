@@ -458,6 +458,13 @@ non-finite metric samples.
 explicit field win whenever it is set.** Normalize the legacy value once, inside the
 predicate, and table-test conflicting inputs through every tool that calls it.
 
+### Result size
+
+**Cap a tool result after final rendering, summaries and hints included.** Trim whole
+entries, never mid-entry, and keep the counts and the hint saying what was dropped. Advertise
+a size limit (in a description or metadata) only when every successful result shape,
+aggregates included, is held under it.
+
 ### Contracts
 
 `contracts/` holds JSON schemas and fixtures pinned by sha256 in `contracts_test.go`.
