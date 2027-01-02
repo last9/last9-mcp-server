@@ -60,6 +60,12 @@ func oracleRateKeyMetric(name, counter string) dbKeyMetric {
 	return oracleKeyMetric(name, fmt.Sprintf("sum by (oracledb_instance_name) (rate(%s[5m]))", counter))
 }
 
+// SQL Server keys read the sqlserverreceiver series per host_name, as the Last9 SQL Server database view does.
+// The receiver already reports its *_per_second and *_per_s series as rates, so none is wrapped in rate().
+func mssqlKeyMetric(name, aggregation, metric string) dbKeyMetric {
+	return dbKeyMetric{Name: name, Query: fmt.Sprintf("%s by (host_name) (%s)", aggregation, metric), ByLabel: "host_name"}
+}
+
 // mongodbreceiver identifies an instance by its server.address and server.port
 // resource attributes; join them so the key reads address:port.
 func mongoOTelKeyMetric(name, query string) dbKeyMetric {
@@ -180,14 +186,14 @@ var dbExporterConfigs = map[string]dbExporterConfig{
 	},
 	"mssql": {
 		DisplayName:    "SQL Server",
-		MetricPrefixes: []string{"mssql_", "sqlserver_"},
+		MetricPrefixes: []string{"sqlserver_"},
 		KeyMetrics: []dbKeyMetric{
-			{Name: "user_connections", Query: "mssql_user_connections"},
-			{Name: "batch_requests_per_sec", Query: "rate(mssql_batch_requests_total[5m])"},
-			{Name: "buffer_cache_hit_ratio_pct", Query: "mssql_buffer_cache_hit_ratio"},
-			{Name: "page_life_expectancy_sec", Query: "mssql_page_life_expectancy"},
-			{Name: "deadlocks_per_sec", Query: "rate(mssql_deadlocks_total[5m])"},
-			{Name: "lock_wait_time_ms", Query: "mssql_lock_wait_time_ms"},
+			mssqlKeyMetric("user_connections", "sum", "sqlserver_user_connection_count"),
+			mssqlKeyMetric("batch_requests_per_sec", "sum", "sqlserver_batch_request_rate_per_second"),
+			mssqlKeyMetric("buffer_cache_hit_ratio_pct", "avg", "sqlserver_page_buffer_cache_hit_ratio_percent"),
+			mssqlKeyMetric("page_life_expectancy_sec", "min", "sqlserver_page_life_expectancy_seconds"),
+			mssqlKeyMetric("deadlocks_per_sec", "sum", "sqlserver_deadlock_rate_per_s"),
+			mssqlKeyMetric("lock_waits_per_sec", "sum", "sqlserver_lock_wait_rate_per_second"),
 		},
 	},
 	"aerospike": {
