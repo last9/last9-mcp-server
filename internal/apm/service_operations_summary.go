@@ -21,7 +21,7 @@ type ServiceOperationsSummaryArgs struct {
 	ServiceName     string  `json:"service_name" jsonschema:"(Required) Service name"`
 	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start, default end minus lookback"`
 	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end, default start plus lookback or now"`
-	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, max 527040, default 60). Ignored with both bounds."`
+	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, max 527040, default 60). Still checked with both bounds."`
 	Env             string  `json:"env,omitempty" jsonschema:"Exact env or ^name$. Empty or .* means all. No other regex."`
 }
 
