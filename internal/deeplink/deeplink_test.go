@@ -388,3 +388,16 @@ func TestNewBuilderForConfigAndNewRoutes(t *testing.T) {
 		t.Fatalf("loops github connector link = %q", got)
 	}
 }
+
+// The dashboard mounts Kubernetes at /k8s (its /kubernetes redirect drops the
+// query) and reads the K8s cluster from clusterName beside the Last9 cluster.
+func TestBuildKubernetesLink_UsesDashboardRouteAndParams(t *testing.T) {
+	got := NewBuilder("acme", "c1").BuildKubernetesLink(" prod-eks ", "payments")
+	want := "https://app.last9.io/v2/organizations/acme/k8s?cluster=c1&clusterName=prod-eks&namespace=payments"
+	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	if got := NewBuilder("acme", "").BuildKubernetesLink("", ""); got != "https://app.last9.io/v2/organizations/acme/k8s" {
+		t.Fatalf("unfiltered link = %s", got)
+	}
+}
