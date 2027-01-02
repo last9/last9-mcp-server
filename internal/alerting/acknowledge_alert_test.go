@@ -147,6 +147,32 @@ func TestAcknowledgeAlertUnack(t *testing.T) {
 	}
 }
 
+func TestClaimMutationsLinkToAlertRule(t *testing.T) {
+	want := expectedAlertLink{URL: "https://app.last9.io/v2/organizations//alerting/groups?group_id=g&rule=r", Label: "Open alert"}
+	for _, action := range []string{"ack", "unack"} {
+		t.Run(action, func(t *testing.T) {
+			s := newAckServer(t, 0, "")
+			res, _, err := NewAcknowledgeAlertHandler(s.Client(), testAlertMutationConfig(s.URL))(context.Background(), nil, AcknowledgeAlertArgs{
+				AlertGroupID: "g", RuleID: "r", RuleType: "static", Action: action,
+			})
+			if err != nil || res.IsError {
+				t.Fatalf("res=%v err=%v", res, err)
+			}
+			assertAlertLinkMeta(t, res, want)
+		})
+	}
+	t.Run("reassign", func(t *testing.T) {
+		s := newReassignServer(t, 0, "")
+		res, _, err := NewReassignAlertHandler(s.Client(), testAlertMutationConfig(s.URL))(context.Background(), nil, ReassignAlertArgs{
+			AlertGroupID: "g", RuleID: "r", RuleType: "static", OwnerUserID: "u2",
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("res=%v err=%v", res, err)
+		}
+		assertAlertLinkMeta(t, res, want)
+	})
+}
+
 func TestAcknowledgeAlertValidation(t *testing.T) {
 	for name, tt := range map[string]struct {
 		args AcknowledgeAlertArgs
