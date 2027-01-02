@@ -480,3 +480,106 @@ func TestExplainAlertHandler_DisclosesCorrelatedAlertWindowClamp(t *testing.T) {
 		t.Fatalf("expected clamp disclosure warning, got %v", warnings)
 	}
 }
+
+func explainAlertSample(hh, mm int, firing float64) map[string]any {
+	ts := time.Date(2024, 6, 10, hh, mm, 0, 0, time.UTC).Unix()
+	return map[string]any{"timestamp": float64(ts), "is_firing": firing}
+}
+
+// runExplainAlertHistory calls explain_alert over 06:00–06:30 with the given rule history.
+func runExplainAlertHistory(t *testing.T, rules map[string]any) map[string]any {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/alerts/monitor/history"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"step": 60, "rules": rules})
+		case strings.Contains(r.URL.Path, "/alerts/monitor"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"alert_rules": []any{}})
+		default:
+			_ = json.NewEncoder(w).Encode([]any{})
+		}
+	}))
+	defer server.Close()
+
+	res, _, err := NewExplainAlertHandler(server.Client(), testExplainAlertConfig(server.URL))(context.Background(), &mcp.CallToolRequest{}, ExplainAlertArgs{
+		RuleName:     "cpu",
+		StartTimeISO: "2024-06-10T06:00:00Z",
+		EndTimeISO:   "2024-06-10T06:30:00Z",
+	})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return out
+}
+
+func explainAlertChangeWindowEnd(out map[string]any) any {
+	ce, _ := out["change_events"].(map[string]any)
+	win, _ := ce["window"].(map[string]any)
+	return win["end_time_iso"]
+}
+
+func explainAlertHasWarning(out map[string]any, substr string) bool {
+	warnings, _ := out["warnings"].([]any)
+	for _, w := range warnings {
+		if s, _ := w.(string); strings.Contains(s, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestExplainAlertHandler_AnchorsChangeEventsToLatestFiringEpisode(t *testing.T) {
+	out := runExplainAlertHistory(t, map[string]any{
+		"rule-1": []any{
+			explainAlertSample(6, 0, 1),
+			explainAlertSample(6, 10, 0),
+			explainAlertSample(6, 20, 1),
+			explainAlertSample(6, 25, 1),
+		},
+	})
+	if got := explainAlertChangeWindowEnd(out); got != "2024-06-10T06:20:00Z" {
+		t.Fatalf("change window end = %v, want start of latest episode 2024-06-10T06:20:00Z", got)
+	}
+	if explainAlertHasWarning(out, "episode") {
+		t.Fatalf("episode start is bounded by a normal sample; unexpected warning: %v", out["warnings"])
+	}
+}
+
+func TestExplainAlertHandler_AnchorsResolvedEpisodeAndUsesLatestAcrossRules(t *testing.T) {
+	out := runExplainAlertHistory(t, map[string]any{
+		"rule-a": []any{
+			explainAlertSample(6, 25, 0),
+			explainAlertSample(6, 5, 0),
+			explainAlertSample(6, 15, 1),
+			explainAlertSample(6, 20, 1),
+		},
+		"rule-b": []any{
+			explainAlertSample(6, 5, 0),
+			explainAlertSample(6, 10, 1),
+			explainAlertSample(6, 25, 0),
+		},
+	})
+	if got := explainAlertChangeWindowEnd(out); got != "2024-06-10T06:15:00Z" {
+		t.Fatalf("change window end = %v, want latest episode start 2024-06-10T06:15:00Z", got)
+	}
+}
+
+func TestExplainAlertHandler_WarnsWhenEpisodeStartPrecedesSamples(t *testing.T) {
+	out := runExplainAlertHistory(t, map[string]any{
+		"rule-1": []any{
+			explainAlertSample(6, 0, 1),
+			explainAlertSample(6, 10, 1),
+		},
+	})
+	if got := explainAlertChangeWindowEnd(out); got != "2024-06-10T06:00:00Z" {
+		t.Fatalf("change window end = %v, want first observed firing sample 2024-06-10T06:00:00Z", got)
+	}
+	if !explainAlertHasWarning(out, "episode") {
+		t.Fatalf("expected a warning that the episode start precedes the samples, got %v", out["warnings"])
+	}
+}
