@@ -1,0 +1,1 @@
+Check one Loop's status, mode, last run, setup gaps and redacted graph via `loop_id`.

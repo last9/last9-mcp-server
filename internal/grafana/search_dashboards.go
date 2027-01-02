@@ -29,11 +29,12 @@ func NewSearchDashboardsHandler(client *http.Client, cfg models.Config) func(con
 		if err != nil {
 			return nil, nil, err
 		}
-		out, err := json.MarshalIndent(res, "", "  ")
+		out, err := json.Marshal(res)
 		if err != nil {
 			return nil, nil, err
 		}
 		return &mcp.CallToolResult{
+			Meta:    grafanaLinkMeta(cfg, "/dashboards"),
 			Content: []mcp.Content{&mcp.TextContent{Text: string(out)}},
 		}, nil, nil
 	}

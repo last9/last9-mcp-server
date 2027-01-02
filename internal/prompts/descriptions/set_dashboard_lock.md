@@ -1,0 +1,1 @@
+Only on explicit request, set `locked` for a custom dashboard as author or org admin. Built-ins are read-only. Locking blocks updates, patches and deletion. Check created_by and locked via get_dashboard. Returns id, locked and reference_url.

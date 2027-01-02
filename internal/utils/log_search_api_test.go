@@ -1,4 +1,4 @@
-package utils
+package utils_test
 
 import (
 	"context"
@@ -6,11 +6,65 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"last9-mcp/internal/auth"
+	"last9-mcp/internal/last9api"
+	apilogs "last9-mcp/internal/last9api/logs"
 	"last9-mcp/internal/models"
+	. "last9-mcp/internal/utils"
 )
+
+func MakeLogSearchAPI(ctx context.Context, client *http.Client, cfg models.Config, req LogSearchRequest) (*http.Response, error) {
+	in := apilogs.SearchInput{
+		Pipeline: req.Pipeline, StartMs: req.StartMs, EndMs: req.EndMs,
+		Limit: req.Limit, Index: req.Index, Direction: req.Direction,
+	}
+	return apilogs.Search(ctx, last9api.NewClient(client, cfg), req.Op, in)
+}
+
+func TestLogRequestsSendShrinkingDeadlineBudget(t *testing.T) {
+	deadlines := make(chan int64, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deadline, err := strconv.ParseInt(r.Header.Get("X-Last9-Deadline-Ms"), 10, 64)
+		if err != nil {
+			t.Errorf("X-Last9-Deadline-Ms = %q: %v", r.Header.Get("X-Last9-Deadline-Ms"), err)
+		}
+		deadlines <- deadline
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"query_result":{"status":"success","data":{"resultType":"streams","result":[]}}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := logSearchTestCfg(t, srv.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	req := LogSearchRequest{Op: "logs query", Pipeline: []map[string]any{{"type": "filter"}}, StartMs: 1, EndMs: 2}
+	resp, err := MakeLogSearchAPI(ctx, srv.Client(), cfg, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	time.Sleep(20 * time.Millisecond)
+	resp, err = apilogs.QueryRange(ctx, last9api.NewClient(srv.Client(), cfg), apilogs.QueryRangeInput{
+		Pipeline: req.Pipeline, StartMs: req.StartMs, EndMs: req.EndMs, Limit: 1,
+	}, apilogs.WithDeadlinePropagation())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	first, second := <-deadlines, <-deadlines
+	if first <= second {
+		t.Fatalf("deadline budgets did not shrink: first=%dms second=%dms", first, second)
+	}
+	if first <= 0 || first > 1000 || second <= 0 {
+		t.Fatalf("deadline budgets = %dms, %dms; want positive values within the caller budget", first, second)
+	}
+}
 
 // captureLogSearchBody spins up a server that records the decoded request body
 // and replies with a minimal valid search response.
@@ -31,9 +85,14 @@ func captureLogSearchBody(t *testing.T) (*httptest.Server, *map[string]any, *str
 
 func logSearchTestCfg(t *testing.T, apiBaseURL string) models.Config {
 	t.Helper()
-	cfg := sanityTestCfg(t, apiBaseURL)
-	cfg.Region = "us-east-1"
-	return cfg
+	return models.Config{
+		APIBaseURL: apiBaseURL,
+		Region:     "us-east-1",
+		TokenManager: &auth.TokenManager{
+			AccessToken: "test-token",
+			ExpiresAt:   time.Now().Add(time.Hour),
+		},
+	}
 }
 
 func TestMakeLogSearchAPI_RawPipelineBody(t *testing.T) {
@@ -480,5 +539,226 @@ func TestDecodeLogSearchResponse_DropsNonFiniteVolume(t *testing.T) {
 	}
 	if summary["buckets_with_data"] != 1 {
 		t.Errorf("buckets_with_data = %v, want 1 (only the finite series)", summary["buckets_with_data"])
+	}
+}
+
+func TestDecodeLogSearchResponse_OutOfRangeAdvisoryNumbersKeepLogs(t *testing.T) {
+	// A number float64 cannot hold is only fatal where it is decoded; in a
+	// discarded or malformed advisory field it must not sink the log lines.
+	const result = `"query_result":{"data":{"resultType":"streams","result":[{"stream":{},"values":[["100","kept"]],"n":7}]}}`
+	cases := []struct {
+		name      string
+		body      string
+		wantCount float64 // densest volume count; 0 means no volume_summary
+	}{
+		{name: "scalar_volume", body: `{` + result + `,"volume":1e400}`},
+		{name: "object_volume", body: `{` + result + `,"volume":{"a":[1e400]}}`},
+		{name: "unknown_scalar_field", body: `{` + result + `,"extra":1e400}`},
+		{name: "unknown_nested_field", body: `{"extra":{"a":[1e400]},` + result + `}`},
+		{name: "overflowing_count_in_series", body: `{` + result + `,"volume":[{"metric":{},"values":[[100,1e400]]}]}`},
+		{
+			name:      "overflowing_series_beside_valid_series",
+			body:      `{` + result + `,"volume":[1e400,{"metric":{"a":1e400},"values":[[100,2]]},{"metric":{},"values":[[100,3]]}]}`,
+			wantCount: 3,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := DecodeLogSearchResponse(&http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			})
+			if err != nil {
+				t.Fatalf("DecodeLogSearchResponse: %v", err)
+			}
+			rows := out["data"].(map[string]any)["result"].([]any)
+			if len(rows) != 1 {
+				t.Fatalf("result = %#v, want the one stream", rows)
+			}
+			if n := rows[0].(map[string]any)["n"]; n != float64(7) {
+				t.Errorf("query_result number = %#v, want float64(7)", n)
+			}
+			summary, hasVol := out["volume_summary"].(map[string]any)
+			if hasVol != (tc.wantCount != 0) {
+				t.Fatalf("volume_summary = %#v, want present=%v", out["volume_summary"], tc.wantCount != 0)
+			}
+			if hasVol {
+				densest := summary["densest"].([]map[string]any)
+				if len(densest) != 1 || densest[0]["count"] != tc.wantCount {
+					t.Fatalf("densest = %#v, want single count %v", densest, tc.wantCount)
+				}
+			}
+		})
+	}
+}
+
+func TestDecodeLogSearchResponse_EdgeCasesAndCorruptJSON(t *testing.T) {
+	cases := []struct {
+		name      string
+		body      string
+		wantErr   bool
+		wantVol   bool
+		wantCount float64
+		wantTotal any
+		wantTrunc any
+	}{
+		{
+			name:    "corrupt_json",
+			body:    `{"query_result":{"data":{"resultType":"streams","result":[`,
+			wantErr: true,
+		},
+		{
+			name:    "null_envelope",
+			body:    `null`,
+			wantErr: true,
+		},
+		{
+			name:      "escaped_string_count_and_float_ts",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"search_stats":{"bucket_seconds":60},"volume":[{"metric":{"a":"1"},"values":[[100.9,"\u0034\u0032.5"]]}]}`,
+			wantVol:   true,
+			wantCount: 42.5,
+		},
+		{
+			name:      "escaped_series_key",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"volume":[{"m\u0065tric":{"a":"1"},"val\u0075es":[[100,7]]}]}`,
+			wantVol:   true,
+			wantCount: 7,
+		},
+		{
+			name:      "mixed_valid_and_malformed_series",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"volume":[{"metric":{"a":"1"},"values":[[100,"5"],[160,"bad"]]},{"metric":{"a":"2"},"values":[[160,9]]},{"metric":123,"values":[[220,1]]}]}`,
+			wantVol:   true,
+			wantCount: 9,
+		},
+		{
+			name:      "malformed_advisory_fields_dropped",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"total_matching_lines":"oops","logs_truncated":"yes","search_stats":["bad"],"volume":[{"metric":{},"values":[[100,"NaN"]]}]}`,
+			wantVol:   false,
+			wantTotal: nil,
+			wantTrunc: nil,
+		},
+		{
+			name:      "null_metric_label_kept",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"volume":[{"metric":{"a":null,"b":"1"},"values":[[100,5]]}]}`,
+			wantVol:   true,
+			wantCount: 5,
+		},
+		{
+			name:      "null_series_is_empty_series",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"volume":[null]}`,
+			wantVol:   true,
+			wantCount: 0,
+		},
+		{
+			name:      "null_series_alongside_valid_series",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"volume":[null,{"metric":{},"values":[[100,4]]}]}`,
+			wantVol:   true,
+			wantCount: 4,
+		},
+		{
+			name:      "duplicate_query_result_and_volume_last_wins",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[1]}},"query_result":{"data":{"resultType":"streams","result":[]}},"volume":[{"metric":{},"values":[[100,99]]}],"volume":[{"metric":{},"values":[[200,3]]}]}`,
+			wantVol:   true,
+			wantCount: 3,
+		},
+		{
+			name:      "all_zero_valid_series_keeps_empty_summary",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"volume":[{"metric":{},"values":[[100,0]]}]}`,
+			wantVol:   true,
+			wantCount: 0,
+		},
+		{
+			name:      "volume_before_search_stats",
+			body:      `{"volume":[{"metric":{},"values":[[100,"8"]]}],"query_result":{"data":{"resultType":"streams","result":[]}},"search_stats":{"bucket_seconds":30}}`,
+			wantVol:   true,
+			wantCount: 8,
+		},
+		{
+			name:      "logs_truncated_false_preserved",
+			body:      `{"query_result":{"data":{"resultType":"streams","result":[]}},"logs_truncated":false,"total_matching_lines":0}`,
+			wantVol:   false,
+			wantTotal: 0,
+			wantTrunc: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := DecodeLogSearchResponse(&http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %#v", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("DecodeLogSearchResponse: %v", err)
+			}
+			summary, hasVol := out["volume_summary"].(map[string]any)
+			if hasVol != tc.wantVol {
+				t.Fatalf("has volume_summary = %v, want %v (%#v)", hasVol, tc.wantVol, out["volume_summary"])
+			}
+			if tc.wantVol {
+				densest := summary["densest"].([]map[string]any)
+				if tc.wantCount == 0 {
+					if summary["buckets_with_data"] != 0 || len(densest) != 0 {
+						t.Fatalf("expected empty summary, got %#v", summary)
+					}
+				} else if len(densest) != 1 || densest[0]["count"] != tc.wantCount {
+					t.Fatalf("densest = %#v, want single count %v", densest, tc.wantCount)
+				}
+			}
+			if tc.name == "volume_before_search_stats" {
+				densest := summary["densest"].([]map[string]any)
+				if densest[0]["end"] != int64(130) {
+					t.Fatalf("end = %v, want 130", densest[0]["end"])
+				}
+			}
+			if tc.name == "malformed_advisory_fields_dropped" {
+				for _, k := range []string{"total_matching_lines", "logs_truncated", "search_stats"} {
+					if _, present := out[k]; present {
+						t.Errorf("%s should be dropped", k)
+					}
+				}
+			}
+			if tc.wantTotal != nil && out["total_matching_lines"] != tc.wantTotal {
+				t.Errorf("total_matching_lines = %#v, want %#v", out["total_matching_lines"], tc.wantTotal)
+			}
+			if tc.wantTrunc != nil && out["logs_truncated"] != tc.wantTrunc {
+				t.Errorf("logs_truncated = %#v, want %#v", out["logs_truncated"], tc.wantTrunc)
+			}
+		})
+	}
+}
+
+func TestDecodeLogSearchResponse_NonObjectOmitsUpstreamValue(t *testing.T) {
+	const secret = "sensitive-upstream-payload-value"
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "json_string", body: `"` + secret + `"`},
+		{name: "json_array", body: `["` + secret + `"]`},
+		{name: "json_number", body: `123456789`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeLogSearchResponse(&http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			})
+			if err == nil {
+				t.Fatal("expected error for non-object JSON response")
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("error leaked upstream value: %v", err)
+			}
+			if !strings.Contains(err.Error(), "expected object, got ") {
+				t.Fatalf("unexpected error diagnostic: %v", err)
+			}
+		})
 	}
 }

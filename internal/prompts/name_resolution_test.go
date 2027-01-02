@@ -7,32 +7,29 @@ import (
 	"last9-mcp/internal/prompts"
 )
 
-func TestServiceDescriptionsExplainNameResolution(t *testing.T) {
-	for name, description := range map[string]string{"get_logs": prompts.GetLogsDescription, "get_traces": prompts.GetTracesDescription, "get_service_logs": prompts.GetServiceLogsDescription} {
-		for _, phrase := range []string{"closest match", "candidates", "no measurements"} {
-			if !strings.Contains(description, phrase) {
+// Tool descriptions sit at their byte budgets, so the name resolution contract
+// lives in the reference manuals the descriptions link to.
+
+func TestServiceReferencesExplainNameResolution(t *testing.T) {
+	for name, reference := range map[string]string{"logjson": prompts.LogjsonReference, "tracejson": prompts.TracejsonReference, "service_logs": prompts.ServiceLogsReference} {
+		for _, phrase := range []string{"## Name resolution", "closest match", "candidates without measurements", "discovery failures remain errors"} {
+			if !strings.Contains(reference, phrase) {
 				t.Errorf("%s omits %q", name, phrase)
 			}
 		}
 	}
 }
 
-func TestMetricDescriptionsExplainNameResolution(t *testing.T) {
-	for name, description := range map[string]string{"instant": prompts.PromqlInstantQueryDetails, "range": prompts.PromqlRangeQueryDetails, "status": prompts.GetMetricStatusDescription} {
-		for _, phrase := range []string{"single metric selector", "closest match", "candidates", "Expressions are unchanged"} {
-			if !strings.Contains(description, phrase) {
-				t.Errorf("%s omits %q", name, phrase)
-			}
+func TestMetricReferenceExplainsNameResolution(t *testing.T) {
+	for _, phrase := range []string{"## Name resolution", "single metric selector", "closest match", "candidates without measurements", "Compound expressions", "Failed discovery is an error"} {
+		if !strings.Contains(prompts.MetricsReference, phrase) {
+			t.Errorf("metrics reference omits %q", phrase)
 		}
 	}
 }
 
-func TestLabelDescriptionsExplainNameResolution(t *testing.T) {
-	for name, description := range map[string]string{"labels": prompts.PromqlLabelsQueryDetails, "values": prompts.PromqlLabelValuesQueryDetails} {
-		for _, phrase := range []string{"Empty lookups", "closest match", "no measurements"} {
-			if !strings.Contains(description, phrase) {
-				t.Errorf("%s omits %q", name, phrase)
-			}
-		}
+func TestInvestigationReferenceExplainsNameResolution(t *testing.T) {
+	if !strings.Contains(prompts.InvestigationReference, "## Automatic name resolution") {
+		t.Error("investigation reference omits the automatic name resolution section")
 	}
 }

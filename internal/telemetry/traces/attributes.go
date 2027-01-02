@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	"last9-mcp/internal/constants"
+	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
 
@@ -27,10 +28,10 @@ type TraceAttribute struct {
 
 // GetTraceAttributesArgs represents the input arguments for the get_trace_attributes tool.
 type GetTraceAttributesArgs struct {
-	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Number of minutes to look back from now (default: 15, minimum: 1)"`
-	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"Start time in RFC3339/ISO8601 format (e.g. 2026-02-09T15:04:05Z)"`
-	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"End time in RFC3339/ISO8601 format (e.g. 2026-02-09T16:04:05Z)"`
-	Region          string `json:"region,omitempty" jsonschema:"Region to query (optional). Defaults to configured region."`
+	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 15)"`
+	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
+	Region          string `json:"region,omitempty" jsonschema:"Region override, default configured region"`
 }
 
 // traceTagsAPIResponse is the /cat/api/search/tags response: attributes grouped
@@ -81,7 +82,7 @@ func fetchTraceTagNames(ctx context.Context, client *http.Client, cfg models.Con
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, newTraceHTTPError(resp)
+		return nil, newTraceHTTPErrorForRegion(resp, region)
 	}
 
 	// This endpoint returns a bare {scopes:[...]} object with no status envelope,
@@ -139,8 +140,10 @@ func NewGetTraceAttributesHandler(client *http.Client, cfg models.Config) func(c
 			return nil, nil, err
 		}
 
+		meta := deeplink.ToMeta(deeplink.NewBuilderForConfig(cfg).BuildTracesLink(startTimeValue.UnixMilli(), endTimeValue.UnixMilli(), nil, "", ""))
 		if len(names) == 0 {
 			return &mcp.CallToolResult{
+				Meta: meta,
 				Content: []mcp.Content{
 					&mcp.TextContent{Text: "No trace attributes found in the specified time window"},
 				},
@@ -157,6 +160,7 @@ func NewGetTraceAttributesHandler(client *http.Client, cfg models.Config) func(c
 			return nil, nil, fmt.Errorf("failed to marshal trace attributes: %v", err)
 		}
 		return &mcp.CallToolResult{
+			Meta:    meta,
 			Content: []mcp.Content{&mcp.TextContent{Text: string(out)}},
 		}, nil, nil
 	}

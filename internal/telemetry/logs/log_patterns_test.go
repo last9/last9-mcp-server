@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -336,6 +337,49 @@ func TestLogPatternMiner_CountsTemplatesDifferingPastTheCutApart(t *testing.T) {
 	for i, want := range []int{3, 2} {
 		if got := patterns[i].stats(0).Count; got != want {
 			t.Errorf("pattern %d count = %d, want %d", i, got, want)
+		}
+	}
+}
+
+func TestLogPatternMiner_RepeatedMessagesKeepEachObservation(t *testing.T) {
+	const msg = "connection failed to host alpha"
+	first := []LogEntry{
+		{Message: msg, Severity: "WARN", Timestamp: "2026-10-16T09:02:00Z"},
+		{Message: "connection failed to host beta", Severity: "INFO", Timestamp: "2026-10-16T09:01:00Z"},
+		{Message: msg, Severity: "ERROR", Timestamp: "2026-10-16T09:03:00Z"},
+	}
+	second := []LogEntry{{Message: msg, Severity: "INFO", Timestamp: "2026-10-16T10:00:00Z"}}
+	got := mustMineLogPatterns(t, first, second)
+	if len(got) != 1 || got[0].template() != "connection failed to host <*>" {
+		t.Fatalf("templates = %q", templates(got))
+	}
+	a, b := got[0].stats(0), got[0].stats(1)
+	if a.Count != 3 || a.FirstSeen != first[1].Timestamp || a.LastSeen != first[2].Timestamp ||
+		a.SeverityCounts["WARN"] != 1 || a.SeverityCounts["ERROR"] != 1 || a.SeverityCounts["INFO"] != 1 {
+		t.Errorf("first window = %+v", a)
+	}
+	if b.Count != 1 || b.SeverityCounts["INFO"] != 1 || b.FirstSeen != second[0].Timestamp || b.LastSeen != second[0].Timestamp {
+		t.Errorf("second window = %+v", b)
+	}
+}
+
+func TestPatternMaskPrefiltersMatchFullPass(t *testing.T) {
+	for _, input := range []string{
+		"plain text",
+		"id 0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d",
+		"started 2026-10-16T10:02:59.123+05:30",
+		"client 10.20.30.40:8080",
+		"address 0x12AB",
+		"trace abcdefabcdefabcd",
+		"elapsed 12.5",
+		`{"msg":"client 10.0.0.1 at 2026-10-16 10:00:00 code 0x42"}`,
+	} {
+		text := patternText(input)
+		for _, mask := range patternMasks {
+			text = mask.re.ReplaceAllString(text, patternWildcard)
+		}
+		if got, want := patternTokens(input), strings.Fields(text); !slices.Equal(got, want) {
+			t.Errorf("patternTokens(%q) = %q, want %q", input, got, want)
 		}
 	}
 }

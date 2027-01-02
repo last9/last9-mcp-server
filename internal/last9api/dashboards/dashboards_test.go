@@ -87,8 +87,12 @@ func TestUpdateDashboard(t *testing.T) {
 	defer srv.Close()
 
 	body := json.RawMessage(`{"dashboard":{"id":"d1"},"metadata":{"_type":"metrics"}}`)
-	if err := UpdateDashboard(context.Background(), newClient(srv.URL, srv.Client()), "d1", body); err != nil {
+	got, err := UpdateDashboard(context.Background(), newClient(srv.URL, srv.Client()), "d1", body)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if string(got) != `{"dashboard":{"id":"d1"}}` {
+		t.Fatalf("response = %s", got)
 	}
 	if gotBody != string(body) {
 		t.Fatalf("body = %s", gotBody)
@@ -101,7 +105,7 @@ func TestUpdateDashboardForbidden(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	err := UpdateDashboard(context.Background(), newClient(srv.URL, srv.Client()), "d1", json.RawMessage(`{}`))
+	_, err := UpdateDashboard(context.Background(), newClient(srv.URL, srv.Client()), "d1", json.RawMessage(`{}`))
 	var u *utils.UpstreamHTTPError
 	if !errors.As(err, &u) || u.StatusCode != http.StatusForbidden {
 		t.Fatalf("err = %v", err)

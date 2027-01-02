@@ -134,17 +134,25 @@ func TestGetServiceLogsHandler_Integration_Basic(t *testing.T) {
 		ServiceName:     "last9-mcp",
 		LookbackMinutes: 60,
 		Limit:           10,
+		ResponseMode:    logResponseModeRaw,
 	})
-	if utils.CheckAPIError(t, err) {
-		return
+	if err != nil {
+		t.Fatalf("get_service_logs: %v", err)
+	}
+	if result == nil || result.IsError {
+		t.Fatal("get_service_logs returned no successful result")
 	}
 
 	text := utils.GetTextContent(t, result)
-	t.Logf("response (first 500 chars): %.500s", text)
-
-	var resp ServiceLogsResponse
+	var resp struct {
+		ServiceLogsResponse
+		Rows []struct {
+			TimeUTC string `json:"time_utc"`
+			Message string `json:"message"`
+		} `json:"rows"`
+	}
 	if err := json.Unmarshal([]byte(text), &resp); err != nil {
-		t.Fatalf("response is not valid JSON: %v\n%s", err, text)
+		t.Fatalf("response is not valid JSON: %v", err)
 	}
 
 	if resp.Service != "last9-mcp" {
@@ -153,20 +161,17 @@ func TestGetServiceLogsHandler_Integration_Basic(t *testing.T) {
 	if resp.StartTime == "" || resp.EndTime == "" {
 		t.Errorf("expected start_time and end_time in response, got start=%q end=%q", resp.StartTime, resp.EndTime)
 	}
-	if resp.Count != len(resp.Logs) {
-		t.Errorf("count=%d does not match len(logs)=%d", resp.Count, len(resp.Logs))
+	if resp.Rows == nil {
+		t.Fatal("missing rows in raw service logs")
 	}
-
-	t.Logf("log count: %d", resp.Count)
-
-	if resp.Count == 0 {
-		t.Skip("no logs for last9-mcp in last 60 minutes; skipping entry field assertions")
+	if resp.Count != len(resp.Rows) {
+		t.Errorf("count=%d does not match len(rows)=%d", resp.Count, len(resp.Rows))
 	}
 
 	// Each log entry must have timestamp and message.
-	for i, entry := range resp.Logs {
-		if entry.Timestamp == "" {
-			t.Errorf("log[%d] missing timestamp", i)
+	for i, entry := range resp.Rows {
+		if _, err := time.Parse(time.RFC3339Nano, entry.TimeUTC); err != nil {
+			t.Errorf("log[%d] invalid time_utc", i)
 		}
 		if entry.Message == "" {
 			t.Errorf("log[%d] missing message", i)
