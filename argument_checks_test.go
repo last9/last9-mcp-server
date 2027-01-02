@@ -375,6 +375,21 @@ func TestGetTracesMalformedStageGetsStageHintBeforeSchemaValidation(t *testing.T
 			stage: `{"type":"sort","by":"Duration"}`,
 			want:  []string{"tracejson_query[1]", `unknown trace pipeline stage type "sort"`},
 		},
+		{
+			name:  "filter without query",
+			stage: `{"type":"filter"}`,
+			want:  []string{`tracejson_query[1] (type "filter")`, `"query"`, `requires "type", "query"`},
+		},
+		{
+			name:  "aggregate entry without as",
+			stage: `{"type":"aggregate","aggregates":[{"function":{"$count":[]}}]}`,
+			want:  []string{`tracejson_query[1] (type "aggregate")`, "/properties/aggregates/items", `missing properties: ["as"]`},
+		},
+		{
+			name:  "parse with unknown parser",
+			stage: `{"type":"parse","parser":"xml"}`,
+			want:  []string{`tracejson_query[1] (type "parse")`, "/parser", "xml"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := callRegisteredTool(t, session, &mcp.CallToolParams{
