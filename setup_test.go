@@ -132,6 +132,31 @@ func TestUpsertJSONMCPServerPreservesExistingEntries(t *testing.T) {
 	}
 }
 
+func TestUpsertJSONMCPServerReplacesNullConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(path, []byte("null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := upsertJSONMCPServer(path, map[string]any{"url": "https://app.last9.io/api/mcp"}); err != nil {
+		t.Fatalf("upsertJSONMCPServer: %v", err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		MCPServers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.MCPServers["last9"]["url"] != "https://app.last9.io/api/mcp" {
+		t.Fatalf("unexpected config: %s", raw)
+	}
+}
+
 func TestDetectClients(t *testing.T) {
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0o755); err != nil {
