@@ -40,6 +40,10 @@ func TestServedLookbackDescriptionsStateMaximum(t *testing.T) {
 		}
 		served[tool.Name] = true
 		desc, _ := lookback["description"].(string)
+		// A supplied lookback is validated even when timestamps select the window.
+		if strings.Contains(strings.ToLower(desc), "ignored") {
+			t.Errorf("%s: lookback_minutes description %q says it is ignored, but it is always validated", tool.Name, desc)
+		}
 		if _, exempt := lookbackMaxExemptTools[tool.Name]; exempt {
 			// A narrower cap is the only usable limit; also stating 366 days misleads.
 			if strings.Contains(desc, maxText) {

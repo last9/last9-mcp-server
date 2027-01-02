@@ -203,6 +203,26 @@ func TestResolveTimeRange_Precedence(t *testing.T) {
 	}
 }
 
+// Both bounds select the window, but a supplied lookback is still validated, as the
+// lookback_minutes schema says.
+func TestResolveTimeRange_ValidatesLookbackWithBothBounds(t *testing.T) {
+	startISO := "2025-06-23 16:00:00"
+	endISO := "2025-06-23 16:30:00"
+
+	start, end, err := resolveTimeRange(startISO, endISO, float64(utils.MaxLookbackMinutes))
+	if err != nil {
+		t.Fatalf("resolveTimeRange() at the maximum returned error: %v", err)
+	}
+	if start != 1750694400 || end != 1750696200 {
+		t.Fatalf("window = [%d, %d], want the explicit [1750694400, 1750696200]", start, end)
+	}
+
+	_, _, err = resolveTimeRange(startISO, endISO, float64(utils.MaxLookbackMinutes+1))
+	if err == nil || !strings.Contains(err.Error(), "lookback_minutes 527041 is out of range") {
+		t.Fatalf("err = %v, want the 366-day range error", err)
+	}
+}
+
 func TestResolveDatasourceCfg(t *testing.T) {
 	cfg := models.Config{
 		PrometheusReadURL:  "https://default.example.com/prom",
