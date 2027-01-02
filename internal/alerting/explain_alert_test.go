@@ -489,6 +489,12 @@ func explainAlertSample(hh, mm int, firing float64) map[string]any {
 // runExplainAlertHistory calls explain_alert over 06:00–06:30 with the given rule history.
 func runExplainAlertHistory(t *testing.T, rules map[string]any) map[string]any {
 	t.Helper()
+	return runExplainAlertHistoryWithChanges(t, rules, []any{})
+}
+
+// runExplainAlertHistoryWithChanges also serves changes as the change-event series.
+func runExplainAlertHistoryWithChanges(t *testing.T, rules map[string]any, changes []any) map[string]any {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -497,7 +503,7 @@ func runExplainAlertHistory(t *testing.T, rules map[string]any) map[string]any {
 		case strings.Contains(r.URL.Path, "/alerts/monitor"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"alert_rules": []any{}})
 		default:
-			_ = json.NewEncoder(w).Encode([]any{})
+			_ = json.NewEncoder(w).Encode(changes)
 		}
 	}))
 	defer server.Close()
@@ -545,8 +551,11 @@ func TestExplainAlertHandler_AnchorsChangeEventsToLatestFiringEpisode(t *testing
 	if got := explainAlertChangeWindowEnd(out); got != "2024-06-10T06:20:00Z" {
 		t.Fatalf("change window end = %v, want start of latest episode 2024-06-10T06:20:00Z", got)
 	}
-	if explainAlertHasWarning(out, "episode") {
+	if explainAlertHasWarning(out, "already active at the first sample") {
 		t.Fatalf("episode start is bounded by a normal sample; unexpected warning: %v", out["warnings"])
+	}
+	if fi := explainAlertFiringInterval(out); fi["after_iso"] != "2024-06-10T06:10:00Z" {
+		t.Fatalf("firing_interval = %v, want after_iso 2024-06-10T06:10:00Z", fi)
 	}
 }
 
@@ -579,7 +588,68 @@ func TestExplainAlertHandler_WarnsWhenEpisodeStartPrecedesSamples(t *testing.T) 
 	if got := explainAlertChangeWindowEnd(out); got != "2024-06-10T06:00:00Z" {
 		t.Fatalf("change window end = %v, want first observed firing sample 2024-06-10T06:00:00Z", got)
 	}
-	if !explainAlertHasWarning(out, "episode") {
+	if !explainAlertHasWarning(out, "already active at the first sample") {
 		t.Fatalf("expected a warning that the episode start precedes the samples, got %v", out["warnings"])
+	}
+	fi := explainAlertFiringInterval(out)
+	if _, ok := fi["after_iso"]; ok || fi["by_iso"] != "2024-06-10T06:00:00Z" {
+		t.Fatalf("firing_interval = %v, want only by_iso 2024-06-10T06:00:00Z (no lower bound)", fi)
+	}
+}
+
+func explainAlertFiringInterval(out map[string]any) map[string]any {
+	ce, _ := out["change_events"].(map[string]any)
+	fi, _ := ce["firing_interval"].(map[string]any)
+	return fi
+}
+
+func TestExplainAlertHandler_EpisodeBoundaryBetweenSamplesIsUncertain(t *testing.T) {
+	out := runExplainAlertHistory(t, map[string]any{"rule-1": []any{
+		explainAlertSample(6, 0, 0), explainAlertSample(6, 10, 1),
+	}})
+	if !explainAlertHasWarning(out, "may have started earlier") {
+		t.Fatalf("expected sampled-boundary uncertainty, got %v", out["warnings"])
+	}
+	fi := explainAlertFiringInterval(out)
+	if fi["after_iso"] != "2024-06-10T06:00:00Z" || fi["by_iso"] != "2024-06-10T06:10:00Z" {
+		t.Fatalf("firing_interval = %v, want after 06:00 and by 06:10", fi)
+	}
+}
+
+func TestExplainAlertHandler_MarksChangesInsideFiringInterval(t *testing.T) {
+	at := func(mm int) float64 { return float64(time.Date(2024, 6, 10, 6, mm, 0, 0, time.UTC).Unix()) }
+	series := func(name string, ts float64) map[string]any {
+		return map[string]any{"metric": map[string]string{"event_name": name}, "values": []any{[]any{ts, "1"}}}
+	}
+	// Repeated episodes: the latest starts between 06:20 (normal) and 06:25 (firing).
+	out := runExplainAlertHistoryWithChanges(t, map[string]any{"rule-1": []any{
+		explainAlertSample(6, 5, 0), explainAlertSample(6, 10, 1),
+		explainAlertSample(6, 20, 0), explainAlertSample(6, 25, 1),
+	}}, []any{
+		series("before", at(19)),
+		series("boundary", at(20)),
+		series("inside", at(22)),
+	})
+
+	ce, _ := out["change_events"].(map[string]any)
+	events, _ := ce["events"].([]any)
+	marked := map[string]bool{}
+	for _, e := range events {
+		ev, _ := e.(map[string]any)
+		metric, _ := ev["metric"].(map[string]any)
+		name, _ := metric["event_name"].(string)
+		marked[name], _ = ev["may_follow_firing"].(bool)
+	}
+	want := map[string]bool{"before": false, "boundary": false, "inside": true}
+	if len(marked) != len(want) {
+		t.Fatalf("events = %v, want %v", marked, want)
+	}
+	for name, w := range want {
+		if marked[name] != w {
+			t.Fatalf("may_follow_firing[%s] = %v, want %v (all: %v)", name, marked[name], w, marked)
+		}
+	}
+	if got := ce["events_in_firing_interval"]; got != float64(1) {
+		t.Fatalf("events_in_firing_interval = %v, want 1", got)
 	}
 }
