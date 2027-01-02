@@ -319,7 +319,8 @@ func testProbeItemNotFound(t *testing.T, newHandler func(*http.Client, models.Co
 
 // Writes must not follow redirects: Go re-sends a 301/302 as GET and a 307/308 replays the
 // write to an unconfigured address. The endpoint already received the write, so a redirect
-// is an unknown outcome: the caller must check list_dynamic_probes before retrying.
+// is an unknown outcome: the caller must verify (list_dynamic_probes after a create,
+// get_dynamic_probe after a delete) before retrying.
 func TestDynamicProbeWritesRejectRedirects(t *testing.T) {
 	handlers := map[string]func(*http.Client, models.Config) (*mcp.CallToolResult, error){
 		"create": func(c *http.Client, cfg models.Config) (*mcp.CallToolResult, error) {
