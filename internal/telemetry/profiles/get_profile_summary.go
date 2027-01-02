@@ -58,8 +58,9 @@ func NewGetProfileSummaryHandler(client *http.Client, cfg models.Config) func(co
 		if err != nil {
 			return nil, nil, err
 		}
-		filters.TraceID = strings.TrimSpace(args.TraceID)
-		filters.SpanID = strings.TrimSpace(args.SpanID)
+		if filters, err = withTraceScope(filters, args.TraceID, args.SpanID); err != nil {
+			return nil, nil, err
+		}
 		rowLimit := DefaultFlamegraphRowLimit
 		rows, err := runQueryRange(ctx, client, cfg, flamegraphPipeline(filters, rowLimit), start, end, rowLimit, args.Region)
 		if err != nil {

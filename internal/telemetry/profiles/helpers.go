@@ -8,6 +8,7 @@ import (
 
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
+	"last9-mcp/internal/otelids"
 	"last9-mcp/internal/utils"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -59,6 +60,27 @@ func filtersFromArgs(service, env, cluster, namespace, runtime, profileType stri
 		Runtime:     strings.TrimSpace(runtime),
 		ProfileType: pt,
 	}, nil
+}
+
+// withTraceScope validates and lowercases the optional trace/span scope. Any
+// non-empty value must be a valid ID: trimming a blank one to "" would
+// silently widen the query to the whole service.
+func withTraceScope(filters ProfileFilters, traceID, spanID string) (ProfileFilters, error) {
+	if traceID != "" {
+		normalized, err := otelids.NormalizeTraceID(traceID)
+		if err != nil {
+			return ProfileFilters{}, fmt.Errorf("trace_id: %w", err)
+		}
+		filters.TraceID = normalized
+	}
+	if spanID != "" {
+		normalized, err := otelids.NormalizeSpanID(spanID)
+		if err != nil {
+			return ProfileFilters{}, fmt.Errorf("span_id: %w", err)
+		}
+		filters.SpanID = normalized
+	}
+	return filters, nil
 }
 
 // Profiles page tabs for profileTab.

@@ -52,8 +52,9 @@ func NewGetFlamegraphHandler(client *http.Client, cfg models.Config) func(contex
 		if err != nil {
 			return nil, nil, err
 		}
-		filters.TraceID = strings.TrimSpace(args.TraceID)
-		filters.SpanID = strings.TrimSpace(args.SpanID)
+		if filters, err = withTraceScope(filters, args.TraceID, args.SpanID); err != nil {
+			return nil, nil, err
+		}
 		rows, err := runQueryRange(ctx, client, cfg, flamegraphPipeline(filters, limit), start, end, limit, args.Region)
 		if err != nil {
 			return utils.ToolErrorResult(fmt.Sprintf("failed to fetch flamegraph: %v", err)), nil, nil
