@@ -19,6 +19,13 @@ No binary to install. No tokens to manage. One URL, OAuth in your browser, done.
 
 Use `https://app.last9.io/api/mcp` in your MCP client.
 
+Or let the CLI configure every AI client it finds (Claude Code, Cursor, VS Code, Codex, Windsurf, Gemini CLI):
+
+```bash
+last9-mcp setup --dry-run   # print the plan
+last9-mcp setup             # apply it; --clients, --org, --toolsets and --skills narrow or extend it
+```
+
 ### Claude Code
 
 ```bash
