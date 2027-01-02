@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -256,11 +257,27 @@ func configureSetupClient(client, serverURL string, dryRun bool, env setupEnv) e
 
 func runCommandOrDryRun(env setupEnv, dryRun bool, name string, args ...string) error {
 	if dryRun {
-		fmt.Fprintf(env.stdout, "[dry-run] %s %s\n", name, strings.Join(args, " "))
+		fmt.Fprintf(env.stdout, "[dry-run] %s\n", shellCommand(name, args))
 		return nil
 	}
-	fmt.Fprintf(env.stdout, "Running: %s %s\n", name, strings.Join(args, " "))
+	fmt.Fprintf(env.stdout, "Running: %s\n", shellCommand(name, args))
 	return env.runCmd(name, args...)
+}
+
+var shellSafeWord = regexp.MustCompile(`^[A-Za-z0-9_./:@,=+%-]+$`)
+
+// shellCommand renders argv so it can be pasted into a POSIX shell: the server
+// URL carries `&` and VS Code's argument is JSON.
+func shellCommand(name string, args []string) string {
+	words := make([]string, 0, len(args)+1)
+	for _, arg := range append([]string{name}, args...) {
+		if shellSafeWord.MatchString(arg) {
+			words = append(words, arg)
+			continue
+		}
+		words = append(words, "'"+strings.ReplaceAll(arg, "'", `'\''`)+"'")
+	}
+	return strings.Join(words, " ")
 }
 
 func writeClientJSONConfig(path string, entry map[string]any, dryRun bool, stdout io.Writer) error {
