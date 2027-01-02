@@ -35,7 +35,7 @@ const (
 	RouteOverview             = "overview"
 	RouteRUMApplications      = "applications"
 	RouteRUM                  = "rum"
-	RouteKubernetes           = "kubernetes"
+	RouteKubernetes           = "k8s"
 	RouteHosts                = "hosts"
 )
 
@@ -512,13 +512,15 @@ func (b *Builder) BuildProfilesLink(fromMs, toMs int64, p ProfilesLinkParams) st
 }
 
 // BuildKubernetesLink creates a deep link to the Kubernetes workloads view.
+// The dashboard takes the Last9 cluster ID as cluster and the K8s cluster as
+// clusterName.
 func (b *Builder) BuildKubernetesLink(cluster, namespace string) string {
 	params := url.Values{}
 	if b.clusterID != "" {
 		params.Set("cluster", b.clusterID)
 	}
 	if strings.TrimSpace(cluster) != "" {
-		params.Set("k8sCluster", strings.TrimSpace(cluster))
+		params.Set("clusterName", strings.TrimSpace(cluster))
 	}
 	if strings.TrimSpace(namespace) != "" {
 		params.Set("namespace", strings.TrimSpace(namespace))
