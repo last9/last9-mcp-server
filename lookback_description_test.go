@@ -12,7 +12,7 @@ import (
 // each enforces a narrower cap of its own, or has eval-sensitive copy.
 var lookbackMaxExemptTools = map[string]string{
 	"get_alerts":                     "range 1-60",
-	"get_databases":                  "maximum window 7 days",
+	"get_databases":                  "maximum 10080",
 	"get_rum_errors":                 "maximum 10080",
 	"get_rum_network":                "maximum 10080",
 	"get_rum_session":                "maximum 10080",
@@ -39,10 +39,15 @@ func TestServedLookbackDescriptionsStateMaximum(t *testing.T) {
 			continue
 		}
 		served[tool.Name] = true
+		desc, _ := lookback["description"].(string)
 		if _, exempt := lookbackMaxExemptTools[tool.Name]; exempt {
+			// A narrower cap is the only usable limit; also stating 366 days misleads.
+			if strings.Contains(desc, maxText) {
+				t.Errorf("%s: lookback_minutes description %q states %s, above its own cap", tool.Name, desc, maxText)
+			}
 			continue
 		}
-		if desc, _ := lookback["description"].(string); !strings.Contains(desc, maxText) {
+		if !strings.Contains(desc, maxText) {
 			t.Errorf("%s: lookback_minutes description %q does not state the maximum %s", tool.Name, desc, maxText)
 		}
 	}
