@@ -33,7 +33,7 @@ type GetKubernetesWorkloadsArgs struct {
 	Namespace       string  `json:"namespace,omitempty" jsonschema:"Kubernetes namespace filter (optional)"`
 	Workload        string  `json:"workload,omitempty" jsonschema:"Pod or workload name substring filter (optional)"`
 	LookbackMinutes float64 `json:"lookback_minutes,omitempty" jsonschema:"Minutes to look back for restarts (default 15, max 1440)"`
-	Limit           int     `json:"limit,omitempty" jsonschema:"Maximum workloads to return (default 25, max 100)"`
+	Limit           int     `json:"limit,omitempty" jsonschema:"Maximum pods to return (default 25, max 100)"`
 }
 
 type KubernetesWorkload struct {

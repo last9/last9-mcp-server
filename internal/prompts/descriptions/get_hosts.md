@@ -9,4 +9,4 @@ List monitored hosts with CPU and memory utilization.
 - `limit`: max hosts returned (default 25, max 100); sorted by CPU utilization descending.
 
 ## Returns
-- Host list with `host`, `instance`, `cluster`, `os`, `cpu_percent`, `memory_percent`, and deep-link `url`.
+- Host list with `host`, `instance`, `cluster`, `os`, `cpu_percent` and `memory_percent` (omitted when unknown), and deep-link `url`.
