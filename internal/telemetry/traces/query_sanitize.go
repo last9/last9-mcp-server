@@ -193,7 +193,7 @@ func SanitizeTraceJSONQuery(stages []map[string]interface{}) error {
 			if labels, hasLabels := stage["labels"].(map[string]interface{}); hasLabels {
 				if telemetry.IsRedundantRegexpLabels(labels, pattern) {
 					delete(stage, "labels")
-				} else if badKey := telemetry.FindInvalidRegexpParseLabel(labels, pattern); badKey != "" {
+				} else if badKey, found := telemetry.FindInvalidRegexpParseLabel(labels, pattern); found {
 					return &tracePipelineError{
 						category: traceCategoryInvalidField,
 						path:     path + ".labels." + badKey,

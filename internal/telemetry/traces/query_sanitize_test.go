@@ -1624,6 +1624,8 @@ func TestSanitizeTraceJSONQuery_ENG3599RealFailingSpans(t *testing.T) {
 			{"pid": "$1"},
 			{"$0": "pid"},
 			{"$acct": "acct"},
+			{"": "acct"},
+			{"": "acct", "$1": "pid"},
 		} {
 			err := SanitizeTraceJSONQuery([]map[string]interface{}{
 				{"type": "parse", "parser": "regexp", "pattern": `(?P<acct>\w+) pid=(\d+)`, "labels": badLabels},

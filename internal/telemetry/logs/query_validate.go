@@ -585,7 +585,7 @@ func validateParseStage(stage map[string]interface{}, stagePath string) error {
 // keys. Bare keys that merely repeat a named capture are allowed because the
 // sanitizer drops them.
 func validateRegexpParseLabels(labels map[string]interface{}, pattern, path string) error {
-	if badKey := telemetry.FindInvalidRegexpParseLabel(labels, pattern); badKey != "" {
+	if badKey, found := telemetry.FindInvalidRegexpParseLabel(labels, pattern); found {
 		return newLogValidationError(
 			LogValidationInvalidField,
 			path+"."+badKey,

@@ -30,10 +30,11 @@ func IsRedundantRegexpLabels(labels map[string]interface{}, pattern string) bool
 }
 
 // FindInvalidRegexpParseLabel returns the first label key (in sorted order)
-// that is not a 1-based capture group identifier ($1, $2, ...), or empty string.
-func FindInvalidRegexpParseLabel(labels map[string]interface{}, pattern string) string {
+// that is not a 1-based capture group identifier ($1, $2, ...). found is false
+// when every key is valid; the key itself may be empty.
+func FindInvalidRegexpParseLabel(labels map[string]interface{}, pattern string) (key string, found bool) {
 	if IsRedundantRegexpLabels(labels, pattern) {
-		return ""
+		return "", false
 	}
 	keys := make([]string, 0, len(labels))
 	for key := range labels {
@@ -42,10 +43,10 @@ func FindInvalidRegexpParseLabel(labels map[string]interface{}, pattern string) 
 	sort.Strings(keys)
 	for _, key := range keys {
 		if !positionalRegexpLabel.MatchString(key) {
-			return key
+			return key, true
 		}
 	}
-	return ""
+	return "", false
 }
 
 // RegexpParseLabelErrorMessage returns the actionable error message for an

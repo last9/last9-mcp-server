@@ -118,6 +118,8 @@ func TestPrepareLogJSONQueryRejectsUnusableRegexpLabels(t *testing.T) {
 		"zero group":      {"$0": "cid"},
 		"named key":       {"$cid": "cid"},
 		"leading zero":    {"$01": "cid"},
+		"empty key":       {"": "cid"},
+		"empty beside $1": {"": "cid", "$1": "pid"},
 	}
 	for name, labels := range cases {
 		t.Run(name, func(t *testing.T) {
