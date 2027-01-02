@@ -57,6 +57,16 @@ func TestGetChangeEventsDescriptionStatesStorageContract(t *testing.T) {
 	}
 }
 
+// Both partial-result fields change how the shifts read, so the caller must
+// know to look for them before the first call.
+func TestGetProfileDiffDescriptionNamesPartialResultFields(t *testing.T) {
+	for _, want := range []string{"`no_data_windows`", "`truncated_windows`"} {
+		if !strings.Contains(prompts.GetProfileDiffDescription, want) {
+			t.Errorf("get_profile_diff description missing %q", want)
+		}
+	}
+}
+
 // Each sample is an instant, so short firings need the smallest step the
 // 100-sample cap allows; alert_state_since evals fail without this advice.
 func TestGetAlertRuleStateDescriptionSteersDidItFireToSmallestStep(t *testing.T) {
