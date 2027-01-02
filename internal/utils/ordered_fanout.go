@@ -3,6 +3,8 @@ package utils
 import (
 	"context"
 	"sync"
+
+	"last9-mcp/internal/auth"
 )
 
 // RunOrdered runs jobs concurrently and returns the error a sequential loop
@@ -12,7 +14,7 @@ func RunOrdered(ctx context.Context, jobs ...func(context.Context) error) error 
 	ctxs := make([]context.Context, len(jobs))
 	cancels := make([]context.CancelFunc, len(jobs))
 	for i := range jobs {
-		ctxs[i], cancels[i] = context.WithCancel(ctx)
+		ctxs[i], cancels[i] = auth.WithIntentionalCancel(ctx)
 	}
 	defer func() {
 		for _, cancel := range cancels {

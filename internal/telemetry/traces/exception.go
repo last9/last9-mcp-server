@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"last9-mcp/internal/auth"
 	"last9-mcp/internal/deeplink"
 	"last9-mcp/internal/models"
 	"last9-mcp/internal/utils"
@@ -126,7 +127,7 @@ func QueryExceptions(ctx context.Context, client *http.Client, cfg models.Config
 	durationSeconds := int64(endTime.Sub(startTime) / time.Second)
 	exceptionsQuery := buildExceptionsPromQL(baseFilter, fmt.Sprintf("%ds", durationSeconds))
 
-	seenCtx, cancelSeen := context.WithCancel(ctx)
+	seenCtx, cancelSeen := auth.WithIntentionalCancel(ctx)
 	defer cancelSeen()
 	seenResult := make(chan map[string]exceptionSeen, 1)
 	go func() {

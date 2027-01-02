@@ -16,8 +16,6 @@ import (
 	"last9-mcp/internal/auth"
 	"last9-mcp/internal/constants"
 	"last9-mcp/internal/models"
-
-	last9mcp "github.com/last9/mcp-go-sdk/mcp"
 )
 
 // HTTPTransportError identifies a failure from http.Client.Do after a request
@@ -409,7 +407,7 @@ func PopulateAPICfg(cfg *models.Config) error {
 	}
 	cfg.ActionURL = actionURL
 
-	client := last9mcp.WithHTTPTracing(&http.Client{Timeout: constants.DefaultHTTPTimeout})
+	client := auth.WrapHTTPClientTracing(&http.Client{Timeout: constants.DefaultHTTPTimeout})
 
 	if apiHost == "" {
 		audURL, parseErr := url.Parse(actionURL)
