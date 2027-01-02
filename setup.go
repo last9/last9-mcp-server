@@ -106,9 +106,21 @@ func parseSetupOptions(args []string, stderr io.Writer) (setupOptions, error) {
 		return opts, err
 	}
 	if set == nil {
+		if specNamesOtherThanAll(opts.toolsets) {
+			fmt.Fprintf(stderr, "note: --toolsets %q contains \"all\", so clients get the full tool catalog\n", opts.toolsets)
+		}
 		opts.toolsets = ""
 	}
 	return opts, nil
+}
+
+func specNamesOtherThanAll(spec string) bool {
+	for _, name := range strings.Split(spec, ",") {
+		if name = strings.TrimSpace(name); name != "" && !strings.EqualFold(name, "all") {
+			return true
+		}
+	}
+	return false
 }
 
 func executeSetup(opts setupOptions, env setupEnv) error {
