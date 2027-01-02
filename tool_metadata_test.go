@@ -364,13 +364,30 @@ func TestGetAlertsOutputSchemaBoundsClaimMetadata(t *testing.T) {
 		rule := schema["properties"].(map[string]any)["alert_rules"].(map[string]any)["items"].(map[string]any)
 		instances := rule["properties"].(map[string]any)["alerts"].(map[string]any)["items"].(map[string]any)
 		for name, claim := range map[string]any{
-			"rule claim":     rule["properties"].(map[string]any)["claim"],
 			"claim summary":  rule["properties"].(map[string]any)["claim_summary"],
 			"instance claim": instances["properties"].(map[string]any)["claim"],
 		} {
-			got := claim.(map[string]any)["type"]
-			if !reflect.DeepEqual(got, []any{"object", "null"}) {
-				t.Fatalf("get_alerts %s schema type = %#v, want nullable object", name, got)
+			if got, want := claim, map[string]any{"type": []any{"object", "null"}}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("get_alerts %s schema = %#v, want opaque nullable object", name, got)
+			}
+		}
+
+		// The rule-level claim shipped typed before scoped claims; clients
+		// validating against it must keep every published field and requirement.
+		claim := rule["properties"].(map[string]any)["claim"].(map[string]any)
+		if got, want := claim["type"], []any{"null", "object"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("get_alerts rule claim type = %#v, want %#v", got, want)
+		}
+		properties, _ := claim["properties"].(map[string]any)
+		for _, field := range []string{"owner_user_id", "owner_name", "owner_email", "claimed_by_user_id", "claimed_at", "muted_until"} {
+			if _, ok := properties[field]; !ok {
+				t.Errorf("get_alerts rule claim lost published field %q", field)
+			}
+		}
+		required, _ := claim["required"].([]any)
+		for _, field := range []string{"owner_user_id", "claimed_by_user_id", "claimed_at", "muted_until"} {
+			if !slices.Contains(required, any(field)) {
+				t.Errorf("get_alerts rule claim no longer requires %q", field)
 			}
 		}
 		return
