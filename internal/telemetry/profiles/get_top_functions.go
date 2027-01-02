@@ -15,19 +15,19 @@ import (
 
 // GetTopFunctionsArgs ranks hottest functions by self samples for a service.
 type GetTopFunctionsArgs struct {
-	Service         string `json:"service" jsonschema:"(Required) Service to profile"`
-	Env             string `json:"env,omitempty" jsonschema:"Filter by deployment.environment.name"`
-	Cluster         string `json:"cluster,omitempty" jsonschema:"Filter by k8s.cluster.name"`
-	Namespace       string `json:"namespace,omitempty" jsonschema:"Filter by k8s.namespace.name"`
-	Runtime         string `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language"`
-	TraceID         string `json:"trace_id,omitempty" jsonschema:"Trace ID filter"`
-	SpanID          string `json:"span_id,omitempty" jsonschema:"Span ID filter"`
-	ProfileType     string `json:"profile_type,omitempty" jsonschema:"cpu (default), alloc, wall, lock or heap"`
-	Region          string `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
-	Limit           int    `json:"limit,omitempty" jsonschema:"Max ranked functions to return after folding (default: 50)"`
-	LookbackMinutes int    `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
-	StartTimeISO    string `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
-	EndTimeISO      string `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
+	Service         string  `json:"service" jsonschema:"(Required) Service to profile"`
+	Env             string  `json:"env,omitempty" jsonschema:"Filter by deployment.environment.name"`
+	Cluster         string  `json:"cluster,omitempty" jsonschema:"Filter by k8s.cluster.name"`
+	Namespace       string  `json:"namespace,omitempty" jsonschema:"Filter by k8s.namespace.name"`
+	Runtime         string  `json:"runtime,omitempty" jsonschema:"Filter by telemetry.sdk.language"`
+	TraceID         *string `json:"trace_id,omitempty" jsonschema:"Trace ID"`
+	SpanID          *string `json:"span_id,omitempty" jsonschema:"Span ID"`
+	ProfileType     string  `json:"profile_type,omitempty" jsonschema:"cpu (default), alloc, wall, lock or heap"`
+	Region          string  `json:"region,omitempty" jsonschema:"Omit for configured datasource region"`
+	Limit           int     `json:"limit,omitempty" jsonschema:"Max ranked functions to return after folding (default: 50)"`
+	LookbackMinutes int     `json:"lookback_minutes,omitempty" jsonschema:"Minutes (min 1, default 60)"`
+	StartTimeISO    string  `json:"start_time_iso,omitempty" jsonschema:"RFC3339 start"`
+	EndTimeISO      string  `json:"end_time_iso,omitempty" jsonschema:"RFC3339 end"`
 }
 
 // NewGetTopFunctionsHandler returns functions ranked by self sample share.

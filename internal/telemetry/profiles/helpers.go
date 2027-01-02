@@ -62,19 +62,19 @@ func filtersFromArgs(service, env, cluster, namespace, runtime, profileType stri
 	}, nil
 }
 
-// withTraceScope validates and lowercases the optional trace/span scope. Any
-// non-empty value must be a valid ID: trimming a blank one to "" would
-// silently widen the query to the whole service.
-func withTraceScope(filters ProfileFilters, traceID, spanID string) (ProfileFilters, error) {
-	if traceID != "" {
-		normalized, err := otelids.NormalizeTraceID(traceID)
+// withTraceScope validates and lowercases the optional trace/span scope. IDs
+// are pointers so a supplied "" differs from an omitted one: any supplied
+// value must be valid, or the query would widen to the whole service.
+func withTraceScope(filters ProfileFilters, traceID, spanID *string) (ProfileFilters, error) {
+	if traceID != nil {
+		normalized, err := otelids.NormalizeTraceID(*traceID)
 		if err != nil {
 			return ProfileFilters{}, fmt.Errorf("trace_id: %w", err)
 		}
 		filters.TraceID = normalized
 	}
-	if spanID != "" {
-		normalized, err := otelids.NormalizeSpanID(spanID)
+	if spanID != nil {
+		normalized, err := otelids.NormalizeSpanID(*spanID)
 		if err != nil {
 			return ProfileFilters{}, fmt.Errorf("span_id: %w", err)
 		}
