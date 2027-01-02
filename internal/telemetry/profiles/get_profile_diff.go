@@ -126,6 +126,12 @@ func NewGetProfileDiffHandler(client *http.Client, cfg models.Config) func(conte
 			diffs = computeFunctionDiffs(baseFns, compFns, topN)
 			summary = buildDiffSummaryText(filters.Service, string(filters.ProfileType), diffs, baseTotal, compTotal)
 		}
+		// A window at the row limit omitted stacks, so its shares and the
+		// ranking cover only what was returned.
+		truncated := truncatedDiffWindows(len(baseRows), len(compRows), rowLimit)
+		if len(truncated) > 0 {
+			summary += fmt.Sprintf(" Partial data: the %s hit the %d-stack limit, so percentages cover only returned stacks and the ranking may be off. Narrow the time range or add filters.", describeWindows(truncated), rowLimit)
+		}
 
 		response := map[string]any{
 			"service":          filters.Service,
@@ -136,12 +142,15 @@ func NewGetProfileDiffHandler(client *http.Client, cfg models.Config) func(conte
 			"comparison_end":   compEnd.UTC().Format(time.RFC3339),
 			"baseline_total":   baseTotal,
 			"comparison_total": compTotal,
-			"truncated":        len(baseRows) >= rowLimit || len(compRows) >= rowLimit,
+			"truncated":        len(truncated) > 0,
 			"summary":          summary,
 			"functions":        diffs,
 		}
 		if len(noData) > 0 {
 			response["no_data_windows"] = noData
+		}
+		if len(truncated) > 0 {
+			response["truncated_windows"] = truncated
 		}
 		result, err := jsonResult(response)
 		return withProfilesLink(result, cfg, profilesLinkInput{Start: compStart, End: compEnd, Filters: filters, RawProfileType: args.ProfileType, Tab: profileTabTopFunctions}), nil, err
@@ -210,6 +219,17 @@ func emptyDiffWindows(baseTotal, compTotal float64) []string {
 		windows = append(windows, "baseline")
 	}
 	if compTotal <= 0 {
+		windows = append(windows, "comparison")
+	}
+	return windows
+}
+
+func truncatedDiffWindows(baseRows, compRows, rowLimit int) []string {
+	var windows []string
+	if baseRows >= rowLimit {
+		windows = append(windows, "baseline")
+	}
+	if compRows >= rowLimit {
 		windows = append(windows, "comparison")
 	}
 	return windows

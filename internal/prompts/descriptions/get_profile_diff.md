@@ -1,1 +1,1 @@
-Compare a service's function self-sample share between a baseline and a comparison window, e.g. around a deploy. Ranks functions by percentage-point shift.
+Compare a service's function self-sample share between a baseline and a comparison window, e.g. around a deploy. Ranks functions by percentage-point shift. Reads up to 1,000 stacks per window; narrow any in `truncated_windows`.
